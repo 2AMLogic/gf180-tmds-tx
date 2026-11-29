@@ -10,6 +10,11 @@ selected.
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 
+### 2026-11-29
+
+- **Issue #435** (closed): Installed Loom Guide surfaces emit no WORK_PLAN render receipt, so every Guide docs PR misses the Judge docs-only fast path
+- **PR #433**: chore: resync installed Loom surfaces
+
 ### 2026-11-24
 
 - **Issue #429** (closed): docs: retire post-#422 pad_v2 deck-drift caveats in characterization and budget §9.6
