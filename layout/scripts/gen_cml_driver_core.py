@@ -179,7 +179,6 @@ def _gen_block(
 def _compose_request(
     pdk: str,
     blocks: dict[str, dict[str, Any]],
-    work_dir: Path,
     cell_name: str,
     output: Path,
     shorted: bool,
@@ -267,7 +266,7 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
             bid: _gen_block(klt, pdk, work_dir, bid, dev["fingers"], dev["l_um"])
             for bid, dev in DEVICES.items()
         }
-        request = _compose_request(pdk, blocks, work_dir, cell_name, output, shorted)
+        request = _compose_request(pdk, blocks, cell_name, output, shorted)
         request_path = work_dir / "compose_request.json"
         request_path.write_text(json.dumps(request, indent=2))
         cmd = [klt, "gen-compose", str(request_path), "--format", "json"]

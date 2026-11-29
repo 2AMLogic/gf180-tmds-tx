@@ -189,7 +189,7 @@ def parse_def_pins(def_text: str) -> dict[str, DefPin]:
     return pins
 
 
-def _gds_layer_at(top: db.Cell, dbu: float, bbox: tuple[int, int, int, int]) -> tuple[int, int]:
+def _gds_layer_at(top: db.Cell, bbox: tuple[int, int, int, int]) -> tuple[int, int]:
     """Return the single (layer, datatype) pair with real drawn metal fully
     covering `bbox` in the committed GDS, cross-validating the DEF-derived
     pin location against the actual layout rather than trusting the DEF's
@@ -313,8 +313,8 @@ def build(def_path: Path, gds_path: Path) -> db.Layout:
     layout.read(str(gds_path))
     top = layout.top_cell()
 
-    layer_a = _gds_layer_at(top, layout.dbu, pin_a.bbox)
-    layer_b = _gds_layer_at(top, layout.dbu, pin_b.bbox)
+    layer_a = _gds_layer_at(top, pin_a.bbox)
+    layer_b = _gds_layer_at(top, pin_b.bbox)
     if layer_a != layer_b:
         raise ShortGeometryError(
             f"{pin_a.name!r} resolves to GDS layer {layer_a} but {pin_b.name!r} "
