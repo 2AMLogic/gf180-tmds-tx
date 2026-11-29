@@ -367,7 +367,7 @@ def _leg(a: tuple[str, str], b: tuple[str, str], waypoints: list[list[float]] | 
 
 
 def metal1_connectivity(
-    reports: dict[str, dict[str, Any]], origins: dict[str, dict[str, float]], shorted: bool
+    reports: dict[str, dict[str, Any]], origins: dict[str, dict[str, float]]
 ) -> list[dict[str, Any]]:
     """The eight Metal1 nets, with every leg's path stated explicitly.
 
@@ -383,11 +383,9 @@ def metal1_connectivity(
     mu0n_d = p("mu0n", "U0_D")
     mu1n_d = p("mu1n", "U0_D")
     rln_b = p("rln", "R0_B")
-    mu0p_s = p("mu0p", "U0_S")
     mu0n_s = p("mu0n", "U0_S")
     mcp_d = p("mcp", "U0_D")
     mu1p_s = p("mu1p", "U0_S")
-    mu1n_s = p("mu1n", "U0_S")
     mcn_d = p("mcn", "U0_D")
     mcp_s = p("mcp", "U0_S")
     mcn_s = p("mcn", "U0_S")
@@ -492,7 +490,6 @@ def metal1_connectivity(
     # routing failure with no explanation.
     assert abs(rc_b[1] - rref_a[1]) < 1e-9, "VDD's two terminals must share a row"
     assert rc_b[0] < rref_a[0], "RC must sit west of RREF"
-    del mu0p_s, mu1n_s, mt_d  # positions used only via the leg lists above
     return nets
 
 
@@ -659,7 +656,7 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
         m1 = _compose_request(
             pdk,
             origins,
-            metal1_connectivity(reports, origins, shorted),
+            metal1_connectivity(reports, origins),
             gate_pins(),
             "metal",
             ROUTE_WIDTH_UM,
