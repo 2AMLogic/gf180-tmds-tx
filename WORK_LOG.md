@@ -12,6 +12,8 @@ selected.
 
 ### 2026-11-29
 
+- **PR #439**: refactor: drop never-read parameters and dead locals in flow/layout
+- **Issue #436** (closed): Remove unused function parameters in flow/sdf_tmds_encoder.py and layout/scripts/
 - **Issue #435** (closed): Installed Loom Guide surfaces emit no WORK_PLAN render receipt, so every Guide docs PR misses the Judge docs-only fast path
 - **PR #433**: chore: resync installed Loom surfaces
 
