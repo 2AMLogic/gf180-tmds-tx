@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -167,6 +168,16 @@ class BatchBackendTests(unittest.TestCase):
         self.assertEqual(results[0].status, "error")
         self.assertIn("no local fallback", results[0].message)
 
+    def test_run_point_logs_the_transcript_even_when_klt_prints_no_json(self):
+        # The transcript is written before the report is parsed, so a submit
+        # that came back without JSON still leaves its raw stdout/stderr on
+        # disk -- the only evidence of what klt actually said.
+        self.set_modes({"tt_27c_3.30v": "nojson"})
+        self.grid()
+        log = (self.tmp / "logs" / "tt_27c_3.30v.log").read_text()
+        self.assertIn("exit=4\n--- stdout ---\n\n", log)
+        self.assertIn("--- stderr ---\nbatch_no_capacity: fleet is full\n", log)
+
     def test_assemble_rejects_missing_duplicate_unexpected(self):
         ok = [batch_mod._failed(p, "error", "x") for p in self.points]
         batch_mod.assemble(self.points, ok)
@@ -238,6 +249,33 @@ class BatchBackendTests(unittest.TestCase):
             temp_c=27.0, n=1, seed=7, backend="local", stage_model_inputs=True,
         )
         self.assertNotIn("stage_model_inputs", local["options"])
+
+    def test_point_and_mc_requests_agree_on_options_key_order(self):
+        # One request builder serves both paths, so the options block of a
+        # per-point request and of a Monte Carlo request carrying the same
+        # two optional keys must list them in the same order -- the drift
+        # that made the two builders need lockstep edits. The per-point
+        # document's whole key order is pinned too: it is what ``--dry-run``
+        # prints, byte for byte.
+        point = batch_mod.build_request(
+            self.tb, fake_pdk(), self.points[1], "b.spice", stage_model_inputs=True
+        )
+        self.assertEqual(
+            list(point),
+            ["netlist", "engine", "backend", "models", "corners", "analysis",
+             "measurements", "options", "batch"],
+        )
+        self.assertEqual(
+            list(point["options"]),
+            ["timeout_s", "keep_artifacts", "ngspice_init", "stage_model_inputs"],
+        )
+        mc = batch_mod.build_mc_request(
+            fake_pdk(), [corners_mod.CORNERS["ff"]], "b.spice",
+            measurements=[{"name": "swing_dc", "expr": "v(outn)-v(outp)"}],
+            temp_c=27.0, n=3, seed=1, ngspice_init=("set ngbehavior=hsa",),
+            stage_model_inputs=True,
+        )
+        self.assertEqual(list(mc["options"]), list(point["options"]))
 
     def _dry_run_output(self, extra):
         out, err = io.StringIO(), io.StringIO()
@@ -633,6 +671,88 @@ class McRequestTests(unittest.TestCase):
             {"name": "a", "value": 1}, {"name": "b", "value": None}, {"name": "c", "value": True},
         ]}
         self.assertEqual(batch_mod.corner_values(corner), {"a": 1.0})
+
+
+class SubmitRequestTests(unittest.TestCase):
+    """``submit_request`` -- the ``klt sim`` invocation for a request this
+    module did not build point by point (the Monte Carlo bench, ``run_mc.py``).
+
+    Its failure contract differs from ``run_point`` on purpose: there is no
+    per-point ``PointResult`` to carry a failure, so a missing klt or a run
+    that printed no JSON report raises ``BatchError`` -- never a local grid.
+    ``subprocess.run`` is stubbed; no klt, PDK or network is used.
+    """
+
+    REPORT = {"status": "pass", "corners": []}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.klt = str(Path(self._tmp.name) / "klt-stub")
+        self.request_path = Path(self._tmp.name) / "mc_tt.request.json"
+        self.request_path.write_text(json.dumps(self.REPORT))
+        self.out_dir = Path(self._tmp.name) / "mc_tt.out"
+        self.cmd = [self.klt, "sim", str(self.request_path), "--backend", "batch",
+                    "--wait-for-capacity", "600", "--format", "json", "-o", str(self.out_dir)]
+
+    def submit(self, proc, **kw):
+        """``submit_request`` with ``subprocess.run`` answering ``proc``;
+        returns ``(result, run mock)``."""
+        with mock.patch("subprocess.run", return_value=proc) as run:
+            result = batch_mod.submit_request(self.request_path, self.out_dir, klt=self.klt, **kw)
+        return result, run
+
+    def test_batch_submit_waits_for_capacity_and_returns_report_and_transcript(self):
+        proc = subprocess.CompletedProcess(
+            self.cmd, 0, stdout=json.dumps(self.REPORT), stderr="warn"
+        )
+        (report, transcript), run = self.submit(proc)
+        self.assertEqual(report, self.REPORT)
+        run.assert_called_once_with(self.cmd, capture_output=True, text=True, check=False)
+        self.assertEqual(
+            transcript,
+            f"$ {' '.join(self.cmd)}\nexit=0\n--- stdout ---\n{json.dumps(self.REPORT)}\n"
+            "--- stderr ---\nwarn\n",
+        )
+
+    def test_local_submit_omits_wait_for_capacity(self):
+        # A single-unit local run is the one exception host rules allow, and
+        # it has no fleet capacity to wait for.
+        proc = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.REPORT), stderr="")
+        _, run = self.submit(proc, backend="local")
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--backend") + 1], "local")
+        self.assertNotIn("--wait-for-capacity", cmd)
+        self.assertEqual(cmd[-4:], ["--format", "json", "-o", str(self.out_dir)])
+
+    def test_missing_klt_raises_batch_error_never_a_local_run(self):
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError("klt")) as run:
+            with self.assertRaises(batch_mod.BatchError) as caught:
+                batch_mod.submit_request(self.request_path, self.out_dir, klt=self.klt)
+        self.assertIn(f"{self.klt!r} not found on PATH", str(caught.exception))
+        self.assertIn("no local fallback", str(caught.exception))
+        self.assertIsInstance(caught.exception.__cause__, FileNotFoundError)
+        # Exactly one process was launched and it was klt -- never ngspice.
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][0], self.klt)
+
+    def test_no_json_report_raises_batch_error_naming_the_last_stderr_line(self):
+        # The diagnosis is the exit status plus the last stderr line -- the
+        # line a ``batch_no_capacity`` refusal lands on -- or ``no output``
+        # when klt said nothing at all.
+        for stderr, expected in (
+            ("noise\nbatch_no_capacity: fleet is full\n", "batch_no_capacity: fleet is full"),
+            ("", "no output"),
+        ):
+            with self.subTest(stderr=stderr):
+                proc = subprocess.CompletedProcess(self.cmd, 4, stdout="", stderr=stderr)
+                with mock.patch("subprocess.run", return_value=proc):
+                    with self.assertRaises(batch_mod.BatchError) as caught:
+                        batch_mod.submit_request(self.request_path, self.out_dir, klt=self.klt)
+                self.assertEqual(
+                    str(caught.exception), f"klt sim exit 4, no JSON report: {expected}"
+                )
+                self.assertIsInstance(caught.exception.__cause__, ValueError)
 
 
 if __name__ == "__main__":

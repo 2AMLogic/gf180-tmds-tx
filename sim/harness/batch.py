@@ -150,6 +150,12 @@ def build_request(
 ) -> dict:
     """The ``klt sim`` request document for one PVT point.
 
+    A single PVT point expressed as the degenerate ``build_mc_request``: one
+    process corner, no ``monte_carlo`` block, the batch backend. Both paths
+    share the one builder so the per-point and Monte Carlo request documents
+    cannot drift apart; the point's ``GF180_NGSPICE_INIT`` rides along as
+    ``options.ngspice_init`` exactly as a Monte Carlo request's own lines do.
+
     ``stage_model_inputs`` adds ``options.stage_model_inputs: true`` so the
     submitter's ``models.lib`` and its full ``.include``/``.lib`` closure
     ship with the job and the fleet executes the client's own models
@@ -157,34 +163,12 @@ def build_request(
     the fleet image's PDK tree. The worker uses its image models by default.
     """
     kind, args = _analysis(tb, point)
-    model_lib = Path(pdk.model_lib)
-    try:
-        lib_rel = str(model_lib.relative_to(pdk.path))
-    except ValueError:
-        lib_rel = str(model_lib)
-    options = {
-        "timeout_s": timeout_s,
-        "keep_artifacts": True,
-        "ngspice_init": list(GF180_NGSPICE_INIT),
-    }
-    if stage_model_inputs:
-        options["stage_model_inputs"] = True
-    return {
-        "netlist": netlist_name,
-        "engine": "ngspice",
-        "backend": "batch",
-        "models": {"pdk": pdk.variant, "lib": lib_rel},
-        "corners": {
-            "process": [
-                {"name": point.corner.name, "sections": list(point.corner.sections)}
-            ],
-            "temperature_c": [point.temp_c],
-        },
-        "analysis": {"kind": kind, "args": args},
-        "measurements": _measurements(tb, kind),
-        "options": options,
-        "batch": {"capacity_wait_s": CAPACITY_WAIT_S},
-    }
+    return build_mc_request(
+        pdk, [point.corner], netlist_name,
+        measurements=_measurements(tb, kind), temp_c=point.temp_c,
+        analysis=(kind, args), ngspice_init=GF180_NGSPICE_INIT,
+        backend="batch", timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
+    )
 
 
 def build_mc_request(
@@ -208,6 +192,9 @@ def build_mc_request(
     """A ``klt sim`` request for a Monte Carlo (or, with ``n=None``, a plain
     multi-corner deterministic) run of an already-written circuit body.
 
+    The one request builder for both this module's submit paths: the Monte
+    Carlo bench (``run_mc.py``) calls it directly and ``build_request`` calls
+    it for one PVT point, so an ``options`` key added here reaches both.
     ``monte_carlo`` is omitted when ``n`` is None. With ``seed_mode``
     ``sequential`` sample ``k`` (0-based) runs ``.options seed=<seed>+k``, so a
     campaign documented as ``base + draw_index`` is reproducible draw-for-draw.
@@ -228,6 +215,8 @@ def build_mc_request(
     except ValueError:
         lib_rel = str(model_lib)
     options = {"timeout_s": timeout_s, "keep_artifacts": True}
+    if ngspice_init:
+        options["ngspice_init"] = list(ngspice_init)
     if stage_model_inputs and backend == "batch":
         options["stage_model_inputs"] = True
     request = {
@@ -243,8 +232,6 @@ def build_mc_request(
         "measurements": list(measurements),
         "options": options,
     }
-    if ngspice_init:
-        request["options"]["ngspice_init"] = list(ngspice_init)
     if n is not None:
         request["monte_carlo"] = {
             "n": n,
@@ -333,11 +320,7 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
     job_id = str(remote.get("job_id") or "")
     engine = str((report.get("environment") or {}).get("engine_version") or "")
     models_staged = models_staged_from_report(report)
-    values: dict[str, float] = {}
-    for m in corner.get("measurements") or []:
-        value = m.get("value")
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            values[m.get("name")] = float(value)
+    values = corner_values(corner)
     missing = [name for name in tb.measure if name not in values]
     seconds = float(corner.get("runtime_s") or 0.0)
     status = "ok"
@@ -369,6 +352,42 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
     return result
 
 
+def _exec_klt(
+    request_path: Path, out_dir: Path, *, backend: str = "batch", klt: str | None = None
+) -> tuple[subprocess.CompletedProcess, str]:
+    """Run one ``klt sim`` request file; return ``(proc, transcript)``.
+
+    The one place the ``klt sim`` command line lives for both submit paths
+    (``run_point`` per PVT point, ``submit_request`` for the Monte Carlo
+    bench), so every batch submit carries the host-mandated
+    ``--wait-for-capacity`` and both render the same ``$ cmd`` / ``exit=`` /
+    ``--- stdout ---`` / ``--- stderr ---`` transcript. ``local`` is for a
+    single-unit run only and has no fleet capacity to wait for.
+    ``FileNotFoundError`` (no ``klt`` on PATH) propagates; parsing
+    ``proc.stdout`` is left to the caller, which maps a missing klt and a run
+    that printed no JSON to its own failure contract.
+    """
+    klt = klt or KLT
+    cmd = [klt, "sim", str(request_path), "--backend", backend]
+    if backend == "batch":
+        cmd += ["--wait-for-capacity", str(CAPACITY_WAIT_S)]
+    cmd += ["--format", "json", "-o", str(out_dir)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    transcript = (
+        f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n"
+        f"--- stderr ---\n{proc.stderr}\n"
+    )
+    return proc, transcript
+
+
+def _no_json_message(proc: subprocess.CompletedProcess) -> str:
+    """The diagnosis for a ``klt sim`` run that printed no JSON report: the
+    exit status and the last stderr line (where a ``batch_no_capacity``
+    refusal lands), or ``no output`` when klt said nothing."""
+    err = (proc.stderr.strip().splitlines() or ["no output"])[-1]
+    return f"klt sim exit {proc.returncode}, no JSON report: {err}"
+
+
 def run_point(
     tb: Testbench,
     pdk: Pdk,
@@ -389,27 +408,15 @@ def run_point(
     )
     out_dir = workdir / f"{point.corner_id}.out"
     log_name = f"{point.corner_id}.log"
-    cmd = [
-        klt, "sim", str(request_path),
-        "--backend", "batch",
-        "--wait-for-capacity", str(CAPACITY_WAIT_S),
-        "--format", "json",
-        "-o", str(out_dir),
-    ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc, transcript = _exec_klt(request_path, out_dir, klt=klt)
     except FileNotFoundError:
         return _failed(point, "error", f"{klt!r} not found on PATH; batch backend needs klt (no local fallback)")
-    (log_dir / log_name).write_text(
-        f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
-    )
+    (log_dir / log_name).write_text(transcript)
     try:
         report = json.loads(proc.stdout)
     except ValueError:
-        err = (proc.stderr.strip().splitlines() or ["no output"])[-1]
-        return _failed(
-            point, "error", f"klt sim exit {proc.returncode}, no JSON report: {err}", log=log_name
-        )
+        return _failed(point, "error", _no_json_message(proc), log=log_name)
     result = _parse_report(point, tb, report, log_name)
     if proc.returncode != 0 and result.status == "ok":
         result.status = "error"
@@ -429,23 +436,14 @@ def submit_request(
     submit is never papered over with a local grid.
     """
     klt = klt or KLT
-    cmd = [klt, "sim", str(request_path), "--backend", backend]
-    if backend == "batch":
-        cmd += ["--wait-for-capacity", str(CAPACITY_WAIT_S)]
-    cmd += ["--format", "json", "-o", str(out_dir)]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc, transcript = _exec_klt(request_path, out_dir, backend=backend, klt=klt)
     except FileNotFoundError as exc:
         raise BatchError(f"{klt!r} not found on PATH; no local fallback") from exc
-    transcript = (
-        f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n"
-        f"--- stderr ---\n{proc.stderr}\n"
-    )
     try:
         report = json.loads(proc.stdout)
     except ValueError as exc:
-        err = (proc.stderr.strip().splitlines() or ["no output"])[-1]
-        raise BatchError(f"klt sim exit {proc.returncode}, no JSON report: {err}") from exc
+        raise BatchError(_no_json_message(proc)) from exc
     return report, transcript
 
 
