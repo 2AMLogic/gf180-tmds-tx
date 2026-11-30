@@ -10,6 +10,12 @@ selected.
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 
+### 2026-11-30
+
+- **PR #438**: chore(loom): resync installed Loom to v0.20.59
+- **PR #443**: refactor: share extracted-DUT test assertions via _dut_netlist helpers
+- **Issue #441** (closed): Consolidate duplicated regeneration, wrapper, and topology-fold helpers across extracted-DUT tests
+
 ### 2026-11-29
 
 - **PR #439**: refactor: drop never-read parameters and dead locals in flow/layout
