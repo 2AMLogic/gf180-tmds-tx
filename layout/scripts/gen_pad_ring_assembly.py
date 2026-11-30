@@ -69,7 +69,7 @@ from __future__ import annotations
 
 import argparse
 
-from pad_ring_cells import (  # single source (issues #242, #262, #350, #413)
+from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #445)
     CONTACT_SIZE,
     DEFAULT_BUS_WIDTH_UM,
     DVDD_BAND,
@@ -78,7 +78,6 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413)
     PAD_PITCH_UM,
     PAD_SIDE,
     PAD_STRUCT_OY_UM,
-    PAD_VIA_GAP_UM,
     RING_DEPTH_UM,
     VIA_HALF,
     _array_height,
@@ -86,20 +85,20 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413)
     _draw_production_pad,
     _draw_ring_strap,
     _draw_substrate_tap,
-    _row_pitch,
-    _row_span,
+    _struct_width_um,
     clamp_rows,
+    require_fits_pad_pitch,
 )
 
 try:  # pragma: no cover -- exercised by whichever environment is present
     import klayout.db as db
 except ModuleNotFoundError:  # pragma: no cover
-    # The pure arithmetic below (`clamp_rows`, `_row_span`, `_row_pitch`,
-    # `_array_height`, `_struct_width_um`) is stdlib and unit-tested in
-    # layout/tests/, which runs in CI's deliberately PDK-free, KLayout-free
-    # job (same convention `pad_pitch_fit_study.py` established, issue #143).
-    # Only `build()` needs klayout.db, and it says so with a clean error
-    # rather than an import traceback.
+    # The pure arithmetic this module imports (`clamp_rows`,
+    # `_struct_width_um`, `require_fits_pad_pitch`) is stdlib and
+    # unit-tested in layout/tests/, which runs in CI's deliberately
+    # PDK-free, KLayout-free job (same convention `pad_pitch_fit_study.py`
+    # established, issue #143). Only `build()` needs klayout.db, and it says
+    # so with a clean error rather than an import traceback.
     db = None
 
 # ---------------------------------------------------------------------------
@@ -127,10 +126,12 @@ from gf180_layers import (  # shared layer table (issue #255)
 # and the shared pad/strap constants (DVSS_BAND, DVDD_BAND,
 # STRAP_STITCH_PITCH_UM, PAD_SIDE, PAD_OPENING_MARGIN, PAD_VIA_GAP_UM,
 # FINGER_*, ROW_GAP_UM, DEFAULT_BUS_WIDTH_UM, MAX_FINGERS_PER_ROW), the fold
-# arithmetic (`clamp_rows`, `_row_span`, `_row_pitch`, `_array_height`) and
-# the strap / substrate-tap / clamp-array / production-pad drawing helpers
-# have one definition, in pad_ring_cells.py (issues #262, #350, #413; the
-# fold itself was pad_pitch_fit_study.py's, issue #143/#242), shared with
+# arithmetic (`clamp_rows`, `_row_span`, `_row_pitch`, `_array_height`), the
+# slot-fit arithmetic built on it (`_struct_width_um`,
+# `require_fits_pad_pitch`) and the strap / substrate-tap / clamp-array /
+# production-pad drawing helpers have one definition, in pad_ring_cells.py
+# (issues #262, #350, #413, #445; the fold itself was
+# pad_pitch_fit_study.py's, issue #143/#242), shared with
 # pad_pitch_fit_study.py and imported at the top of this module.
 
 # This driver's own as-drawn clamp size -- gf180_tmds_pad_v2's own 20-finger
@@ -151,15 +152,6 @@ NWELL_MARGIN_UM = 0.7  # Nwell overlap of the Pplus fingers (clears NW enclosure
 # tap's Nplus clears the array's Pplus/diode_mk, near enough to stay in the
 # same Nwell island.
 NWELL_TAP_X_UM = -3.4
-
-
-def _struct_width_um(n_fingers: int) -> float:
-    """Total x footprint (rows folded) of one production pad structure --
-    the number DR-0011's 350um pad-pitch slot has to hold. Row-span-driven
-    only: the Metal1 gather bus costs y, not x."""
-    rows = clamp_rows(n_fingers)
-    array_x = _row_span(max(rows))
-    return array_x + PAD_VIA_GAP_UM + PAD_SIDE / 2
 
 
 def _draw_vdd_clamp(
@@ -281,24 +273,19 @@ def build(
     n_fingers: int = N_FINGERS,
     bus_width: float = DEFAULT_BUS_WIDTH_UM,
 ) -> db.Layout:
+    # Scope item 4: centre each pad structure in its own PAD_PITCH_UM slot,
+    # and raise a hard error rather than silently overrunning the slot if the
+    # requested clamp size cannot be folded to fit -- DR-0011 is ratified,
+    # the fold widens (MAX_FINGERS_PER_ROW), never the pitch. Checked before
+    # the klayout.db guard, as pad_pitch_fit_study.build() does, so the
+    # pitch error is the one raised even where klayout.db is absent.
+    struct_width = require_fits_pad_pitch(n_fingers)
+
     if db is None:  # pragma: no cover -- environment-dependent
         raise RuntimeError(
             "drawing this assembly needs the `klayout` PyPI package (klayout.db); "
             "the pure fold/fit arithmetic (clamp_rows, _struct_width_um) needs no "
             "such thing and is exercised directly by layout/tests/"
-        )
-
-    # Scope item 4: centre each pad structure in its own PAD_PITCH_UM slot,
-    # and raise a hard error rather than silently overrunning the slot if the
-    # requested clamp size cannot be folded to fit -- DR-0011 is ratified,
-    # the fold widens (MAX_FINGERS_PER_ROW), never the pitch.
-    struct_width = _struct_width_um(n_fingers)
-    if struct_width > PAD_PITCH_UM:
-        raise ValueError(
-            f"a {n_fingers}-finger clamp needs {struct_width:.3f} um of x, which does "
-            f"not fit DR-0011's ratified {PAD_PITCH_UM:.0f} um pad pitch even folded at "
-            f"MAX_FINGERS_PER_ROW={MAX_FINGERS_PER_ROW}. DR-0011 is ratified: widen the "
-            f"fold, not the pitch."
         )
 
     layout = db.Layout()
@@ -375,7 +362,7 @@ def build(
     array_top = _array_height(clamp_rows(n_fingers), bus_width)
     vdd_oy = PAD_STRUCT_OY_UM + array_top + VDD_CLAMP_GAP_UM
     strap_cy = (DVDD_BAND[0] + DVDD_BAND[1]) / 2
-    for slot_cx, net in ((pad0_cx, "OUTP"), (pad1_cx, "OUTN")):
+    for slot_cx in (pad0_cx, pad1_cx):
         ox = slot_cx - struct_width / 2
         clamp = _draw_vdd_clamp(top, L, ox, vdd_oy, "VDD", n_fingers, bus_width)
         # anode bus -> pad net: Metal1 spine from the pad's own bus up to this
