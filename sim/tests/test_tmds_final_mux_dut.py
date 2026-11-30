@@ -40,8 +40,6 @@ the probes out of `tb.json` rather than hard-coding them.
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import re
 import sys
@@ -56,11 +54,14 @@ from _dut_netlist import (  # noqa: E402
     REPO_ROOT,
     SCRIPTS_DIR,
     _M_RE,
-    _UNITS,
     _X_RE,
     _cards,
-    _params,
     _value,
+    assert_check_mode_passes,
+    assert_fresh_regeneration,
+    assert_junction_geometry_present,
+    assert_terminals_and_params_preserved,
+    xcore_pin_map,
 )
 
 if str(SCRIPTS_DIR) not in sys.path:
@@ -143,22 +144,10 @@ class RegenerationTests(unittest.TestCase):
     """The committed DUT is exactly what the generator produces today."""
 
     def test_committed_dut_matches_fresh_regeneration(self):
-        rendered = gen.translate(
-            EXTRACTED.read_text(),
-            str(EXTRACTED.relative_to(REPO_ROOT)),
-            sha256(EXTRACTED),
-        )
-        self.assertEqual(
-            DUT.read_text(),
-            rendered,
-            "layout/sim/tmds_final_mux_dut.spice is stale or hand-edited; "
-            "regenerate with python3 layout/scripts/gen_tmds_final_mux_dut.py",
-        )
+        assert_fresh_regeneration(self, gen, EXTRACTED, DUT)
 
     def test_check_mode_agrees(self):
-        with io.StringIO() as sink, contextlib.redirect_stdout(sink):
-            status = gen.main(["--check"])
-        self.assertEqual(status, 0)
+        assert_check_mode_passes(self, gen)
 
     def test_header_records_the_source_sha256(self):
         # An evidence record taken against this DUT cites it, so a
@@ -254,26 +243,12 @@ class ModelBindingTests(unittest.TestCase):
             self.assertEqual(match.group("model"), "nfet_03v3")
 
     def test_terminals_and_parameters_are_carried_over_verbatim(self):
-        by_name = {m.group("name").lstrip("M"): m for m in self.translated}
-        self.assertEqual(len(by_name), len(self.translated))
-        for src in self.extracted:
-            dst = by_name[src.group("name")]
-            self.assertEqual(
-                (src.group("d"), src.group("g"), src.group("s"), src.group("b")),
-                (dst.group("d"), dst.group("g"), dst.group("s"), dst.group("b")),
-            )
-            self.assertEqual(_params(src.group("params")), _params(dst.group("params")))
+        assert_terminals_and_params_preserved(
+            self, self.extracted, self.translated, strip_prefix="M"
+        )
 
     def test_junction_geometry_is_present_on_every_device(self):
-        # `klt extract --pdk` drops AS/AD/PS/PD and nfet_03v3 defaults them to
-        # zero -- i.e. no drain-junction capacitance on OUTP/OUTN, the loading
-        # term a post-layout eye measurement most depends on. This asserts the
-        # AS/AD/PS/PD-bearing form is what we simulate.
-        for match in self.translated:
-            params = _params(match.group("params"))
-            for key in ("as", "ad", "ps", "pd", "w", "l"):
-                self.assertIn(key, params, match.group(0))
-                self.assertGreater(_value(params[key]), 0.0, match.group(0))
+        assert_junction_geometry_present(self, self.translated)
 
     def test_every_device_body_is_the_deck_synthesized_net(self):
         # If any finger's body were extracted onto some other net, tying
@@ -360,20 +335,7 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(_wrapper_pins(), schematic)
 
     def test_core_instantiation_ties_the_body_net_to_vss(self):
-        core_pins = re.search(
-            r"^\.SUBCKT\s+tmds_final_mux_extracted\s+(.*)$",
-            self.text,
-            re.IGNORECASE | re.MULTILINE,
-        ).group(1).split()
-        call = re.search(
-            r"^xcore\s+(.*)\s+tmds_final_mux_extracted\s*$",
-            self.text,
-            re.IGNORECASE | re.MULTILINE,
-        )
-        self.assertIsNotNone(call, "the wrapper must instantiate the extracted cell")
-        nets = call.group(1).split()
-        self.assertEqual(len(nets), len(core_pins))
-        mapping = dict(zip(core_pins, nets))
+        mapping = xcore_pin_map(self, self.text, "tmds_final_mux_extracted")
         self.assertEqual(
             mapping["vsubs"],
             "VSS",
@@ -387,20 +349,10 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual(mapping[pin], pin)
 
     def test_promoted_internal_nodes_stay_internal(self):
-        core_pins = re.search(
-            r"^\.SUBCKT\s+tmds_final_mux_extracted\s+(.*)$",
-            self.text,
-            re.IGNORECASE | re.MULTILINE,
-        ).group(1).split()
+        mapping = xcore_pin_map(self, self.text, "tmds_final_mux_extracted")
         wrapper = _wrapper_pins()
-        promoted = [p for p in core_pins if p not in wrapper and p != "vsubs"]
+        promoted = [p for p in mapping if p not in wrapper and p != "vsubs"]
         self.assertEqual(promoted, ["IBIAS", "SA", "SB", "TAIL", "TOP"])
-        call = re.search(
-            r"^xcore\s+(.*)\s+tmds_final_mux_extracted\s*$",
-            self.text,
-            re.IGNORECASE | re.MULTILINE,
-        )
-        mapping = dict(zip(core_pins, call.group(1).split()))
         for pin in promoted:
             # Same name, and not a wrapper port: a node of the wrapper.
             self.assertEqual(mapping[pin], pin)
@@ -418,22 +370,7 @@ class TestbenchProbeTests(unittest.TestCase):
         )
         self.assertEqual(probes, ["sa", "tail"])
 
-        text = DUT.read_text()
-        core_pins = re.search(
-            r"^\.SUBCKT\s+tmds_final_mux_extracted\s+(.*)$",
-            text,
-            re.IGNORECASE | re.MULTILINE,
-        ).group(1).split()
-        mapping = dict(
-            zip(
-                core_pins,
-                re.search(
-                    r"^xcore\s+(.*)\s+tmds_final_mux_extracted\s*$",
-                    text,
-                    re.IGNORECASE | re.MULTILINE,
-                ).group(1).split(),
-            )
-        )
+        mapping = xcore_pin_map(self, DUT.read_text(), "tmds_final_mux_extracted")
         wrapper = {p.lower() for p in _wrapper_pins()}
         nodes = {net.lower() for net in mapping.values()}
         for probe in probes:

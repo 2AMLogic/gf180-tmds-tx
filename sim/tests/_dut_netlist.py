@@ -1,22 +1,36 @@
-"""SPICE-card parsing and schematic-boundary helpers shared by the
-extracted-DUT test suites.
+"""SPICE-card parsing, schematic-boundary and translation-check helpers
+shared by the extracted-DUT test suites.
 
-`test_extracted_dut.py` and `test_pad_ring_assembly_dut.py` differ in which
-DUT (and which generator) they exercise; the instance-card regexes, the
-SPICE scalar parser, the repo-root resolution and the wrapper pin-order
-assertion they each carried as a private copy live here so a fix lands once
--- the same call the generator layer already made in
-`layout/scripts/_dut_translator_cli.py`.
+`test_extracted_dut.py`, `test_pad_ring_assembly_dut.py` and
+`test_tmds_final_mux_dut.py` differ in which DUT (and which generator) they
+exercise; the instance-card regexes, the SPICE scalar parser, the repo-root
+resolution, the wrapper pin-order assertion, and the regeneration, pin-map,
+topology-fold and device-binding checks they each carried as a private copy
+live here so a fix lands once -- the same call the generator layer already
+made in `layout/scripts/_dut_translator_cli.py`.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import sys
+from collections import defaultdict
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import ModuleType
 from unittest import TestCase
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / "layout" / "scripts"
+
+# The generators' shared CLI layer is where `sha256` and `--check` live; the
+# test modules put layout/scripts on sys.path only after importing this module.
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _dut_translator_cli import sha256  # noqa: E402
 
 #: The schematic-boundary netlist every extracted DUT is checked against:
 #: the ``cml_driver`` pin list it declares is the contract the post-layout
@@ -40,6 +54,12 @@ _D_RE = re.compile(
     re.IGNORECASE,
 )
 _UNITS = {"u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "m": 1e-3}
+
+#: The per-finger geometry every translated MOSFET must state explicitly.
+#: `klt extract --pdk` drops AS/AD/PS/PD and nfet_03v3 defaults them to zero
+#: -- i.e. no drain-junction capacitance on the outputs, the post-layout
+#: loading term an eye measurement most depends on.
+_JUNCTION_GEOMETRY_KEYS = ("as", "ad", "ps", "pd", "w", "l")
 
 
 def _logical_cards(path: Path) -> list[str]:
@@ -73,6 +93,152 @@ def _value(text: str) -> float:
     if text and text[-1] in _UNITS:
         return float(text[:-1]) * _UNITS[text[-1]]
     return float(text)
+
+
+def subckt_pins(text: str, name: str) -> list[str]:
+    """The pin list of the `.subckt <name>` definition in `text`."""
+    match = re.search(
+        rf"^\.subckt\s+{re.escape(name)}\s+(.*)$", text, re.IGNORECASE | re.MULTILINE
+    )
+    assert match is not None, f"no '.subckt {name}' definition in the deck"
+    return match.group(1).split()
+
+
+def xcore_pin_map(test: TestCase, text: str, inner_subckt: str) -> dict[str, str]:
+    """Assert the wrapper instantiates `inner_subckt` as `xcore` with one net
+    per pin; return the resulting `{pin: net}` map."""
+    core_pins = subckt_pins(text, inner_subckt)
+    call = re.search(
+        rf"^xcore\s+(.*)\s+{re.escape(inner_subckt)}\s*$",
+        text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    test.assertIsNotNone(call, f"the wrapper must instantiate {inner_subckt}")
+    nets = call.group(1).split()
+    test.assertEqual(len(nets), len(core_pins))
+    return dict(zip(core_pins, nets))
+
+
+def fold_mos_widths(
+    devices: Iterable[re.Match],
+    normalize_net: Callable[[str], str] = lambda net: net,
+) -> dict[tuple, float]:
+    """Sum W over fingers, keyed by (gate, {channel nodes}, L).
+
+    `normalize_net` maps each device terminal to the net the LVS reference
+    names it by: the identity for a schematic-equivalent extraction, the
+    hub-net strip for a parasitics extraction's per-terminal star nodes.
+    """
+    widths: dict[tuple, float] = defaultdict(float)
+    for match in devices:
+        params = _params(match.group("params"))
+        gate = normalize_net(match.group("g"))
+        channel = tuple(
+            sorted(normalize_net(n) for n in (match.group("d"), match.group("s")))
+        )
+        key = (gate, channel, round(_value(params["l"]), 12))
+        widths[key] += _value(params["w"])
+    return dict(widths)
+
+
+def assert_folded_widths_match_lvs_ref(
+    test: TestCase,
+    lvs_ref: Path,
+    folded: dict[tuple, float],
+    expected_names: set[str],
+    name_prefix: str = "",
+) -> None:
+    """Assert `folded` reproduces the `M`-cards of `lvs_ref` exactly.
+
+    The reference (klt lvs's plain-element form) must name exactly the
+    devices in `expected_names` -- an `M<name>` card keyed `name_prefix +
+    name` -- and each must appear in `folded` under its own (gate, {channel
+    nodes}, L) key at its total W, with no folded device left over.
+    """
+    reference = {}
+    for match in _cards(lvs_ref, _M_RE):
+        params = _params(match.group("params"))
+        reference[name_prefix + match.group("name")] = (
+            match.group("g"),
+            tuple(sorted((match.group("d"), match.group("s")))),
+            round(_value(params["l"]), 12),
+            _value(params["w"]),
+        )
+    test.assertEqual(set(reference), expected_names)
+    test.assertEqual(
+        len(folded),
+        len(reference),
+        f"expected {len(reference)} folded devices, got {sorted(folded)}",
+    )
+    for name, (gate, nodes, length, width) in reference.items():
+        with test.subTest(device=name):
+            test.assertIn((gate, nodes, length), folded)
+            test.assertAlmostEqual(folded[(gate, nodes, length)], width, places=12)
+
+
+def assert_terminals_and_params_preserved(
+    test: TestCase,
+    extracted: list[re.Match],
+    translated: list[re.Match],
+    strip_prefix: str = "",
+) -> None:
+    """Assert every extracted device reaches the DUT verbatim, by name.
+
+    Each extracted card must have a same-named translated card -- `strip_prefix`
+    removed from the translated name, for the generators that re-emit an
+    `M`-card as an `X`-card named `M<name>` -- carrying the same `(d, g, s, b)`
+    nets and the same parameter map; no two translated devices may share a
+    name.
+    """
+    by_name = {m.group("name").removeprefix(strip_prefix): m for m in translated}
+    test.assertEqual(len(by_name), len(translated))
+    for src in extracted:
+        dst = by_name[src.group("name")]
+        test.assertEqual(
+            (src.group("d"), src.group("g"), src.group("s"), src.group("b")),
+            (dst.group("d"), dst.group("g"), dst.group("s"), dst.group("b")),
+        )
+        test.assertEqual(_params(src.group("params")), _params(dst.group("params")))
+
+
+def assert_junction_geometry_present(
+    test: TestCase, devices: Iterable[re.Match]
+) -> None:
+    """Assert every device states its junction geometry (`_JUNCTION_GEOMETRY_KEYS`)
+    explicitly and positively."""
+    for match in devices:
+        params = _params(match.group("params"))
+        for key in _JUNCTION_GEOMETRY_KEYS:
+            test.assertIn(key, params, match.group(0))
+            test.assertGreater(_value(params[key]), 0.0, match.group(0))
+
+
+def assert_fresh_regeneration(
+    test: TestCase, gen: ModuleType, extracted: Path, dut: Path
+) -> None:
+    """Assert `dut` is exactly what `gen.translate` renders from `extracted`
+    today, so a hand edit to either file (or a re-extraction not followed by a
+    regeneration) fails here rather than silently in a simulation."""
+    rendered = gen.translate(
+        extracted.read_text(),
+        str(extracted.relative_to(REPO_ROOT)),
+        sha256(extracted),
+    )
+    script = Path(gen.__file__).resolve().relative_to(REPO_ROOT)
+    test.assertEqual(
+        dut.read_text(),
+        rendered,
+        f"{dut.relative_to(REPO_ROOT)} is stale or hand-edited; "
+        f"regenerate with python3 {script}",
+    )
+
+
+def assert_check_mode_passes(test: TestCase, gen: ModuleType) -> None:
+    """Assert `gen --check` exits 0: the committed DUT matches a fresh
+    regeneration, the same check `.github/scripts/lint.sh` runs."""
+    with io.StringIO() as sink, contextlib.redirect_stdout(sink):
+        status = gen.main(["--check"])
+    test.assertEqual(status, 0)
 
 
 def assert_wrapper_pin_order(

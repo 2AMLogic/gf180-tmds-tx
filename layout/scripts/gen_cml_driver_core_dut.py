@@ -79,12 +79,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from _dut_translator_cli import (  # noqa: F401 -- sha256 re-export consumed by sim/tests via attribute access
+from _dut_translator_cli import (
     TranslationError,
     bind_mos_card,
     ends_card,
     run_cli,
-    sha256,
     subckt_header,
 )
 

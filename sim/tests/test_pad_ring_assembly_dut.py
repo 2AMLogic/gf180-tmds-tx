@@ -24,8 +24,6 @@ substrate net is DC-tied internally rather than exposed as a wrapper pin.
 
 from __future__ import annotations
 
-import contextlib
-import io
 import re
 import sys
 import unittest
@@ -40,12 +38,18 @@ from _dut_netlist import (  # noqa: E402
     REPO_ROOT,
     SCRIPTS_DIR,
     _D_RE,
-    _M_RE,
     _X_RE,
     _cards,
     _params,
     _value,
+    assert_check_mode_passes,
+    assert_folded_widths_match_lvs_ref,
+    assert_fresh_regeneration,
+    assert_terminals_and_params_preserved,
     assert_wrapper_pin_order,
+    fold_mos_widths,
+    subckt_pins,
+    xcore_pin_map,
 )
 
 if str(SCRIPTS_DIR) not in sys.path:
@@ -62,23 +66,10 @@ class RegenerationTests(unittest.TestCase):
     """The committed DUT is exactly what the generator produces today."""
 
     def test_committed_dut_matches_fresh_regeneration(self):
-        rendered = gen.translate(
-            EXTRACTED.read_text(),
-            str(EXTRACTED.relative_to(REPO_ROOT)),
-            gen.sha256(EXTRACTED),
-        )
-        self.assertEqual(
-            DUT.read_text(),
-            rendered,
-            "layout/sim/gf180_tmds_pad_ring_assembly_dut.spice is stale or "
-            "hand-edited; regenerate with "
-            "python3 layout/scripts/gen_pad_ring_assembly_dut.py",
-        )
+        assert_fresh_regeneration(self, gen, EXTRACTED, DUT)
 
     def test_check_mode_agrees(self):
-        with io.StringIO() as sink, contextlib.redirect_stdout(sink):
-            status = gen.main(["--check"])
-        self.assertEqual(status, 0)
+        assert_check_mode_passes(self, gen)
 
     def test_unknown_x_model_is_an_error(self):
         text = EXTRACTED.read_text().replace(
@@ -194,22 +185,21 @@ class ModelBindingTests(unittest.TestCase):
             )
 
     def test_nfet_terminals_and_parameters_are_carried_over_verbatim(self):
-        by_name = {
-            m.group("name"): m for m in self.translated_x if m.group("name") != "core"
-        }
+        assert_terminals_and_params_preserved(
+            self,
+            self.extracted_x,
+            [m for m in self.translated_x if m.group("name") != "core"],
+        )
+        # The deck writes L/W/AS on the card and AD/PS/PD on a `+`
+        # continuation line, so a non-folding parser silently drops the
+        # second half of every device's parameters -- assert the folded
+        # set itself, not just that the two sides agree.
         for src in self.extracted_x:
-            dst = by_name[src.group("name")]
             self.assertEqual(
-                (src.group("d"), src.group("g"), src.group("s"), src.group("b")),
-                (dst.group("d"), dst.group("g"), dst.group("s"), dst.group("b")),
+                sorted(_params(src.group("params"))),
+                ["ad", "as", "l", "pd", "ps", "w"],
+                src.group(0),
             )
-            src_params = _params(src.group("params"))
-            self.assertEqual(src_params, _params(dst.group("params")))
-            # The deck writes L/W/AS on the card and AD/PS/PD on a `+`
-            # continuation line, so a non-folding parser silently drops the
-            # second half of every device's parameters -- assert the folded
-            # set itself, not just that the two sides agree.
-            self.assertEqual(sorted(src_params), ["ad", "as", "l", "pd", "ps", "w"])
 
 
 class WrapperTests(unittest.TestCase):
@@ -227,28 +217,16 @@ class WrapperTests(unittest.TestCase):
         )
 
     def test_core_instantiation_connects_every_pin_by_the_same_name(self):
-        core_pins = re.search(
-            r"^\.SUBCKT\s+gf180_tmds_pad_ring_assembly\s+(.*)$",
-            self.text,
-            re.MULTILINE,
-        ).group(1).split()
-        call = re.search(
-            r"^xcore\s+(.*)\s+gf180_tmds_pad_ring_assembly\s*$", self.text, re.MULTILINE
-        )
-        self.assertIsNotNone(call, "the wrapper must instantiate the extracted cell")
-        nets = call.group(1).split()
-        self.assertEqual(nets, core_pins)
+        mapping = xcore_pin_map(self, self.text, "gf180_tmds_pad_ring_assembly")
+        for pin, net in mapping.items():
+            self.assertEqual(net, pin)
         # No leg is transposed (OUTP/OUTN or INP/INN swapped would still
         # converge and still look plausible).
         for pin in ("OUTP", "OUTN", "INP", "INN", "IBIAS", "VSS", "TAIL"):
-            self.assertIn(pin, core_pins)
+            self.assertIn(pin, mapping)
 
     def test_no_vsubs_pin_is_exposed(self):
-        core_pins = re.search(
-            r"^\.SUBCKT\s+gf180_tmds_pad_ring_assembly\s+(.*)$",
-            self.text,
-            re.MULTILINE,
-        ).group(1).split()
+        core_pins = subckt_pins(self.text, "gf180_tmds_pad_ring_assembly")
         self.assertNotIn("vsubs", [p.lower() for p in core_pins])
 
     def test_substrate_net_is_dc_tied_internally(self):
@@ -285,6 +263,7 @@ class TopologyFoldTests(unittest.TestCase):
     def setUp(self):
         self.nfets = [m for m in _cards(DUT, _X_RE) if m.group("name") != "core"]
         self.diodes = _cards(DUT, _D_RE)
+        self.folded = fold_mos_widths(self.nfets, normalize_net=_hub)
 
     def test_every_nfet_terminal_uses_the_per_finger_star_node_form(self):
         # Asserted once, up front, so every other test in this class can
@@ -295,57 +274,20 @@ class TopologyFoldTests(unittest.TestCase):
         for terminal in ("d", "g", "s", "b"):
             self.assertRegex(sample.group(terminal), r"__t\d+$", sample.group(0))
 
-    def _folded_widths(self) -> dict[tuple, float]:
-        widths: dict[tuple, float] = defaultdict(float)
-        for match in self.nfets:
-            params = _params(match.group("params"))
-            key = (
-                _hub(match.group("g")),
-                tuple(sorted((_hub(match.group("d")), _hub(match.group("s"))))),
-                round(_value(params["l"]), 12),
-            )
-            widths[key] += _value(params["w"])
-        return dict(widths)
-
     def test_folded_nfet_widths_match_the_lvs_reference(self):
-        # The LVS reference is written in klt lvs's schematic-equivalent
-        # plain-element form (M-cards naming the bare 'nfet' class), not the
-        # X-card/nfet_03v3 form the extraction and this DUT use.
-        reference = {}
-        for match in _cards(LVS_REF, _M_RE):
-            params = _params(match.group("params"))
-            reference[match.group("name")] = (
-                match.group("g"),
-                tuple(sorted((match.group("d"), match.group("s")))),
-                round(_value(params["l"]), 12),
-                _value(params["w"]),
-            )
         # The four driver devices this assembly's LVS reference carries
         # (same four as cml_driver_core.ref.spice): M1/M2 W=128u L=0.28u,
         # MT W=400u L=0.5u, MB W=20u L=0.5u.
-        self.assertEqual(set(reference), {"1", "2", "T", "B"})
-
-        folded = self._folded_widths()
-        self.assertEqual(
-            len(folded), 4, f"expected 4 folded devices, got {sorted(folded)}"
-        )
-        for name, (gate, nodes, length, width) in reference.items():
-            with self.subTest(device=name):
-                self.assertIn((gate, nodes, length), folded)
-                self.assertAlmostEqual(
-                    folded[(gate, nodes, length)], width, places=12
-                )
+        assert_folded_widths_match_lvs_ref(self, LVS_REF, self.folded, {"1", "2", "T", "B"})
 
     def test_differential_pair_is_balanced(self):
-        folded = self._folded_widths()
-        m1 = folded[("INP", tuple(sorted(("OUTP", "TAIL"))), 0.28e-6)]
-        m2 = folded[("INN", tuple(sorted(("OUTN", "TAIL"))), 0.28e-6)]
+        m1 = self.folded[("INP", tuple(sorted(("OUTP", "TAIL"))), 0.28e-6)]
+        m2 = self.folded[("INN", tuple(sorted(("OUTN", "TAIL"))), 0.28e-6)]
         self.assertAlmostEqual(m1, m2, places=12)
 
     def test_bias_mirror_ratio_is_one_to_twenty(self):
-        folded = self._folded_widths()
-        tail = folded[("IBIAS", tuple(sorted(("TAIL", "VSS"))), 0.5e-6)]
-        mirror = folded[("IBIAS", tuple(sorted(("IBIAS", "VSS"))), 0.5e-6)]
+        tail = self.folded[("IBIAS", tuple(sorted(("TAIL", "VSS"))), 0.5e-6)]
+        mirror = self.folded[("IBIAS", tuple(sorted(("IBIAS", "VSS"))), 0.5e-6)]
         self.assertAlmostEqual(tail / mirror, 20.0, places=9)
 
     def test_every_nfet_body_is_the_vss_star(self):
@@ -390,12 +332,8 @@ class TopologyFoldTests(unittest.TestCase):
         return {net: tuple(v) for net, v in totals.items()}
 
     def test_folded_diode_geometry_matches_the_lvs_reference(self):
-        d_re = re.compile(
-            r"^D(?P<name>\S+)\s+(?P<a>\S+)\s+(?P<c>\S+)\s+(?P<model>\S+)\s*(?P<params>.*)$",
-            re.IGNORECASE,
-        )
         reference = {}
-        for match in _cards(LVS_REF, d_re):
+        for match in _cards(LVS_REF, _D_RE):
             model = match.group("model")
             a, c = match.group("a"), match.group("c")
             if model == "diode_nd2ps_06v0":

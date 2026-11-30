@@ -26,12 +26,8 @@ against the two files it must agree with:
 
 from __future__ import annotations
 
-import contextlib
-import io
-import re
 import sys
 import unittest
-from collections import defaultdict
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -44,9 +40,14 @@ from _dut_netlist import (  # noqa: E402
     _M_RE,
     _X_RE,
     _cards,
-    _params,
-    _value,
+    assert_check_mode_passes,
+    assert_folded_widths_match_lvs_ref,
+    assert_fresh_regeneration,
+    assert_junction_geometry_present,
+    assert_terminals_and_params_preserved,
     assert_wrapper_pin_order,
+    fold_mos_widths,
+    xcore_pin_map,
 )
 
 if str(SCRIPTS_DIR) not in sys.path:
@@ -63,22 +64,10 @@ class RegenerationTests(unittest.TestCase):
     """The committed DUT is exactly what the generator produces today."""
 
     def test_committed_dut_matches_fresh_regeneration(self):
-        rendered = gen.translate(
-            EXTRACTED.read_text(),
-            str(EXTRACTED.relative_to(REPO_ROOT)),
-            gen.sha256(EXTRACTED),
-        )
-        self.assertEqual(
-            DUT.read_text(),
-            rendered,
-            "layout/sim/cml_driver_core_dut.spice is stale or hand-edited; "
-            "regenerate with python3 layout/scripts/gen_cml_driver_core_dut.py",
-        )
+        assert_fresh_regeneration(self, gen, EXTRACTED, DUT)
 
     def test_check_mode_agrees(self):
-        with io.StringIO() as sink, contextlib.redirect_stdout(sink):
-            status = gen.main(["--check"])
-        self.assertEqual(status, 0)
+        assert_check_mode_passes(self, gen)
 
     def test_unknown_device_class_is_an_error(self):
         text = EXTRACTED.read_text().replace(" nfet L=0.5U", " pfet L=0.5U", 1)
@@ -124,31 +113,17 @@ class ModelBindingTests(unittest.TestCase):
             self.assertEqual(match.group("model"), "nfet_03v3")
 
     def test_terminals_and_parameters_are_carried_over_verbatim(self):
-        by_name = {
-            m.group("name").lstrip("M"): m
-            for m in self.translated
-            if m.group("name") != "core"
-        }
-        for src in self.extracted:
-            dst = by_name[src.group("name")]
-            self.assertEqual(
-                (src.group("d"), src.group("g"), src.group("s"), src.group("b")),
-                (dst.group("d"), dst.group("g"), dst.group("s"), dst.group("b")),
-            )
-            self.assertEqual(_params(src.group("params")), _params(dst.group("params")))
+        assert_terminals_and_params_preserved(
+            self,
+            self.extracted,
+            [m for m in self.translated if m.group("name") != "core"],
+            strip_prefix="M",
+        )
 
     def test_junction_geometry_is_present_on_every_device(self):
-        # `klt extract --pdk` drops AS/AD/PS/PD and nfet_03v3 defaults them to
-        # zero -- i.e. no drain-junction capacitance on OUTP/OUTN, the one
-        # post-layout loading term this cell's eye measurement most depends
-        # on. This asserts the AS/AD/PS/PD-bearing form is what we simulate.
-        for match in self.translated:
-            if match.group("name") == "core":
-                continue
-            params = _params(match.group("params"))
-            for key in ("as", "ad", "ps", "pd", "w", "l"):
-                self.assertIn(key, params, match.group(0))
-                self.assertGreater(_value(params[key]), 0.0, match.group(0))
+        assert_junction_geometry_present(
+            self, [m for m in self.translated if m.group("name") != "core"]
+        )
 
 
 class WrapperTests(unittest.TestCase):
@@ -166,14 +141,7 @@ class WrapperTests(unittest.TestCase):
         )
 
     def test_core_instantiation_ties_the_body_net_to_vss(self):
-        core_pins = re.search(
-            r"^\.SUBCKT\s+cml_driver_core\s+(.*)$", self.text, re.MULTILINE
-        ).group(1).split()
-        call = re.search(r"^xcore\s+(.*)\s+cml_driver_core\s*$", self.text, re.MULTILINE)
-        self.assertIsNotNone(call, "the wrapper must instantiate cml_driver_core")
-        nets = call.group(1).split()
-        self.assertEqual(len(nets), len(core_pins))
-        mapping = dict(zip(core_pins, nets))
+        mapping = xcore_pin_map(self, self.text, "cml_driver_core")
         self.assertEqual(
             mapping["vsubs"],
             "VSS",
@@ -196,55 +164,23 @@ class TopologyFoldTests(unittest.TestCase):
 
     def setUp(self):
         self.devices = [m for m in _cards(DUT, _X_RE) if m.group("name") != "core"]
-
-    def _folded(self) -> dict[tuple, float]:
-        """Sum W over fingers, keyed by (gate, {channel nodes}, L)."""
-        widths: dict[tuple, float] = defaultdict(float)
-        for match in self.devices:
-            params = _params(match.group("params"))
-            key = (
-                match.group("g"),
-                tuple(sorted((match.group("d"), match.group("s")))),
-                round(_value(params["l"]), 12),
-            )
-            widths[key] += _value(params["w"])
-        return dict(widths)
+        self.folded = fold_mos_widths(self.devices)
 
     def test_folded_widths_match_the_lvs_reference(self):
-        reference = {}
-        for match in _cards(LVS_REF, _M_RE):
-            params = _params(match.group("params"))
-            reference["M" + match.group("name")] = (
-                match.group("g"),
-                tuple(sorted((match.group("d"), match.group("s")))),
-                round(_value(params["l"]), 12),
-                _value(params["w"]),
-            )
         # The four devices the layout was signed off against (issue #22):
         # M1/M2 W=128u L=0.28u, MT W=400u L=0.5u, MB W=20u L=0.5u.
-        self.assertEqual(set(reference), {"M1", "M2", "MT", "MB"})
-
-        folded = self._folded()
-        self.assertEqual(
-            len(folded), 4, f"expected 4 folded devices, got {sorted(folded)}"
+        assert_folded_widths_match_lvs_ref(
+            self, LVS_REF, self.folded, {"M1", "M2", "MT", "MB"}, name_prefix="M"
         )
-        for name, (gate, nodes, length, width) in reference.items():
-            with self.subTest(device=name):
-                self.assertIn((gate, nodes, length), folded)
-                self.assertAlmostEqual(
-                    folded[(gate, nodes, length)], width, places=12
-                )
 
     def test_differential_pair_is_balanced(self):
-        folded = self._folded()
-        m1 = folded[("INP", tuple(sorted(("OUTP", "TAIL"))), 0.28e-6)]
-        m2 = folded[("INN", tuple(sorted(("OUTN", "TAIL"))), 0.28e-6)]
+        m1 = self.folded[("INP", tuple(sorted(("OUTP", "TAIL"))), 0.28e-6)]
+        m2 = self.folded[("INN", tuple(sorted(("OUTN", "TAIL"))), 0.28e-6)]
         self.assertAlmostEqual(m1, m2, places=12)
 
     def test_bias_mirror_ratio_is_one_to_twenty(self):
-        folded = self._folded()
-        tail = folded[("IBIAS", tuple(sorted(("TAIL", "VSS"))), 0.5e-6)]
-        mirror = folded[("IBIAS", tuple(sorted(("IBIAS", "VSS"))), 0.5e-6)]
+        tail = self.folded[("IBIAS", tuple(sorted(("TAIL", "VSS"))), 0.5e-6)]
+        mirror = self.folded[("IBIAS", tuple(sorted(("IBIAS", "VSS"))), 0.5e-6)]
         self.assertAlmostEqual(tail / mirror, 20.0, places=9)
 
     def test_every_device_body_is_the_deck_synthesized_net(self):
