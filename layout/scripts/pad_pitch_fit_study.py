@@ -84,8 +84,8 @@ except ModuleNotFoundError:  # pragma: no cover
 # ---------------------------------------------------------------------------
 from gf180_layers import DBU, layer_cache
 
-# Shared drawing helpers, fold arithmetic and pad/strap constants (issues
-# #262, #413).
+# Shared drawing helpers, fold/slot-fit arithmetic and pad/strap constants
+# (issues #262, #413, #445).
 from pad_ring_cells import (
     DEFAULT_BUS_WIDTH_UM,
     DVDD_BAND,
@@ -101,9 +101,10 @@ from pad_ring_cells import (
     _draw_production_pad,
     _draw_ring_strap,
     _draw_substrate_tap,
-    _row_pitch,
     _row_span,
+    _struct_width_um,
     clamp_rows,
+    require_fits_pad_pitch,
 )
 
 
@@ -125,9 +126,8 @@ def fit_report(n_fingers: int, bus_width: float = DEFAULT_BUS_WIDTH_UM) -> dict[
     given clamp size costs in x (against DR-0011's 350 um pitch) and in y
     (against its 75 um ring depth), folded and unfolded."""
     rows = clamp_rows(n_fingers)
-    array_x = _row_span(max(rows))
     array_y = _array_height(rows, bus_width)
-    struct_x = array_x + PAD_VIA_GAP_UM + PAD_SIDE / 2
+    struct_x = _struct_width_um(n_fingers)
     unfolded_x = _row_span(n_fingers) + PAD_VIA_GAP_UM + PAD_SIDE / 2
     plate_y0 = PAD_STRUCT_OY_UM + array_y / 2 - PAD_SIDE / 2
     plate_y1 = plate_y0 + PAD_SIDE
@@ -158,12 +158,9 @@ def build(
     bus_width: float = DEFAULT_BUS_WIDTH_UM,
 ) -> tuple[db.Layout, dict[str, object]]:
     report = fit_report(n_fingers, bus_width)
-    if not report["fits_pitch"]:
-        raise ValueError(
-            f"a {n_fingers}-finger clamp needs {report['struct_width_um']} um of x, which does not fit "
-            f"DR-0011's ratified {PAD_PITCH_UM:.0f} um pad pitch even folded at "
-            f"MAX_FINGERS_PER_ROW={MAX_FINGERS_PER_ROW}. DR-0011 is ratified: widen the fold, not the pitch."
-        )
+    # Raises the shared DR-0011 pitch-fit ValueError before the klayout.db
+    # guard, so the hard error is raised even where klayout.db is absent.
+    require_fits_pad_pitch(n_fingers)
 
     if db is None:  # pragma: no cover -- environment-dependent
         raise RuntimeError(

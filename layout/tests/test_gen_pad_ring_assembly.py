@@ -17,14 +17,14 @@ duplicate that weakly.
 
 What DRC/LVS cannot catch is the *arithmetic that decides whether a clamp
 structure is drawn at all* -- the row fold (`clamp_rows`) and the
-slot-fit/hard-error guard (`_struct_width_um`, scope item 4 of issue #149:
-"raise a hard error rather than overrunning the slot if a requested clamp
-size cannot be folded to fit"). A silently-wrong fold would produce a tile
-that is DRC-clean and *still* wrong -- two adjacent pad structures could
-overlap, or a structure could overrun its 350 um slot, in a way no
-per-shape DRC rule flags. These tests pin that arithmetic, which has a single
-definition in `pad_pitch_fit_study.py` (issue #143's already-verified
-version) that this module imports rather than copies (issue #242).
+slot-fit/hard-error guard (`_struct_width_um` / `require_fits_pad_pitch`,
+scope item 4 of issue #149: "raise a hard error rather than overrunning the
+slot if a requested clamp size cannot be folded to fit"). A silently-wrong
+fold would produce a tile that is DRC-clean and *still* wrong -- two adjacent
+pad structures could overlap, or a structure could overrun its 350 um slot,
+in a way no per-shape DRC rule flags. These tests pin that arithmetic, which
+has a single definition in `pad_ring_cells.py` that both generators import
+rather than copy (issues #242/#262/#350/#445).
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "layout" / "scripts"))
@@ -124,12 +125,15 @@ class ClampRowsTest(unittest.TestCase):
             self.assertEqual(len(gen.clamp_rows(n)), expected, n)
 
     def test_fold_is_the_study_s_single_implementation(self):
-        """Issues #242/#262/#350: the fold, its constants and the ratified
-        DR-0011 slot numbers are imported from pad_ring_cells.py, not
-        copied, so they cannot drift apart."""
+        """Issues #242/#262/#350/#445: the fold, its constants, the slot-fit
+        arithmetic and the ratified DR-0011 slot numbers are imported from
+        pad_ring_cells.py, not copied, so they cannot drift apart."""
         self.assertIs(gen.clamp_rows, study.clamp_rows)
         self.assertIs(gen.clamp_rows, cells.clamp_rows)
         for name in ("_draw_ring_strap", "_draw_substrate_tap", "_draw_production_pad"):
+            self.assertIs(getattr(gen, name), getattr(cells, name), name)
+            self.assertIs(getattr(study, name), getattr(cells, name), name)
+        for name in ("_struct_width_um", "require_fits_pad_pitch"):
             self.assertIs(getattr(gen, name), getattr(cells, name), name)
             self.assertIs(getattr(study, name), getattr(cells, name), name)
         self.assertEqual(gen.MAX_FINGERS_PER_ROW, study.MAX_FINGERS_PER_ROW)
@@ -182,37 +186,21 @@ class SharedClampArrayTest(unittest.TestCase):
                 )
 
 
-class StructWidthTest(unittest.TestCase):
-    def test_as_drawn_clamp_matches_the_committed_65_4um_reading(self):
-        # design/esd-capacitance-budget.md §10.2's own committed table.
-        self.assertEqual(gen._struct_width_um(gen.N_FINGERS), 65.4)
-
-    def test_agrees_with_pad_pitch_fit_studys_fit_report(self):
-        for n in (gen.N_FINGERS,) + HBM_WINDOW_FINGERS:
-            self.assertAlmostEqual(
-                gen._struct_width_um(n), float(study.fit_report(n)["struct_width_um"])
-            )
-
-    def test_whole_hbm_window_still_fits_the_ratified_pitch(self):
-        for n in HBM_WINDOW_FINGERS:
-            self.assertLessEqual(gen._struct_width_um(n), gen.PAD_PITCH_UM, n)
-
-    def test_default_bus_width_reproduces_gen_pad_v2s_own_row_pitch(self):
-        self.assertAlmostEqual(gen._row_pitch(gen.DEFAULT_BUS_WIDTH_UM), 1.6)
-        self.assertAlmostEqual(gen.DEFAULT_BUS_WIDTH_UM, 0.48)
-
-
 class HardErrorGuardTest(unittest.TestCase):
     """Scope item 4: raise a hard error rather than silently overrunning the
     slot if a requested clamp size cannot be folded to fit -- DR-0011 is
     ratified, the fold widens (MAX_FINGERS_PER_ROW), never the pitch.
 
     `MAX_FINGERS_PER_ROW=120` already keeps every point up through the full
-    HBM-sizing window inside the 350um pitch (see StructWidthTest above), so
-    the guard cannot be exercised through `n_fingers` alone at the ratified
-    fold cap -- it is exercised here by widening the per-row cap instead,
-    which is exactly the "single row overruns the pitch" condition the
-    guard exists to catch.
+    HBM-sizing window inside the 350um pitch (`FitReportTest`,
+    test_pad_pitch_fit_study.py), so the guard cannot be exercised through
+    `n_fingers` alone at the ratified fold cap -- it is exercised here by
+    widening the per-row cap instead, which is exactly the "single row
+    overruns the pitch" condition the guard exists to catch.
+
+    Both `build()`s check the pitch *before* their `klayout.db` guard, so the
+    `ValueError` is what this KLayout-free run sees; `db` is pinned to None
+    so that ordering -- not the environment -- is what the test asserts.
     """
 
     def setUp(self):
@@ -223,14 +211,14 @@ class HardErrorGuardTest(unittest.TestCase):
     def tearDown(self):
         cells.MAX_FINGERS_PER_ROW = self._orig_max
 
-    def test_no_hard_error_within_the_hbm_window(self):
-        for n in (gen.N_FINGERS,) + HBM_WINDOW_FINGERS:
-            self.assertLessEqual(gen._struct_width_um(n), gen.PAD_PITCH_UM)
-
-    def test_struct_width_exceeds_pitch_once_a_single_row_is_forced_too_wide(self):
+    def test_build_raises_value_error_once_a_single_row_is_forced_too_wide(self):
         cells.MAX_FINGERS_PER_ROW = 1000
-        width = gen._struct_width_um(500)
-        self.assertGreater(width, gen.PAD_PITCH_UM)
+        with mock.patch.object(gen, "db", None):
+            with self.assertRaises(ValueError, msg="gen.build"):
+                gen.build("unused.gds", n_fingers=500)
+        with mock.patch.object(study, "db", None):
+            with self.assertRaises(ValueError, msg="study.build"):
+                study.build(n_fingers=500)
 
 
 class VddClampGeometryTest(unittest.TestCase):
