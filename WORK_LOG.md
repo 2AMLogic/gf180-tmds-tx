@@ -12,6 +12,8 @@ selected.
 
 ### 2026-11-30
 
+- **PR #447**: refactor: single-source pad-structure width and DR-0011 pitch guard in pad_ring_cells
+- **Issue #445** (closed): Consolidate pad-structure width, DR-0011 pitch guard, and StructWidthTest into pad_ring_cells
 - **PR #438**: chore(loom): resync installed Loom to v0.20.59
 - **PR #443**: refactor: share extracted-DUT test assertions via _dut_netlist helpers
 - **Issue #441** (closed): Consolidate duplicated regeneration, wrapper, and topology-fold helpers across extracted-DUT tests
