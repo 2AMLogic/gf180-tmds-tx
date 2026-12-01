@@ -12,15 +12,17 @@ than no table at all.
 from __future__ import annotations
 
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 SIM_DIR = Path(__file__).resolve().parents[1]
-if str(SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
 import compare_records as cmp_mod  # noqa: E402
+from _harness_fixtures import make_temp_dir  # noqa: E402
 
 RECORD_TEMPLATE = """# Record {rid}
 
@@ -50,9 +52,7 @@ def _record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> Path:
 
 class ParseTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        self.addCleanup(self.tmp.cleanup)
+        self.dir = make_temp_dir(self)
 
     def test_parses_measurements_corners_and_verdicts(self):
         path = _record(
@@ -95,9 +95,7 @@ class ParseTests(unittest.TestCase):
 
 class CompareTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        self.addCleanup(self.tmp.cleanup)
+        self.dir = make_temp_dir(self)
         self.a = _record(
             self.dir / "a.md",
             "20260101-000000-abcdef1",

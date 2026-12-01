@@ -14,15 +14,18 @@ register cleanup on the calling case's own ``addCleanup``.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
-import shutil
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 if str(SIM_DIR) not in sys.path:
@@ -35,6 +38,18 @@ from harness import testbench as tb_mod  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
 
 RUN_MC_PATH = SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
+
+
+def make_temp_dir(case: unittest.TestCase) -> Path:
+    """A fresh temporary directory, removed on the calling case's cleanup.
+
+    Registered on ``case``'s own ``addCleanup``, so the directory outlives
+    the call and is gone before the next case starts. Tests needing two
+    fixtures in one method simply call this twice.
+    """
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    return Path(tmp.name)
 
 
 def load_testbench(
@@ -51,9 +66,7 @@ def load_testbench(
     test's own cleanup. Tests needing two fixtures in one method simply call
     this twice; each call gets its own directory.
     """
-    tmp = tempfile.mkdtemp()
-    case.addCleanup(shutil.rmtree, tmp, True)
-    directory = Path(tmp) / "exp" / "testbench"
+    directory = make_temp_dir(case) / "exp" / "testbench"
     directory.mkdir(parents=True)
     (directory / "frag.spice").write_text(netlist_body)
     (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
@@ -111,9 +124,7 @@ def init_git_repo(
     (checked, text mode). Seeding the tree and committing is the caller's
     job -- each suite commits a different shape of fixture.
     """
-    tmp = tempfile.TemporaryDirectory()
-    case.addCleanup(tmp.cleanup)
-    root = Path(tmp.name)
+    root = make_temp_dir(case)
 
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -129,6 +140,26 @@ def init_git_repo(
     git("config", "user.email", "test@example.invalid")
     git("config", "user.name", "test")
     return root, git
+
+
+def run_cli(
+    main_fn: Callable[[list[str]], int],
+    argv: Iterable[str] = (),
+    env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """Run a harness ``main(argv)`` with stdout captured.
+
+    Returns ``(exit_code, captured_stdout)``. ``env``, when given, is
+    layered over ``os.environ`` for the duration of the call only -- a key
+    mapped to ``""`` masks the ambient value without removing it.
+    """
+    buffer = io.StringIO()
+    patched = (
+        mock.patch.dict(os.environ, env) if env is not None else contextlib.nullcontext()
+    )
+    with patched, contextlib.redirect_stdout(buffer):
+        code = main_fn(list(argv))
+    return code, buffer.getvalue()
 
 
 def options_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:

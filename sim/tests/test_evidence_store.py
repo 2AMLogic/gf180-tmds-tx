@@ -14,9 +14,7 @@ import json
 import os
 import shutil
 import stat
-import subprocess
 import sys
-import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -25,8 +23,8 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness_fixtures import load_run_mc  # noqa: E402
-from harness import evidence_lint, evidence_store, pdk as pdk_mod, report  # noqa: E402
+from _harness_fixtures import init_git_repo, load_run_mc  # noqa: E402
+from harness import evidence_lint, evidence_store, pdk as pdk_mod  # noqa: E402
 from test_evidence_lint import RECORD_ID, valid_record, write_experiment  # noqa: E402
 
 FAKE_KLT = textwrap.dedent(
@@ -59,10 +57,7 @@ FAKE_KLT = textwrap.dedent(
 
 class StoreCase(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
-        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.root, self.git = init_git_repo(self)
         (self.root / ".gitignore").write_text("sim/.work/\n")
         self.klt = self.root / "fake-klt"
         self.klt.write_text(FAKE_KLT)
@@ -82,6 +77,15 @@ class StoreCase(unittest.TestCase):
         return evidence_store.store_run(
             "bench", RECORD_ID, self.stage, self.root, klt=str(self.klt)
         )
+
+    def lint_experiment(self, slug: str) -> list:
+        """Stage the tree and lint ``sim/<slug>/`` through the manifest-backed form."""
+        self.git("add", "-A")
+        paths, _ = evidence_lint.list_evidence_paths(self.root)
+        experiments = evidence_lint.collect_experiments(
+            [p for p in paths if p.startswith(f"sim/{slug}/")]
+        )
+        return evidence_lint.check_experiments(self.root, experiments)
 
 
 class StoreRunTests(StoreCase):
@@ -151,12 +155,7 @@ class ManifestBackedLintTests(StoreCase):
 
     def lint(self, text=None, logs=()):
         write_experiment(self.root, slug="bench", text=text, logs=logs)
-        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
-        paths, _ = evidence_lint.list_evidence_paths(self.root)
-        experiments = evidence_lint.collect_experiments(
-            [p for p in paths if p.startswith("sim/bench/")]
-        )
-        return evidence_lint.check_experiments(self.root, experiments)
+        return self.lint_experiment("bench")
 
     def record_citing(self, rel: str, **overrides) -> str:
         return valid_record(Links=f"Stored evidence manifest: `{rel}`", **overrides)
@@ -224,11 +223,7 @@ class RunMcEvidencePathTests(StoreCase):
     def setUp(self):
         super().setUp()
         # git_provenance() needs a HEAD to mint a conforming record id.
-        subprocess.run(
-            ["git", "-c", "user.email=fleet@example.invalid",
-             "-c", "user.name=fleet", "commit", "--allow-empty", "-m", "init"],
-            cwd=self.root, check=True, capture_output=True,
-        )
+        self.git("commit", "--allow-empty", "-m", "init")
         self.run_mc = load_run_mc("cml_driver_mismatch_run_mc")
         # Re-point the bench at the throwaway repo root: repo root, records,
         # snapshots and stage root all live in the fake tree, so the real
@@ -305,25 +300,18 @@ class RunMcEvidencePathTests(StoreCase):
     def _stage(self, record_id: str) -> Path:
         return evidence_store.stage_dir(self.BENCH, record_id)
 
-    def _lint_bench(self) -> list:
-        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
-        paths, _ = evidence_lint.list_evidence_paths(self.root)
-        experiments = evidence_lint.collect_experiments(
-            [p for p in paths if p.startswith(f"sim/{self.BENCH}/")]
-        )
-        return evidence_lint.check_experiments(self.root, experiments)
-
-    def _assert_nothing_written(self):
+    def _assert_nothing_written(self, *, expect_staged: bool = False):
         self.assertFalse((self.root / "manifests").exists())
         for kind in ("records", "corners", "netlist-snapshots"):
             self.assertFalse(
                 (self.root / "sim" / self.BENCH / kind).exists(), kind
             )
-        # Nothing staged for this bench either (StoreCase's own fixture
-        # stage for a different bench pre-exists by design).
-        self.assertFalse(
-            (self.root / "sim" / ".work" / ".stage" / self.BENCH).exists()
-        )
+        if not expect_staged:
+            # Nothing staged for this bench either (StoreCase's own fixture
+            # stage for a different bench pre-exists by design).
+            self.assertFalse(
+                (self.root / "sim" / ".work" / ".stage" / self.BENCH).exists()
+            )
 
     # -- the evidence path --------------------------------------------
 
@@ -381,7 +369,7 @@ class RunMcEvidencePathTests(StoreCase):
         fields, _ = evidence_lint.parse_fields(text)
         self.assertEqual(evidence_lint._cited_manifest(fields), rel)
         self.assertIn("## Stored evidence", text)
-        self.assertEqual(self._lint_bench(), [])
+        self.assertEqual(self.lint_experiment(self.BENCH), [])
 
     def test_no_write_runs_the_sweep_and_writes_nothing(self):
         rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
@@ -401,11 +389,7 @@ class RunMcEvidencePathTests(StoreCase):
         rc = self.run_mc.main(["--n-samples", "2"])
         self.assertEqual(rc, 3)
         self.assertGreater(self.sweep_calls, 0)  # the sweep ran; the store failed
-        self.assertFalse((self.root / "manifests").exists())
-        for kind in ("records", "corners", "netlist-snapshots"):
-            self.assertFalse(
-                (self.root / "sim" / self.BENCH / kind).exists(), kind
-            )
+        self._assert_nothing_written(expect_staged=True)
         # Staged bytes survive for diagnosis; nothing was committed.
         bench_stage = self.root / "sim" / ".work" / ".stage" / self.BENCH
         record_ids = [p.name for p in bench_stage.iterdir() if p.is_dir()]
@@ -416,11 +400,9 @@ class RunMcEvidencePathTests(StoreCase):
 
 class AppendOnlyManifestTests(StoreCase):
     def test_manifest_edit_is_flagged(self):
-        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         rel = self.store()["manifest"]
-        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
-        subprocess.run(["git", "commit", "-qm", "base"], cwd=self.root, check=True, env=env)
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "base")
         self.assertEqual(evidence_lint.check_append_only(self.root, "HEAD"), ([], None))
         (self.root / rel).write_text("{}")
         problems, skip = evidence_lint.check_append_only(self.root, "HEAD")
