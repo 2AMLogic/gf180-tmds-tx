@@ -10,6 +10,11 @@ selected.
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 
+### 2026-12-01
+
+- **PR #450**: refactor: share temp-dir, git-repo and CLI-runner fixtures across sim/tests
+- **Issue #449** (closed): Consolidate remaining git-repo, temp-dir, and CLI test scaffolding into sim/tests/_harness_fixtures.py
+
 ### 2026-11-30
 
 - **PR #447**: refactor: single-source pad-structure width and DR-0011 pitch guard in pad_ring_cells
