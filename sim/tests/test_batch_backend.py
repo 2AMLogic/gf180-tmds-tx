@@ -15,7 +15,6 @@ import json
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -29,8 +28,9 @@ for _dir in (SIM_DIR, TESTS_DIR):
 from _harness_fixtures import (  # noqa: E402
     fake_pdk,
     load_run_mc,
-    load_testbench,
     make_point,
+    make_temp_dir,
+    per_rate_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
@@ -67,11 +67,32 @@ print(json.dumps({{"status": "pass", "corners": corners, "environment": env}}))
 '''
 
 
+_MC_MEAS = [{"name": "swing_dc", "expr": "v(outn)-v(outp)"}]
+
+
+def _bench_grid(tb: tb_mod.Testbench) -> list[corners_mod.PvtPoint]:
+    return corners_mod.build_grid(
+        corners_mod.resolve_corners(list(tb.corners)),
+        list(tb.temperatures_c),
+        corners_mod.supply_points(tb.nominal_supply_v, tb.supply_tolerance),
+        list(tb.rates_mbps) or None,
+    )
+
+
+def _mc_request(**kw) -> dict:
+    return batch_mod.build_mc_request(
+        fake_pdk(),
+        [corners_mod.CORNERS["ff"]],
+        "b.spice",
+        measurements=_MC_MEAS,
+        temp_c=27.0,
+        **kw,
+    )
+
+
 class BatchBackendTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.tmp = Path(self._tmp.name)
+        self.tmp = make_temp_dir(self)
         self.tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
         self.points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
         self.modes = self.tmp / "modes.json"
@@ -154,7 +175,7 @@ class BatchBackendTests(unittest.TestCase):
 
     def test_submit_failure_is_loud_and_never_local(self):
         self.set_modes({"tt_27c_3.30v": "nojson"})
-        with mock.patch("subprocess.run", wraps=__import__("subprocess").run) as run:
+        with mock.patch("subprocess.run", wraps=subprocess.run) as run:
             results = self.grid()
         self.assertEqual(results[1].status, "error")
         self.assertIn("batch_no_capacity", results[1].message)
@@ -189,22 +210,8 @@ class BatchBackendTests(unittest.TestCase):
             batch_mod.assemble(self.points[:2], ok)
 
     def test_dry_run_prints_every_request_and_submits_nothing(self):
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch("subprocess.run") as run, mock.patch.object(
-            cli_mod, "find_pdk", return_value=fake_pdk()
-        ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli_mod.main(["esd-clamp-cv", "--backend", "batch", "--dry-run"])
-        self.assertEqual(code, 0)
-        run.assert_not_called()
-        text = out.getvalue()
-        n = len(corners_mod.build_grid(
-            corners_mod.resolve_corners(list(self.tb.corners)),
-            list(self.tb.temperatures_c),
-            corners_mod.supply_points(self.tb.nominal_supply_v, self.tb.supply_tolerance),
-            None,
-        ))
-        self.assertEqual(text.count("# point "), n)
-        self.assertIn("nothing submitted", err.getvalue())
+        text = self._dry_run_output([])
+        self.assertEqual(text.count("# point "), len(_bench_grid(self.tb)))
 
     def test_dry_run_requires_batch_backend(self):
         with contextlib.redirect_stderr(io.StringIO()):
@@ -214,8 +221,7 @@ class BatchBackendTests(unittest.TestCase):
         args = cli_mod.build_parser().parse_args(["esd-clamp-cv"])
         self.assertEqual(args.backend, "local")
         point = make_point()
-        from harness.runner import PointResult
-        d = PointResult(point=point, status="ok").as_dict()
+        d = runner_mod.PointResult(point=point, status="ok").as_dict()
         self.assertNotIn("backend", d)
         self.assertNotIn("batch_job_id", d)
         self.assertNotIn("models_staged", d)
@@ -223,11 +229,7 @@ class BatchBackendTests(unittest.TestCase):
     def test_stage_model_inputs_off_by_default(self):
         request = batch_mod.build_request(self.tb, fake_pdk(), self.points[1], "b.spice")
         self.assertNotIn("stage_model_inputs", request["options"])
-        mc = batch_mod.build_mc_request(
-            fake_pdk(), [corners_mod.CORNERS["ff"]], "b.spice",
-            measurements=[{"name": "swing_dc", "expr": "v(outn)-v(outp)"}],
-            temp_c=27.0, n=3, seed=1,
-        )
+        mc = _mc_request(n=3, seed=1)
         self.assertNotIn("stage_model_inputs", mc["options"])
 
     def test_stage_model_inputs_flag_sets_the_option(self):
@@ -235,19 +237,11 @@ class BatchBackendTests(unittest.TestCase):
             self.tb, fake_pdk(), self.points[1], "b.spice", stage_model_inputs=True
         )
         self.assertIs(request["options"]["stage_model_inputs"], True)
-        mc = batch_mod.build_mc_request(
-            fake_pdk(), [corners_mod.CORNERS["ff"]], "b.spice",
-            measurements=[{"name": "swing_dc", "expr": "v(outn)-v(outp)"}],
-            temp_c=27.0, n=3, seed=1, stage_model_inputs=True,
-        )
+        mc = _mc_request(n=3, seed=1, stage_model_inputs=True)
         self.assertIs(mc["options"]["stage_model_inputs"], True)
         # A local single-unit request never stages: it already runs this
         # host's own models (run_mc.py's negative control).
-        local = batch_mod.build_mc_request(
-            fake_pdk(), [corners_mod.CORNERS["ff"]], "b.spice",
-            measurements=[{"name": "swing_dc", "expr": "v(outn)-v(outp)"}],
-            temp_c=27.0, n=1, seed=7, backend="local", stage_model_inputs=True,
-        )
+        local = _mc_request(n=1, seed=7, backend="local", stage_model_inputs=True)
         self.assertNotIn("stage_model_inputs", local["options"])
 
     def test_point_and_mc_requests_agree_on_options_key_order(self):
@@ -269,11 +263,8 @@ class BatchBackendTests(unittest.TestCase):
             list(point["options"]),
             ["timeout_s", "keep_artifacts", "ngspice_init", "stage_model_inputs"],
         )
-        mc = batch_mod.build_mc_request(
-            fake_pdk(), [corners_mod.CORNERS["ff"]], "b.spice",
-            measurements=[{"name": "swing_dc", "expr": "v(outn)-v(outp)"}],
-            temp_c=27.0, n=3, seed=1, ngspice_init=("set ngbehavior=hsa",),
-            stage_model_inputs=True,
+        mc = _mc_request(
+            n=3, seed=1, ngspice_init=("set ngbehavior=hsa",), stage_model_inputs=True
         )
         self.assertEqual(list(mc["options"]), list(point["options"]))
 
@@ -293,13 +284,9 @@ class BatchBackendTests(unittest.TestCase):
         self.assertNotIn("stage_model_inputs", text)
         # ... and the printed document is exactly the canonical default
         # request per point, byte for byte.
-        points = corners_mod.build_grid(
-            corners_mod.resolve_corners(list(self.tb.corners)),
-            list(self.tb.temperatures_c),
-            corners_mod.supply_points(self.tb.nominal_supply_v, self.tb.supply_tolerance),
-            None,
+        self.assertEqual(
+            text, batch_mod.dry_run_text(self.tb, fake_pdk(), _bench_grid(self.tb))
         )
-        self.assertEqual(text, batch_mod.dry_run_text(self.tb, fake_pdk(), points))
 
     def test_dry_run_with_stage_models_prints_the_option(self):
         text = self._dry_run_output(["--stage-models"])
@@ -366,7 +353,7 @@ class BatchBackendTests(unittest.TestCase):
         run_mc = load_run_mc("cml_driver_mismatch_run_mc_batch")
         seen = []
 
-        def fake_submit(request_path, out_dir, *, backend="batch"):
+        def fake_submit(request_path, _out_dir, *, backend="batch"):
             seen.append((json.loads(Path(request_path).read_text()), backend))
             return {"corners": [], "environment": {}}, ""
 
@@ -397,26 +384,8 @@ class PerRateAnalysisSelectionTests(unittest.TestCase):
     rateless point stays on the default ``analyses``.
     """
 
-    DEFAULT_LINE = "tran 2e-12 20e-9"
-    SHORT_LINE = "tran 2e-12 5e-9"
-
     def setUp(self):
-        self.tb = load_testbench(
-            self,
-            {
-                "name": "per-rate-bench",
-                "netlist": "frag.spice",
-                "measure": {"x": "v(x)"},
-                "rates_mbps": [742.5, 270.0],
-                "transient": {
-                    "tstep_s": 2e-12,
-                    "tstop_s": 20e-9,
-                    "tstop_s_by_rate": {"742.5": 5e-9},
-                },
-                "analyses": [self.DEFAULT_LINE],
-                "analyses_by_rate": {"742.5": self.SHORT_LINE},
-            },
-        )
+        self.tb = per_rate_testbench(self)
 
     def test_request_analysis_follows_the_point_rate(self):
         fast = batch_mod.build_request(
@@ -511,21 +480,13 @@ class SharedCompositionTests(unittest.TestCase):
         for directory in tb_mod.discover(SIM_DIR):
             yield tb_mod.load(directory)
 
-    def _grid(self, tb):
-        return corners_mod.build_grid(
-            corners_mod.resolve_corners(list(tb.corners)),
-            list(tb.temperatures_c),
-            corners_mod.supply_points(tb.nominal_supply_v, tb.supply_tolerance),
-            list(tb.rates_mbps) or None,
-        )
-
     def test_every_bench_and_point_agrees_on_shared_directives(self):
         pdk = fake_pdk()
         benches = list(self._benches())
         self.assertGreaterEqual(len(benches), 2, "expected several benches to check")
         checked = 0
         for tb in benches:
-            for point in self._grid(tb):
+            for point in _bench_grid(tb):
                 deck = runner_mod.compose_deck(tb, pdk, point)
                 body = batch_mod.compose_body(tb, pdk, point)
                 self.assertEqual(
@@ -581,7 +542,7 @@ class SharedCompositionTests(unittest.TestCase):
         must break the comparison.
         """
         tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
-        point = self._grid(tb)[0]
+        point = _bench_grid(tb)[0]
         pdk = fake_pdk()
         real = runner_mod._option_lines
 
@@ -608,7 +569,7 @@ class SharedCompositionTests(unittest.TestCase):
         stays green and only ``_provenance_lines`` can catch this.
         """
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
-        point = self._grid(tb)[0]
+        point = _bench_grid(tb)[0]
         pdk = fake_pdk()
         real = runner_mod._dut_lines
 
@@ -633,16 +594,8 @@ class SharedCompositionTests(unittest.TestCase):
 class McRequestTests(unittest.TestCase):
     """``build_mc_request`` -- the Monte Carlo request the mismatch bench submits."""
 
-    MEAS = [{"name": "swing_dc", "expr": "v(outn)-v(outp)"}]
-
-    def build(self, **kw):
-        return batch_mod.build_mc_request(
-            fake_pdk(), [corners_mod.CORNERS["ff"]], "b.spice",
-            measurements=self.MEAS, temp_c=27.0, **kw,
-        )
-
     def test_monte_carlo_request_pins_sequential_seeds(self):
-        request = self.build(n=30, seed=20260815)
+        request = _mc_request(n=30, seed=20260815)
         self.assertEqual(request["backend"], "batch")
         self.assertEqual(request["batch"]["capacity_wait_s"], 600)
         self.assertEqual(request["analysis"], {"kind": "op", "args": ""})
@@ -654,15 +607,15 @@ class McRequestTests(unittest.TestCase):
         self.assertEqual([c["name"] for c in request["corners"]["process"]], ["ff"])
 
     def test_ngspice_init_is_carried_into_options(self):
-        self.assertNotIn("ngspice_init", self.build(n=3, seed=1)["options"])
-        request = self.build(n=3, seed=1, ngspice_init=("set ngbehavior=hsa",))
+        self.assertNotIn("ngspice_init", _mc_request(n=3, seed=1)["options"])
+        request = _mc_request(n=3, seed=1, ngspice_init=("set ngbehavior=hsa",))
         self.assertEqual(request["options"]["ngspice_init"], ["set ngbehavior=hsa"])
 
     def test_deterministic_request_has_no_monte_carlo(self):
-        self.assertNotIn("monte_carlo", self.build(n=None))
+        self.assertNotIn("monte_carlo", _mc_request(n=None))
 
     def test_local_single_unit_request_carries_no_batch_block(self):
-        request = self.build(n=1, seed=7, backend="local")
+        request = _mc_request(n=1, seed=7, backend="local")
         self.assertEqual(request["backend"], "local")
         self.assertNotIn("batch", request)
 
@@ -686,12 +639,11 @@ class SubmitRequestTests(unittest.TestCase):
     REPORT = {"status": "pass", "corners": []}
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.klt = str(Path(self._tmp.name) / "klt-stub")
-        self.request_path = Path(self._tmp.name) / "mc_tt.request.json"
+        tmp = make_temp_dir(self)
+        self.klt = str(tmp / "klt-stub")
+        self.request_path = tmp / "mc_tt.request.json"
         self.request_path.write_text(json.dumps(self.REPORT))
-        self.out_dir = Path(self._tmp.name) / "mc_tt.out"
+        self.out_dir = tmp / "mc_tt.out"
         self.cmd = [self.klt, "sim", str(self.request_path), "--backend", "batch",
                     "--wait-for-capacity", "600", "--format", "json", "-o", str(self.out_dir)]
 

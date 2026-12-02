@@ -30,6 +30,8 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
+    DEFAULT_TRAN_LINE,
+    SHORT_TRAN_LINE,
     both_options_lines,
     fake_pdk,
     init_git_repo,
@@ -37,6 +39,7 @@ from _harness_fixtures import (  # noqa: E402
     make_point,
     make_temp_dir,
     options_testbench,
+    per_rate_testbench,
 )
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_lint as lint_mod  # noqa: E402
@@ -274,24 +277,8 @@ class PerRateTransientWindowTests(unittest.TestCase):
     cross-checked against ``transient`` exactly as the default line is.
     """
 
-    DEFAULT_LINE = "tran 2e-12 20e-9"
-    SHORT_LINE = "tran 2e-12 5e-9"
-
     def _tb(self, **extra) -> tb_mod.Testbench:
-        manifest = {
-            "netlist": "frag.spice",
-            "measure": {"x": "v(x)"},
-            "rates_mbps": [742.5, 270.0],
-            "transient": {
-                "tstep_s": 2e-12,
-                "tstop_s": 20e-9,
-                "tstop_s_by_rate": {"742.5": 5e-9},
-            },
-            "analyses": [self.DEFAULT_LINE],
-            "analyses_by_rate": {"742.5": self.SHORT_LINE},
-        }
-        manifest.update(extra)
-        return load_testbench(self, manifest)
+        return per_rate_testbench(self, **extra)
 
     def _deck(self, tb, rate_mbps=None) -> list[str]:
         return runner_mod.compose_deck(
@@ -300,17 +287,17 @@ class PerRateTransientWindowTests(unittest.TestCase):
 
     def test_mapped_rate_runs_its_own_window_in_the_deck(self):
         deck = self._deck(self._tb(), rate_mbps=742.5)
-        self.assertIn(f"  {self.SHORT_LINE}", deck)
-        self.assertNotIn(f"  {self.DEFAULT_LINE}", deck)
+        self.assertIn(f"  {SHORT_TRAN_LINE}", deck)
+        self.assertNotIn(f"  {DEFAULT_TRAN_LINE}", deck)
 
     def test_unmapped_rate_runs_the_default_window(self):
         deck = self._deck(self._tb(), rate_mbps=270.0)
-        self.assertIn(f"  {self.DEFAULT_LINE}", deck)
-        self.assertNotIn(f"  {self.SHORT_LINE}", deck)
+        self.assertIn(f"  {DEFAULT_TRAN_LINE}", deck)
+        self.assertNotIn(f"  {SHORT_TRAN_LINE}", deck)
 
     def test_rateless_point_runs_the_default_window(self):
         deck = self._deck(self._tb(), rate_mbps=None)
-        self.assertIn(f"  {self.DEFAULT_LINE}", deck)
+        self.assertIn(f"  {DEFAULT_TRAN_LINE}", deck)
 
     def test_real_eye_mask_manifest_windows(self):
         # The bench this scheme exists for: 742.5 Mbps gets the bit-count
@@ -336,8 +323,8 @@ class PerRateTransientWindowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._tb(
                 analyses_by_rate={
-                    "742.5": self.SHORT_LINE,
-                    "148.5": self.SHORT_LINE,
+                    "742.5": SHORT_TRAN_LINE,
+                    "148.5": SHORT_TRAN_LINE,
                 },
                 transient={
                     "tstep_s": 2e-12,
@@ -353,8 +340,8 @@ class PerRateTransientWindowTests(unittest.TestCase):
                 {
                     "netlist": "frag.spice",
                     "measure": {"x": "v(x)"},
-                    "analyses": [self.DEFAULT_LINE],
-                    "analyses_by_rate": {"742.5": self.SHORT_LINE},
+                    "analyses": [DEFAULT_TRAN_LINE],
+                    "analyses_by_rate": {"742.5": SHORT_TRAN_LINE},
                 },
             )
 

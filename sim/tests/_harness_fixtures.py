@@ -174,6 +174,29 @@ def options_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
     return load_testbench(case, manifest)
 
 
+DEFAULT_TRAN_LINE = "tran 2e-12 20e-9"
+SHORT_TRAN_LINE = "tran 2e-12 5e-9"
+
+
+def per_rate_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
+    """Two-rate transient manifest with a shorter per-rate ``.tran`` window
+    for 742.5 Mbps and the default window for 270.0 Mbps / rateless points."""
+    manifest = {
+        "netlist": "frag.spice",
+        "measure": {"x": "v(x)"},
+        "rates_mbps": [742.5, 270.0],
+        "transient": {
+            "tstep_s": 2e-12,
+            "tstop_s": 20e-9,
+            "tstop_s_by_rate": {"742.5": 5e-9},
+        },
+        "analyses": [DEFAULT_TRAN_LINE],
+        "analyses_by_rate": {"742.5": SHORT_TRAN_LINE},
+    }
+    manifest.update(extra)
+    return load_testbench(case, manifest)
+
+
 def both_options_lines(
     case: unittest.TestCase, **extra
 ) -> tuple[list[str], list[str]]:
