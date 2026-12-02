@@ -17,9 +17,8 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import load_run_mc  # noqa: E402
+from _harness_fixtures import load_run_mc, make_point  # noqa: E402
 from harness import batch  # noqa: E402
-from harness.corners import CORNERS, PvtPoint  # noqa: E402
 from harness.runner import PointResult  # noqa: E402
 
 run_mc = load_run_mc("run_mc")
@@ -77,7 +76,7 @@ class EngineVersionTests(unittest.TestCase):
     def _results(versions):
         return [
             PointResult(
-                point=PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=3.3),
+                point=make_point(),
                 status="ok",
                 engine_version=v,
             )
