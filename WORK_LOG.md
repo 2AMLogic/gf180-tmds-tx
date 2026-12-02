@@ -11,8 +11,13 @@ selected.
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 
+## Entries
+
 ### 2026-12-02
 
+- **PR #460**: Bump Repo Skills 0.26.1 -> 0.27.3
+- **PR #459**: refactor: consolidate batch, per-rate and point fixtures in sim/tests
+- **Issue #458** (closed): Consolidate remaining temp-dir, dry-run, MC-request, and per-rate testbench scaffolding in sim/tests
 - **PR #444**: refactor: share one request builder and one klt sim submit path in batch.py
 - **Issue #442** (closed): Consolidate duplicated request building, corner extraction, and klt sim invocation in sim/harness/batch.py
 
