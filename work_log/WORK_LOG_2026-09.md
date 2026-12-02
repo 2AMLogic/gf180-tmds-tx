@@ -2,6 +2,11 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-09-29
+
+- **Issue #199** (closed): Guard telemetry: worktree-write-confinement catastrophic denies on routine /tmp scratch writes during SPICE/klt sanity checks
+- **Issue #198** (closed): Guard telemetry: 'git clean -fd' ASK pattern fires on search strings and issue text, not actual clean invocations
+
 ### 2026-09-23
 
 - **Issue #196** (closed): README: embed the fleet burndown chart (one line)
