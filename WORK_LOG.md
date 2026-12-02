@@ -7,8 +7,14 @@ selected.
 
 ## Archives
 
+- [2026-10](work_log/WORK_LOG_2026-10.md)
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
+
+### 2026-12-02
+
+- **PR #444**: refactor: share one request builder and one klt sim submit path in batch.py
+- **Issue #442** (closed): Consolidate duplicated request building, corner extraction, and klt sim invocation in sim/harness/batch.py
 
 ### 2026-12-01
 
@@ -265,14 +271,4 @@ selected.
 - **Issue #206** (closed): T1 item 11 (digital): declare well and substrate ties[] in layout/erc-supply-spec.json and re-run klt erc
 - **PR #204**: feat: per-lane external 10-bit character input + select (DR-0018); ratify DR-0016
 - **Issue #186** (closed): Define the block-level top's external 10-bit character input (DR-0016 Option A enabler)
-
-### 2026-10-02
-
-- **Issue #194** (closed): 2am: reuse rule 9 — the PLL this block takes its 270/742.5 MHz bit clock from is unnamed, and gf180-pll is ratified to 200 MHz
-- **PR #202**: spec: DR-0017 PLL sourcing — name gf180-pll, 135 MHz half-rate retarget, 720p60 deferred (#194)
-
-### 2026-09-29
-
-- **Issue #199** (closed): Guard telemetry: worktree-write-confinement catastrophic denies on routine /tmp scratch writes during SPICE/klt sanity checks
-- **Issue #198** (closed): Guard telemetry: 'git clean -fd' ASK pattern fires on search strings and issue text, not actual clean invocations
 
