@@ -16,8 +16,10 @@ share it, so the area/periphery symmetry `klt extract` sees cannot drift
 
 The fold arithmetic (`clamp_rows`, `_row_span`, `_row_pitch`) and its
 constants moved here from `pad_pitch_fit_study.py` (issue #242's single
-implementation); both generators re-export them under their old names. The
-ratified DR-0011 slot constants (`PAD_PITCH_UM`, `RING_DEPTH_UM`,
+implementation), and the slot-fit arithmetic built on it
+(`_struct_width_um`, `require_fits_pad_pitch`) from the two generators' own
+copies (issue #445); both generators re-export them under their old names.
+The ratified DR-0011 slot constants (`PAD_PITCH_UM`, `RING_DEPTH_UM`,
 `PAD_STRUCT_OY_UM`) live here too, once (issue #350) -- two copies of a
 ratified number are two places it can silently drift.
 
@@ -145,6 +147,30 @@ def _array_height(rows: list[int], bus_width: float) -> float:
     the array-height formula (issue #413), shared by both generators' clamp
     drawing and fit arithmetic."""
     return (len(rows) - 1) * _row_pitch(bus_width) + max(FINGER_DEPTH, bus_width)
+
+
+def _struct_width_um(n_fingers: int) -> float:
+    """Total x footprint (rows folded) of one production pad structure --
+    the number DR-0011's 350um pad-pitch slot has to hold. Row-span-driven
+    only: the Metal1 gather bus costs y, not x."""
+    rows = clamp_rows(n_fingers)
+    array_x = _row_span(max(rows))
+    return array_x + PAD_VIA_GAP_UM + PAD_SIDE / 2
+
+
+def require_fits_pad_pitch(n_fingers: int) -> float:
+    """Return `_struct_width_um(n_fingers)`, or raise ValueError when the
+    folded structure overruns DR-0011's ratified PAD_PITCH_UM slot. DR-0011
+    is ratified: the fold widens (MAX_FINGERS_PER_ROW), never the pitch."""
+    struct_width = _struct_width_um(n_fingers)
+    if struct_width > PAD_PITCH_UM:
+        raise ValueError(
+            f"a {n_fingers}-finger clamp needs {struct_width:.3f} um of x, which does "
+            f"not fit DR-0011's ratified {PAD_PITCH_UM:.0f} um pad pitch even folded at "
+            f"MAX_FINGERS_PER_ROW={MAX_FINGERS_PER_ROW}. DR-0011 is ratified: widen the "
+            f"fold, not the pitch."
+        )
+    return struct_width
 
 
 def _draw_ring_strap(

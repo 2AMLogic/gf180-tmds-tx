@@ -17,12 +17,9 @@ inherited behaviour, not the adaptation.
 
 from __future__ import annotations
 
-import contextlib
-import io
 import os
 import shutil
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,7 +29,7 @@ REPO_ROOT = SIM_DIR.parent
 sys.path.insert(0, str(SIM_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness_fixtures import init_git_repo  # noqa: E402
+from _harness_fixtures import init_git_repo, make_temp_dir, run_cli  # noqa: E402
 from harness import evidence_lint  # noqa: E402
 
 RECORD_ID = "20260731-112754-861c7a8"
@@ -182,13 +179,14 @@ class FieldParsingTests(unittest.TestCase):
 
 class RecordCheckTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.addCleanup(self.tmp.cleanup)
+        self.root = make_temp_dir(self)
 
-    def check(self, paths) -> list:
+    def check(self, paths, root: Path | None = None) -> list:
         experiments = evidence_lint.collect_experiments(paths)
-        return [str(p) for p in evidence_lint.check_experiments(self.root, experiments)]
+        problems = evidence_lint.check_experiments(
+            self.root if root is None else root, experiments
+        )
+        return [str(p) for p in problems]
 
     def test_a_well_formed_record_passes(self):
         paths = write_experiment(self.root)
@@ -197,12 +195,9 @@ class RecordCheckTests(unittest.TestCase):
     def test_every_required_field_is_enforced(self):
         for name in evidence_lint.REQUIRED_FIELDS:
             with self.subTest(field=name):
-                root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+                root = make_temp_dir(self)
                 paths = write_experiment(root, text=valid_record(**{name: None}))
-                experiments = evidence_lint.collect_experiments(paths)
-                problems = [
-                    str(p) for p in evidence_lint.check_experiments(root, experiments)
-                ]
+                problems = self.check(paths, root)
                 self.assertTrue(
                     any(f"missing required field **{name}**" in p for p in problems),
                     problems,
@@ -253,10 +248,9 @@ class RecordCheckTests(unittest.TestCase):
     def test_supersedes_none_forms_are_accepted(self):
         for value in ("(none)", "(none -- first record for this claim)", "N/A", "none"):
             with self.subTest(value=value):
-                root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+                root = make_temp_dir(self)
                 paths = write_experiment(root, text=valid_record(Supersedes=value))
-                experiments = evidence_lint.collect_experiments(paths)
-                self.assertEqual(evidence_lint.check_experiments(root, experiments), [])
+                self.assertEqual(self.check(paths, root), [])
 
     def test_supersedes_prose_with_no_record_id_is_rejected(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes="the earlier run"))
@@ -402,8 +396,7 @@ class AppendOnlyTests(unittest.TestCase):
         self.assertIsNotNone(skipped)
 
     def test_a_directory_outside_git_skips(self):
-        outside = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, outside, True)
+        outside = make_temp_dir(self)
         problems, skipped = evidence_lint.check_append_only(outside, "origin/main")
         self.assertEqual(problems, [])
         self.assertIn("not a git checkout", skipped)
@@ -437,11 +430,7 @@ class MergeGroupBaseTests(unittest.TestCase):
         }
 
     def run_cli(self, environ: dict, *argv: str) -> tuple:
-        buffer = io.StringIO()
-        with mock.patch.dict(os.environ, environ):
-            with contextlib.redirect_stdout(buffer):
-                code = evidence_lint.main(list(argv))
-        return code, buffer.getvalue()
+        return run_cli(evidence_lint.main, argv, environ)
 
     def test_default_base_ref_returns_the_plumbed_sha(self):
         with mock.patch.dict(os.environ, self.merge_group_env("abc123")):
@@ -505,11 +494,7 @@ class CliTests(unittest.TestCase):
         # corpus). The merge-group contract itself is MergeGroupBaseTests'
         # subject, with the environment it needs supplied explicitly.
         neutral = {"GITHUB_EVENT_NAME": "", "MERGE_GROUP_BASE_SHA": ""}
-        buffer = io.StringIO()
-        with mock.patch.dict(os.environ, neutral):
-            with contextlib.redirect_stdout(buffer):
-                code = evidence_lint.main(list(argv))
-        return code, buffer.getvalue()
+        return run_cli(evidence_lint.main, argv, neutral)
 
     def test_the_committed_corpus_passes_end_to_end(self):
         """The acceptance bar from issue #8: zero failures on the real tree."""
@@ -518,9 +503,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("sim/smoke-cml-pair/records/", out)
 
     def test_a_broken_tree_exits_non_zero(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = make_temp_dir(self)
         write_experiment(root, text=valid_record(Result=""), logs=("oops.log",))
         code, out = self.run_cli("--root", str(root), "--quiet")
         self.assertEqual(code, 1)
@@ -528,9 +511,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("does not parse", out)
 
     def test_require_append_only_turns_a_skip_into_a_failure(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = make_temp_dir(self)
         write_experiment(root)
         code, out = self.run_cli("--root", str(root), "--quiet")
         self.assertEqual(code, 0, out)

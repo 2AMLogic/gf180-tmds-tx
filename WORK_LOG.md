@@ -10,6 +10,19 @@ selected.
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 
+### 2026-12-01
+
+- **PR #450**: refactor: share temp-dir, git-repo and CLI-runner fixtures across sim/tests
+- **Issue #449** (closed): Consolidate remaining git-repo, temp-dir, and CLI test scaffolding into sim/tests/_harness_fixtures.py
+
+### 2026-11-30
+
+- **PR #447**: refactor: single-source pad-structure width and DR-0011 pitch guard in pad_ring_cells
+- **Issue #445** (closed): Consolidate pad-structure width, DR-0011 pitch guard, and StructWidthTest into pad_ring_cells
+- **PR #438**: chore(loom): resync installed Loom to v0.20.59
+- **PR #443**: refactor: share extracted-DUT test assertions via _dut_netlist helpers
+- **Issue #441** (closed): Consolidate duplicated regeneration, wrapper, and topology-fold helpers across extracted-DUT tests
+
 ### 2026-11-29
 
 - **PR #439**: refactor: drop never-read parameters and dead locals in flow/layout

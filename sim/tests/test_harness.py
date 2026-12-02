@@ -17,10 +17,8 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -37,6 +35,7 @@ from _harness_fixtures import (  # noqa: E402
     init_git_repo,
     load_testbench,
     make_point,
+    make_temp_dir,
     options_testbench,
 )
 from harness import corners as corners_mod  # noqa: E402
@@ -500,8 +499,7 @@ class GitProvenanceTests(unittest.TestCase):
         self.assertTrue(report_mod.working_tree_dirty(self.root, ignore=ignore))
 
     def test_git_provenance_falls_back_to_unknown_outside_a_git_checkout(self):
-        outside = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, outside, True)
+        outside = make_temp_dir(self)
         prov = report_mod.git_provenance(outside)
         self.assertEqual(prov["commit"], "unknown")
         self.assertEqual(prov["short"], "unknown")
@@ -871,8 +869,7 @@ class DeviceCornerLogTraceFilterTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.tmp = make_temp_dir(self)
         self.record_id = "20260101-000000-abc1234"
         self.header = f"* record-id : {self.record_id}\n"
         self.log = (
@@ -920,8 +917,7 @@ class DeviceEvidenceAppendOnlyTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.tmp = make_temp_dir(self)
         self.snapshot_dir = self.tmp / "netlist-snapshots"
         self.deck = self.tmp / "deck.spice"
         self.deck.write_text("* deck\n")
@@ -972,8 +968,7 @@ class LocalGridStartupTests(unittest.TestCase):
         return results, startup_at_launch
 
     def test_ngspice_launches_with_the_pdk_startup_file_in_its_cwd(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp, True)
+        tmp = make_temp_dir(self)
         points = [make_point()]
         results, startup_at_launch = self._run_grid_with_stub_ngspice(
             tmp, points=points, jobs=1
@@ -982,10 +977,8 @@ class LocalGridStartupTests(unittest.TestCase):
         self.assertEqual(startup_at_launch, [self._STARTUP_TEXT])
 
     def test_parallel_points_share_one_startup_file_and_leave_home_alone(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp, True)
-        home = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, home, True)
+        tmp = make_temp_dir(self)
+        home = make_temp_dir(self)
         points = [make_point(corner=name) for name in ("tt", "ss")]
         with mock.patch.dict(os.environ, {"HOME": str(home)}):
             results, startup_at_launch = self._run_grid_with_stub_ngspice(
