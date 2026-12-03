@@ -789,13 +789,11 @@ def render_record(
   the gf180mcu `{STD_CELL_LIB}` standard-cell library at the `{STD_CELL_CORNER}`
   corner (spec/tmds-tx.md DR-0003's synthesized-domain corner, same as #82).
   Addresses #65 item 2 (layout) on the digital partition.
-- **Scope**: Place-and-route, now including clock-tree synthesis and post-CTS
-  hold repair (issue #100 step 2) -- floorplan, tap/endcap, PDN, placement,
-  CTS, hold repair, routing, filler insertion. No standalone timing-closure
-  *verdict* is made here -- that remains `flow/sta_tmds_encoder.py`'s job,
-  re-run against this record's DEF -- but `repair_timing -hold` here actively
-  fixes any hold violation CTS itself introduces. See
-  `flow/pnr_tmds_encoder.py`'s "Clock-tree synthesis" section.
+- **Scope**: Place-and-route -- floorplan, tap/endcap, PDN, placement,
+  clock-tree synthesis, setup repair, hold repair, routing, filler insertion.
+  No standalone timing-closure *verdict* is made here: whether setup and hold
+  actually closed is `flow/sta_tmds_encoder.py`'s job, re-run against this
+  record's DEF, and is not claimed by this record.
 - **Tool versions**:
   - OpenROAD: `26Q3-1278-g4421880472` (run via the `openroad/orfs:latest`
     Docker image -- see `flow/README.md`'s "Pinned toolchain")
@@ -810,19 +808,14 @@ def render_record(
   - PDN: `flow/tmds_encoder/pnr/pdn.tcl` (Metal1 followpins + Metal4/Metal5
     stripes, the same grid strategy OpenROAD-flow-scripts' own gf180 9-track
     platform config uses)
-  - Clock-tree synthesis (issue #100): `create_clock -period {CTS_PERIOD_NS:.4f}`
-    (`spec/tmds-tx.md` §2's 720p60 target), `clock_tree_synthesis -buf_list
-    {{{" ".join(CTS_BUF_LIST)}}} -sink_clustering_enable`, then `detailed_placement`
-    to legalize the inserted buffers.
-  - Hold repair (issue #100): `repair_timing -hold -hold_margin {HOLD_MARGIN_NS}`
-    after CTS, then another `detailed_placement` to legalize whatever it
-    inserts. The `{HOLD_MARGIN_NS}` ns margin is not cosmetic -- see
-    `flow/pnr_tmds_encoder.py`'s `HOLD_MARGIN_NS` docstring for the measured
-    estimate-vs-extracted-parasitics gap it pads against. Run at the
-    `{STD_CELL_CORNER}` corner this script's liberty uses; the quantitative
-    post-CTS/post-repair hold verdict across all five 3.3 V corners is
-    `flow/sta_tmds_encoder.py`'s job, re-run against this record's DEF, not
-    this record's own claim.
+  - Timing (issues #100, #115): clock-tree synthesis, then setup repair, then
+    hold repair, between placement and routing. The exact commands this run
+    executed -- clock period, buffer cells, corners, margins -- are in this
+    record's saved OpenROAD script,
+    `flow/tmds_encoder/reports/{rid}.pnr.tcl`, not restated here; the
+    rationale is in `flow/pnr_tmds_encoder.py`'s "Clock-tree synthesis" and
+    "Two-corner optimization" sections. Whether timing closed is
+    `flow/sta_tmds_encoder.py`'s verdict (see "Scope"), not this record's.
   - Routing: `global_route` + `detailed_route` (TritonRoute), Metal2-Metal5
     (IO pins on Metal3/Metal4)
   - Filler: `filler_placement {STD_CELL_LIB}__fill_*`
@@ -832,10 +825,10 @@ def render_record(
   reader -- the committed `tmds_encoder.synth.v` is never modified): see
   `flow/pnr_tmds_encoder.py`'s "Two mechanical ... preprocessing steps".
 - **Known limitations (disclosed, not silently worked around)**:
-  1. **No standalone timing-closure verdict** -- CTS and hold repair now run
-     (see "Scope" above), but the quantitative multi-corner setup/hold
-     verdict remains `flow/sta_tmds_encoder.py`'s job, re-run separately
-     against this record's DEF.
+  1. **No standalone timing-closure verdict** -- CTS, setup repair and hold
+     repair run (see "Scope" above), but the quantitative multi-corner
+     setup/hold verdict remains `flow/sta_tmds_encoder.py`'s job, re-run
+     separately against this record's DEF.
   2. **No physical-verification verdict is made here** -- this driver runs
      OpenROAD and optionally merges the routed DEF into a GDS; P&R alone
      establishes no DRC or LVS signoff verdict. Physical verification is the

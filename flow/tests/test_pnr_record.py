@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Tests for flow/pnr_tmds_encoder.py's evidence-record renderer (issue #469).
+
+Stdlib ``unittest``, no PDK, no ``klt``, no ``openroad`` -- run by
+``python3 -m unittest discover -s flow/tests`` locally and by CI's PDK-free
+``test`` job. ``render_record`` is a pure string renderer and ``build_tcl`` a
+pure template, so both are exercised directly with a stub PDK and sample
+paths; ``main()`` and every OpenROAD-touching helper are never called.
+
+The load-bearing regression is the record's timing description. The driver
+saves the exact OpenROAD Tcl it ran (``flow/tmds_encoder/reports/<record
+id>.pnr.tcl``), but the record used to carry a second, hand-maintained prose
+copy of that recipe, which drifted from the Tcl: it omitted the setup-repair
+pass, and asserted the hold pass "actively fixes" violations even when the
+run metrics were empty. The record must name the three timing steps, cite its
+own run's Tcl for the exact commands, defer the verdict to static timing
+analysis, and restate none of the recipe -- while keeping the floorplan and
+utilization summary (#84), the tool and PDK information, the run metrics and
+the artifact links.
+"""
+
+from __future__ import annotations
+
+import datetime
+import re
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "flow"))
+
+import pnr_tmds_encoder as pnr  # noqa: E402
+
+#: A record ID no committed record uses, so a citation of any *other* run's
+#: Tcl (a hard-coded or stale one) shows up as a mismatch.
+RID = "20990101-000000-0a1b2c3"
+TCL_PATH = f"flow/tmds_encoder/reports/{RID}.pnr.tcl"
+WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
+PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
+GDS_LOG = Path(f"flow/tmds_encoder/reports/{RID}.gds_merge.log")
+
+
+def render(metrics=None) -> str:
+    return pnr.render_record(
+        RID, WHEN, PDK, {} if metrics is None else metrics, False, "0123456789", GDS_LOG
+    )
+
+
+def prose(text: str) -> str:
+    """`text` with line breaks and indentation collapsed -- the template wraps
+    sentences across lines, so a phrase assertion must not depend on where."""
+    return " ".join(text.split())
+
+
+def sample_tcl() -> str:
+    """`build_tcl` over paths that are only ever interpolated, never opened."""
+    d = Path("/nonexistent/pdk")
+    return pnr.build_tcl(d / "tech.tlef", d / "sc.lef", d / "setup.lib", d / "nominal.lib", d / "in.v")
+
+
+class RecordTimingDescriptionTest(unittest.TestCase):
+    def test_names_all_three_timing_steps(self):
+        text = prose(render())
+        for step in ("clock-tree synthesis", "setup repair", "hold repair"):
+            self.assertIn(step, text)
+
+    def test_cites_its_own_run_tcl_where_the_timing_steps_are_described(self):
+        text = render()
+        self.assertEqual(set(re.findall(r"flow/tmds_encoder/reports/\S+\.pnr\.tcl", text)), {TCL_PATH})
+        # ... in the configuration description itself, not only in Links.
+        config = text.split("**P&R configuration**:", 1)[1].split("**Result metrics**", 1)[0]
+        self.assertIn(TCL_PATH, config)
+
+    def test_restates_none_of_the_tcl_recipe(self):
+        text = prose(render())
+        self.assertNotRegex(text, r"(repair_timing|clock_tree_synthesis)\s+-")
+        self.assertNotRegex(text, r"-(setup_margin|hold_margin|buf_list)\b")
+
+    def test_makes_no_timing_closure_claim_and_defers_to_sta(self):
+        text = prose(render())
+        self.assertNotRegex(text, r"\bactively\s+fix(es|ed)?\b")
+        self.assertNotRegex(text, r"(?i)\bfix(es|ed)?\s+any\s+(hold|setup)\b")
+        self.assertRegex(
+            text,
+            r"[Nn]o (standalone )?timing-closure \*?verdict\*? is made here.*?`flow/sta_tmds_encoder\.py`",
+        )
+
+    def test_retains_the_floorplan_and_utilization_summary(self):
+        text = prose(render())
+        self.assertIn(
+            f"initialize_floorplan -utilization {pnr.CORE_UTILIZATION} "
+            f"-aspect_ratio 1 -core_space {pnr.CORE_SPACE_UM}",
+            text,
+        )
+
+    def test_retains_tool_pdk_metrics_and_artifact_links(self):
+        text = render()
+        for needle in (
+            "OpenROAD",
+            PDK.variant,
+            PDK.version,
+            PDK.source,
+            "**Result metrics** (from the captured OpenROAD log): {}",
+            f"`{TCL_PATH}`",
+            f"`flow/tmds_encoder/reports/{RID}.pnr.log`",
+            f"`flow/tmds_encoder/reports/{GDS_LOG.name}`",
+            "`flow/tmds_encoder/netlist/tmds_encoder.synth.v`",
+            "`flow/tmds_encoder/pnr/tmds_encoder.def`",
+            "`layout/gds/tmds_encoder.gds`",
+        ):
+            self.assertIn(needle, text)
+        self.assertIn("'instance_count': '123'", render({"instance_count": "123"}))
+
+
+class SavedTclRecipeTest(unittest.TestCase):
+    """The saved Tcl is the one recipe the record points at, so it must carry
+    both repair passes in the order the record describes."""
+
+    def test_tcl_runs_setup_then_hold_repair(self):
+        tcl = sample_tcl()
+        self.assertRegex(tcl, r"(?m)^repair_timing -setup -setup_margin ")
+        self.assertRegex(tcl, r"(?m)^repair_timing -hold -hold_margin ")
+        self.assertLess(tcl.index("repair_timing -setup"), tcl.index("repair_timing -hold"))
+
+
+if __name__ == "__main__":
+    unittest.main()
