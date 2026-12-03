@@ -843,11 +843,24 @@ at all 5 of 5 3.3 V corners**, up from 3 of 5 under DR-0008.
 
 Worst-corner Fmax is **75.83 MHz** (whole design, i.e. including the
 input-port paths, and identical to the register-to-register figure), against
-the 74.25 MHz target — a real pass under this flow's deliberately
-pessimistic `set_input_delay 0`/`set_output_delay 0` boundary assumptions,
-and a **margin-limited** one: 0.2799 ns is 2.1% of the 13.4680 ns period.
-Treat 720p60 as closed, not as closed with headroom; a later netlist or
-floorplan change can take that back, and this flow does not yet model
+the 74.25 MHz target — a real pass under this flow's `set_input_delay 0`/
+`set_output_delay 0` boundary assumptions, and a **margin-limited** one:
+0.2799 ns is 2.1% of the 13.4680 ns period. Those zero I/O delays are the
+**most optimistic** legal setup assumption, not a pessimistic one: with no
+external budget they leave the full cycle to the encoder's
+input-to-register and register-to-output paths, so a positive input or
+output setup budget would reduce the slack of the corresponding boundary
+paths and could change which path limits the block (DR-0020,
+`spec/decisions/0020-encoder-io-setup-margin.md`). The measured margin is
+not on such a path: the archived worst path
+(`flow/tmds_encoder/reports/20260817-110611-37e197a.sta_ss_125C_3v00_720p60.log`)
+runs register-to-register, from flip-flop `_592_` to flip-flop `_599_`, so
+it rests on no boundary assumption and changing only the I/O delays leaves
+its +0.2799 ns intact. The five-corner pass is therefore unconditional for
+the register-to-register paths, conditional on the zero I/O delays for the
+block as a whole, and it establishes no specific integration budget. Treat
+720p60 as closed, not as closed with headroom; a later netlist or floorplan
+change can take that back, and this flow does not yet model
 on-chip-variation derating.
 
 480p (27.000 MHz) continues to close at all 5 corners, and hold continues to
@@ -893,3 +906,4 @@ where new work landed, not backfilled onto history.
 - [`DR-0016: The DVI-mode framing stands; HDMI data islands sit outside this block's boundary`](decisions/0016-dvi-mode-framing-and-data-island-boundary.md) — **Accepted** (Option A, ratified as written 2026-10-08). Keeps the block a DVI-mode TMDS transmitter; the packet and character layers live in the consumer's digital block and join at the 10-bit character cut. Levies one interface requirement on the block-level top (implemented by DR-0018). No §1 parameter changes.
 - [`DR-0017: PLL sourcing — the sibling is gf180-pll; 135 MHz half-rate retarget (480p first), 720p60 deferred with no clock path`](decisions/0017-pll-sourcing-and-135mhz-half-rate-retarget.md) — **Proposed**; ratified only via `2am` `scripts/ratify-key.sh` (two-key rule, 2am#1056). Names `gf180-pll`, amends §2, re-derives DR-0012/DR-0014's clock premises for 135 MHz, pins the consumed interface in `reuse.lock.json`.
 - [`DR-0018: Per-lane external 10-bit character input and source select (DR-0016 Option A enabler)`](decisions/0018-tx-lane-external-character-interface.md) — **Proposed**; adds `rtl/tmds_tx_lane.v`: per lane, a registered mux between `tmds_encoder`'s character and an external 10-bit character, feeding `tmds_serializer`. Runtime select (static tie-offs available), one extra `clk_pix` of latency on both sources, each character wholly from one source. Digital only; no HDMI-defined content.
+- [`DR-0020: Correction — the encoder STA flow's zero I/O delay is the most optimistic setup assumption, not a pessimistic one`](decisions/0020-encoder-io-setup-margin.md) — **Proposed**; rewords the "Worst-corner Fmax is 75.83 MHz" paragraph of DR-0009's measured outcome. `set_input_delay 0`/`set_output_delay 0` leave the full cycle to the encoder's I/O paths, and a positive input or output setup budget would reduce the corresponding boundary paths' slack and could change which path limits the block; the +0.2799 ns register-to-register margin (`_592_` → `_599_`) is unaffected by I/O delays and establishes no integration budget. No number or decision changes.
