@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T08:26:42Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T10:41:09Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,21 +46,18 @@ Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
-- **#478**: rtl/README.md still says flow/ is empty and has nothing to synthesize
-- **#483**: spec/tmds-tx.md still calls the zero I/O delay STA assumptions pessimistic
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
-- **#482**: docs: replace rtl/README.md's stale "flow/ is empty" claim with the encoder flow inventory
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#485**: docs(spec): read zero I/O delay as optimistic in DR-0009, add DR-0020 — closes #483
+_None._
 
 ## Proposed
 
@@ -75,8 +72,6 @@ Issues carrying `loom:curated`.
 - **#317**: Filter ngspice's 'Reference value :' progress trace out of harness logs: 96% of what survives .options noinit *(curated)* *(held)*
 - **#370**: sim/harness batch: opt in to options.stage_model_inputs and re-run the one-point fleet probe with the client's own model closure *(curated)* *(held)*
 - **#404**: cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform *(curated)* *(held)*
-- **#478**: rtl/README.md still says flow/ is empty and has nothing to synthesize *(curated)*
-- **#483**: spec/tmds-tx.md still calls the zero I/O delay STA assumptions pessimistic *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -94,11 +89,11 @@ _None._
 | Very important | 0 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 3 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 11 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 9 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
