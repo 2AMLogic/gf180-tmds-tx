@@ -583,30 +583,21 @@ def _verdict_table(results: list[Result], target: str) -> str:
 
 
 def _worst_path_io_note(worst: Result) -> str:
-    """How an external I/O budget interacts with a run's whole-design worst
-    setup path, for the record's "Known limitations" item 4.
-
-    The register-to-register slack equals the whole-design slack exactly when
-    the worst path is itself register-to-register (OpenSTA reports both from
-    the same run at the same precision), which tells the path's kind without
-    parsing its startpoint text. A register-to-register path carries no I/O
-    delay, so changing only the I/O constraints leaves its slack where it is;
-    a path that crosses a block boundary carries its budget directly.
-    """
-    path = f" (`{worst.setup_startpoint}` -> `{worst.setup_endpoint}`)"
-    if worst.setup_slack == worst.r2r_setup_slack:
+    """Describe the effect of I/O delays when OpenSTA identifies the path ends."""
+    start, end = worst.setup_startpoint, worst.setup_endpoint
+    path = f" (`{start}` -> `{end}`)"
+    if "(input port" in start or "(output port" in end:
+        return (
+            f" The worst path reported above{path} crosses a block boundary, so"
+            " an external budget on that boundary comes straight off this margin."
+        )
+    if all(" edge-triggered flip-flop" in point for point in (start, end)):
         return (
             f" The worst path reported above{path} is register-to-register, so"
             " changing only the I/O delays would leave that internal path's"
-            " slack intact; an I/O path becomes the limit only once its budget"
-            " takes its own slack below that internal path's."
+            " slack intact."
         )
-    return (
-        f" The worst path reported above{path} crosses a block boundary, so"
-        " an external budget on that boundary comes straight off this margin;"
-        " the register-to-register column of the Results table is the part no"
-        " I/O budget can touch."
-    )
+    return ""
 
 
 def render_record(

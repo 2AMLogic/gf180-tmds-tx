@@ -53,8 +53,8 @@ FF = "(rising edge-triggered flip-flop clocked by clk)"
 def render(slack: float, r2r_slack: float, startpoint: str, endpoint: str) -> str:
     """A passing record whose whole-design worst setup path is at ``WORST``,
     has ``slack`` and runs ``startpoint`` -> ``endpoint``. ``r2r_slack`` is
-    that corner's register-to-register slack, which equals ``slack`` exactly
-    when the worst path is itself register-to-register."""
+    the reported register-to-register slack at that corner. A boundary path
+    can have the same reported slack."""
     results = []
     for target, _freq in sta.TARGETS:
         for corner, _desc in sta.CORNERS:
@@ -135,16 +135,27 @@ class RecordMarginParagraphTest(ZeroIoDelayReading, unittest.TestCase):
         self.assertNotIn("crosses a block boundary", text)
 
     def test_margin_paragraph_follows_a_worst_path_across_the_boundary(self):
-        text = item4(prose(render_boundary_worst()))
+        for r2r_slack in (0.5, 0.2799):
+            with self.subTest(r2r_slack=r2r_slack):
+                text = item4(prose(render_boundary_worst(slack=0.2799, r2r_slack=r2r_slack)))
+                self.assert_reads_zero_io_delay_as_optimistic(text)
+                self.assertIn("data[3]", text)
+                self.assertIn("_587_", text)
+                self.assertIn("crosses a block boundary", text)
+                self.assertIn("an external budget on that boundary comes straight off this margin", text)
+                self.assertNotIn("is register-to-register", text)
+
+    def test_output_path_tied_with_internal_path(self):
+        record = render(0.2799, 0.2799, f"_587_ {FF}", "q[0] (output port clocked by clk)")
+        text = item4(prose(record))
+        self.assertIn("crosses a block boundary", text)
+        self.assertNotIn("is register-to-register", text)
+
+    def test_missing_endpoint_leaves_path_unclassified(self):
+        text = item4(prose(render(0.2799, 0.2799, f"_587_ {FF}", "unknown")))
         self.assert_reads_zero_io_delay_as_optimistic(text)
-        self.assertIn("data[3]", text)
-        self.assertIn("_587_", text)
-        self.assertRegex(
-            text,
-            r"crosses a block boundary, so an external budget on that boundary "
-            r"comes straight off this margin",
-        )
-        self.assertNotIn("leave that internal path's slack intact", text)
+        self.assertNotIn("is register-to-register", text)
+        self.assertNotIn("crosses a block boundary", text)
 
     def test_record_gives_one_reading_of_the_boundary_assumptions(self):
         text = prose(render_internal_worst())
