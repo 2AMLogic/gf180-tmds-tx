@@ -15,6 +15,14 @@ selected.
 
 ### 2026-12-03
 
+- **PR #484**: fix: read zero I/O delay as optimistic in the STA setup-margin text
+- **Issue #477** (closed): Correct the interpretation of zero I/O delay in the encoder STA setup-margin summary
+- **PR #481**: docs: condense GDS streamout help in P&R driver, drop stale DRC claim
+- **Issue #473** (closed): Condense the GDS streamout history that reports stale DRC results in P&R help
+- **PR #479**: docs: state serializer as written per DR-0014; scope encoder Fmax to the pixel clock
+- **Issue #474** (closed): Spec and rtl/README still describe the serializer as not-yet-written
+- **PR #475**: fix: trim encoder STA help to a command reference and scope Fmax to the encoder
+- **Issue #471** (closed): Trim encoder STA command help and remove the stale serializer status
 - **PR #472**: fix: cite the run's Tcl instead of a restated recipe in P&R records
 - **Issue #469** (closed): Shorten the duplicated timing recipe in encoder place-and-route records
 
