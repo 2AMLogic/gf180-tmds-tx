@@ -42,9 +42,18 @@ cold-start invocation, pinned toolchain, negative-control rule).
 
 - **A ratified full block-level top** (pad ring, custom domain, 720p60
   integration). `tmds_tx_lane.v` is the digital per-lane piece only.
-- **Synthesis recipes.** Those live in `flow/` (Yosys/OpenROAD, via `klt`),
-  which is currently empty pending this directory having something to
-  synthesize.
+- **Synthesis recipes.** Those live in `flow/`; see `flow/README.md` for a
+  guide to the encoder flow. The encoder's synthesis driver invokes Yosys
+  directly, and its place-and-route and static timing analysis drivers
+  invoke OpenROAD directly
+  (`flow/synth_tmds_encoder.py`, `flow/pnr_tmds_encoder.py`,
+  `flow/sta_tmds_encoder.py`); these drivers and their append-only
+  evidence records under `flow/tmds_encoder/records/` cover `rtl/tmds_encoder.v` alone: every
+  synthesis, place-and-route and STA result recorded there is the encoder's.
+  `flow/serializer_rate_feasibility.py` is a different kind of check --
+  DR-0014's library-delay estimate of the serializer's minimum clock
+  period, not a synthesis, P&R or STA run; no such run of `rtl/tmds_serializer.v` is
+  recorded (DR-0014, "Consequences").
 
 ## The synthesized/custom boundary (DR-0003)
 
