@@ -58,14 +58,25 @@ not RTL.
 
 DR-0003 also flagged its own open item: whether
 `gf180mcu_fd_sc_mcu9t5v0` actually closes timing at the pixel-domain-
-derived intermediate rate (5x pixel clock = 371.25 MHz @ 720p60) is
-explicitly **unverified**, pending RTL/synthesis work existing to ask the
-question of. This encoder is the first RTL in the repository, which makes
-asking that question possible -- but answering it (running synthesis under
-`flow/` and checking the resulting timing report against 371.25 MHz) is
-deliberately out of scope for the encoder itself; it is a follow-on issue
-against `flow/`, once the serializer exists to synthesize alongside the
-encoder.
+derived intermediate rate (5x pixel clock = 371.25 MHz @ 720p60). That
+question has two halves, one per clock domain. The encoder is a
+pixel-clock block (one 10-bit TMDS character per `clk_pix`), so the Fmax
+`flow/sta_tmds_encoder.py` measures (see `flow/README.md`) is a
+**pixel-clock** Fmax, checked against the ratified pixel-clock targets; it
+says nothing about the 371.25 MHz intermediate rate, which belongs to the
+serializer. `tmds_serializer.v` runs in its own half-rate clock domain
+(`clk_half`, DR-0012 Decision 1: 371.25 MHz @ 720p60, 135 MHz @ 480p), and
+its timing needs its own analysis. DR-0014 answers the rate question from
+the library's own delay arcs, via `flow/serializer_rate_feasibility.py`:
+the register-to-register sequential floor plus one `mux2_2` level is a
+library-delay **lower bound** on any synthesized netlist's period in this
+library, not an STA result. At 480p the bound sits comfortably inside the
+135 MHz period; at 720p60 it already exceeds the 371.25 MHz period, so the
+reduction cannot be synthesized on this library at that rate and DR-0014
+moves it to the custom domain. **No synthesis, place-and-route or STA run
+of `rtl/tmds_serializer.v` has been recorded** at either rate. The
+serializer's status is therefore: at 480p, a synthesizable implementation
+of DR-0003; at 720p60, an executable reference model for the custom stage.
 
 No spec changes were made or needed while implementing the encoder: the
 DVI 1.0 encoding algorithm did not contradict anything DR-0003 already

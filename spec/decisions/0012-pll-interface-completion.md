@@ -201,13 +201,21 @@ signal it is divided from.
   the three jitter-budget rows) are **unchanged** by this record — it adds
   columns/rows, it does not edit any existing cell. DR-0004's 0.25/0.10/
   0.15 UI split stands exactly as ratified.
-- This block's own RTL (the not-yet-written 10:1→2:1 serializer and final
-  2:1 mux, per the existing, unrelated DR-0009's closing note that this
-  stage "is still unwritten and still unmeasured") must implement the
-  internal ÷2 divider this record specifies, and its own testbench must
-  verify the resulting half-rate clock's phase alignment to the bit-rate
-  clock and 50% duty cycle directly — this record fixes the *architecture*
-  of that derivation, not its RTL, which remains future work.
+- This block's own RTL must implement the internal ÷2 divider this record
+  specifies, and its own testbench must verify the resulting half-rate
+  clock's phase alignment to the bit-rate clock and 50% duty cycle directly
+  — this record fixes the *architecture* of that derivation, not its RTL.
+  That RTL did not yet exist when this record was accepted; it has since
+  been written as `rtl/tmds_serializer.v`, which implements this divider,
+  and `verification/tmds_serializer/` performs that phase-alignment and
+  duty-cycle check directly, at both operating points. The 10:1→2:1
+  reduction stage's implementation status — a synthesizable
+  implementation of DR-0003 at 480p, an executable reference model for the
+  custom stage at 720p60, with no synthesis, place-and-route or STA run of
+  it recorded — is stated by DR-0014
+  (`spec/decisions/0014-serializer-rate-ceiling-and-microarchitecture.md`).
+  The final 2:1 mux is a separate custom stage
+  (`design/tmds_final_mux.sch`), not RTL.
 
 ## Status
 
