@@ -13,6 +13,11 @@ selected.
 
 ## Entries
 
+### 2026-12-03
+
+- **PR #472**: fix: cite the run's Tcl instead of a restated recipe in P&R records
+- **Issue #469** (closed): Shorten the duplicated timing recipe in encoder place-and-route records
+
 ### 2026-12-02
 
 - **PR #460**: Bump Repo Skills 0.26.1 -> 0.27.3
