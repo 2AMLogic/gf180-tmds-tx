@@ -582,6 +582,33 @@ def _verdict_table(results: list[Result], target: str) -> str:
     return "\n".join(rows)
 
 
+def _worst_path_io_note(worst: Result) -> str:
+    """How an external I/O budget interacts with a run's whole-design worst
+    setup path, for the record's "Known limitations" item 4.
+
+    The register-to-register slack equals the whole-design slack exactly when
+    the worst path is itself register-to-register (OpenSTA reports both from
+    the same run at the same precision), which tells the path's kind without
+    parsing its startpoint text. A register-to-register path carries no I/O
+    delay, so changing only the I/O constraints leaves its slack where it is;
+    a path that crosses a block boundary carries its budget directly.
+    """
+    path = f" (`{worst.setup_startpoint}` -> `{worst.setup_endpoint}`)"
+    if worst.setup_slack == worst.r2r_setup_slack:
+        return (
+            f" The worst path reported above{path} is register-to-register, so"
+            " changing only the I/O delays would leave that internal path's"
+            " slack intact; an I/O path becomes the limit only once its budget"
+            " takes its own slack below that internal path's."
+        )
+    return (
+        f" The worst path reported above{path} crosses a block boundary, so"
+        " an external budget on that boundary comes straight off this margin;"
+        " the register-to-register column of the Results table is the part no"
+        " I/O budget can touch."
+    )
+
+
 def render_record(
     rid,
     when,
@@ -764,12 +791,18 @@ def render_record(
     f" It is met at every corner, but the worst of them ({worst.corner}) has"
     f" {worst.setup_slack:+.4f} ns of it against a"
     f" {period_ns(TARGETS[0][1]):.4f} ns period -- {abs(worst.setup_slack) / period_ns(TARGETS[0][1]) * 100:.1f}%."
-    " That is a genuine pass under this record's own (deliberately"
-    " pessimistic, see 'Constraints applied') boundary assumptions, and it is"
-    " not a comfortable one: it leaves little room for a later netlist change,"
-    " a floorplan change, or on-chip variation derating this flow does not yet"
-    " model. Treat 720p60 as closed but margin-limited, not as closed with"
-    " headroom." if not setup_720 else
+    " That is a genuine pass, and it is not a comfortable one: it leaves"
+    " little room for a later netlist change, a floorplan change, or"
+    " on-chip variation derating this flow does not yet model. Read the"
+    " margin as the encoder's own, though. This run's boundary assumptions"
+    " are the most optimistic legal choice (see 'Constraints applied'):"
+    " zero input and output delay reserve the full cycle for the encoder's"
+    " I/O paths, so a positive external input or output setup budget"
+    " reduces slack on the corresponding paths and can change which path"
+    " limits the block." + _worst_path_io_note(worst) +
+    " This run's result under zero I/O delay establishes no specific"
+    " integration budget. Treat 720p60 as closed but margin-limited, not as"
+    " closed with headroom." if not setup_720 else
     f" It is *not* met at {len(setup_720)} of {len(by_target['720p60'])} corners"
     f" ({', '.join(r.corner for r in setup_720)}); see the Results table above"
     " for the per-corner slack. This is not silently accepted as final -- per"
