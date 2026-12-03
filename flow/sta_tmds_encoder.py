@@ -582,6 +582,24 @@ def _verdict_table(results: list[Result], target: str) -> str:
     return "\n".join(rows)
 
 
+def _worst_path_io_note(worst: Result) -> str:
+    """Describe the effect of I/O delays when OpenSTA identifies the path ends."""
+    start, end = worst.setup_startpoint, worst.setup_endpoint
+    path = f" (`{start}` -> `{end}`)"
+    if "(input port" in start or "(output port" in end:
+        return (
+            f" The worst path reported above{path} crosses a block boundary, so"
+            " an external budget on that boundary comes straight off this margin."
+        )
+    if all(" edge-triggered flip-flop" in point for point in (start, end)):
+        return (
+            f" The worst path reported above{path} is register-to-register, so"
+            " changing only the I/O delays would leave that internal path's"
+            " slack intact."
+        )
+    return ""
+
+
 def render_record(
     rid,
     when,
@@ -764,12 +782,18 @@ def render_record(
     f" It is met at every corner, but the worst of them ({worst.corner}) has"
     f" {worst.setup_slack:+.4f} ns of it against a"
     f" {period_ns(TARGETS[0][1]):.4f} ns period -- {abs(worst.setup_slack) / period_ns(TARGETS[0][1]) * 100:.1f}%."
-    " That is a genuine pass under this record's own (deliberately"
-    " pessimistic, see 'Constraints applied') boundary assumptions, and it is"
-    " not a comfortable one: it leaves little room for a later netlist change,"
-    " a floorplan change, or on-chip variation derating this flow does not yet"
-    " model. Treat 720p60 as closed but margin-limited, not as closed with"
-    " headroom." if not setup_720 else
+    " That is a genuine pass, and it is not a comfortable one: it leaves"
+    " little room for a later netlist change, a floorplan change, or"
+    " on-chip variation derating this flow does not yet model. Read the"
+    " margin as the encoder's own, though. This run's boundary assumptions"
+    " are the most optimistic legal choice (see 'Constraints applied'):"
+    " zero input and output delay reserve the full cycle for the encoder's"
+    " I/O paths, so a positive external input or output setup budget"
+    " reduces slack on the corresponding paths and can change which path"
+    " limits the block." + _worst_path_io_note(worst) +
+    " This run's result under zero I/O delay establishes no specific"
+    " integration budget. Treat 720p60 as closed but margin-limited, not as"
+    " closed with headroom." if not setup_720 else
     f" It is *not* met at {len(setup_720)} of {len(by_target['720p60'])} corners"
     f" ({', '.join(r.corner for r in setup_720)}); see the Results table above"
     " for the per-corner slack. This is not silently accepted as final -- per"
