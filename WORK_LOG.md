@@ -15,6 +15,10 @@ selected.
 
 ### 2026-12-03
 
+- **PR #490**: chore(loom): resync installed Loom to v0.20.82
+- **PR #480**: chore(loom): resync installed Loom to v0.20.79
+- **PR #489**: fix: cite the upstream P&R Tcl in encoder STA records, not its recipe
+- **Issue #488** (closed): Cite the upstream timing script in encoder STA records and drop the conflicting corner count
 - **Issue #483** (closed): spec/tmds-tx.md still calls the zero I/O delay STA assumptions pessimistic
 - **PR #485**: docs(spec): read zero I/O delay as optimistic in DR-0009, add DR-0020
 - **Issue #478** (closed): rtl/README.md still says flow/ is empty and has nothing to synthesize
