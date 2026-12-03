@@ -632,30 +632,27 @@ def render_record(
 
 - **Record ID**: {rid}
 - **Claim**: Static timing analysis (setup **and** hold) has been re-run
-  (issue #115, following #83's original pre-timing-driven-synthesis,
-  pre-CTS record `20260816-172539-930e864`, #100's post-timing-driven-
-  synthesis/CTS record `20260817-001614-064d550`, and #110's DR-0008
-  single-pipeline-register record `20260817-012556-7d9130d`) on the
-  four-stage gate-level netlist issue #115 produced -- `rtl/tmds_encoder.v`
-  is now the four-stage pipeline `spec/tmds-tx.md` DR-0009 specifies
-  (S1 popcount/threshold, S2 parallel-prefix transition-minimized word,
-  S3 accumulator-independent DC-balance candidates, S4 decision +
-  accumulator recurrence), run through the timing-driven-synthesis + CTS +
-  timing-repair machinery issue #100 built and issue #115 extended
-  (sequential-overhead-corrected ABC delay target, two-corner P&R timing
-  view with explicit CTS root/tree buffers and placement-stage layer RC, and
-  a `repair_timing -setup` pass -- every one of which constrains the design
-  *more* tightly, not less; see DR-0009's "Consequences") -- as physically
-  realized by issue #115's own routed layout with issue #115's own
-  re-extracted post-route parasitics back-annotated, across all five 3.3 V
-  liberty corners the `{pnr.STD_CELL_LIB}` library ships, at both of
-  `spec/tmds-tx.md` §2's pixel-clock rates. Addresses #65 item 5 (full
-  corner verification vs. the ratified spec) on the digital partition, and
-  supplies the measurement DR-0007 (which resolved DR-0003's open item to
-  "an architecture change is needed"), DR-0008 (the first such change) and
-  DR-0009 (this one) require -- this record specifically measures whether
-  DR-0009 closed the 720p60 setup violations DR-0008's own record still had
-  at `ss_125C_3v00` and `ss_n40C_3v00`.
+  (issue #115, following #83's record `20260816-172539-930e864`, #100's
+  `20260817-001614-064d550` and #110's DR-0008 record
+  `20260817-012556-7d9130d`) on the four-stage gate-level netlist issue
+  #115 produced -- `rtl/tmds_encoder.v` is the four-stage pipeline
+  `spec/tmds-tx.md` DR-0009 specifies (S1 popcount/threshold, S2
+  parallel-prefix transition-minimized word, S3 accumulator-independent
+  DC-balance candidates, S4 decision + accumulator recurrence) -- as
+  physically realized by issue #115's own routed layout with issue #115's
+  own re-extracted post-route parasitics back-annotated. It times that
+  **one fixed layout** -- nothing is re-synthesized, re-placed or re-routed
+  here -- at all five 3.3 V liberty corners the `{pnr.STD_CELL_LIB}`
+  library ships, at both of `spec/tmds-tx.md` §2's pixel-clock rates. The
+  timing configuration that produced the layout is the upstream P&R run's
+  saved OpenROAD script, cited under "Netlist revision analyzed" and not
+  restated here. Addresses #65 item 5 (full corner verification vs. the
+  ratified spec) on the digital partition, and supplies the measurement
+  DR-0007 (which resolved DR-0003's open item to "an architecture change is
+  needed"), DR-0008 (the first such change) and DR-0009 (this one) require
+  -- this record specifically measures whether DR-0009 closed the 720p60
+  setup violations DR-0008's own record still had at `ss_125C_3v00` and
+  `ss_n40C_3v00`.
 - **Verdict (setup, 720p60 target, 74.25 MHz)**: **{verdict_720}** -- {
     f"setup violated at {len(setup_720)} of {len(by_target['720p60'])} corners"
     if setup_720 else "setup met at every corner"}.
@@ -677,7 +674,10 @@ def render_record(
     (DR-0009), timing-driven synthesis evidence record `{SYNTH_RECORD_ID}` --
     SHA-256 `{sha256(NETLIST)}`
   - Routed DEF: `flow/tmds_encoder/pnr/{TOP}.def`, issue #115's CTS/timing-repair
-    record `{PNR_RECORD_ID}` -- SHA-256 `{sha256(ROUTED_DEF)}`
+    record `{PNR_RECORD_ID}` -- SHA-256 `{sha256(ROUTED_DEF)}`. The timing
+    configuration that produced it -- corners, clock constraints, clock-tree
+    synthesis, repair passes -- is in that run's saved OpenROAD script,
+    `flow/tmds_encoder/reports/{PNR_RECORD_ID}.pnr.tcl`, not restated here.
   - Parasitics (SPEF): `flow/tmds_encoder/sta/{TOP}.spef`, issue #115's
     post-CTS extraction record `{SPEF_RECORD_ID}` -- SHA-256 `{sha256(SPEF)}`
   - Netlist/DEF consistency **checked mechanically**, not assumed: all
@@ -748,17 +748,15 @@ def render_record(
 
 ## Known limitations (disclosed, not silently worked around)
 
-1. **Post-CTS hold verdict, but at a single P&R corner.** `flow/pnr_tmds_encoder.py`
-   now runs clock-tree synthesis and `repair_timing -hold` (issue #100) at the
-   `tt_025C_3v30` corner its own liberty uses -- so this record's hold verdict,
-   unlike #83's original pre-CTS one, reflects real CTS-inserted buffer/skew and
-   real hold-repair delay cells. It is not, however, a hold repair run *per
-   corner*: CTS/hold-repair ran once, against one corner's timing, and this
-   analysis then re-times that one fixed physical implementation at all five
-   corners. A hold violation that only manifests at a corner CTS/hold-repair did
-   not optimize against would not have been caught by `repair_timing`, though it
-   would still be caught and reported here, since this driver re-checks hold at
-   every corner independently of what corner produced the layout.
+1. **Post-CTS hold verdict on one fixed layout, not a per-corner repair.**
+   Clock-tree synthesis and the repair passes ran once upstream, against the
+   corners that run's saved OpenROAD script declares (cited under "Netlist
+   revision analyzed"); this analysis re-times that one layout at all five
+   corners. The hold verdict therefore reflects real CTS-inserted buffer/skew
+   and real hold-repair delay cells, but a hold violation that only manifests
+   at a corner P&R did not repair against would not have been fixed by
+   `repair_timing`; it would still be caught and reported here, since this
+   driver re-checks hold at every corner.
 2. **One RC corner, five liberty corners.** The post-CTS re-extraction (issue
    #115, record `{SPEF_RECORD_ID}`) used the gf180 platform's typical
    (`FuncRCtyp`) RCX deck only, same as every earlier extraction in this
