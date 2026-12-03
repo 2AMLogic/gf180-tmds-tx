@@ -15,6 +15,10 @@ selected.
 
 ### 2026-12-03
 
+- **Issue #483** (closed): spec/tmds-tx.md still calls the zero I/O delay STA assumptions pessimistic
+- **PR #485**: docs(spec): read zero I/O delay as optimistic in DR-0009, add DR-0020
+- **Issue #478** (closed): rtl/README.md still says flow/ is empty and has nothing to synthesize
+- **PR #482**: docs: replace rtl/README.md's stale "flow/ is empty" claim with the encoder flow inventory
 - **PR #484**: fix: read zero I/O delay as optimistic in the STA setup-margin text
 - **Issue #477** (closed): Correct the interpretation of zero I/O delay in the encoder STA setup-margin summary
 - **PR #481**: docs: condense GDS streamout help in P&R driver, drop stale DRC claim
