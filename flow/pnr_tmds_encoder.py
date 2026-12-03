@@ -162,120 +162,58 @@ why that is the right notch to relax and no further.
 ## GDS streamout: DEF+LEF -> GDS, and a DBU mismatch that dropped most vias
 
 `klt` (this repo's klayout-tools wrapper) does **not** expose DEF+LEF-to-GDS
-streamout as a CLI verb of its own (`klt`'s verb surface --
-`drc`/`extract`/`lvs`/`render`/... -- has none), but the capability *does*
-exist in `klt place-and-route` (a post-`v0.2.0` klayout-tools capability --
-see `layout/README.md`'s "Toolchain note" for `cml_driver_core`'s
-`gate_contact` gap for the identical PyPI-lag situation) as an internal,
-non-CLI step of that command: it merges a routed DEF into GDS in-process via
-`klayout.db`, never a `klayout` subprocess. That command does not (yet) do
-tapcell/PDN/filler insertion, though (an explicit, self-documented
-out-of-scope item -- `docs/cli/place-and-route.md`'s "Out of scope"), which
-this design's actual block-level layout needs, so this script still
-shells out to OpenROAD directly for the P&R stages themselves. For the GDS
-merge step specifically, this script now follows the *same* in-process
-`klayout.db` approach `klt place-and-route`'s own merge step uses (ported
-from OpenROAD-flow-scripts' `flow/util/def2stream.py`, the same source that
-command's own merge step was ported from) rather than shelling out to a
-`klayout` CLI binary -- requires the `klayout` PyPI package (`pip install
-klayout`, the same package `klt` itself depends on) on the Python running
-this script; see "Pinned toolchain" in `flow/README.md`.
+streamout as a CLI verb of its own; the capability exists only as an internal
+step of `klt place-and-route` (post-`v0.2.0`), which does not do the
+tapcell/PDN/filler insertion this block needs. So this script runs the P&R
+stages in OpenROAD directly, then merges the routed DEF into GDS in-process
+through the `klayout` PyPI package's `klayout.db` module (never a `klayout`
+subprocess) -- the same in-process approach `klt place-and-route`'s own merge
+step uses.
 
-**A real, now-fixed defect found and fixed while building this driver, not
-worked around**: the first version of this driver's merge step (using
-OpenROAD-flow-scripts' own bundled gf180 KLayout tech file un-modified)
-silently dropped most Via1/Via2 cut geometry -- 10 of ~708 expected Via1
-cuts landed in one observed run. The initial diagnosis (a per-orientation
-``VIARULE ... GENERATE`` via-naming gap in the DEF/LEF importer) was
-**wrong** and has since been corrected: the actual root cause is that
-OpenROAD-flow-scripts' bundled gf180 KLayout tech file declares
-``<dbu>0.001</dbu>`` (1000 database units/micron), while this design's own
-tech LEF declares ``DATABASE MICRONS 2000`` (2000 units/micron, i.e. a DBU
-of ``0.0005``) -- a real mismatch between two different upstream gf180
-platform config files, not something design-specific. KLayout's DEF/LEF
-reader detects this (`Warning: DEF UNITS does not match reader DBU`) but
-only warns, silently producing corrupted via-cut geometry rather than
-raising an error. Renaming the inline via references to their
-fully-qualified tech-LEF rule names (e.g. ``Via1_VV`` -> ``Via1_GEN_VV``,
-this driver's own first attempted fix) did **not** help -- confirmed, on
-isolated re-test, to make resolution *worse* (every via reference became
-unresolvable, not a partial improvement) when combined with the DBU
-mismatch, and to be entirely unnecessary once the DBU is corrected. The
-actual fix, and what this driver now does (`_dbu_corrected_tech_file`
-below): read `DATABASE MICRONS` from the resolved PDK's own tech LEF, and
-write a scratch copy of the KLayout tech file with every ``<dbu>`` entry
-rewritten to match before running the merge. Verified end to end: Via1/Via2
-per-layer shape counts went from ~10 (of ~708 expected) to 1849/3858
-respectively, and the merge's own "every LEF cell has a matching GDS/OAS
-cell" check (which additionally caught filler-cell macros resolving to
-empty dummy shapes under the old, DBU-mismatched merge) now passes clean.
-DRC/LVS violation counts against the corrected GDS dropped correspondingly
-(see the evidence record's "Result" and "Known limitations" sections) --
-this was a genuine, verifiable, upstream-tooling defect, not a cosmetic
-change.
+The merge silently corrupts geometry unless two database-unit (DBU)
+constraints both hold. Both produced real defects while this driver was being
+built and were fixed at the root, not worked around; `merge_gds` now enforces
+both, and any change to it must keep them:
 
-Filed against `2AMLogic/klayout-tools`, per the friction protocol:
-[#1029](https://github.com/2AMLogic/klayout-tools/issues/1029) (`klt
-place-and-route`'s own DEF->GDS merge layer-map resolver assumes one map
-file per PDK variant, but gf180mcu ships one shared across all variants --
-independent of the DBU issue, found investigating the same merge step) and
-[#1032](https://github.com/2AMLogic/klayout-tools/issues/1032) (the DBU
-mismatch itself, and why `klt place-and-route`'s own in-process merge would
-hit it too for any PDK whose tech LEF's `DATABASE MICRONS` differs from
-KLayout's default). An earlier issue,
-[#1031](https://github.com/2AMLogic/klayout-tools/issues/1031), was filed
-with the initial (wrong) per-orientation-naming diagnosis before the DBU
-root cause was isolated; #1032 explicitly corrects and supersedes it, but
-this account has no comment/edit permission on that repository (`Resource
-not accessible by integration` on both `addComment` and `updateIssue`), so
-#1031 could not itself be closed or amended -- disclosed here for anyone
-following it directly.
+1. **The DEF/LEF reader's DBU must equal the tech LEF's ``DATABASE MICRONS``,
+   or vias are dropped.** OpenROAD-flow-scripts' bundled gf180 KLayout tech
+   file declares ``<dbu>0.001</dbu>`` while gf180mcu's tech LEF declares
+   ``DATABASE MICRONS 2000`` -- a mismatch between two upstream platform
+   files, not anything design-specific. KLayout's reader only warns (``DEF
+   UNITS does not match reader DBU``) and silently drops most Via1/Via2 cut
+   geometry (10 of ~708 expected Via1 cuts in one observed run; 1849/3858
+   per layer once fixed). `merge_gds` reads the LEF's value with
+   `tech_lef_database_microns`, and `write_dbu_corrected_lyt` rewrites every
+   ``<dbu>`` entry in a scratch copy of the tech file to match before the
+   merge. Filed as klayout-tools
+   [#1029](https://github.com/2AMLogic/klayout-tools/issues/1029) and
+   [#1032](https://github.com/2AMLogic/klayout-tools/issues/1032); #1032
+   supersedes [#1031](https://github.com/2AMLogic/klayout-tools/issues/1031),
+   whose initial via-naming diagnosis was wrong.
 
-**A second, related DBU-mismatch corruption, found and fixed the same way
-while validating the first fix**: correcting the DEF/LEF reader's target
-DBU (above) makes it differ from the standard-cell GDS *library's* own
-native DBU (`0.001`, a GDS-stream-format convention independent of the
-LEF's `DATABASE MICRONS`), and `Layout.read()` merging a second file into
-an already-populated `Layout` does **not** convert units -- confirmed live,
-it silently reassigns the *whole* layout's DBU to the incoming file's own
-value, with **no rescale** of previously-read content. Naively merging the
-cell library the same way `def2stream.py` does (`main_layout.read(cell_gds)`,
-straight into the DEF-populated layout) corrupted every already-read
-DEF-derived coordinate by exactly the DBU ratio -- caught directly: this
-design's real 158.21 um top-level die width read back as ~305 um (not quite
-2x, due to placement/margin offsets, but the same mechanism), and the
-layout-side LVS extraction merged unrelated signal nets together as a
-downstream symptom (fixed alongside; no longer happens). Fixed by reading
-the cell library into its own, separate `Layout` at its own native DBU and
-copying every shape across with an explicit magnification transform
-(`cell_layout.dbu / main_layout.dbu`) instead of a second bare `.read()`
-call -- see `merge_gds`'s own comment for the exact mechanism (this GDS
-library is flat, no cell instantiates another, so a per-cell/per-layer
-shape copy is sufficient). Not filed as a separate klayout-tools issue:
-this is a caller-side integration bug in *this* driver's own first attempt
-at the fix above, not a defect in `klt`/`klayout.db` itself -- any caller
-merging two GDS-format inputs of differing native DBU into one `Layout`
-needs to handle this the same way.
+2. **The standard-cell GDS library must be rescaled when copied into the
+   routed layout, or its dimensions are corrupted.** The library's native
+   DBU is ``0.001`` (a GDS-stream convention, independent of the LEF's
+   ``DATABASE MICRONS``), which after step 1 no longer equals the
+   DEF-populated layout's, and ``Layout.read()`` into a populated
+   ``Layout`` does not convert units -- it reassigns the whole layout's DBU
+   with no rescale, corrupting every already-read DEF-derived coordinate
+   (this design's real 158.21 um die width read back at roughly twice that)
+   and, downstream, merging unrelated signal nets in layout-side LVS.
+   `merge_gds` therefore reads the library into a separate ``Layout`` at
+   its native DBU and copies every shape across with an explicit
+   magnification transform (``cell_layout.dbu / main_layout.dbu``); see its
+   comment for the mechanism. Not filed upstream: a caller-side bug in this
+   driver's own first fix for step 1, not a `klt`/``klayout.db`` defect.
 
-**Separately, and not related to either DBU-mismatch fix**: the DRC
-violations that remain after both fixes (see the evidence record) are
-**entirely** `mim.space.1` (188 violations, none attributed to a
-`source_cell` -- i.e. top-level PDN/routing geometry, not any single
-library cell's own qualified geometry) -- consistent with, and filed as,
-[#1033](https://github.com/2AMLogic/klayout-tools/issues/1033): the curated
-gf180mcu deck's `mim.space.1` rule is implemented as a general
-Metal4-to-Metal4 spacing check (its own violation `description` field says
-so: "approximated as general metal4-to-metal4 spacing"), so it cannot
-distinguish a real MiM capacitor's bottom plate from ordinary Metal4 PDN
-stripes/routing -- this design has zero capacitor devices anywhere. An
-earlier version of this section (before both DBU fixes above) additionally
-reported `nwell.space.1`/`metal1.space.1`/`metal1.width.1` violations
-consistent with a *different*, independent, already-filed, still-open
-issue, [#1028](https://github.com/2AMLogic/klayout-tools/issues/1028)
-(row-abutment false positives) -- those rule categories no longer appear at
-all once the second DBU-mismatch fix above landed, so that finding is
-withdrawn here (#1028 itself remains open and correctly filed on its own
-generic merits; this driver's own layout simply no longer exercises it).
+DRC and LVS results are not stated here; they belong to the layout revision
+that produced them. For the revision you are evaluating, read (or re-run)
+``layout/drc_reports/tmds_encoder.drc.json``/``.txt`` and
+``layout/lvs_reports/tmds_encoder.lvs.json``/``.txt``. For the full
+investigation behind this section, including the ``mim.space.1`` result an
+earlier revision of this layout produced and the upstream issue filed for
+it, see the evidence record
+``flow/tmds_encoder/records/20260817-105608-049c240.md``.
 
 Cold-start invocation (requires OpenROAD on `PATH`, run via the pinned
 `openroad/orfs` Docker image -- see "Pinned toolchain" in `flow/README.md`
