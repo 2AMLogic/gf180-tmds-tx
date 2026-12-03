@@ -269,10 +269,16 @@ flow now answers, per the current STA evidence record
 
 - **Setup at the 720p60 target (74.25 MHz): PASS at all five 3.3 V corners.**
   Worst corner `ss_125C_3v00` at **+0.2799 ns**, i.e. 2.1% of the 13.4680 ns
-  period -- a real pass under this flow's deliberately pessimistic
-  `set_input_delay 0`/`set_output_delay 0` boundary assumptions, and a
-  margin-limited one. Measured Fmax **75.83 MHz** worst-corner
-  (148.96 MHz typical).
+  period -- a real pass, and a margin-limited one. Read that margin as the
+  encoder's own: this flow's `set_input_delay 0`/`set_output_delay 0` boundary
+  assumptions are the most optimistic legal choice, since zero input and
+  output delay reserve the full cycle for the encoder's I/O paths. A positive
+  external input or output setup budget reduces slack on the corresponding
+  paths and can change which path limits the block. The archived worst path
+  is register-to-register (flip-flop `_592_` to flip-flop `_599_`), so
+  changing only the I/O delays would leave that internal path's slack intact
+  -- but the result under zero I/O delay establishes no specific integration
+  budget. Measured Fmax **75.83 MHz** worst-corner (148.96 MHz typical).
 - **Setup at the 480p fallback (27.000 MHz): PASS** at every corner, with
   more than 23 ns of margin at the worst.
 - **Hold: PASS** at every corner, at both targets -- and *post*-CTS, against
