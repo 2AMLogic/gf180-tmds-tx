@@ -645,10 +645,11 @@ against the pipelined RTL (issue #110) rather than assuming it.
   be trusted against the pipelined RTL — this is tracked as part of the
   same issue (#110) landing this decision, not a follow-up left
   unaddressed after the RTL change lands.
-- Any future consumer of `tmds_encoder` (the not-yet-written 10:1→2:1
-  serializer, or any testbench driving this module directly) must budget
-  for the two-cycle latency from `data`/`de`/`ctrl` to `tmds`, and must not
-  assume `rst`'s one-cycle latency generalizes to the data path.
+- Any consumer of `tmds_encoder` (the 10:1→2:1 serializer, now written as
+  `rtl/tmds_serializer.v` and verified, or any testbench driving this
+  module directly) must budget for the two-cycle latency from
+  `data`/`de`/`ctrl` to `tmds`, and must not assume `rst`'s one-cycle
+  latency generalizes to the data path.
 - This decision does not itself claim 720p60 setup closes at every 3.3 V
   corner — that is `flow/sta_tmds_encoder.py`'s job, re-run against a fresh
   synthesis/PnR of the pipelined RTL as part of the same issue. If one
@@ -794,10 +795,11 @@ drives `de = 0`.
   contract. The bench derives every read-back lag from one
   `LATENCY_CYCLES = 4` constant rather than hard-coding it, so a future
   contract change is a one-line edit there.
-- Any consumer of `tmds_encoder` — the not-yet-written 10:1→2:1
-  serializer, or any testbench driving this module directly — must budget
-  for **four** cycles from `data`/`de`/`ctrl` to `tmds`, and must not
-  assume `rst`'s one-cycle latency generalizes to the data path.
+- Any consumer of `tmds_encoder` — the 10:1→2:1 serializer, now written as
+  `rtl/tmds_serializer.v` and verified, or any testbench driving this
+  module directly — must budget for **four** cycles from
+  `data`/`de`/`ctrl` to `tmds`, and must not assume `rst`'s one-cycle
+  latency generalizes to the data path.
 - The four-stage pipeline is not sufficient on its own; three flow-side
   changes were required alongside it, and all three tighten rather than
   relax the analysis:
