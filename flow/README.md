@@ -281,8 +281,10 @@ flow now answers, per the current STA evidence record
 - **DR-0003's flagged open item** (does the standard-cell library close at
   the 5x-pixel intermediate rate, 371.25 MHz?) still has only a measurement
   of the *encoder* against it: no, not at that rate, by a wide margin. That
-  rate belongs to the not-yet-written 10:1->2:1 serializer, not to this
-  encoder, and is not claimed here either way.
+  rate is the serializer's half-rate clock domain
+  (`rtl/tmds_serializer.v`): the Fmax above measures the pixel-clock encoder
+  only, serializer timing requires its own analysis, and it is not claimed
+  here either way.
 
 The history is preserved rather than overwritten: every intermediate verdict
 above still exists as its own append-only record under `tmds_encoder/records/`
