@@ -1,147 +1,63 @@
 #!/usr/bin/env python3
-"""Multi-corner static timing analysis (setup/hold) driver for `tmds_encoder`
-(issue #83, re-run post-timing-driven-synthesis/CTS by issue #100).
+"""Multi-corner static timing analysis (setup and hold) of `tmds_encoder`.
 
-This is the driver that finally answers the question #82 (synthesis), #84
-(place-and-route) and #85 (SDF extraction) all deliberately deferred: *does
-this design close timing, and at what clock rate*. It writes:
+A command reference: required inputs, invocation, outputs and the constraint
+assumptions the generated SDC sends readers here for. A run's methodology --
+the revision analyzed, how it was verified, every disclosed limitation -- is
+in its append-only evidence record; `flow/README.md` summarizes the verdict.
 
-  - the constraint file the analysis is run against (regenerated in place,
-    like the netlist -- not append-only):
-        flow/tmds_encoder/sta/tmds_encoder.sdc
-  - the exact OpenSTA script run per corner x target, and its full log:
-        flow/tmds_encoder/reports/<record-id>.sta_<corner>_<target>.tcl
-        flow/tmds_encoder/reports/<record-id>.sta_<corner>_<target>.log
-  - an append-only evidence record: flow/tmds_encoder/records/<record-id>.md
+## Required inputs
 
-## What is analyzed, and against which revision
+Committed by the upstream drivers, plus the gf180mcu PDK and OpenROAD on
+`PATH` ("Pinned toolchain" in `flow/README.md`):
 
-The *netlist* under analysis is the committed gate-level netlist
-(`flow/tmds_encoder/netlist/tmds_encoder.synth.v`, cited by the exact
-evidence record `SYNTH_RECORD_ID` below names), as physically realized by
-the routed DEF (`flow/tmds_encoder/pnr/tmds_encoder.def`, `PNR_RECORD_ID`),
-with the committed post-route parasitics (`flow/tmds_encoder/sta/tmds_encoder.spef`,
-`SPEF_RECORD_ID`) back-annotated. These constants are deliberately not
-hardcoded into this prose (a hardcoded copy is exactly what went stale the
-first time this module's docstring was written, before issue #100
-re-synthesized/re-routed the design) -- see the constants themselves,
-just below, for the IDs actually in force.
+  flow/tmds_encoder/netlist/tmds_encoder.synth.v   gate-level netlist
+  flow/tmds_encoder/pnr/tmds_encoder.def           routed DEF
+  flow/tmds_encoder/sta/tmds_encoder.spef          post-route parasitics
 
-That "as physically realized by" is a *checked* claim, not an assumption:
-`assert_def_matches_netlist` re-parses both files and asserts that the DEF's
-component set is exactly the netlist's instance set, plus P&R-inserted
-physical-only cells (fillers, tap/endcap), plus any cell the DEF itself marks
-`SOURCE TIMING` (issue #100: OpenROAD's own DEF convention for clock-tree-
-synthesis/hold-repair-inserted cells, which `flow/pnr_tmds_encoder.py` now
-runs and which -- unlike physical-only cells -- have no netlist counterpart
-by design, since the netlist predates CTS). If the netlist is ever
-re-generated without re-running P&R, this driver fails loudly rather than
-silently timing a stale layout. SHA-256 digests of all three inputs are
-recorded, so "the exact netlist revision" in the evidence record is a
-verifiable statement rather than a filename.
+The routed DEF must realize that netlist; `assert_def_matches_netlist`
+fails the run otherwise rather than silently timing a stale layout.
 
-One deliberate, disclosed relaxation of that check (issue #115): a DEF
-component may differ from its netlist instance in the numeric
-**drive-strength suffix only** (`..._oai21_1` -> `..._oai21_2`), because
-`flow/pnr_tmds_encoder.py` now runs `repair_timing -setup`, whose entire
-mechanism is upsizing an existing instance to drive its real load. A change
-of logic *function*, a missing instance, or an unexplained extra component
-all still fail loudly, and every resized instance is enumerated by name in
-the evidence record rather than reduced to a count. See
-`assert_def_matches_netlist`'s own docstring for why that is the right notch
-and no further.
+## Invocation
 
-## Corners
+    python3 flow/sta_tmds_encoder.py [--no-record]
 
-Five liberty corners from the 3.3 V family DR-0003 selects for the
-synthesized domain -- every 3.3 V corner the vendored
-`gf180mcu_fd_sc_mcu9t5v0` library ships:
+Setup and hold at each corner in `CORNERS` (the five 3.3 V liberty corners)
+at each pixel-clock target in `TARGETS` (720p60 74.25 MHz, 480p 27.000 MHz).
 
-  tt_025C_3v30   typical (the corner #82/#84/#85 all used)
-  ss_125C_3v00   slow process, 125 C, -9% supply  (worst case for setup)
-  ss_n40C_3v00   slow process, -40 C, -9% supply
-  ff_125C_3v60   fast process, 125 C, +9% supply
-  ff_n40C_3v60   fast process, -40 C, +9% supply  (worst case for hold)
+## Outputs
 
-Both setup (max) and hold (min) are reported at *every* corner rather than
-only at the textbook worst-case corner for each, so the record shows the
-full matrix rather than a pre-filtered one.
+  flow/tmds_encoder/sta/tmds_encoder.sdc        constraints, regenerated in place
+  flow/tmds_encoder/reports/<record-id>.sta_<target>.sdc   per-target constraints
+  flow/tmds_encoder/reports/<record-id>.sta_<corner>_<target>.tcl / .log
+                                                exact OpenSTA script and its log
+  flow/tmds_encoder/records/<record-id>.md      append-only evidence record
 
-**One RC corner, five liberty corners.** #85 extracted parasitics at the
-gf180 platform's typical (`FuncRCtyp`) RCX deck only, and this driver reuses
-that single SPEF at all five liberty corners rather than re-extracting per
-corner. This is a real, disclosed approximation -- but a small one here: #85
-established (and this driver's own logs re-confirm) that post-route net
-delays on this ~158 x 138 um die round to 0.000 ns at 3-decimal precision,
-so RC-corner variation moves these numbers far less than the liberty corner
-does. Re-extracting per RC corner is the right thing to do once the design
-is large enough for interconnect to matter.
+## Constraint assumptions
 
-## Clock targets
+Each is stated here, in the generated SDC, and in the evidence record:
 
-Two, both taken from `spec/tmds-tx.md` §2 rather than invented here:
+  - `set_input_delay 0` / `set_output_delay 0`: no block-boundary budget has
+    been ratified, so the whole period goes to the input-to-register and
+    register-to-output paths -- the most optimistic legal choice, since real
+    surrounding logic only makes those slacks worse.
+  - `set_driving_cell` (`inv_1`) on inputs, `set_load` on outputs (4x that
+    inverter's input capacitance): stated assumptions, not measurements.
+  - `set_propagated_clock`, `set_clock_uncertainty 0`: the CTS-balanced clock
+    is propagated with no margin on top (P&R runs clock-tree synthesis and
+    hold repair), so the hold verdict is post-CTS.
 
-  720p60 target   74.25 MHz pixel clock  -> 13.4680 ns period
-  480p fallback   27.000 MHz pixel clock -> 37.0370 ns period
+Two verdicts follow per run. The register-to-register verdict depends on no
+boundary assumption and is the unconditional one. The whole-design verdict
+adds the input-port-to-register paths and is conditional on the zero I/O
+delays -- the optimistic bound, so a setup violation reported under them is
+real, not a budgeting artifact.
 
-The encoder is a pixel-domain block: one 10-bit TMDS character per pixel
-clock (see `rtl/tmds_encoder.v`'s interface note). It does *not* run at
-DR-0003's flagged 5x-pixel intermediate rate (371.25 MHz) -- that rate
-belongs to the not-yet-written 10:1->2:1 serializer. The record still states
-this design's measured Fmax against that number, because DR-0003's open item
-is fundamentally "what clock ceiling does this standard-cell library give
-this kind of logic", and a measurement is worth more to that question than
-another deferral.
+## Scope of the measurement
 
-## Constraint assumptions (all explicit, all disclosed)
-
-Two of these materially shape the verdict, so they are stated here, in the
-generated SDC, and in the evidence record rather than buried:
-
-1. **`set_input_delay 0` / `set_output_delay 0`.** No block-boundary timing
-   budget has been ratified for this block, so none is assumed: the full
-   clock period is made available to the input-to-register and
-   register-to-output paths. This is the *most optimistic* legal choice --
-   any real upstream/downstream logic only makes the input/output path
-   slacks worse, never better. A setup violation reported under this
-   assumption is therefore a real violation, not a budgeting artifact.
-2. **`set_driving_cell` (`inv_1`) on inputs, `set_load` on outputs.** An
-   ideal (zero-transition) input driver would understate input-path delay;
-   this drives every primary input with the library's smallest inverter and
-   loads every output with 4x that inverter's own input capacitance
-   (0.006813 pF each -> 0.027252 pF). Both are stated design assumptions,
-   not measurements -- a real pad/CML boundary load belongs to the analog
-   partition and is out of scope here.
-3. **`set_propagated_clock`, zero clock uncertainty.** `flow/pnr_tmds_encoder.py`
-   now runs clock-tree synthesis and post-CTS hold repair (issue #100 --
-   previously skipped, per this driver's own earlier revision, "for want of
-   a clock period"). The clock net's real, CTS-balanced insertion delay and
-   skew are *propagated* rather than idealized -- the driver records the
-   measured skew per corner -- and no additional uncertainty margin is
-   layered on top, since no CTS-derived skew budget beyond what
-   `clock_tree_synthesis` itself targets has been established. Consequence:
-   the hold verdict this record reports is the **post-CTS** hold verdict
-   (the one #83's original record could not give), not the earlier pre-CTS
-   approximation.
-
-## Verdict structure
-
-Two verdicts are reported per corner x target, because they answer different
-questions and this design answers them differently:
-
-  - **register-to-register**: the paths wholly inside this block. This is
-    the unconditional verdict -- it depends on no boundary assumption.
-  - **whole-design (worst of all path groups)**: includes the
-    input-port-to-register paths, i.e. the full combinational cone from the
-    `data` port through both encoder stages. Conditional only on assumption
-    (1) above, and (1) is the optimistic bound, so a violation here is real.
-
-Cold-start invocation (requires OpenROAD/OpenSTA on `PATH`, run via the
-pinned `openroad/orfs` Docker image -- see "Pinned toolchain" in
-`flow/README.md`; requires `flow/pnr_tmds_encoder.py`'s routed DEF and
-`flow/sdf_tmds_encoder.py`'s SPEF, both re-run for issue #100):
-
-    python3 flow/sta_tmds_encoder.py
+The reported Fmax measures the pixel-clock encoder only; the 10:1->2:1
+serializer (`rtl/tmds_serializer.v`) runs in its own half-rate clock domain
+and requires its own timing analysis.
 """
 
 from __future__ import annotations
@@ -524,7 +440,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--no-record", action="store_true")
+    parser.add_argument(
+        "--no-record",
+        action="store_true",
+        help="skip the Markdown evidence record; the constraints, per-run OpenSTA "
+        "scripts and logs are still written (for iterating on constraints)",
+    )
     args = parser.parse_args()
 
     try:
@@ -800,11 +721,12 @@ def render_record(
   `{worst_hold.corner}`.
 - **DR-0003's flagged intermediate rate ({DR0003_INTERMEDIATE_MHZ:g} MHz, 5x pixel clock)**:
   not met by this netlist ({fmax_worst:.2f} MHz worst-corner Fmax, {
-    fmax_worst / DR0003_INTERMEDIATE_MHZ:.2f}x the required rate). That rate belongs
-  to the not-yet-written 10:1->2:1 serializer, not to this encoder, so this is not
-  a violation of anything this block promises -- but it is the first *measurement*
-  against DR-0003's open item, and it says the ceiling is well below 5x pixel rate
-  for area-mapped logic of this depth.
+    fmax_worst / DR0003_INTERMEDIATE_MHZ:.2f}x the required rate). That rate is the
+  serializer's half-rate clock domain (`rtl/tmds_serializer.v`), not this encoder's:
+  the Fmax above measures the pixel-clock encoder only, and serializer timing
+  requires its own analysis, so this is not a violation of anything this block
+  promises -- but it is the first *measurement* against DR-0003's open item, and it
+  says the ceiling is well below 5x pixel rate for area-mapped logic of this depth.
 
 ## Known limitations (disclosed, not silently worked around)
 
