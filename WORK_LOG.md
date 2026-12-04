@@ -13,6 +13,10 @@ selected.
 
 ## Entries
 
+### 2026-12-04
+
+- **PR #493**: chore(loom): resync installed Loom to v0.20.84
+
 ### 2026-12-03
 
 - **PR #490**: chore(loom): resync installed Loom to v0.20.82
