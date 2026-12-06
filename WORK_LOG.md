@@ -13,6 +13,10 @@ selected.
 
 ## Entries
 
+### 2026-12-06
+
+- **PR #502**: feat(signoff): grade T1 item 7 digital via routed-netlist SDF run
+
 ### 2026-12-05
 
 - **PR #498**: chore(loom): resync installed Loom to v0.20.92
