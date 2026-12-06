@@ -17,7 +17,7 @@
         "role": "hygiene",
         "path": ".github/workflows/ci.yml",
         "passed": true,
-        "content_hash": "sha256:858619409d7c783533659e579f53018515810fab60bbe3124a93e78b207e1fd3"
+        "content_hash": "sha256:5e48dd1b677094d064c5c6c966b62722b5bc2ca571e700d76daa052ae3c1e297"
       },
       {
         "check": "present",
@@ -86,11 +86,14 @@
         "exit_status": 0,
         "passed": true
       }
-    ]
+    ],
+    "description": "Repo hygiene, both partitions: README, spec, license and the CI workflow, plus the CI-equivalent evidence-format and harness checks."
   },
   "provenance": {
-    "klt_version": "0.8.0",
-    "klayout_version": null,
+    "klt_version": "0.10.0",
+    "klt_git_commit": "9152898a2cde84ba0ec2d95b1053ba3274053108",
+    "klt_reinstall_spec": "klayout-tools==0.10.0",
+    "klayout_version": "0.30.14",
     "pdk": null,
     "deck": null,
     "input": {
