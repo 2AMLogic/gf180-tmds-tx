@@ -6,19 +6,27 @@ Runs the existing cocotb bench (`verification/tmds_encoder/`) through the
 
   - `flow/tmds_encoder/klt_fv_zero_delay.json` -- `rtl/tmds_encoder.v`,
     zero delay (item 5's functional leg).
-  - `flow/tmds_encoder/klt_fv_sdf.json` -- the synthesized gate-level netlist
-    with the post-route SDF back-annotated through `options.sdf` (item 7).
-    The gf180mcu vendor cell models still need
-    `flow/gate_level_sim_tmds_encoder.py`'s `ifnone` rewrite for Icarus, so
-    its `build_filtered_library` is reused; `klt` strips the SDF
-    `INTERCONNECT` entries itself, so the SDF is passed as committed.
+  - `flow/tmds_encoder/klt_fv_sdf.json` -- the routed gate-level netlist
+    (`flow/tmds_encoder/netlist/tmds_encoder.pnr.v`) with the post-route SDF
+    back-annotated through `options.sdf` (item 7). The SDF's INTERCONNECT
+    entries name the instances place-and-route inserted (CTS and hold
+    buffers, fillers, taps), which the synthesized netlist lacks, so the
+    routed netlist is the one read and the vendor cell models are filtered
+    from it. Those models still need `flow/gate_level_sim_tmds_encoder.py`'s
+    `ifnone` rewrite for Icarus, so its `build_filtered_library` is reused.
+    The SDF is passed as committed: `klt` drops every entry Icarus cannot
+    annotate and counts them under `environment.sdf.dropped`.
 
 The simulator clock period is `gate_level_sim_tmds_encoder.CLOCK_PERIOD_NS`
 for the SDF run, exported to the bench as TMDS_SIM_CLOCK_PERIOD_NS.
 
     python3 flow/klt_fv_tmds_encoder.py [--klt PATH] [--only zero-delay|sdf]
 
-The SDF leg currently aborts in `klt` (klayout-tools#3740) and writes no envelope.
+The SDF leg needs `klt` >= 0.10.0, the first release to run this SDF rather
+than abort `vvp` (klayout-tools#3740, #5002). Its result is a partial
+annotation (`environment.sdf.partial: true`), qualified in
+`signoff/README.md`; the envelope records the filtered library under
+`flow/build/` (not committed), so its inputs are not re-verified at grade time.
 
 Needs cocotb, Icarus Verilog >= 13 and the gf180mcuD PDK (find_pdk()).
 """
@@ -42,6 +50,7 @@ from sim.harness.pdk import PdkNotFound, find_pdk  # noqa: E402
 FLOW_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "klt"
 TESTBENCH = {"module": "test_tmds_encoder", "search_path": str(REPO_ROOT / "verification" / "tmds_encoder")}
+SDF_NETLIST_PATH = FLOW_DIR / "netlist" / "tmds_encoder.pnr.v"
 
 
 def zero_delay_request() -> dict:
@@ -56,7 +65,7 @@ def zero_delay_request() -> dict:
 
 def sdf_request() -> dict:
     pdk = find_pdk()
-    netlist = gl.NETLIST_PATH
+    netlist = SDF_NETLIST_PATH
     filtered_lib = gl.build_filtered_library(pdk, netlist.read_text())
     return {
         "schema": "klt.functional_verification.request/1",

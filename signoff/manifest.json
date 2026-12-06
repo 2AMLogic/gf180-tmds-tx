@@ -4,11 +4,11 @@
   "evidence": {
     "1.analog": {
       "file": "signoff/envelopes/item1-analog.json",
-      "content_hash": "sha256:14775e0010f4285935684f3487b4f70cf861283a374f91680b5a12381a3284c4"
+      "content_hash": "sha256:11f88030a334493fa52b2fc2e9b3f3b132fbe0f21b13c29aa2d75419e7493312"
     },
     "1.digital": {
       "file": "signoff/envelopes/item1-digital.json",
-      "content_hash": "sha256:82f256c18bfa8516da7f9c91833d632f7257454c62b21e55eb571425d6bfb852"
+      "content_hash": "sha256:3d2cff5e04bfc0f185357864881afdd5c11cfc9f9771b5acd850252fb85b4736"
     },
     "2.analog": {
       "file": "signoff/envelopes/item2-analog.json",
@@ -54,6 +54,10 @@
           "content_hash": "sha256:3edf22926f579c154501bbf28efea1a7a4a5ed8810ca77ba69873c828f75957c"
         }
       }
+    },
+    "7.digital": {
+      "file": "flow/tmds_encoder/klt_fv_sdf.json",
+      "content_hash": "sha256:86d45d8aefd101b72883b82f27bbeb50c24be61873fa34dde579252a0c62b449"
     },
     "8": {
       "file": "signoff/characterization-envelope.json",
