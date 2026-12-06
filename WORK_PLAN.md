@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-04T05:24:56Z (snapshot; compare against live labels)_
+_Generated: 2026-12-06T09:17:00Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,6 +25,7 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(held)*
+- **#228**: T1 items 5 and 7 (digital): emit klt sta and klt functional-verification envelopes, including the SDF-annotated run
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
 - **#406**: sim/harness batch per-point path: UI-normalised measures (trise_ui_*, tfall_ui_*, dj_ui_*) come back error in klt sim reports -- batch._measurements emits exprs that read .meas results *(held)*
 - **#408**: Collect the corrected row-9 Monte Carlo evidence for PR #407 on a batch submit worker *(held)*
@@ -33,7 +34,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#228**: T1 items 5 and 7 (digital): emit klt sta and klt functional-verification envelopes, including the SDF-annotated run
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -58,7 +59,7 @@ PRs waiting on Judge (`loom:review-requested`).
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#500**: chore(loom): resync installed Loom to v0.20.95
 
 ## Proposed
 
@@ -88,12 +89,12 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 4 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Important | 5 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 2 |
+| Held, no other bucket | 1 |
 | PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 0 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 9 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
