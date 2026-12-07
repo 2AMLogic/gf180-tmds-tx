@@ -407,7 +407,8 @@ infra/aws/repo-script-submit.py ... --group <group> \
 python3 sim/run_spot_campaign.py record esd-clamp-cv \
     --collected <checkout>/sim/.work/spot-campaign/<group>/s00 \
     --stage <checkout>/sim/.work/spot-campaign/dryrun/stage/<group>-s00 \
-    [--ledger-record <the job's completion record>]
+    [--ledger-record <completion record> \
+     | --start-record <launch record> --price-per-hour <usd>]
 ```
 
 - **`run` is the job's entry point and refuses to run anywhere else.** It
@@ -440,10 +441,13 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   submitter's `group.json` and the staged `job.json`/`spec.json`: job and
   group ids, image profile, AMI and pin digest, instance type, capacity,
   script and arguments, commit, source tarball sha256, exit code, wall
-  times, retries, and — when the batch fleet's reconcile has closed the job
-  and its completion record is passed as `--ledger-record` — the wall clock
-  and estimated cost. It names no bucket, ARN, URL or account id; `record`
-  refuses to write an envelope that does.
+  times, retries, and the spend: the wall clock and estimated cost from the
+  batch fleet's reconcile completion record when it is passed as
+  `--ledger-record` (authoritative; it is emitted up to one reconcile
+  interval after the job), or until then an estimate by the same formula from
+  the launch record and the instance type's price (`--start-record`,
+  `--price-per-hour`), labelled as an estimate. It names no bucket, ARN, URL
+  or account id; `record` refuses to write an envelope that does.
 - Raw logs and `results.json` never leave the git-ignored `sim/.work/`
   except through the artifact store. A re-run is a new job and mints a new
   record-id and manifest; nothing under `records/`,

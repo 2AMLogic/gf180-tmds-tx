@@ -411,6 +411,70 @@ def _shard_entry(group_json: dict, job: str) -> dict:
     raise CampaignError(f"group.json lists no shard {job!r}")
 
 
+def _utc(stamp: object, what: str) -> _dt.datetime:
+    if not isinstance(stamp, str) or not stamp:
+        raise CampaignError(f"{what}: no timestamp")
+    text = stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp
+    try:
+        parsed = _dt.datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise CampaignError(f"{what}: {stamp!r} is not an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_dt.timezone.utc)
+    return parsed.astimezone(_dt.timezone.utc)
+
+
+def spend_block(
+    status: dict,
+    ledger: dict | None,
+    start_record: dict | None,
+    price_per_hour: float | None,
+) -> dict | None:
+    """Wall clock and cost of the job, from the batch fleet's own ledger.
+
+    The completion record the fleet's reconcile writes (``end-*.json``) is
+    authoritative and is passed as ``ledger``. Until it exists -- it is
+    emitted up to one reconcile interval after the job -- the same formula is
+    applied here and the result is labelled an estimate: the wall clock from
+    the launch record's ``emitted_at`` to the guest's last status write, times
+    the price per hour of the instance type in its zone.
+    """
+    if ledger is not None:
+        spend = {key: ledger[key] for key in LEDGER_SPEND_KEYS if key in ledger}
+        spend["source"] = "batch-fleet reconcile completion record (_records/<job>/end-*.json)"
+        return spend
+    if start_record is None and price_per_hour is None:
+        return None
+    if start_record is None or price_per_hour is None:
+        raise CampaignError("an estimated spend needs both --start-record and --price-per-hour")
+    if isinstance(price_per_hour, bool) or not isinstance(price_per_hour, (int, float)) or price_per_hour <= 0:
+        raise CampaignError(f"--price-per-hour {price_per_hour!r} must be a positive number")
+    started = _utc(start_record.get("emitted_at"), "the launch record's emitted_at")
+    ended = _utc(status.get("updated_at"), "status.json's updated_at")
+    wall = int((ended - started).total_seconds())
+    if wall < 0:
+        raise CampaignError(
+            f"status.json was updated at {ended.isoformat()}, before the launch record at {started.isoformat()}"
+        )
+    spot = status.get("spot") is not False
+    return {
+        "capacity": "spot" if spot else "on-demand",
+        "instance_type": status.get("instance_type"),
+        "wall_clock_sec": wall,
+        "price_kind": "spot" if spot else "on-demand",
+        "price_usd_per_hour": price_per_hour,
+        "estimated_cost_usd": round(wall / 3600 * price_per_hour, 4),
+        "wall_clock_from": started.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "wall_clock_to": ended.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "source": (
+            "estimate: launch record emitted_at to the guest's last status write, times "
+            "the price per hour of the instance type in its zone -- the formula the "
+            "batch fleet's reconcile applies when it emits the completion record, which "
+            "is authoritative and follows up to one reconcile interval after the job"
+        ),
+    }
+
+
 def build_envelope(
     payload: dict,
     collected: Path,
@@ -418,6 +482,8 @@ def build_envelope(
     ledger: dict | None,
     record_id: str,
     envelope_rel: str,
+    start_record: dict | None = None,
+    price_per_hour: float | None = None,
 ) -> dict:
     """The public-safe job envelope of one recorded campaign.
 
@@ -458,10 +524,6 @@ def build_envelope(
     group_json_path = collected.parent / "group.json"
     group_json = _read_json(group_json_path, "the submitter's group.json") if group_json_path.is_file() else {}
     shard_entry = _shard_entry(group_json, job_id) if group_json else {}
-    spend = None
-    if ledger is not None:
-        spend = {key: ledger[key] for key in LEDGER_SPEND_KEYS if key in ledger}
-        spend["source"] = "batch-fleet reconcile completion record (_records/<job>/end-*.json)"
     envelope = {
         "schema_version": ENVELOPE_SCHEMA_VERSION,
         "kind": "repo-script",
@@ -509,7 +571,7 @@ def build_envelope(
             "open_pdks_version": (payload.get("pdk") or {}).get("open_pdks_version"),
             "image": payload.get("image") or {},
         },
-        "spend": spend,
+        "spend": spend_block(status, ledger, start_record, price_per_hour),
     }
     text = json.dumps(envelope, indent=1, sort_keys=True)
     if PUBLIC_SAFE_RE.search(text):
@@ -529,6 +591,8 @@ def record_on_worker(
     claim: str,
     supersedes: str,
     statistical_convention: str,
+    start_record: Path | None = None,
+    price_per_hour: float | None = None,
 ) -> int:
     """Store the collected logs and write manifest, snapshot, record and job
     envelope for a finished campaign. Refuses, writing nothing, unless the
@@ -610,7 +674,17 @@ def record_on_worker(
         if ledger_record
         else None
     )
-    envelope = build_envelope(payload, collected, Path(stage), ledger, record_id, envelope_rel)
+    launch = _read_json(Path(start_record), "the job's launch record") if start_record else None
+    envelope = build_envelope(
+        payload,
+        collected,
+        Path(stage),
+        ledger,
+        record_id,
+        envelope_rel,
+        start_record=launch,
+        price_per_hour=price_per_hour,
+    )
 
     ran_pdk = payload["pdk"]
     pdk = Pdk(
@@ -711,8 +785,19 @@ def record_on_worker(
     print(f"manifest  : {stored['manifest']}")
     print(f"envelope  : {envelope_path}")
     print(f"job       : {envelope['job']} ({envelope['instance_type']}, {envelope['image_id']})")
-    if envelope["spend"] is None:
-        print("spend     : not recorded (no completion record given)")
+    spend = envelope["spend"]
+    if spend is None:
+        print("spend     : not recorded (no completion record or estimate given)")
+    elif spend["source"].startswith("estimate"):
+        print(
+            f"spend     : est. ${spend['estimated_cost_usd']:.4f} ({spend['wall_clock_sec']} s "
+            f"at ${spend['price_usd_per_hour']}/h; the reconcile completion record is authoritative)"
+        )
+    else:
+        print(
+            f"spend     : ${spend['estimated_cost_usd']} ({spend['wall_clock_sec']} s, "
+            "reconcile completion record)"
+        )
     print(f"status    : {record['status'].upper()}")
     return {"pass": EXIT_OK, "fail": EXIT_CHECK_FAILED, "error": EXIT_SIM_ERROR}[record["status"]]
 
@@ -775,8 +860,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--ledger-record",
         default=None,
         metavar="FILE",
-        help="the job's reconcile completion record (end-*.json), for wall clock and "
-        "estimated cost",
+        help="the job's reconcile completion record (end-*.json): the authoritative "
+        "wall clock and estimated cost",
+    )
+    record.add_argument(
+        "--start-record",
+        default=None,
+        metavar="FILE",
+        help="the job's launch record (start-*.json), for an estimated spend until "
+        "the completion record exists",
+    )
+    record.add_argument(
+        "--price-per-hour",
+        type=float,
+        default=None,
+        metavar="USD",
+        help="price per hour of the instance type in its zone, for the estimated spend",
     )
     record.add_argument("--claim", default="", help="spec line this record substantiates")
     record.add_argument("--supersedes", default="", metavar="RECORD_ID", help="prior record-id this record corrects or replaces")
@@ -805,6 +904,8 @@ def main(argv: list[str] | None = None) -> int:
             args.claim,
             args.supersedes,
             args.statistical_convention,
+            Path(args.start_record) if args.start_record else None,
+            args.price_per_hour,
         )
     except (CampaignError, evidence_store.EvidenceStoreError, report.RecordExists) as exc:
         print(f"error: {exc}", file=sys.stderr)

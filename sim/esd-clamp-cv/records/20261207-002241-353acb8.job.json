@@ -1,0 +1,72 @@
+{
+ "args": [
+  "run",
+  "esd-clamp-cv"
+ ],
+ "campaign": {
+  "experiment": "esd-clamp-cv",
+  "grid_wall_seconds": 0.49,
+  "image": {
+   "built_at": "2026-11-14T00:22:48Z",
+   "gf180mcu_open_pdks": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+   "pin_digest": "838a0d689f6fd77b1e3c34f00e13c25eeaff547676df0e29296c56edf996e08c",
+   "tools": {
+    "klt": "0.9.0",
+    "ngspice": "ngspice-47"
+   }
+  },
+  "ngspice": "ngspice-47 : Circuit level simulation program",
+  "open_pdks_version": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+  "pdk_variant": "gf180mcuD",
+  "points": 45,
+  "points_ok": 45,
+  "record_id": "20261207-002241-353acb8",
+  "workers": 8
+ },
+ "capacity": "spot",
+ "commit": "353acb880a7c6e3554136404dc3e716dcb5603be",
+ "cpu_busy_fraction": "0.0831",
+ "exit_code": 0,
+ "failure_reason": null,
+ "group": "rs-20261207T001946Z-353acb88",
+ "image_id": "ami-09c14f55df4958cbd",
+ "image_pin_digest": "838a0d689f6fd77b1e3c34f00e13c25eeaff547676df0e29296c56edf996e08c",
+ "image_profile": "sim",
+ "instance_type": "c7i.4xlarge",
+ "issue": 254,
+ "job": "rs-20261207T001946Z-353acb88-s00",
+ "kind": "repo-script",
+ "outputs": {
+  "found": [
+   "sim/.work/spot-campaign/esd-clamp-cv"
+  ],
+  "missing": []
+ },
+ "physical_cores": "8",
+ "repo": "2AMLogic/gf180-tmds-tx",
+ "requirements_exit_code": 0,
+ "retry_count": 0,
+ "runner_sha256": "6649ba4d3bec681d36e9a98304171ef99f1f097772dbac54bb91949b50ca5565",
+ "schema_version": 1,
+ "script": "sim/run_spot_campaign.py",
+ "shard": "s00",
+ "shard_ok": true,
+ "source_sha256": "25fa10f4bec4ad49b075e08d8ae2cbd1a08dd771ce28509a84f361e41ac63e4d",
+ "spend": {
+  "capacity": "spot",
+  "estimated_cost_usd": 0.0035,
+  "instance_type": "c7i.4xlarge",
+  "price_kind": "spot",
+  "price_usd_per_hour": 0.3094,
+  "source": "estimate: launch record emitted_at to the guest's last status write, times the price per hour of the instance type in its zone -- the formula the batch fleet's reconcile applies when it emits the completion record, which is authoritative and follows up to one reconcile interval after the job",
+  "wall_clock_from": "2026-12-07T00:22:02Z",
+  "wall_clock_sec": 41,
+  "wall_clock_to": "2026-12-07T00:22:43Z"
+ },
+ "spot": true,
+ "started_at": "2026-12-07T00:22:41Z",
+ "state": "done",
+ "timeout_seconds": 1200,
+ "vcpus": "16",
+ "wall_seconds": 1
+}

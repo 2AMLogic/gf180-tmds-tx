@@ -317,7 +317,27 @@ class CampaignCase(unittest.TestCase):
         )
         return stage
 
+    def write_start_record(self) -> Path:
+        """The launch record the batch fleet's launcher writes for the job."""
+        path = self.root / "ledger" / "start-20261207T000000Z.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "job": JOB,
+                    "event": "start",
+                    "emitted_at": "2026-12-07T00:00:00Z",
+                    "instance_type": "m6i.4xlarge",
+                    "capacity": "spot",
+                    "spot": True,
+                    "instances": 1,
+                }
+            )
+        )
+        return path
+
     def write_ledger_record(self) -> Path:
+        """The completion record the batch fleet's reconcile writes later."""
         path = self.root / "ledger" / "end-20261207T000500Z.json"
         path.parent.mkdir(exist_ok=True)
         path.write_text(
@@ -501,6 +521,48 @@ class RecordTests(CampaignCase):
         stage = evidence_store.stage_dir(EXPERIMENT, record_id)
         self.assertEqual(len(list(stage.glob("*.log"))), len(GRID))
         self.assertEqual(self.lint_evidence(), [])
+
+    def test_the_completion_record_is_authoritative_over_the_estimate(self):
+        collected = self.finished()
+        code, _ = self.record(
+            collected,
+            "--ledger-record",
+            str(self.write_ledger_record()),
+            "--start-record",
+            str(self.write_start_record()),
+            "--price-per-hour",
+            "9",
+        )
+        self.assertEqual(code, spot_campaign.EXIT_OK)
+        spend = self.envelope(self.record_id())["spend"]
+        self.assertEqual(spend["wall_clock_sec"], 301)
+        self.assertEqual(spend["estimated_cost_usd"], 0.0452)
+        self.assertNotIn("price_usd_per_hour", spend)
+
+    def test_record_estimates_the_spend_from_the_launch_record_and_the_price(self):
+        collected = self.finished()
+        code, out = self.record(
+            collected,
+            "--start-record",
+            str(self.write_start_record()),
+            "--price-per-hour",
+            "0.5",
+        )
+        self.assertEqual(code, spot_campaign.EXIT_OK)
+        spend = self.envelope(self.record_id())["spend"]
+        self.assertEqual(spend["wall_clock_sec"], 300)
+        self.assertEqual(spend["price_usd_per_hour"], 0.5)
+        self.assertEqual(spend["estimated_cost_usd"], round(300 / 3600 * 0.5, 4))
+        self.assertTrue(spend["source"].startswith("estimate"))
+        self.assertIn("est. $", out)
+
+    def test_an_estimated_spend_needs_the_launch_record_and_the_price(self):
+        collected = self.finished()
+        for extra in (("--price-per-hour", "0.5"), ("--start-record", "x"), ("--price-per-hour", "0")):
+            with self.subTest(extra=extra):
+                code, _ = self.record(collected, *extra)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
 
     def test_record_refuses_a_checkout_that_is_not_the_commit_that_ran(self):
         collected = self.finished()
