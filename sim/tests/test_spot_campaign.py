@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+"""Unit tests for the Spot campaign (``sim/harness/spot_campaign.py``).
+
+No PDK, ngspice, klt or broker required: the grid is a stub that writes the
+logs ``runner.run_grid`` would, a fake ``klt`` stands in for
+``klt artifact put``, and the collected shard, the staged job folder and the
+completion record are fixtures shaped like what ``repo-script-submit.py``
+hands back.
+
+    python3 -m unittest discover -s sim/tests -v
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import stat
+import sys
+import unittest
+from pathlib import Path
+
+SIM_DIR = Path(__file__).resolve().parents[1]
+REPO_SIM_DIR = SIM_DIR
+sys.path.insert(0, str(SIM_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _harness_fixtures import fake_pdk, init_git_repo, load_testbench, make_point, run_cli  # noqa: E402
+from harness import (  # noqa: E402
+    evidence_lint,
+    evidence_store,
+    report,
+    runner,
+    spot_campaign,
+    testbench as tb_mod,
+)
+from harness.pdk import Pdk  # noqa: E402
+from harness.runner import PointResult  # noqa: E402
+from test_evidence_store import FAKE_KLT  # noqa: E402
+
+EXPERIMENT = "bench"
+GROUP = "rs-20261207T000000Z-abc12345"
+JOB = f"{GROUP}-s00"
+TARBALL_SHA = "ab12" * 16
+RUNNER_SHA = "cd34" * 16
+IMAGE_ID = "ami-0123456789abcdef0"
+PIN_DIGEST = "sha256:" + "5678" * 16
+OUT_REL = spot_campaign.default_out(EXPERIMENT)
+
+MANIFEST = {
+    "name": "bench",
+    "netlist": "frag.spice",
+    "corners": ["tt", "ff", "ss"],
+    "analyses": ["op"],
+    "measure": {"vout": "v(out)"},
+    "checks": {"vout": {"min": 0, "max": 2}},
+}
+GRID = [
+    f"{corner}_{temp:g}c_{vdd:.2f}v"
+    for corner in ("tt", "ff", "ss")
+    for temp in (-40.0, 27.0, 125.0)
+    for vdd in (2.97, 3.3, 3.63)
+]
+
+
+def run_quietly(main_fn, argv, env=None) -> tuple[int, str]:
+    """``run_cli`` with stderr captured too: a refusal under test prints to it."""
+    out = io.StringIO()
+    with contextlib.redirect_stderr(out):
+        code, stdout = run_cli(main_fn, argv, env)
+    return code, stdout + out.getvalue()
+
+
+def write_testbench(root: Path, slug: str, manifest: dict) -> None:
+    directory = root / "sim" / slug / "testbench"
+    directory.mkdir(parents=True)
+    (directory / "frag.spice").write_text("* fragment\nV1 in 0 DC 1\n")
+    (directory / "tb.json").write_text(json.dumps(manifest))
+
+
+class CampaignCase(unittest.TestCase):
+    """A throwaway repo with one three-corner bench, a stub grid and a fake klt."""
+
+    def setUp(self):
+        self.env_backup = dict(os.environ)
+        self.addCleanup(self._restore_env)
+        self.forced_variant = None
+        self.root, self.git = init_git_repo(self)
+        (self.root / ".gitignore").write_text("*.log\nsim/.work/\n")
+        (self.root / "sim").mkdir()
+        (self.root / "sim" / "pdk.json").write_text(
+            json.dumps({"variant": "gf180mcuD", "search_roots": []})
+        )
+        write_testbench(self.root, EXPERIMENT, MANIFEST)
+        self.image_manifest = self.root / "eda-batch-image.json"
+        self.image_manifest.write_text(
+            json.dumps(
+                {
+                    "pin_digest": PIN_DIGEST,
+                    "built_at": "2026-12-01T00:00:00Z",
+                    "tools": {"ngspice": "47", "klt": "0.10.0", "xschem": "3.4.7"},
+                    "pdk": {"root_default": "/opt/pdk", "gf180mcu_open_pdks": "f6eeac7d"},
+                }
+            )
+        )
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "seed")
+        self.head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.branch = self.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        self.stage = self.write_stage()
+
+        self.grid_calls = 0
+        self.fail_points: set[str] = set()
+        self.out_of_spec: set[str] = set()
+        self.requested_variants: list = []
+        self._swap(
+            spot_campaign,
+            REPO_ROOT=self.root,
+            SIM_DIR=self.root / "sim",
+            IMAGE_MANIFEST=self.image_manifest,
+            find_pdk=self._fake_find_pdk,
+        )
+        self._swap(
+            runner,
+            ngspice_version=lambda: "ngspice-47-test",
+            run_grid=self._fake_run_grid,
+        )
+        self._swap(evidence_store, STAGE_ROOT=self.root / "sim" / ".work" / ".stage")
+
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        klt = bin_dir / "klt"
+        klt.write_text(FAKE_KLT)
+        klt.chmod(klt.stat().st_mode | stat.S_IEXEC)
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self.env_backup)
+
+    def _swap(self, obj, **attrs):
+        saved = {name: getattr(obj, name) for name in attrs}
+        self.addCleanup(lambda: [setattr(obj, k, v) for k, v in saved.items()])
+        for name, value in attrs.items():
+            setattr(obj, name, value)
+
+    def _fake_find_pdk(self, variant=None):
+        self.requested_variants.append(variant)
+        return Pdk(
+            path=self.root / "fake-pdk",
+            variant=self.forced_variant or variant,
+            source="test fixture",
+        )
+
+    def _fake_run_grid(self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None):
+        self.grid_calls += 1
+        results = []
+        for point in points:
+            log = (log_dir or workdir) / f"{point.corner_id}.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            deck = f"{point.corner_id}.spice"
+            if point.corner_id in self.fail_points:
+                log.write_text(f"* {tb.name} @ {point.corner_id}\nError: fixture failure\n")
+                result = PointResult(
+                    point=point,
+                    status="failed",
+                    missing=list(tb.measure),
+                    deck=deck,
+                    log=log.name,
+                    message="Error: fixture failure",
+                )
+            else:
+                value = 3.0 if point.corner_id in self.out_of_spec else 1.0
+                log.write_text(f"* {tb.name} @ {point.corner_id}\nm_vout = {value:e}\n")
+                result = PointResult(
+                    point=point,
+                    status="ok",
+                    measurements={name: value for name in tb.measure},
+                    seconds=0.01,
+                    deck=deck,
+                    log=log.name,
+                )
+            results.append(result)
+            if on_result is not None:
+                on_result(result)
+        return results
+
+    def runner_env(self) -> dict:
+        return {
+            spot_campaign.ENV_RUNNER_MARKER: "1",
+            spot_campaign.ENV_COMMIT: self.head,
+            spot_campaign.ENV_SRC_SHA256: TARBALL_SHA,
+            spot_campaign.ENV_SOURCE_COMMIT: self.head,
+        }
+
+    def run_campaign(self, env: dict | None = None, *extra: str) -> tuple[int, str]:
+        """``run`` with both streams captured; returns ``(exit code, output)``."""
+        return run_quietly(
+            spot_campaign.main,
+            ["run", EXPERIMENT, *extra],
+            self.runner_env() if env is None else env,
+        )
+
+    def results(self) -> dict:
+        return json.loads((self.root / OUT_REL / spot_campaign.RESULTS_NAME).read_text())
+
+    def collected(self, exit_code: int = 0) -> Path:
+        """Materialise what ``repo-script-submit.py`` collects for one shard."""
+        collected = self.root / "collected" / "s00"
+        shutil.copytree(self.root / OUT_REL, collected / "files" / OUT_REL)
+        (collected / "run.json").write_text(
+            json.dumps(
+                {
+                    "kind": "repo-script",
+                    "repo": "o/r",
+                    "commit": self.head,
+                    "script": spot_campaign.ENTRY_POINT,
+                    "shard": "s00",
+                    "exit_code": exit_code,
+                    "requirements_exit_code": 0,
+                    "started_at": "2026-12-07T00:00:00Z",
+                    "wall_seconds": 42,
+                    "instance_type": "m6i.4xlarge",
+                    "image_id": IMAGE_ID,
+                    "retry_count": 0,
+                    "input_sha256": {"source_tarball": TARBALL_SHA, "runner": RUNNER_SHA},
+                    "outputs": {"found": [OUT_REL], "missing": []},
+                }
+            )
+        )
+        (collected / "status.json").write_text(
+            json.dumps(
+                {
+                    "job_id": JOB,
+                    "state": "done",
+                    "instance_id": "i-0fffffffffffffffff",
+                    "instance_type": "m6i.4xlarge",
+                    "availability_zone": "us-east-1a",
+                    "ami_id": IMAGE_ID,
+                    "lifecycle": "spot",
+                    "spot": True,
+                    "physical_cores": "8",
+                    "vcpus": "16",
+                    "exit_code": str(exit_code),
+                    "cpu_busy_fraction": "0.12",
+                    "started_at": "2026-12-07T00:00:00Z",
+                    "updated_at": "2026-12-07T00:05:00Z",
+                    "elapsed_seconds": 300,
+                }
+            )
+        )
+        (collected.parent / "group.json").write_text(
+            json.dumps(
+                {
+                    "group": GROUP,
+                    "shards": [
+                        {
+                            "job": JOB,
+                            "state": "done",
+                            "ok": exit_code == 0,
+                            "retry_count": 0,
+                            "failure_reason": None,
+                            "found_outputs": [OUT_REL],
+                            "exit_code": exit_code,
+                            "wall_seconds": 42,
+                            "instance_type": "m6i.4xlarge",
+                            "image_id": IMAGE_ID,
+                            "missing_outputs": [],
+                        }
+                    ],
+                }
+            )
+        )
+        return collected
+
+    def write_stage(self) -> Path:
+        """The shard's staged job folder, as ``repo-script-submit.py --dry-run``
+        exports it (``job.json`` and ``inputs/spec.json``)."""
+        stage = self.root / "stage" / JOB
+        (stage / "inputs").mkdir(parents=True, exist_ok=True)
+        (stage / "job.json").write_text(
+            json.dumps(
+                {
+                    "tool": "repo-script",
+                    "image_profile": "sim",
+                    "cmd": f'RS_SRC_SHA256={TARBALL_SHA} bash "$EDA_INPUT_DIR/repo-script-run.sh"',
+                    "timeout_seconds": 1200,
+                    "capacity": "spot",
+                    "repo_script": {
+                        "group": GROUP,
+                        "shard": "s00",
+                        "script": spot_campaign.ENTRY_POINT,
+                        "commit": self.head,
+                        "source_sha256": TARBALL_SHA,
+                    },
+                    "repo": "o/r",
+                    "issue": 254,
+                }
+            )
+        )
+        (stage / "inputs" / "spec.json").write_text(
+            json.dumps(
+                {
+                    "script": spot_campaign.ENTRY_POINT,
+                    "args": ["run", EXPERIMENT],
+                    "outputs": [OUT_REL],
+                    "requirements": "",
+                    "pip": [],
+                    "commit": self.head,
+                    "repo": "o/r",
+                    "shard": "s00",
+                }
+            )
+        )
+        return stage
+
+    def write_ledger_record(self) -> Path:
+        path = self.root / "ledger" / "end-20261207T000500Z.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "job": JOB,
+                    "event": "end",
+                    "instance": "i-0fffffffffffffffff",
+                    "image": IMAGE_ID,
+                    "ended_at": "2026-12-07T00:05:00Z",
+                    "emitted_at": "2026-12-07T00:05:30Z",
+                    "capacity": "spot",
+                    "wall_clock_sec": 301,
+                    "estimated_cost_usd": 0.0452,
+                    "outcome": "pass",
+                    "exit_code": 0,
+                    "instance_type": "m6i.4xlarge",
+                    "cpu_busy_fraction": 0.12,
+                    "spot": True,
+                }
+            )
+        )
+        return path
+
+    def record(self, collected: Path, *extra: str) -> tuple[int, str]:
+        """``record`` with both streams captured; returns ``(exit code, output)``."""
+        argv = [
+            "record",
+            EXPERIMENT,
+            "--collected",
+            str(collected),
+            "--stage",
+            str(self.stage),
+            *extra,
+        ]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = spot_campaign.main(argv)
+        return code, out.getvalue()
+
+    def record_id(self) -> str:
+        records = sorted((self.root / "sim" / EXPERIMENT / "records").glob("*.md"))
+        self.assertEqual(len(records), 1, records)
+        return records[0].stem
+
+    def assert_nothing_written(self):
+        self.assertFalse((self.root / "manifests").exists())
+        for kind in ("records", "netlist-snapshots", "corners"):
+            self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
+        self.assertFalse(evidence_store.stage_dir(EXPERIMENT, "none").parent.exists())
+
+    def lint_evidence(self) -> list:
+        self.git("add", "-A")
+        paths, _ = evidence_lint.list_evidence_paths(self.root)
+        return evidence_lint.check_experiments(
+            self.root, evidence_lint.collect_experiments(paths)
+        )
+
+
+class RunTests(CampaignCase):
+    def test_run_refuses_outside_a_repo_script_job(self):
+        code, _ = self.run_campaign({spot_campaign.ENV_RUNNER_MARKER: ""})
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / OUT_REL).exists())
+
+    def test_run_writes_one_log_and_the_results_of_the_whole_matrix(self):
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        payload = self.results()
+        self.assertEqual(payload["schema_version"], spot_campaign.SCHEMA_VERSION)
+        self.assertEqual(payload["kind"], spot_campaign.PAYLOAD_KIND)
+        self.assertEqual(self.requested_variants, ["gf180mcuD"])
+        self.assertEqual([p["corner_id"] for p in payload["points"]], GRID)
+        self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
+        self.assertTrue(all(r["status"] == "ok" for r in payload["results"]))
+        self.assertEqual(payload["ngspice"], "ngspice-47-test")
+        self.assertEqual(payload["pdk"]["variant"], "gf180mcuD")
+        self.assertEqual(payload["runner"][spot_campaign.ENV_SOURCE_COMMIT], self.head)
+        self.assertEqual(payload["runner"][spot_campaign.ENV_SRC_SHA256], TARBALL_SHA)
+        self.assertEqual(payload["image"]["pin_digest"], PIN_DIGEST)
+        self.assertEqual(payload["image"]["tools"]["ngspice"], "47")
+        logs = sorted((self.root / OUT_REL / "logs").glob("*.log"))
+        self.assertEqual([log.name for log in logs], sorted(f"{c}.log" for c in GRID))
+        self.assertTrue(all(log.stat().st_size > 0 for log in logs))
+
+    def test_run_refuses_a_subset_matrix(self):
+        write_testbench(self.root, "thin", {**MANIFEST, "name": "thin", "temperatures_c": [27]})
+        code, _ = run_quietly(spot_campaign.main, ["run", "thin"], self.runner_env())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertEqual(self.grid_calls, 0)
+
+    def test_run_exits_nonzero_and_keeps_the_results_when_a_point_fails(self):
+        self.fail_points = {GRID[-1]}
+        code, _ = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR)
+        payload = self.results()
+        self.assertEqual(payload["results"][-1]["status"], "failed")
+        self.assertEqual(len(payload["results"]), len(GRID))
+
+    def test_run_refuses_a_pdk_that_is_not_the_pinned_variant(self):
+        self.forced_variant = "gf180mcuC"
+        code, _ = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertEqual(self.grid_calls, 0)
+
+    def test_run_refuses_an_output_outside_the_source_tree(self):
+        for bad in ("/tmp/elsewhere", "sim/../../escape"):
+            with self.subTest(out=bad):
+                code, _ = self.run_campaign(None, "--out", bad)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertEqual(self.grid_calls, 0)
+
+
+class RecordTests(CampaignCase):
+    def finished(self, exit_code: int = 0) -> Path:
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        return self.collected(exit_code)
+
+    def envelope(self, record_id: str) -> dict:
+        return json.loads(
+            (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.job.json").read_text()
+        )
+
+    def test_record_stores_the_logs_and_writes_every_committed_artifact(self):
+        collected = self.finished()
+        code, _ = self.record(collected, "--ledger-record", str(self.write_ledger_record()))
+        self.assertEqual(code, spot_campaign.EXIT_OK)
+        record_id = self.record_id()
+
+        manifest_rel = f"manifests/artifacts/{EXPERIMENT}-{record_id}.manifest.json"
+        manifest = json.loads((self.root / manifest_rel).read_text())
+        self.assertEqual(
+            sorted(e["name"] for e in manifest["entries"]),
+            sorted(f"sim/{EXPERIMENT}/corners/{record_id}/{c}.log" for c in GRID),
+        )
+        self.assertTrue(all(e["uri"].startswith("artifact:") for e in manifest["entries"]))
+
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(f"Stored evidence manifest: `{manifest_rel}`", text)
+        self.assertIn("## Stored evidence", text)
+        self.assertIn("## Campaign", text)
+        self.assertIn(f"- Job: `{JOB}` (group `{GROUP}`, shard `s00`)", text)
+        self.assertIn(f"image `{IMAGE_ID}` (pin digest `{PIN_DIGEST}`)", text)
+        self.assertIn(
+            f"`{spot_campaign.ENTRY_POINT} run {EXPERIMENT}` at commit `{self.head}`", text
+        )
+        self.assertIn(
+            f"Job envelope (public-safe): `sim/{EXPERIMENT}/records/{record_id}.job.json`",
+            text,
+        )
+        self.assertIn("Written by `sim/run_spot_campaign.py record`.", text)
+        self.assertNotIn("dirty", text)
+        self.assertIn(f"- git: `{self.head}` on `{self.branch}` (clean)", text)
+        self.assertIn("- ngspice: ngspice-47-test", text)
+        self.assertIn(
+            "27 point full-factorial grid (process × temperature × supply), 27 completed",
+            text,
+        )
+        self.assertTrue(
+            (self.root / "sim" / EXPERIMENT / "netlist-snapshots" / f"{record_id}.spice").is_file()
+        )
+        self.assertFalse((self.root / "sim" / EXPERIMENT / "corners").exists())
+
+        envelope = self.envelope(record_id)
+        self.assertEqual(envelope["job"], JOB)
+        self.assertEqual(envelope["commit"], self.head)
+        self.assertEqual(envelope["source_sha256"], TARBALL_SHA)
+        self.assertEqual(envelope["image_profile"], "sim")
+        self.assertEqual(envelope["issue"], 254)
+        self.assertEqual(envelope["args"], ["run", EXPERIMENT])
+        self.assertEqual(envelope["spend"]["estimated_cost_usd"], 0.0452)
+        self.assertEqual(envelope["spend"]["wall_clock_sec"], 301)
+        self.assertEqual(envelope["campaign"]["record_id"], record_id)
+        self.assertEqual(envelope["campaign"]["points_ok"], len(GRID))
+        self.assertNotIn("instance_id", envelope)
+        self.assertNotIn("availability_zone", envelope)
+        self.assertIsNone(spot_campaign.PUBLIC_SAFE_RE.search(json.dumps(envelope)))
+
+        stage = evidence_store.stage_dir(EXPERIMENT, record_id)
+        self.assertEqual(len(list(stage.glob("*.log"))), len(GRID))
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_record_refuses_a_checkout_that_is_not_the_commit_that_ran(self):
+        collected = self.finished()
+        (self.root / "late.txt").write_text("committed after the campaign ran\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "late")
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_a_testbench_changed_since_the_run(self):
+        collected = self.finished()
+        (self.root / "sim" / EXPERIMENT / "testbench" / "frag.spice").write_text("* edited\n")
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_an_incomplete_grid(self):
+        self.fail_points = {GRID[4]}
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, out)
+        code, _ = self.record(self.collected(2))
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_a_shard_that_is_not_the_staged_job(self):
+        collected = self.finished()
+        job = json.loads((self.stage / "job.json").read_text())
+        job["repo_script"]["source_sha256"] = "ef56" * 16
+        (self.stage / "job.json").write_text(json.dumps(job))
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_an_envelope_naming_a_storage_location(self):
+        collected = self.finished()
+        run = json.loads((collected / "run.json").read_text())
+        run["outputs"]["found"].append("s3://some-bucket/should-not-be-named")
+        (collected / "run.json").write_text(json.dumps(run))
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_an_envelope_naming_an_account_id(self):
+        collected = self.finished()
+        run = json.loads((collected / "run.json").read_text())
+        run["outputs"]["found"].append("x/221082181346/y")
+        (collected / "run.json").write_text(json.dumps(run))
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_without_a_completion_record_omits_the_spend(self):
+        collected = self.finished()
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK)
+        self.assertIsNone(self.envelope(self.record_id())["spend"])
+
+    def test_record_fails_closed_without_a_broker(self):
+        collected = self.finished()
+        os.environ[evidence_store.ENV_BROKER] = ""
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_a_failed_check_is_recorded_as_a_fail_record(self):
+        """A completed grid whose check fails is evidence (a disclosed FAIL):
+        the job exits 1, the record is still written, and its verdict comes
+        from the measurements, not from the job's exit code."""
+        self.out_of_spec = {GRID[0]}
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_CHECK_FAILED, out)
+        code, _ = self.record(self.collected(1), "--claim", "spec/x#row")
+        self.assertEqual(code, spot_campaign.EXIT_CHECK_FAILED)
+        record_id = self.record_id()
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn("- **Claim**: spec/x#row", text)
+        self.assertIn("- **Overall: FAIL**", text)
+        self.assertIn("FAIL — vout max=2 (got 3)", text)
+        self.assertEqual(self.envelope(record_id)["exit_code"], 1)
+
+
+class DefaultGridTests(unittest.TestCase):
+    def test_the_esd_clamp_cv_default_grid_is_the_full_45_point_matrix(self):
+        tb = tb_mod.load(REPO_SIM_DIR / "esd-clamp-cv")
+        points = spot_campaign.default_grid(tb)
+        self.assertEqual(len(points), 45)
+        self.assertEqual(len({p.corner_id for p in points}), 45)
+        self.assertTrue(report.matrix_conformance(tb, points)["full"])
+        self.assertEqual(sorted({p.corner.name for p in points}), ["ff", "fs", "sf", "ss", "tt"])
+        self.assertEqual(sorted({p.temp_c for p in points}), [-40.0, 27.0, 125.0])
+        self.assertEqual(sorted({p.vdd for p in points}), [2.97, 3.3, 3.63])
+
+    def _record(self) -> dict:
+        tb = load_testbench(
+            self,
+            {"netlist": "frag.spice", "measure": {"vout": "v(out)"}, "analyses": ["op"]},
+        )
+        point = make_point()
+        ok = PointResult(point=point, status="ok", measurements={"vout": 1.0})
+        return report.build_record(
+            tb=tb,
+            pdk=fake_pdk(),
+            points=[point],
+            results=[ok],
+            ngspice="ngspice-47",
+            repo_root=SIM_DIR,
+            record_id="20260731-112754-861c7a8",
+            started_utc="2026-07-31T11:27:54+00:00",
+            wall_seconds=1.0,
+            git={"commit": "861c7a8", "short": "861c7a8", "branch": "main", "dirty": False},
+        )
+
+    def test_a_plain_record_renders_exactly_as_before(self):
+        text = report.render_record(self._record(), "exp")
+        self.assertNotIn("## Campaign", text)
+        self.assertIn("Written by `sim/run_corners.py`.", text)
+
+    def test_a_campaign_record_renders_its_job_and_its_writer(self):
+        record = self._record()
+        record["campaign"] = {
+            "job": "rs-g-s00",
+            "group": "rs-g",
+            "shard": "s00",
+            "image_profile": "sim",
+            "image_id": IMAGE_ID,
+            "image_pin_digest": None,
+            "instance_type": "m6i.4xlarge",
+            "capacity": "spot",
+            "script": spot_campaign.ENTRY_POINT,
+            "args": ["run", "exp"],
+            "commit": "861c7a8",
+            "source_sha256": TARBALL_SHA,
+            "exit_code": 0,
+            "wall_seconds": 42,
+            "grid_wall_seconds": 9.5,
+            "workers": 8,
+            "retry_count": None,
+            "envelope": "sim/exp/records/20260731-112754-861c7a8.job.json",
+        }
+        record["written_by"] = "sim/run_spot_campaign.py record"
+        text = report.render_record(record, "exp")
+        self.assertIn("## Campaign", text)
+        self.assertIn("- Job: `rs-g-s00` (group `rs-g`, shard `s00`)", text)
+        self.assertIn("image `ami-0123456789abcdef0`\n", text)
+        self.assertIn("(grid 9.5 s on 8 worker(s)); retries unknown", text)
+        self.assertLess(text.index("## Campaign"), text.index("\n---\n"))
+        self.assertIn("Written by `sim/run_spot_campaign.py record`.", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

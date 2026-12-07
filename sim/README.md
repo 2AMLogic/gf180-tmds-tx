@@ -107,6 +107,7 @@ sim/
                                       # or tt_27c_3.30v_742p5mbps.log (transient)
     records/
       <record-id>.md                 # append-only summary record
+      <record-id>.job.json           # (Spot campaigns only) public-safe job envelope
 ```
 
 > **What a per-corner log contains (issue #305).** From this point on the
@@ -153,6 +154,12 @@ sim/
 > record, which cites the manifest in **Links** and lists name, size and sha256
 > per object (see `manifests/artifacts/README.md`). A manifest-backed record has
 > no `corners/<record-id>/` directory.
+>
+> **Spot campaigns.** A record produced by `sim/run_spot_campaign.py`
+> (see "Spot campaigns" below) is a manifest-backed record that also commits a
+> public-safe job envelope, `records/<record-id>.job.json`, beside the record,
+> and carries a `## Campaign` section naming the job it ran as. The envelope is
+> append-only evidence like everything else under `records/`.
 
 - **`<experiment-slug>`** — short, descriptive, kebab-case name for what is
   being verified (`smoke-cml-pair`, `output-voltage-tc`, ...). One directory
@@ -375,6 +382,72 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   `f6eeac7d`), and all 12 `tt_27c_3.30v` capacitances of
   `sim/esd-clamp-cv/records/20260814-193222-dd48630.md` reproduced exactly,
   including `cap_w444_opv` = `5.140844e-13 F`.
+
+## Spot campaigns (`sim/run_spot_campaign.py`)
+
+`--backend local` needs a host where a hand-launched grid is allowed, and
+`--backend batch` needs the broker before it simulates. A **Spot campaign**
+is the split that needs neither on one machine: the whole default matrix of
+one bench runs as a single `repo-script` job on the Spot batch fleet — where
+the operator's 2026-12-06 ruling on #254 allows a local grid — through the
+same `runner.run_grid` the local backend uses, and the submitting worker does
+the half that needs the broker. Implementation: `sim/harness/spot_campaign.py`.
+
+```
+# on the submitting worker (fleet repo: infra/aws/repo-script-batch.md);
+# the same --group on both calls, so the dry run's staged job.json is the
+# launched job's
+infra/aws/repo-script-submit.py --source-dir <checkout> --commit <sha> \
+    --script sim/run_spot_campaign.py --shard "run esd-clamp-cv" \
+    --output sim/.work/spot-campaign/esd-clamp-cv \
+    --issue <n> --image-profile sim --wait-for-capacity 600 --group <group> \
+    --dry-run --out <checkout>/sim/.work/spot-campaign/dryrun
+infra/aws/repo-script-submit.py ... --group <group> \
+    --out <checkout>/sim/.work/spot-campaign/<group>
+python3 sim/run_spot_campaign.py record esd-clamp-cv \
+    --collected <checkout>/sim/.work/spot-campaign/<group>/s00 \
+    --stage <checkout>/sim/.work/spot-campaign/dryrun/stage/<group>-s00 \
+    [--ledger-record <the job's completion record>]
+```
+
+- **`run` is the job's entry point and refuses to run anywhere else.** It
+  starts the grid only when the repo-script runner's `RS_SYNTHETIC_HEAD=1`
+  is in the environment, so a shell on a dispatch worker cannot launch it by
+  hand. It runs the testbench's own manifest axes with no overrides (a
+  subset is refused: a campaign records full-matrix evidence only), resolves
+  the PDK this repo pins (`sim/pdk.json`) whatever variant the image
+  exports, and writes under the declared output the per-corner logs plus one
+  `results.json` (every `PointResult`, the engine, PDK, image and runner
+  identity). Exit codes are the harness's: `0` pass, `1` a check failed,
+  `2` a point did not complete, `3` environment.
+- **`record` runs on the submitting worker**, on the collected shard. It
+  rebuilds the grid from the same testbench and refuses — writing nothing —
+  unless the checkout is at the submitted commit (`RS_SOURCE_COMMIT`, never
+  the job tree's synthetic HEAD), the testbench hashes and the grid equal the
+  run's, the collected shard is the staged job (source tarball sha256), and
+  every point completed. A completed grid whose *check* fails is still
+  recorded: that is a disclosed FAIL, not a broken run. It then stages the
+  collected logs under `sim/.work/.stage/`, stores them with
+  `klt artifact put` (`evidence_store.store_run`), and commits only the
+  manifest, the record, the netlist snapshot and the job envelope.
+- **The record** is the ordinary summary record — it cites the manifest in
+  **Links** and carries the "Stored evidence" table — plus a `## Campaign`
+  section naming the job, the image, the instance type, the script and the
+  source commit. Its **Netlist provenance** is clean: the job ran a tarball
+  of one commit, so the record is citable as a clean-tree result.
+- **The job envelope** (`records/<record-id>.job.json`) is built from
+  allowlisted fields of the runner's `run.json`, the job's `status.json`, the
+  submitter's `group.json` and the staged `job.json`/`spec.json`: job and
+  group ids, image profile, AMI and pin digest, instance type, capacity,
+  script and arguments, commit, source tarball sha256, exit code, wall
+  times, retries, and — when the batch fleet's reconcile has closed the job
+  and its completion record is passed as `--ledger-record` — the wall clock
+  and estimated cost. It names no bucket, ARN, URL or account id; `record`
+  refuses to write an envelope that does.
+- Raw logs and `results.json` never leave the git-ignored `sim/.work/`
+  except through the artifact store. A re-run is a new job and mints a new
+  record-id and manifest; nothing under `records/`,
+  `netlist-snapshots/` or `manifests/artifacts/` is ever rewritten.
 
 ## Append-only rule
 

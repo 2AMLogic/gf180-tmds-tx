@@ -660,13 +660,47 @@ def _result_lines(record: dict) -> list[str]:
     return lines
 
 
+def campaign_lines(campaign: dict) -> list[str]:
+    """``## Campaign`` -- how a record produced off this host was executed.
+
+    Rendered only when a record carries a ``campaign`` block (a Spot
+    ``repo-script`` job, ``sim/harness/spot_campaign.py``): the job identity,
+    the image and instance it ran on, the script and source commit it ran,
+    and the public-safe job envelope committed beside the record. Nothing in
+    it names a storage location; ``sim/README.md`` (``Spot campaigns``) owns
+    the field list.
+    """
+    retries = campaign.get("retry_count")
+    pin = campaign.get("image_pin_digest")
+    return [
+        "## Campaign",
+        "",
+        "- Kind: `repo-script` job on the Spot batch fleet",
+        f"- Job: `{campaign['job']}` (group `{campaign['group']}`, shard "
+        f"`{campaign['shard']}`), image profile `{campaign['image_profile']}`, "
+        f"{campaign['capacity']}",
+        f"- Instance: `{campaign['instance_type']}`, image `{campaign['image_id']}`"
+        + (f" (pin digest `{pin}`)" if pin else ""),
+        f"- Script: `{' '.join([campaign['script'], *campaign['args']])}` at "
+        f"commit `{campaign['commit']}`",
+        f"- Source tarball sha256: `{campaign['source_sha256']}`",
+        f"- Exit code {campaign['exit_code']}; job wall {campaign['wall_seconds']} s "
+        f"(grid {_fmt(campaign['grid_wall_seconds'])} s on {campaign['workers']} "
+        f"worker(s)); retries {'unknown' if retries is None else retries}",
+        f"- Job envelope (public-safe): `{campaign['envelope']}`",
+    ]
+
+
 def render_record(record: dict, experiment: str) -> str:
     """Render the ratified ``records/<record-id>.md`` summary.
 
     Field set and order follow ``sim/README.md``: Record ID, Claim, Netlist
     provenance, Corner matrix run, [Operating point, Transient settings --
     only for a rate-bearing run], Statistical convention, Result, Links,
-    Timestamp / author, Supersedes.
+    Timestamp / author, Supersedes. A record that carries a ``campaign``
+    block (``sim/harness/spot_campaign.py``) adds a ``## Campaign`` section
+    after the evidence tables, and names its own front end in the footer
+    (``written_by``, default ``sim/run_corners.py``).
     """
     record_id = record["record_id"]
     env = record["environment"]
@@ -762,11 +796,14 @@ def render_record(record: dict, experiment: str) -> str:
     if stored:
         lines.append("")
         lines += evidence_store.stored_evidence_lines(stored)
+    if record.get("campaign"):
+        lines += campaign_lines(record["campaign"])
     lines += [
         "",
         "---",
         "",
-        "Written by `sim/run_corners.py`. Append-only: never edit or delete this",
+        f"Written by `{record.get('written_by', 'sim/run_corners.py')}`. "
+        "Append-only: never edit or delete this",
         "file — a re-run or correction mints a new record-id and points back here",
         "via **Supersedes** (see `sim/README.md`).",
         "",

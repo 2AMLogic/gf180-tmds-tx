@@ -1,0 +1,813 @@
+"""Spot campaign: one bench's full PVT grid as a single ``repo-script`` job on
+the Spot batch fleet, recorded manifest-forward on the submitting worker.
+
+    python3 sim/run_spot_campaign.py run <experiment> [--out DIR] [-j N]
+    python3 sim/run_spot_campaign.py record <experiment> --collected <shard dir> \\
+        --stage <staged shard dir> [--ledger-record <completion record>]
+
+Why there is a third way to run a grid. Dispatch workers must not hand-launch
+``ngspice -b`` grids, and the recording CLI (``sim/run_corners.py``) does
+exactly that under its default backend, so nobody on a worker can mint a
+record from a full local grid. The per-point batch backend
+(``--backend batch``) sends each point as its own ``klt sim`` job and needs
+the broker before it simulates. A campaign splits the work the other way:
+the *whole* grid runs as one ``repo-script`` job on a Spot instance -- where
+a local grid is what the operator ruled for -- through the same
+``runner.run_grid`` the local backend uses, and the submitting worker does
+the half that needs the broker.
+
+``run`` is the job's entry point (the fleet repo's
+``infra/aws/repo-script-submit.py --script sim/run_spot_campaign.py --shard
+"run <experiment>"``). It runs the testbench's own mandated matrix (the axes
+its manifest declares, no overrides; a subset is refused), writes the
+per-corner logs and one ``results.json`` -- every ``PointResult`` plus the
+engine, PDK, image and runner identity -- under ``--out``, and exits with the
+harness's own codes (``0`` pass, ``1`` a check failed, ``2`` a point did not
+complete, ``3`` environment). It refuses to run outside a ``repo-script``
+job: the grid starts only when the runner's ``RS_SYNTHETIC_HEAD=1`` is in
+the environment, so a shell on a dispatch worker cannot start it by hand.
+
+``record`` runs on the submitting worker once the shard's outputs are
+collected into ignored scratch. It rebuilds the grid from the same
+testbench, refuses anything that is not exactly the run that was submitted
+(same testbench hashes, same grid, same source tarball, recording checkout
+at the submitted commit, every point completed, nothing under
+``corners/<record-id>/``), stages the collected logs under
+``sim/.work/.stage/``, stores them with ``evidence_store.store_run``, and
+writes the record, the netlist snapshot and a public-safe job envelope
+(``records/<record-id>.job.json``) beside the record. The record's git
+provenance is the submitted commit (``RS_SOURCE_COMMIT``), never the job
+tree's HEAD: that HEAD is the runner's synthetic commit and says nothing
+about the source. The envelope is built from allowlisted fields only and is
+refused if it names a storage location, an ARN, a URL or an account id.
+
+Layout and rules: ``sim/README.md`` (``Spot campaigns``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import getpass
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import sys
+import time
+from pathlib import Path
+
+from . import HARNESS_VERSION, corners as corners_mod, evidence_store, report, runner
+from .pdk import DEFAULT_VARIANT, Pdk, PdkNotFound, find_pdk
+from .runner import NgspiceMissing, PointResult
+from .testbench import Testbench, load as load_testbench
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SIM_DIR = REPO_ROOT / "sim"
+
+EXIT_OK = 0
+EXIT_CHECK_FAILED = 1
+EXIT_SIM_ERROR = 2
+EXIT_ENVIRONMENT = 3
+
+#: What the repo-script runner exports into the job script's environment.
+ENV_RUNNER_MARKER = "RS_SYNTHETIC_HEAD"
+ENV_COMMIT = "RS_COMMIT"
+ENV_SRC_SHA256 = "RS_SRC_SHA256"
+ENV_SOURCE_COMMIT = "RS_SOURCE_COMMIT"
+
+SCHEMA_VERSION = 1
+PAYLOAD_KIND = "gf180-tmds-tx-spot-campaign"
+ENVELOPE_SCHEMA_VERSION = 1
+RESULTS_NAME = "results.json"
+LOGS_DIRNAME = "logs"
+ENVELOPE_SUFFIX = ".job.json"
+SCRATCH_DIRNAME = "spot-campaign"
+DEFAULT_OUT_ROOT = f"sim/.work/{SCRATCH_DIRNAME}"
+MAX_JOBS = 8
+IMAGE_MANIFEST = Path("/etc/eda-batch-image.json")
+ENTRY_POINT = "sim/run_spot_campaign.py"
+
+#: An envelope is committed to a public repository: it may name a job, an
+#: image and a commit, never where the job's bytes live or who pays for them.
+PUBLIC_SAFE_RE = re.compile(r"(?:s3|https?)://|arn:aws:|\b\d{12}\b")
+LEDGER_SPEND_KEYS = (
+    "ended_at",
+    "emitted_at",
+    "wall_clock_sec",
+    "estimated_cost_usd",
+    "capacity",
+    "outcome",
+    "exit_code",
+    "instance_type",
+    "cpu_busy_fraction",
+    "spot",
+)
+TESTBENCH_IDENTITY_KEYS = (
+    "experiment",
+    "netlist",
+    "netlist_sha256",
+    "manifest_sha256",
+    "dut",
+    "dut_sha256",
+)
+
+
+class CampaignError(RuntimeError):
+    """The campaign cannot run or be recorded as asked; nothing was written."""
+
+
+def default_out(experiment: str) -> str:
+    """The runner output declared for one experiment (repo-relative, under the
+    git-ignored scratch root)."""
+    return f"{DEFAULT_OUT_ROOT}/{experiment}"
+
+
+def load_experiment(experiment: str) -> Testbench:
+    try:
+        return load_testbench(SIM_DIR / experiment)
+    except (FileNotFoundError, ValueError, KeyError) as exc:
+        raise CampaignError(f"cannot load testbench sim/{experiment}: {exc}") from exc
+
+
+def default_grid(tb: Testbench) -> list[corners_mod.PvtPoint]:
+    """The testbench's own mandated matrix: its corners, temperatures, supply
+    rails and, when it declares them, rates -- the grid ``run_corners.py``
+    runs for it with no axis override."""
+    corner_list = corners_mod.resolve_corners(list(tb.corners))
+    supplies = corners_mod.supply_points(tb.nominal_supply_v, tb.supply_tolerance)
+    rates = list(tb.rates_mbps) or None
+    return corners_mod.build_grid(
+        corner_list, list(tb.temperatures_c), supplies, rates
+    )
+
+
+def pinned_pdk() -> Pdk:
+    """The PDK this repo pins (``sim/pdk.json``), whatever the host exports.
+
+    A fleet image bakes several variants and its runner may export any of
+    them as ``PDK``, which ``find_pdk`` honours; the pin is passed in
+    explicitly and the answer is checked against it.
+    """
+    try:
+        config = json.loads((SIM_DIR / "pdk.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CampaignError(f"cannot read sim/pdk.json: {exc}") from exc
+    variant = config.get("variant") or DEFAULT_VARIANT
+    try:
+        pdk = find_pdk(variant=variant)
+    except PdkNotFound as exc:
+        raise CampaignError(str(exc)) from exc
+    if pdk.variant != variant:
+        raise CampaignError(
+            f"resolved PDK variant {pdk.variant!r}, not the pinned {variant!r}"
+        )
+    return pdk
+
+
+def image_identity() -> dict:
+    """What the instance says it is: the baked image's pin digest and build
+    time, the tool versions its bake recorded, and its gf180mcu open_pdks
+    commit. Empty off the fleet (no image manifest)."""
+    try:
+        doc = json.loads(IMAGE_MANIFEST.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    tools = doc.get("tools") if isinstance(doc.get("tools"), dict) else {}
+    pdk = doc.get("pdk") if isinstance(doc.get("pdk"), dict) else {}
+    return {
+        "pin_digest": doc.get("pin_digest"),
+        "built_at": doc.get("built_at"),
+        "tools": {name: tools.get(name) for name in ("ngspice", "klt")},
+        "gf180mcu_open_pdks": pdk.get("gf180mcu_open_pdks"),
+    }
+
+
+def runner_identity() -> dict:
+    """The repo-script runner's provenance variables, as this job sees them."""
+    return {
+        ENV_COMMIT: os.environ.get(ENV_COMMIT, ""),
+        ENV_SRC_SHA256: os.environ.get(ENV_SRC_SHA256, ""),
+        ENV_RUNNER_MARKER: os.environ.get(ENV_RUNNER_MARKER, ""),
+        ENV_SOURCE_COMMIT: os.environ.get(ENV_SOURCE_COMMIT, ""),
+    }
+
+
+def _user() -> str:
+    try:
+        return getpass.getuser()
+    except Exception:
+        return "unknown"
+
+
+def _read_json(path: Path, what: str) -> dict:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CampaignError(f"cannot read {what} at {path}: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise CampaignError(f"{what} at {path} is not a JSON object")
+    return doc
+
+
+# ---- run: the job's entry point ---------------------------------------------
+
+
+def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int:
+    """Run the full grid on this instance; logs and ``results.json`` land
+    under ``out_rel`` (relative to the source root) for the runner to collect.
+    """
+    if os.environ.get(ENV_RUNNER_MARKER) != "1":
+        raise CampaignError(
+            f"the grid runs only inside a repo-script job on the Spot batch "
+            f"fleet ({ENV_RUNNER_MARKER} is not set), never by hand on a dispatch "
+            "worker; submit it with the fleet repo's "
+            "infra/aws/repo-script-submit.py (sim/README.md, Spot campaigns)"
+        )
+    out = Path(out_rel)
+    if out.is_absolute() or ".." in out.parts or not out.parts:
+        raise CampaignError(f"--out {out_rel!r} must be a path relative to the source root")
+    tb = load_experiment(experiment)
+    pdk = pinned_pdk()
+    points = default_grid(tb)
+    conformance = report.matrix_conformance(tb, points)
+    if not conformance["full"]:
+        raise CampaignError(
+            "this grid is a subset of the PVT matrix CLAUDE.md mandates ("
+            + "; ".join(conformance["missing"])
+            + "); a campaign records full-matrix evidence only"
+        )
+    try:
+        ngspice = runner.ngspice_version()
+    except NgspiceMissing as exc:
+        raise CampaignError(str(exc)) from exc
+
+    out_dir = REPO_ROOT / out
+    log_dir = out_dir / LOGS_DIRNAME
+    if (out_dir / RESULTS_NAME).exists() or any(log_dir.glob("*.log")):
+        raise CampaignError(f"{out_dir} already holds a campaign's outputs")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    workdir = SIM_DIR / ".work" / experiment / SCRATCH_DIRNAME
+    workers = jobs or min(MAX_JOBS, os.cpu_count() or 2)
+    rs = runner_identity()
+    started = _dt.datetime.now(_dt.timezone.utc)
+
+    print(f"experiment: {tb.experiment}" + (f"  ({tb.description})" if tb.description else ""))
+    print(f"pdk       : {pdk.variant} @ {pdk.version}  ({pdk.path}, via {pdk.source})")
+    print(f"ngspice   : {ngspice}")
+    if tb.dut is not None:
+        print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
+    print(f"corners   : {', '.join(sorted({p.corner.name for p in points}))}")
+    print(f"temps (C) : {', '.join(report._fmt(t) for t in tb.temperatures_c)}")
+    print(
+        f"supply (V): {', '.join(report._fmt(v) for v in sorted({p.vdd for p in points}))} "
+        f"(nominal {report._fmt(tb.nominal_supply_v)} +/-{tb.supply_tolerance * 100:g}%)"
+    )
+    if tb.rates_mbps:
+        print(f"rate (Mbps/lane): {', '.join(report._fmt(r) for r in tb.rates_mbps)}")
+    print(f"points    : {len(points)}  (jobs={workers})")
+    print(
+        f"source    : commit {rs[ENV_SOURCE_COMMIT] or '(none)'}; "
+        f"tarball sha256 {rs[ENV_SRC_SHA256] or '(unknown)'}"
+    )
+    print()
+
+    completed = 0
+
+    def progress(result: PointResult) -> None:
+        nonlocal completed
+        completed += 1
+        if result.status == "ok":
+            detail = "  ".join(
+                f"{name}={report._fmt(result.measurements[name])}"
+                for name in tb.measure
+                if name in result.measurements
+            )
+        else:
+            detail = result.message
+        flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
+        print(f"[{completed:>3}/{len(points)}] {flag} {result.point.corner_id:<32} {detail}")
+
+    wall_start = time.monotonic()
+    try:
+        results = runner.run_grid(
+            tb,
+            pdk,
+            points,
+            workdir,
+            jobs=workers,
+            timeout_s=timeout_s,
+            on_result=progress,
+            log_dir=log_dir,
+        )
+    except NgspiceMissing as exc:
+        raise CampaignError(str(exc)) from exc
+    wall = time.monotonic() - wall_start
+
+    expected = sorted(f"{p.corner_id}.log" for p in points)
+    logs = sorted(log_dir.glob("*.log"))
+    found = [log.name for log in logs]
+    empty = [log.name for log in logs if log.stat().st_size == 0]
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": PAYLOAD_KIND,
+        "experiment": tb.experiment,
+        "harness_version": HARNESS_VERSION,
+        "started_utc": started.isoformat(timespec="seconds"),
+        "wall_seconds": round(wall, 2),
+        "jobs": workers,
+        "timeout_s": timeout_s,
+        "out": out_rel,
+        "ngspice": ngspice,
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "host": socket.gethostname(),
+        "user": _user(),
+        "pdk": pdk.provenance(),
+        "testbench": tb.provenance(),
+        "points": [p.as_dict() for p in points],
+        "results": [r.as_dict() for r in results],
+        "image": image_identity(),
+        "runner": rs,
+    }
+    (out_dir / RESULTS_NAME).write_text(
+        json.dumps(payload, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    print()
+    n_ok = sum(1 for r in results if r.status == "ok")
+    print(f"summary ({n_ok}/{len(points)} points ok, {wall:.1f}s):")
+    if found != expected:
+        print(f"  MISSING LOGS: {sorted(set(expected) - set(found))}", file=sys.stderr)
+    if empty:
+        print(f"  EMPTY LOGS (the store holds non-empty objects): {empty}", file=sys.stderr)
+    summary = report.summarize(results, list(tb.measure))
+    failures = report.evaluate_checks(tb.checks, results, summary)
+    print(f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}")
+    for name, stats in summary.items():
+        if not stats.get("n"):
+            print(f"  {name:<16}{'no data':>16}")
+            continue
+        print(
+            f"  {name:<16}{report._fmt(stats['min']):>16}{report._fmt(stats['max']):>16}"
+            f"{report._fmt(stats['mean']):>16}{report._fmt(stats['spread_pct']):>12}"
+        )
+    for failure in failures:
+        print(
+            f"  CHECK FAIL {failure['measurement']} {failure['kind']}="
+            f"{report._fmt(failure['limit'])} got {report._fmt(failure['value'])} at {failure['at']}"
+        )
+    print(f"results   : {out_dir / RESULTS_NAME}")
+    if found != expected or empty or n_ok != len(points):
+        return EXIT_SIM_ERROR
+    return EXIT_CHECK_FAILED if failures else EXIT_OK
+
+
+# ---- record: on the submitting worker ---------------------------------------
+
+
+def _require_payload(payload: dict, experiment: str) -> None:
+    if (
+        payload.get("schema_version") != SCHEMA_VERSION
+        or payload.get("kind") != PAYLOAD_KIND
+    ):
+        raise CampaignError(
+            f"not a spot-campaign results file (schema_version {SCHEMA_VERSION}, "
+            f"kind {PAYLOAD_KIND})"
+        )
+    if payload.get("experiment") != experiment:
+        raise CampaignError(
+            f"results.json is for {payload.get('experiment')!r}, not {experiment!r}"
+        )
+    for key in ("started_utc", "wall_seconds", "ngspice", "pdk", "testbench", "points", "results", "runner"):
+        if key not in payload:
+            raise CampaignError(f"results.json lacks {key!r}")
+
+
+def _result_from(point: corners_mod.PvtPoint, data: dict) -> PointResult:
+    return PointResult(
+        point=point,
+        status=data.get("status", "error"),
+        measurements={
+            name: float(value) for name, value in (data.get("measurements") or {}).items()
+        },
+        missing=list(data.get("missing_measurements") or []),
+        seconds=float(data.get("seconds") or 0.0),
+        deck=data.get("deck", ""),
+        log=data.get("log", ""),
+        message=data.get("message", ""),
+    )
+
+
+def _shard_entry(group_json: dict, job: str) -> dict:
+    for entry in group_json.get("shards") or []:
+        if isinstance(entry, dict) and entry.get("job") == job:
+            return entry
+    raise CampaignError(f"group.json lists no shard {job!r}")
+
+
+def build_envelope(
+    payload: dict,
+    collected: Path,
+    stage: Path,
+    ledger: dict | None,
+    record_id: str,
+    envelope_rel: str,
+) -> dict:
+    """The public-safe job envelope of one recorded campaign.
+
+    Allowlisted fields of the runner's ``run.json``, the job's ``status.json``
+    and the submitter's ``group.json``, plus the identity the job was staged
+    with (``job.json``, ``spec.json``) and, when the batch fleet's reconcile
+    has closed the job, its completion record (wall clock and estimated
+    cost). The collected shard must be the staged job: the source tarball
+    sha256 and the commit agree across all three, or nothing is built.
+    """
+    run = _read_json(collected / "run.json", "the runner's run.json")
+    status = _read_json(collected / "status.json", "the job's status.json")
+    job = _read_json(stage / "job.json", "the staged job.json")
+    spec = _read_json(stage / "inputs" / "spec.json", "the staged spec.json")
+    rs = payload["runner"]
+    source_sha256 = rs.get(ENV_SRC_SHA256) or ""
+    source_commit = rs.get(ENV_SOURCE_COMMIT) or ""
+    staged = job.get("repo_script") if isinstance(job.get("repo_script"), dict) else {}
+    if not source_sha256 or not source_commit:
+        raise CampaignError("the job recorded no source tarball sha256 or commit")
+    if staged.get("source_sha256") != source_sha256 or staged.get("commit") != source_commit:
+        raise CampaignError(
+            "the collected shard was not produced by the staged job: its source "
+            "tarball sha256 or commit differs"
+        )
+    if (run.get("input_sha256") or {}).get("source_tarball") != source_sha256:
+        raise CampaignError("run.json's source tarball sha256 is not the one the job ran")
+    if (run.get("commit") or "") != source_commit or (spec.get("commit") or "") != source_commit:
+        raise CampaignError("run.json, spec.json and the job disagree on the source commit")
+    group = staged.get("group") or ""
+    shard = staged.get("shard") or ""
+    if not group or not shard:
+        raise CampaignError("job.json names no repo_script group or shard")
+    job_id = f"{group}-{shard}"
+    if status.get("job_id") not in (None, job_id):
+        raise CampaignError(f"status.json is for job {status.get('job_id')!r}, not {job_id!r}")
+
+    group_json_path = collected.parent / "group.json"
+    group_json = _read_json(group_json_path, "the submitter's group.json") if group_json_path.is_file() else {}
+    shard_entry = _shard_entry(group_json, job_id) if group_json else {}
+    spend = None
+    if ledger is not None:
+        spend = {key: ledger[key] for key in LEDGER_SPEND_KEYS if key in ledger}
+        spend["source"] = "batch-fleet reconcile completion record (_records/<job>/end-*.json)"
+    envelope = {
+        "schema_version": ENVELOPE_SCHEMA_VERSION,
+        "kind": "repo-script",
+        "repo": job.get("repo") or run.get("repo"),
+        "issue": job.get("issue"),
+        "group": group,
+        "job": job_id,
+        "shard": shard,
+        "image_profile": job.get("image_profile"),
+        "capacity": job.get("capacity"),
+        "timeout_seconds": job.get("timeout_seconds"),
+        "script": spec.get("script") or run.get("script"),
+        "args": list(spec.get("args") or []),
+        "commit": source_commit,
+        "source_sha256": source_sha256,
+        "runner_sha256": (run.get("input_sha256") or {}).get("runner"),
+        "exit_code": run.get("exit_code"),
+        "requirements_exit_code": run.get("requirements_exit_code"),
+        "started_at": run.get("started_at"),
+        "wall_seconds": run.get("wall_seconds"),
+        "instance_type": run.get("instance_type"),
+        "image_id": run.get("image_id"),
+        "image_pin_digest": (payload.get("image") or {}).get("pin_digest"),
+        "retry_count": run.get("retry_count"),
+        "state": status.get("state"),
+        "spot": status.get("spot"),
+        "vcpus": status.get("vcpus"),
+        "physical_cores": status.get("physical_cores"),
+        "cpu_busy_fraction": status.get("cpu_busy_fraction"),
+        "shard_ok": shard_entry.get("ok"),
+        "failure_reason": shard_entry.get("failure_reason"),
+        "outputs": {
+            "found": list((run.get("outputs") or {}).get("found") or []),
+            "missing": list((run.get("outputs") or {}).get("missing") or []),
+        },
+        "campaign": {
+            "record_id": record_id,
+            "experiment": payload["experiment"],
+            "points": len(payload["points"]),
+            "points_ok": sum(1 for r in payload["results"] if r.get("status") == "ok"),
+            "workers": payload.get("jobs"),
+            "grid_wall_seconds": payload["wall_seconds"],
+            "ngspice": payload["ngspice"],
+            "pdk_variant": (payload.get("pdk") or {}).get("variant"),
+            "open_pdks_version": (payload.get("pdk") or {}).get("open_pdks_version"),
+            "image": payload.get("image") or {},
+        },
+        "spend": spend,
+    }
+    text = json.dumps(envelope, indent=1, sort_keys=True)
+    if PUBLIC_SAFE_RE.search(text):
+        raise CampaignError(
+            "the job envelope names a storage location, an ARN, a URL or a "
+            "12-digit account id; refusing to write it"
+        )
+    return envelope
+
+
+def record_on_worker(
+    experiment: str,
+    collected: Path,
+    out_rel: str,
+    stage: Path,
+    ledger_record: Path | None,
+    claim: str,
+    supersedes: str,
+    statistical_convention: str,
+) -> int:
+    """Store the collected logs and write manifest, snapshot, record and job
+    envelope for a finished campaign. Refuses, writing nothing, unless the
+    checkout is the commit that ran and the collected run is whole.
+    """
+    tb = load_experiment(experiment)
+    collected = Path(collected).resolve()
+    files = collected / "files" / out_rel
+    payload = _read_json(files / RESULTS_NAME, "the campaign's results.json")
+    _require_payload(payload, experiment)
+    rs = payload["runner"]
+    source_commit = rs.get(ENV_SOURCE_COMMIT) or ""
+    if not source_commit:
+        raise CampaignError(
+            "the job recorded no source commit (submit with --commit); the "
+            "record would carry no provenance"
+        )
+    now = report.git_provenance(REPO_ROOT)
+    if now["commit"] != source_commit:
+        raise CampaignError(
+            f"this checkout is at {now['commit'][:12]} but the campaign ran at "
+            f"{source_commit[:12]}; record from the commit that ran"
+        )
+    git = {
+        "commit": source_commit,
+        "short": source_commit[:7],
+        "branch": now["branch"],
+        "dirty": False,
+    }
+
+    ran = payload["testbench"]
+    local = tb.provenance()
+    drift = [key for key in TESTBENCH_IDENTITY_KEYS if local[key] != ran.get(key)]
+    if drift:
+        raise CampaignError(
+            "the testbench is not the one the campaign ran ("
+            + ", ".join(drift)
+            + ")"
+        )
+    points = default_grid(tb)
+    grid_ids = [p.corner_id for p in points]
+    if [p.get("corner_id") for p in payload["points"]] != grid_ids:
+        raise CampaignError("the campaign's grid is not this testbench's mandated matrix")
+    if [r.get("corner_id") for r in payload["results"]] != grid_ids:
+        raise CampaignError("the campaign's results do not cover its grid exactly once")
+    results = [_result_from(point, data) for point, data in zip(points, payload["results"])]
+    not_ok = [r for r in results if r.status != "ok"]
+    if not_ok:
+        raise CampaignError(
+            "points did not complete ("
+            + ", ".join(f"{r.point.corner_id}: {r.message or r.status}" for r in not_ok)
+            + "); nothing recorded -- re-run the campaign"
+        )
+    try:
+        started = _dt.datetime.fromisoformat(payload["started_utc"])
+    except ValueError as exc:
+        raise CampaignError(f"results.json: started_utc: {exc}") from exc
+
+    logs = sorted((files / LOGS_DIRNAME).glob("*.log"))
+    if [log.name for log in logs] != sorted(f"{p.corner_id}.log" for p in points):
+        raise CampaignError(
+            "the collected logs are not one per grid point under "
+            f"{files / LOGS_DIRNAME}"
+        )
+    if any(log.stat().st_size == 0 for log in logs):
+        raise CampaignError("a collected log is empty; the store holds non-empty objects")
+
+    experiment_dir = tb.experiment_dir
+    records_dir = experiment_dir / report.RECORDS_DIR
+    record_id = report.allocate_record_id(REPO_ROOT, records_dir, started, git=git)
+    if (experiment_dir / report.CORNERS_DIR / record_id).exists():
+        raise CampaignError(
+            f"sim/{experiment}/{report.CORNERS_DIR}/{record_id}/ already exists; "
+            "a manifest-backed record has no committed logs"
+        )
+    envelope_rel = f"sim/{experiment}/{report.RECORDS_DIR}/{record_id}{ENVELOPE_SUFFIX}"
+    ledger = (
+        _read_json(Path(ledger_record), "the job's completion record")
+        if ledger_record
+        else None
+    )
+    envelope = build_envelope(payload, collected, Path(stage), ledger, record_id, envelope_rel)
+
+    ran_pdk = payload["pdk"]
+    pdk = Pdk(
+        path=Path(ran_pdk["path"]),
+        variant=ran_pdk["variant"],
+        source=ran_pdk["discovered_via"],
+    )
+    record = report.build_record(
+        tb=tb,
+        pdk=pdk,
+        points=points,
+        results=results,
+        ngspice=payload["ngspice"],
+        repo_root=REPO_ROOT,
+        record_id=record_id,
+        started_utc=payload["started_utc"],
+        wall_seconds=payload["wall_seconds"],
+        claim=claim,
+        supersedes=supersedes,
+        statistical_convention=statistical_convention,
+        subset_reason="",
+        git=git,
+    )
+    record["environment"].update(
+        pdk=ran_pdk,
+        python=payload.get("python"),
+        platform=payload.get("platform"),
+        host=payload.get("host"),
+        user=payload.get("user"),
+    )
+    record["campaign"] = {
+        "kind": "repo-script",
+        "job": envelope["job"],
+        "group": envelope["group"],
+        "shard": envelope["shard"],
+        "image_profile": envelope["image_profile"],
+        "image_id": envelope["image_id"],
+        "image_pin_digest": envelope["image_pin_digest"],
+        "instance_type": envelope["instance_type"],
+        "capacity": envelope["capacity"],
+        "script": envelope["script"],
+        "args": envelope["args"],
+        "commit": source_commit,
+        "source_sha256": envelope["source_sha256"],
+        "exit_code": envelope["exit_code"],
+        "wall_seconds": envelope["wall_seconds"],
+        "grid_wall_seconds": payload["wall_seconds"],
+        "workers": payload.get("jobs"),
+        "retry_count": envelope["retry_count"],
+        "envelope": envelope_rel,
+    }
+    record["written_by"] = f"{ENTRY_POINT} record"
+
+    evidence_store.preflight()
+    evidence_store.require_ignored_stage(evidence_store.STAGE_ROOT, REPO_ROOT)
+    envelope_path = REPO_ROOT / envelope_rel
+    snapshot_path = experiment_dir / report.SNAPSHOT_DIR / f"{record_id}.spice"
+    for path in (envelope_path, snapshot_path):
+        if path.exists():
+            raise CampaignError(
+                f"{path.relative_to(REPO_ROOT)} already exists; append-only evidence "
+                "is never rewritten"
+            )
+    stage_dir = evidence_store.stage_dir(experiment, record_id)
+    if stage_dir.exists():
+        raise CampaignError(f"{stage_dir} already exists")
+    stage_dir.mkdir(parents=True)
+    for log in logs:
+        shutil.copyfile(log, stage_dir / log.name)
+    stored = evidence_store.store_run(experiment, record_id, stage_dir, REPO_ROOT)
+    record["stored_evidence"] = stored
+
+    envelope_path.parent.mkdir(parents=True, exist_ok=True)
+    envelope_path.write_text(
+        json.dumps(envelope, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    snapshot = report.write_netlist_snapshot(tb, experiment_dir, record_id)
+    record_path = report.write_record(record, experiment_dir)
+
+    print()
+    print(f"summary ({record['grid']['points_ok']}/{len(points)} points ok):")
+    for name, stats in record["summary"].items():
+        if not stats.get("n"):
+            print(f"  {name:<16}{'no data':>16}")
+            continue
+        print(
+            f"  {name:<16}{report._fmt(stats['min']):>16}{report._fmt(stats['max']):>16}"
+            f"{report._fmt(stats['mean']):>16}{report._fmt(stats['spread_pct']):>12}"
+        )
+    for failure in record["checks"]["failures"]:
+        print(
+            f"  CHECK FAIL {failure['measurement']} {failure['kind']}="
+            f"{report._fmt(failure['limit'])} got {report._fmt(failure['value'])} at {failure['at']}"
+        )
+    print()
+    print(f"record    : {record_path}")
+    print(f"snapshot  : {snapshot}")
+    print(f"manifest  : {stored['manifest']}")
+    print(f"envelope  : {envelope_path}")
+    print(f"job       : {envelope['job']} ({envelope['instance_type']}, {envelope['image_id']})")
+    if envelope["spend"] is None:
+        print("spend     : not recorded (no completion record given)")
+    print(f"status    : {record['status'].upper()}")
+    return {"pass": EXIT_OK, "fail": EXIT_CHECK_FAILED, "error": EXIT_SIM_ERROR}[record["status"]]
+
+
+# ---- CLI --------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="run_spot_campaign.py",
+        description="Run one bench's full PVT grid as a single Spot repo-script "
+        "job (run, inside the job) and record it manifest-forward on the "
+        "submitting worker (record). See sim/README.md, Spot campaigns.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    run = commands.add_parser("run", help="inside the repo-script job: run the grid")
+    run.add_argument("experiment", metavar="EXPERIMENT", help="experiment slug under sim/")
+    run.add_argument(
+        "--out",
+        default=None,
+        metavar="DIR",
+        help="output directory relative to the source root, declared as the "
+        "runner's --output (default: sim/.work/spot-campaign/<experiment>)",
+    )
+    run.add_argument(
+        "-j", "--jobs", type=int, default=0, help="parallel ngspice runs (default: 8 at most)"
+    )
+    run.add_argument(
+        "--timeout",
+        type=int,
+        default=runner.DEFAULT_TIMEOUT_S,
+        help="per-point ngspice timeout in seconds",
+    )
+
+    record = commands.add_parser(
+        "record", help="on the submitting worker: store the logs, write the evidence"
+    )
+    record.add_argument("experiment", metavar="EXPERIMENT", help="experiment slug under sim/")
+    record.add_argument(
+        "--collected",
+        required=True,
+        metavar="DIR",
+        help="the collected shard directory (<out>/sNN: run.json, status.json, files/)",
+    )
+    record.add_argument(
+        "--out",
+        default=None,
+        metavar="DIR",
+        help="the output path the run declared (default: sim/.work/spot-campaign/<experiment>)",
+    )
+    record.add_argument(
+        "--stage",
+        required=True,
+        metavar="DIR",
+        help="the shard's staged job folder (repo-script-submit.py --dry-run exports it: "
+        "job.json and inputs/spec.json)",
+    )
+    record.add_argument(
+        "--ledger-record",
+        default=None,
+        metavar="FILE",
+        help="the job's reconcile completion record (end-*.json), for wall clock and "
+        "estimated cost",
+    )
+    record.add_argument("--claim", default="", help="spec line this record substantiates")
+    record.add_argument("--supersedes", default="", metavar="RECORD_ID", help="prior record-id this record corrects or replaces")
+    record.add_argument(
+        "--statistical-convention",
+        default="",
+        metavar="TEXT",
+        help="N samples / sigma level, for distribution claims",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "run":
+            return run_on_spot(
+                args.experiment, args.out or default_out(args.experiment), args.jobs, args.timeout
+            )
+        return record_on_worker(
+            args.experiment,
+            Path(args.collected),
+            args.out or default_out(args.experiment),
+            Path(args.stage),
+            Path(args.ledger_record) if args.ledger_record else None,
+            args.claim,
+            args.supersedes,
+            args.statistical_convention,
+        )
+    except (CampaignError, evidence_store.EvidenceStoreError, report.RecordExists) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
