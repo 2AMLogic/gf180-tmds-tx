@@ -47,9 +47,11 @@ Layout and rules: ``sim/README.md`` (``Spot campaigns``).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import fcntl
 import getpass
+import io
 import json
 import math
 import os
@@ -551,6 +553,67 @@ def _check_shard_receipts(
         raise CampaignError("group.json shard disagrees with the completed campaign")
 
 
+def _check_staged_identity(
+    run: dict, status: dict, spec: dict, job: dict, payload: dict,
+    start_record: dict | None,
+) -> None:
+    """Bind the dry-run stage to what the collected job observably did.
+
+    The source tarball hash does not cover the command line, so a stale or
+    edited dry run can share it with the executed job. The script, repository
+    and capacity must agree with the runner and fleet receipts, and the
+    arguments must parse to the campaign the results record.
+    """
+    script = run.get("script")
+    if script != ENTRY_POINT or spec.get("script") != script:
+        raise CampaignError(
+            f"the staged script {spec.get('script')!r} is not the {script!r} that "
+            f"run.json says ran (expected {ENTRY_POINT!r})"
+        )
+    repo = run.get("repo")
+    if not repo or spec.get("repo") != repo or job.get("repo") != repo:
+        raise CampaignError(
+            f"the staged repository ({job.get('repo')!r}, {spec.get('repo')!r}) "
+            f"is not the {repo!r} that run.json says ran"
+        )
+    spot = status.get("spot")
+    if not isinstance(spot, bool):
+        raise CampaignError("status.json does not say whether the job ran on Spot capacity")
+    observed = "spot" if spot else "on-demand"
+    seen = {"job.json": job.get("capacity"), "status.json lifecycle": status.get("lifecycle")}
+    if start_record is not None:
+        seen["launch record"] = start_record.get("capacity")
+    for source, capacity in seen.items():
+        if capacity is not None and capacity != observed:
+            raise CampaignError(
+                f"{source} says capacity {capacity!r} but the job ran {observed!r}"
+            )
+    if job.get("capacity") != observed:
+        raise CampaignError(f"job.json capacity {job.get('capacity')!r} is not {observed!r}")
+
+    argv = spec.get("args")
+    if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+        raise CampaignError("spec.json args must be a list of strings")
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            parsed = build_parser().parse_args(argv)
+    except SystemExit as exc:
+        raise CampaignError(f"the staged arguments {argv!r} are not a campaign command") from exc
+    experiment = payload.get("experiment")
+    if (
+        parsed.command != "run"
+        or parsed.experiment != experiment
+        or (parsed.out or default_out(experiment)) != payload.get("out")
+        or parsed.timeout != payload.get("timeout_s")
+        or (parsed.jobs and parsed.jobs != payload.get("jobs"))
+    ):
+        raise CampaignError(
+            f"the staged arguments {argv!r} are not the campaign results.json records "
+            f"(experiment {experiment!r}, out {payload.get('out')!r}, "
+            f"timeout {payload.get('timeout_s')!r}, jobs {payload.get('jobs')!r})"
+        )
+
+
 def build_envelope(
     payload: dict,
     collected: Path,
@@ -595,6 +658,8 @@ def build_envelope(
     job_id = f"{group}-{shard}"
     if status.get("job_id") not in (None, job_id):
         raise CampaignError(f"status.json is for job {status.get('job_id')!r}, not {job_id!r}")
+
+    _check_staged_identity(run, status, spec, job, payload, start_record)
 
     group_json_path = collected.parent / "group.json"
     shard_entry = None

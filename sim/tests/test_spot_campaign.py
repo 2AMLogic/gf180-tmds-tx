@@ -870,6 +870,46 @@ class RecordTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assert_nothing_written()
 
+    def _stale_stage(self, edit):
+        """A dry-run stage that no longer matches the collected run (same
+        commit, group and shard, so the tarball hash still agrees)."""
+        collected = self.finished()
+        job_path, spec_path = self.stage / "job.json", self.stage / "inputs" / "spec.json"
+        job, spec = json.loads(job_path.read_text()), json.loads(spec_path.read_text())
+        edit(job, spec)
+        job_path.write_text(json.dumps(job))
+        spec_path.write_text(json.dumps(spec))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assert_nothing_written()
+        return out
+
+    def test_record_refuses_a_stale_stage_naming_another_script(self):
+        def edit(job, spec):
+            job["repo_script"]["script"] = spec["script"] = "sim/run_corners.py"
+            spec["args"] = ["--list"]
+        self.assertIn("staged script", self._stale_stage(edit))
+
+    def test_record_refuses_stale_stage_arguments(self):
+        def edit(job, spec):
+            spec["args"] = ["run", "esd-diode-clamp-cv"]
+        self.assertIn("staged arguments", self._stale_stage(edit))
+
+    def test_record_refuses_stage_arguments_that_change_the_run(self):
+        def edit(job, spec):
+            spec["args"] = ["run", EXPERIMENT, "--timeout", "1"]
+        self.assertIn("staged arguments", self._stale_stage(edit))
+
+    def test_record_refuses_a_stale_stage_repository_and_capacity(self):
+        def repo(job, spec):
+            job["repo"] = spec["repo"] = "o/other"
+        self.assertIn("staged repository", self._stale_stage(repo))
+
+    def test_record_refuses_a_stage_capacity_the_job_did_not_run(self):
+        def edit(job, spec):
+            job["capacity"] = "on-demand"
+        self.assertIn("capacity", self._stale_stage(edit))
+
     def test_a_failed_check_is_recorded_as_a_fail_record(self):
         """A completed grid whose check fails is evidence (a disclosed FAIL):
         the job exits 1, the record is still written, and its verdict comes
