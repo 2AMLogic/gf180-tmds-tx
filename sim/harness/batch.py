@@ -64,18 +64,27 @@ class BatchError(RuntimeError):
     """The grid cannot be expressed or assembled as a batch run."""
 
 
-def _analysis(tb: Testbench, point: PvtPoint) -> tuple[str, str]:
-    # Per-rate transient windows (issue #405) select through the point's own
-    # rate, exactly as the local backend's compose_deck does.
-    analyses = tb.analyses_for_rate(point.rate_mbps)
+def _parse_analysis(tb: Testbench, analyses: tuple[str, ...]) -> tuple[str, str]:
+    """Split one analysis list into the ``(kind, args)`` of a ``klt sim``
+    request, refusing every length but exactly one line.
+
+    The one parser for both the per-point request builder and the grid
+    preflight (issue #504), so the ``--dry-run`` preview and the submission
+    read the ``analyses`` / ``analyses_by_rate`` lines through the same rule.
+    """
     if len(analyses) != 1:
         raise BatchError(
             f"{tb.name}: the batch backend supports exactly one analysis per "
-            f"request (klt sim contract); {point.corner_id} runs "
-            f"{len(analyses)}"
+            f"request (klt sim contract); this testbench declares {len(analyses)}"
         )
     parts = analyses[0].split(None, 1)
     return parts[0].lower(), parts[1] if len(parts) > 1 else ""
+
+
+def _analysis(tb: Testbench, point: PvtPoint) -> tuple[str, str]:
+    # Per-rate transient windows (issue #405) select through the point's own
+    # rate, exactly as the local backend's compose_deck does.
+    return _parse_analysis(tb, tb.analyses_for_rate(point.rate_mbps))
 
 
 def _preflight_kinds(tb: Testbench, points: list[PvtPoint]) -> set[str]:
@@ -86,15 +95,10 @@ def _preflight_kinds(tb: Testbench, points: list[PvtPoint]) -> set[str]:
     them must agree on their kind -- one measurements rendering is shared
     across the grid.
     """
-    kinds: set[str] = set()
-    for analyses in [tb.analyses] + [tb.analyses_for_rate(p.rate_mbps) for p in points]:
-        if len(analyses) != 1:
-            raise BatchError(
-                f"{tb.name}: the batch backend supports exactly one analysis per "
-                f"request (klt sim contract); this testbench declares {len(analyses)}"
-            )
-        parts = analyses[0].split(None, 1)
-        kinds.add(parts[0].lower())
+    kinds = {
+        _parse_analysis(tb, analyses)[0]
+        for analyses in [tb.analyses] + [tb.analyses_for_rate(p.rate_mbps) for p in points]
+    }
     if len(kinds) > 1:
         raise BatchError(
             f"{tb.name}: a batch grid must run one analysis kind across all its "
@@ -116,6 +120,16 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
         else:
             out.append({"name": name, "expr": expr})
     return out
+
+
+def _preflight(tb: Testbench, points: list[PvtPoint]) -> None:
+    """Refuse a grid that cannot be expressed as batch requests before any
+    request is built or submitted: one analysis per request, one analysis
+    kind across the grid, and every measurement expressible. The ``--dry-run``
+    preview and the submission both run this one check (issue #504), so an
+    operator catches an invalid grid before attempting a fleet run.
+    """
+    _measurements(tb, _preflight_kinds(tb, points).pop())
 
 
 def compose_body(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
@@ -273,7 +287,12 @@ def dry_run_text(
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
 ) -> str:
-    """Printable requests for every point; submits nothing."""
+    """Printable requests for every point; submits nothing.
+
+    Runs the same grid preflight as :func:`run_grid` first, so the preview
+    refuses exactly the grids a submission would refuse (issue #504).
+    """
+    _preflight(tb, points)
     chunks = []
     for point in points:
         request = build_request(
@@ -492,7 +511,7 @@ def run_grid(
     stage_model_inputs: bool = False,
 ) -> list[PointResult]:
     """Submit every point; results come back in grid order."""
-    _measurements(tb, _preflight_kinds(tb, points).pop())
+    _preflight(tb, points)
     jobs = max(1, min(jobs, MAX_IN_FLIGHT))
 
     def _one(point):
