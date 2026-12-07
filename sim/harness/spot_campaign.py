@@ -289,7 +289,9 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         else:
             detail = result.message
         flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
-        print(f"[{completed:>3}/{len(points)}] {flag} {result.point.corner_id:<32} {detail}")
+        sys.stdout.write(
+            f"[{completed:>3}/{len(points)}] {flag} {result.point.corner_id:<32} {detail}\n"
+        )
 
     wall_start = time.monotonic()
     try:
