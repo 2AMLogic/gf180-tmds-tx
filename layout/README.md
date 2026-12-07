@@ -1254,9 +1254,7 @@ layout/lvs/tmds_encoder.pnr_signal_only.v   signal-only view of the committed po
 layout/lvs/tmds_encoder.lvs_request_gate.json  gate-level-verilog LVS request document (issue #190)
 layout/scripts/gen_tmds_encoder_ref.py  reference-netlist generator (+ --negative-control)
 layout/scripts/gen_tmds_encoder_shorted.py  layout-side negative-control GDS generator (issue #146)
-layout/scripts/filter_pnr_utility_cells.py    utility-cell filter -- the `--form verilog` half
-                                         feeds the gate-level recipe below (issue #190); the
-                                         SPICE half stays the optional tool it always was
+layout/scripts/filter_pnr_utility_cells.py    utility-cell filter for the gate-level recipe below (issue #190)
 drc_reports/tmds_encoder.drc.{json,txt}       klt drc reports
 lvs_reports/tmds_encoder.lvs.{json,txt}       klt lvs reports
 lvs_reports/tmds_encoder_negctl.lvs.{json,txt}   reference-side negative-control reports
@@ -1361,7 +1359,7 @@ klt erc layout/gds/tmds_encoder.gds layout/erc-tie-spec.known-gap.json \
 # tmds_encoder writeup for what each verdict means and for the tool-build
 # note (a klt from source at or after e8ca621a; PyPI's 0.5.0 predates the
 # power_connectivity check entirely).
-python3 layout/scripts/filter_pnr_utility_cells.py --form verilog \
+python3 layout/scripts/filter_pnr_utility_cells.py \
   flow/tmds_encoder/netlist/tmds_encoder.pnr.v \
   -o layout/lvs/tmds_encoder.pnr_signal_only.v
 klt lvs layout/lvs/tmds_encoder.lvs_request_gate.json --format json > layout/lvs_reports/tmds_encoder_gate.lvs.json
@@ -1734,8 +1732,8 @@ post-P&R netlist.** The compare's reference is
 `layout/lvs/tmds_encoder.pnr_signal_only.v` — the committed
 `flow/tmds_encoder/netlist/tmds_encoder.pnr.v` minus exactly its 970
 power-only *instance* lines (72 `endcap`, 19 `filltie`, 879 `fill_*`),
-produced by `layout/scripts/filter_pnr_utility_cells.py --form verilog`
-(its own docstring records the guard: any utility-master line that is not
+produced by `layout/scripts/filter_pnr_utility_cells.py` (its own
+docstring records the guard: any utility-master line that is not
 verbatim an empty-connection instantiation aborts the filter rather than
 being dropped — a fill/tap cell carrying a real connection is
 signal-bearing content). Each dropped line connects nothing, so the
