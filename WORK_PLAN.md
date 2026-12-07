@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T08:04:11Z (snapshot; compare against live labels)_
+_Generated: 2026-12-07T11:50:42Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -33,7 +33,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#513**: Derive Monte Carlo fleet job IDs from staging rows
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -50,6 +50,9 @@ Issues currently being built (`loom:building`).
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
 - **#504**: Share batch analysis validation between dry-run and submission
 - **#508**: Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op
+- **#509**: flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter
+- **#513**: Derive Monte Carlo fleet job IDs from staging rows
+- **#518**: Collect local PVT grid results directly from the workers
 
 ## PRs Awaiting Review
 
@@ -58,14 +61,15 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
 - **#505**: fix(sim): run the batch grid preflight in the --dry-run preview
 - **#507**: feat(sim): record the esd-clamp-cv grid as a Spot repo-script campaign, manifest-forward
-- **#512**: chore(loom): resync installed Loom to v0.20.103
-- **#514**: refactor: drop unused SPICE form from filter_pnr_utility_cells.py
+- **#516**: refactor(sim): derive run_mc job ids from the fleet staging rows
+- **#517**: docs: distinguish graded and historical TMDS encoder SDF runs
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#512**: chore(loom): resync installed Loom to v0.20.103
+- **#514**: refactor: drop unused SPICE form from filter_pnr_utility_cells.py — closes #508
 
 ## Proposed
 
@@ -85,7 +89,7 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#509**: flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter *(hermit)*
+_None._
 
 ## Epics
 
@@ -98,12 +102,12 @@ _None._
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 4 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 5 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 8 |
 | Held, no other bucket | 0 |
 | PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 0 |
+| Approved PRs awaiting merge | 2 |
 | Curated | 11 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
