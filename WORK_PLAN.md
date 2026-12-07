@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T02:49:03Z (snapshot; compare against live labels)_
+_Generated: 2026-12-07T04:47:15Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -57,7 +57,6 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
 - **#505**: fix(sim): run the batch grid preflight in the --dry-run preview
-- **#507**: feat(sim): record the esd-clamp-cv grid as a Spot repo-script campaign, manifest-forward
 
 ## Approved (Awaiting Merge)
 
@@ -81,8 +80,8 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#508**: Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op *(hermit)*
-- **#509**: flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter *(hermit)*
+- **#508**: Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op *(hermit)* *(held)*
+- **#509**: flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter *(hermit)* *(held)*
 
 ## Epics
 
@@ -98,7 +97,7 @@ _None._
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 0 |
-| PRs awaiting review | 3 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 1 |
 | Curated | 9 |
 | Architect / Hermit proposals | 2 |
