@@ -503,7 +503,7 @@ def write_netlist_snapshot(tb: Testbench, experiment_dir: Path, record_id: str) 
     header = "\n".join(
         [
             f"* Frozen netlist snapshot for record {record_id}",
-            f"* source     : {tb.netlist.relative_to(experiment_dir.parent.parent)}",
+            f"* source     : {tb.netlist.relative_to(tb.experiment_dir.parent.parent)}",
             f"* sha256     : {tb.netlist_sha256}",
             "* This is a verbatim copy taken at record time. Do not edit.",
             "",

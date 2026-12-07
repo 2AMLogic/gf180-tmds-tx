@@ -21,6 +21,7 @@ import stat
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 REPO_SIM_DIR = SIM_DIR
@@ -569,6 +570,21 @@ class RecordTests(CampaignCase):
                     self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
                     self.assert_nothing_written()
 
+    def test_spend_receipts_must_have_the_expected_event(self):
+        collected = self.finished()
+        start = self.write_start_record()
+        end = self.write_ledger_record()
+        for args, expected in (
+            (["--ledger-record", str(start)], "end"),
+            (["--start-record", str(end), "--price-per-hour", "0.5"], "start"),
+            (["--ledger-record", str(end), "--start-record", str(end)], "start"),
+        ):
+            with self.subTest(args=args):
+                code, out = self.record(collected, *args)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(expected, out)
+                self.assert_nothing_written()
+
     def test_the_completion_record_is_authoritative_over_the_estimate(self):
         collected = self.finished()
         code, _ = self.record(
@@ -685,6 +701,99 @@ class RecordTests(CampaignCase):
                 self.assertIn(GRID[0], out)
                 self.assertIn("vout", out)
                 self.assert_nothing_written()
+
+    def test_collected_log_must_reproduce_the_reported_measurements(self):
+        collected = self.finished()
+        log = collected / "files" / OUT_REL / "logs" / (GRID[0] + ".log")
+        original = log.read_bytes()
+        for content in ("m_vout = 3.000000e+00", "solver finished"):
+            with self.subTest(content=content):
+                log.write_text(content)
+                with patch.object(evidence_store, "store_run") as upload:
+                    code, out = self.record(collected)
+                    upload.assert_not_called()
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(GRID[0], out)
+                self.assertIn("vout", out)
+        log.write_bytes(original)
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+    def test_retry_after_snapshot_directory_becomes_available(self):
+        collected = self.finished()
+        snapshot_dir = self.root / "sim" / EXPERIMENT / report.SNAPSHOT_DIR
+        snapshot_dir.write_text("occupied")
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertEqual(snapshot_dir.read_text(), "occupied")
+        snapshot_dir.unlink()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(self.lint_evidence(), [])
+        self.assertEqual(self.envelope(self.record_id())["job"], JOB)
+
+    def test_retry_after_final_record_publication_is_interrupted(self):
+        collected = self.finished()
+        link = os.link
+
+        def interrupt_record(source, destination):
+            if Path(destination).suffix == ".md":
+                raise OSError("interrupted at the final record")
+            link(source, destination)
+
+        with patch.object(os, "link", side_effect=interrupt_record):
+            code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("interrupted at the final record", out)
+        bench = self.root / "sim" / EXPERIMENT
+        paths = [
+            *bench.glob("records/*.job.json"),
+            *bench.glob("netlist-snapshots/*.spice"),
+            *self.root.glob("manifests/artifacts/*.manifest.json"),
+        ]
+        self.assertEqual(len(paths), 3)
+        self.assertFalse(list(bench.glob("records/*.md")))
+        before = {p: (p.read_bytes(), p.stat().st_ino) for p in paths}
+
+        envelope, = bench.glob("records/*.job.json")
+        original = envelope.read_bytes()
+        envelope.write_text('{"job":"different"}')
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertEqual(envelope.read_text(), '{"job":"different"}')
+        self.assertFalse(list(bench.glob("records/*.md")))
+        envelope.write_bytes(original)
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_ino) for p in paths}, before)
+        record_id = self.record_id()
+        self.assertCountEqual(
+            [*bench.glob("records/*"), *bench.glob("netlist-snapshots/*"),
+             *self.root.glob("manifests/artifacts/*")],
+            [*paths, bench / "records" / f"{record_id}.md"],
+        )
+        self.assertEqual(self.envelope(record_id)["job"], JOB)
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_replaying_a_completed_publication_preserves_its_id(self):
+        collected = self.finished()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        original_id = self.record_id()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(self.record_id(), original_id)
+
+        # An explicit correction of that record still receives a fresh ID.
+        args = ("--supersedes", original_id, "--claim", "corrected claim")
+        for _ in range(2):
+            code, out = self.record(collected, *args)
+            self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        records = sorted((self.root / "sim" / EXPERIMENT / "records").glob("*.md"))
+        self.assertEqual(len(records), 2)
+        self.assertIn("corrected claim", records[1].read_text())
+        self.assertEqual(self.lint_evidence(), [])
 
     def test_broker_retry_publishes_one_complete_manifest_and_record(self):
         collected = self.finished()

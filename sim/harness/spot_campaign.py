@@ -49,20 +49,20 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import fcntl
-import filecmp
 import getpass
 import json
 import math
 import os
 import platform
 import re
-import shutil
 import socket
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 from . import HARNESS_VERSION, corners as corners_mod, evidence_store, report, runner
+from .evidence_lint import parse_fields
 from .pdk import DEFAULT_VARIANT, Pdk, PdkNotFound, find_pdk
 from .runner import NgspiceMissing, PointResult
 from .testbench import Testbench, load as load_testbench
@@ -461,9 +461,13 @@ def spend_block(
     the launch record's ``emitted_at`` to the guest's last status write, times
     the price per hour of the instance type in its zone.
     """
-    for kind, receipt in (("completion", ledger), ("launch", start_record)):
-        if receipt is not None and receipt.get("job") != job_id:
+    for kind, event, receipt in (("completion", "end", ledger), ("launch", "start", start_record)):
+        if receipt is None:
+            continue
+        if receipt.get("job") != job_id:
             raise CampaignError(f"the {kind} record must name job {job_id!r}")
+        if receipt.get("event") != event:
+            raise CampaignError(f"the {kind} record must have event {event!r}")
     if ledger is not None:
         spend = {key: ledger[key] for key in LEDGER_SPEND_KEYS if key in ledger}
         spend["source"] = "batch-fleet reconcile completion record (_records/<job>/end-*.json)"
@@ -550,7 +554,8 @@ def _check_shard_receipts(
 def build_envelope(
     payload: dict,
     collected: Path,
-    stage: Path,
+    job: dict,
+    spec: dict,
     ledger: dict | None,
     record_id: str,
     out_rel: str,
@@ -569,12 +574,10 @@ def build_envelope(
     """
     run = _read_json(collected / "run.json", "the runner's run.json")
     status = _read_json(collected / "status.json", "the job's status.json")
-    job = _read_json(stage / "job.json", "the staged job.json")
-    spec = _read_json(stage / "inputs" / "spec.json", "the staged spec.json")
     rs = payload["runner"]
     source_sha256 = rs.get(ENV_SRC_SHA256) or ""
     source_commit = rs.get(ENV_SOURCE_COMMIT) or ""
-    staged = job.get("repo_script") if isinstance(job.get("repo_script"), dict) else {}
+    staged = job["repo_script"]
     if not source_sha256 or not source_commit:
         raise CampaignError("the job recorded no source tarball sha256 or commit")
     if staged.get("source_sha256") != source_sha256 or staged.get("commit") != source_commit:
@@ -586,10 +589,7 @@ def build_envelope(
         raise CampaignError("run.json's source tarball sha256 is not the one the job ran")
     if (run.get("commit") or "") != source_commit or (spec.get("commit") or "") != source_commit:
         raise CampaignError("run.json, spec.json and the job disagree on the source commit")
-    group = staged.get("group") or ""
-    shard = staged.get("shard") or ""
-    if not group or not shard:
-        raise CampaignError("job.json names no repo_script group or shard")
+    group, shard = staged["group"], staged["shard"]
     if spec.get("shard") != shard or run.get("shard") != shard:
         raise CampaignError("run.json and the staged job must name the same shard")
     job_id = f"{group}-{shard}"
@@ -660,27 +660,87 @@ def build_envelope(
     return envelope
 
 
-def _store_logs(experiment: str, record_id: str, logs: list[Path]) -> dict:
-    """Reuse a failed upload's staged logs only if they match the collected bytes."""
+def _campaign_record_id(
+    records_dir: Path, started: _dt.datetime, short_sha: str, job_id: str, supersedes: str,
+) -> str:
+    """Reuse this publication's ID on retry, even if the last file already landed."""
+    while True:
+        record_id = report.format_record_id(short_sha, started)
+        record = records_dir / f"{record_id}.md"
+        if not record.exists():
+            return record_id
+        envelope = records_dir / f"{record_id}{ENVELOPE_SUFFIX}"
+        if envelope.is_file() and _read_json(envelope, "job envelope").get("job") == job_id:
+            fields, _ = parse_fields(record.read_text(encoding="utf-8"))
+            predecessor = fields.get("Supersedes")
+            if predecessor is None:
+                raise CampaignError(f"{record} is missing its Supersedes field")
+            if predecessor.value == (supersedes or "(none)"):
+                return record_id
+        # A distinct run or an explicit correction gets the next free timestamp.
+        started += _dt.timedelta(seconds=1)
+
+
+def _store_logs(
+    experiment: str, record_id: str, logs: list[Path], results: list[PointResult],
+    prepared: Path,
+) -> dict:
+    """Verify the bytes being staged against the job results before uploading."""
     stage_dir = evidence_store.stage_dir(experiment, record_id)
     stage_dir.mkdir(parents=True, exist_ok=True)
     # store_run assembles one pending manifest per record. Keep simultaneous
     # retries from editing it together. The OS releases the lock on process exit.
     with (stage_dir / ".upload.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        expected = {log.name for log in logs}
-        if any(staged.name not in expected for staged in stage_dir.glob("*.log")):
+        expected = {result.point.corner_id: result.measurements for result in results}
+        if any(staged.stem not in expected for staged in stage_dir.glob("*.log")):
             raise CampaignError(f"{stage_dir} contains logs outside the collected grid")
         for log in logs:
+            data = log.read_bytes()
+            measured = runner.parse_measurements(data.decode("utf-8", errors="replace"))
+            for name, value in expected[log.stem].items():
+                if measured.get(name) != value:
+                    raise CampaignError(
+                        f"{log.name}: {name} is {measured.get(name)!r} in the log "
+                        f"but {value!r} in results.json"
+                    )
             staged = stage_dir / log.name
             if staged.exists():
-                if not filecmp.cmp(log, staged, shallow=False):
+                if staged.read_bytes() != data:
                     raise CampaignError(f"staged log {staged} differs from the collected bytes")
             else:
                 partial = staged.with_suffix(".partial")
-                shutil.copyfile(log, partial)
+                partial.write_bytes(data)
                 partial.replace(staged)
-        return evidence_store.store_run(experiment, record_id, stage_dir, REPO_ROOT)
+        return evidence_store.store_run(experiment, record_id, stage_dir, prepared)
+
+
+def _require_same_evidence(source: Path, destination: Path) -> None:
+    if (
+        destination.is_symlink()
+        or not destination.is_file()
+        or destination.read_bytes() != source.read_bytes()
+    ):
+        raise CampaignError(f"{destination} differs from the evidence being published")
+
+
+def _publish_evidence(prepared: Path, paths: list[Path]) -> None:
+    """Install complete files without overwriting evidence. Publish the record last."""
+    missing = []
+    for source in paths:
+        destination = REPO_ROOT / source.relative_to(prepared)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists() or destination.is_symlink():
+            _require_same_evidence(source, destination)
+        else:
+            missing.append((source, destination))
+
+    for source, destination in missing:
+        try:
+            os.link(source, destination)
+        except FileExistsError:
+            # Another recorder published this path after the preflight.
+            _require_same_evidence(source, destination)
 
 
 def record_on_worker(
@@ -766,7 +826,12 @@ def record_on_worker(
 
     experiment_dir = tb.experiment_dir
     records_dir = experiment_dir / report.RECORDS_DIR
-    record_id = report.allocate_record_id(REPO_ROOT, records_dir, started, git=git)
+    job = _read_json(stage / "job.json", "the staged job.json")
+    staged = job.get("repo_script")
+    if not isinstance(staged, dict) or not staged.get("group") or not staged.get("shard"):
+        raise CampaignError("job.json names no repo_script group or shard")
+    job_id = f"{staged['group']}-{staged['shard']}"
+    record_id = _campaign_record_id(records_dir, started, git["short"], job_id, supersedes)
     if (experiment_dir / report.CORNERS_DIR / record_id).exists():
         raise CampaignError(
             f"sim/{experiment}/{report.CORNERS_DIR}/{record_id}/ already exists; "
@@ -805,7 +870,8 @@ def record_on_worker(
     envelope = build_envelope(
         payload,
         collected,
-        Path(stage),
+        job,
+        _read_json(stage / "inputs" / "spec.json", "the staged spec.json"),
         ledger,
         record_id,
         out_rel,
@@ -846,23 +912,24 @@ def record_on_worker(
 
     evidence_store.preflight()
     evidence_store.require_ignored_stage(evidence_store.STAGE_ROOT, REPO_ROOT)
-    envelope_path = REPO_ROOT / envelope_rel
-    snapshot_path = experiment_dir / report.SNAPSHOT_DIR / f"{record_id}.spice"
-    for path in (envelope_path, snapshot_path):
-        if path.exists():
-            raise CampaignError(
-                f"{path.relative_to(REPO_ROOT)} already exists; append-only evidence "
-                "is never rewritten"
-            )
-    stored = _store_logs(experiment, record_id, logs)
-    record["stored_evidence"] = stored
-
-    envelope_path.parent.mkdir(parents=True, exist_ok=True)
-    envelope_path.write_text(
-        json.dumps(envelope, indent=1, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    snapshot = report.write_netlist_snapshot(tb, experiment_dir, record_id)
-    record_path = report.write_record(record, experiment_dir)
+    # Prepare all four outputs under the ignored checkout directory. klt can
+    # still read the source repository and commit from this working directory.
+    evidence_store.STAGE_ROOT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=evidence_store.STAGE_ROOT) as tmp:
+        prepared = Path(tmp)
+        prepared_experiment = prepared / experiment_dir.relative_to(REPO_ROOT)
+        envelope_path = prepared / envelope_rel
+        envelope_path.parent.mkdir(parents=True, exist_ok=True)
+        envelope_path.write_text(
+            json.dumps(envelope, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        snapshot = report.write_netlist_snapshot(tb, prepared_experiment, record_id)
+        stored = _store_logs(experiment, record_id, logs, results, prepared)
+        record["stored_evidence"] = stored
+        record_path = report.write_record(record, prepared_experiment)
+        _publish_evidence(
+            prepared, [envelope_path, snapshot, prepared / stored["manifest"], record_path],
+        )
 
     print()
     print(f"summary ({record['grid']['points_ok']}/{len(points)} points ok):")
@@ -880,10 +947,10 @@ def record_on_worker(
             f"{report._fmt(failure['limit'])} got {report._fmt(failure['value'])} at {failure['at']}"
         )
     print()
-    print(f"record    : {record_path}")
-    print(f"snapshot  : {snapshot}")
+    print(f"record    : {REPO_ROOT / record_path.relative_to(prepared)}")
+    print(f"snapshot  : {REPO_ROOT / snapshot.relative_to(prepared)}")
     print(f"manifest  : {stored['manifest']}")
-    print(f"envelope  : {envelope_path}")
+    print(f"envelope  : {REPO_ROOT / envelope_rel}")
     print(f"job       : {envelope['job']} ({envelope['instance_type']}, {envelope['image_id']})")
     spend = envelope["spend"]
     if spend is None:
@@ -1008,7 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.start_record) if args.start_record else None,
             args.price_per_hour,
         )
-    except (CampaignError, evidence_store.EvidenceStoreError, report.RecordExists) as exc:
+    except (CampaignError, evidence_store.EvidenceStoreError, report.RecordExists, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
 
