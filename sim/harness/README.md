@@ -382,3 +382,17 @@ or a `klt` lacking `artifact put`, it exits 3 before simulating; a broker
 failure after the grid exits 3 with the staged bytes kept and no manifest or
 record written. `--no-write` debugging runs touch neither the store nor the
 evidence tree. Layout and rules: `manifests/artifacts/README.md`.
+
+## Spot campaigns (`sim/run_spot_campaign.py`)
+
+The third way to execute a grid, for a bench whose full default matrix is
+evidence: `run` is the entry point of one `repo-script` job on the Spot batch
+fleet (it refuses to start unless the runner's `RS_SYNTHETIC_HEAD=1` is set),
+and `record` runs on the submitting worker after the shard is collected into
+`sim/.work/` — it stores the collected logs through `evidence_store.store_run`
+and writes the manifest, the record, the snapshot and a public-safe job
+envelope (`records/<record-id>.job.json`). The grid, the testbench and the
+source commit are re-derived and checked against the run before anything is
+stored; a record's provenance is the submitted commit, never the job tree's
+synthetic HEAD. Commands, the submit recipe and the envelope's field list:
+`sim/README.md`, "Spot campaigns". Unit tests: `sim/tests/test_spot_campaign.py`.
