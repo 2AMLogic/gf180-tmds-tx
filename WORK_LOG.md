@@ -15,6 +15,11 @@ selected.
 
 ### 2026-12-07
 
+- **PR #516**: refactor(sim): derive run_mc job ids from the fleet staging rows
+- **PR #517**: docs: distinguish graded and historical TMDS encoder SDF runs
+- **PR #512**: chore(loom): resync installed Loom to v0.20.103
+- **Issue #513** (closed): Derive Monte Carlo fleet job IDs from staging rows
+- **Issue #509** (closed): flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter
 - **PR #514**: refactor: drop unused SPICE form from filter_pnr_utility_cells.py
 - **Issue #508** (closed): Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op
 - **Issue #228** (closed): T1 items 5 and 7 (digital): emit klt sta and klt functional-verification envelopes, including the SDF-annotated run
