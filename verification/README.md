@@ -291,22 +291,25 @@ this repo doesn't have to rediscover them:
    reliable, and the coroutine is back in a normal (write-legal) phase for
    the next vector's stimulus.
 
-### A fourth DUT variant: post-layout, SDF-annotated gate-level re-simulation
+### Post-layout encoder verification with SDF
 
-This same, unmodified `test_tmds_encoder.py` module also runs against a
-fourth DUT variant beyond the three legs above: the synthesized gate-level
-netlist, SDF-back-annotated with real post-route delays (issue #85). That
-driver lives under `flow/` (`flow/gate_level_sim_tmds_encoder.py`), not
-here, because -- like `flow/synth_tmds_encoder.py` and
-`flow/pnr_tmds_encoder.py` -- it needs the gf180mcu PDK (for the vendor
-cell-library Verilog models) and is therefore not part of this directory's
-CI-gated three-leg layout; see that module's own docstring for the full
-recipe and its evidence record for the re-simulation outcome.
+For item 7 digital, run the unmodified `test_tmds_encoder.py` bench against
+the routed encoder netlist with the committed post-route SDF. Run this
+command from the repository root with the gf180mcuD cell models and the
+[pinned signoff toolchain](../signoff/README.md#regenerating-the-record).
 
-The only change this required here is that `CLOCK_PERIOD_NS` (top of
-`test_tmds_encoder.py`) is overridable via the `TMDS_SIM_CLOCK_PERIOD_NS`
-environment variable, defaulting to `10` (unchanged for this directory's
-own three legs) -- `flow/gate_level_sim_tmds_encoder.py` sets it to a much
-slower, explicitly-not-an-operating-frequency-claim value so the SDF-
-annotated leg's functional-equivalence check is meaningful under real
-back-annotated delays; see that module's docstring, "Test clock period".
+```bash
+python3 flow/klt_fv_tmds_encoder.py --only sdf
+```
+
+The signoff grader reads the resulting
+[`flow/tmds_encoder/klt_fv_sdf.json`](../flow/tmds_encoder/klt_fv_sdf.json)
+envelope. To regenerate the historical Markdown flow record from the
+synthesized netlist without `klt`, run `python3 flow/gate_level_sim_tmds_encoder.py`
+from the repository root.
+
+The three CI legs use the bench's default clock period of 10 ns. Both SDF
+drivers set `TMDS_SIM_CLOCK_PERIOD_NS` to `50` so signals have time to
+settle before the bench samples them. The 50 ns period is a functional
+simulation setting. Item 5's static timing analysis checks the operating
+clock targets.

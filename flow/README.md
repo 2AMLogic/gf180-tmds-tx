@@ -58,15 +58,12 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   in the module docstring, in the generated SDC, and in the evidence
   record. See that docstring for why the record reports two verdicts
   (register-to-register, and whole-design including the input-port paths).
-- `gate_level_sim_tmds_encoder.py` -- re-runs the *exact same, unmodified*
-  cocotb testbench (`verification/tmds_encoder/test_tmds_encoder.py`) that
-  verifies the RTL, this time against the synthesized netlist with the SDF
-  `sdf_tmds_encoder.py` produced back-annotated via Icarus Verilog's
-  `$sdf_annotate` (issue #85). Documents and mechanically works around two
-  Icarus Verilog 13.0 limitations (`ifnone` + edge-sensitive specify paths;
-  `-ginterconnect` net resolution) in its own docstring, and writes its own
-  evidence record citing the P&R revision, the SDF extraction tool/version,
-  and the re-simulation outcome.
+- `klt_fv_tmds_encoder.py` -- produces the graded item 7 digital evidence
+  by running the unmodified encoder cocotb bench against the routed netlist
+  with post-route SDF.
+- `gate_level_sim_tmds_encoder.py` -- runs the same bench against the
+  synthesized netlist to reproduce the historical Markdown flow record
+  without `klt` (issue #85). Its docstring explains the Icarus workarounds.
 - `tmds_encoder/` -- this module's synthesis, place-and-route, and
   post-layout-verification outputs:
   ```
@@ -161,19 +158,28 @@ analysis and the per-run logs without minting a record, for iterating on
 constraints. Fails loudly if the routed DEF does not realize the committed
 netlist, rather than silently timing a stale layout.
 
-Post-layout gate-level re-simulation (requires the PDK for the vendor
-cell-library Verilog models, Icarus Verilog + cocotb on `PATH` -- same
-toolchain `verification/tmds_encoder/runner.py` uses; requires the SDF
-`sdf_tmds_encoder.py` already wrote):
+**Item 7 digital (post-layout functional verification).** Run the SDF
+simulation from the repository root with the gf180mcuD PDK and the
+[pinned signoff toolchain](../signoff/README.md#regenerating-the-record).
+
+```bash
+python3 flow/klt_fv_tmds_encoder.py --only sdf
+```
+
+This runs the encoder bench on `flow/tmds_encoder/netlist/tmds_encoder.pnr.v`
+with the committed post-route SDF. The signoff grader reads the resulting
+[`flow/tmds_encoder/klt_fv_sdf.json`](tmds_encoder/klt_fv_sdf.json) envelope.
+
+**Historical synthesized-netlist run.** To regenerate the Markdown flow
+record without `klt`, run the standalone driver from the repository root
+with the same PDK, Icarus Verilog and cocotb.
 
 ```bash
 python3 flow/gate_level_sim_tmds_encoder.py
 ```
 
-Re-runs `verification/tmds_encoder/test_tmds_encoder.py` unmodified against
-the synthesized netlist, SDF-back-annotated. See the module's own docstring
-for the two Icarus Verilog 13.0 limitations it works around, and why its
-50 ns test clock period is not an operating-frequency claim.
+This applies the post-route SDF to `tmds_encoder.synth.v` and writes a new
+Markdown record under [`flow/tmds_encoder/records/`](tmds_encoder/records/).
 
 ## Evidence record format
 
@@ -209,8 +215,9 @@ the authoritative convention for `flow/`'s own evidence records, mirroring
 | OpenROAD | `26Q3-1278-g4421880472`, run via the `openroad/orfs:latest` Docker image (`docker run -v <repo>:<repo> -w <repo bind mount> openroad/orfs:latest bash -c 'source /OpenROAD-flow-scripts/env.sh && python3 flow/pnr_tmds_encoder.py'` -- bind-mount at the *same* absolute path both inside and outside the container, since `pnr_tmds_encoder.py` writes host-absolute paths) | recorded per-record in `tmds_encoder/records/<record-id>.md`; not on `brew`/`pip` |
 | `klayout` PyPI package | `0.30.10` (`klayout.db`, `pnr_tmds_encoder.py`'s GDS merge step only) | `pip install klayout` -- not preinstalled in the `openroad/orfs` image |
 | OpenSTA (bundled in the `openroad` binary above) | `26Q3-1278-g4421880472` for `sdf_tmds_encoder.py`'s SDF/SPEF extraction; `26Q3-1080-gab6fd26351` for `sta_tmds_encoder.py`'s timing analysis (the `openroad/orfs:latest` tag moved between the two runs -- each record cites the build it actually used, which is why the pin mechanism is the record, not this table) | recorded per-record in `tmds_encoder/records/<record-id>.md`; no separate install |
-| Icarus Verilog | 13.0, `gate_level_sim_tmds_encoder.py`'s SDF-annotated re-simulation | same pin as `verification/README.md`'s "Pinned toolchain" |
-| cocotb | 2.0.1, `gate_level_sim_tmds_encoder.py`'s SDF-annotated re-simulation | same pin as `verification/requirements.txt` |
+| `klt` | 0.10.0 for item 7 digital | [Signoff toolchain setup](../signoff/README.md#regenerating-the-record) |
+| Icarus Verilog | 13.0 for both SDF simulations | same pin as `verification/README.md`'s "Pinned toolchain" |
+| cocotb | 2.0.1 for both SDF simulations | same pin as `verification/requirements.txt` |
 | gf180mcu PDK | `gf180mcuD` (DR-0010, issue #9), open_pdks `c6d73a35f524070e85faff4a6a9eef49553ebc2b` | `sim/pdk.json` (shared pin with the analog side) |
 | Python | 3.11+ | stdlib only -- no venv, no requirements.txt (same rule `sim/harness/README.md` states for the analog harness) |
 
@@ -239,11 +246,9 @@ PR. CI does run a PDK-free Yosys *elaboration* smoke check against
 `tmds-encoder-verification` job -- see `verification/README.md`'s "Yosys
 smoke check". This driver is intended to be run, and its evidence record
 committed, by whoever (human or agent) has the PDK installed, the same
-workflow `sim/`'s corner runner already follows. `sdf_tmds_encoder.py`,
-`sta_tmds_encoder.py` and `gate_level_sim_tmds_encoder.py` are excluded from
-CI for the same reason (the vendor cell-library Verilog models the last one
-needs, and the five liberty corners the STA driver reads, also live under
-the PDK install).
+workflow `sim/`'s corner runner already follows. SDF extraction, STA and
+both SDF simulations also run outside CI because they need the PDK.
+The signoff CI job re-grades the committed item 7 digital envelope.
 
 ## Synthesized/custom boundary and what this flow does not answer yet
 
