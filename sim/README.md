@@ -426,11 +426,14 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   unless the checkout is at the submitted commit (`RS_SOURCE_COMMIT`, never
   the job tree's synthetic HEAD), the testbench hashes and the grid equal the
   run's, the collected shard is the staged job (source tarball sha256), and
-  every point completed. A completed grid whose *check* fails is still
-  recorded: that is a disclosed FAIL, not a broken run. It then stages the
-  collected logs under `sim/.work/.stage/`, stores them with
+  every point has all required measurements. The terminal receipts must
+  confirm the declared output and agree with the measurement verdict. A
+  completed grid with a failed measurement check and exit 1 records a FAIL.
+  The recorder stages the collected logs under `sim/.work/.stage/`, stores them with
   `klt artifact put` (`evidence_store.store_run`), and commits only the
-  manifest, the record, the netlist snapshot and the job envelope.
+  manifest, the record, the netlist snapshot and the job envelope. After a
+  broker failure, retry the same `record` command with the collected shard.
+  The recorder checks the staged logs against the collected bytes before upload.
 - **The record** is the ordinary summary record — it cites the manifest in
   **Links** and carries the "Stored evidence" table — plus a `## Campaign`
   section naming the job, the image, the instance type, the script and the
@@ -446,7 +449,9 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   `--ledger-record` (authoritative; it is emitted up to one reconcile
   interval after the job), or until then an estimate by the same formula from
   the launch record and the instance type's price (`--start-record`,
-  `--price-per-hour`), labelled as an estimate. It names no bucket, ARN, URL
+  `--price-per-hour`), labelled as an estimate. Each supplied spend record must
+  name the job. When a completion record omits cost or wall time, the summary
+  reports that value as unknown. It names no bucket, ARN, URL
   or account id; `record` refuses to write an envelope that does.
 - Raw logs and `results.json` never leave the git-ignored `sim/.work/`
   except through the artifact store. A re-run is a new job and mints a new

@@ -61,7 +61,7 @@
     },
     "8": {
       "file": "signoff/characterization-envelope.json",
-      "content_hash": "sha256:cfbabcf502803b4a23fb1ca6b04803bce43b4f3bc66c72595e7768a9dc9b24e9"
+      "content_hash": "sha256:a66bd61840ae688969bfa84f6d7b2498cf3d756531cdb00a1e589f0663ad4cd3"
     },
     "9.analog": {
       "file": "signoff/envelopes/item9-analog.json",

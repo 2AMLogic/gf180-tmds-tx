@@ -48,8 +48,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import fcntl
+import filecmp
 import getpass
 import json
+import math
 import os
 import platform
 import re
@@ -389,14 +392,32 @@ def _require_payload(payload: dict, experiment: str) -> None:
             raise CampaignError(f"results.json lacks {key!r}")
 
 
-def _result_from(point: corners_mod.PvtPoint, data: dict) -> PointResult:
+def _result_from(
+    point: corners_mod.PvtPoint, data: dict, required: dict[str, str]
+) -> PointResult:
+    raw = data.get("measurements")
+    if not isinstance(raw, dict):
+        raise CampaignError(f"{point.corner_id}: expected a measurements object")
+    measurements = {}
+    for name, value in raw.items():
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise CampaignError(f"{point.corner_id}: invalid measurement {name!r}") from exc
+        if isinstance(value, bool) or not math.isfinite(number):
+            raise CampaignError(f"{point.corner_id}: invalid measurement {name!r}")
+        measurements[name] = number
+
+    missing = data.get("missing_measurements") or []
+    if data.get("status") == "ok":
+        absent = sorted(required.keys() - measurements.keys())
+        if absent or missing:
+            raise CampaignError(f"{point.corner_id}: missing measurements {absent or missing}")
     return PointResult(
         point=point,
         status=data.get("status", "error"),
-        measurements={
-            name: float(value) for name, value in (data.get("measurements") or {}).items()
-        },
-        missing=list(data.get("missing_measurements") or []),
+        measurements=measurements,
+        missing=missing,
         seconds=float(data.get("seconds") or 0.0),
         deck=data.get("deck", ""),
         log=data.get("log", ""),
@@ -425,6 +446,7 @@ def _utc(stamp: object, what: str) -> _dt.datetime:
 
 
 def spend_block(
+    job_id: str,
     status: dict,
     ledger: dict | None,
     start_record: dict | None,
@@ -439,6 +461,9 @@ def spend_block(
     the launch record's ``emitted_at`` to the guest's last status write, times
     the price per hour of the instance type in its zone.
     """
+    for kind, receipt in (("completion", ledger), ("launch", start_record)):
+        if receipt is not None and receipt.get("job") != job_id:
+            raise CampaignError(f"the {kind} record must name job {job_id!r}")
     if ledger is not None:
         spend = {key: ledger[key] for key in LEDGER_SPEND_KEYS if key in ledger}
         spend["source"] = "batch-fleet reconcile completion record (_records/<job>/end-*.json)"
@@ -475,13 +500,61 @@ def spend_block(
     }
 
 
+def _check_shard_receipts(
+    run: dict, status: dict, shard_entry: dict | None,
+    spec: dict, out_rel: str, expected_exit: int,
+) -> None:
+    """Require the runner, fleet and collector to agree with the measurement verdict."""
+    outputs = run.get("outputs")
+    declared = spec.get("outputs")
+    if not isinstance(declared, list) or out_rel not in declared:
+        raise CampaignError(f"spec.json does not declare campaign output {out_rel!r}")
+    if (
+        not isinstance(outputs, dict)
+        or outputs.get("missing") != []
+        or outputs.get("found") != declared
+    ):
+        raise CampaignError(f"run.json does not confirm all declared outputs {declared!r}")
+
+    code = run.get("exit_code")
+    if type(code) is not int or code != expected_exit:
+        raise CampaignError(
+            f"run.json exit_code {code!r} disagrees with the measurement verdict "
+            f"(expected {expected_exit})"
+        )
+    setup = run.get("requirements_exit_code")
+    if type(setup) is not int or setup != 0:
+        raise CampaignError(f"run.json must confirm successful requirements setup (got {setup!r})")
+    passed = expected_exit == EXIT_OK
+    # The fleet may mark the job failed when the script exits 1 for a measured violation.
+    states = ("done",) if passed else ("done", "failed")
+    state = status.get("state")
+    if (
+        state not in states
+        or str(status.get("exit_code")) != str(code)
+        or status.get("failure_reason")
+    ):
+        raise CampaignError(f"status.json does not confirm a completed campaign with exit {code}")
+    if shard_entry is not None and (
+        shard_entry.get("state") != state
+        or shard_entry.get("ok") is not passed
+        or type(shard_entry.get("exit_code")) is not int
+        or shard_entry["exit_code"] != code
+        or shard_entry.get("failure_reason")
+        or shard_entry.get("found_outputs") != declared
+        or shard_entry.get("missing_outputs") != []
+    ):
+        raise CampaignError("group.json shard disagrees with the completed campaign")
+
+
 def build_envelope(
     payload: dict,
     collected: Path,
     stage: Path,
     ledger: dict | None,
     record_id: str,
-    envelope_rel: str,
+    out_rel: str,
+    expected_exit: int,
     start_record: dict | None = None,
     price_per_hour: float | None = None,
 ) -> dict:
@@ -517,13 +590,18 @@ def build_envelope(
     shard = staged.get("shard") or ""
     if not group or not shard:
         raise CampaignError("job.json names no repo_script group or shard")
+    if spec.get("shard") != shard or run.get("shard") != shard:
+        raise CampaignError("run.json and the staged job must name the same shard")
     job_id = f"{group}-{shard}"
     if status.get("job_id") not in (None, job_id):
         raise CampaignError(f"status.json is for job {status.get('job_id')!r}, not {job_id!r}")
 
     group_json_path = collected.parent / "group.json"
-    group_json = _read_json(group_json_path, "the submitter's group.json") if group_json_path.is_file() else {}
-    shard_entry = _shard_entry(group_json, job_id) if group_json else {}
+    shard_entry = None
+    if group_json_path.exists():
+        group_json = _read_json(group_json_path, "the submitter's group.json")
+        shard_entry = _shard_entry(group_json, job_id)
+    _check_shard_receipts(run, status, shard_entry, spec, out_rel, expected_exit)
     envelope = {
         "schema_version": ENVELOPE_SCHEMA_VERSION,
         "kind": "repo-script",
@@ -553,11 +631,11 @@ def build_envelope(
         "vcpus": status.get("vcpus"),
         "physical_cores": status.get("physical_cores"),
         "cpu_busy_fraction": status.get("cpu_busy_fraction"),
-        "shard_ok": shard_entry.get("ok"),
-        "failure_reason": shard_entry.get("failure_reason"),
+        "shard_ok": shard_entry["ok"] if shard_entry is not None else None,
+        "failure_reason": shard_entry.get("failure_reason") if shard_entry is not None else None,
         "outputs": {
-            "found": list((run.get("outputs") or {}).get("found") or []),
-            "missing": list((run.get("outputs") or {}).get("missing") or []),
+            "found": run["outputs"]["found"],
+            "missing": run["outputs"]["missing"],
         },
         "campaign": {
             "record_id": record_id,
@@ -571,7 +649,7 @@ def build_envelope(
             "open_pdks_version": (payload.get("pdk") or {}).get("open_pdks_version"),
             "image": payload.get("image") or {},
         },
-        "spend": spend_block(status, ledger, start_record, price_per_hour),
+        "spend": spend_block(job_id, status, ledger, start_record, price_per_hour),
     }
     text = json.dumps(envelope, indent=1, sort_keys=True)
     if PUBLIC_SAFE_RE.search(text):
@@ -580,6 +658,29 @@ def build_envelope(
             "12-digit account id; refusing to write it"
         )
     return envelope
+
+
+def _store_logs(experiment: str, record_id: str, logs: list[Path]) -> dict:
+    """Reuse a failed upload's staged logs only if they match the collected bytes."""
+    stage_dir = evidence_store.stage_dir(experiment, record_id)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    # store_run assembles one pending manifest per record. Keep simultaneous
+    # retries from editing it together. The OS releases the lock on process exit.
+    with (stage_dir / ".upload.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        expected = {log.name for log in logs}
+        if any(staged.name not in expected for staged in stage_dir.glob("*.log")):
+            raise CampaignError(f"{stage_dir} contains logs outside the collected grid")
+        for log in logs:
+            staged = stage_dir / log.name
+            if staged.exists():
+                if not filecmp.cmp(log, staged, shallow=False):
+                    raise CampaignError(f"staged log {staged} differs from the collected bytes")
+            else:
+                partial = staged.with_suffix(".partial")
+                shutil.copyfile(log, partial)
+                partial.replace(staged)
+        return evidence_store.store_run(experiment, record_id, stage_dir, REPO_ROOT)
 
 
 def record_on_worker(
@@ -638,7 +739,10 @@ def record_on_worker(
         raise CampaignError("the campaign's grid is not this testbench's mandated matrix")
     if [r.get("corner_id") for r in payload["results"]] != grid_ids:
         raise CampaignError("the campaign's results do not cover its grid exactly once")
-    results = [_result_from(point, data) for point, data in zip(points, payload["results"])]
+    results = [
+        _result_from(point, data, tb.measure)
+        for point, data in zip(points, payload["results"])
+    ]
     not_ok = [r for r in results if r.status != "ok"]
     if not_ok:
         raise CampaignError(
@@ -675,17 +779,6 @@ def record_on_worker(
         else None
     )
     launch = _read_json(Path(start_record), "the job's launch record") if start_record else None
-    envelope = build_envelope(
-        payload,
-        collected,
-        Path(stage),
-        ledger,
-        record_id,
-        envelope_rel,
-        start_record=launch,
-        price_per_hour=price_per_hour,
-    )
-
     ran_pdk = payload["pdk"]
     pdk = Pdk(
         path=Path(ran_pdk["path"]),
@@ -708,6 +801,19 @@ def record_on_worker(
         subset_reason="",
         git=git,
     )
+    expected_exit = EXIT_CHECK_FAILED if record["status"] == "fail" else EXIT_OK
+    envelope = build_envelope(
+        payload,
+        collected,
+        Path(stage),
+        ledger,
+        record_id,
+        out_rel,
+        expected_exit,
+        start_record=launch,
+        price_per_hour=price_per_hour,
+    )
+
     record["environment"].update(
         pdk=ran_pdk,
         python=payload.get("python"),
@@ -748,13 +854,7 @@ def record_on_worker(
                 f"{path.relative_to(REPO_ROOT)} already exists; append-only evidence "
                 "is never rewritten"
             )
-    stage_dir = evidence_store.stage_dir(experiment, record_id)
-    if stage_dir.exists():
-        raise CampaignError(f"{stage_dir} already exists")
-    stage_dir.mkdir(parents=True)
-    for log in logs:
-        shutil.copyfile(log, stage_dir / log.name)
-    stored = evidence_store.store_run(experiment, record_id, stage_dir, REPO_ROOT)
+    stored = _store_logs(experiment, record_id, logs)
     record["stored_evidence"] = stored
 
     envelope_path.parent.mkdir(parents=True, exist_ok=True)
@@ -794,12 +894,13 @@ def record_on_worker(
             f"at ${spend['price_usd_per_hour']}/h; the reconcile completion record is authoritative)"
         )
     else:
-        print(
-            f"spend     : ${spend['estimated_cost_usd']} ({spend['wall_clock_sec']} s, "
-            "reconcile completion record)"
-        )
+        cost = spend.get("estimated_cost_usd")
+        wall = spend.get("wall_clock_sec")
+        amount = "cost unknown" if cost is None else f"${cost}"
+        duration = "wall time unknown" if wall is None else f"{wall} s"
+        print(f"spend     : {amount} ({duration}, reconcile completion record)")
     print(f"status    : {record['status'].upper()}")
-    return {"pass": EXIT_OK, "fail": EXIT_CHECK_FAILED, "error": EXIT_SIM_ERROR}[record["status"]]
+    return expected_exit
 
 
 # ---- CLI --------------------------------------------------------------------

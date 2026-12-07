@@ -209,6 +209,7 @@ class CampaignCase(unittest.TestCase):
 
     def collected(self, exit_code: int = 0) -> Path:
         """Materialise what ``repo-script-submit.py`` collects for one shard."""
+        state = "done" if exit_code == 0 else "failed"
         collected = self.root / "collected" / "s00"
         shutil.copytree(self.root / OUT_REL, collected / "files" / OUT_REL)
         (collected / "run.json").write_text(
@@ -235,7 +236,7 @@ class CampaignCase(unittest.TestCase):
             json.dumps(
                 {
                     "job_id": JOB,
-                    "state": "done",
+                    "state": state,
                     "instance_id": "i-0fffffffffffffffff",
                     "instance_type": "m6i.4xlarge",
                     "availability_zone": "us-east-1a",
@@ -259,7 +260,7 @@ class CampaignCase(unittest.TestCase):
                     "shards": [
                         {
                             "job": JOB,
-                            "state": "done",
+                            "state": state,
                             "ok": exit_code == 0,
                             "retry_count": 0,
                             "failure_reason": None,
@@ -522,6 +523,52 @@ class RecordTests(CampaignCase):
         self.assertEqual(len(list(stage.glob("*.log"))), len(GRID))
         self.assertEqual(self.lint_evidence(), [])
 
+    def test_unpriced_completion_records_the_known_wall_time(self):
+        collected = self.finished()
+        path = self.write_ledger_record()
+        ledger = json.loads(path.read_text())
+        del ledger["estimated_cost_usd"]
+        path.write_text(json.dumps(ledger))
+        code, out = self.record(collected, "--ledger-record", str(path))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("cost unknown", out)
+        self.assertIn("301 s", out)
+        spend = self.envelope(self.record_id())["spend"]
+        self.assertNotIn("estimated_cost_usd", spend)
+        self.assertEqual(spend["wall_clock_sec"], 301)
+
+    def test_completion_without_duration_records_the_known_cost(self):
+        collected = self.finished()
+        path = self.write_ledger_record()
+        ledger = json.loads(path.read_text())
+        del ledger["wall_clock_sec"]
+        path.write_text(json.dumps(ledger))
+        code, out = self.record(collected, "--ledger-record", str(path))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("wall time unknown", out)
+        self.assertIn("$0.0452", out)
+        self.assertNotIn("wall_clock_sec", self.envelope(self.record_id())["spend"])
+
+    def test_each_supplied_spend_receipt_must_identify_the_collected_job(self):
+        collected = self.finished()
+        for option, path in (("--ledger-record", self.write_ledger_record()),
+                             ("--start-record", self.write_start_record())):
+            original = json.loads(path.read_text())
+            for job in (None, JOB + "-other"):
+                with self.subTest(option=option, job=job):
+                    receipt = original.copy()
+                    if job is None:
+                        del receipt["job"]
+                    else:
+                        receipt["job"] = job
+                    path.write_text(json.dumps(receipt))
+                    args = [option, str(path)]
+                    if option == "--start-record":
+                        args.extend(["--price-per-hour", "0.5"])
+                    code, out = self.record(collected, *args)
+                    self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                    self.assert_nothing_written()
+
     def test_the_completion_record_is_authoritative_over_the_estimate(self):
         collected = self.finished()
         code, _ = self.record(
@@ -588,6 +635,90 @@ class RecordTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assert_nothing_written()
 
+    def test_rejects_inconsistent_shard_receipts_before_storage(self):
+        collected = self.finished()
+        run = collected / "run.json"
+        status = collected / "status.json"
+        group = collected.parent / "group.json"
+        spec = self.stage / "inputs" / "spec.json"
+        # Each receipt changes independently while the collected grid still passes.
+        for path, keys, value in (
+            (run, ("exit_code",), 2),
+            (run, ("exit_code",), 1),
+            (run, ("requirements_exit_code",), 1),
+            (run, ("shard",), "s01"),
+            (run, ("outputs", "missing"), ["other"]),
+            (run, ("outputs", "found"), ["other"]),
+            (spec, ("outputs",), ["other"]),
+            (status, ("state",), "interrupted"),
+            (status, ("exit_code",), "1"),
+            (group, ("shards", 0, "ok"), False),
+            (group, ("shards", 0, "state"), "failed"),
+            (group, ("shards", 0, "failure_reason"), "launch_attempts_exhausted"),
+            (group, ("shards", 0, "missing_outputs"), [OUT_REL]),
+        ):
+            with self.subTest(receipt=path.name, field=keys, value=value):
+                original = path.read_text()
+                obj = json.loads(original)
+                parent = obj
+                for key in keys[:-1]:
+                    parent = parent[key]
+                parent[keys[-1]] = value
+                path.write_text(json.dumps(obj))
+                try:
+                    code, out = self.record(collected)
+                    self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                    self.assert_nothing_written()
+                finally:
+                    path.write_text(original)
+
+    def test_rejects_missing_or_invalid_required_measurements(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        for measurements in ({}, {"vout": None}, {"vout": "nan"}, {"vout": False}):
+            with self.subTest(measurements=measurements):
+                payload["results"][0]["measurements"] = measurements
+                path.write_text(json.dumps(payload))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(GRID[0], out)
+                self.assertIn("vout", out)
+                self.assert_nothing_written()
+
+    def test_broker_retry_publishes_one_complete_manifest_and_record(self):
+        collected = self.finished()
+        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("broker unreachable", out)
+        self.assertFalse((self.root / "manifests").exists())
+        self.assertFalse((self.root / "sim" / EXPERIMENT / "records").exists())
+        del os.environ["FAKE_KLT_FAIL_ON"]
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        manifests = list((self.root / "manifests" / "artifacts").glob("*.json"))
+        self.assertEqual([p.name for p in manifests], [f"{EXPERIMENT}-{record_id}.manifest.json"])
+        names = [entry["name"] for entry in json.loads(manifests[0].read_text())["entries"]]
+        self.assertCountEqual(names, [
+            evidence_store.entry_name(EXPERIMENT, record_id, c + ".log") for c in GRID
+        ])
+        self.assertEqual(self.grid_calls, 1)
+
+    def test_retry_refuses_staged_logs_that_differ_from_the_collection(self):
+        collected = self.finished()
+        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        self.assertEqual(self.record(collected)[0], spot_campaign.EXIT_ENVIRONMENT)
+        del os.environ["FAKE_KLT_FAIL_ON"]
+        staged, = evidence_store.STAGE_ROOT.glob(f"{EXPERIMENT}/*/{GRID[0]}.log")
+        staged.write_text("different log bytes")
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("differs from the collected bytes", out)
+        self.assertFalse((self.root / "manifests").exists())
+        self.assertFalse((self.root / "sim" / EXPERIMENT / "records").exists())
+
     def test_record_refuses_a_shard_that_is_not_the_staged_job(self):
         collected = self.finished()
         job = json.loads((self.stage / "job.json").read_text())
@@ -600,19 +731,21 @@ class RecordTests(CampaignCase):
     def test_record_refuses_an_envelope_naming_a_storage_location(self):
         collected = self.finished()
         run = json.loads((collected / "run.json").read_text())
-        run["outputs"]["found"].append("s3://some-bucket/should-not-be-named")
+        run["image_id"] = "s3://some-bucket/should-not-be-named"
         (collected / "run.json").write_text(json.dumps(run))
-        code, _ = self.record(collected)
+        code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn("the job envelope names", out)
         self.assert_nothing_written()
 
     def test_record_refuses_an_envelope_naming_an_account_id(self):
         collected = self.finished()
         run = json.loads((collected / "run.json").read_text())
-        run["outputs"]["found"].append("x/221082181346/y")
+        run["image_id"] = "x/221082181346/y"
         (collected / "run.json").write_text(json.dumps(run))
-        code, _ = self.record(collected)
+        code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn("the job envelope names", out)
         self.assert_nothing_written()
 
     def test_record_without_a_completion_record_omits_the_spend(self):
