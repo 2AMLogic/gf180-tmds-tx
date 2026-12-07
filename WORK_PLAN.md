@@ -7,12 +7,12 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T04:47:15Z (snapshot; compare against live labels)_
+_Generated: 2026-12-07T08:04:11Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#506**: chore(loom): resync installed Loom to v0.20.101 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -25,7 +25,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 `loom:important`; taken before unlabelled work.
 
 - **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(held)*
-- **#228**: T1 items 5 and 7 (digital): emit klt sta and klt functional-verification envelopes, including the SDF-annotated run *(held)*
 - **#230**: T1 item 7 (analog): klt pex report on the post-clamp pad-ring assembly *(held)*
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
 - **#406**: sim/harness batch per-point path: UI-normalised measures (trise_ui_*, tfall_ui_*, dj_ui_*) come back error in klt sim reports -- batch._measurements emits exprs that read .meas results *(held)*
@@ -34,7 +33,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#513**: Derive Monte Carlo fleet job IDs from staging rows
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -50,6 +49,7 @@ Issues currently being built (`loom:building`).
 - **#254**: Adopt the common artifact store for sim evidence (manifests in git, bytes via klt artifact)
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
 - **#504**: Share batch analysis validation between dry-run and submission
+- **#508**: Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op
 
 ## PRs Awaiting Review
 
@@ -57,12 +57,15 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
 - **#505**: fix(sim): run the batch grid preflight in the --dry-run preview
+- **#507**: feat(sim): record the esd-clamp-cv grid as a Spot repo-script campaign, manifest-forward
+- **#512**: chore(loom): resync installed Loom to v0.20.103
+- **#514**: refactor: drop unused SPICE form from filter_pnr_utility_cells.py
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#506**: chore(loom): resync installed Loom to v0.20.101 *(held: champion merge-risk hold)*
+_None._
 
 ## Proposed
 
@@ -77,11 +80,12 @@ Issues carrying `loom:curated`.
 - **#317**: Filter ngspice's 'Reference value :' progress trace out of harness logs: 96% of what survives .options noinit *(curated)* *(held)*
 - **#370**: sim/harness batch: opt in to options.stage_model_inputs and re-run the one-point fleet probe with the client's own model closure *(curated)* *(held)*
 - **#404**: cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform *(curated)* *(held)*
+- **#508**: Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op *(curated)*
+- **#509**: flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#508**: Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op *(hermit)* *(held)*
-- **#509**: flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter *(hermit)* *(held)*
+- **#509**: flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter *(hermit)*
 
 ## Epics
 
@@ -91,15 +95,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 5 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
+| Important | 4 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 0 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 9 |
-| Architect / Hermit proposals | 2 |
+| PRs awaiting review | 5 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 11 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
