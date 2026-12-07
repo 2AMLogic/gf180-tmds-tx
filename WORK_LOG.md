@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-07
 
+- **PR #514**: refactor: drop unused SPICE form from filter_pnr_utility_cells.py
+- **Issue #508** (closed): Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op
 - **Issue #228** (closed): T1 items 5 and 7 (digital): emit klt sta and klt functional-verification envelopes, including the SDF-annotated run
 
 ### 2026-12-06
