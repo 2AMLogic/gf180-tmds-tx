@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -978,6 +979,121 @@ class LocalGridStartupTests(unittest.TestCase):
         # The host's home directory is never the lever: the startup file is
         # the grid work directory's, and nothing is written under $HOME.
         self.assertEqual(list(home.iterdir()), [])
+
+
+class LocalGridResultCollectionTests(unittest.TestCase):
+    """Issue #518: the local ``run_grid`` accounts for each completed point
+    one way, through the worker's return, so the list it hands back is in
+    grid order whatever order the points finished in -- while ``on_result``
+    still fires inside the worker that finished the point, so a later
+    point's progress is not held behind an earlier, slower one. No PDK, no
+    ngspice: the stubbed subprocess holds the grid's first point until the
+    second point's callback has fired, which pins completion order opposite
+    to grid order.
+    """
+
+    _OK_STDOUT = "m_vout = 6.9043645202e-01\n"
+
+    def _run(self, workdir, *, points, jobs, fake_run, on_result):
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            return runner_mod.run_grid(
+                options_testbench(self),
+                fake_pdk(),
+                points,
+                workdir,
+                jobs=jobs,
+                timeout_s=5,
+                on_result=on_result,
+                log_dir=workdir / "logs",
+            )
+
+    def test_parallel_results_keep_grid_order_while_callbacks_follow_completion(self):
+        workdir = make_temp_dir(self)
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
+        second_reported = threading.Event()
+        callbacks = []
+
+        def on_result(result):
+            callbacks.append(result)
+            if result.point.corner_id == points[1].corner_id:
+                second_reported.set()
+
+        def fake_run(cmd, **kwargs):
+            if Path(cmd[-1]).stem == points[0].corner_id:
+                second_reported.wait(timeout=10)
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=self._OK_STDOUT, stderr=""
+                )
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+        results = self._run(
+            workdir, points=points, jobs=2, fake_run=fake_run, on_result=on_result
+        )
+
+        self.assertEqual(
+            [r.point.corner_id for r in results], [p.corner_id for p in points]
+        )
+        self.assertEqual([r.status for r in results], ["ok", "error"])
+        self.assertIn("timed out after 5s", results[1].message)
+        self.assertEqual(
+            [r.point.corner_id for r in callbacks],
+            [p.corner_id for p in reversed(points)],
+        )
+        logs = workdir / "logs"
+        self.assertIn(
+            "m_vout = 6.9043645202e-01",
+            (logs / f"{points[0].corner_id}.log").read_text(),
+        )
+        self.assertEqual(
+            (logs / f"{points[1].corner_id}.log").read_text(), "TIMEOUT after 5s\n"
+        )
+        self.assertEqual(
+            [r.log for r in results], [f"{p.corner_id}.log" for p in points]
+        )
+
+    def test_serial_grid_returns_each_point_once_in_grid_order(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
+
+        def fake_run(cmd, **kwargs):
+            if Path(cmd[-1]).stem == points[1].corner_id:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=self._OK_STDOUT, stderr=""
+            )
+
+        for jobs in (0, 1):
+            with self.subTest(jobs=jobs):
+                callbacks = []
+                results = self._run(
+                    make_temp_dir(self),
+                    points=points,
+                    jobs=jobs,
+                    fake_run=fake_run,
+                    on_result=callbacks.append,
+                )
+                self.assertEqual(
+                    [r.point.corner_id for r in results], [p.corner_id for p in points]
+                )
+                self.assertEqual([r.status for r in results], ["ok", "error", "ok"])
+                self.assertEqual(
+                    [r.point.corner_id for r in callbacks],
+                    [p.corner_id for p in points],
+                )
+
+    def test_empty_grid_returns_an_empty_list(self):
+        def fake_run(cmd, **kwargs):
+            self.fail(f"ngspice launched for an empty grid: {cmd}")
+
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results = self._run(
+                    make_temp_dir(self),
+                    points=[],
+                    jobs=jobs,
+                    fake_run=fake_run,
+                    on_result=None,
+                )
+                self.assertEqual(results, [])
 
 
 if __name__ == "__main__":
