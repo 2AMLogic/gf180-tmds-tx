@@ -15,6 +15,12 @@ selected.
 
 ### 2026-12-07
 
+- **PR #507**: feat(sim): record the esd-clamp-cv grid as a Spot repo-script campaign, manifest-forward
+- **PR #505**: fix(sim): run the batch grid preflight in the --dry-run preview
+- **PR #520**: refactor(sim): collect local grid results from worker returns
+- **Issue #254** (closed): Adopt the common artifact store for sim evidence (manifests in git, bytes via klt artifact)
+- **Issue #504** (closed): Share batch analysis validation between dry-run and submission
+- **Issue #518** (closed): Collect local PVT grid results directly from the workers
 - **PR #516**: refactor(sim): derive run_mc job ids from the fleet staging rows
 - **PR #517**: docs: distinguish graded and historical TMDS encoder SDF runs
 - **PR #512**: chore(loom): resync installed Loom to v0.20.103

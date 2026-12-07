@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T15:07:25Z (snapshot; compare against live labels)_
+_Generated: 2026-12-07T20:06:27Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,24 +46,19 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
-- **#254**: Adopt the common artifact store for sim evidence (manifests in git, bytes via klt artifact)
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
-- **#504**: Share batch analysis validation between dry-run and submission
-- **#518**: Collect local PVT grid results directly from the workers
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
-- **#505**: fix(sim): run the batch grid preflight in the --dry-run preview
-- **#520**: refactor(sim): collect local grid results from worker returns
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#507**: feat(sim): record the esd-clamp-cv grid as a Spot repo-script campaign, manifest-forward — closes #254
+_None._
 
 ## Proposed
 
@@ -72,7 +67,6 @@ Issues carrying `loom:curated`.
 - **#158**: Champion: Merge-Risk Hold Digest *(curated)* *(held)*
 - **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(curated)* *(held)*
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign *(curated)*
-- **#254**: Adopt the common artifact store for sim evidence (manifests in git, bytes via klt artifact) *(curated)*
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI *(curated)*
 - **#313**: docs: point the item 7 digital blocker at klayout-tools#5002 and complete the README repo-layout tree *(curated)* *(held)*
 - **#317**: Filter ngspice's 'Reference value :' progress trace out of harness logs: 96% of what survives .options noinit *(curated)* *(held)*
@@ -95,11 +89,11 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 0 |
-| PRs awaiting review | 3 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 9 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 8 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
