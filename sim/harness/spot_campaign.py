@@ -326,6 +326,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         "started_utc": started.isoformat(timespec="seconds"),
         "wall_seconds": round(wall, 2),
         "jobs": workers,
+        "requested_jobs": jobs or 0,
         "timeout_s": timeout_s,
         "out": out_rel,
         "ngspice": ngspice,
@@ -453,6 +454,7 @@ def spend_block(
     ledger: dict | None,
     start_record: dict | None,
     price_per_hour: float | None,
+    run: dict | None = None,
 ) -> dict | None:
     """Wall clock and cost of the job, from the batch fleet's own ledger.
 
@@ -470,19 +472,55 @@ def spend_block(
             raise CampaignError(f"the {kind} record must name job {job_id!r}")
         if receipt.get("event") != event:
             raise CampaignError(f"the {kind} record must have event {event!r}")
+    run = run or {}
+    retries = run.get("retry_count")
+    retried = type(retries) is int and retries > 0
+    run_started = _utc(run["started_at"], "run.json's started_at") if run.get("started_at") else None
     if ledger is not None:
+        if ledger.get("outcome") == "interrupted":
+            raise CampaignError(
+                "the completion record describes an interrupted attempt, not the "
+                "attempt that produced this result"
+            )
+        if run_started is not None and ledger.get("ended_at") is not None:
+            if _utc(ledger["ended_at"], "the completion record's ended_at") < run_started:
+                raise CampaignError(
+                    "the completion record ended before the recorded run started; "
+                    "it covers an earlier attempt"
+                )
         spend = {key: ledger[key] for key in LEDGER_SPEND_KEYS if key in ledger}
         spend["source"] = "batch-fleet reconcile completion record (_records/<job>/end-*.json)"
+        if retried:
+            spend["scope"] = (
+                f"final attempt only: the job was retried {retries} time(s) and the "
+                "earlier attempts' spend is not included"
+            )
         return spend
     if start_record is None and price_per_hour is None:
         return None
     if start_record is None or price_per_hour is None:
         raise CampaignError("an estimated spend needs both --start-record and --price-per-hour")
-    if isinstance(price_per_hour, bool) or not isinstance(price_per_hour, (int, float)) or price_per_hour <= 0:
-        raise CampaignError(f"--price-per-hour {price_per_hour!r} must be a positive number")
+    if (
+        isinstance(price_per_hour, bool)
+        or not isinstance(price_per_hour, (int, float))
+        or not math.isfinite(price_per_hour)
+        or price_per_hour <= 0
+    ):
+        raise CampaignError(f"--price-per-hour {price_per_hour!r} must be a finite positive number")
+    if retried:
+        raise CampaignError(
+            f"the job was retried {retries} time(s): a launch record cannot say which "
+            "attempt it started, so the spend is unknown; pass the final attempt's "
+            "--ledger-record instead"
+        )
     started = _utc(start_record.get("emitted_at"), "the launch record's emitted_at")
+    if run_started is not None and started > run_started:
+        raise CampaignError("the launch record is later than the recorded run's start")
     ended = _utc(status.get("updated_at"), "status.json's updated_at")
     wall = int((ended - started).total_seconds())
+    cost = round(wall / 3600 * price_per_hour, 4)
+    if not math.isfinite(cost):
+        raise CampaignError("the estimated cost is not a finite number")
     if wall < 0:
         raise CampaignError(
             f"status.json was updated at {ended.isoformat()}, before the launch record at {started.isoformat()}"
@@ -494,7 +532,7 @@ def spend_block(
         "wall_clock_sec": wall,
         "price_kind": "spot" if spot else "on-demand",
         "price_usd_per_hour": price_per_hour,
-        "estimated_cost_usd": round(wall / 3600 * price_per_hour, 4),
+        "estimated_cost_usd": cost,
         "wall_clock_from": started.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "wall_clock_to": ended.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "source": (
@@ -605,13 +643,31 @@ def _check_staged_identity(
         or parsed.experiment != experiment
         or (parsed.out or default_out(experiment)) != payload.get("out")
         or parsed.timeout != payload.get("timeout_s")
-        or (parsed.jobs and parsed.jobs != payload.get("jobs"))
+        or not _jobs_agree(parsed.jobs, payload)
     ):
         raise CampaignError(
             f"the staged arguments {argv!r} are not the campaign results.json records "
             f"(experiment {experiment!r}, out {payload.get('out')!r}, "
             f"timeout {payload.get('timeout_s')!r}, jobs {payload.get('jobs')!r})"
         )
+
+
+def _jobs_agree(staged_jobs: int, payload: dict) -> bool:
+    """Do the staged ``-j`` and the workers the run used describe one command?
+
+    ``results.json`` records the ``-j`` the run was given (``requested_jobs``);
+    the stage must match it exactly, so a dry run that dropped or changed ``-j``
+    is refused. An older payload has only the workers actually used: an
+    explicit ``-j`` must equal them, and with no ``-j`` staged the receipts
+    establish only that the default (at most ``MAX_JOBS``) was in force.
+    """
+    workers = payload.get("jobs")
+    requested = payload.get("requested_jobs")
+    if requested is not None:
+        return type(requested) is int and (staged_jobs or 0) == requested
+    if staged_jobs:
+        return staged_jobs == workers
+    return type(workers) is int and 0 < workers <= MAX_JOBS
 
 
 def build_envelope(
@@ -714,9 +770,12 @@ def build_envelope(
             "open_pdks_version": (payload.get("pdk") or {}).get("open_pdks_version"),
             "image": payload.get("image") or {},
         },
-        "spend": spend_block(job_id, status, ledger, start_record, price_per_hour),
+        "spend": spend_block(job_id, status, ledger, start_record, price_per_hour, run),
     }
-    text = json.dumps(envelope, indent=1, sort_keys=True)
+    try:
+        text = json.dumps(envelope, indent=1, sort_keys=True, allow_nan=False)
+    except ValueError as exc:
+        raise CampaignError(f"the job envelope holds a nonfinite number: {exc}") from exc
     if PUBLIC_SAFE_RE.search(text):
         raise CampaignError(
             "the job envelope names a storage location, an ARN, a URL or a "
@@ -986,7 +1045,7 @@ def record_on_worker(
         envelope_path = prepared / envelope_rel
         envelope_path.parent.mkdir(parents=True, exist_ok=True)
         envelope_path.write_text(
-            json.dumps(envelope, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+            json.dumps(envelope, indent=1, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
         )
         snapshot = report.write_netlist_snapshot(tb, prepared_experiment, record_id)
         stored = _store_logs(experiment, record_id, logs, results, prepared)

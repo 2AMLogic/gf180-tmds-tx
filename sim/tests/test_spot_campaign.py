@@ -900,6 +900,89 @@ class RecordTests(CampaignCase):
             spec["args"] = ["run", EXPERIMENT, "--timeout", "1"]
         self.assertIn("staged arguments", self._stale_stage(edit))
 
+    def test_record_refuses_a_dry_run_that_dropped_the_executed_jobs_flag(self):
+        code, out = self.run_campaign(None, "-j", "3")
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(self.results()["requested_jobs"], 3)
+        collected = self.collected()
+        spec_path = self.stage / "inputs" / "spec.json"
+        spec = json.loads(spec_path.read_text())
+        for argv in (["run", EXPERIMENT], ["run", EXPERIMENT, "-j", "2"]):
+            with self.subTest(argv=argv):
+                spec["args"] = argv
+                spec_path.write_text(json.dumps(spec))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn("staged arguments", out)
+                self.assert_nothing_written()
+
+    def test_a_legacy_payload_cannot_hide_more_workers_than_the_default(self):
+        collected = self.finished()
+        results_path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(results_path.read_text())
+        del payload["requested_jobs"]
+        payload["jobs"] = spot_campaign.MAX_JOBS + 8
+        results_path.write_text(json.dumps(payload))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assert_nothing_written()
+
+    def _retried(self, collected: Path, count: int = 1) -> None:
+        path = collected / "run.json"
+        run = json.loads(path.read_text())
+        run["retry_count"] = count
+        run["started_at"] = "2026-12-07T01:05:00Z"
+        path.write_text(json.dumps(run))
+
+    def test_a_receipt_for_an_interrupted_attempt_is_not_the_jobs_spend(self):
+        collected = self.finished()
+        self._retried(collected)
+        end = self.write_ledger_record()
+        receipt = json.loads(end.read_text())
+        receipt["outcome"] = "interrupted"
+        end.write_text(json.dumps(receipt))
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("interrupted", out)
+        self.assert_nothing_written()
+        receipt["outcome"] = "pass"  # same segment, ended before the run began
+        end.write_text(json.dumps(receipt))
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assert_nothing_written()
+
+    def test_a_launch_estimate_is_refused_for_a_retried_job(self):
+        collected = self.finished()
+        self._retried(collected)
+        code, out = self.record(
+            collected, "--start-record", str(self.write_start_record()), "--price-per-hour", "0.5"
+        )
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("retried", out)
+        self.assert_nothing_written()
+
+    def test_a_final_attempt_receipt_is_labelled_as_one_segment(self):
+        collected = self.finished()
+        self._retried(collected)
+        end = self.write_ledger_record()
+        receipt = json.loads(end.read_text())
+        receipt["ended_at"] = "2026-12-07T01:10:00Z"
+        end.write_text(json.dumps(receipt))
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("final attempt only", self.envelope(self.record_id())["spend"]["scope"])
+
+    def test_a_nonfinite_price_is_refused_before_anything_is_written(self):
+        collected = self.finished()
+        start = self.write_start_record()
+        for price in ("nan", "inf"):
+            with self.subTest(price=price):
+                code, out = self.record(
+                    collected, "--start-record", str(start), "--price-per-hour", price
+                )
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assert_nothing_written()
+
     def test_record_refuses_a_stale_stage_repository_and_capacity(self):
         def repo(job, spec):
             job["repo"] = spec["repo"] = "o/other"
