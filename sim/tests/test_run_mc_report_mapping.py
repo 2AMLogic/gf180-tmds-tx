@@ -35,6 +35,16 @@ def _fixture(name: str) -> dict:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
+def _receipt(job_id: str | None = None, staged: bool | None = None) -> dict:
+    """A worker receipt as klt attaches it: ``environment.remote``."""
+    remote: dict = {}
+    if job_id is not None:
+        remote["job_id"] = job_id
+    if staged is not None:
+        remote["worker_environment"] = {"pdk": {"models_staged": staged}}
+    return remote
+
+
 def _map(report, corners, *, mc: bool):
     if mc:
         return run_mc._samples_from_report(
@@ -149,7 +159,7 @@ class RunAllGuardTests(unittest.TestCase):
         self._orig = run_mc._run
         self.addCleanup(setattr, run_mc, "_run", self._orig)
 
-    def _stub(self, *, mc=None, nominal=None, neg=None):
+    def _stub(self, *, mc=None, nominal=None, neg=None, receipts=None):
         reports = {
             "nominal": nominal or self.nominal,
             "mcneg": neg or self.neg,
@@ -163,8 +173,12 @@ class RunAllGuardTests(unittest.TestCase):
                 report = copy.deepcopy(mc or self.mc)  # tt entries re-keyed to this corner
                 for entry in report["corners"]:
                     entry["corner_id"] = entry["corner_id"].replace("tt/", f"{corners[0].name}/", 1)
-                return report, ""
-            return reports[name], ""
+            else:
+                report = reports[name]
+            if receipts and name in receipts:
+                report = copy.deepcopy(report)
+                report["environment"] = {"remote": receipts[name]}
+            return report, ""
 
         run_mc._run = fake_run
 
@@ -173,10 +187,46 @@ class RunAllGuardTests(unittest.TestCase):
 
     def test_complete_reports_map_every_unit(self):
         self._stub()
-        samples, _jobs, _engine, _staging = self._run_all()
+        samples, jobs, _engine, staging = self._run_all()
         n_corners = len(CORNER_SETS["mos"])
         self.assertEqual(len(samples), n_corners * self.N + n_corners + 1)
         self.assertEqual([s.status for s in samples].count("ok"), len(samples))
+        self.assertEqual(len(staging), n_corners + 1)
+        self.assertEqual(jobs, [job for _name, job, _staged in staging if job])
+        self.assertEqual(jobs, [])
+
+    def test_fleet_outputs_come_from_the_staging_rows(self):
+        """``job_ids`` is the nonempty staging-row ids, in request order.
+
+        A duplicate id is kept, a fleet row whose receipt omits the id stays
+        in ``fleet_staging`` (and out of ``job_ids``), and the local negative
+        control -- given a job id of its own -- is in neither fleet output.
+        """
+        self._stub(receipts={
+            "mc_tt": _receipt("job-a", True),
+            "mc_ff": _receipt("job-a", False),
+            "mc_ss": _receipt(None, True),
+            "mc_fs": _receipt("job-c", False),
+            "mc_sf": _receipt("job-d", True),
+            "nominal": _receipt("job-e", True),
+            "mcneg": _receipt("job-local", True),
+        })
+        _samples, job_ids, _engine, staging = self._run_all()
+        self.assertEqual(job_ids, ["job-a", "job-a", "job-c", "job-d", "job-e"])
+        self.assertEqual(
+            staging,
+            [
+                ("mc_tt", "job-a", True),
+                ("mc_ff", "job-a", False),
+                ("mc_ss", "", True),
+                ("mc_fs", "job-c", False),
+                ("mc_sf", "job-d", True),
+                ("nominal", "job-e", True),
+            ],
+        )
+        self.assertEqual(job_ids, [job for _name, job, _staged in staging if job])
+        self.assertNotIn("job-local", job_ids)
+        self.assertNotIn("job-local", [job for _name, job, _staged in staging])
 
     def test_run_all_supplies_ids_and_seeds(self):
         """Pin the ids `run_all` supplies and the per-corner seed block it requests.

@@ -286,12 +286,12 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
     the engine version(s) the reports state (not this host's probe) and
     ``fleet_staging`` lists ``(request name, job id, models_staged)`` per fleet
     request, ``models_staged`` being the worker-reported state (True/False, or
-    None when the receipt omits it). The local negative control is not a fleet
-    job and is excluded. Raises ``batch.BatchError`` on a failed
-    submit -- there is no local fallback."""
+    None when the receipt omits it). ``job_ids`` lists the nonempty job ids of
+    those rows in order, duplicates kept. The local negative control is not a
+    fleet job and is excluded from both. Raises ``batch.BatchError`` on a
+    failed submit -- there is no local fallback."""
     corners = [CORNERS[name] for name in CORNER_SETS["mos"]]
     samples: list[Sample] = []
-    jobs: list[str] = []
     reports: list[dict] = []
     fleet_staging: list[tuple[str, str, bool | None]] = []
 
@@ -309,7 +309,6 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
             par_tail=PAR_TAIL_NOMINAL, n=n_samples, seed=first, backend="batch",
             stage_model_inputs=stage_model_inputs,
         )
-        jobs.append(job_of(report))
         reports.append(report)
         fleet_staging.append(
             (f"mc_{corner.name}", job_of(report), batch.models_staged_from_report(report))
@@ -329,7 +328,6 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
         par_tail=PAR_TAIL_NOMINAL, n=None, seed=None, backend="batch",
         stage_model_inputs=stage_model_inputs,
     )
-    jobs.append(job_of(report))
     reports.append(report)
     fleet_staging.append(("nominal", job_of(report), batch.models_staged_from_report(report)))
     nominal = _samples_from_report(
@@ -355,7 +353,8 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
         raise batch.BatchError(f"negative control: report has {len(neg)} units, expected 1")
     samples += neg
     reports.append(report)
-    return samples, [j for j in jobs if j], batch.engine_from_reports(reports), fleet_staging
+    job_ids = [job for _name, job, _staged in fleet_staging if job]
+    return samples, job_ids, batch.engine_from_reports(reports), fleet_staging
 
 
 def _within(value: float, lo: float, hi: float) -> bool:
