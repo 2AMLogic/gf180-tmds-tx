@@ -13,6 +13,10 @@ selected.
 
 ## Entries
 
+### 2026-12-07
+
+- **Issue #228** (closed): T1 items 5 and 7 (digital): emit klt sta and klt functional-verification envelopes, including the SDF-annotated run
+
 ### 2026-12-06
 
 - **PR #502**: feat(signoff): grade T1 item 7 digital via routed-netlist SDF run
