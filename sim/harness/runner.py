@@ -620,23 +620,25 @@ def run_grid(
     on_result=None,
     log_dir: Path | None = None,
 ) -> list[PointResult]:
-    """Run every PVT point; results come back in grid order regardless of jobs."""
-    _ensure_local_startup(workdir)
-    results: list[PointResult | None] = [None] * len(points)
+    """Run every PVT point; results come back in grid order regardless of jobs.
 
-    def _one(index_point):
-        index, point = index_point
+    Each point is accounted for once, by its worker's return: serial points
+    through a list comprehension, parallel points through ``pool.map``,
+    which yields in input order -- the same collection as ``batch.run_grid``.
+    ``on_result`` fires inside the worker that finished the point, so with
+    ``jobs > 1`` progress appears in completion order (a later point that
+    finishes first is reported at once) while the returned list stays in
+    grid order.
+    """
+    _ensure_local_startup(workdir)
+
+    def _one(point):
         result = run_point(tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir)
-        results[index] = result
         if on_result is not None:
             on_result(result)
         return result
 
     if jobs <= 1:
-        for item in enumerate(points):
-            _one(item)
-    else:
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            list(pool.map(_one, enumerate(points)))
-
-    return [r for r in results if r is not None]
+        return [_one(p) for p in points]
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(_one, points))
