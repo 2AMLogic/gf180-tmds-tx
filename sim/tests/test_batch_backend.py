@@ -26,6 +26,8 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
+    DEFAULT_TRAN_LINE,
+    SHORT_TRAN_LINE,
     fake_pdk,
     load_run_mc,
     make_point,
@@ -408,6 +410,75 @@ class PerRateAnalysisSelectionTests(unittest.TestCase):
             self.tb, [make_point(rate_mbps=742.5), make_point(rate_mbps=270.0)]
         )
         self.assertEqual(kinds, {"tran"})
+
+
+class DryRunPreflightTests(unittest.TestCase):
+    """Issue #504: the ``--dry-run`` preview runs the submission's grid
+    preflight.
+
+    A bench whose default ``analyses`` lists two lines while its selected
+    rate maps to one per-rate window used to preview cleanly -- the point
+    builder reads only the selected rate's line -- and then fail on
+    submission, whose preflight also reads the default list. Both modes now
+    reject it before any request is printed or submitted, and a valid
+    two-rate preview still prints each rate's own window.
+    """
+
+    def _cli(self, tb: tb_mod.Testbench, *extra: str):
+        """The real CLI on ``tb``'s own directory: the PDK lookup stubbed and
+        the per-point submitter replaced by a mock, so a grid that slipped
+        past the preflight would show up as a submit call. Returns
+        ``(code, stdout, stderr, submit_mock)``."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(
+            cli_mod, "find_pdk", return_value=fake_pdk()
+        ), mock.patch.object(batch_mod, "run_point") as submit, contextlib.redirect_stdout(
+            out
+        ), contextlib.redirect_stderr(err):
+            code = cli_mod.main(
+                [str(tb.directory), "--backend", "batch", "--no-write", "--quiet", *extra]
+            )
+        return code, out.getvalue(), err.getvalue(), submit
+
+    def test_preview_rejects_a_two_analysis_default_before_printing_requests(self):
+        tb = per_rate_testbench(self, analyses=[DEFAULT_TRAN_LINE, "op"])
+        code, out, err, submit = self._cli(tb, "--dry-run", "--rates", "742.5")
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn("exactly one analysis", err)
+        self.assertNotIn("# point ", out)
+        submit.assert_not_called()
+
+    def test_submission_rejects_the_same_grid_before_submitting(self):
+        tb = per_rate_testbench(self, analyses=[DEFAULT_TRAN_LINE, "op"])
+        code, out, err, submit = self._cli(tb, "--rates", "742.5")
+        self.assertEqual(code, cli_mod.EXIT_SIM_ERROR)
+        self.assertIn("exactly one analysis", err)
+        self.assertNotIn("# point ", out)
+        submit.assert_not_called()
+
+    def test_valid_two_rate_preview_emits_each_rate_window(self):
+        tb = per_rate_testbench(self)
+        code, out, _, submit = self._cli(tb, "--dry-run", "--corners", "tt", "--temps", "27")
+        self.assertEqual(code, cli_mod.EXIT_OK)
+        grid = corners_mod.build_grid(
+            [corners_mod.CORNERS["tt"]],
+            [27.0],
+            corners_mod.supply_points(tb.nominal_supply_v, tb.supply_tolerance),
+            list(tb.rates_mbps),
+        )
+        # The preflight changed nothing about what a valid preview prints.
+        self.assertEqual(out, batch_mod.dry_run_text(tb, fake_pdk(), grid))
+        chunks = out.split("# point ")[1:]
+        self.assertEqual(len(chunks), len(grid))
+        seen_rates = set()
+        for point, chunk in zip(grid, chunks):
+            request = json.loads(chunk.split("\n", 1)[1])
+            line = SHORT_TRAN_LINE if point.rate_mbps == 742.5 else DEFAULT_TRAN_LINE
+            kind, args = line.split(None, 1)
+            self.assertEqual(request["analysis"], {"kind": kind, "args": args})
+            seen_rates.add(point.rate_mbps)
+        self.assertEqual(seen_rates, {742.5, 270.0})
+        submit.assert_not_called()
 
 
 def _deck_shared_lines(deck: str) -> list[str]:
