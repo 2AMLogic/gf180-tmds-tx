@@ -474,7 +474,10 @@ def spend_block(
             raise CampaignError(f"the {kind} record must have event {event!r}")
     run = run or {}
     retries = run.get("retry_count")
-    retried = type(retries) is int and retries > 0
+    # Only a confirmed count makes one receipt job-wide. The collector writes
+    # null when it could not list the ledger, so None is "unknown", not zero.
+    attempts_known = type(retries) is int and retries >= 0
+    retried = attempts_known and retries > 0
     run_started = _utc(run["started_at"], "run.json's started_at") if run.get("started_at") else None
     if ledger is not None:
         if ledger.get("outcome") == "interrupted":
@@ -495,6 +498,11 @@ def spend_block(
                 f"final attempt only: the job was retried {retries} time(s) and the "
                 "earlier attempts' spend is not included"
             )
+        elif not attempts_known:
+            spend["scope"] = (
+                "attempt coverage unknown: the attempt count could not be established, "
+                "so this record may cover only one attempt of the job"
+            )
         return spend
     if start_record is None and price_per_hour is None:
         return None
@@ -507,6 +515,12 @@ def spend_block(
         or price_per_hour <= 0
     ):
         raise CampaignError(f"--price-per-hour {price_per_hour!r} must be a finite positive number")
+    if not attempts_known:
+        raise CampaignError(
+            "the attempt count is unknown (run.json's retry_count is not a number): a "
+            "launch record cannot say which attempt it started, so the spend is unknown; "
+            "pass the --ledger-record instead"
+        )
     if retried:
         raise CampaignError(
             f"the job was retried {retries} time(s): a launch record cannot say which "
@@ -736,6 +750,9 @@ def build_envelope(
         "timeout_seconds": job.get("timeout_seconds"),
         "script": spec.get("script") or run.get("script"),
         "args": list(spec.get("args") or []),
+        # A payload without requested_jobs cannot confirm the staged -j was the
+        # executed one, so the arguments are not evidence of the command run.
+        "args_verified": payload.get("requested_jobs") is not None,
         "commit": source_commit,
         "source_sha256": source_sha256,
         "runner_sha256": (run.get("input_sha256") or {}).get("runner"),
@@ -1023,6 +1040,7 @@ def record_on_worker(
         "capacity": envelope["capacity"],
         "script": envelope["script"],
         "args": envelope["args"],
+        "args_verified": envelope["args_verified"],
         "commit": source_commit,
         "source_sha256": envelope["source_sha256"],
         "exit_code": envelope["exit_code"],
@@ -1090,6 +1108,8 @@ def record_on_worker(
         amount = "cost unknown" if cost is None else f"${cost}"
         duration = "wall time unknown" if wall is None else f"{wall} s"
         print(f"spend     : {amount} ({duration}, reconcile completion record)")
+        if spend.get("scope"):
+            print(f"            scope: {spend['scope']}")
     print(f"status    : {record['status'].upper()}")
     return expected_exit
 

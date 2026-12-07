@@ -681,8 +681,14 @@ def campaign_lines(campaign: dict) -> list[str]:
         f"{campaign['capacity']}",
         f"- Instance: `{campaign['instance_type']}`, image `{campaign['image_id']}`"
         + (f" (pin digest `{pin}`)" if pin else ""),
-        f"- Script: `{' '.join([campaign['script'], *campaign['args']])}` at "
-        f"commit `{campaign['commit']}`",
+        (
+            f"- Script: `{' '.join([campaign['script'], *campaign['args']])}` at "
+            if campaign.get("args_verified", True)
+            else f"- Script: `{campaign['script']}` (arguments not verified: this "
+            f"result predates the recorded request; {campaign['workers']} worker(s) "
+            "observed) at "
+        )
+        + f"commit `{campaign['commit']}`",
         f"- Source tarball sha256: `{campaign['source_sha256']}`",
         f"- Exit code {campaign['exit_code']}; job wall {campaign['wall_seconds']} s "
         f"(grid {_fmt(campaign['grid_wall_seconds'])} s on {campaign['workers']} "

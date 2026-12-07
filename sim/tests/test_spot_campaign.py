@@ -972,6 +972,55 @@ class RecordTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
         self.assertIn("final attempt only", self.envelope(self.record_id())["spend"]["scope"])
 
+    def _unknown_attempts(self, collected: Path) -> None:
+        path = collected / "run.json"
+        run = json.loads(path.read_text())
+        run["retry_count"] = None
+        path.write_text(json.dumps(run))
+
+    def test_a_launch_estimate_is_refused_when_the_attempt_count_is_unknown(self):
+        collected = self.finished()
+        self._unknown_attempts(collected)
+        code, out = self.record(
+            collected, "--start-record", str(self.write_start_record()), "--price-per-hour", "1"
+        )
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("attempt count is unknown", out)
+        self.assert_nothing_written()
+
+    def test_a_completion_receipt_is_scoped_when_the_attempt_count_is_unknown(self):
+        collected = self.finished()
+        self._unknown_attempts(collected)
+        end = self.write_ledger_record()
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("coverage unknown", self.envelope(self.record_id())["spend"]["scope"])
+        self.assertIn("scope: attempt coverage unknown", out)
+
+    def test_a_final_attempt_scope_is_printed_in_the_summary(self):
+        collected = self.finished()
+        self._retried(collected)
+        end = self.write_ledger_record()
+        receipt = json.loads(end.read_text())
+        receipt["ended_at"] = "2026-12-07T01:10:00Z"
+        end.write_text(json.dumps(receipt))
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("scope: final attempt only", out)
+
+    def test_a_legacy_payload_does_not_publish_the_staged_arguments_as_executed(self):
+        collected = self.finished()
+        results_path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(results_path.read_text())
+        del payload["requested_jobs"]
+        results_path.write_text(json.dumps(payload))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        self.assertIs(self.envelope(record_id)["args_verified"], False)
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn("arguments not verified", text)
+
     def test_a_nonfinite_price_is_refused_before_anything_is_written(self):
         collected = self.finished()
         start = self.write_start_record()
