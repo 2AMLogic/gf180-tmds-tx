@@ -15,6 +15,7 @@ selected.
 
 ### 2026-12-07
 
+- **PR #524**: chore(loom): resync installed Loom to v0.20.108
 - **PR #507**: feat(sim): record the esd-clamp-cv grid as a Spot repo-script campaign, manifest-forward
 - **PR #505**: fix(sim): run the batch grid preflight in the --dry-run preview
 - **PR #520**: refactor(sim): collect local grid results from worker returns
@@ -318,13 +319,4 @@ selected.
 ### 2026-10-13
 
 - **PR #216**: chore(loom): drop onIdle [auditor] — follow the fleet idle-role setting
-
-### 2026-10-08
-
-- **PR #211**: T1 item 11 (analog): klt erc supply spec + report for pad-ring assembly (#207)
-- **Issue #207** (closed): T1 item 11 (analog): add a klt erc supply spec and report for the pad-ring assembly and cite it
-- **PR #208**: feat(erc): declare well ties in digital supply spec; item 11 digital met (#206)
-- **Issue #206** (closed): T1 item 11 (digital): declare well and substrate ties[] in layout/erc-supply-spec.json and re-run klt erc
-- **PR #204**: feat: per-lane external 10-bit character input + select (DR-0018); ratify DR-0016
-- **Issue #186** (closed): Define the block-level top's external 10-bit character input (DR-0016 Option A enabler)
 
