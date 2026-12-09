@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T20:06:27Z (snapshot; compare against live labels)_
+_Generated: 2026-12-09T17:26:16Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -39,14 +39,13 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-_None._
+- **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI — open PR #368 (held)
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
-- **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
 
 ## PRs Awaiting Review
 
@@ -89,7 +88,7 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 0 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
