@@ -13,6 +13,11 @@ selected.
 
 ## Entries
 
+### 2026-12-10
+
+- **PR #531**: fix(sim): refuse a multi-analysis bench in the pex request generator
+- **Issue #530** (closed): Reuse batch analysis validation in the PEX request generator
+
 ### 2026-12-08
 
 - **PR #526**: chore(loom): resync installed Loom to v0.20.112
