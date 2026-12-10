@@ -12,24 +12,36 @@ expression result -- readable in neither ``klt sim`` form (the issue #371
 fixture finding). ``--check`` byte-compares generated files, so it catches
 a translator regression only once someone regenerates them; these tests
 pin the semantics directly, on synthetic benches shaped like the real
-manifests' raw TRIG/TARG cards, PARAM formulas and expr chains.
+manifests' raw TRIG/TARG cards, PARAM formulas and expr chains. Also pins
+the analysis a request sends (issue #530): it is the one line the request's
+rate selects, split by the batch backend's parser, and a bench that selects
+two lines is refused by name before any file is written.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import shutil
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
-if str(SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 PEX_DIR = SIM_DIR / "pex"
 if str(PEX_DIR) not in sys.path:
     sys.path.insert(0, str(PEX_DIR))
 
 import gen_requests as gen  # noqa: E402
+from _harness_fixtures import make_temp_dir  # noqa: E402
+from harness import batch as batch_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
 
@@ -240,10 +252,82 @@ class MixedDependencyRejectionTests(unittest.TestCase):
         self.assertIn("cannot be expressed in either", str(ctx.exception))
 
 
+class AnalysisSelectionTests(unittest.TestCase):
+    """Issue #530: a request's analysis is the one line its rate selects,
+    split by the batch backend's parser (``harness.batch._parse_analysis``).
+
+    The generator used to keep ``analyses_for_rate(rate)[0]`` and drop the
+    rest, so a bench edit that the batch backend rejects by name reached the
+    pex requests as a silently dropped analysis -- and ``--check``, which
+    only byte-compares, passed once the files were regenerated.
+    """
+
+    EYE = "cml-driver-eye"
+
+    def _eye_bench_with_appended_op(self) -> tb_mod.Testbench:
+        """A temporary copy of the eye bench whose default ``analyses`` has
+        ``op`` appended, loaded by the real loader -- which accepts the two
+        lines."""
+        bench_dir = make_temp_dir(self) / self.EYE
+        testbench_dir = bench_dir / "testbench"
+        shutil.copytree(SIM_DIR / self.EYE / "testbench", testbench_dir)
+        manifest_path = testbench_dir / tb_mod.MANIFEST_NAME
+        manifest = json.loads(manifest_path.read_text())
+        manifest["analyses"] = [*manifest["analyses"], "op"]
+        manifest_path.write_text(json.dumps(manifest))
+        return tb_mod.load(bench_dir)
+
+    def _patched_bench(self, tb: tb_mod.Testbench):
+        """``load_testbench`` stand-in: ``tb`` for the eye bench, the real
+        loader for every other bench."""
+        real_load = gen.load_testbench
+
+        def load(directory):
+            if Path(directory).name == self.EYE:
+                return tb
+            return real_load(directory)
+
+        return mock.patch.object(gen, "load_testbench", side_effect=load)
+
+    def test_two_analysis_bench_is_rejected_by_name_before_writing(self):
+        """Nothing reaches the output tree. The valid bench is generated
+        first (``BENCHES`` reversed here), so an empty tree also rules out a
+        generator that wrote each bench as it went."""
+        tb = self._eye_bench_with_appended_op()
+        self.assertEqual(len(tb.analyses), 2)
+        out_dir = make_temp_dir(self) / "requests"
+        out_dir.mkdir()
+        with self._patched_bench(tb), mock.patch.multiple(
+            gen,
+            BENCHES=("cml-driver-eye-mask", self.EYE),
+            REPO_ROOT=out_dir.parent,
+            REQUESTS_DIR=out_dir,
+            BODIES_DIR=out_dir / "bodies",
+        ), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                gen.main([])
+        self.assertIn(self.EYE, str(ctx.exception))
+        self.assertIn("exactly one analysis", str(ctx.exception))
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_check_mode_rejects_the_same_bench(self):
+        """``--check`` (CI's freshness check, ``.github/scripts/lint.sh``)
+        byte-compares against the committed files: with the second analysis
+        dropped it used to PASS on this bench."""
+        tb = self._eye_bench_with_appended_op()
+        with self._patched_bench(tb), contextlib.redirect_stdout(
+            io.StringIO()
+        ), self.assertRaises(SystemExit) as ctx:
+            gen.main(["--check"])
+        self.assertIn(self.EYE, str(ctx.exception))
+        self.assertIn("exactly one analysis", str(ctx.exception))
+
+
 class RealManifestSmokeTests(unittest.TestCase):
     """The guards reject nothing in today's bench manifests: both benches
     still translate, with every declared measurement present exactly once
-    under its own name (issue #382 verified no measurement mixes forms)."""
+    under its own name (issue #382 verified no measurement mixes forms), and
+    each rate still selects exactly one analysis through the shared parser."""
 
     def test_both_benches_translate_every_measure(self):
         for slug in gen.BENCHES:
@@ -254,6 +338,19 @@ class RealManifestSmokeTests(unittest.TestCase):
                     sorted(entry["name"] for entry in entries),
                     sorted(tb.measure),
                 )
+
+    def test_every_request_sends_its_rates_own_single_analysis(self):
+        for slug in gen.BENCHES:
+            tb = tb_mod.load(SIM_DIR / slug)
+            for rate in tb.rates_mbps:
+                with self.subTest(slug=slug, rate=rate):
+                    kind, args = batch_mod._parse_analysis(
+                        tb, tb.analyses_for_rate(rate)
+                    )
+                    request = gen._build_request(tb, tb.nominal_supply_v, rate, [])
+                    self.assertEqual(
+                        request["analysis"], {"kind": kind, "args": args}
+                    )
 
 
 if __name__ == "__main__":
