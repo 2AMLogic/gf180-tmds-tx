@@ -59,6 +59,13 @@ And each request sets ``models.pdk``/``models.lib``/``models.param_file``
 process corner bundles and temperatures, its transient analysis, and its
 ``measure`` map translated into ``klt sim`` measurement entries -- see
 ``_translate_measurements`` for the dependency rules.
+
+The analysis a request sends is the one line its rate selects
+(``Testbench.analyses_for_rate``), split by the batch backend's parser
+(``harness.batch._parse_analysis``) exactly as the harness's own ``klt sim``
+requests are: a bench that selects any other number of lines is refused by
+name before any file is written (issue #530), where this generator used to
+keep the first line and drop the rest.
 """
 
 from __future__ import annotations
@@ -74,6 +81,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
+from harness.batch import BatchError, _parse_analysis  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS, PvtPoint, resolve_corners, supply_points  # noqa: E402
 from harness.pdk import GF180_NGSPICE_INIT  # noqa: E402
 from harness.runner import DEFAULT_TIMEOUT_S, _is_raw_meas_expr, _option_lines, _param_lines  # noqa: E402
@@ -383,9 +391,13 @@ def _compose_body(tb, vdd: float, rate: float, dut_rel: str) -> str:
 def _build_request(tb, vdd: float, rate: float, measurements: list[dict]) -> dict:
     # Per-rate transient windows (issue #405): this request's baked rate
     # selects its own 'tran' line, exactly as the harness backends do.
-    analysis = tb.analyses_for_rate(rate)[0].split(None, 1)
-    kind = analysis[0].lower()
-    args = analysis[1] if len(analysis) > 1 else ""
+    try:
+        kind, args = _parse_analysis(tb, tb.analyses_for_rate(rate))
+    except BatchError as exc:
+        raise SystemExit(
+            f"{exc} -- pex requests are batch-backend klt sim requests too:"
+            " every rate must select exactly one analysis line"
+        ) from exc
     corners = resolve_corners(list(tb.corners))
     return {
         "netlist": None,  # filled by the caller, which knows the stem
