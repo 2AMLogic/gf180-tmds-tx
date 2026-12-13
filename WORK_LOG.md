@@ -13,6 +13,10 @@ selected.
 
 ## Entries
 
+### 2026-12-13
+
+- **PR #533**: chore(loom): resync installed Loom to v0.20.125
+
 ### 2026-12-10
 
 - **PR #531**: fix(sim): refuse a multi-analysis bench in the pex request generator
@@ -324,8 +328,4 @@ selected.
 - **PR #221**: feat(layout): draw VDD-side pd2nw clamp and Nwell tap on the pad-ring DVDD strap
 - **Issue #210** (closed): Pad-ring assembly: DVDD ring strap is unlabelled dead metal, so VDD cannot be a proven supply (T1 item 11 analog unmet)
 - **PR #218**: Bump Repo Skills 0.19.5 -> 0.24.1
-
-### 2026-10-13
-
-- **PR #216**: chore(loom): drop onIdle [auditor] — follow the fleet idle-role setting
 
