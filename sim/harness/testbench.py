@@ -267,29 +267,30 @@ def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
     )
 
 
-def locate_manifest(path: str | Path) -> Path | None:
+def locate_manifest(path: str | Path, *, prefer_nested: bool = True) -> Path | None:
     """The ``tb.json`` that ``path`` names, or ``None`` when it names none.
 
     The one place the directory convention is spelled out for the loader and
     the CLI alike, so neither can accept a layout the other rejects.
     ``path`` may be the manifest itself, its ``testbench/`` directory, or the
-    experiment directory above it. A manifest nested in ``testbench/`` wins
-    over one placed directly in the directory -- a directory holding both is
-    read the same way whichever of them the caller pointed at.
+    experiment directory above it. By default, a manifest nested in
+    ``testbench/`` wins over one placed directly in the directory.
 
-    The path is taken as given: canonicalizing it is the loader's job, so a
-    caller checking an as-typed candidate sees exactly what ``load()`` sees
-    once it has resolved the same candidate.
+    The CLI sets ``prefer_nested=False`` to accept an explicit manifest or a
+    direct layout before probing for a nested one. The loader resolves the
+    selected path and then locates its manifest with nested precedence.
     """
     path = Path(path)
     if path.is_file() and path.name == MANIFEST_NAME:
+        if not prefer_nested:
+            return path
         path = path.parent
-    nested = path / TESTBENCH_DIRNAME / MANIFEST_NAME
-    if nested.is_file():
-        return nested
     direct = path / MANIFEST_NAME
-    if direct.is_file():
-        return direct
+    nested = path / TESTBENCH_DIRNAME / MANIFEST_NAME
+    candidates = (nested, direct) if prefer_nested else (direct, nested)
+    for manifest in candidates:
+        if manifest.is_file():
+            return manifest
     return None
 
 

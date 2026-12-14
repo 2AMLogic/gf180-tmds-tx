@@ -1632,9 +1632,10 @@ class CliManifestResolutionTests(unittest.TestCase):
         )
 
     def test_cli_falls_back_to_the_sim_directory_for_a_bare_slug(self):
-        self.assertEqual(
-            cli_mod._resolve_tb_path("esd-clamp-cv"), cli_mod.SIM_DIR / "esd-clamp-cv"
-        )
+        with contextlib.chdir(make_temp_dir(self)):
+            self.assertEqual(
+                cli_mod._resolve_tb_path("esd-clamp-cv"), cli_mod.SIM_DIR / "esd-clamp-cv"
+            )
 
     def test_cli_prefers_the_working_directory_over_the_sim_directory(self):
         cwd_exp, _, _ = _experiment(self, name="esd-clamp-cv")
@@ -1696,6 +1697,29 @@ class CliManifestResolutionTests(unittest.TestCase):
                 self.assertIn("nothing submitted", err)
                 outputs[label] = (out, err)
         self.assertEqual(len(set(outputs.values())), 1, "dry-run output differs across input forms")
+
+    def test_cli_dry_run_resolves_manifest_symlink_with_an_inaccessible_sibling(self):
+        exp, _, nested = _experiment(self)
+        direct = _write_manifest(
+            exp, {"netlist": "gone.spice", "measure": {"vout": "v(out)"}}
+        )
+        links = exp.parent / "links"
+        links.mkdir()
+        linked_manifest = links / tb_mod.MANIFEST_NAME
+        linked_manifest.symlink_to(direct)
+        denied_probe = links / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME
+        is_file = Path.is_file
+
+        def deny_sibling_probe(path: Path) -> bool:
+            if path == denied_probe:
+                raise PermissionError(f"cannot access {path}")
+            return is_file(path)
+
+        with mock.patch.object(Path, "is_file", deny_sibling_probe):
+            result = self._dry_run(str(linked_manifest))
+
+        self.assertEqual(result[0], cli_mod.EXIT_OK, result[2])
+        self.assertEqual(result, self._dry_run(str(nested)))
 
     def test_cli_dry_run_surfaces_a_selected_manifest_missing_its_netlist(self):
         exp, bench, _ = _experiment(self, name="broken-exp")

@@ -41,10 +41,10 @@ EXIT_ENVIRONMENT = 3
 
 
 def _resolve_tb_path(argument: str) -> Path:
-    """Accept an experiment slug, an experiment dir, or a testbench dir."""
+    """Return the first matching candidate for the loader to resolve."""
     candidates = [Path(argument), SIM_DIR / argument]
     for candidate in candidates:
-        if tb_mod.locate_manifest(candidate) is not None:
+        if tb_mod.locate_manifest(candidate, prefer_nested=False) is not None:
             return candidate
     raise FileNotFoundError(
         f"no experiment {argument!r}; tried: "
