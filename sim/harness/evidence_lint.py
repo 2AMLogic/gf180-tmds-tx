@@ -207,6 +207,20 @@ class Experiment:
 
 
 @dataclass
+class ParsedManifest:
+    """One cited stored-evidence manifest as the lint parsed it, once per pass.
+
+    The record that cites the manifest reports ``problems`` in its own
+    ``check_record``; a head superseding that record takes ``logs`` for the
+    chain-head count from here instead of parsing the manifest again.
+    """
+
+    cited: str
+    logs: list = field(default_factory=list)       # [<corner-id>.log]
+    problems: list = field(default_factory=list)   # [Problem]
+
+
+@dataclass
 class ParsedRecord:
     """One ``records/<record-id>.md`` as the lint read it, once per pass.
 
@@ -214,12 +228,15 @@ class ParsedRecord:
     and ``duplicates``; one that did not carries ``error`` and no fields.
     Every check that needs the record -- the supersession scan,
     ``check_record`` and the predecessor-log lookup inside it -- shares
-    this one parse.
+    this one parse, and so does every check that needs the stored-evidence
+    manifest a record cites: it is parsed with the record into
+    ``manifest`` (``None`` when the record cites none).
     """
 
     fields: dict = field(default_factory=dict)       # field name -> RecordField
     duplicates: list = field(default_factory=list)   # repeated field names
     error: str | None = None                         # why the read failed
+    manifest: ParsedManifest | None = None           # the cited manifest, parsed
 
 
 # --- parsing ----------------------------------------------------------------
@@ -429,11 +446,13 @@ def _resolve_supersedes_target(
 def _read_records(root: Path, experiment: Experiment) -> dict:
     """Every record in ``experiment``, each read and parsed exactly once.
 
-    Returns ``record-id -> ParsedRecord``. An unreadable record maps to a
-    ``ParsedRecord`` carrying ``error`` and no fields, so each consumer
-    keeps its own policy for that case: ``check_record`` reports it, while
-    the supersession scan and the predecessor-log lookup treat it as naming
-    nothing.
+    Returns ``record-id -> ParsedRecord``. A record citing a stored-evidence
+    manifest carries that manifest's parse too (``ParsedRecord.manifest``),
+    so no manifest is read more than once per pass either. An unreadable
+    record maps to a ``ParsedRecord`` carrying ``error`` and no fields, so
+    each consumer keeps its own policy for that case: ``check_record``
+    reports it, while the supersession scan and the predecessor-log lookup
+    treat it as naming nothing.
     """
     parsed: dict = {}
     for record_id, path in experiment.records.items():
@@ -443,7 +462,11 @@ def _read_records(root: Path, experiment: Experiment) -> dict:
             parsed[record_id] = ParsedRecord(error=str(exc))
             continue
         fields, duplicates = parse_fields(text)
-        parsed[record_id] = ParsedRecord(fields=fields, duplicates=duplicates)
+        parsed[record_id] = ParsedRecord(
+            fields=fields,
+            duplicates=duplicates,
+            manifest=_parsed_manifest(root, experiment.slug, record_id, fields),
+        )
     return parsed
 
 
@@ -572,24 +595,40 @@ def _manifest_log_names(
     return logs, problems
 
 
-def _log_names(root: Path, experiment: Experiment, record_id: str, records: dict) -> list:
+def _parsed_manifest(
+    root: Path, slug: str, record_id: str, fields: dict
+) -> ParsedManifest | None:
+    """The manifest a record's **Links** cites, parsed; ``None`` if it cites none.
+
+    Entry names are validated here, once, for both consumers: the record's
+    own ``check_record`` reports ``problems`` and runs the corner-id and
+    rate checks over ``logs``; a head that supersedes the record counts the
+    same ``logs``.
+    """
+    cited = _cited_manifest(fields)
+    if cited is None:
+        return None
+    logs, problems = _manifest_log_names(root, slug, record_id, cited)
+    return ParsedManifest(cited=cited, logs=logs, problems=problems)
+
+
+def _log_names(experiment: Experiment, record_id: str, records: dict) -> list:
     """Log basenames of a record in either form (committed logs or manifest).
 
     Committed logs are preferred when the record has any; otherwise a record
     citing a stored-evidence manifest contributes the manifest's entry names.
     Both come from what the lint already holds -- ``experiment.corner_files``
-    and the ``records`` mapping ``_read_records`` returned -- so no Markdown
-    is read here.
+    and the ``records`` mapping ``_read_records`` returned, the cited
+    manifest's parse included -- so nothing is read here, and the parse's
+    diagnostics stay with the citing record's own check.
     """
     on_disk = [
         n for n in experiment.corner_files.get(record_id, []) if n.endswith(LOG_SUFFIX)
     ]
     if on_disk or record_id not in records:
         return on_disk
-    cited = _cited_manifest(records[record_id].fields)
-    if cited is None:
-        return []
-    return _manifest_log_names(root, experiment.slug, record_id, cited)[0]
+    manifest = records[record_id].manifest
+    return manifest.logs if manifest is not None else []
 
 
 def check_record(
@@ -602,9 +641,9 @@ def check_record(
     """Every problem with one ``records/<record-id>.md`` and its siblings.
 
     ``records`` is ``_read_records``' mapping for ``experiment``: this
-    record's entry supplies its fields, duplicate names or read error, and
-    its predecessor's entry supplies the manifest citation behind the
-    log-count comparison below.
+    record's entry supplies its fields, duplicate names, read error and the
+    parse of the manifest it cites, and its predecessor's entry supplies the
+    committed or stored logs behind the log-count comparison below.
     """
     path = experiment.records[record_id]
     record = records[record_id]
@@ -655,23 +694,20 @@ def check_record(
 
     corner_dir = stored_log_prefix(experiment.slug, record_id)
     names = experiment.corner_files.get(record_id, [])
-    cited = _cited_manifest(fields)
-    if cited is not None:
+    manifest = record.manifest
+    if manifest is not None:
         # Stored-evidence form: bytes live in the artifact store; the corner-id
         # and rate checks below run over the manifest's entry names instead.
         if names:
             problems.append(
                 Problem(
                     path,
-                    f"cites {cited} but {corner_dir} also holds committed files -- "
+                    f"cites {manifest.cited} but {corner_dir} also holds committed files -- "
                     "stored evidence must not be committed alongside its manifest",
                 )
             )
-        logs, manifest_problems = _manifest_log_names(
-            root, experiment.slug, record_id, cited
-        )
-        problems += manifest_problems
-        problem_path = cited
+        logs, problem_path = manifest.logs, manifest.cited
+        problems += manifest.problems
     else:
         logs = [name for name in names if name.endswith(LOG_SUFFIX)]
         if not names:
@@ -686,7 +722,7 @@ def check_record(
         corner_id = name[: -len(LOG_SUFFIX)]
         reason = parse_corner_id(corner_id)
         if reason:
-            problems.append(Problem(problem_path + ("" if cited else name), reason))
+            problems.append(Problem(problem_path + ("" if manifest is not None else name), reason))
             continue
         _, rate_token = _split_rate_token(corner_id)
         if rate_token is not None:
@@ -696,7 +732,7 @@ def check_record(
     if record_id not in superseded_ids and supersedes is not None and supersedes.value:
         predecessor = _resolve_supersedes_target(supersedes.value, record_id, experiment)
         if predecessor is not None:
-            predecessor_logs = _log_names(root, experiment, predecessor, records)
+            predecessor_logs = _log_names(experiment, predecessor, records)
             if len(logs) < len(predecessor_logs):
                 problems.append(
                     Problem(
