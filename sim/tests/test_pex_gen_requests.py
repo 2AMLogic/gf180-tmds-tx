@@ -451,6 +451,78 @@ class FragmentReadTests(unittest.TestCase):
         self.assertEqual(body.split(marker, 1)[1], "\nX1 in out 0 0 nch W=1 L=0.15\n")
 
 
+class FixedPathResolutionTests(unittest.TestCase):
+    """Issue #638: the schematic DUT and the body directory are resolved once
+    per generation, in ``generate_all`` before the supply/rate loop, and the
+    structural checker compares each body's include against that one
+    resolved DUT path.
+
+    The include spelling used to be derived inside the loop and the checker
+    re-resolved the DUT per body: 24 DUT + 12 body-directory resolutions for
+    12 bodies. Each body's own include target is still resolved beside the
+    body, so a missing, wrong or duplicated swap point keeps failing
+    generation with the same message."""
+
+    def test_fixed_dut_and_bodies_dir_resolve_once_per_generation(self):
+        resolves: list[Path] = []
+        real_resolve = Path.resolve
+
+        def spy(self, *args, **kwargs):
+            resolves.append(self)
+            return real_resolve(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", autospec=True, side_effect=spy):
+            files = gen.generate_all()
+        self.assertEqual(resolves.count(gen.DUT_FILE), 1)
+        self.assertEqual(resolves.count(gen.BODIES_DIR), 1)
+        bodies = [path for path in files if path.suffix == ".spice"]
+        per_body = [
+            path
+            for path in resolves
+            if path != gen.DUT_FILE
+            and path != gen.BODIES_DIR
+            and real_resolve(path) == real_resolve(gen.DUT_FILE)
+        ]
+        self.assertEqual(len(per_body), len(bodies))
+
+    def test_include_swap_point_faults_still_fail_generation(self):
+        """The renderer is handed the shared spelling but emits a body whose
+        single DUT include is missing, wrong or duplicated."""
+        real_compose = gen._compose_body
+
+        def without_include(tb, vdd, rate, dut_rel, stem, fragment):
+            body = real_compose(tb, vdd, rate, dut_rel, stem, fragment)
+            kept = [
+                line for line in body.splitlines() if not gen._INCLUDE_RE.match(line)
+            ]
+            return "\n".join(kept) + "\n"
+
+        def wrong_include(tb, vdd, rate, dut_rel, stem, fragment):
+            return real_compose(tb, vdd, rate, "elsewhere.spice", stem, fragment)
+
+        def extra_include(tb, vdd, rate, dut_rel, stem, fragment):
+            return real_compose(tb, vdd, rate, dut_rel, stem, fragment) + (
+                '.include "elsewhere.spice"\n'
+            )
+
+        faults = (
+            ("missing", without_include, "0 .include/.inc lines"),
+            (
+                "wrong",
+                wrong_include,
+                "include target elsewhere.spice does not resolve to"
+                " gf180_tmds_pad_ring_assembly.spice",
+            ),
+            ("extra", extra_include, "2 .include/.inc lines"),
+        )
+        for fault, compose, message in faults:
+            with self.subTest(fault=fault), mock.patch.object(
+                gen, "_compose_body", side_effect=compose
+            ), self.assertRaises(SystemExit) as ctx:
+                gen.generate_all()
+            self.assertIn(message, str(ctx.exception))
+
+
 class RealManifestSmokeTests(unittest.TestCase):
     """The guards reject nothing in today's bench manifests: both benches
     still translate, with every declared measurement present exactly once

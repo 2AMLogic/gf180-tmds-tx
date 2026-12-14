@@ -347,9 +347,10 @@ def _compose_body(
     """One request body for (bench, supply, rate): harness param/options,
     the single DUT include, the shared wrapper, the inlined bench fragment.
 
-    ``fragment`` is the bench's netlist text, read once per bench by the
-    caller so every supply/rate point of a bench is assembled from the same
-    stimulus text.
+    ``dut_rel`` is the include spelling the caller derived once per
+    generation. ``fragment`` is the bench's netlist text, read once per bench
+    by the caller so every supply/rate point of a bench is assembled from the
+    same stimulus text.
     """
     point = PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=vdd, rate_mbps=rate)
     lines = [
@@ -430,6 +431,11 @@ def generate_all() -> dict[Path, str]:
     The structural checks run at generation time too, so a regeneration that
     violates a ``klt pex`` contract fails loudly instead of committing a
     request #230 cannot use.
+
+    The schematic DUT and the body directory are resolved once here, before
+    the supply/rate loop: every body carries the one include spelling derived
+    from them, and the structural checker compares each body's own include
+    target against that same resolved DUT.
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -439,6 +445,9 @@ def generate_all() -> dict[Path, str]:
             "(klt extract --pins writes this order; the wrapper wires it "
             "positionally -- fix the DUT header, not the expectation)"
         )
+
+    dut_path = DUT_FILE.resolve()
+    dut_rel = Path(os.path.relpath(dut_path, BODIES_DIR.resolve())).as_posix()
 
     files: dict[Path, str] = {}
     for slug in BENCHES:
@@ -451,7 +460,6 @@ def generate_all() -> dict[Path, str]:
             for rate in tb.rates_mbps:
                 stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
                 body_rel = f"bodies/{stem}.spice"
-                dut_rel = os_rel(BODIES_DIR, DUT_FILE)
                 body = _compose_body(tb, vdd, rate, dut_rel, stem, fragment)
                 request = _build_request(tb, rate, measurements, body_rel)
                 files[REQUESTS_DIR / f"{stem}.json"] = (
@@ -459,20 +467,21 @@ def generate_all() -> dict[Path, str]:
                 )
                 files[BODIES_DIR / f"{stem}.spice"] = body
 
-    _structural_checks(files, pins)
+    _structural_checks(files, pins, dut_path)
     return files
 
 
-def os_rel(from_dir: Path, to_file: Path) -> str:
-    """A portable forward-slash relative path from ``from_dir`` to ``to_file``."""
-    return Path(os.path.relpath(to_file.resolve(), from_dir.resolve())).as_posix()
-
-
-def _structural_checks(files: dict[Path, str], pins: list[str]) -> None:
+def _structural_checks(
+    files: dict[Path, str], pins: list[str], dut_path: Path
+) -> None:
     """The ``klt pex`` body contract, asserted on the generated set.
 
+    ``dut_path`` is the once-resolved schematic DUT ``generate_all`` derived
+    the include spelling from.
+
     - exactly one ``.include``/``.inc`` line per body, naming the schematic
-      assembly DUT (resolved beside the body);
+      assembly DUT (each body's target is resolved beside the body and
+      compared against ``dut_path``);
     - the wrapper's ``xcore`` X line wires the assembly positionally in the
       DUT's declared pin order -- the same-count-permutation guard;
     - every request names its own body, which exists in the generated set.
@@ -491,7 +500,7 @@ def _structural_checks(files: dict[Path, str], pins: list[str]) -> None:
             )
         target = includes[0].split(None, 1)[1].strip().strip('"')
         resolved = (path.parent / target).resolve()
-        if resolved != DUT_FILE.resolve():
+        if resolved != dut_path:
             raise SystemExit(
                 f"{path.name}: include target {target} does not resolve to "
                 f"{DUT_FILE.name}"
