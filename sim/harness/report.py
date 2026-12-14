@@ -422,6 +422,8 @@ def build_record(
     statistical_convention: str = "",
     subset_reason: str = "",
     backend: str = "local",
+    *,
+    conformance: dict | None = None,
 ) -> dict:
     """Assemble the record dict from a grid's results and a prepared environment.
 
@@ -430,7 +432,17 @@ def build_record(
     command passes what the job collected in its receipt. Record
     construction never probes the host itself, so a record rebuilt on
     another machine cannot pick up that machine's PDK or identity.
+
+    ``conformance`` is a :func:`matrix_conformance` result the caller
+    already holds for ``tb`` and ``points``: the corner CLI passes the one
+    that admitted the run, so the record's ``matrix`` field is that
+    decision rather than a second check over the same points. Omitted, it
+    is calculated here for a caller that assembles a record without one --
+    the Spot ``record`` command, which rebuilds from collected results in a
+    separate process from the run that checked the grid.
     """
+    if conformance is None:
+        conformance = matrix_conformance(tb, points)
     verdict = evaluate_results(tb, results, expected_points=len(results))
 
     corners = []
@@ -467,7 +479,7 @@ def build_record(
         "supersedes": supersedes,
         "statistical_convention": statistical_convention,
         "subset_reason": subset_reason,
-        "matrix": matrix_conformance(tb, points),
+        "matrix": conformance,
         "testbench": tb.provenance(),
         "environment": env,
         "grid": {
