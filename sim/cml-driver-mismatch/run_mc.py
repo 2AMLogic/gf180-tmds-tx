@@ -431,8 +431,9 @@ def render_record(
     fragment_sha256: str,
     stored: dict,
     fleet_staging: list | None = None,
+    *,
+    overall_pass: bool,
 ) -> str:
-    overall_pass = all(cs.swing_pass and cs.vcm_pass for cs in stats)
     neg_ctrl_swing_fail = not _within(neg_ctrl.swing_dc, *_bounds_swing())
     neg_ctrl_vcm_fail = not _within(neg_ctrl.vcm_dc, *_bounds_vcm())
     neg_ctrl_fail = neg_ctrl_swing_fail or neg_ctrl_vcm_fail
@@ -691,6 +692,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    overall_pass = all(cs.swing_pass and cs.vcm_pass for cs in stats)
+
     dut_sha256 = hashlib.sha256(DUT_PATH.read_bytes()).hexdigest()
     fragment_sha256 = hashlib.sha256(FRAGMENT_PATH.read_bytes()).hexdigest()
 
@@ -737,10 +740,10 @@ def main(argv: list[str] | None = None) -> int:
         fragment_sha256=fragment_sha256,
         stored=stored,
         fleet_staging=fleet_staging,
+        overall_pass=overall_pass,
     )
     device_write_record(RECORDS_DIR, record_id, body)
 
-    overall_pass = all(cs.swing_pass and cs.vcm_pass for cs in stats)
     print(f"Record {record_id} written. Overall (real-design samples): {'PASS' if overall_pass else 'FAIL'}")
     print(f"Evidence stored: {stored['manifest']} (bytes via klt artifact; not committed)")
     return 0 if overall_pass else 1
