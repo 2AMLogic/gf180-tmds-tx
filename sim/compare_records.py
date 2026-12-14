@@ -129,31 +129,20 @@ def compare(
     rows: list[dict] = []
     for name in names:
         worst_abs = None
+        worst_rel = None
         for corner in common_corners:
             a = values_a[corner].get(name, float("nan"))
             b = values_b[corner].get(name, float("nan"))
             if a != a or b != b:
                 continue
             delta = b - a
+            rel = (delta / a * 100.0) if a else float("nan")
             if worst_abs is None or abs(delta) > abs(worst_abs["delta"]):
-                worst_abs = {
-                    "corner": corner,
-                    "a": a,
-                    "b": b,
-                    "delta": delta,
-                    "rel": (delta / a * 100.0) if a else float("nan"),
-                }
+                worst_abs = {"corner": corner, "a": a, "b": b, "delta": delta, "rel": rel}
+            if a and (worst_rel is None or abs(rel) > abs(worst_rel["rel"])):
+                worst_rel = {"corner": corner, "rel": rel}
         if worst_abs is None:
             continue
-        worst_rel = None
-        for corner in common_corners:
-            a = values_a[corner].get(name, float("nan"))
-            b = values_b[corner].get(name, float("nan"))
-            if a != a or b != b or not a:
-                continue
-            rel = (b - a) / a * 100.0
-            if worst_rel is None or abs(rel) > abs(worst_rel["rel"]):
-                worst_rel = {"corner": corner, "rel": rel}
         rows.append({"measurement": name, "abs": worst_abs, "rel": worst_rel})
 
     only_a = sorted(set(values_a) - set(values_b))
