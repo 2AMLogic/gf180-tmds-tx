@@ -886,7 +886,7 @@ def record_on_worker(
             "the job recorded no source commit (submit with --commit); the "
             "record would carry no provenance"
         )
-    now = report.git_provenance(REPO_ROOT)
+    now = report.git_identity(REPO_ROOT)
     if now["commit"] != source_commit:
         raise CampaignError(
             f"this checkout is at {now['commit'][:12]} but the campaign ran at "

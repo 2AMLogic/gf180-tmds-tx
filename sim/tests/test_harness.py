@@ -467,7 +467,8 @@ class MatrixConformanceSupplyRailTests(unittest.TestCase):
 
 
 class GitProvenanceTests(unittest.TestCase):
-    """Smoke coverage for ``report.git_provenance``/``working_tree_dirty``.
+    """Smoke coverage for ``report.git_provenance``/``git_identity``/
+    ``working_tree_dirty``.
 
     These wrap ``evidence_lint._git`` (issue #55's dedup target) and had no
     dedicated tests before that refactor; this locks in the pre-refactor
@@ -526,6 +527,24 @@ class GitProvenanceTests(unittest.TestCase):
         self.assertEqual(prov["short"], "unknown")
         self.assertEqual(prov["branch"], "unknown")
         self.assertFalse(prov["dirty"])
+
+    def test_git_identity_is_the_provenance_without_the_working_tree_scan(self):
+        expected_commit = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.root / "README.md").write_text("changed\n")
+        with mock.patch.object(report_mod, "working_tree_dirty") as scan:
+            identity = report_mod.git_identity(self.root)
+        scan.assert_not_called()
+        prov = report_mod.git_provenance(self.root)
+        self.assertEqual(identity, {key: prov[key] for key in ("commit", "short", "branch")})
+        self.assertEqual(identity["commit"], expected_commit)
+        self.assertTrue(prov["dirty"])
+
+    def test_git_identity_falls_back_to_unknown_outside_a_git_checkout(self):
+        outside = make_temp_dir(self)
+        self.assertEqual(
+            report_mod.git_identity(outside),
+            {"commit": "unknown", "short": "unknown", "branch": "unknown"},
+        )
 
 
 class ComposeDeckSaveLineTests(unittest.TestCase):

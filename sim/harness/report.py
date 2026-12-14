@@ -123,14 +123,25 @@ def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH
     return False
 
 
-def git_provenance(repo_root: Path) -> dict:
+def git_identity(repo_root: Path) -> dict:
+    """The checkout's HEAD ``commit`` (full and ``short``) and ``branch``, each
+    ``"unknown"`` when git cannot answer.
+
+    :func:`git_provenance` adds the working-tree check on top of this. A
+    caller that records a run made from a known commit and takes its dirty
+    flag from that commit -- the Spot campaign recorder -- reads this instead,
+    and never pays for a checkout-wide ``git status`` it would discard.
+    """
     commit = _run_git("rev-parse", "HEAD", cwd=repo_root)
     return {
         "commit": commit or "unknown",
         "short": (commit[:7] if commit else "unknown"),
         "branch": _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root) or "unknown",
-        "dirty": working_tree_dirty(repo_root),
     }
+
+
+def git_provenance(repo_root: Path) -> dict:
+    return {**git_identity(repo_root), "dirty": working_tree_dirty(repo_root)}
 
 
 def format_record_id(short_sha: str, when: _dt.datetime) -> str:
