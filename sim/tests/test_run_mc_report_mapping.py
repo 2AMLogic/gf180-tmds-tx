@@ -270,7 +270,8 @@ class RunAllGuardTests(_StubbedSweep, unittest.TestCase):
         failed["corners"][1]["status"] = "error"  # mc002 fails at each process corner
         self._stub(mc=failed)
         complete, jobs, engine, staging = self._run_all()
-        requests = self.run_calls
+        requests = self.run_calls.copy()
+        self.run_calls.clear()
         skipped, *rest = self._run_all(format_logs=False)
         self.assertEqual([s.status for s in skipped].count("error"), 5)
         self.assertEqual(len(skipped), len(complete))
