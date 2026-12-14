@@ -781,6 +781,30 @@ class RecordTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assert_nothing_written()
 
+    def test_record_refuses_missing_unexpected_and_empty_logs_before_storage(self):
+        collected = self.finished()
+        logs = collected / "files" / OUT_REL / "logs"
+        log = logs / f"{GRID[0]}.log"
+        extra = logs / "unexpected.log"
+
+        def assert_refused(message):
+            with patch.object(evidence_store, "store_run") as upload:
+                code, out = self.record(collected)
+                upload.assert_not_called()
+            self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+            self.assertIn(message, out)
+            self.assert_nothing_written()
+
+        inventory_error = "the collected logs are not one per grid point"
+        # An unexpected empty log must trigger the filename check first.
+        extra.touch()
+        assert_refused(inventory_error)
+        extra.unlink()
+        log.write_bytes(b"")
+        assert_refused("a collected log is empty")
+        log.unlink()
+        assert_refused(inventory_error)
+
     def test_rejects_inconsistent_shard_receipts_before_storage(self):
         collected = self.finished()
         run = collected / "run.json"
@@ -1664,6 +1688,16 @@ class ConsoleSummaryParityTests(CampaignCase):
             _, body = self._summary_block(stdout)
             self.assertEqual(body, expected_table)
             self.assertIn("results   :", stdout)
+
+    def test_spot_run_rejects_an_extra_log_even_when_no_logs_are_missing(self):
+        def grid_with_extra_log(*args, **kwargs):
+            (kwargs["log_dir"] / "unexpected.log").write_text("extra\n")
+            return self._fake_run_grid(*args, **kwargs)
+
+        self._swap(runner, run_grid=grid_with_extra_log)
+        code, stdout, stderr = self._run_spot()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
+        self.assertEqual(stderr.strip(), "MISSING LOGS: []")
 
     def test_spot_run_log_problems_outrank_a_failed_check(self):
         """The wrapper's missing/empty log checks keep their exit precedence

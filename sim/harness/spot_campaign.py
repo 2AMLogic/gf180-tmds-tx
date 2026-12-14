@@ -212,6 +212,20 @@ def _read_json(path: Path, what: str) -> dict:
     return doc
 
 
+def _log_inventory(
+    log_dir: Path, points: list[corners_mod.PvtPoint]
+) -> tuple[list[Path], list[str] | None]:
+    """Return sorted log paths and, on a mismatch, the missing names.
+
+    An exact match returns None for the missing names. Extra logs alone yield [].
+    """
+    logs = sorted(log_dir.glob("*.log"))
+    found = [log.name for log in logs]
+    expected = sorted(f"{point.corner_id}.log" for point in points)
+    missing = None if found == expected else sorted(set(expected) - set(found))
+    return logs, missing
+
+
 # ---- run: the job's entry point ---------------------------------------------
 
 
@@ -294,9 +308,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         raise CampaignError(str(exc)) from exc
     wall = time.monotonic() - wall_start
 
-    expected = sorted(f"{p.corner_id}.log" for p in points)
-    logs = sorted(log_dir.glob("*.log"))
-    found = [log.name for log in logs]
+    logs, missing = _log_inventory(log_dir, points)
     empty = [log.name for log in logs if log.stat().st_size == 0]
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -326,14 +338,14 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     verdict = report.evaluate_results(tb, results, expected_points=len(points))
     print()
     print(f"summary ({verdict['n_ok']}/{len(points)} points ok, {wall:.1f}s):")
-    if found != expected:
-        print(f"  MISSING LOGS: {sorted(set(expected) - set(found))}", file=sys.stderr)
+    if missing is not None:
+        print(f"  MISSING LOGS: {missing}", file=sys.stderr)
     if empty:
         print(f"  EMPTY LOGS (the store holds non-empty objects): {empty}", file=sys.stderr)
     for line in report.console_summary_lines(verdict["summary"], verdict["failures"]):
         print(line)
     print(f"results   : {out_dir / RESULTS_NAME}")
-    if found != expected or empty or verdict["status"] == "error":
+    if missing is not None or empty or verdict["status"] == "error":
         return EXIT_SIM_ERROR
     return EXIT_CHECK_FAILED if verdict["status"] == "fail" else EXIT_OK
 
@@ -936,8 +948,8 @@ def record_on_worker(
     except ValueError as exc:
         raise CampaignError(f"results.json: started_utc: {exc}") from exc
 
-    logs = sorted((files / LOGS_DIRNAME).glob("*.log"))
-    if [log.name for log in logs] != sorted(f"{p.corner_id}.log" for p in points):
+    logs, missing = _log_inventory(files / LOGS_DIRNAME, points)
+    if missing is not None:
         raise CampaignError(
             "the collected logs are not one per grid point under "
             f"{files / LOGS_DIRNAME}"
