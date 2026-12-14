@@ -73,6 +73,7 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -610,6 +611,35 @@ def _ensure_local_startup(workdir: Path) -> None:
     (workdir / ".spiceinit").write_text("\n".join(GF180_NGSPICE_INIT) + "\n")
 
 
+def _run_grid_points(
+    points: list[PvtPoint],
+    run_one: Callable[[PvtPoint], PointResult],
+    *,
+    jobs: int = 1,
+    on_result: Callable[[PointResult], object] | None = None,
+) -> list[PointResult]:
+    """Run ``run_one`` for every point; results come back in input order.
+
+    Shared by :func:`run_grid` and ``batch.run_grid``. Each point is
+    accounted for once, by its worker's return: serial points (``jobs <= 1``)
+    through a list comprehension, parallel points through ``pool.map``,
+    which yields in input order. ``on_result`` fires inside the worker that
+    finished the point, so with ``jobs > 1`` progress appears in completion
+    order (a later point that finishes first is reported at once) while the
+    returned list stays in grid order.
+    """
+    def _one(point: PvtPoint) -> PointResult:
+        result = run_one(point)
+        if on_result is not None:
+            on_result(result)
+        return result
+
+    if jobs <= 1:
+        return [_one(p) for p in points]
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(_one, points))
+
+
 def run_grid(
     tb: Testbench,
     pdk: Pdk,
@@ -622,23 +652,16 @@ def run_grid(
 ) -> list[PointResult]:
     """Run every PVT point; results come back in grid order regardless of jobs.
 
-    Each point is accounted for once, by its worker's return: serial points
-    through a list comprehension, parallel points through ``pool.map``,
-    which yields in input order -- the same collection as ``batch.run_grid``.
-    ``on_result`` fires inside the worker that finished the point, so with
-    ``jobs > 1`` progress appears in completion order (a later point that
-    finishes first is reported at once) while the returned list stays in
-    grid order.
+    Seeds the local work directory's ``.spiceinit`` before any point
+    launches, then delegates ordered worker collection and per-worker
+    ``on_result`` delivery to :func:`_run_grid_points`.
     """
     _ensure_local_startup(workdir)
-
-    def _one(point):
-        result = run_point(tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir)
-        if on_result is not None:
-            on_result(result)
-        return result
-
-    if jobs <= 1:
-        return [_one(p) for p in points]
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        return list(pool.map(_one, points))
+    return _run_grid_points(
+        points,
+        lambda point: run_point(
+            tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir
+        ),
+        jobs=jobs,
+        on_result=on_result,
+    )

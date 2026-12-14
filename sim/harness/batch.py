@@ -32,7 +32,6 @@ import os
 import re
 import subprocess
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .corners import PvtPoint
@@ -46,6 +45,7 @@ from .runner import (
     _param_lines,
     _pdk_include_lines,
     _rate_note,
+    _run_grid_points,
     _testbench_include_lines,
 )
 from .testbench import Testbench
@@ -553,21 +553,15 @@ def run_grid(
     """Submit every point; results come back in grid order."""
     _preflight(tb, points)
     jobs = max(1, min(jobs, MAX_IN_FLIGHT))
-
-    def _one(point):
-        result = run_point(
+    results = _run_grid_points(
+        points,
+        lambda point: run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt,
             stage_model_inputs=stage_model_inputs,
-        )
-        if on_result is not None:
-            on_result(result)
-        return result
-
-    if jobs == 1:
-        results = [_one(p) for p in points]
-    else:
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            results = list(pool.map(_one, points))
+        ),
+        jobs=jobs,
+        on_result=on_result,
+    )
     return assemble(points, results)
 
 
