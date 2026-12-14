@@ -1607,30 +1607,43 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         hashed bytes -- the default encoding, CRLF and CR read as LF -- while
         the digest covers the bytes as stored."""
         dut = self.tmp / "dut.spice"
-        fragment = "* fragment\r\n* °C\rV1 in 0 DC 1\n".encode()
-        dut_deck = ".subckt dut\r\n.ends\r\n".encode()
+        dut_deck = b".subckt dut\r\n.ends\r\n"
         tb = self._pvt_testbench("mixed", "")
         tb.dut = dut
-        tb.netlist.write_bytes(fragment)
         dut.write_bytes(dut_deck)
-        snapshot = report_mod.write_netlist_snapshot(tb, self.tmp / "mixed", self.RECORD_ID)
-        expected = (
-            f"* Frozen netlist snapshot for record {self.RECORD_ID}\n"
-            f"* source     : sim/mixed/testbench/frag.spice\n"
-            f"* sha256     : {hashlib.sha256(fragment).hexdigest()}\n"
-            "* This is a verbatim copy taken at record time. Do not edit.\n"
-            f"{self._read_text(fragment)}"
-            "\n"
-            "* ---------------------------------------------------------------\n"
-            f"* DUT netlist included by this testbench ({tb.dut_provenance_class})\n"
-            f"* source     : {tb.dut_path}\n"
-            f"* sha256     : {hashlib.sha256(dut_deck).hexdigest()}\n"
-            "* ---------------------------------------------------------------\n"
-            f"\n{self._read_text(dut_deck)}"
-        )
-        self.assertEqual(self._read_text(fragment), "* fragment\n* °C\nV1 in 0 DC 1\n")
-        self.assertEqual(self._read_text(dut_deck), ".subckt dut\n.ends\n")
-        self.assertEqual(snapshot.read_bytes(), self._text_bytes(expected))
+
+        for name, fragment in (
+            ("ascii", b"* fragment\r\n* C\rV1 in 0 DC 1\n"),
+            ("non-ascii", "* fragment\r\n* °C\rV1 in 0 DC 1\n".encode("utf-8")),
+        ):
+            with self.subTest(fixture=name):
+                tb.netlist.write_bytes(fragment)
+                experiment = self.tmp / name
+                dest = experiment / report_mod.SNAPSHOT_DIR / f"{self.RECORD_ID}.spice"
+                try:
+                    fragment_text = self._read_text(fragment)
+                except UnicodeDecodeError as reference_error:
+                    with self.assertRaises(UnicodeDecodeError) as error:
+                        report_mod.write_netlist_snapshot(tb, experiment, self.RECORD_ID)
+                    self.assertEqual(error.exception.args, reference_error.args)
+                    self.assertFalse(dest.exists())
+                    continue
+
+                snapshot = report_mod.write_netlist_snapshot(tb, experiment, self.RECORD_ID)
+                expected = (
+                    f"* Frozen netlist snapshot for record {self.RECORD_ID}\n"
+                    f"* source     : sim/mixed/testbench/frag.spice\n"
+                    f"* sha256     : {hashlib.sha256(fragment).hexdigest()}\n"
+                    "* This is a verbatim copy taken at record time. Do not edit.\n"
+                    f"{fragment_text}\n"
+                    "* ---------------------------------------------------------------\n"
+                    f"* DUT netlist included by this testbench ({tb.dut_provenance_class})\n"
+                    f"* source     : {tb.dut_path}\n"
+                    f"* sha256     : {hashlib.sha256(dut_deck).hexdigest()}\n"
+                    "* ---------------------------------------------------------------\n"
+                    f"\n{self._read_text(dut_deck)}"
+                )
+                self.assertEqual(snapshot.read_bytes(), self._text_bytes(expected))
 
     def test_pvt_record_bytes_are_the_rendered_markdown(self):
         record = self._record(self._pvt_testbench("exp", "* fragment\n"), 1.0)
