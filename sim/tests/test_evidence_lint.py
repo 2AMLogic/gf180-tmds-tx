@@ -17,6 +17,7 @@ inherited behaviour, not the adaptation.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import sys
@@ -103,6 +104,35 @@ def write_experiment(
         log.write_text("* log\n")
         paths.append(f"sim/{slug}/corners/{record_id}/{name}")
     return paths
+
+
+@contextlib.contextmanager
+def count_record_reads(root: Path):
+    """Tally how often the lint reads each ``records/<record-id>.md``.
+
+    Wraps ``Path.read_text`` for the duration of the ``with`` block and
+    yields a ``record-id -> read count`` mapping, complete once the block
+    exits. Only files under ``root`` that the lint itself treats as a record
+    are counted, whether or not the read succeeds.
+    """
+    root = root.resolve()
+    counts: dict = {}
+    read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args, **kwargs):
+        try:
+            rel = self.resolve().relative_to(root).as_posix()
+        except ValueError:
+            pass
+        else:
+            match = evidence_lint.EVIDENCE_PATH_RE.match(rel)
+            if match and match.group("kind") == evidence_lint.RECORDS_DIR:
+                record_id = match.group("rest")[: -len(evidence_lint.RECORD_SUFFIX)]
+                counts[record_id] = counts.get(record_id, 0) + 1
+        return read_text(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "read_text", counting_read_text):
+        yield counts
 
 
 class CornerIdGrammarTests(unittest.TestCase):
@@ -321,6 +351,66 @@ class RecordCheckTests(unittest.TestCase):
         self.assertFalse(
             any("fewer than its Supersedes predecessor" in p for p in problems), problems
         )
+
+    def test_each_records_markdown_is_read_once_per_lint_pass(self):
+        """The supersession scan, the per-record checks and the predecessor
+        log lookup share one parse: no record file is read twice."""
+        oldest_id = "20260731-000000-0000000"
+        newest_id = "20260801-120000-abc1234"
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=oldest_id, logs=logs)
+        paths += write_experiment(
+            self.root,
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=oldest_id),
+            logs=logs,
+        )
+        paths += write_experiment(
+            self.root,
+            record_id=newest_id,
+            text=valid_record(newest_id, Supersedes=OLDER_ID),
+            logs=logs,
+        )
+        with count_record_reads(self.root) as reads:
+            self.assertEqual(self.check(paths), [])
+        self.assertEqual(reads, {oldest_id: 1, OLDER_ID: 1, newest_id: 1})
+
+    def test_an_unreadable_record_keeps_its_diagnostic_and_names_nothing(self):
+        """A record that cannot be read is reported once, where the per-record
+        checks emit it, and nothing else is learned from it: the record it
+        would have superseded stays a head, and a head that supersedes it is
+        held against no logs."""
+        oldest_id = "20260731-000000-0000000"
+        newest_id = "20260801-120000-abc1234"
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=oldest_id, logs=logs)
+        paths += write_experiment(
+            self.root,
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=oldest_id),
+            logs=logs[:4],
+        )
+        paths += write_experiment(
+            self.root, text=valid_record(RECORD_ID, Supersedes=OLDER_ID), logs=()
+        )
+        paths += write_experiment(
+            self.root,
+            record_id=newest_id,
+            text=valid_record(newest_id, Supersedes=RECORD_ID),
+            logs=logs[:2],
+        )
+        (self.root / "sim/output-voltage-tc/records" / f"{RECORD_ID}.md").write_bytes(
+            b"\xff\xfe not utf-8"
+        )
+        with count_record_reads(self.root) as reads:
+            problems = self.check(paths)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("holds 4 log(s), fewer than its Supersedes predecessor", problems[0])
+        self.assertTrue(
+            problems[1].startswith(f"sim/output-voltage-tc/records/{RECORD_ID}.md: unreadable: "),
+            problems,
+        )
+        self.assertEqual(reads, {oldest_id: 1, OLDER_ID: 1, RECORD_ID: 1, newest_id: 1})
 
     def test_non_evidence_paths_are_ignored(self):
         paths = write_experiment(self.root)
