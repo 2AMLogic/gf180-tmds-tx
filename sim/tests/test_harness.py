@@ -476,6 +476,7 @@ class GitProvenanceTests(unittest.TestCase):
 
     def setUp(self):
         self.root, self.git = init_git_repo(self)
+        self.git("config", "--local", "status.showUntrackedFiles", "normal")
         (self.root / "README.md").write_text("seed\n")
         # Pre-track the evidence directory itself (empty via .gitkeep) so a
         # later *new file inside it* is reported by git as an individual
