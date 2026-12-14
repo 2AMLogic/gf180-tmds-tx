@@ -440,7 +440,8 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
 - **The record** is the ordinary summary record — it cites the manifest in
   **Links** and carries the "Stored evidence" table — plus a `## Campaign`
   section naming the job, the image, the instance type, the script and the
-  source commit. Its **Netlist provenance** is clean: the job ran a tarball
+  source commit. Its environment is the job's own, as `run` collected it in
+  `results.json`. Its **Netlist provenance** is clean: the job ran a tarball
   of one commit, so the record is citable as a clean-tree result.
 - **The job envelope** (`records/<record-id>.job.json`) is built from
   allowlisted fields of the runner's `run.json`, the job's `status.json`, the

@@ -38,8 +38,10 @@ writes the record, the netlist snapshot and a public-safe job envelope
 (``records/<record-id>.job.json``) beside the record. The record's git
 provenance is the submitted commit (``RS_SOURCE_COMMIT``), never the job
 tree's HEAD: that HEAD is the runner's synthetic commit and says nothing
-about the source. The envelope is built from allowlisted fields only and is
-refused if it names a storage location, an ARN, a URL or an account id.
+about the source. Its environment is the one the job collected in
+``results.json`` -- the recorder never probes its own PDK or host for a run
+that happened elsewhere. The envelope is built from allowlisted fields only
+and is refused if it names a storage location, an ARN, a URL or an account id.
 
 Layout and rules: ``sim/README.md`` (``Spot campaigns``).
 """
@@ -50,14 +52,11 @@ import argparse
 import contextlib
 import datetime as _dt
 import fcntl
-import getpass
 import io
 import json
 import math
 import os
-import platform
 import re
-import socket
 import sys
 import tempfile
 import time
@@ -94,6 +93,15 @@ DEFAULT_OUT_ROOT = f"sim/.work/{SCRATCH_DIRNAME}"
 MAX_JOBS = 8
 IMAGE_MANIFEST = Path("/etc/eda-batch-image.json")
 ENTRY_POINT = "sim/run_spot_campaign.py"
+
+#: The receipt's runtime metadata that ``record`` takes as it finds it: a
+#: receipt without one leaves the field ``None`` in the record rather than
+#: filling it in from the submitting host.
+OPTIONAL_METADATA_KEYS = ("python", "platform", "host", "user")
+
+#: What the job's ``Pdk.provenance()`` wrote: a record's ``environment.pdk``
+#: is the receipt's own copy, so a receipt without it describes no PDK.
+PDK_PROVENANCE_KEYS = ("path", "variant", "open_pdks_version", "discovered_via")
 
 #: An envelope is committed to a public repository: it may name a job, an
 #: image and a commit, never where the job's bytes live or who pays for them.
@@ -193,13 +201,6 @@ def runner_identity() -> dict:
         ENV_RUNNER_MARKER: os.environ.get(ENV_RUNNER_MARKER, ""),
         ENV_SOURCE_COMMIT: os.environ.get(ENV_SOURCE_COMMIT, ""),
     }
-
-
-def _user() -> str:
-    try:
-        return getpass.getuser()
-    except Exception:
-        return "unknown"
 
 
 def _read_json(path: Path, what: str) -> dict:
@@ -302,7 +303,9 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         "schema_version": SCHEMA_VERSION,
         "kind": PAYLOAD_KIND,
         "experiment": tb.experiment,
-        "harness_version": HARNESS_VERSION,
+        # What this instance is running, for ``record`` to put in the
+        # record's environment on the submitting worker.
+        **report.runtime_metadata(),
         "started_utc": started.isoformat(timespec="seconds"),
         "wall_seconds": round(wall, 2),
         "jobs": workers,
@@ -310,10 +313,6 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         "timeout_s": timeout_s,
         "out": out_rel,
         "ngspice": ngspice,
-        "python": sys.version.split()[0],
-        "platform": platform.platform(),
-        "host": socket.gethostname(),
-        "user": _user(),
         "pdk": pdk.provenance(),
         "testbench": tb.provenance(),
         "points": [p.as_dict() for p in points],
@@ -359,6 +358,14 @@ def _require_payload(payload: dict, experiment: str) -> None:
     for key in ("started_utc", "wall_seconds", "ngspice", "pdk", "testbench", "points", "results", "runner"):
         if key not in payload:
             raise CampaignError(f"results.json lacks {key!r}")
+    pdk = payload["pdk"]
+    if not isinstance(pdk, dict):
+        pdk = {}
+    missing = [key for key in PDK_PROVENANCE_KEYS if key not in pdk]
+    if missing:
+        raise CampaignError(
+            "results.json's pdk lacks the PDK identity the job ran: " + ", ".join(missing)
+        )
 
 
 def _result_from(
@@ -951,19 +958,19 @@ def record_on_worker(
         else None
     )
     launch = _read_json(Path(start_record), "the job's launch record") if start_record else None
-    ran_pdk = payload["pdk"]
-    pdk = Pdk(
-        path=Path(ran_pdk["path"]),
-        variant=ran_pdk["variant"],
-        source=ran_pdk["discovered_via"],
-    )
     record = report.build_record(
         tb=tb,
-        pdk=pdk,
         points=points,
         results=results,
-        ngspice=payload["ngspice"],
-        repo_root=REPO_ROOT,
+        # The environment the job collected, not this host's: the job's PDK
+        # path is the instance's, and the recorder did not run the grid.
+        env={
+            "harness_version": HARNESS_VERSION,
+            **{key: payload.get(key) for key in OPTIONAL_METADATA_KEYS},
+            "ngspice": payload["ngspice"],
+            "pdk": payload["pdk"],
+            "git": git,
+        },
         record_id=record_id,
         started_utc=payload["started_utc"],
         wall_seconds=payload["wall_seconds"],
@@ -971,7 +978,6 @@ def record_on_worker(
         supersedes=supersedes,
         statistical_convention=statistical_convention,
         subset_reason="",
-        git=git,
     )
     expected_exit = EXIT_CHECK_FAILED if record["status"] == "fail" else EXIT_OK
     envelope = build_envelope(
@@ -987,13 +993,6 @@ def record_on_worker(
         price_per_hour=price_per_hour,
     )
 
-    record["environment"].update(
-        pdk=ran_pdk,
-        python=payload.get("python"),
-        platform=payload.get("platform"),
-        host=payload.get("host"),
-        user=payload.get("user"),
-    )
     record["campaign"] = {
         "kind": "repo-script",
         "job": envelope["job"],

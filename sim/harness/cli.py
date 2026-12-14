@@ -393,11 +393,9 @@ def run(args: argparse.Namespace) -> int:
 
     record = report.build_record(
         tb=tb,
-        pdk=pdk,
         points=points,
         results=results,
-        ngspice=ngspice,
-        repo_root=REPO_ROOT,
+        env=report.environment(pdk, ngspice, REPO_ROOT, git),
         record_id=record_id,
         started_utc=started.isoformat(timespec="seconds"),
         wall_seconds=wall,
@@ -405,7 +403,6 @@ def run(args: argparse.Namespace) -> int:
         supersedes=args.supersedes,
         statistical_convention=args.statistical_convention,
         subset_reason=subset_reason,
-        git=git,
         backend=args.backend,
     )
 
