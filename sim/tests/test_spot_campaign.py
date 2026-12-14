@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _harness_fixtures import fake_pdk, init_git_repo, load_testbench, make_point, run_cli  # noqa: E402
 from harness import (  # noqa: E402
+    HARNESS_VERSION,
     batch as batch_mod,
     cli as cli_mod,
     corners as corners_mod,
@@ -421,7 +422,17 @@ class RunTests(CampaignCase):
         self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
         self.assertTrue(all(r["status"] == "ok" for r in payload["results"]))
         self.assertEqual(payload["ngspice"], "ngspice-47-test")
-        self.assertEqual(payload["pdk"]["variant"], "gf180mcuD")
+        self.assertEqual(
+            payload["pdk"],
+            {
+                "path": str(self.root / "fake-pdk"),
+                "variant": "gf180mcuD",
+                "open_pdks_version": "unknown",
+                "discovered_via": "test fixture",
+            },
+        )
+        for key, value in report.runtime_metadata().items():
+            self.assertEqual(payload[key], value, key)
         self.assertEqual(payload["runner"][spot_campaign.ENV_SOURCE_COMMIT], self.head)
         self.assertEqual(payload["runner"][spot_campaign.ENV_SRC_SHA256], TARBALL_SHA)
         self.assertEqual(payload["image"]["pin_digest"], PIN_DIGEST)
@@ -630,6 +641,81 @@ class RecordTests(CampaignCase):
                 code, _ = self.record(collected, *extra)
                 self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assert_nothing_written()
+
+    def test_record_takes_its_environment_from_the_receipt(self):
+        """``record`` runs on the submitting worker, where the job's PDK path
+        is not: the record carries the runtime metadata the job collected
+        (a distinct host and PDK version, no optional user) and the verified
+        source commit, and no PDK is reconstructed and asked again."""
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        payload["host"] = "ip-10-0-0-23"
+        payload["pdk"]["open_pdks_version"] = "0f1e2d3c"
+        del payload["user"]
+        path.write_text(json.dumps(payload))
+
+        def refused(pdk):
+            raise AssertionError("Pdk.provenance() was called on the submitting worker")
+
+        with (
+            patch.object(Pdk, "provenance", refused),
+            patch.object(report, "write_record", wraps=report.write_record) as write,
+        ):
+            code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        env = write.call_args.args[0]["environment"]
+        self.assertEqual(env["host"], "ip-10-0-0-23")
+        self.assertIsNone(env["user"])
+        self.assertEqual(env["pdk"], payload["pdk"])
+        self.assertEqual(env["harness_version"], HARNESS_VERSION)
+        self.assertEqual(
+            env["git"],
+            {"commit": self.head, "short": self.head[:7], "branch": self.branch, "dirty": False},
+        )
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{self.record_id()}.md").read_text()
+        self.assertIn("open_pdks `0f1e2d3c`", text)
+        self.assertIn(f"- git: `{self.head}` on `{self.branch}` (clean)", text)
+        self.assertNotIn("dirty", text)
+
+    def test_record_refuses_a_receipt_without_the_pdk_identity(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        for key in ("path", "variant", "discovered_via"):
+            with self.subTest(key=key):
+                pdk = dict(payload["pdk"])
+                del pdk[key]
+                path.write_text(json.dumps({**payload, "pdk": pdk}))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assert_nothing_written()
+
+    def test_record_refuses_a_null_pdk_path(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        payload["pdk"]["path"] = None
+        path.write_text(json.dumps(payload))
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("pdk.path must be a string", out)
+        self.assert_nothing_written()
+
+    def test_record_accepts_a_receipt_without_an_open_pdks_version(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        del payload["pdk"]["open_pdks_version"]
+        path.write_text(json.dumps(payload))
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        record = self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md"
+        self.assertIn("open_pdks `None`", record.read_text())
+        self.assertIsNone(self.envelope(record_id)["campaign"]["open_pdks_version"])
 
     def test_record_refuses_a_checkout_that_is_not_the_commit_that_ran(self):
         collected = self.finished()
@@ -1128,15 +1214,17 @@ class DefaultGridTests(unittest.TestCase):
         ok = PointResult(point=point, status="ok", measurements={"vout": 1.0})
         return report.build_record(
             tb=tb,
-            pdk=fake_pdk(),
             points=[point],
             results=[ok],
-            ngspice="ngspice-47",
-            repo_root=SIM_DIR,
+            env=report.environment(
+                fake_pdk(),
+                "ngspice-47",
+                SIM_DIR,
+                {"commit": "861c7a8", "short": "861c7a8", "branch": "main", "dirty": False},
+            ),
             record_id="20260731-112754-861c7a8",
             started_utc="2026-07-31T11:27:54+00:00",
             wall_seconds=1.0,
-            git={"commit": "861c7a8", "short": "861c7a8", "branch": "main", "dirty": False},
         )
 
     def test_a_plain_record_renders_exactly_as_before(self):

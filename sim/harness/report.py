@@ -327,12 +327,14 @@ def models_staged_text(staged) -> str:
     return "unknown (the receipt omits the worker staging field)"
 
 
-def environment(pdk: Pdk, ngspice: str, repo_root: Path, git: dict | None = None) -> dict:
-    """Reproducibility provenance for the record.
+def runtime_metadata() -> dict:
+    """The host-probed half of a record's ``environment``.
 
-    ``git`` should be sampled *before* the run starts: the record must
-    describe the tree the netlist came from, not the tree after the run
-    wrote its evidence out of it.
+    Which harness, Python, platform, host and user produced a run. Sampled
+    where the run happens: the corner CLI and the Monte Carlo driver call
+    :func:`environment`, and the Spot ``run`` command writes it into
+    ``results.json`` for ``record`` to read back on the submitting worker,
+    which never probes its own host for a run that happened elsewhere.
     """
     try:
         user = getpass.getuser()
@@ -340,14 +342,26 @@ def environment(pdk: Pdk, ngspice: str, repo_root: Path, git: dict | None = None
         user = "unknown"
     return {
         "harness_version": HARNESS_VERSION,
-        "ngspice": ngspice,
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "host": socket.gethostname(),
         "user": user,
-        "pdk": pdk.provenance(),
-        "git": git if git is not None else git_provenance(repo_root),
     }
+
+
+def environment(pdk: Pdk, ngspice: str, repo_root: Path, git: dict | None = None) -> dict:
+    """Reproducibility provenance for the record.
+
+    This host's :func:`runtime_metadata`, the PDK and ngspice the run used,
+    and its git provenance. ``git`` should be sampled *before* the run
+    starts: the record must describe the tree the netlist came from, not the
+    tree after the run wrote its evidence out of it.
+    """
+    env = runtime_metadata()
+    env["ngspice"] = ngspice
+    env["pdk"] = pdk.provenance()
+    env["git"] = git if git is not None else git_provenance(repo_root)
+    return env
 
 
 def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
@@ -402,11 +416,9 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
 
 def build_record(
     tb: Testbench,
-    pdk: Pdk,
     points: list[PvtPoint],
     results: list[PointResult],
-    ngspice: str,
-    repo_root: Path,
+    env: dict,
     record_id: str,
     started_utc: str,
     wall_seconds: float,
@@ -414,9 +426,16 @@ def build_record(
     supersedes: str = "",
     statistical_convention: str = "",
     subset_reason: str = "",
-    git: dict | None = None,
     backend: str = "local",
 ) -> dict:
+    """Assemble the record dict from a grid's results and a prepared environment.
+
+    ``env`` is an :func:`environment` dict the caller sampled where the run
+    happened: the corner CLI probes its own host, the Spot ``record``
+    command passes what the job collected in its receipt. Record
+    construction never probes the host itself, so a record rebuilt on
+    another machine cannot pick up that machine's PDK or identity.
+    """
     verdict = evaluate_results(tb, results, expected_points=len(results))
 
     corners = []
@@ -434,7 +453,7 @@ def build_record(
 
     rates = sorted({p.rate_mbps for p in points if p.rate_mbps is not None})
 
-    env = environment(pdk, ngspice, repo_root, git)
+    env = dict(env)
     if backend != "local":
         # A batch-run record is told apart from a local one by its backend and
         # per-point job ids; `ngspice` is the version the runner reported.

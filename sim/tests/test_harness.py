@@ -1690,15 +1690,17 @@ class EvaluateResultsTests(unittest.TestCase):
                 results = self._results(*values)
                 record = report_mod.build_record(
                     tb=tb,
-                    pdk=fake_pdk(),
                     points=[r.point for r in results] + [make_point("ff", 125.0, 3.63)],
                     results=results,
-                    ngspice="ngspice-47",
-                    repo_root=make_temp_dir(self),
+                    env=report_mod.environment(
+                        fake_pdk(),
+                        "ngspice-47",
+                        make_temp_dir(self),
+                        {"commit": "x", "branch": "main", "dirty": False},
+                    ),
                     record_id="r",
                     started_utc="t",
                     wall_seconds=1.0,
-                    git={"commit": "x", "branch": "main", "dirty": False},
                 )
                 verdict = report_mod.evaluate_results(
                     tb, results, expected_points=len(results)
@@ -1710,6 +1712,45 @@ class EvaluateResultsTests(unittest.TestCase):
                 self.assertEqual(record["summary"], verdict["summary"])
                 self.assertEqual(record["checks"]["passed"], not verdict["failures"])
                 self.assertEqual(record["checks"]["failures"], verdict["failures"])
+
+    def test_build_record_publishes_the_environment_it_is_supplied(self):
+        """``env`` is used as given -- the caller sampled it where the run
+        happened -- and record construction probes no host of its own. A
+        batch run's job and staging fields land in the record's copy, not
+        in the caller's dict."""
+        tb = self._tb()
+        results = self._results(1.0, 1.0, 1.0)
+        env = {
+            **report_mod.runtime_metadata(),
+            "ngspice": "ngspice-47",
+            "pdk": fake_pdk().provenance(),
+            "git": {"commit": "x", "short": "x", "branch": "main", "dirty": False},
+        }
+        supplied = dict(env)
+
+        def refused(name):
+            return mock.patch.object(
+                report_mod, name, side_effect=AssertionError(f"{name}() probed the host")
+            )
+
+        with refused("environment"), refused("runtime_metadata"), refused("git_provenance"):
+            common = dict(
+                tb=tb, points=[r.point for r in results], results=results, env=env,
+                record_id="r", started_utc="t", wall_seconds=1.0,
+            )
+            local = report_mod.build_record(**common)
+            batch = report_mod.build_record(**common, backend="batch")
+        self.assertEqual(local["environment"], supplied)
+        self.assertEqual(
+            {key: value for key, value in batch["environment"].items() if key not in supplied},
+            {
+                "backend": "batch",
+                "batch_job_ids": {},
+                "models_staged": None,
+                "batch_models_staged": {},
+            },
+        )
+        self.assertEqual(env, supplied)
 
 
 def _write_manifest(bench: Path, manifest: dict) -> Path:
