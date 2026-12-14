@@ -10,10 +10,11 @@ record are committed. The record lists name, size and sha256 per object so it
 stays hand-checkable without the store.
 
 The writer fails closed: no broker configured, a ``klt`` without ``artifact
-put``, or an unreachable broker is an :class:`EvidenceStoreError`, and there is
-no option to commit the bytes instead. :func:`preflight` runs before the
-simulation so a misconfigured host does not burn a grid; a failure after the
-grid leaves the staged bytes in place and writes no manifest or record.
+put``, an unreachable broker, or a stage directory git would track is an
+:class:`EvidenceStoreError`, and there is no option to commit the bytes
+instead. :func:`preflight` runs before the simulation so a misconfigured host
+does not burn a grid; a failure after the grid leaves the staged bytes in
+place and writes no manifest or record.
 
 Stdlib only. Layout and rules: ``manifests/artifacts/README.md``.
 """
@@ -64,8 +65,13 @@ def entry_name(bench: str, run_id: str, filename: str) -> str:
     return f"{evidence_lint.stored_log_prefix(bench, run_id)}{filename}"
 
 
-def preflight(klt: str = "klt", env: dict | None = None) -> None:
-    """Raise :class:`EvidenceStoreError` unless bytes can be stored at all."""
+def preflight(repo_root: Path, klt: str = "klt", env: dict | None = None) -> None:
+    """Raise :class:`EvidenceStoreError` unless bytes can be stored at all.
+
+    Checks, in order: the broker is configured, ``klt artifact put`` is
+    available, and the configured :data:`STAGE_ROOT` is git-ignored under
+    ``repo_root`` so staged bytes can never be committed.
+    """
     env = os.environ if env is None else env
     if not env.get(ENV_BROKER):
         raise EvidenceStoreError(
@@ -87,15 +93,11 @@ def preflight(klt: str = "klt", env: dict | None = None) -> None:
         raise EvidenceStoreError(
             f"{klt!r} does not provide `artifact put` (upgrade klayout-tools)"
         )
-
-
-def require_ignored_stage(stage_root: Path, repo_root: Path) -> None:
-    """Refuse a stage directory git would track: staged bytes must never be committable."""
-    probe = stage_root / "probe"
-    result = _git(repo_root, "check-ignore", "-q", str(probe))
+    stage_probe = STAGE_ROOT / "probe"
+    result = _git(repo_root, "check-ignore", "-q", str(stage_probe))
     if result is None or result.returncode != 0:
         raise EvidenceStoreError(
-            f"stage directory {stage_root} is not git-ignored; staged evidence "
+            f"stage directory {STAGE_ROOT} is not git-ignored; staged evidence "
             "bytes must live under an ignored path (sim/.work/)"
         )
 
