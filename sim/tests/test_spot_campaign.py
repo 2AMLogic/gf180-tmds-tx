@@ -16,6 +16,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -1173,6 +1174,325 @@ class DefaultGridTests(unittest.TestCase):
         self.assertIn("(grid 9.5 s on 8 worker(s)); retries unknown", text)
         self.assertLess(text.index("## Campaign"), text.index("\n---\n"))
         self.assertIn("Written by `sim/run_spot_campaign.py record`.", text)
+
+
+class ConsoleSummaryParityTests(CampaignCase):
+    HEADER = f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
+
+    def setUp(self):
+        super().setUp()
+        self.measurements_for = None
+        self.skip_logs: set[str] = set()
+        self.empty_logs: set[str] = set()
+        self._swap(
+            cli_mod,
+            REPO_ROOT=self.root,
+            SIM_DIR=self.root / "sim",
+            WORK_DIR=self.root / "sim" / ".work",
+            find_pdk=self._fake_find_pdk,
+        )
+
+    def _fake_run_grid(
+        self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None
+    ):
+        self.grid_calls += 1
+        results = []
+        for point in points:
+            log = (log_dir or workdir) / f"{point.corner_id}.log"
+            deck = f"{point.corner_id}.spice"
+            if point.corner_id in self.fail_points:
+                if point.corner_id not in self.skip_logs:
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    log.write_text(
+                        ""
+                        if point.corner_id in self.empty_logs
+                        else f"* {tb.name} @ {point.corner_id}\nError: fixture failure\n"
+                    )
+                result = PointResult(
+                    point=point,
+                    status="failed",
+                    missing=list(tb.measure),
+                    deck=deck,
+                    log=log.name,
+                    message="Error: fixture failure",
+                )
+            else:
+                if self.measurements_for is not None:
+                    measurements = dict(self.measurements_for(point.corner_id, tb))
+                else:
+                    value = 3.0 if point.corner_id in self.out_of_spec else 1.0
+                    measurements = {name: value for name in tb.measure}
+                if point.corner_id not in self.skip_logs:
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    if point.corner_id in self.empty_logs:
+                        log.write_text("")
+                    else:
+                        lines = [f"* {tb.name} @ {point.corner_id}"] + [
+                            f"m_{name} = {val:e}" for name, val in measurements.items()
+                        ]
+                        log.write_text("\n".join(lines) + "\n")
+                result = PointResult(
+                    point=point,
+                    status="ok",
+                    measurements=measurements,
+                    seconds=0.01,
+                    deck=deck,
+                    log=log.name,
+                )
+            results.append(result)
+            if on_result is not None:
+                on_result(result)
+        return results
+
+    def _set_manifest(self, manifest: dict) -> None:
+        (self.root / "sim" / EXPERIMENT / "testbench" / "tb.json").write_text(
+            json.dumps(manifest)
+        )
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "update bench manifest")
+        self.head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.stage = self.write_stage()
+
+    def _capture(self, main_fn, argv, env=None) -> tuple[int, str, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code, stdout = run_cli(main_fn, argv, env)
+        return code, stdout, stderr.getvalue()
+
+    def _run_corner_cli(self, *extra: str) -> tuple[int, str, str]:
+        return self._capture(cli_mod.main, [EXPERIMENT, "--no-write", *extra])
+
+    def _run_spot(self, *extra: str) -> tuple[int, str, str]:
+        return self._capture(
+            spot_campaign.main, ["run", EXPERIMENT, *extra], self.runner_env()
+        )
+
+    def _run_record(self, collected: Path, *extra: str) -> tuple[int, str, str]:
+        return self._capture(
+            spot_campaign.main,
+            [
+                "record",
+                EXPERIMENT,
+                "--collected",
+                str(collected),
+                "--stage",
+                str(self.stage),
+                *extra,
+            ],
+        )
+
+    def _summary_block(self, stdout: str) -> tuple[str, list[str]]:
+        lines = stdout.splitlines()
+        indices = [i for i, line in enumerate(lines) if line.startswith("summary (")]
+        self.assertEqual(len(indices), 1, stdout)
+        start = indices[0]
+        body: list[str] = []
+        for line in lines[start + 1 :]:
+            if line == "" or line.startswith("results   :"):
+                break
+            body.append(line)
+        return lines[start], body
+
+    def test_passing_grid_matches_across_cli_quiet_spot_run_and_record(self):
+        expected_rows = [f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
+        with patch.object(
+            report, "console_summary_lines", wraps=report.console_summary_lines
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot()
+            rec_code, rec_out, rec_err = self._run_record(self.collected(0))
+
+        self.assertEqual(spy.call_count, 4)
+        self.assertEqual(cli_code, cli_mod.EXIT_OK, cli_out + cli_err)
+        self.assertEqual(quiet_code, cli_mod.EXIT_OK, quiet_out + quiet_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_OK, run_out + run_err)
+        self.assertEqual(rec_code, spot_campaign.EXIT_OK, rec_out + rec_err)
+        self.assertEqual(cli_err, "")
+        self.assertEqual(quiet_err, "")
+        self.assertEqual(run_err, "")
+        self.assertEqual(rec_err, "")
+
+        cli_heading, cli_body = self._summary_block(cli_out)
+        quiet_heading, quiet_body = self._summary_block(quiet_out)
+        run_heading, run_body = self._summary_block(run_out)
+        rec_heading, rec_body = self._summary_block(rec_out)
+
+        timed = re.compile(r"^summary \(27/27 points ok, \d+\.\ds\):$")
+        self.assertRegex(cli_heading, timed)
+        self.assertRegex(quiet_heading, timed)
+        self.assertRegex(run_heading, timed)
+        self.assertEqual(rec_heading, "summary (27/27 points ok):")
+
+        self.assertEqual(cli_body, [self.HEADER, *expected_rows])
+        self.assertEqual(quiet_body, cli_body)
+        self.assertEqual(run_body, cli_body)
+        self.assertEqual(rec_body, expected_rows)
+
+        self.assertIn("[  1/27]", cli_out)
+        self.assertNotIn("[  1/27]", quiet_out)
+        self.assertIn("evidence  : not recorded (--no-write)", quiet_out)
+        self.assertIn("status    : PASS", quiet_out)
+        self.assertIn(f"results   : {self.root / OUT_REL / spot_campaign.RESULTS_NAME}", run_out)
+        self.assertIn("status    : PASS", rec_out)
+
+    def test_failures_and_undefined_spread_match_across_cli_quiet_spot_run_and_record(self):
+        self._set_manifest(
+            {
+                **MANIFEST,
+                "measure": {"vout": "v(out)", "vdiff": "v(diff)"},
+                "checks": {
+                    "vout": {"min": 0.5, "max": 2.0, "max_spread_pct": 10.0},
+                    "vdiff": {"min_spread_pct": 5.0},
+                },
+            }
+        )
+
+        def measurements(corner_id: str, _tb) -> dict[str, float]:
+            if corner_id == GRID[0]:
+                return {"vout": 2.5, "vdiff": -1.0}
+            if corner_id == GRID[1]:
+                return {"vout": 0.25, "vdiff": 1.0}
+            if corner_id == GRID[2]:
+                return {"vout": 0.25, "vdiff": 0.0}
+            return {"vout": 1.0, "vdiff": 0.0}
+
+        self.measurements_for = measurements
+        expected_rows = [
+            f"  {'vout':<16}{'0.25':>16}{'2.5':>16}{'1':>16}{'225':>12}",
+            f"  {'vdiff':<16}{'-1':>16}{'1':>16}{'0':>16}{'n/a':>12}",
+            f"  CHECK FAIL vout max=2 got 2.5 at {GRID[0]}",
+            f"  CHECK FAIL vout min=0.5 got 0.25 at {GRID[1]}",
+            f"  CHECK FAIL vout min=0.5 got 0.25 at {GRID[2]}",
+            "  CHECK FAIL vout max_spread_pct=10 got 225 at grid",
+            "  CHECK FAIL vdiff min_spread_pct=5 got n/a at grid",
+        ]
+
+        with patch.object(
+            report, "console_summary_lines", wraps=report.console_summary_lines
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot()
+            rec_code, rec_out, rec_err = self._run_record(self.collected(1))
+
+        self.assertEqual(spy.call_count, 4)
+        self.assertEqual(cli_code, cli_mod.EXIT_CHECK_FAILED)
+        self.assertEqual(quiet_code, cli_mod.EXIT_CHECK_FAILED)
+        self.assertEqual(run_code, spot_campaign.EXIT_CHECK_FAILED)
+        self.assertEqual(rec_code, spot_campaign.EXIT_CHECK_FAILED)
+        self.assertEqual((cli_err, quiet_err, run_err, rec_err), ("", "", "", ""))
+
+        _, cli_body = self._summary_block(cli_out)
+        _, quiet_body = self._summary_block(quiet_out)
+        _, run_body = self._summary_block(run_out)
+        rec_heading, rec_body = self._summary_block(rec_out)
+
+        self.assertEqual(rec_heading, "summary (27/27 points ok):")
+        self.assertEqual(cli_body, [self.HEADER, *expected_rows])
+        self.assertEqual(quiet_body, cli_body)
+        self.assertEqual(run_body, cli_body)
+        self.assertEqual(rec_body, expected_rows)
+        self.assertIn("status    : FAIL", cli_out)
+        self.assertIn("status    : FAIL", rec_out)
+
+    def test_missing_data_matches_across_cli_quiet_and_spot_run(self):
+        self._set_manifest(
+            {
+                **MANIFEST,
+                "measure": {"vout": "v(out)", "vmissing": "v(missing)"},
+                "checks": {
+                    "vout": {"min": 0, "max": 2},
+                    "vmissing": {"max_spread_pct": 10.0},
+                },
+            }
+        )
+
+        with self.subTest(case="all_points_failed"):
+            self.fail_points = set(GRID)
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot(
+                "--out", "sim/.work/spot-campaign/all-failed"
+            )
+            expected = [
+                self.HEADER,
+                f"  {'vout':<16}{'no data':>16}",
+                f"  {'vmissing':<16}{'no data':>16}",
+                "  CHECK FAIL vmissing max_spread_pct=10 got n/a at grid",
+            ]
+            self.assertEqual(cli_code, cli_mod.EXIT_SIM_ERROR)
+            self.assertEqual(quiet_code, cli_mod.EXIT_SIM_ERROR)
+            self.assertEqual(run_code, spot_campaign.EXIT_SIM_ERROR)
+            self.assertEqual((cli_err, quiet_err, run_err), ("", "", ""))
+            cli_heading, cli_body = self._summary_block(cli_out)
+            _, quiet_body = self._summary_block(quiet_out)
+            run_heading, run_body = self._summary_block(run_out)
+            timed = re.compile(r"^summary \(0/27 points ok, \d+\.\ds\):$")
+            self.assertRegex(cli_heading, timed)
+            self.assertRegex(run_heading, timed)
+            self.assertEqual(cli_body, expected)
+            self.assertEqual(quiet_body, expected)
+            self.assertEqual(run_body, expected)
+
+        with self.subTest(case="missing_one_measurement_on_ok_points"):
+            self.fail_points = set()
+            self.measurements_for = lambda _cid, _tb: {"vout": 1.0}
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot(
+                "--out", "sim/.work/spot-campaign/one-missing"
+            )
+            expected = [
+                self.HEADER,
+                f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}",
+                f"  {'vmissing':<16}{'no data':>16}",
+                "  CHECK FAIL vmissing max_spread_pct=10 got n/a at grid",
+            ]
+            self.assertEqual(cli_code, cli_mod.EXIT_CHECK_FAILED)
+            self.assertEqual(quiet_code, cli_mod.EXIT_CHECK_FAILED)
+            self.assertEqual(run_code, spot_campaign.EXIT_CHECK_FAILED)
+            self.assertEqual((cli_err, quiet_err, run_err), ("", "", ""))
+            _, cli_body = self._summary_block(cli_out)
+            _, quiet_body = self._summary_block(quiet_out)
+            _, run_body = self._summary_block(run_out)
+            self.assertEqual(cli_body, expected)
+            self.assertEqual(quiet_body, expected)
+            self.assertEqual(run_body, expected)
+
+    def test_spot_run_preserves_missing_and_empty_log_warnings_on_stderr(self):
+        expected_table = [
+            self.HEADER,
+            f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}",
+        ]
+        with self.subTest(case="missing_log"):
+            self.skip_logs = {GRID[0]}
+            self.empty_logs = set()
+            code, stdout, stderr = self._run_spot(
+                "--out", "sim/.work/spot-campaign/missing-log"
+            )
+            self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR)
+            self.assertIn(f"  MISSING LOGS: ['{GRID[0]}.log']", stderr)
+            self.assertNotIn("MISSING LOGS", stdout)
+            _, body = self._summary_block(stdout)
+            self.assertEqual(body, expected_table)
+            self.assertIn("results   :", stdout)
+
+        with self.subTest(case="empty_log"):
+            self.skip_logs = set()
+            self.empty_logs = {GRID[-1]}
+            code, stdout, stderr = self._run_spot(
+                "--out", "sim/.work/spot-campaign/empty-log"
+            )
+            self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR)
+            self.assertIn(
+                f"  EMPTY LOGS (the store holds non-empty objects): ['{GRID[-1]}.log']",
+                stderr,
+            )
+            self.assertNotIn("EMPTY LOGS", stdout)
+            _, body = self._summary_block(stdout)
+            self.assertEqual(body, expected_table)
+            self.assertIn("results   :", stdout)
 
 
 if __name__ == "__main__":

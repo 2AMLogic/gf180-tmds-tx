@@ -476,6 +476,40 @@ def _fmt(value) -> str:
     return str(value)
 
 
+def console_summary_lines(
+    summary: dict[str, dict],
+    failures: list[dict],
+    *,
+    include_header: bool = True,
+) -> list[str]:
+    """Format console measurement summary rows and check-failure diagnostics.
+
+    Shared by ``sim/harness/cli.py`` and both ``sim/harness/spot_campaign.py``
+    commands (``run`` and ``record``). Callers keep their own count/timing
+    heading, stderr warnings, and trailing lines; ``include_header=False``
+    preserves Spot ``record``'s headerless output.
+    """
+    lines: list[str] = []
+    if include_header:
+        lines.append(
+            f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
+        )
+    for name, stats in summary.items():
+        if not stats.get("n"):
+            lines.append(f"  {name:<16}{'no data':>16}")
+            continue
+        lines.append(
+            f"  {name:<16}{_fmt(stats['min']):>16}{_fmt(stats['max']):>16}"
+            f"{_fmt(stats['mean']):>16}{_fmt(stats['spread_pct']):>12}"
+        )
+    for failure in failures:
+        lines.append(
+            f"  CHECK FAIL {failure['measurement']} {failure['kind']}="
+            f"{_fmt(failure['limit'])} got {_fmt(failure['value'])} at {failure['at']}"
+        )
+    return lines
+
+
 class RecordExists(RuntimeError):
     """Refused to overwrite an existing append-only record."""
 

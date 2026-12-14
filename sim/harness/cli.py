@@ -433,22 +433,8 @@ def run(args: argparse.Namespace) -> int:
 
     print()
     print(f"summary ({record['grid']['points_ok']}/{len(points)} points ok, {wall:.1f}s):")
-    header = f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
-    print(header)
-    for name, stats in record["summary"].items():
-        if not stats.get("n"):
-            print(f"  {name:<16}{'no data':>16}")
-            continue
-        print(
-            f"  {name:<16}{report._fmt(stats['min']):>16}{report._fmt(stats['max']):>16}"
-            f"{report._fmt(stats['mean']):>16}{report._fmt(stats['spread_pct']):>12}"
-        )
-
-    for failure in record["checks"]["failures"]:
-        print(
-            f"  CHECK FAIL {failure['measurement']} {failure['kind']}={report._fmt(failure['limit'])} "
-            f"got {report._fmt(failure['value'])} at {failure['at']}"
-        )
+    for line in report.console_summary_lines(record["summary"], record["checks"]["failures"]):
+        print(line)
 
     if not args.no_write:
         try:

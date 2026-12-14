@@ -1393,5 +1393,66 @@ class ManifestGridResolverTests(unittest.TestCase):
         self.assertIn("points    : 8", text)
 
 
+class ConsoleSummaryLinesTests(unittest.TestCase):
+    HEADER = f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
+
+    def test_formats_numeric_missing_undefined_spread_and_ordered_failures(self):
+        p_lo = make_point("ss", -40.0, 2.97)
+        p_hi = make_point("ff", 125.0, 3.63)
+        results = [
+            runner_mod.PointResult(
+                point=p_lo,
+                status="ok",
+                measurements={"vout": 0.5, "vdiff": -1.0, "ileak": 1.25e-6},
+            ),
+            runner_mod.PointResult(
+                point=p_hi,
+                status="ok",
+                measurements={"vout": 2.5, "vdiff": 1.0, "ileak": 2.5e-6},
+            ),
+        ]
+        summary = report_mod.summarize(results, ["vout", "vdiff", "missing_meas", "ileak"])
+        failures = report_mod.evaluate_checks(
+            {
+                "vout": {"min": 1.0, "max": 2.0, "max_spread_pct": 50.0},
+                "vdiff": {"min_spread_pct": 5.0},
+                "missing_meas": {"max_spread_pct": 10.0},
+            },
+            results,
+            summary,
+        )
+
+        expected_body = [
+            f"  {'vout':<16}{'0.5':>16}{'2.5':>16}{'1.5':>16}{'133.333':>12}",
+            f"  {'vdiff':<16}{'-1':>16}{'1':>16}{'0':>16}{'n/a':>12}",
+            f"  {'missing_meas':<16}{'no data':>16}",
+            f"  {'ileak':<16}{'1.250000e-06':>16}{'2.500000e-06':>16}{'1.875000e-06':>16}{'66.6667':>12}",
+            "  CHECK FAIL vout min=1 got 0.5 at ss_-40c_2.97v",
+            "  CHECK FAIL vout max=2 got 2.5 at ff_125c_3.63v",
+            "  CHECK FAIL vout max_spread_pct=50 got 133.333 at grid",
+            "  CHECK FAIL vdiff min_spread_pct=5 got n/a at grid",
+            "  CHECK FAIL missing_meas max_spread_pct=10 got n/a at grid",
+        ]
+
+        self.assertEqual(
+            report_mod.console_summary_lines(summary, failures),
+            [self.HEADER, *expected_body],
+        )
+        self.assertEqual(
+            report_mod.console_summary_lines(summary, failures, include_header=True),
+            [self.HEADER, *expected_body],
+        )
+        self.assertEqual(
+            report_mod.console_summary_lines(summary, failures, include_header=False),
+            expected_body,
+        )
+
+    def test_empty_summary_and_failures_with_and_without_header(self):
+        self.assertEqual(report_mod.console_summary_lines({}, []), [self.HEADER])
+        self.assertEqual(
+            report_mod.console_summary_lines({}, [], include_header=False), []
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
