@@ -1018,8 +1018,7 @@ def record_on_worker(
     }
     record["written_by"] = f"{ENTRY_POINT} record"
 
-    evidence_store.preflight()
-    evidence_store.require_ignored_stage(evidence_store.STAGE_ROOT, REPO_ROOT)
+    evidence_store.preflight(REPO_ROOT)
     # Prepare all four outputs under the ignored checkout directory. klt can
     # still read the source repository and commit from this working directory.
     evidence_store.STAGE_ROOT.mkdir(parents=True, exist_ok=True)

@@ -630,8 +630,7 @@ def main(argv: list[str] | None = None) -> int:
     # misconfigured host aborts in seconds instead of after the whole sweep.
     if not args.no_write:
         try:
-            evidence_store.preflight()
-            evidence_store.require_ignored_stage(evidence_store.STAGE_ROOT, REPO_ROOT)
+            evidence_store.preflight(REPO_ROOT)
         except evidence_store.EvidenceStoreError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 3
