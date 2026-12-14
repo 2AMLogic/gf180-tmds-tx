@@ -482,7 +482,9 @@ class RecordTests(CampaignCase):
 
     def test_record_stores_the_logs_and_writes_every_committed_artifact(self):
         """The recorder collects the local testbench provenance once, to
-        compare it with the receipt; the record cites that verified dict."""
+        compare it with the receipt; the record cites that verified dict. It
+        serializes the job envelope once: the public-safety scan checks that
+        text, and the published file is those bytes plus a newline."""
         collected = self.finished()
         receipt = json.loads(
             (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
@@ -495,6 +497,10 @@ class RecordTests(CampaignCase):
                 side_effect=tb_mod.Testbench.provenance,
             ) as provenance,
             patch.object(report, "write_record", wraps=report.write_record) as write,
+            patch.object(spot_campaign, "json", wraps=json) as serialized,
+            patch.object(
+                spot_campaign, "PUBLIC_SAFE_RE", wraps=spot_campaign.PUBLIC_SAFE_RE
+            ) as scan,
         ):
             code, _ = self.record(collected, "--ledger-record", str(self.write_ledger_record()))
         self.assertEqual(code, spot_campaign.EXIT_OK)
@@ -554,6 +560,10 @@ class RecordTests(CampaignCase):
         self.assertNotIn("instance_id", envelope)
         self.assertNotIn("availability_zone", envelope)
         self.assertIsNone(spot_campaign.PUBLIC_SAFE_RE.search(json.dumps(envelope)))
+        self.assertEqual(serialized.dumps.call_count, 1)
+        (checked,) = [call.args[0] for call in scan.search.call_args_list]
+        published = self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.job.json"
+        self.assertEqual(published.read_bytes(), (checked + "\n").encode("utf-8"))
 
         stage = evidence_store.stage_dir(EXPERIMENT, record_id)
         self.assertEqual(len(list(stage.glob("*.log"))), len(GRID))
