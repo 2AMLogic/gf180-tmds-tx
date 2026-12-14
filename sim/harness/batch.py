@@ -96,10 +96,16 @@ def _preflight_kinds(tb: Testbench, points: list[PvtPoint]) -> set[str]:
     line (the ``klt sim`` one-analysis-per-request contract), and all of
     them must agree on their kind -- one measurements rendering is shared
     across the grid.
+
+    A point's analysis is selected by its rate alone, so the default and
+    each distinct rate of the grid -- rateless points included -- are
+    parsed once each, in first-seen order, however many temperature,
+    process and supply points the grid repeats a rate over.
     """
+    rates: dict[float | None, None] = dict.fromkeys(p.rate_mbps for p in points)
     kinds = {
         _parse_analysis(tb, analyses)[0]
-        for analyses in [tb.analyses] + [tb.analyses_for_rate(p.rate_mbps) for p in points]
+        for analyses in [tb.analyses] + [tb.analyses_for_rate(rate) for rate in rates]
     }
     if len(kinds) > 1:
         raise BatchError(

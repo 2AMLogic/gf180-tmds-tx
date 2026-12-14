@@ -10,6 +10,7 @@ with a canned ``klt sim`` JSON envelope (or a failure) per point.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import stat
@@ -559,6 +560,95 @@ class DryRunPreflightTests(unittest.TestCase):
             seen_rates.add(point.rate_mbps)
         self.assertEqual(seen_rates, {742.5, 270.0})
         submit.assert_not_called()
+
+
+class GridPreflightParseTests(unittest.TestCase):
+    """Issue #584: the grid preflight parses the default analysis and each
+    distinct rate's analysis once, not once per point.
+
+    A point's analysis is selected by its rate alone (``analyses_for_rate``),
+    so every temperature, process and supply point of one rate repeated the
+    same parse. The validation set and its order stay the per-point
+    preflight's: the rates come from the grid in first-seen order, rateless
+    points included, and an override the grid does not select is never read.
+    ``SLOW_TRAN_LINE`` is a second per-rate window, valid for 270.0 Mbps and
+    distinct from the default line, so the parser's inputs tell the three
+    rates apart.
+    """
+
+    SLOW_TRAN_LINE = "tran 2e-12 20e-9 0 40e-12"
+
+    def parsed(
+        self, tb: tb_mod.Testbench, points: list[corners_mod.PvtPoint]
+    ) -> list[tuple[str, ...]]:
+        """Run the preflight on ``points``; the analysis lists the parser
+        was given, in call order."""
+        seen = []
+        parse = batch_mod._parse_analysis
+
+        def spy(bench, analyses):
+            seen.append(analyses)
+            return parse(bench, analyses)
+
+        with mock.patch.object(batch_mod, "_parse_analysis", spy):
+            batch_mod._preflight(tb, points)
+        return seen
+
+    def mixed_kind_tb(self) -> tb_mod.Testbench:
+        """The per-rate fixture with 742.5 Mbps mapped to an ``op`` line.
+
+        No manifest can declare it: ``validate_transient`` insists every
+        per-rate window is a ``tran`` line. So it is derived in memory.
+        """
+        return dataclasses.replace(per_rate_testbench(self), analyses_by_rate={742.5: "op"})
+
+    def test_each_distinct_rate_is_parsed_once_in_first_seen_order(self):
+        tb = per_rate_testbench(
+            self, analyses_by_rate={"742.5": SHORT_TRAN_LINE, "270.0": self.SLOW_TRAN_LINE}
+        )
+        grid = [
+            make_point(temp_c=temp, rate_mbps=rate)
+            for temp in (-40.0, 27.0, 125.0)
+            for rate in (742.5, None, 270.0)
+        ]
+        self.assertEqual(
+            self.parsed(tb, grid),
+            [tb.analyses, (SHORT_TRAN_LINE,), tb.analyses, (self.SLOW_TRAN_LINE,)],
+        )
+
+    def test_committed_eye_mask_grid_parses_the_default_and_each_rate(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        grid = _bench_grid(tb)
+        rates = dict.fromkeys(p.rate_mbps for p in grid)
+        self.assertGreater(len(grid), len(rates))
+        self.assertEqual(
+            self.parsed(tb, grid), [tb.analyses] + [tb.analyses_for_rate(r) for r in rates]
+        )
+
+    def test_empty_grid_parses_the_default_once(self):
+        tb = per_rate_testbench(self)
+        self.assertEqual(self.parsed(tb, []), [tb.analyses])
+        self.assertEqual(batch_mod._preflight_kinds(tb, []), {"tran"})
+
+    def test_selected_mixed_kind_override_is_refused_by_preview_and_submission(self):
+        tb = self.mixed_kind_tb()
+        grid = [make_point(rate_mbps=742.5), make_point(rate_mbps=270.0)]
+        with self.assertRaises(batch_mod.BatchError) as caught:
+            batch_mod.dry_run_text(tb, fake_pdk(), grid)
+        self.assertIn("must run one analysis kind across all its points", str(caught.exception))
+        self.assertIn("got ['op', 'tran']", str(caught.exception))
+        with mock.patch.object(batch_mod, "run_point") as submit:
+            self.assertRaises(
+                batch_mod.BatchError, batch_mod.run_grid, tb, fake_pdk(), grid, make_temp_dir(self)
+            )
+        submit.assert_not_called()
+
+    def test_override_outside_the_selected_grid_is_never_parsed(self):
+        tb = self.mixed_kind_tb()
+        grid = [make_point(temp_c=temp, rate_mbps=270.0) for temp in (-40.0, 27.0, 125.0)]
+        grid.append(make_point())
+        self.assertEqual(self.parsed(tb, grid), [tb.analyses] * 3)
+        self.assertEqual(batch_mod._preflight_kinds(tb, grid), {"tran"})
 
 
 def _deck_shared_lines(deck: str) -> list[str]:
