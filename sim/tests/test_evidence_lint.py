@@ -183,6 +183,20 @@ def count_rate_suffix_inspections():
         yield rate_re.match
 
 
+@contextlib.contextmanager
+def count_experiment_builds():
+    """Tally how often the lint builds an ``Experiment`` bucket.
+
+    Wraps ``evidence_lint.Experiment`` for the duration of the ``with``
+    block and yields the wrapped class: its ``call_count`` is complete
+    once the block exits.
+    """
+    with mock.patch.object(
+        evidence_lint, "Experiment", wraps=evidence_lint.Experiment
+    ) as experiment:
+        yield experiment
+
+
 class CornerIdGrammarTests(unittest.TestCase):
     def test_every_corner_id_in_the_committed_corpus_parses(self):
         for corner_id in CORPUS_CORNER_IDS:
@@ -476,6 +490,17 @@ class RecordCheckTests(unittest.TestCase):
         with count_rate_suffix_inspections() as suffix_rule:
             self.assertEqual(self.check(paths), [])
         self.assertEqual(suffix_rule.call_count, 2)
+
+    def test_each_experiment_is_built_once_per_lint_pass(self):
+        """Every evidence path under one ``sim/<slug>/`` lands in the one
+        ``Experiment`` built when that slug first appears: the bucket is
+        not built and discarded again for each path that follows it."""
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=RECORD_ID, logs=logs)
+        paths += write_experiment(self.root, record_id=OLDER_ID, logs=logs, slug="leakage")
+        with count_experiment_builds() as build:
+            self.assertEqual(self.check(paths), [])
+        self.assertEqual(build.call_count, 2)
 
     def test_an_unreadable_record_keeps_its_diagnostic_and_names_nothing(self):
         """A record that cannot be read is reported once, where the per-record

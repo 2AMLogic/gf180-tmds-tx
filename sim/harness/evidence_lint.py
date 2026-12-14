@@ -374,9 +374,10 @@ def collect_experiments(paths) -> dict:
         match = EVIDENCE_PATH_RE.match(path)
         if not match:
             continue
-        experiment = experiments.setdefault(
-            match.group("slug"), Experiment(match.group("slug"))
-        )
+        slug = match.group("slug")
+        experiment = experiments.get(slug)
+        if experiment is None:
+            experiment = experiments[slug] = Experiment(slug)
         kind, rest = match.group("kind"), match.group("rest")
         if kind == RECORDS_DIR:
             if "/" in rest:
