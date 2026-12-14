@@ -15,6 +15,12 @@ selected.
 
 ### 2026-12-14
 
+- **PR #574**: refactor: reuse the PEX request stem in SPICE headers
+- **PR #572**: refactor(sim): track both record delta maxima in one corner scan
+- **PR #568**: refactor(sim): render batch job lines from the point rows
+- **Issue #573** (closed): Use one name for each generated PEX request and body
+- **Issue #570** (closed): Calculate both record delta maxima in one corner scan
+- **Issue #564** (closed): Render batch PVT provenance from the recorded point rows
 - **PR #567**: refactor(sim): reuse supply_points for matrix conformance rails
 - **PR #566**: refactor(sim): read each evidence record once per lint pass
 - **PR #561**: refactor(sim): pass the prepared environment into build_record
@@ -359,4 +365,3 @@ selected.
 - **PR #221**: feat(layout): draw VDD-side pd2nw clamp and Nwell tap on the pad-ring DVDD strap
 - **Issue #210** (closed): Pad-ring assembly: DVDD ring strap is unlabelled dead metal, so VDD cannot be a proven supply (T1 item 11 analog unmet)
 - **PR #218**: Bump Repo Skills 0.19.5 -> 0.24.1
-
