@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -36,16 +37,30 @@ sys.path.insert(0, str(SIM_DIR))
 from harness.evidence_lint import RECORD_ID_RE as _RECORD_ID_RE  # noqa: E402
 from harness.report import _fmt  # noqa: E402
 
+Results = tuple[list[str], dict[str, dict[str, float]], dict[str, str]]
+
 
 class RecordError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class Record:
+    """One record file -- its path, for diagnostics, and its text, read once."""
+
+    path: Path
+    text: str
+
+
+def load_record(path: Path) -> Record:
+    return Record(path=path, text=path.read_text())
 
 
 def _cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def parse_results(path: Path) -> tuple[list[str], dict[str, dict[str, float]], dict[str, str]]:
+def parse_results(record: Record) -> Results:
     """Return (measurement names, {corner-id: {name: value}}, {corner-id: verdict}).
 
     The per-corner table is the one whose header row starts with
@@ -57,7 +72,7 @@ def parse_results(path: Path) -> tuple[list[str], dict[str, dict[str, float]], d
     verdicts: dict[str, str] = {}
     in_table = False
 
-    for line in path.read_text().splitlines():
+    for line in record.text.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             # A markdown table is contiguous: the first non-row line ends it.
@@ -89,7 +104,7 @@ def parse_results(path: Path) -> tuple[list[str], dict[str, dict[str, float]], d
             verdicts[corner] = row[len(names)]
 
     if not names or not values:
-        raise RecordError(f"{path}: no per-corner result table found")
+        raise RecordError(f"{record.path}: no per-corner result table found")
     return names, values, verdicts
 
 
@@ -102,18 +117,18 @@ def record_path(experiment: str, record_id: str) -> Path:
     return path
 
 
-def provenance(path: Path) -> str:
-    match = re.search(r"^- \*\*Netlist provenance\*\*: (.+)$", path.read_text(), re.M)
+def provenance(record: Record) -> str:
+    match = re.search(r"^- \*\*Netlist provenance\*\*: (.+)$", record.text, re.M)
     if not match:
         return "(unstated)"
     return match.group(1).split("—")[0].strip()
 
 
 def compare(
-    baseline: Path, candidate: Path, wanted: list[str] | None = None
+    baseline: Results, candidate: Results, wanted: list[str] | None = None
 ) -> tuple[list[dict], list[str], list[str]]:
-    names_a, values_a, verdicts_a = parse_results(baseline)
-    names_b, values_b, verdicts_b = parse_results(candidate)
+    names_a, values_a, verdicts_a = baseline
+    names_b, values_b, verdicts_b = candidate
 
     common_corners = sorted(set(values_a) & set(values_b))
     if not common_corners:
@@ -161,16 +176,16 @@ def render(
     experiment: str,
     baseline_id: str,
     candidate_id: str,
-    baseline: Path,
-    candidate: Path,
+    baseline_provenance: str,
+    candidate_provenance: str,
     unmatched: list[str],
     verdict_diffs: list[str],
 ) -> str:
     out = [
         f"# {experiment}: {baseline_id} -> {candidate_id}",
         "",
-        f"- baseline  `{baseline_id}` — netlist provenance: {provenance(baseline)}",
-        f"- candidate `{candidate_id}` — netlist provenance: {provenance(candidate)}",
+        f"- baseline  `{baseline_id}` — netlist provenance: {baseline_provenance}",
+        f"- candidate `{candidate_id}` — netlist provenance: {candidate_provenance}",
         "",
         "Worst per-corner delta (candidate − baseline) over the corners both",
         "records share.",
@@ -211,9 +226,13 @@ def main(argv: list[str] | None = None) -> int:
 
     wanted = [m.strip() for m in args.measurements.split(",") if m.strip()]
     try:
-        baseline = record_path(args.experiment, args.baseline)
-        candidate = record_path(args.experiment, args.candidate)
-        rows, unmatched, verdict_diffs = compare(baseline, candidate, wanted or None)
+        baseline_path = record_path(args.experiment, args.baseline)
+        candidate_path = record_path(args.experiment, args.candidate)
+        baseline = load_record(baseline_path)
+        baseline_results = parse_results(baseline)
+        candidate = load_record(candidate_path)
+        candidate_results = parse_results(candidate)
+        rows, unmatched, verdict_diffs = compare(baseline_results, candidate_results, wanted or None)
     except RecordError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -224,8 +243,8 @@ def main(argv: list[str] | None = None) -> int:
             args.experiment,
             args.baseline,
             args.candidate,
-            baseline,
-            candidate,
+            provenance(baseline),
+            provenance(candidate),
             unmatched,
             verdict_diffs,
         )

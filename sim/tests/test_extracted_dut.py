@@ -41,9 +41,11 @@ from _dut_netlist import (  # noqa: E402
     _X_RE,
     _cards,
     assert_check_mode_passes,
+    assert_crlf_source_hashes_its_raw_bytes,
     assert_folded_widths_match_lvs_ref,
     assert_fresh_regeneration,
     assert_junction_geometry_present,
+    assert_source_hash_names_the_bytes_translated,
     assert_terminals_and_params_preserved,
     assert_wrapper_pin_order,
     fold_mos_widths,
@@ -68,6 +70,12 @@ class RegenerationTests(unittest.TestCase):
 
     def test_check_mode_agrees(self):
         assert_check_mode_passes(self, gen)
+
+    def test_source_hash_names_the_bytes_translated(self):
+        assert_source_hash_names_the_bytes_translated(self, gen, EXTRACTED)
+
+    def test_crlf_source_hashes_its_raw_bytes(self):
+        assert_crlf_source_hashes_its_raw_bytes(self, gen, EXTRACTED)
 
     def test_unknown_device_class_is_an_error(self):
         text = EXTRACTED.read_text().replace(" nfet L=0.5U", " pfet L=0.5U", 1)

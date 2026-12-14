@@ -212,6 +212,20 @@ def _read_json(path: Path, what: str) -> dict:
     return doc
 
 
+def _log_inventory(
+    log_dir: Path, points: list[corners_mod.PvtPoint]
+) -> tuple[list[Path], list[str] | None]:
+    """Return sorted log paths and, on a mismatch, the missing names.
+
+    An exact match returns None for the missing names. Extra logs alone yield [].
+    """
+    logs = sorted(log_dir.glob("*.log"))
+    found = [log.name for log in logs]
+    expected = sorted(f"{point.corner_id}.log" for point in points)
+    missing = None if found == expected else sorted(set(expected) - set(found))
+    return logs, missing
+
+
 # ---- run: the job's entry point ---------------------------------------------
 
 
@@ -294,9 +308,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         raise CampaignError(str(exc)) from exc
     wall = time.monotonic() - wall_start
 
-    expected = sorted(f"{p.corner_id}.log" for p in points)
-    logs = sorted(log_dir.glob("*.log"))
-    found = [log.name for log in logs]
+    logs, missing = _log_inventory(log_dir, points)
     empty = [log.name for log in logs if log.stat().st_size == 0]
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -326,14 +338,14 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     verdict = report.evaluate_results(tb, results, expected_points=len(points))
     print()
     print(f"summary ({verdict['n_ok']}/{len(points)} points ok, {wall:.1f}s):")
-    if found != expected:
-        print(f"  MISSING LOGS: {sorted(set(expected) - set(found))}", file=sys.stderr)
+    if missing is not None:
+        print(f"  MISSING LOGS: {missing}", file=sys.stderr)
     if empty:
         print(f"  EMPTY LOGS (the store holds non-empty objects): {empty}", file=sys.stderr)
     for line in report.console_summary_lines(verdict["summary"], verdict["failures"]):
         print(line)
     print(f"results   : {out_dir / RESULTS_NAME}")
-    if found != expected or empty or verdict["status"] == "error":
+    if missing is not None or empty or verdict["status"] == "error":
         return EXIT_SIM_ERROR
     return EXIT_CHECK_FAILED if verdict["status"] == "fail" else EXIT_OK
 
@@ -669,8 +681,9 @@ def build_envelope(
     expected_exit: int,
     start_record: dict | None = None,
     price_per_hour: float | None = None,
-) -> dict:
-    """The public-safe job envelope of one recorded campaign.
+) -> tuple[dict, str]:
+    """The public-safe job envelope of one recorded campaign, and the JSON
+    text it is published as.
 
     Allowlisted fields of the runner's ``run.json``, the job's ``status.json``
     and the submitter's ``group.json``, plus the identity the job was staged
@@ -678,6 +691,11 @@ def build_envelope(
     has closed the job, its completion record (wall clock and estimated
     cost). The collected shard must be the staged job: the source tarball
     sha256 and the commit agree across all three, or nothing is built.
+
+    Returns ``(envelope, text)``. ``text`` is the envelope under the strict
+    encoding (sorted keys, no nonfinite numbers) that the public-safety scan
+    checked. The caller writes it as the published file, plus a trailing
+    newline, so the scan and the file always read the same text.
     """
     run = _read_json(collected / "run.json", "the runner's run.json")
     status = _read_json(collected / "status.json", "the job's status.json")
@@ -772,7 +790,7 @@ def build_envelope(
             "the job envelope names a storage location, an ARN, a URL or a "
             "12-digit account id; refusing to write it"
         )
-    return envelope
+    return envelope, text
 
 
 def _campaign_record_id(
@@ -886,7 +904,7 @@ def record_on_worker(
             "the job recorded no source commit (submit with --commit); the "
             "record would carry no provenance"
         )
-    now = report.git_provenance(REPO_ROOT)
+    now = report.git_identity(REPO_ROOT)
     if now["commit"] != source_commit:
         raise CampaignError(
             f"this checkout is at {now['commit'][:12]} but the campaign ran at "
@@ -930,8 +948,8 @@ def record_on_worker(
     except ValueError as exc:
         raise CampaignError(f"results.json: started_utc: {exc}") from exc
 
-    logs = sorted((files / LOGS_DIRNAME).glob("*.log"))
-    if [log.name for log in logs] != sorted(f"{p.corner_id}.log" for p in points):
+    logs, missing = _log_inventory(files / LOGS_DIRNAME, points)
+    if missing is not None:
         raise CampaignError(
             "the collected logs are not one per grid point under "
             f"{files / LOGS_DIRNAME}"
@@ -979,9 +997,10 @@ def record_on_worker(
         supersedes=supersedes,
         statistical_convention=statistical_convention,
         subset_reason="",
+        testbench_provenance=local,
     )
     expected_exit = EXIT_CHECK_FAILED if record["status"] == "fail" else EXIT_OK
-    envelope = build_envelope(
+    envelope, envelope_text = build_envelope(
         payload,
         collected,
         job,
@@ -1027,9 +1046,7 @@ def record_on_worker(
         prepared_experiment = prepared / experiment_dir.relative_to(REPO_ROOT)
         envelope_path = prepared / envelope_rel
         envelope_path.parent.mkdir(parents=True, exist_ok=True)
-        envelope_path.write_text(
-            json.dumps(envelope, indent=1, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
-        )
+        envelope_path.write_text(envelope_text + "\n", encoding="utf-8")
         snapshot = report.write_netlist_snapshot(tb, prepared_experiment, record_id)
         stored = _store_logs(experiment, record_id, logs, results, prepared)
         record["stored_evidence"] = stored

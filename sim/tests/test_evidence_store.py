@@ -10,8 +10,10 @@ No PDK, ngspice, klt or broker required: a fake ``klt`` stands in for
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -24,11 +26,12 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness_fixtures import init_git_repo, load_run_mc  # noqa: E402
+from _harness_fixtures import init_git_repo, load_run_mc, run_cli  # noqa: E402
 from harness import evidence_lint, evidence_store, pdk as pdk_mod, report as report_mod  # noqa: E402
 from test_evidence_lint import (  # noqa: E402
     OLDER_ID,
     RECORD_ID,
+    count_manifest_reads,
     count_record_reads,
     valid_record,
     write_experiment,
@@ -254,16 +257,35 @@ class ManifestBackedLintTests(StoreCase):
     def test_an_undersized_successor_of_a_manifest_backed_predecessor_is_rejected(self):
         """The chain-head rule counts a predecessor's stored logs: a head
         with fewer committed logs than the manifest its **Supersedes**
-        predecessor cites fails, and the predecessor's Markdown is read once
-        for the whole pass."""
+        predecessor cites fails, and each file of the predecessor's that the
+        pass needs -- its Markdown and its manifest -- is read once."""
         self.successor_chain(head_logs=("tt_27c_3.30v.log",))
-        with count_record_reads(self.root) as reads:
+        manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
+        with (
+            count_record_reads(self.root) as reads,
+            count_manifest_reads(self.root) as manifest_reads,
+        ):
             problems = [str(p) for p in self.lint_experiment("bench")]
         self.assertTrue(
             any("holds 1 log(s), fewer than its Supersedes predecessor" in p for p in problems),
             problems,
         )
         self.assertEqual(reads, {RECORD_ID: 1, OLDER_ID: 1})
+        self.assertEqual(manifest_reads, {manifest: 1})
+
+    def test_a_predecessors_manifest_diagnostics_are_reported_once_at_its_own_check(self):
+        """The head sorts before its predecessor, so the count runs on a
+        manifest result the predecessor's own check has not reported yet:
+        that result's diagnostics still surface exactly once, under the
+        record citing the manifest, and the head is held against no logs."""
+        self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
+        manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
+        (self.root / manifest).write_text("{}")
+        with count_manifest_reads(self.root) as manifest_reads:
+            problems = self.lint_experiment("bench")
+        self.assertEqual(manifest_reads, {manifest: 1})
+        self.assertEqual([p.path for p in problems], [manifest], [str(p) for p in problems])
+        self.assertIn("unreadable stored-evidence manifest", str(problems[0]))
 
     def test_a_successor_with_as_many_logs_as_a_manifest_backed_predecessor_passes(self):
         self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
@@ -301,6 +323,20 @@ class ManifestBackedLintTests(StoreCase):
         problems = [str(p) for p in self.lint(text)]
         self.assertTrue(any("Operating point" in p and "742.5" in p for p in problems), problems)
 
+    def test_a_malformed_rate_bearing_manifest_name_lends_no_rate(self):
+        """The committed-log rule holds for manifest entry names: a name that
+        fails the grammar is reported once, under the manifest, for that
+        alone -- its trailing rate is not collected, so the record is not
+        also held to declare an Operating point."""
+        (self.stage / "tt_27c_3.30v.log").unlink()
+        (self.stage / "ss_-40c_2.97v.log").unlink()
+        (self.stage / "tt_27c_nominal_742p5mbps.log").write_text("eye\n")
+        rel = self.store()["manifest"]
+        problems = self.lint(self.record_citing(rel))
+        self.assertEqual(len(problems), 1, [str(p) for p in problems])
+        self.assertEqual(problems[0].path, rel)
+        self.assertIn("supply field 'nominal'", str(problems[0]))
+
     def test_committed_logs_alongside_manifest_are_rejected(self):
         rel = self.store()["manifest"]
         problems = [
@@ -324,8 +360,11 @@ class RunMcEvidencePathTests(StoreCase):
     under test: staged flat into ``evidence_store.stage_dir`` through the
     shared #317-filtered writer, stored with ``store_run`` before anything
     is committed, cited from the record's **Links** field, nothing written
-    under ``--no-write``, preflight aborting before the sweep, and a broker
-    failure leaving no record, no manifest and no snapshot."""
+    under ``--no-write`` and no git provenance asked for there (#623; a
+    written record reads one pre-run snapshot), preflight aborting before
+    the sweep, and a broker failure leaving no record, no manifest and no
+    snapshot. The overall verdict of the record-writing path is one flag
+    (#583) behind the record, the stdout line and the exit status."""
 
     BENCH = "cml-driver-mismatch"
     FAKE_STAGED = None  # worker-reported models_staged the fake fleet returns
@@ -360,6 +399,7 @@ class RunMcEvidencePathTests(StoreCase):
             ),
         )
         self.sweep_calls = 0
+        self.format_logs_requested = []
         self._swap(self.run_mc, run_all=self._fake_run_all)
         bin_dir = self.root / "bin"
         bin_dir.mkdir(exist_ok=True)
@@ -377,11 +417,17 @@ class RunMcEvidencePathTests(StoreCase):
         for name, value in attrs.items():
             setattr(obj, name, value)
 
-    def _fake_run_all(self, pdk, workdir, n_samples, base_seed, stage_model_inputs=False):
+    def _fake_run_all(
+        self, pdk, workdir, n_samples, base_seed, stage_model_inputs=False, *, format_logs=True
+    ):
         """Stand-in for ``run_mc.run_all`` (the `klt sim` submit): the same
         Sample set it returns -- N Monte Carlo samples per process corner, one
-        nominal per corner, one negative control -- with canned values."""
+        nominal per corner, one negative control -- with canned values, and
+        the same logs: every successful sample's when ``format_logs`` is
+        asked for, none otherwise (issue #598). Each call's ``format_logs``
+        is recorded in ``format_logs_requested``."""
         self.sweep_calls += 1
+        self.format_logs_requested.append(format_logs)
         rc = self.run_mc
         tt = rc.CORNERS["tt"]
 
@@ -391,7 +437,7 @@ class RunMcEvidencePathTests(StoreCase):
                 corner=corner, label=label, seed=base_seed, sw_stat_mismatch=sw,
                 par_pair=rc.PAR_PAIR_NOMINAL, par_tail=par_tail,
                 par_mirror=rc.PAR_MIRROR_NOMINAL, status="ok",
-                swing_dc=swing, vcm_dc=vcm, log=self.FAKE_LOG,
+                swing_dc=swing, vcm_dc=vcm, log=self.FAKE_LOG if format_logs else "",
             )
 
         samples = []
@@ -512,10 +558,52 @@ class RunMcEvidencePathTests(StoreCase):
         )
 
     def test_no_write_runs_the_sweep_and_writes_nothing(self):
-        rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
+        """``--no-write`` produces neither a record id nor a record body, the
+        two readers of the git provenance lookup, so a debug run asks git
+        for nothing (issue #623)."""
+        with mock.patch.object(
+            self.run_mc, "git_provenance", wraps=self.run_mc.git_provenance
+        ) as lookup:
+            rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
         self.assertEqual(rc, 0)
         self.assertGreater(self.sweep_calls, 0)
         self._assert_nothing_written()
+        self.assertEqual(lookup.call_count, 0, "a --no-write run looked up git provenance")
+
+    def test_a_written_record_reads_one_git_snapshot_taken_before_the_sweep(self):
+        """The record path keeps its pre-run snapshot: one lookup, taken
+        before the sweep starts, read by the record id and the record body."""
+        snapshot = {"commit": "c" * 40, "short": "abc1234", "branch": "test", "dirty": False}
+        lookups_at_sweep = []
+        fake_run_all = self.run_mc.run_all
+
+        def run_all(*args, **kwargs):
+            lookups_at_sweep.append(lookup.call_count)
+            return fake_run_all(*args, **kwargs)
+
+        self._swap(self.run_mc, run_all=run_all)
+        with mock.patch.object(self.run_mc, "git_provenance", return_value=snapshot) as lookup:
+            rc, _ = run_cli(self.run_mc.main, ["--n-samples", "2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(lookups_at_sweep, [1])
+        self.assertEqual(lookup.call_count, 1)
+        record_id = self._record_id()
+        self.assertTrue(record_id.endswith("-abc1234"), record_id)
+        text = (self.root / "sim" / self.BENCH / "records" / f"{record_id}.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f"- git: `{'c' * 40}` on `test` (clean)\n", text)
+
+    def test_the_cli_asks_run_all_for_logs_only_when_it_writes_evidence(self):
+        """Issue #598: ``--no-write`` reads a failed sample's entry and
+        nothing else, so it asks ``run_all`` for no successful sample's log;
+        the record path stores every sample's log, so it asks for all of
+        them."""
+        rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
+        self.assertEqual(rc, 0)
+        rc = self.run_mc.main(["--n-samples", "2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.format_logs_requested, [False, True])
 
     def test_unset_broker_aborts_before_the_sweep(self):
         del os.environ[evidence_store.ENV_BROKER]
@@ -536,6 +624,89 @@ class RunMcEvidencePathTests(StoreCase):
         self.assertEqual(len(record_ids), 1, record_ids)
         stage = self._stage(record_ids[0])
         self.assertEqual(len(list(stage.glob("*.log"))), 16)
+
+    # -- the overall verdict --------------------------------------------
+
+    def _sweep_with_one_sample_out_of_window(self, metric, value):
+        """A ``run_all`` stand-in for the canned sweep with its first
+        real-design sample (``tt_mc001``) forced out of the DR-0002 window on
+        ``metric`` alone; the negative control keeps its canned failing
+        point."""
+
+        def fake(*args, **kwargs):
+            samples, job_ids, engine, staging = self._fake_run_all(*args, **kwargs)
+            setattr(samples[0], metric, value)
+            return samples, job_ids, engine, staging
+
+        return fake
+
+    def _records(self) -> list[Path]:
+        return sorted((self.root / "sim" / self.BENCH / "records").glob("*.md"))
+
+    def test_record_and_exit_status_follow_one_overall_flag(self):
+        """Issue #583: ``main`` computes the overall verdict once, after the
+        ``--no-write`` return, and hands it to ``render_record`` as a
+        required keyword: the record's Markdown verdict, the stdout line and
+        the exit status are that one flag. One real-design sample is out of
+        window per failing case: swing alone, then common mode alone."""
+        parameter = inspect.signature(self.run_mc.render_record).parameters["overall_pass"]
+        self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertIs(parameter.default, inspect.Parameter.empty)
+
+        for metric, value, code, verdict in (
+            (None, None, 0, "PASS"),
+            ("swing_dc", 0.3, 1, "FAIL"),
+            ("vcm_dc", 3.4, 1, "FAIL"),
+        ):
+            with self.subTest(metric=metric, verdict=verdict):
+                fake = self._fake_run_all
+                if metric is not None:
+                    fake = self._sweep_with_one_sample_out_of_window(metric, value)
+                self._swap(self.run_mc, run_all=fake)
+                with mock.patch.object(
+                    self.run_mc, "render_record", wraps=self.run_mc.render_record
+                ) as render:
+                    rc, out = run_cli(self.run_mc.main, ["--n-samples", "2"])
+                self.assertEqual(rc, code, out)
+                self.assertEqual(render.call_count, 1)
+                self.assertIs(render.call_args.kwargs["overall_pass"], verdict == "PASS")
+                body = self._records()[-1].read_text(encoding="utf-8")
+                self.assertEqual(
+                    re.findall(r"\*\*Overall \(real-design samples only\): (\w+)\*\*", body),
+                    [verdict],
+                )
+                self.assertIn(f"Overall (real-design samples): {verdict}\n", out)
+
+    def test_a_passing_negative_control_is_rejected_before_the_record(self):
+        """The renderer's own negative-control assertion stays independent of
+        the overall flag: a control point inside the window aborts the run
+        instead of writing a record around a vacuous check."""
+
+        def fake(*args, **kwargs):
+            samples, job_ids, engine, staging = self._fake_run_all(*args, **kwargs)
+            samples[-1].swing_dc, samples[-1].vcm_dc = 0.5, 3.0
+            return samples, job_ids, engine, staging
+
+        self._swap(self.run_mc, run_all=fake)
+        with self.assertRaisesRegex(AssertionError, "negative control did not fail"):
+            run_cli(self.run_mc.main, ["--n-samples", "2"])
+        self.assertEqual(self._records(), [])
+
+    def test_no_write_keeps_its_output_and_zero_exit_on_a_failed_verdict(self):
+        """``--no-write`` prints the per-corner grades and exits 0 whatever
+        they say: the overall flag is computed on the record-writing path
+        only."""
+        self._swap(
+            self.run_mc,
+            run_all=self._sweep_with_one_sample_out_of_window("swing_dc", 0.3),
+        )
+        rc, out = run_cli(self.run_mc.main, ["--n-samples", "2", "--no-write"])
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "tt: swing 0.3000-0.5000 V (FAIL), vcm 3.0000-3.0000 V (PASS)\n", out
+        )
+        self.assertNotIn("Overall", out)
+        self._assert_nothing_written()
 
 
 class AppendOnlyManifestTests(StoreCase):
