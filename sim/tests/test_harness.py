@@ -2472,6 +2472,32 @@ class EvaluateResultsTests(unittest.TestCase):
         )
         self.assertEqual(env, supplied)
 
+    def test_build_record_publishes_the_testbench_provenance_it_is_supplied(self):
+        """``testbench_provenance`` is used as given -- the Spot ``record``
+        command passes the dict it compared with the receipt -- and record
+        construction then collects none of its own. Omitted, the record
+        collects the testbench's, as the corner CLI's does."""
+        tb = self._tb()
+        results = self._results(1.0, 1.0, 1.0)
+        collected = tb.provenance()
+        supplied = {**collected, "netlist_sha256": "0" * 64}
+        common = dict(
+            tb=tb, points=[r.point for r in results], results=results,
+            env=report_mod.environment(
+                fake_pdk(), "ngspice-47", make_temp_dir(self),
+                {"commit": "x", "branch": "main", "dirty": False},
+            ),
+            record_id="r", started_utc="t", wall_seconds=1.0,
+        )
+        with mock.patch.object(
+            tb_mod.Testbench,
+            "provenance",
+            side_effect=AssertionError("Testbench.provenance() collected a second time"),
+        ):
+            record = report_mod.build_record(**common, testbench_provenance=supplied)
+        self.assertEqual(record["testbench"], supplied)
+        self.assertEqual(report_mod.build_record(**common)["testbench"], collected)
+
 
 def _write_manifest(bench: Path, manifest: dict) -> Path:
     """Write ``manifest`` and its netlist fragment into ``bench``; return the

@@ -421,6 +421,8 @@ def build_record(
     statistical_convention: str = "",
     subset_reason: str = "",
     backend: str = "local",
+    *,
+    testbench_provenance: dict | None = None,
 ) -> dict:
     """Assemble the record dict from a grid's results and a prepared environment.
 
@@ -429,6 +431,12 @@ def build_record(
     command passes what the job collected in its receipt. Record
     construction never probes the host itself, so a record rebuilt on
     another machine cannot pick up that machine's PDK or identity.
+
+    ``testbench_provenance`` is a :meth:`Testbench.provenance` dict the
+    caller already collected: the Spot ``record`` command passes the one it
+    compared with the receipt, so the record cites the hashes the receipt
+    was checked against. A caller that omits it -- the corner CLI -- gets
+    the testbench's own, read and hashed here.
     """
     verdict = evaluate_results(tb, results, expected_points=len(results))
 
@@ -467,7 +475,7 @@ def build_record(
         "statistical_convention": statistical_convention,
         "subset_reason": subset_reason,
         "matrix": matrix_conformance(tb, points),
-        "testbench": tb.provenance(),
+        "testbench": testbench_provenance if testbench_provenance is not None else tb.provenance(),
         "environment": env,
         "grid": {
             "corners": corners,
