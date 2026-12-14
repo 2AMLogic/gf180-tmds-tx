@@ -141,12 +141,7 @@ def default_grid(tb: Testbench) -> list[corners_mod.PvtPoint]:
     """The testbench's own mandated matrix: its corners, temperatures, supply
     rails and, when it declares them, rates -- the grid ``run_corners.py``
     runs for it with no axis override."""
-    corner_list = corners_mod.resolve_corners(list(tb.corners))
-    supplies = corners_mod.supply_points(tb.nominal_supply_v, tb.supply_tolerance)
-    rates = list(tb.rates_mbps) or None
-    return corners_mod.build_grid(
-        corner_list, list(tb.temperatures_c), supplies, rates
-    )
+    return list(corners_mod.resolve_grid(tb).points)
 
 
 def pinned_pdk() -> Pdk:

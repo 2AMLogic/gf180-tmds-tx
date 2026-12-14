@@ -49,7 +49,12 @@ grammar is unchanged from the source harness in that case.
 from __future__ import annotations
 
 import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .testbench import Testbench
 
 # Default PVT axes. CLAUDE.md mandates these on every recorded result.
 DEFAULT_TEMPERATURES_C: tuple[float, ...] = (-40.0, 27.0, 125.0)
@@ -271,3 +276,66 @@ def build_grid(
         )
     ]
     return points
+
+
+@dataclass(frozen=True)
+class ResolvedGrid:
+    """Resolved manifest-plus-override PVT (x rate) axes and ordered points."""
+
+    corners: tuple[Corner, ...]
+    temperatures_c: tuple[float, ...]
+    nominal_supply_v: float
+    supply_tolerance: float
+    supplies: tuple[float, ...]
+    rates_mbps: tuple[float, ...] | None
+    points: tuple[PvtPoint, ...]
+
+
+def resolve_grid(
+    tb: Testbench,
+    *,
+    corners: Sequence[str] | None = None,
+    corner_set: str | None = None,
+    temperatures_c: Sequence[float] | None = None,
+    nominal_supply_v: float | None = None,
+    supply_tolerance: float | None = None,
+    rates_mbps: Sequence[float] | None = None,
+) -> ResolvedGrid:
+    """Resolve a testbench manifest's PVT (x rate) axes with optional overrides.
+
+    Shared by ``cli.run`` and ``spot_campaign.default_grid`` so both runners
+    interpret manifest defaults identically and build the same stable Cartesian
+    grid via :func:`build_grid`.
+    """
+    corner_names = (
+        list(corners)
+        if corners
+        else ([corner_set] if corner_set else list(tb.corners))
+    )
+    resolved_corners = resolve_corners(corner_names)
+    resolved_temps = [
+        float(t)
+        for t in (tb.temperatures_c if temperatures_c is None else temperatures_c)
+    ]
+    nominal = float(
+        tb.nominal_supply_v if nominal_supply_v is None else nominal_supply_v
+    )
+    tolerance = float(
+        tb.supply_tolerance if supply_tolerance is None else supply_tolerance
+    )
+    supplies = supply_points(nominal, tolerance)
+    resolved_rates: list[float] | None
+    if rates_mbps is not None:
+        resolved_rates = [float(r) for r in rates_mbps]
+    else:
+        resolved_rates = [float(r) for r in tb.rates_mbps] or None
+    points = build_grid(resolved_corners, resolved_temps, supplies, resolved_rates)
+    return ResolvedGrid(
+        corners=tuple(resolved_corners),
+        temperatures_c=tuple(resolved_temps),
+        nominal_supply_v=nominal,
+        supply_tolerance=tolerance,
+        supplies=tuple(supplies),
+        rates_mbps=(None if resolved_rates is None else tuple(resolved_rates)),
+        points=tuple(points),
+    )
