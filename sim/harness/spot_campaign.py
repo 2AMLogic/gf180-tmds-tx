@@ -349,20 +349,8 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         print(f"  EMPTY LOGS (the store holds non-empty objects): {empty}", file=sys.stderr)
     summary = report.summarize(results, list(tb.measure))
     failures = report.evaluate_checks(tb.checks, results, summary)
-    print(f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}")
-    for name, stats in summary.items():
-        if not stats.get("n"):
-            print(f"  {name:<16}{'no data':>16}")
-            continue
-        print(
-            f"  {name:<16}{report._fmt(stats['min']):>16}{report._fmt(stats['max']):>16}"
-            f"{report._fmt(stats['mean']):>16}{report._fmt(stats['spread_pct']):>12}"
-        )
-    for failure in failures:
-        print(
-            f"  CHECK FAIL {failure['measurement']} {failure['kind']}="
-            f"{report._fmt(failure['limit'])} got {report._fmt(failure['value'])} at {failure['at']}"
-        )
+    for line in report.console_summary_lines(summary, failures):
+        print(line)
     print(f"results   : {out_dir / RESULTS_NAME}")
     if found != expected or empty or n_ok != len(points):
         return EXIT_SIM_ERROR
@@ -1070,19 +1058,10 @@ def record_on_worker(
 
     print()
     print(f"summary ({record['grid']['points_ok']}/{len(points)} points ok):")
-    for name, stats in record["summary"].items():
-        if not stats.get("n"):
-            print(f"  {name:<16}{'no data':>16}")
-            continue
-        print(
-            f"  {name:<16}{report._fmt(stats['min']):>16}{report._fmt(stats['max']):>16}"
-            f"{report._fmt(stats['mean']):>16}{report._fmt(stats['spread_pct']):>12}"
-        )
-    for failure in record["checks"]["failures"]:
-        print(
-            f"  CHECK FAIL {failure['measurement']} {failure['kind']}="
-            f"{report._fmt(failure['limit'])} got {report._fmt(failure['value'])} at {failure['at']}"
-        )
+    for line in report.console_summary_lines(
+        record["summary"], record["checks"]["failures"], include_header=False
+    ):
+        print(line)
     print()
     print(f"record    : {REPO_ROOT / record_path.relative_to(prepared)}")
     print(f"snapshot  : {REPO_ROOT / snapshot.relative_to(prepared)}")
