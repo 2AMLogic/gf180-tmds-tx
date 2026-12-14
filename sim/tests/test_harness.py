@@ -1716,8 +1716,8 @@ class EvaluateResultsTests(unittest.TestCase):
     def test_build_record_publishes_the_environment_it_is_supplied(self):
         """``env`` is used as given -- the caller sampled it where the run
         happened -- and record construction probes no host of its own. A
-        batch run's job and staging fields land in the record's copy, not
-        in the caller's dict."""
+        batch run's backend and staging summary land in the record's copy,
+        not in the caller's dict."""
         tb = self._tb()
         results = self._results(1.0, 1.0, 1.0)
         env = {
@@ -1743,12 +1743,7 @@ class EvaluateResultsTests(unittest.TestCase):
         self.assertEqual(local["environment"], supplied)
         self.assertEqual(
             {key: value for key, value in batch["environment"].items() if key not in supplied},
-            {
-                "backend": "batch",
-                "batch_job_ids": {},
-                "models_staged": None,
-                "batch_models_staged": {},
-            },
+            {"backend": "batch", "models_staged": None},
         )
         self.assertEqual(env, supplied)
 

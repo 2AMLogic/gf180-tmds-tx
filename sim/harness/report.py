@@ -458,13 +458,9 @@ def build_record(
         # A batch-run record is told apart from a local one by its backend and
         # per-point job ids; `ngspice` is the version the runner reported.
         env["backend"] = backend
-        env["batch_job_ids"] = {r.point.corner_id: r.job_id for r in results if r.job_id}
         # What the worker *reported* about its model inputs -- separate from
         # env["pdk"], which is the local PDK the request was built against.
         env["models_staged"] = _models_staged_summary(results)
-        env["batch_models_staged"] = {
-            r.point.corner_id: r.models_staged for r in results if r.job_id
-        }
 
     return {
         "record_id": record_id,
@@ -829,6 +825,27 @@ def campaign_lines(campaign: dict) -> list[str]:
     ]
 
 
+def _batch_job_lines(record: dict) -> list[str]:
+    """One ``batch job`` line per point that names a job, in grid order.
+
+    The worker provenance is read from the point rows, the record's own copy
+    of it (``corner_id``, ``batch_job_id``, ``models_staged``); a point whose
+    report named no job gets no line. Under a ``mixed`` grid each line
+    carries that point's worker-reported staging state.
+    """
+    mixed = record["environment"].get("models_staged") == "mixed"
+    lines = []
+    for point in record["points"]:
+        job_id = point.get("batch_job_id")
+        if not job_id:
+            continue
+        suffix = ""
+        if mixed and "models_staged" in point:
+            suffix = f" -- model inputs: {models_staged_state(point['models_staged'])}"
+        lines.append(f"  - batch job `{job_id}`: `{point['corner_id']}`{suffix}")
+    return lines
+
+
 def render_record(record: dict, experiment: str) -> str:
     """Render the ratified ``records/<record-id>.md`` summary.
 
@@ -906,13 +923,7 @@ def render_record(record: dict, experiment: str) -> str:
         lines.append(
             f"- Backend: {env['backend']}; the ngspice version above is the one the runner reported"
         )
-        point_states = env.get("batch_models_staged") or {}
-        mixed = env.get("models_staged") == "mixed"
-        for corner_id, job_id in env.get("batch_job_ids", {}).items():
-            suffix = ""
-            if mixed and corner_id in point_states:
-                suffix = f" -- model inputs: {models_staged_state(point_states[corner_id])}"
-            lines.append(f"  - batch job `{job_id}`: `{corner_id}`{suffix}")
+        lines += _batch_job_lines(record)
         lines.append(f"- Model inputs: {models_staged_text(env.get('models_staged'))}")
     lines += [
         f"- Harness: sim/harness {env['harness_version']}, python {env['python']}",

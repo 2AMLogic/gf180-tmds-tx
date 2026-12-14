@@ -66,6 +66,8 @@ if mode == "image": env["remote"]["worker_environment"] = {{"pdk": {{"models_sta
 if mode == "noworkerenv": env["remote"]["worker_environment"] = None
 if mode == "nostagedfield": env["remote"]["worker_environment"] = {{"pdk": {{}}}}
 if mode == "legacypath": env["remote"]["pdk"] = {{"models_staged": True}}
+if mode == "nojob": env["remote"].pop("job_id")
+if mode == "shared": env["remote"]["job_id"] = "job-shared"
 print(json.dumps({{"status": "pass", "corners": corners, "environment": env}}))
 '''
 
@@ -91,6 +93,11 @@ def _mc_request(**kw) -> dict:
         temp_c=27.0,
         **kw,
     )
+
+
+def _job_lines(text: str) -> list[str]:
+    """The rendered ``batch job`` lines, in the order the record lists them."""
+    return [line for line in text.splitlines() if line.startswith("  - batch job ")]
 
 
 class BatchBackendTests(unittest.TestCase):
@@ -145,8 +152,14 @@ class BatchBackendTests(unittest.TestCase):
         self.assertEqual(record["status"], "pass")
         self.assertEqual(record["environment"]["backend"], "batch")
         self.assertEqual(record["environment"]["ngspice"], "ngspice-46")
-        self.assertEqual(len(record["environment"]["batch_job_ids"]), 3)
-        self.assertEqual(record["points"][0]["batch_job_id"], "job-tt_-40c_3.30v")
+        # The jobs live in the point rows, one per point in grid order; the
+        # environment carries no second copy to keep in step with them.
+        self.assertEqual(
+            [point["batch_job_id"] for point in record["points"]],
+            [f"job-{p.corner_id}" for p in self.points],
+        )
+        for key in ("batch_job_ids", "batch_models_staged"):
+            self.assertNotIn(key, record["environment"])
 
     def test_batch_request_selects_per_finger_model_bins(self):
         for stage_models in (False, True):
@@ -353,6 +366,43 @@ class BatchBackendTests(unittest.TestCase):
         self.assertIn(f"`{pts[0]}` -- model inputs: staged", text)
         self.assertIn(f"`{pts[1]}` -- model inputs: image models", text)
         self.assertIn(f"`{pts[2]}` -- model inputs: unknown", text)
+
+    def test_record_job_lines_come_from_the_point_rows(self):
+        """The ``batch job`` lines are rendered from the record's own point
+        rows, in grid order: one line per point that names a job, none for a
+        point whose receipt named no job. That point still counts towards the
+        grid-level staging summary -- ``mixed`` here only because of it."""
+        pts = [p.corner_id for p in self.points]
+        self.set_modes({pts[0]: "staged", pts[1]: "nojob", pts[2]: "staged"})
+        results = self.grid()
+        self.assertEqual(results[1].job_id, "")
+        record = self.status(results)
+        self.assertEqual(record["environment"]["models_staged"], "mixed")
+        text = report_mod.render_record(record, self.tb.experiment)
+        self.assertIn(
+            "- Backend: batch; the ngspice version above is the one the runner reported\n"
+            f"  - batch job `job-{pts[0]}`: `{pts[0]}` -- model inputs: staged\n"
+            f"  - batch job `job-{pts[2]}`: `{pts[2]}` -- model inputs: staged\n"
+            "- Model inputs: mixed worker reports (each point's state is listed with "
+            "its batch job below)\n",
+            text,
+        )
+
+    def test_record_job_lines_list_every_point_of_one_worker(self):
+        """One worker may run several corners: each of its points keeps its
+        own line, in grid order, beside the other workers'."""
+        pts = [p.corner_id for p in self.points]
+        self.set_modes({pts[0]: "shared", pts[2]: "shared"})
+        record = self.status(self.grid())
+        text = report_mod.render_record(record, self.tb.experiment)
+        self.assertEqual(
+            _job_lines(text),
+            [
+                f"  - batch job `job-shared`: `{pts[0]}`",
+                f"  - batch job `job-{pts[1]}`: `{pts[1]}`",
+                f"  - batch job `job-shared`: `{pts[2]}`",
+            ],
+        )
 
     def test_run_mc_passes_stage_models_to_the_fleet_requests(self):
         run_mc = load_run_mc("cml_driver_mismatch_run_mc_batch")
