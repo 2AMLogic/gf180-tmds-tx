@@ -2,6 +2,10 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-13
+
+- **PR #216**: chore(loom): drop onIdle [auditor] — follow the fleet idle-role setting
+
 ### 2026-10-08
 
 - **PR #211**: T1 item 11 (analog): klt erc supply spec + report for pad-ring assembly (#207)
