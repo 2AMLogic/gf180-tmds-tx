@@ -193,10 +193,9 @@ def main() -> int:
     STA_DIR.mkdir(parents=True, exist_ok=True)
     script = build_tcl(tech_lef, sc_lef, liberty, ROUTED_DEF)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
-    result = pnr.run_openroad(script, log_path)
-    log_text = log_path.read_text()
-    if result.returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
-        print(f"ERROR: openroad exited {result.returncode} -- see {log_path}", file=sys.stderr)
+    returncode, log_text = pnr.run_openroad(script, log_path)
+    if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
+        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
         return 1
     if not SDF_PATH.is_file():
         print(f"ERROR: openroad reported success but {SDF_PATH} was not written", file=sys.stderr)
