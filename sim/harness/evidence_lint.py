@@ -77,8 +77,11 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Layout constants -- kept in step with sim/harness/report.py, which writes
-# into these directories, and with the layout diagram in sim/README.md.
+# Layout constants -- the one definition of the sim/ evidence layout (the
+# layout diagram in sim/README.md documents it). sim/harness/report.py and
+# sim/harness/evidence_store.py write into these directories and import
+# these names rather than repeating them, so the writer cannot emit a path
+# this checker skips or rejects.
 RECORDS_DIR = "records"
 SNAPSHOT_DIR = "netlist-snapshots"
 CORNERS_DIR = "corners"
@@ -162,11 +165,19 @@ def stored_log_prefix(slug: str, record_id: str) -> str:
     """Repo-relative corner-log prefix shared by committed and stored evidence."""
     return f"sim/{slug}/{CORNERS_DIR}/{record_id}/"
 
-#: ``sim/<slug>/<evidence-dir>/<rest>``.
-EVIDENCE_PATH_RE = re.compile(
-    r"^sim/(?P<slug>[^/]+)/(?P<kind>%s)/(?P<rest>.+)$"
-    % "|".join(re.escape(d) for d in (RECORDS_DIR, SNAPSHOT_DIR, CORNERS_DIR))
+#: Regex source for the leading ``sim/<slug>/<evidence-dir>/`` of every
+#: evidence path, carrying the ``slug`` and ``kind`` groups. The one prefix
+#: both evidence-path patterns are built from: :data:`EVIDENCE_PATH_RE` here
+#: appends ``(?P<rest>.+)`` because the checks validate the path *below* the
+#: directory, and ``sim/harness/report.py``'s provenance pattern appends
+#: nothing because ``git status --porcelain`` reports an entirely untracked
+#: directory as that bare prefix (trailing slash, no filename).
+EVIDENCE_DIR_PREFIX = r"sim/(?P<slug>[^/]+)/(?P<kind>%s)/" % "|".join(
+    re.escape(d) for d in (RECORDS_DIR, SNAPSHOT_DIR, CORNERS_DIR)
 )
+
+#: ``sim/<slug>/<evidence-dir>/<rest>``.
+EVIDENCE_PATH_RE = re.compile(rf"^{EVIDENCE_DIR_PREFIX}(?P<rest>.+)$")
 
 
 @dataclass(frozen=True)

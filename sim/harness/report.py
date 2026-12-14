@@ -50,16 +50,24 @@ from .corners import (
     supply_points,
 )
 from . import evidence_store
-from .evidence_lint import _git
+from .evidence_lint import (
+    CORNERS_DIR,
+    EVIDENCE_DIR_PREFIX,
+    MANIFEST_DIR,
+    RECORDS_DIR,
+    SNAPSHOT_DIR,
+    _git,
+)
 from .pdk import Pdk
 from .runner import PointResult, filter_progress_trace
 from .testbench import Testbench
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
+#: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
+#: constants, imported rather than repeated, so this writer and the checker
+#: that reads its output cannot disagree about the layout; ``TESTBENCH_DIR``
+#: is the writer's alone (the checker does not look inside it).
 TESTBENCH_DIR = "testbench"
-SNAPSHOT_DIR = "netlist-snapshots"
-CORNERS_DIR = "corners"
-RECORDS_DIR = "records"
 
 #: Minimum number of distinct process corners for the matrix to count as
 #: "full" without a written justification.
@@ -80,10 +88,15 @@ def _run_git(*args: str, cwd: Path) -> str:
 
 
 #: Paths whose git state says nothing about whether a run is reproducible:
-#: the append-only evidence tree, which runs *write into*.
+#: the append-only evidence tree, which runs *write into*. Both alternations
+#: are bare directory prefixes, so they match the directory itself -- with
+#: the trailing slash and no filename ``git status --porcelain`` gives an
+#: entirely untracked directory -- and everything below it. The layout half
+#: is the linter's own ``EVIDENCE_DIR_PREFIX`` and its manifest half its own
+#: ``MANIFEST_DIR``, so the writer and the checker cannot disagree about
+#: which directories hold evidence.
 _EVIDENCE_PATH_RE = re.compile(
-    r"^(?:sim/(?:[^/]+/(?:%s|%s|%s)/)|manifests/artifacts/)"
-    % (RECORDS_DIR, SNAPSHOT_DIR, CORNERS_DIR)
+    rf"^(?:{EVIDENCE_DIR_PREFIX}|{re.escape(MANIFEST_DIR)}/)"
 )
 
 
