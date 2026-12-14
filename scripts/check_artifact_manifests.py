@@ -110,6 +110,7 @@ def check(root: Path) -> list[str]:
     # size -> tracked paths, so a candidate is hashed only when its size matches.
     by_size: dict[int, list[str]] = {}
     sized = False
+    digests: dict[str, str] = {}
 
     for rel in manifests:
         try:
@@ -149,7 +150,9 @@ def check(root: Path) -> list[str]:
                         continue
                 sized = True
             for path in by_size.get(entry["size"], []):
-                if sha256_of(root / path) == entry["sha256"]:
+                if path not in digests:
+                    digests[path] = sha256_of(root / path)
+                if digests[path] == entry["sha256"]:
                     problems.append(
                         f"{where}: stored object (sha256 {entry['sha256'][:12]}...) "
                         f"is also committed at {path}"

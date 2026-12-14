@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -18,6 +19,10 @@ import check_artifact_manifests as checker  # noqa: E402
 PAYLOAD = b"* ngspice log\n"
 SHA = hashlib.sha256(PAYLOAD).hexdigest()
 NAME = "sim/bench/corners/20260101-000000-abcdef0/tt_27c_3.30v.log"
+NEAR_MISS = b"* ngspice log."
+ABSENT_SHA = hashlib.sha256(b"stored only").hexdigest()
+UNTRACKED_NAME = "sim/bench/corners/20260101-000000-abcdef0/ss_125c_3.30v.log"
+ELSEWHERE_MATCH = f"stored object (sha256 {SHA[:12]}...) is also committed at elsewhere/copy.log"
 
 
 def entry(**overrides) -> dict:
@@ -118,6 +123,53 @@ class CheckerTests(unittest.TestCase):
             }
         )
         self.assertTrue(any("also committed at elsewhere/copy.log" in p for p in problems), problems)
+
+    def test_same_size_candidates_are_hashed_once_across_manifests(self):
+        with mock.patch.object(checker, "sha256_of", wraps=checker.sha256_of) as hashed:
+            problems = self.commit(
+                {
+                    "manifests/artifacts/a.manifest.json": self.manifest(
+                        entry(),
+                        entry(
+                            sha256=ABSENT_SHA,
+                            uri=f"artifact:evidence/o__r/{ABSENT_SHA}",
+                            name=UNTRACKED_NAME,
+                        ),
+                    ),
+                    "manifests/artifacts/b.manifest.json": self.manifest(
+                        entry(name=UNTRACKED_NAME)
+                    ),
+                    NAME: NEAR_MISS,
+                    "elsewhere/copy.log": PAYLOAD,
+                }
+            )
+        hashed_paths = [call.args[0] for call in hashed.call_args_list]
+        self.assertEqual(
+            sorted(p.relative_to(self.root).as_posix() for p in hashed_paths),
+            ["elsewhere/copy.log", NAME],
+        )
+        self.assertEqual(
+            problems,
+            [
+                f"manifests/artifacts/a.manifest.json: entries[0]: bytes are committed at {NAME} "
+                "as well as stored",
+                f"manifests/artifacts/a.manifest.json: entries[0]: {ELSEWHERE_MATCH}",
+                f"manifests/artifacts/b.manifest.json: entries[0]: {ELSEWHERE_MATCH}",
+            ],
+        )
+
+    def test_each_check_rereads_candidates(self):
+        self.assertEqual(
+            self.commit(
+                {
+                    "manifests/artifacts/x.manifest.json": self.manifest(entry()),
+                    "elsewhere/copy.log": PAYLOAD,
+                }
+            ),
+            ["manifests/artifacts/x.manifest.json: entries[0]: " + ELSEWHERE_MATCH],
+        )
+        (self.root / "elsewhere/copy.log").write_bytes(NEAR_MISS)
+        self.assertEqual(checker.check(self.root), [])
 
     def test_no_manifests_is_clean(self):
         self.assertEqual(self.commit({"README.md": "x"}), [])
