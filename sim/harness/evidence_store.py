@@ -26,14 +26,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import evidence_lint
 from .evidence_lint import _git
 
 #: Environment variable naming the artifact broker (read by ``klt artifact``).
 ENV_BROKER = "KLT_ARTIFACT_BROKER"
 
 #: Repo-relative directory holding committed manifests.
-MANIFEST_DIR = "manifests/artifacts"
-MANIFEST_SUFFIX = ".manifest.json"
+MANIFEST_DIR = evidence_lint.MANIFEST_DIR
+MANIFEST_SUFFIX = evidence_lint.MANIFEST_SUFFIX
 
 #: Name of the staged-bytes directory under ``sim/.work/`` (git-ignored).
 STAGE_DIRNAME = ".stage"
@@ -50,7 +51,7 @@ class EvidenceStoreError(RuntimeError):
 
 def manifest_rel_path(bench: str, run_id: str) -> str:
     """Repo-relative manifest path for one run."""
-    return f"{MANIFEST_DIR}/{bench}-{run_id}{MANIFEST_SUFFIX}"
+    return evidence_lint.manifest_rel_path(bench, run_id)
 
 
 def stage_dir(bench: str, run_id: str) -> Path:
@@ -60,7 +61,7 @@ def stage_dir(bench: str, run_id: str) -> Path:
 
 def entry_name(bench: str, run_id: str, filename: str) -> str:
     """The manifest entry name a staged log is stored under."""
-    return f"sim/{bench}/corners/{run_id}/{filename}"
+    return f"{evidence_lint.stored_log_prefix(bench, run_id)}{filename}"
 
 
 def preflight(klt: str = "klt", env: dict | None = None) -> None:
@@ -124,7 +125,7 @@ def store_run(
     final = repo_root / rel
     if final.exists():
         raise EvidenceStoreError(f"{rel} already exists; manifests are append-only")
-    pending = stage_dir.parent / f"{bench}-{run_id}{MANIFEST_SUFFIX}.pending"
+    pending = stage_dir.parent / f"{final.name}.pending"
     pending.unlink(missing_ok=True)
 
     for log in logs:

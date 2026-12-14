@@ -18,6 +18,7 @@ import sys
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
@@ -130,6 +131,51 @@ class StoreRunTests(StoreCase):
         evidence_store.require_ignored_stage(self.root / "sim" / ".work" / ".stage", self.root)
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "not git-ignored"):
             evidence_store.require_ignored_stage(self.root / "sim" / "bench", self.root)
+
+
+class SharedPathContractTests(StoreCase):
+    def test_writer_and_linter_share_manifest_path_and_stored_log_prefix(self):
+        expected_manifest = f"manifests/artifacts/bench-{RECORD_ID}.manifest.json"
+        expected_prefix = f"sim/bench/corners/{RECORD_ID}/"
+        self.assertIs(evidence_store.MANIFEST_DIR, evidence_lint.MANIFEST_DIR)
+        self.assertIs(evidence_store.MANIFEST_SUFFIX, evidence_lint.MANIFEST_SUFFIX)
+        self.assertEqual(evidence_lint.manifest_rel_path("bench", RECORD_ID), expected_manifest)
+        self.assertEqual(evidence_store.manifest_rel_path("bench", RECORD_ID), expected_manifest)
+        self.assertEqual(evidence_lint.stored_log_prefix("bench", RECORD_ID), expected_prefix)
+        self.assertEqual(
+            evidence_store.entry_name("bench", RECORD_ID, "tt_27c_3.30v.log"),
+            f"{expected_prefix}tt_27c_3.30v.log",
+        )
+
+    def test_shared_paths_stay_in_sync_and_derive_pending_basename(self):
+        with (
+            mock.patch.object(evidence_lint, "MANIFEST_DIR", "custom/manifests"),
+            mock.patch.object(evidence_lint, "MANIFEST_SUFFIX", ".custom.json"),
+            mock.patch.object(evidence_lint, "CORNERS_DIR", "stored-corners"),
+        ):
+            expected_manifest = f"custom/manifests/bench-{RECORD_ID}.custom.json"
+            expected_prefix = f"sim/bench/stored-corners/{RECORD_ID}/"
+            self.assertEqual(evidence_store.manifest_rel_path("bench", RECORD_ID), expected_manifest)
+            self.assertEqual(
+                evidence_store.entry_name("bench", RECORD_ID, "tt_27c_3.30v.log"),
+                f"{expected_prefix}tt_27c_3.30v.log",
+            )
+
+            os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+            with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "broker unreachable"):
+                self.store()
+            pending = self.stage.parent / f"{Path(expected_manifest).name}.pending"
+            self.assertTrue(pending.is_file(), list(self.stage.parent.iterdir()))
+
+            del os.environ["FAKE_KLT_FAIL_ON"]
+            stored = self.store()
+            self.assertEqual(stored["manifest"], expected_manifest)
+            self.assertFalse(pending.exists())
+            logs, problems = evidence_lint._manifest_log_names(
+                self.root, "bench", RECORD_ID, stored["manifest"]
+            )
+            self.assertEqual(problems, [])
+            self.assertEqual(logs, ["ss_-40c_2.97v.log", "tt_27c_3.30v.log"])
 
 
 class PreflightTests(StoreCase):
