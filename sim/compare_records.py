@@ -37,6 +37,8 @@ sys.path.insert(0, str(SIM_DIR))
 from harness.evidence_lint import RECORD_ID_RE as _RECORD_ID_RE  # noqa: E402
 from harness.report import _fmt  # noqa: E402
 
+Results = tuple[list[str], dict[str, dict[str, float]], dict[str, str]]
+
 
 class RecordError(RuntimeError):
     pass
@@ -58,7 +60,7 @@ def _cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def parse_results(record: Record) -> tuple[list[str], dict[str, dict[str, float]], dict[str, str]]:
+def parse_results(record: Record) -> Results:
     """Return (measurement names, {corner-id: {name: value}}, {corner-id: verdict}).
 
     The per-corner table is the one whose header row starts with
@@ -123,10 +125,10 @@ def provenance(record: Record) -> str:
 
 
 def compare(
-    baseline: Record, candidate: Record, wanted: list[str] | None = None
+    baseline: Results, candidate: Results, wanted: list[str] | None = None
 ) -> tuple[list[dict], list[str], list[str]]:
-    names_a, values_a, verdicts_a = parse_results(baseline)
-    names_b, values_b, verdicts_b = parse_results(candidate)
+    names_a, values_a, verdicts_a = baseline
+    names_b, values_b, verdicts_b = candidate
 
     common_corners = sorted(set(values_a) & set(values_b))
     if not common_corners:
@@ -227,8 +229,10 @@ def main(argv: list[str] | None = None) -> int:
         baseline_path = record_path(args.experiment, args.baseline)
         candidate_path = record_path(args.experiment, args.candidate)
         baseline = load_record(baseline_path)
+        baseline_results = parse_results(baseline)
         candidate = load_record(candidate_path)
-        rows, unmatched, verdict_diffs = compare(baseline, candidate, wanted or None)
+        candidate_results = parse_results(candidate)
+        rows, unmatched, verdict_diffs = compare(baseline_results, candidate_results, wanted or None)
     except RecordError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

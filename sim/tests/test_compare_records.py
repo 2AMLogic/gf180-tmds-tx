@@ -46,20 +46,24 @@ RECORD_TEMPLATE = """# Record {rid}
 """
 
 
-def _record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> cmp_mod.Record:
+def _write_record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> Path:
     body = "\n".join(
         f"  | `{corner}` | {swing} | {vcm} | {verdict} |" for corner, swing, vcm, verdict in rows
     )
     path.write_text(RECORD_TEMPLATE.format(rid=rid, provenance=provenance, rows=body))
-    return cmp_mod.load_record(path)
+    return path
 
 
-def _pair(dir: Path, stem: str, table: list[tuple]) -> tuple[cmp_mod.Record, cmp_mod.Record]:
+def _record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> cmp_mod.Record:
+    return cmp_mod.load_record(_write_record(path, rid, provenance, rows))
+
+
+def _pair(dir: Path, stem: str, table: list[tuple]) -> tuple[cmp_mod.Results, cmp_mod.Results]:
     baseline = [(corner, swing_a, vcm_a, "PASS") for corner, swing_a, _, vcm_a, _ in table]
     candidate = [(corner, swing_b, vcm_b, "PASS") for corner, _, swing_b, _, vcm_b in table]
     a = _record(dir / f"{stem}_a.md", f"20260105-000000-{stem}a1", "schematic", baseline)
     b = _record(dir / f"{stem}_b.md", f"20260106-000000-{stem}b2", "extracted", candidate)
-    return a, b
+    return cmp_mod.parse_results(a), cmp_mod.parse_results(b)
 
 
 def _row(rows: list[dict], measurement: str) -> dict:
@@ -118,7 +122,7 @@ class ParseTests(unittest.TestCase):
 class CompareTests(unittest.TestCase):
     def setUp(self):
         self.dir = make_temp_dir(self)
-        self.a = _record(
+        a = _record(
             self.dir / "a.md",
             "20260101-000000-abcdef1",
             "schematic",
@@ -127,7 +131,7 @@ class CompareTests(unittest.TestCase):
                 ("ss_125c_2.97v", "0.400", "3.06", "PASS"),
             ],
         )
-        self.b = _record(
+        b = _record(
             self.dir / "b.md",
             "20260102-000000-abcdef2",
             "extracted",
@@ -136,6 +140,8 @@ class CompareTests(unittest.TestCase):
                 ("ss_125c_2.97v", "0.380", "3.06", "FAIL"),
             ],
         )
+        self.a = cmp_mod.parse_results(a)
+        self.b = cmp_mod.parse_results(b)
 
     def test_worst_absolute_delta_and_its_corner(self):
         rows, unmatched, verdicts = cmp_mod.compare(self.a, self.b)
@@ -237,7 +243,7 @@ class CompareTests(unittest.TestCase):
                 ("ff_-40c_3.63v", "0.520", "3.04", "PASS"),
             ],
         )
-        _, unmatched, _ = cmp_mod.compare(self.a, c)
+        _, unmatched, _ = cmp_mod.compare(self.a, cmp_mod.parse_results(c))
         self.assertEqual(unmatched, ["ss_125c_2.97v", "ff_-40c_3.63v"])
 
     def test_disjoint_records_are_an_error(self):
@@ -248,7 +254,7 @@ class CompareTests(unittest.TestCase):
             [("ff_-40c_3.63v", "0.52", "3.04", "PASS")],
         )
         with self.assertRaises(cmp_mod.RecordError):
-            cmp_mod.compare(self.a, d)
+            cmp_mod.compare(self.a, cmp_mod.parse_results(d))
 
     def test_render_emits_one_row_per_measurement(self):
         rows, unmatched, verdicts = cmp_mod.compare(self.a, self.b)
@@ -268,15 +274,16 @@ class MainTests(unittest.TestCase):
 
     def setUp(self):
         self.dir = make_temp_dir(self)
-        (self.dir / "demo" / "records").mkdir(parents=True)
-        self.a = _record(
-            self.dir / "demo" / "records" / f"{self.A}.md",
+        records = self.dir / "demo" / "records"
+        records.mkdir(parents=True)
+        self.a = _write_record(
+            records / f"{self.A}.md",
             self.A,
             "schematic",
             [("tt_27c_3.30v", "0.500", "3.05", "PASS")],
         )
-        self.b = _record(
-            self.dir / "demo" / "records" / f"{self.B}.md",
+        self.b = _write_record(
+            records / f"{self.B}.md",
             self.B,
             "extracted",
             [("tt_27c_3.30v", "0.510", "3.05", "PASS")],
@@ -289,20 +296,25 @@ class MainTests(unittest.TestCase):
         return code, out, err.getvalue()
 
     def test_each_record_is_read_once_per_comparison(self):
-        reads: list[Path] = []
-        read_text = Path.read_text
-
-        def counting_read_text(path: Path, *args, **kwargs) -> str:
-            reads.append(path)
-            return read_text(path, *args, **kwargs)
-
-        with mock.patch.object(Path, "read_text", counting_read_text):
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
             code, out, _ = self._main("demo", self.A, self.B)
         self.assertEqual(code, 0)
-        self.assertCountEqual(reads, [self.a.path, self.b.path])
+        self.assertCountEqual(read.call_args_list, [mock.call(self.a), mock.call(self.b)])
         self.assertIn("| `swing` |", out)
         self.assertIn(f"- baseline  `{self.A}` — netlist provenance: schematic", out)
         self.assertIn(f"- candidate `{self.B}` — netlist provenance: extracted", out)
+
+    def test_missing_baseline_table_is_reported_before_reading_candidate(self):
+        self.a.write_text("# Record\n")
+        self.b.write_bytes(b"\xff")
+
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            code, out, err = self._main("demo", self.A, self.B)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, f"error: {self.a}: no per-corner result table found\n")
+        read.assert_called_once_with(self.a)
 
     def test_unknown_measurement_exits_one_without_a_report(self):
         code, out, err = self._main("demo", self.A, self.B, "--measurements", "nope")
@@ -311,10 +323,12 @@ class MainTests(unittest.TestCase):
         self.assertIn("error: measurement(s) not in both records: ['nope']", err)
 
     def test_unknown_record_exits_one_without_a_report(self):
-        code, out, err = self._main("demo", self.A, "20260103-000000-abcdef3")
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            code, out, err = self._main("demo", self.A, "20260103-000000-abcdef3")
         self.assertEqual(code, 1)
         self.assertEqual(out, "")
         self.assertIn("error: no such record:", err)
+        read.assert_not_called()
 
 
 class RecordPathTests(unittest.TestCase):
