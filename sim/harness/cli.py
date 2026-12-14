@@ -351,13 +351,8 @@ def run(args: argparse.Namespace) -> int:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
             print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
-        print(f"corners   : {', '.join(c.name for c in grid.corners)}")
-        print(f"temps (C) : {', '.join(report._fmt(t) for t in grid.temperatures_c)}")
-        print(f"supply (V): {', '.join(report._fmt(v) for v in grid.supplies)} "
-              f"(nominal {report._fmt(grid.nominal_supply_v)} +/-{grid.supply_tolerance * 100:g}%)")
-        if grid.rates_mbps:
-            print(f"rate (Mbps/lane): {', '.join(report._fmt(r) for r in grid.rates_mbps)}")
-        print(f"points    : {len(points)}  (jobs={jobs})")
+        for line in report.console_grid_lines(grid, jobs):
+            print(line)
         print(f"record id : {record_id}")
         print()
 

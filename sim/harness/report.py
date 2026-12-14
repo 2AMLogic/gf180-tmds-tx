@@ -47,6 +47,7 @@ from .corners import (
     RATE_FALLBACK_MBPS,
     RATE_TARGET_MBPS,
     PvtPoint,
+    ResolvedGrid,
 )
 from . import evidence_store
 from .evidence_lint import _git
@@ -474,6 +475,38 @@ def _fmt(value) -> str:
             return f"{value:.6e}"
         return f"{value:.6g}"
     return str(value)
+
+
+def console_grid_lines(
+    grid: ResolvedGrid, jobs: int, *, sort_corners_and_supplies: bool = False
+) -> list[str]:
+    """Format the startup grid rows for the console.
+
+    Shared by ``sim/harness/cli.py`` and the ``run`` command of
+    ``sim/harness/spot_campaign.py``. Both pass the resolved grid their
+    points were built from, so the display cannot disagree with the grid
+    that runs. Axes are listed in resolved order; the rate row appears only
+    for a grid with a rate axis. ``sort_corners_and_supplies`` lists the
+    process corners alphabetized and the supply rails distinct and sorted
+    (the Spot ``run`` display, where rails that coincide after rounding read
+    once). Each caller keeps its own experiment, PDK, DUT and provenance
+    lines around these rows.
+    """
+    corners = [corner.name for corner in grid.corners]
+    supplies = list(grid.supplies)
+    if sort_corners_and_supplies:
+        corners = sorted(set(corners))
+        supplies = sorted(set(supplies))
+    lines = [
+        f"corners   : {', '.join(corners)}",
+        f"temps (C) : {', '.join(_fmt(t) for t in grid.temperatures_c)}",
+        f"supply (V): {', '.join(_fmt(v) for v in supplies)} "
+        f"(nominal {_fmt(grid.nominal_supply_v)} +/-{grid.supply_tolerance * 100:g}%)",
+    ]
+    if grid.rates_mbps:
+        lines.append(f"rate (Mbps/lane): {', '.join(_fmt(r) for r in grid.rates_mbps)}")
+    lines.append(f"points    : {len(grid.points)}  (jobs={jobs})")
+    return lines
 
 
 def console_progress_row(
