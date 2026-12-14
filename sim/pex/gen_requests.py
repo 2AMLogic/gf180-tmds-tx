@@ -341,9 +341,15 @@ def _translate_measurements(tb) -> list[dict]:
     return entries
 
 
-def _compose_body(tb, vdd: float, rate: float, dut_rel: str, stem: str) -> str:
+def _compose_body(
+    tb, vdd: float, rate: float, dut_rel: str, stem: str, fragment: str
+) -> str:
     """One request body for (bench, supply, rate): harness param/options,
     the single DUT include, the shared wrapper, the inlined bench fragment.
+
+    ``fragment`` is the bench's netlist text, read once per bench by the
+    caller so every supply/rate point of a bench is assembled from the same
+    stimulus text.
     """
     point = PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=vdd, rate_mbps=rate)
     lines = [
@@ -382,8 +388,7 @@ def _compose_body(tb, vdd: float, rate: float, dut_rel: str, stem: str) -> str:
     lines += _wrapper_block(dut_rel)
     lines.append("")
     lines.append(f"* ---- {tb.name} netlist fragment, inlined verbatim --------------")
-    fragment = tb.netlist.read_text().rstrip("\n")
-    lines.append(fragment)
+    lines.append(fragment.rstrip("\n"))
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -441,12 +446,13 @@ def generate_all() -> dict[Path, str]:
         if not tb.rates_mbps:
             raise SystemExit(f"{slug}: pex requests require a rate axis")
         measurements = _translate_measurements(tb)
+        fragment = tb.netlist.read_text()
         for vdd in supply_points(tb.nominal_supply_v, tb.supply_tolerance):
             for rate in tb.rates_mbps:
                 stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
                 body_rel = f"bodies/{stem}.spice"
                 dut_rel = os_rel(BODIES_DIR, DUT_FILE)
-                body = _compose_body(tb, vdd, rate, dut_rel, stem)
+                body = _compose_body(tb, vdd, rate, dut_rel, stem, fragment)
                 request = _build_request(tb, rate, measurements, body_rel)
                 files[REQUESTS_DIR / f"{stem}.json"] = (
                     json.dumps(request, indent=2) + "\n"

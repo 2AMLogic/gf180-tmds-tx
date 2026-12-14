@@ -384,6 +384,7 @@ class RunMcEvidencePathTests(StoreCase):
             ),
         )
         self.sweep_calls = 0
+        self.format_logs_requested = []
         self._swap(self.run_mc, run_all=self._fake_run_all)
         bin_dir = self.root / "bin"
         bin_dir.mkdir(exist_ok=True)
@@ -401,11 +402,17 @@ class RunMcEvidencePathTests(StoreCase):
         for name, value in attrs.items():
             setattr(obj, name, value)
 
-    def _fake_run_all(self, pdk, workdir, n_samples, base_seed, stage_model_inputs=False):
+    def _fake_run_all(
+        self, pdk, workdir, n_samples, base_seed, stage_model_inputs=False, *, format_logs=True
+    ):
         """Stand-in for ``run_mc.run_all`` (the `klt sim` submit): the same
         Sample set it returns -- N Monte Carlo samples per process corner, one
-        nominal per corner, one negative control -- with canned values."""
+        nominal per corner, one negative control -- with canned values, and
+        the same logs: every successful sample's when ``format_logs`` is
+        asked for, none otherwise (issue #598). Each call's ``format_logs``
+        is recorded in ``format_logs_requested``."""
         self.sweep_calls += 1
+        self.format_logs_requested.append(format_logs)
         rc = self.run_mc
         tt = rc.CORNERS["tt"]
 
@@ -415,7 +422,7 @@ class RunMcEvidencePathTests(StoreCase):
                 corner=corner, label=label, seed=base_seed, sw_stat_mismatch=sw,
                 par_pair=rc.PAR_PAIR_NOMINAL, par_tail=par_tail,
                 par_mirror=rc.PAR_MIRROR_NOMINAL, status="ok",
-                swing_dc=swing, vcm_dc=vcm, log=self.FAKE_LOG,
+                swing_dc=swing, vcm_dc=vcm, log=self.FAKE_LOG if format_logs else "",
             )
 
         samples = []
@@ -540,6 +547,17 @@ class RunMcEvidencePathTests(StoreCase):
         self.assertEqual(rc, 0)
         self.assertGreater(self.sweep_calls, 0)
         self._assert_nothing_written()
+
+    def test_the_cli_asks_run_all_for_logs_only_when_it_writes_evidence(self):
+        """Issue #598: ``--no-write`` reads a failed sample's entry and
+        nothing else, so it asks ``run_all`` for no successful sample's log;
+        the record path stores every sample's log, so it asks for all of
+        them."""
+        rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
+        self.assertEqual(rc, 0)
+        rc = self.run_mc.main(["--n-samples", "2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.format_logs_requested, [False, True])
 
     def test_unset_broker_aborts_before_the_sweep(self):
         del os.environ[evidence_store.ENV_BROKER]
