@@ -384,21 +384,21 @@ class CornerStats:
 def summarize_corner(corner_name: str, mc_samples: list[Sample], nominal: Sample) -> CornerStats:
     swings = [s.swing_dc for s in mc_samples if s.status == "ok"]
     vcms = [s.vcm_dc for s in mc_samples if s.status == "ok"]
-    swing_pass = _within(min(swings), *_bounds_swing()) and _within(max(swings), *_bounds_swing())
-    vcm_pass = _within(min(vcms), *_bounds_vcm()) and _within(max(vcms), *_bounds_vcm())
+    swing_min, swing_max = min(swings), max(swings)
+    vcm_min, vcm_max = min(vcms), max(vcms)
     return CornerStats(
         corner_name=corner_name,
         n=len(swings),
         swing_mean=statistics.mean(swings),
         swing_sigma=statistics.pstdev(swings),
-        swing_min=min(swings),
-        swing_max=max(swings),
+        swing_min=swing_min,
+        swing_max=swing_max,
         vcm_mean=statistics.mean(vcms),
         vcm_sigma=statistics.pstdev(vcms),
-        vcm_min=min(vcms),
-        vcm_max=max(vcms),
-        swing_pass=swing_pass,
-        vcm_pass=vcm_pass,
+        vcm_min=vcm_min,
+        vcm_max=vcm_max,
+        swing_pass=_within(swing_min, *_bounds_swing()) and _within(swing_max, *_bounds_swing()),
+        vcm_pass=_within(vcm_min, *_bounds_vcm()) and _within(vcm_max, *_bounds_vcm()),
         nominal_swing=nominal.swing_dc,
         nominal_vcm=nominal.vcm_dc,
     )
