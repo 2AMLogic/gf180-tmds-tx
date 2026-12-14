@@ -524,7 +524,9 @@ class CliCoverageCheckTests(unittest.TestCase):
             },
         )
 
-    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+    def _cli(
+        self, tb: tb_mod.Testbench, *extra: str, netlist_after_grid: bytes | None = None
+    ) -> dict:
         """The real CLI on ``tb``'s directory with every backend stubbed: the
         PDK lookup, ngspice, both grid runners and the evidence preflight,
         store and writers. Returns the exit code and captured output, every
@@ -545,6 +547,8 @@ class CliCoverageCheckTests(unittest.TestCase):
 
         def grid(tb_, pdk_, points_, workdir_, **kwargs):
             seen["dispatched"] = True
+            if netlist_after_grid is not None:
+                tb_.netlist.write_bytes(netlist_after_grid)
             return [
                 runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
                 for p in points_
@@ -633,6 +637,25 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertFalse(run["preflighted"])
         self.assertFalse(run["stored"])
         self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+
+    def test_no_write_summarizes_a_run_after_the_netlist_changes_to_non_utf8(self):
+        tb = self._transient_tb()
+        replacement = b"* regenerated with a Latin-1 comment: \xb5\n"
+        run = self._cli(
+            tb,
+            "--corners",
+            "tt",
+            "--temps",
+            "27",
+            "--no-write",
+            netlist_after_grid=replacement,
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("summary (6/6 points ok", run["out"])
+        self.assertEqual(
+            run["record"]["testbench"]["netlist_sha256"], hashlib.sha256(replacement).hexdigest()
+        )
+        self.assertFalse(run["stored"])
 
     def test_a_batch_preview_prints_its_requests_without_checking_coverage(self):
         tb = self._transient_tb()

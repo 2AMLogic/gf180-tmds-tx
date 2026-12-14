@@ -390,7 +390,7 @@ def run(args: argparse.Namespace) -> int:
         ngspice = batch_mod.engine_summary(results)
     wall = time.monotonic() - wall_start
 
-    inputs = report.capture_inputs(tb)
+    inputs = None if args.no_write else report.capture_inputs(tb)
     record = report.build_record(
         tb=tb,
         points=points,
