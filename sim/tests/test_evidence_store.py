@@ -10,8 +10,10 @@ No PDK, ngspice, klt or broker required: a fake ``klt`` stands in for
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -24,7 +26,7 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness_fixtures import init_git_repo, load_run_mc  # noqa: E402
+from _harness_fixtures import init_git_repo, load_run_mc, run_cli  # noqa: E402
 from harness import evidence_lint, evidence_store, pdk as pdk_mod, report as report_mod  # noqa: E402
 from test_evidence_lint import (  # noqa: E402
     OLDER_ID,
@@ -325,7 +327,9 @@ class RunMcEvidencePathTests(StoreCase):
     shared #317-filtered writer, stored with ``store_run`` before anything
     is committed, cited from the record's **Links** field, nothing written
     under ``--no-write``, preflight aborting before the sweep, and a broker
-    failure leaving no record, no manifest and no snapshot."""
+    failure leaving no record, no manifest and no snapshot. The overall
+    verdict of the record-writing path is one flag (#583) behind the record,
+    the stdout line and the exit status."""
 
     BENCH = "cml-driver-mismatch"
     FAKE_STAGED = None  # worker-reported models_staged the fake fleet returns
@@ -536,6 +540,89 @@ class RunMcEvidencePathTests(StoreCase):
         self.assertEqual(len(record_ids), 1, record_ids)
         stage = self._stage(record_ids[0])
         self.assertEqual(len(list(stage.glob("*.log"))), 16)
+
+    # -- the overall verdict --------------------------------------------
+
+    def _sweep_with_one_sample_out_of_window(self, metric, value):
+        """A ``run_all`` stand-in for the canned sweep with its first
+        real-design sample (``tt_mc001``) forced out of the DR-0002 window on
+        ``metric`` alone; the negative control keeps its canned failing
+        point."""
+
+        def fake(*args, **kwargs):
+            samples, job_ids, engine, staging = self._fake_run_all(*args, **kwargs)
+            setattr(samples[0], metric, value)
+            return samples, job_ids, engine, staging
+
+        return fake
+
+    def _records(self) -> list[Path]:
+        return sorted((self.root / "sim" / self.BENCH / "records").glob("*.md"))
+
+    def test_record_and_exit_status_follow_one_overall_flag(self):
+        """Issue #583: ``main`` computes the overall verdict once, after the
+        ``--no-write`` return, and hands it to ``render_record`` as a
+        required keyword: the record's Markdown verdict, the stdout line and
+        the exit status are that one flag. One real-design sample is out of
+        window per failing case: swing alone, then common mode alone."""
+        parameter = inspect.signature(self.run_mc.render_record).parameters["overall_pass"]
+        self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertIs(parameter.default, inspect.Parameter.empty)
+
+        for metric, value, code, verdict in (
+            (None, None, 0, "PASS"),
+            ("swing_dc", 0.3, 1, "FAIL"),
+            ("vcm_dc", 3.4, 1, "FAIL"),
+        ):
+            with self.subTest(metric=metric, verdict=verdict):
+                fake = self._fake_run_all
+                if metric is not None:
+                    fake = self._sweep_with_one_sample_out_of_window(metric, value)
+                self._swap(self.run_mc, run_all=fake)
+                with mock.patch.object(
+                    self.run_mc, "render_record", wraps=self.run_mc.render_record
+                ) as render:
+                    rc, out = run_cli(self.run_mc.main, ["--n-samples", "2"])
+                self.assertEqual(rc, code, out)
+                self.assertEqual(render.call_count, 1)
+                self.assertIs(render.call_args.kwargs["overall_pass"], verdict == "PASS")
+                body = self._records()[-1].read_text(encoding="utf-8")
+                self.assertEqual(
+                    re.findall(r"\*\*Overall \(real-design samples only\): (\w+)\*\*", body),
+                    [verdict],
+                )
+                self.assertIn(f"Overall (real-design samples): {verdict}\n", out)
+
+    def test_a_passing_negative_control_is_rejected_before_the_record(self):
+        """The renderer's own negative-control assertion stays independent of
+        the overall flag: a control point inside the window aborts the run
+        instead of writing a record around a vacuous check."""
+
+        def fake(*args, **kwargs):
+            samples, job_ids, engine, staging = self._fake_run_all(*args, **kwargs)
+            samples[-1].swing_dc, samples[-1].vcm_dc = 0.5, 3.0
+            return samples, job_ids, engine, staging
+
+        self._swap(self.run_mc, run_all=fake)
+        with self.assertRaisesRegex(AssertionError, "negative control did not fail"):
+            run_cli(self.run_mc.main, ["--n-samples", "2"])
+        self.assertEqual(self._records(), [])
+
+    def test_no_write_keeps_its_output_and_zero_exit_on_a_failed_verdict(self):
+        """``--no-write`` prints the per-corner grades and exits 0 whatever
+        they say: the overall flag is computed on the record-writing path
+        only."""
+        self._swap(
+            self.run_mc,
+            run_all=self._sweep_with_one_sample_out_of_window("swing_dc", 0.3),
+        )
+        rc, out = run_cli(self.run_mc.main, ["--n-samples", "2", "--no-write"])
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "tt: swing 0.3000-0.5000 V (FAIL), vcm 3.0000-3.0000 V (PASS)\n", out
+        )
+        self.assertNotIn("Overall", out)
+        self._assert_nothing_written()
 
 
 class AppendOnlyManifestTests(StoreCase):
