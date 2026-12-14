@@ -206,6 +206,22 @@ class Experiment:
     strays: list = field(default_factory=list)       # [Problem]
 
 
+@dataclass
+class ParsedRecord:
+    """One ``records/<record-id>.md`` as the lint read it, once per pass.
+
+    Exactly one half is meaningful: a record that read carries ``fields``
+    and ``duplicates``; one that did not carries ``error`` and no fields.
+    Every check that needs the record -- the supersession scan,
+    ``check_record`` and the predecessor-log lookup inside it -- shares
+    this one parse.
+    """
+
+    fields: dict = field(default_factory=dict)       # field name -> RecordField
+    duplicates: list = field(default_factory=list)   # repeated field names
+    error: str | None = None                         # why the read failed
+
+
 # --- parsing ----------------------------------------------------------------
 
 
@@ -410,22 +426,39 @@ def _resolve_supersedes_target(
     return None
 
 
-def _superseded_record_ids(root: Path, experiment: Experiment) -> set[str]:
+def _read_records(root: Path, experiment: Experiment) -> dict:
+    """Every record in ``experiment``, each read and parsed exactly once.
+
+    Returns ``record-id -> ParsedRecord``. An unreadable record maps to a
+    ``ParsedRecord`` carrying ``error`` and no fields, so each consumer
+    keeps its own policy for that case: ``check_record`` reports it, while
+    the supersession scan and the predecessor-log lookup treat it as naming
+    nothing.
+    """
+    parsed: dict = {}
+    for record_id, path in experiment.records.items():
+        try:
+            text = (root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            parsed[record_id] = ParsedRecord(error=str(exc))
+            continue
+        fields, duplicates = parse_fields(text)
+        parsed[record_id] = ParsedRecord(fields=fields, duplicates=duplicates)
+    return parsed
+
+
+def _superseded_record_ids(experiment: Experiment, records: dict) -> set[str]:
     """Record ids named in some *other* record's **Supersedes** field.
 
     A record in this set is no longer the head of its supersession chain --
     a later record has already taken over as the current, citable evidence
     for the claim, so the log-count-vs-predecessor check in ``check_record``
     does not re-litigate it (see that check's docstring note on why).
+    ``records`` is ``_read_records``' mapping for ``experiment``.
     """
     superseded: set[str] = set()
-    for record_id, path in experiment.records.items():
-        try:
-            text = (root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        fields, _ = parse_fields(text)
-        supersedes = fields.get("Supersedes")
+    for record_id, record in records.items():
+        supersedes = record.fields.get("Supersedes")
         if supersedes is None or not supersedes.value:
             continue
         target = _resolve_supersedes_target(supersedes.value, record_id, experiment)
@@ -539,19 +572,21 @@ def _manifest_log_names(
     return logs, problems
 
 
-def _log_names(root: Path, experiment: Experiment, record_id: str) -> list:
-    """Log basenames of a record in either form (committed logs or manifest)."""
+def _log_names(root: Path, experiment: Experiment, record_id: str, records: dict) -> list:
+    """Log basenames of a record in either form (committed logs or manifest).
+
+    Committed logs are preferred when the record has any; otherwise a record
+    citing a stored-evidence manifest contributes the manifest's entry names.
+    Both come from what the lint already holds -- ``experiment.corner_files``
+    and the ``records`` mapping ``_read_records`` returned -- so no Markdown
+    is read here.
+    """
     on_disk = [
         n for n in experiment.corner_files.get(record_id, []) if n.endswith(LOG_SUFFIX)
     ]
-    path = experiment.records.get(record_id)
-    if on_disk or path is None:
+    if on_disk or record_id not in records:
         return on_disk
-    try:
-        fields, _ = parse_fields((root / path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
-        return []
-    cited = _cited_manifest(fields)
+    cited = _cited_manifest(records[record_id].fields)
     if cited is None:
         return []
     return _manifest_log_names(root, experiment.slug, record_id, cited)[0]
@@ -561,22 +596,28 @@ def check_record(
     root: Path,
     experiment: Experiment,
     record_id: str,
+    records: dict,
     superseded_ids: frozenset = frozenset(),
 ) -> list:
-    """Every problem with one ``records/<record-id>.md`` and its siblings."""
+    """Every problem with one ``records/<record-id>.md`` and its siblings.
+
+    ``records`` is ``_read_records``' mapping for ``experiment``: this
+    record's entry supplies its fields, duplicate names or read error, and
+    its predecessor's entry supplies the manifest citation behind the
+    log-count comparison below.
+    """
     path = experiment.records[record_id]
+    record = records[record_id]
     problems: list = []
 
     reason = validate_record_id(record_id)
     if reason:
         problems.append(Problem(path, f"filename: {reason}"))
 
-    try:
-        text = (root / path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return problems + [Problem(path, f"unreadable: {exc}")]
+    if record.error is not None:
+        return problems + [Problem(path, f"unreadable: {record.error}")]
 
-    fields, duplicates = parse_fields(text)
+    fields, duplicates = record.fields, record.duplicates
     for name in duplicates:
         problems.append(Problem(path, f"field **{name}** appears more than once"))
     for name in REQUIRED_FIELDS:
@@ -655,7 +696,7 @@ def check_record(
     if record_id not in superseded_ids and supersedes is not None and supersedes.value:
         predecessor = _resolve_supersedes_target(supersedes.value, record_id, experiment)
         if predecessor is not None:
-            predecessor_logs = _log_names(root, experiment, predecessor)
+            predecessor_logs = _log_names(root, experiment, predecessor, records)
             if len(logs) < len(predecessor_logs):
                 problems.append(
                     Problem(
@@ -709,9 +750,10 @@ def check_experiments(root: Path, experiments: dict) -> list:
     for slug in sorted(experiments):
         experiment = experiments[slug]
         problems += experiment.strays
-        superseded_ids = _superseded_record_ids(root, experiment)
+        records = _read_records(root, experiment)
+        superseded_ids = _superseded_record_ids(experiment, records)
         for record_id in sorted(experiment.records):
-            problems += check_record(root, experiment, record_id, superseded_ids)
+            problems += check_record(root, experiment, record_id, records, superseded_ids)
         # Orphans: evidence with no record is evidence nobody can cite.
         for record_id in sorted(experiment.snapshots):
             if record_id not in experiment.records:
