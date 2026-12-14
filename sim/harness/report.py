@@ -50,16 +50,24 @@ from .corners import (
     supply_points,
 )
 from . import evidence_store
-from .evidence_lint import _git
+from .evidence_lint import (
+    CORNERS_DIR,
+    EVIDENCE_DIR_PREFIX,
+    MANIFEST_DIR,
+    RECORDS_DIR,
+    SNAPSHOT_DIR,
+    _git,
+)
 from .pdk import Pdk
 from .runner import PointResult, filter_progress_trace
 from .testbench import Testbench
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
+#: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
+#: constants, imported rather than repeated, so this writer and the checker
+#: that reads its output cannot disagree about the layout; ``TESTBENCH_DIR``
+#: is the writer's alone (the checker does not look inside it).
 TESTBENCH_DIR = "testbench"
-SNAPSHOT_DIR = "netlist-snapshots"
-CORNERS_DIR = "corners"
-RECORDS_DIR = "records"
 
 #: Minimum number of distinct process corners for the matrix to count as
 #: "full" without a written justification.
@@ -80,10 +88,15 @@ def _run_git(*args: str, cwd: Path) -> str:
 
 
 #: Paths whose git state says nothing about whether a run is reproducible:
-#: the append-only evidence tree, which runs *write into*.
+#: the append-only evidence tree, which runs *write into*. Both alternations
+#: are bare directory prefixes, so they match the directory itself -- with
+#: the trailing slash and no filename ``git status --porcelain`` gives an
+#: entirely untracked directory -- and everything below it. The layout half
+#: is the linter's own ``EVIDENCE_DIR_PREFIX`` and its manifest half its own
+#: ``MANIFEST_DIR``, so the writer and the checker cannot disagree about
+#: which directories hold evidence.
 _EVIDENCE_PATH_RE = re.compile(
-    r"^(?:sim/(?:[^/]+/(?:%s|%s|%s)/)|manifests/artifacts/)"
-    % (RECORDS_DIR, SNAPSHOT_DIR, CORNERS_DIR)
+    rf"^(?:{EVIDENCE_DIR_PREFIX}|{re.escape(MANIFEST_DIR)}/)"
 )
 
 
@@ -123,14 +136,25 @@ def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH
     return False
 
 
-def git_provenance(repo_root: Path) -> dict:
+def git_identity(repo_root: Path) -> dict:
+    """The checkout's HEAD ``commit`` (full and ``short``) and ``branch``, each
+    ``"unknown"`` when git cannot answer.
+
+    :func:`git_provenance` adds the working-tree check on top of this. A
+    caller that records a run made from a known commit and takes its dirty
+    flag from that commit -- the Spot campaign recorder -- reads this instead,
+    and never pays for a checkout-wide ``git status`` it would discard.
+    """
     commit = _run_git("rev-parse", "HEAD", cwd=repo_root)
     return {
         "commit": commit or "unknown",
         "short": (commit[:7] if commit else "unknown"),
         "branch": _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root) or "unknown",
-        "dirty": working_tree_dirty(repo_root),
     }
+
+
+def git_provenance(repo_root: Path) -> dict:
+    return {**git_identity(repo_root), "dirty": working_tree_dirty(repo_root)}
 
 
 def format_record_id(short_sha: str, when: _dt.datetime) -> str:
@@ -169,21 +193,20 @@ def summarize(results: list[PointResult], measure_names: list[str]) -> dict:
     summary: dict[str, dict] = {}
     ok = [r for r in results if r.status == "ok"]
     for name in measure_names:
-        samples = [(r.measurements[name], r.point.corner_id) for r in ok if name in r.measurements]
+        samples = [(r.measurements[name], r.point) for r in ok if name in r.measurements]
         if not samples:
             summary[name] = {"n": 0}
             continue
-        values = [v for v, _ in samples]
-        lo_value, lo_at = min(samples, key=lambda s: s[0])
-        hi_value, hi_at = max(samples, key=lambda s: s[0])
-        mean = sum(values) / len(values)
+        lo_value, lo_point = min(samples, key=lambda s: s[0])
+        hi_value, hi_point = max(samples, key=lambda s: s[0])
+        mean = sum(v for v, _ in samples) / len(samples)
         spread_pct = (hi_value - lo_value) / abs(mean) * 100.0 if mean else None
         summary[name] = {
-            "n": len(values),
+            "n": len(samples),
             "min": lo_value,
-            "min_at": lo_at,
+            "min_at": lo_point.corner_id,
             "max": hi_value,
-            "max_at": hi_at,
+            "max_at": hi_point.corner_id,
             "mean": mean,
             "spread_pct": spread_pct,
         }
@@ -424,6 +447,8 @@ def build_record(
     statistical_convention: str = "",
     subset_reason: str = "",
     backend: str = "local",
+    *,
+    testbench_provenance: dict | None = None,
 ) -> dict:
     """Assemble the record dict from a grid's results and a prepared environment.
 
@@ -432,6 +457,12 @@ def build_record(
     command passes what the job collected in its receipt. Record
     construction never probes the host itself, so a record rebuilt on
     another machine cannot pick up that machine's PDK or identity.
+
+    ``testbench_provenance`` is a :meth:`Testbench.provenance` dict the
+    caller already collected: the Spot ``record`` command passes the one it
+    compared with the receipt, so the record cites the hashes the receipt
+    was checked against. A caller that omits it -- the corner CLI -- gets
+    the testbench's own, read and hashed here.
     """
     verdict = evaluate_results(tb, results, expected_points=len(results))
 
@@ -470,7 +501,7 @@ def build_record(
         "statistical_convention": statistical_convention,
         "subset_reason": subset_reason,
         "matrix": matrix_conformance(tb, points),
-        "testbench": tb.provenance(),
+        "testbench": testbench_provenance if testbench_provenance is not None else tb.provenance(),
         "environment": env,
         "grid": {
             "corners": corners,

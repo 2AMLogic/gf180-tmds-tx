@@ -481,9 +481,31 @@ class RecordTests(CampaignCase):
         )
 
     def test_record_stores_the_logs_and_writes_every_committed_artifact(self):
+        """The recorder collects the local testbench provenance once, to
+        compare it with the receipt; the record cites that verified dict. It
+        serializes the job envelope once: the public-safety scan checks that
+        text, and the published file is those bytes plus a newline."""
         collected = self.finished()
-        code, _ = self.record(collected, "--ledger-record", str(self.write_ledger_record()))
+        receipt = json.loads(
+            (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
+        )
+        with (
+            patch.object(
+                tb_mod.Testbench,
+                "provenance",
+                autospec=True,
+                side_effect=tb_mod.Testbench.provenance,
+            ) as provenance,
+            patch.object(report, "write_record", wraps=report.write_record) as write,
+            patch.object(spot_campaign, "json", wraps=json) as serialized,
+            patch.object(
+                spot_campaign, "PUBLIC_SAFE_RE", wraps=spot_campaign.PUBLIC_SAFE_RE
+            ) as scan,
+        ):
+            code, _ = self.record(collected, "--ledger-record", str(self.write_ledger_record()))
         self.assertEqual(code, spot_campaign.EXIT_OK)
+        self.assertEqual(provenance.call_count, 1)
+        self.assertEqual(write.call_args.args[0]["testbench"], receipt["testbench"])
         record_id = self.record_id()
 
         manifest_rel = f"manifests/artifacts/{EXPERIMENT}-{record_id}.manifest.json"
@@ -495,6 +517,10 @@ class RecordTests(CampaignCase):
         self.assertTrue(all(e["uri"].startswith("artifact:") for e in manifest["entries"]))
 
         text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(
+            f"- Testbench netlist sha256: `{receipt['testbench']['netlist_sha256']}`", text
+        )
+        self.assertIn(f"- Manifest sha256: `{receipt['testbench']['manifest_sha256']}`", text)
         self.assertIn(f"Stored evidence manifest: `{manifest_rel}`", text)
         self.assertIn("## Stored evidence", text)
         self.assertIn("## Campaign", text)
@@ -534,6 +560,10 @@ class RecordTests(CampaignCase):
         self.assertNotIn("instance_id", envelope)
         self.assertNotIn("availability_zone", envelope)
         self.assertIsNone(spot_campaign.PUBLIC_SAFE_RE.search(json.dumps(envelope)))
+        self.assertEqual(serialized.dumps.call_count, 1)
+        (checked,) = [call.args[0] for call in scan.search.call_args_list]
+        published = self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.job.json"
+        self.assertEqual(published.read_bytes(), (checked + "\n").encode("utf-8"))
 
         stage = evidence_store.stage_dir(EXPERIMENT, record_id)
         self.assertEqual(len(list(stage.glob("*.log"))), len(GRID))
@@ -646,7 +676,10 @@ class RecordTests(CampaignCase):
         """``record`` runs on the submitting worker, where the job's PDK path
         is not: the record carries the runtime metadata the job collected
         (a distinct host and PDK version, no optional user) and the verified
-        source commit, and no PDK is reconstructed and asked again."""
+        source commit, and no PDK is reconstructed and asked again. The
+        submitting checkout's working tree is not scanned either: the record's
+        clean flag follows the source commit, so an unrelated local edit is
+        neither reported nor looked for."""
         collected = self.finished()
         path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
         payload = json.loads(path.read_text())
@@ -654,12 +687,19 @@ class RecordTests(CampaignCase):
         payload["pdk"]["open_pdks_version"] = "0f1e2d3c"
         del payload["user"]
         path.write_text(json.dumps(payload))
+        (self.root / "notes.txt").write_text("left uncommitted on the submitting worker\n")
+        self.assertTrue(report.working_tree_dirty(self.root))
 
         def refused(pdk):
             raise AssertionError("Pdk.provenance() was called on the submitting worker")
 
         with (
             patch.object(Pdk, "provenance", refused),
+            patch.object(
+                report,
+                "working_tree_dirty",
+                side_effect=AssertionError("the recorder scanned the submitting checkout's tree"),
+            ),
             patch.object(report, "write_record", wraps=report.write_record) as write,
         ):
             code, out = self.record(collected)
@@ -740,6 +780,30 @@ class RecordTests(CampaignCase):
         code, _ = self.record(self.collected(2))
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assert_nothing_written()
+
+    def test_record_refuses_missing_unexpected_and_empty_logs_before_storage(self):
+        collected = self.finished()
+        logs = collected / "files" / OUT_REL / "logs"
+        log = logs / f"{GRID[0]}.log"
+        extra = logs / "unexpected.log"
+
+        def assert_refused(message):
+            with patch.object(evidence_store, "store_run") as upload:
+                code, out = self.record(collected)
+                upload.assert_not_called()
+            self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+            self.assertIn(message, out)
+            self.assert_nothing_written()
+
+        inventory_error = "the collected logs are not one per grid point"
+        # An unexpected empty log must trigger the filename check first.
+        extra.touch()
+        assert_refused(inventory_error)
+        extra.unlink()
+        log.write_bytes(b"")
+        assert_refused("a collected log is empty")
+        log.unlink()
+        assert_refused(inventory_error)
 
     def test_rejects_inconsistent_shard_receipts_before_storage(self):
         collected = self.finished()
@@ -1788,6 +1852,16 @@ class ConsoleSummaryParityTests(CampaignCase):
             _, body = self._summary_block(stdout)
             self.assertEqual(body, expected_table)
             self.assertIn("results   :", stdout)
+
+    def test_spot_run_rejects_an_extra_log_even_when_no_logs_are_missing(self):
+        def grid_with_extra_log(*args, **kwargs):
+            (kwargs["log_dir"] / "unexpected.log").write_text("extra\n")
+            return self._fake_run_grid(*args, **kwargs)
+
+        self._swap(runner, run_grid=grid_with_extra_log)
+        code, stdout, stderr = self._run_spot()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
+        self.assertEqual(stderr.strip(), "MISSING LOGS: []")
 
     def test_spot_run_log_problems_outrank_a_failed_check(self):
         """The wrapper's missing/empty log checks keep their exit precedence

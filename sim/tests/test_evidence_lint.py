@@ -9,10 +9,12 @@ source harness (required fields, filename/Record-ID agreement, snapshot/
 corner-log presence, Supersedes validation, orphan detection, the
 partial-corner-set-vs-predecessor rule, and the append-only git check). The
 rate-axis-specific checks this repo adds (`_check_operating_point`,
-`parse_corner_id`'s trailing `<rate>` field) are covered separately in
-`test_harness.py`, so `valid_record()` here deliberately stays a DC/op-point
-record (no rate token on its corner logs) to keep this file's scope the
-inherited behaviour, not the adaptation.
+`parse_corner_id`'s trailing `<rate>` field) are unit-tested separately in
+`test_harness.py`, so `valid_record()` here stays a DC/op-point record (no
+rate token on its corner logs): the inherited behaviour is this file's
+default scope, and the record-level cases that need a rate-bearing log (the
+one parse of a log name behind both the grammar check and the rate
+cross-check) pass rate-bearing overrides.
 """
 
 from __future__ import annotations
@@ -106,15 +108,23 @@ def write_experiment(
     return paths
 
 
-@contextlib.contextmanager
-def count_record_reads(root: Path):
-    """Tally how often the lint reads each ``records/<record-id>.md``.
+def _record_id_of(rel: str) -> str | None:
+    """The record id when ``rel`` is a ``records/<record-id>.md``, else ``None``."""
+    match = evidence_lint.EVIDENCE_PATH_RE.match(rel)
+    if match and match.group("kind") == evidence_lint.RECORDS_DIR:
+        return match.group("rest")[: -len(evidence_lint.RECORD_SUFFIX)]
+    return None
 
-    Wraps ``Path.read_text`` for the duration of the ``with`` block and
-    yields a ``record-id -> read count`` mapping, complete once the block
-    exits. Only files under ``root`` that the lint itself treats as a record
-    are counted, whether or not the read succeeds.
-    """
+
+def _manifest_path_of(rel: str) -> str | None:
+    """``rel`` when it is a stored-evidence manifest, else ``None``."""
+    return rel if evidence_lint.MANIFEST_PATH_RE.match(rel) else None
+
+
+@contextlib.contextmanager
+def _count_reads(root: Path, key_of):
+    """Tally ``Path.read_text`` calls under ``root`` by the key ``key_of``
+    gives each path (``None``: not counted), whether or not the read succeeds."""
     root = root.resolve()
     counts: dict = {}
     read_text = Path.read_text
@@ -125,14 +135,86 @@ def count_record_reads(root: Path):
         except ValueError:
             pass
         else:
-            match = evidence_lint.EVIDENCE_PATH_RE.match(rel)
-            if match and match.group("kind") == evidence_lint.RECORDS_DIR:
-                record_id = match.group("rest")[: -len(evidence_lint.RECORD_SUFFIX)]
-                counts[record_id] = counts.get(record_id, 0) + 1
+            key = key_of(rel)
+            if key is not None:
+                counts[key] = counts.get(key, 0) + 1
         return read_text(self, *args, **kwargs)
 
     with mock.patch.object(Path, "read_text", counting_read_text):
         yield counts
+
+
+@contextlib.contextmanager
+def count_record_reads(root: Path):
+    """Tally how often the lint reads each ``records/<record-id>.md``.
+
+    Wraps ``Path.read_text`` for the duration of the ``with`` block and
+    yields a ``record-id -> read count`` mapping, complete once the block
+    exits. Only files under ``root`` that the lint itself treats as a record
+    are counted, whether or not the read succeeds.
+    """
+    with _count_reads(root, _record_id_of) as counts:
+        yield counts
+
+
+@contextlib.contextmanager
+def count_manifest_reads(root: Path):
+    """The same tally for each stored-evidence manifest the lint reads.
+
+    Yields a ``manifests/artifacts/<name>.manifest.json -> read count``
+    mapping. Nest it inside ``count_record_reads`` to watch both kinds at
+    once.
+    """
+    with _count_reads(root, _manifest_path_of) as counts:
+        yield counts
+
+
+@contextlib.contextmanager
+def count_record_id_scans():
+    """Tally every text the lint scans for record ids.
+
+    Swaps ``RECORD_ID_IN_TEXT_RE`` in the lint module for a stand-in whose
+    ``findall`` counts the call and answers with the real pattern's, and
+    yields a ``list`` of the scanned values, complete once the block exits.
+    """
+    pattern = evidence_lint.RECORD_ID_IN_TEXT_RE
+    scans: list = []
+
+    class Counting:
+        def findall(self, value: str) -> list:
+            scans.append(value)
+            return pattern.findall(value)
+
+    with mock.patch.object(evidence_lint, "RECORD_ID_IN_TEXT_RE", Counting()):
+        yield scans
+
+
+@contextlib.contextmanager
+def count_rate_suffix_inspections():
+    """Tally how often the lint weighs a corner id's last field as a ``<rate>``.
+
+    Wraps ``evidence_lint._RATE_RE.match`` for the duration of the ``with``
+    block and yields the wrapped ``match``: its ``call_count`` is complete
+    once the block exits.
+    """
+    with mock.patch.object(
+        evidence_lint, "_RATE_RE", wraps=evidence_lint._RATE_RE
+    ) as rate_re:
+        yield rate_re.match
+
+
+@contextlib.contextmanager
+def count_experiment_builds():
+    """Tally how often the lint builds an ``Experiment`` bucket.
+
+    Wraps ``evidence_lint.Experiment`` for the duration of the ``with``
+    block and yields the wrapped class: its ``call_count`` is complete
+    once the block exits.
+    """
+    with mock.patch.object(
+        evidence_lint, "Experiment", wraps=evidence_lint.Experiment
+    ) as experiment:
+        yield experiment
 
 
 class CornerIdGrammarTests(unittest.TestCase):
@@ -265,6 +347,36 @@ class RecordCheckTests(unittest.TestCase):
         self.assertTrue(any("does not parse" in p for p in problems), problems)
         self.assertTrue(any("run2" in p for p in problems), problems)
 
+    def test_a_malformed_rate_bearing_log_lends_no_rate(self):
+        """A log name that fails the grammar is reported for that alone: its
+        trailing rate is not collected, so a record holding that name and a
+        DC log is not also held to declare an Operating point."""
+        paths = write_experiment(
+            self.root, logs=("tt_27c_nominal_742p5mbps.log", "tt_27c_3.30v.log")
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("tt_27c_nominal_742p5mbps.log", problems[0])
+        self.assertIn("supply field 'nominal'", problems[0])
+
+    def test_committed_log_rates_are_cross_checked_against_the_operating_point(self):
+        paths = write_experiment(
+            self.root,
+            text=valid_record(
+                **{
+                    "Operating point": "742.5 Mbps/lane (target (720p60))",
+                    "Transient settings": "tstep=2e-12s tstop=2e-08s",
+                }
+            ),
+            logs=("tt_27c_3.30v_742p5mbps.log", "ss_-40c_2.97v_270mbps.log"),
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            "declares [742.5] Mbps/lane but corner logs carry rate(s) [270.0, 742.5]",
+            problems[0],
+        )
+
     def test_supersedes_must_name_an_existing_record(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes=OLDER_ID))
         problems = self.check(paths)
@@ -317,6 +429,46 @@ class RecordCheckTests(unittest.TestCase):
             ),
             problems,
         )
+
+    def test_a_mixed_supersedes_list_is_scanned_once(self):
+        """A head whose **Supersedes** names itself, a missing record and two
+        real predecessors has that value scanned for record ids once per
+        lint pass: the head scan, the reference checks and the log-count
+        comparison share the one parse. Every reference still gets its
+        diagnostic, and the head scan and the log count both act on the
+        *first* valid predecessor."""
+        base_id = "20260730-000000-0000000"
+        missing_id = "20260730-120000-0000000"
+        second_id = "20260801-120000-abc1234"
+
+        def logs(count: int) -> tuple:
+            return tuple(f"pt{i}_27c_3.30v.log" for i in range(count))
+
+        paths = write_experiment(self.root, record_id=base_id, logs=logs(12))
+        paths += write_experiment(
+            self.root,
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=base_id),
+            logs=logs(8),
+        )
+        paths += write_experiment(self.root, record_id=second_id, logs=logs(2))
+        supersedes = f"{RECORD_ID} {missing_id} {OLDER_ID} {second_id}"
+        paths += write_experiment(
+            self.root, text=valid_record(Supersedes=supersedes), logs=logs(4)
+        )
+        with count_record_id_scans() as scans:
+            problems = self.check(paths)
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn("**Supersedes** points at this record itself", problems[0])
+        self.assertIn(
+            f"**Supersedes** names {missing_id}, which has no record", problems[1]
+        )
+        self.assertIn(
+            f"holds 4 log(s), fewer than its Supersedes predecessor "
+            f"{OLDER_ID} (8 log(s))",
+            problems[2],
+        )
+        self.assertEqual(scans, [base_id, supersedes])
 
     def test_a_head_record_with_at_least_as_many_logs_as_its_predecessor_passes(self):
         predecessor_logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
@@ -374,6 +526,41 @@ class RecordCheckTests(unittest.TestCase):
         with count_record_reads(self.root) as reads:
             self.assertEqual(self.check(paths), [])
         self.assertEqual(reads, {oldest_id: 1, OLDER_ID: 1, newest_id: 1})
+
+    def test_each_corner_log_name_is_split_once_per_lint_pass(self):
+        """The grammar check and the rate collection share one parse of each
+        log name: the optional ``<rate>`` suffix rule is weighed once per
+        four-field name, not once to validate and again to recover the rate."""
+        logs = (
+            "tt_27c_3.30v.log",
+            "ss_-40c_2.97v.log",
+            "tt_27c_3.30v_742p5mbps.log",
+            "ss_-40c_2.97v_270mbps.log",
+        )
+        paths = write_experiment(
+            self.root,
+            text=valid_record(
+                **{
+                    "Operating point": "270 Mbps/lane, 742.5 Mbps/lane",
+                    "Transient settings": "tstep=2e-12s tstop=2e-08s",
+                }
+            ),
+            logs=logs,
+        )
+        with count_rate_suffix_inspections() as suffix_rule:
+            self.assertEqual(self.check(paths), [])
+        self.assertEqual(suffix_rule.call_count, 2)
+
+    def test_each_experiment_is_built_once_per_lint_pass(self):
+        """Every evidence path under one ``sim/<slug>/`` lands in the one
+        ``Experiment`` built when that slug first appears: the bucket is
+        not built and discarded again for each path that follows it."""
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=RECORD_ID, logs=logs)
+        paths += write_experiment(self.root, record_id=OLDER_ID, logs=logs, slug="leakage")
+        with count_experiment_builds() as build:
+            self.assertEqual(self.check(paths), [])
+        self.assertEqual(build.call_count, 2)
 
     def test_an_unreadable_record_keeps_its_diagnostic_and_names_nothing(self):
         """A record that cannot be read is reported once, where the per-record
