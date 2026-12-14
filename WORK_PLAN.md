@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-14T17:44:18Z (snapshot; compare against live labels)_
+_Generated: 2026-12-14T20:13:53Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,12 +46,18 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
+- **#571**: Reuse the reported extrema when grading Monte Carlo corners
+- **#575**: Use exclusive creation for append-only simulation records and snapshots
+- **#578**: Release Monte Carlo reports after extracting engine versions
+- **#580**: Build one result after parsing a completed local ngspice run
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
+- **#581**: perf: collect Monte Carlo engine versions without retaining reports
+- **#582**: fix: create simulation records and snapshots exclusively
 
 ## Approved (Awaiting Merge)
 
@@ -73,7 +79,8 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#556**: Make the ignored staging check part of evidence preflight *(hermit)*
+- **#583**: Reuse one overall Monte Carlo verdict for the record and CLI exit *(hermit)*
+- **#584**: Validate each selected rate once in batch grid preflight *(hermit)*
 
 ## Epics
 
@@ -87,11 +94,11 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 1 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 1 |
 | Curated | 7 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
