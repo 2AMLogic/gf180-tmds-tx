@@ -267,22 +267,46 @@ def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
     )
 
 
+def locate_manifest(path: str | Path) -> Path | None:
+    """The ``tb.json`` that ``path`` names, or ``None`` when it names none.
+
+    The one place the directory convention is spelled out for the loader and
+    the CLI alike, so neither can accept a layout the other rejects.
+    ``path`` may be the manifest itself, its ``testbench/`` directory, or the
+    experiment directory above it. A manifest nested in ``testbench/`` wins
+    over one placed directly in the directory -- a directory holding both is
+    read the same way whichever of them the caller pointed at.
+
+    The path is taken as given: canonicalizing it is the loader's job, so a
+    caller checking an as-typed candidate sees exactly what ``load()`` sees
+    once it has resolved the same candidate.
+    """
+    path = Path(path)
+    if path.is_file() and path.name == MANIFEST_NAME:
+        path = path.parent
+    nested = path / TESTBENCH_DIRNAME / MANIFEST_NAME
+    if nested.is_file():
+        return nested
+    direct = path / MANIFEST_NAME
+    if direct.is_file():
+        return direct
+    return None
+
+
 def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
     """Load a testbench manifest into a :class:`Testbench`.
 
     Accepts the experiment directory (``sim/<slug>/``), its ``testbench/``
-    subdirectory, or the ``tb.json`` path itself. ``dut`` overrides the
-    manifest's own ``dut`` key -- the swap point that lets one testbench run
-    unedited against a frozen or post-layout extracted netlist.
+    subdirectory, or the ``tb.json`` path itself (see ``locate_manifest``).
+    ``dut`` overrides the manifest's own ``dut`` key -- the swap point that
+    lets one testbench run unedited against a frozen or post-layout
+    extracted netlist.
     """
     directory = Path(directory).resolve()
-    if directory.is_file() and directory.name == MANIFEST_NAME:
-        directory = directory.parent
-    if (directory / TESTBENCH_DIRNAME / MANIFEST_NAME).is_file():
-        directory = directory / TESTBENCH_DIRNAME
-    manifest_path = directory / MANIFEST_NAME
-    if not manifest_path.is_file():
+    manifest_path = locate_manifest(directory)
+    if manifest_path is None:
         raise FileNotFoundError(f"no {MANIFEST_NAME} in {directory}")
+    directory = manifest_path.parent
 
     manifest = json.loads(manifest_path.read_text())
 
