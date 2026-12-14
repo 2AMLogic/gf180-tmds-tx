@@ -479,7 +479,7 @@ exit
 """
 
 
-def run_openroad(script: str, log_path: Path) -> subprocess.CompletedProcess:
+def run_openroad(script: str, log_path: Path) -> tuple[int, str]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     script_path = log_path.with_suffix(".tcl")
     script_path.write_text(script)
@@ -490,8 +490,9 @@ def run_openroad(script: str, log_path: Path) -> subprocess.CompletedProcess:
         text=True,
         check=False,
     )
-    log_path.write_text((result.stdout or "") + (result.stderr or ""))
-    return result
+    log_text = (result.stdout or "") + (result.stderr or "")
+    log_path.write_text(log_text)
+    return result.returncode, log_text
 
 
 def openroad_version(log_text: str) -> str:
@@ -677,10 +678,9 @@ def main() -> int:
 
     script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input)
     print(f"Place-and-routing {TOP} ...")
-    result = run_openroad(script, log_path)
-    log_text = log_path.read_text()
-    if result.returncode != 0 or "Error:" in log_text:
-        print(f"ERROR: openroad exited {result.returncode} -- see {log_path}", file=sys.stderr)
+    returncode, log_text = run_openroad(script, log_path)
+    if returncode != 0 or "Error:" in log_text:
+        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
         return 1
     if not FINAL_DEF.is_file():
         print(f"ERROR: openroad reported success but {FINAL_DEF} was not written", file=sys.stderr)
