@@ -424,18 +424,21 @@ def compose_deck(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
     # rates to their own 'tran' line; unmapped rates and DC benches run the
     # default `analyses` list unchanged.
     lines += [f"  {analysis}" for analysis in tb.analyses_for_rate(point.rate_mbps)]
+    # One pass classifies each entry: a raw `meas` prints its own result, a
+    # `let` needs a `print`, collected here and emitted once every
+    # declaration is in place (issue #609).
+    print_lines: list[str] = []
     for name, expr in tb.measure.items():
         if _is_raw_meas_expr(expr):
             # A raw ngspice `meas` fragment (threshold-crossing measurements
             # -- rise/fall time -- that a `let` vector expression cannot
             # express). `meas` prints "m_<name> = <value> ..." itself, so no
-            # separate `print` line is emitted for it below.
+            # separate `print` line is collected for it.
             lines.append(f"  meas tran m_{name} {expr}")
         else:
             lines.append(f"  let m_{name} = {expr}")
-    for name, expr in tb.measure.items():
-        if not _is_raw_meas_expr(expr):
-            lines.append(f"  print m_{name}")
+            print_lines.append(f"  print m_{name}")
+    lines += print_lines
     lines += [".endc", ".end", ""]
     return "\n".join(lines)
 

@@ -612,6 +612,141 @@ class ComposeDeckSaveLineTests(unittest.TestCase):
         self.assertNotIn("print m_trise", deck)
 
 
+class ComposeDeckMeasurementOrderTests(unittest.TestCase):
+    """Issue #609: ``compose_deck`` classifies each ``tb.measure`` entry once.
+
+    An entry is either a raw ``meas`` fragment (``TRIG ...``, which prints its
+    own ``m_<name>`` result) or a ``let`` vector expression (which needs a
+    following ``print m_<name>``). The deck keeps its two-block layout --
+    every declaration in manifest order, then every ``print`` in manifest
+    order -- but one pass over ``tb.measure`` now decides both halves: the
+    branch that emits a ``let`` also collects its ``print``. These tests pin
+    the rendered control block so the single pass stays byte-identical to the
+    two-pass deck it replaced, and count the classifications.
+
+    Text-only: ``compose_deck`` renders a string, it does not invoke ngspice
+    or read the PDK/netlist files it names.
+    """
+
+    RAW_TRISE = "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"
+    RAW_TFALL = "trig v(vd) VAL=0.4 FALL=1 TARG v(vd) VAL=-0.4 FALL=1"
+
+    def _tb(self, analyses: list, measure: dict) -> tb_mod.Testbench:
+        return load_testbench(
+            self, {"netlist": "frag.spice", "measure": measure, "analyses": analyses}
+        )
+
+    def _mixed_tb(self) -> tb_mod.Testbench:
+        # Raw and vector entries interleaved, a raw entry first: the deck must
+        # keep manifest order for the declarations and print only the vectors.
+        return self._tb(
+            ["tran 2e-12 20e-9"],
+            {
+                "trise": self.RAW_TRISE,
+                "swing": "vecmax(v(outp))-vecmin(v(outn))",
+                "tfall": self.RAW_TFALL,
+                "icc": "i(vsens)",
+            },
+        )
+
+    def _vector_only_tb(self) -> tb_mod.Testbench:
+        return self._tb(
+            ["op"], {"vout": "v(out)", "icc": "i(vsens)", "vdiff": "V(a,b)"}
+        )
+
+    @staticmethod
+    def _control_block(deck: str) -> list[str]:
+        lines = deck.splitlines()
+        return lines[lines.index(".control") : lines.index(".endc") + 1]
+
+    def test_mixed_bench_renders_each_declaration_then_each_print(self):
+        deck = runner_mod.compose_deck(self._mixed_tb(), fake_pdk(), make_point())
+        self.assertEqual(
+            self._control_block(deck),
+            [
+                ".control",
+                "set numdgt=10",
+                "set noaskquit",
+                "  save v(vdiff) v(outp) v(outn) v(vd) i(vsens)",
+                "  tran 2e-12 20e-9",
+                f"  meas tran m_trise {self.RAW_TRISE}",
+                "  let m_swing = vecmax(v(outp))-vecmin(v(outn))",
+                f"  meas tran m_tfall {self.RAW_TFALL}",
+                "  let m_icc = i(vsens)",
+                "  print m_swing",
+                "  print m_icc",
+                ".endc",
+            ],
+        )
+
+    def test_vector_only_bench_renders_each_let_then_each_print(self):
+        deck = runner_mod.compose_deck(self._vector_only_tb(), fake_pdk(), make_point())
+        self.assertEqual(
+            self._control_block(deck),
+            [
+                ".control",
+                "set numdgt=10",
+                "set noaskquit",
+                "  save v(out) i(vsens) V(a,b)",
+                "  op",
+                "  let m_vout = v(out)",
+                "  let m_icc = i(vsens)",
+                "  let m_vdiff = V(a,b)",
+                "  print m_vout",
+                "  print m_icc",
+                "  print m_vdiff",
+                ".endc",
+            ],
+        )
+
+    def test_raw_only_bench_emits_no_print_line(self):
+        # A `meas` prints "m_<name> = ..." itself; with no vector entry in the
+        # manifest the deck must carry no `print` command at all.
+        tfall = "TRIG v(vdiff) VAL=0.4 FALL=1 TARG v(vdiff) VAL=-0.4 FALL=1"
+        tb = self._tb(["tran 2e-12 20e-9"], {"trise": self.RAW_TRISE, "tfall": tfall})
+        block = self._control_block(
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        )
+        self.assertEqual(
+            [line for line in block if line.startswith("  meas ")],
+            [f"  meas tran m_trise {self.RAW_TRISE}", f"  meas tran m_tfall {tfall}"],
+        )
+        self.assertEqual([line for line in block if line.startswith("  print ")], [])
+
+    def test_every_print_follows_every_declaration(self):
+        # A `let` must be able to read any vector an earlier declaration made,
+        # and a `print` must see its own `let`: all declarations first, then
+        # all prints, whatever the manifest's interleaving.
+        for tb in (self._mixed_tb(), self._vector_only_tb()):
+            with self.subTest(measure=list(tb.measure)):
+                deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+                commands = [
+                    line
+                    for line in deck.splitlines()
+                    if line.startswith(("  let ", "  meas ", "  print "))
+                ]
+                prints = [
+                    i for i, line in enumerate(commands) if line.startswith("  print ")
+                ]
+                self.assertEqual(
+                    prints,
+                    list(range(len(commands) - len(prints), len(commands))),
+                )
+
+    def test_each_expression_is_classified_once(self):
+        # The composer used to walk `tb.measure` twice -- once to choose the
+        # declaration, once to decide on a `print` -- re-classifying every
+        # expression. One pass must classify each entry exactly once, in
+        # manifest order.
+        tb = self._mixed_tb()
+        with mock.patch.object(
+            runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
+        ) as classify:
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        expected = [mock.call(expr) for expr in tb.measure.values()]
+        self.assertEqual(classify.call_args_list, expected)
+
+
 class NoinitOptionTests(unittest.TestCase):
     """Issue #305: both netlist-assembly paths emit ``.options noinit`` so
     ngspice stops printing its operating-point node table into every log --
