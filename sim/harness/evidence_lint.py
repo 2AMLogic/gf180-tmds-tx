@@ -147,8 +147,20 @@ _OPERATING_POINT_RATE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*Mbps", re.IGNORECASE)
 #: cites its manifest in **Links**; the name is ``<slug>-<record-id>``.
 MANIFEST_DIR = "manifests/artifacts"
 MANIFEST_SUFFIX = ".manifest.json"
-MANIFEST_PATH_RE = re.compile(r"^manifests/artifacts/[^/]+\.manifest\.json$")
-_CITED_MANIFEST_RE = re.compile(r"manifests/artifacts/[^\s`'\")]+")
+MANIFEST_PATH_RE = re.compile(
+    rf"^{re.escape(MANIFEST_DIR)}/[^/]+{re.escape(MANIFEST_SUFFIX)}$"
+)
+_CITED_MANIFEST_RE = re.compile(rf"{re.escape(MANIFEST_DIR)}/[^\s`'\")]+")
+
+
+def manifest_rel_path(slug: str, record_id: str) -> str:
+    """Repo-relative stored-evidence manifest path for one record."""
+    return f"{MANIFEST_DIR}/{slug}-{record_id}{MANIFEST_SUFFIX}"
+
+
+def stored_log_prefix(slug: str, record_id: str) -> str:
+    """Repo-relative corner-log prefix shared by committed and stored evidence."""
+    return f"sim/{slug}/{CORNERS_DIR}/{record_id}/"
 
 #: ``sim/<slug>/<evidence-dir>/<rest>``.
 EVIDENCE_PATH_RE = re.compile(
@@ -504,7 +516,7 @@ def _manifest_log_names(
     the Operating point cross-check apply to them unchanged.
     """
     problems: list = []
-    expected = f"{MANIFEST_DIR}/{slug}-{record_id}{MANIFEST_SUFFIX}"
+    expected = manifest_rel_path(slug, record_id)
     if cited != expected:
         problems.append(Problem(cited, f"record must cite {expected}"))
     try:
@@ -513,7 +525,7 @@ def _manifest_log_names(
         names = [entry["name"] for entry in entries]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [], problems + [Problem(cited, f"unreadable stored-evidence manifest: {exc}")]
-    prefix = f"sim/{slug}/{CORNERS_DIR}/{record_id}/"
+    prefix = stored_log_prefix(slug, record_id)
     logs: list = []
     for name in names:
         if not isinstance(name, str) or not name.startswith(prefix) or "/" in name[len(prefix):]:
@@ -600,7 +612,7 @@ def check_record(
             )
         )
 
-    corner_dir = f"sim/{experiment.slug}/{CORNERS_DIR}/{record_id}/"
+    corner_dir = stored_log_prefix(experiment.slug, record_id)
     names = experiment.corner_files.get(record_id, [])
     cited = _cited_manifest(fields)
     if cited is not None:
@@ -714,7 +726,7 @@ def check_experiments(root: Path, experiments: dict) -> list:
             if record_id not in experiment.records:
                 problems.append(
                     Problem(
-                        f"sim/{slug}/{CORNERS_DIR}/{record_id}/",
+                        stored_log_prefix(slug, record_id),
                         f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
                         f"{record_id}{RECORD_SUFFIX}",
                     )
