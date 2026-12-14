@@ -1014,6 +1014,138 @@ class LocalGridStartupTests(unittest.TestCase):
         self.assertEqual(list(home.iterdir()), [])
 
 
+class LocalPointResultTests(unittest.TestCase):
+    """Issue #580: the local ``run_point`` builds one ``PointResult`` for
+    every completed ngspice run, so the run metadata a record carries --
+    parsed values, deck and log names, elapsed time -- never depends on the
+    outcome; only the status, the missing list and the diagnostic message
+    do. No PDK, no ngspice: the subprocess is a stub replaying a fixed
+    transcript and exit code for each outcome a run can produce --
+    complete measurements (exit zero or not), partial measurements (with or
+    without an ngspice diagnostic) and a timeout.
+    """
+
+    _TIMEOUT_S = 5
+    _VOUT = "m_vout = 6.9043645202e-01\n"
+    _COMPLETE = _VOUT + "m_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+    _ALL_MEASURED = {"vout": 0.69043645202, "idd": -0.0012345678901, "vin": 3.3}
+    _ONLY_VOUT = {"vout": 0.69043645202}
+    _REST_MISSING = ["idd", "vin"]
+
+    def setUp(self):
+        self.workdir = make_temp_dir(self)
+        self.log_dir = self.workdir / "logs"
+        self.point = make_point()
+        self.tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)", "idd": "-i(vdd)", "vin": "v(in)"},
+                "analyses": ["op"],
+            },
+        )
+
+    def _replay(self, *, stdout="", stderr="", returncode=0, timed_out=False):
+        """``run_point`` on one point against a stubbed ngspice that answers
+        with the given transcript and exit code, or times out. The log the
+        point writes is checked against the transcript before the result is
+        handed back: completed runs log their output verbatim, a timeout
+        logs its one-line notice."""
+        def fake_run(cmd, **kwargs):
+            if timed_out:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return subprocess.CompletedProcess(
+                cmd, returncode, stdout=stdout, stderr=stderr
+            )
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            result = runner_mod.run_point(
+                self.tb,
+                fake_pdk(),
+                self.point,
+                self.workdir,
+                timeout_s=self._TIMEOUT_S,
+                log_dir=self.log_dir,
+            )
+        self.assertGreaterEqual(result.seconds, 0.0)
+        log = self.log_dir / f"{self.point.corner_id}.log"
+        expected_log = (
+            f"TIMEOUT after {self._TIMEOUT_S}s\n"
+            if timed_out
+            else stdout + "\n" + stderr
+        )
+        self.assertEqual(log.read_text(), expected_log)
+        return result
+
+    def _assert_result(self, result, *, status, measurements, missing, message):
+        """Every field of ``result`` matches, the elapsed time aside: that
+        is the stubbed run's own and is only bounded in ``_replay``."""
+        expected = runner_mod.PointResult(
+            point=self.point,
+            status=status,
+            measurements=measurements,
+            missing=missing,
+            deck=f"{self.point.corner_id}.spice",
+            log=f"{self.point.corner_id}.log",
+            message=message,
+        )
+        expected.seconds = result.seconds
+        self.assertEqual(result, expected)
+
+    def test_complete_measurements_with_exit_zero_are_ok(self):
+        self._assert_result(
+            self._replay(stdout=self._COMPLETE),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
+    def test_complete_measurements_with_a_nonzero_exit_are_still_ok(self):
+        self._assert_result(
+            self._replay(stdout=self._COMPLETE, returncode=1),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
+    def test_partial_measurements_with_a_diagnostic_quote_its_first_line(self):
+        self._assert_result(
+            self._replay(
+                stdout=self._VOUT,
+                stderr=(
+                    "Warning from checkvalid: vector i(vdd) is not available"
+                    " or has zero length.\n"
+                    'Error: RHS "-i(vdd)" invalid\n'
+                    'Error: RHS "v(in)" invalid\n'
+                ),
+            ),
+            status="failed",
+            measurements=self._ONLY_VOUT,
+            missing=self._REST_MISSING,
+            message='Error: RHS "-i(vdd)" invalid',
+        )
+
+    def test_partial_measurements_without_a_diagnostic_cite_the_exit_code(self):
+        self._assert_result(
+            self._replay(stdout=self._VOUT),
+            status="failed",
+            measurements=self._ONLY_VOUT,
+            missing=self._REST_MISSING,
+            message="ngspice exit 0, no measurements parsed",
+        )
+
+    def test_a_timeout_is_an_error_with_the_timeout_message(self):
+        self._assert_result(
+            self._replay(timed_out=True),
+            status="error",
+            measurements={},
+            missing=[],
+            message=f"ngspice timed out after {self._TIMEOUT_S}s",
+        )
+
+
 class LocalGridResultCollectionTests(unittest.TestCase):
     """Issue #518: the local ``run_grid`` accounts for each completed point
     one way, through the worker's return, so the list it hands back is in
