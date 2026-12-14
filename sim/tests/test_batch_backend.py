@@ -10,6 +10,7 @@ with a canned ``klt sim`` JSON envelope (or a failure) per point.
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import io
 import json
@@ -772,16 +773,35 @@ class GridMeasurementReuseTests(unittest.TestCase):
         self.assertEqual([r["measurements"] for r in requests], [list(prepared)] * 2)
 
     def test_prepared_measurements_are_read_only_and_copied_per_request(self):
-        prepared = batch_mod._preflight(self.tb, self.grid)
-        self.assertIsInstance(prepared, tuple)
-        with self.stubbed_submit() as submitted:
+        preflight = batch_mod._preflight
+        build_request = batch_mod.build_request
+        prepared = before_workers = None
+        requests = []
+
+        def capture_preflight(tb, points):
+            nonlocal prepared, before_workers
+            prepared = preflight(tb, points)
+            before_workers = copy.deepcopy(prepared)
+            return prepared
+
+        def capture_request(*args, measurements, **kwargs):
+            self.assertIs(measurements, prepared)
+            request = build_request(*args, measurements=measurements, **kwargs)
+            requests.append(request)
+            return request
+
+        with (
+            self.stubbed_submit(),
+            mock.patch.object(batch_mod, "_preflight", capture_preflight),
+            mock.patch.object(batch_mod, "build_request", capture_request),
+        ):
             batch_mod.run_grid(
                 self.tb, fake_pdk(), self.grid, make_temp_dir(self) / "work", klt="/fake/klt"
             )
-        self.assertEqual(prepared, tuple(batch_mod._measurements(self.tb, "tran")))
-        self.assertEqual(
-            len({id(r["measurements"]) for r in submitted}), len(self.grid)
-        )
+        self.assertIsInstance(prepared, tuple)
+        self.assertEqual(prepared, before_workers)
+        self.assertEqual(len(requests), len(self.grid))
+        self.assertEqual(len({id(r["measurements"]) for r in requests}), len(requests))
 
     def test_standalone_point_submission_renders_its_own_measurements(self):
         point = self.grid[1]
