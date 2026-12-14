@@ -323,6 +323,20 @@ class ManifestBackedLintTests(StoreCase):
         problems = [str(p) for p in self.lint(text)]
         self.assertTrue(any("Operating point" in p and "742.5" in p for p in problems), problems)
 
+    def test_a_malformed_rate_bearing_manifest_name_lends_no_rate(self):
+        """The committed-log rule holds for manifest entry names: a name that
+        fails the grammar is reported once, under the manifest, for that
+        alone -- its trailing rate is not collected, so the record is not
+        also held to declare an Operating point."""
+        (self.stage / "tt_27c_3.30v.log").unlink()
+        (self.stage / "ss_-40c_2.97v.log").unlink()
+        (self.stage / "tt_27c_nominal_742p5mbps.log").write_text("eye\n")
+        rel = self.store()["manifest"]
+        problems = self.lint(self.record_citing(rel))
+        self.assertEqual(len(problems), 1, [str(p) for p in problems])
+        self.assertEqual(problems[0].path, rel)
+        self.assertIn("supply field 'nominal'", str(problems[0]))
+
     def test_committed_logs_alongside_manifest_are_rejected(self):
         rel = self.store()["manifest"]
         problems = [
