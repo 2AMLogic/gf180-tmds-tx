@@ -346,10 +346,11 @@ class RunMcEvidencePathTests(StoreCase):
     under test: staged flat into ``evidence_store.stage_dir`` through the
     shared #317-filtered writer, stored with ``store_run`` before anything
     is committed, cited from the record's **Links** field, nothing written
-    under ``--no-write``, preflight aborting before the sweep, and a broker
-    failure leaving no record, no manifest and no snapshot. The overall
-    verdict of the record-writing path is one flag (#583) behind the record,
-    the stdout line and the exit status."""
+    under ``--no-write`` and no git provenance asked for there (#623; a
+    written record reads one pre-run snapshot), preflight aborting before
+    the sweep, and a broker failure leaving no record, no manifest and no
+    snapshot. The overall verdict of the record-writing path is one flag
+    (#583) behind the record, the stdout line and the exit status."""
 
     BENCH = "cml-driver-mismatch"
     FAKE_STAGED = None  # worker-reported models_staged the fake fleet returns
@@ -543,10 +544,41 @@ class RunMcEvidencePathTests(StoreCase):
         )
 
     def test_no_write_runs_the_sweep_and_writes_nothing(self):
-        rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
+        """``--no-write`` produces neither a record id nor a record body, the
+        two readers of the git provenance lookup, so a debug run asks git
+        for nothing (issue #623)."""
+        with mock.patch.object(
+            self.run_mc, "git_provenance", wraps=self.run_mc.git_provenance
+        ) as lookup:
+            rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
         self.assertEqual(rc, 0)
         self.assertGreater(self.sweep_calls, 0)
         self._assert_nothing_written()
+        self.assertEqual(lookup.call_count, 0, "a --no-write run looked up git provenance")
+
+    def test_a_written_record_reads_one_git_snapshot_taken_before_the_sweep(self):
+        """The record path keeps its pre-run snapshot: one lookup, taken
+        before the sweep starts, read by the record id and the record body."""
+        snapshot = {"commit": "c" * 40, "short": "abc1234", "branch": "test", "dirty": False}
+        lookups_at_sweep = []
+        fake_run_all = self.run_mc.run_all
+
+        def run_all(*args, **kwargs):
+            lookups_at_sweep.append(lookup.call_count)
+            return fake_run_all(*args, **kwargs)
+
+        self._swap(self.run_mc, run_all=run_all)
+        with mock.patch.object(self.run_mc, "git_provenance", return_value=snapshot) as lookup:
+            rc, _ = run_cli(self.run_mc.main, ["--n-samples", "2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(lookups_at_sweep, [1])
+        self.assertEqual(lookup.call_count, 1)
+        record_id = self._record_id()
+        self.assertTrue(record_id.endswith("-abc1234"), record_id)
+        text = (self.root / "sim" / self.BENCH / "records" / f"{record_id}.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f"- git: `{'c' * 40}` on `test` (clean)\n", text)
 
     def test_the_cli_asks_run_all_for_logs_only_when_it_writes_evidence(self):
         """Issue #598: ``--no-write`` reads a failed sample's entry and
