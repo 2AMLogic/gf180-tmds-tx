@@ -26,7 +26,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _harness_fixtures import init_git_repo, load_run_mc  # noqa: E402
 from harness import evidence_lint, evidence_store, pdk as pdk_mod, report as report_mod  # noqa: E402
-from test_evidence_lint import RECORD_ID, valid_record, write_experiment  # noqa: E402
+from test_evidence_lint import (  # noqa: E402
+    OLDER_ID,
+    RECORD_ID,
+    count_record_reads,
+    valid_record,
+    write_experiment,
+)
 
 FAKE_KLT = textwrap.dedent(
     '''\
@@ -222,9 +228,58 @@ class ManifestBackedLintTests(StoreCase):
     def record_citing(self, rel: str, **overrides) -> str:
         return valid_record(Links=f"Stored evidence manifest: `{rel}`", **overrides)
 
+    def successor_chain(self, head_logs: tuple, predecessor_logs: tuple = ()) -> None:
+        """A manifest-cited ``RECORD_ID`` and a head ``OLDER_ID`` superseding it.
+
+        ``RECORD_ID`` cites the stored manifest (and optionally carries
+        ``predecessor_logs`` committed alongside it, itself an error);
+        ``OLDER_ID`` commits ``head_logs`` and supersedes it.
+        """
+        rel = self.store()["manifest"]
+        write_experiment(
+            self.root, slug="bench", text=self.record_citing(rel), logs=predecessor_logs
+        )
+        write_experiment(
+            self.root,
+            slug="bench",
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=RECORD_ID),
+            logs=head_logs,
+        )
+
     def test_manifest_backed_record_passes_without_logs(self):
         rel = self.store()["manifest"]
         self.assertEqual(self.lint(self.record_citing(rel)), [])
+
+    def test_an_undersized_successor_of_a_manifest_backed_predecessor_is_rejected(self):
+        """The chain-head rule counts a predecessor's stored logs: a head
+        with fewer committed logs than the manifest its **Supersedes**
+        predecessor cites fails, and the predecessor's Markdown is read once
+        for the whole pass."""
+        self.successor_chain(head_logs=("tt_27c_3.30v.log",))
+        with count_record_reads(self.root) as reads:
+            problems = [str(p) for p in self.lint_experiment("bench")]
+        self.assertTrue(
+            any("holds 1 log(s), fewer than its Supersedes predecessor" in p for p in problems),
+            problems,
+        )
+        self.assertEqual(reads, {RECORD_ID: 1, OLDER_ID: 1})
+
+    def test_a_successor_with_as_many_logs_as_a_manifest_backed_predecessor_passes(self):
+        self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
+        self.assertEqual(self.lint_experiment("bench"), [])
+
+    def test_committed_predecessor_logs_outrank_its_manifest_in_the_head_count(self):
+        """A predecessor with committed logs *and* a manifest is reported
+        itself, but its head is held against the committed logs."""
+        committed = ("ff_125c_3.63v.log", "ss_-40c_2.97v.log", "tt_27c_3.30v.log")
+        self.successor_chain(head_logs=committed[:2], predecessor_logs=committed)
+        problems = [str(p) for p in self.lint_experiment("bench")]
+        self.assertTrue(any("must not be committed" in p for p in problems), problems)
+        self.assertTrue(
+            any("holds 2 log(s), fewer than its Supersedes predecessor" in p for p in problems),
+            problems,
+        )
 
     def test_bad_corner_id_in_manifest_names_is_rejected(self):
         rel = self.store()["manifest"]
