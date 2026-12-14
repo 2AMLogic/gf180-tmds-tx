@@ -1073,16 +1073,20 @@ def write_device_corner_log(
     return path
 
 
-def write_device_netlist_snapshot(snapshot_dir: Path, record: str, deck: Path) -> Path:
+def write_device_netlist_snapshot(snapshot_dir: Path, record: str, deck: bytes) -> Path:
     """Freeze ``deck`` as ``netlist-snapshots/<record-id>.spice``.
 
     A device testbench is a single self-contained file with no separate DUT to
-    fold in, so unlike :func:`write_netlist_snapshot` this is a verbatim copy.
+    fold in, so unlike :func:`write_netlist_snapshot` this is a verbatim copy
+    of ``deck``: the bytes the caller already read, not a path this writer
+    reads again. A caller that hashes the same buffer for its record thereby
+    publishes a digest that describes the snapshot even if the file changes
+    in between.
     """
     snapshot_dir.mkdir(parents=True, exist_ok=True)
     path = snapshot_dir / f"{record}.spice"
     _create_exclusive(
-        path, deck.read_bytes(), f"{path} already exists; append-only evidence is never rewritten"
+        path, deck, f"{path} already exists; append-only evidence is never rewritten"
     )
     return path
 

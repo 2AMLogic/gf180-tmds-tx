@@ -709,7 +709,8 @@ def main(argv: list[str] | None = None) -> int:
     overall_pass = all(cs.swing_pass and cs.vcm_pass for cs in stats)
 
     dut_sha256 = hashlib.sha256(DUT_PATH.read_bytes()).hexdigest()
-    fragment_sha256 = hashlib.sha256(FRAGMENT_PATH.read_bytes()).hexdigest()
+    fragment = FRAGMENT_PATH.read_bytes()
+    fragment_sha256 = hashlib.sha256(fragment).hexdigest()
 
     for s in results:
         header = (
@@ -737,7 +738,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: evidence not recorded: {exc}", file=sys.stderr)
         return 3
 
-    write_device_netlist_snapshot(SNAPSHOT_DIR, record_id, FRAGMENT_PATH)
+    write_device_netlist_snapshot(SNAPSHOT_DIR, record_id, fragment)
 
     body = render_record(
         record_id=record_id,

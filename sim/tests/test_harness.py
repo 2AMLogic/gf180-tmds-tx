@@ -1277,8 +1277,7 @@ class DeviceEvidenceAppendOnlyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = make_temp_dir(self)
         self.snapshot_dir = self.tmp / "netlist-snapshots"
-        self.deck = self.tmp / "deck.spice"
-        self.deck.write_text("* deck\n")
+        self.deck = b"* deck\n"
 
     def test_write_device_netlist_snapshot_refuses_a_collision(self):
         record = "20260101-000000-abc1234"
@@ -1430,16 +1429,13 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
 
     def test_device_snapshot_same_id_race_has_one_winner(self):
         snapshots = self.tmp / "netlist-snapshots"
-        decks = {}
-        for tag in self.TAGS:
-            decks[tag] = self.tmp / f"deck-{tag}.spice"
-            decks[tag].write_bytes(self._deck(tag))
+        decks = {tag: self._deck(tag) for tag in self.TAGS}
         self._assert_one_winner(
             snapshots / f"{self.RECORD_ID}.spice",
             lambda tag: report_mod.write_device_netlist_snapshot(
                 snapshots, self.RECORD_ID, decks[tag]
             ),
-            {tag: decks[tag].read_bytes() for tag in self.TAGS},
+            decks,
         )
 
     def test_pvt_snapshot_same_id_race_has_one_winner(self):
@@ -1529,10 +1525,10 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), body.encode("utf-8"))
 
     def test_device_snapshot_bytes_are_the_verbatim_deck(self):
-        deck = self.tmp / "deck.spice"
-        deck.write_bytes(self._deck("a"))
         snapshots = self.tmp / "netlist-snapshots"
-        path = report_mod.write_device_netlist_snapshot(snapshots, self.RECORD_ID, deck)
+        path = report_mod.write_device_netlist_snapshot(
+            snapshots, self.RECORD_ID, self._deck("a")
+        )
         self.assertEqual(path, snapshots / f"{self.RECORD_ID}.spice")
         self.assertEqual(path.read_bytes(), self._deck("a"))
 
@@ -1540,7 +1536,7 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         """The inputs are read or rendered before the destination is claimed,
         so a failure before the payload exists raises and leaves no empty
         evidence file behind."""
-        gone = self.tmp / "gone.spice"
+        deck_path = self.tmp / "deck.spice"
         tb = self._pvt_testbench("exp", "* fragment\n")
         tb.netlist.unlink()
         for name, write, dest, error in (
@@ -1557,10 +1553,12 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
                 FileNotFoundError,
             ),
             (
-                "deck that cannot be read",
-                lambda: report_mod.write_device_netlist_snapshot(self.tmp, self.RECORD_ID, gone),
+                "deck of the wrong type",
+                lambda: report_mod.write_device_netlist_snapshot(
+                    self.tmp, self.RECORD_ID, deck_path
+                ),
                 self.tmp / f"{self.RECORD_ID}.spice",
-                FileNotFoundError,
+                TypeError,
             ),
             (
                 "record body that is not text",
