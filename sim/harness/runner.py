@@ -565,30 +565,27 @@ def run_point(
 
     measurements = parse_measurements(output)
     missing = [name for name in tb.measure if name not in measurements]
-
+    message = ""
     if missing:
         errors = "; ".join(_ERROR_RE.findall(output)[:3])
         first_error = next(
             (line.strip() for line in output.splitlines() if _ERROR_RE.match(line)), ""
         )
-        return PointResult(
-            point=point,
-            status="failed",
-            measurements=measurements,
-            missing=missing,
-            seconds=elapsed,
-            deck=deck_path.name,
-            log=log_path.name,
-            message=first_error or errors or f"ngspice exit {returncode}, no measurements parsed",
+        message = (
+            first_error
+            or errors
+            or f"ngspice exit {returncode}, no measurements parsed"
         )
 
     return PointResult(
         point=point,
-        status="ok",
+        status="failed" if missing else "ok",
         measurements=measurements,
+        missing=missing,
         seconds=elapsed,
         deck=deck_path.name,
         log=log_path.name,
+        message=message,
     )
 
 
