@@ -9,10 +9,12 @@ source harness (required fields, filename/Record-ID agreement, snapshot/
 corner-log presence, Supersedes validation, orphan detection, the
 partial-corner-set-vs-predecessor rule, and the append-only git check). The
 rate-axis-specific checks this repo adds (`_check_operating_point`,
-`parse_corner_id`'s trailing `<rate>` field) are covered separately in
-`test_harness.py`, so `valid_record()` here deliberately stays a DC/op-point
-record (no rate token on its corner logs) to keep this file's scope the
-inherited behaviour, not the adaptation.
+`parse_corner_id`'s trailing `<rate>` field) are unit-tested separately in
+`test_harness.py`, so `valid_record()` here stays a DC/op-point record (no
+rate token on its corner logs): the inherited behaviour is this file's
+default scope, and the record-level cases that need a rate-bearing log (the
+one parse of a log name behind both the grammar check and the rate
+cross-check) pass rate-bearing overrides.
 """
 
 from __future__ import annotations
@@ -187,6 +189,20 @@ def count_record_id_scans():
         yield scans
 
 
+@contextlib.contextmanager
+def count_rate_suffix_inspections():
+    """Tally how often the lint weighs a corner id's last field as a ``<rate>``.
+
+    Wraps ``evidence_lint._RATE_RE.match`` for the duration of the ``with``
+    block and yields the wrapped ``match``: its ``call_count`` is complete
+    once the block exits.
+    """
+    with mock.patch.object(
+        evidence_lint, "_RATE_RE", wraps=evidence_lint._RATE_RE
+    ) as rate_re:
+        yield rate_re.match
+
+
 class CornerIdGrammarTests(unittest.TestCase):
     def test_every_corner_id_in_the_committed_corpus_parses(self):
         for corner_id in CORPUS_CORNER_IDS:
@@ -316,6 +332,36 @@ class RecordCheckTests(unittest.TestCase):
         problems = self.check(paths)
         self.assertTrue(any("does not parse" in p for p in problems), problems)
         self.assertTrue(any("run2" in p for p in problems), problems)
+
+    def test_a_malformed_rate_bearing_log_lends_no_rate(self):
+        """A log name that fails the grammar is reported for that alone: its
+        trailing rate is not collected, so a record holding that name and a
+        DC log is not also held to declare an Operating point."""
+        paths = write_experiment(
+            self.root, logs=("tt_27c_nominal_742p5mbps.log", "tt_27c_3.30v.log")
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("tt_27c_nominal_742p5mbps.log", problems[0])
+        self.assertIn("supply field 'nominal'", problems[0])
+
+    def test_committed_log_rates_are_cross_checked_against_the_operating_point(self):
+        paths = write_experiment(
+            self.root,
+            text=valid_record(
+                **{
+                    "Operating point": "742.5 Mbps/lane (target (720p60))",
+                    "Transient settings": "tstep=2e-12s tstop=2e-08s",
+                }
+            ),
+            logs=("tt_27c_3.30v_742p5mbps.log", "ss_-40c_2.97v_270mbps.log"),
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            "declares [742.5] Mbps/lane but corner logs carry rate(s) [270.0, 742.5]",
+            problems[0],
+        )
 
     def test_supersedes_must_name_an_existing_record(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes=OLDER_ID))
@@ -466,6 +512,30 @@ class RecordCheckTests(unittest.TestCase):
         with count_record_reads(self.root) as reads:
             self.assertEqual(self.check(paths), [])
         self.assertEqual(reads, {oldest_id: 1, OLDER_ID: 1, newest_id: 1})
+
+    def test_each_corner_log_name_is_split_once_per_lint_pass(self):
+        """The grammar check and the rate collection share one parse of each
+        log name: the optional ``<rate>`` suffix rule is weighed once per
+        four-field name, not once to validate and again to recover the rate."""
+        logs = (
+            "tt_27c_3.30v.log",
+            "ss_-40c_2.97v.log",
+            "tt_27c_3.30v_742p5mbps.log",
+            "ss_-40c_2.97v_270mbps.log",
+        )
+        paths = write_experiment(
+            self.root,
+            text=valid_record(
+                **{
+                    "Operating point": "270 Mbps/lane, 742.5 Mbps/lane",
+                    "Transient settings": "tstep=2e-12s tstop=2e-08s",
+                }
+            ),
+            logs=logs,
+        )
+        with count_rate_suffix_inspections() as suffix_rule:
+            self.assertEqual(self.check(paths), [])
+        self.assertEqual(suffix_rule.call_count, 2)
 
     def test_an_unreadable_record_keeps_its_diagnostic_and_names_nothing(self):
         """A record that cannot be read is reported once, where the per-record

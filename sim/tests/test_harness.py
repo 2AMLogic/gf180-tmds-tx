@@ -111,6 +111,44 @@ class EvidenceLintCornerIdTests(unittest.TestCase):
         reason = lint_mod.parse_corner_id("tt_3.30v")
         self.assertIsNotNone(reason)
 
+    def test_internal_parse_returns_the_rate_of_an_id_that_parses(self):
+        self.assertEqual(
+            lint_mod._parse_corner_id("tt_27c_3.30v_742p5mbps"), (None, "742p5mbps")
+        )
+        self.assertEqual(lint_mod._parse_corner_id("tt_27c_3.30v"), (None, None))
+
+    def test_internal_parse_names_the_first_failing_field_and_lends_no_rate(self):
+        for corner_id, field in (
+            ("TT_27c_3.30v_742p5mbps", "process field 'TT'"),
+            ("tt_hot_3.30v_742p5mbps", "temperature field 'hot'"),
+            ("tt_27c_nominal_742p5mbps", "supply field 'nominal'"),
+        ):
+            with self.subTest(corner_id=corner_id):
+                reason, rate_token = lint_mod._parse_corner_id(corner_id)
+                self.assertIn(field, reason)
+                self.assertIsNone(rate_token)
+
+    def test_a_three_field_id_keeps_its_last_field_as_the_supply(self):
+        """The optional ``<rate>`` exists only as a fourth field: a three-field
+        id's last field is its supply, however much it looks like a rate."""
+        reason, rate_token = lint_mod._parse_corner_id("tt_27c_742p5mbps")
+        self.assertIn("supply field '742p5mbps'", reason)
+        self.assertIsNone(rate_token)
+
+    def test_public_validator_returns_the_internal_parses_diagnostic(self):
+        for corner_id in (
+            "tt_27c_3.30v",
+            "tt_27c_3.30v_742p5mbps",
+            "tt_27c_742p5mbps",
+            "tt_27c_nominal_742p5mbps",
+            "tt",
+        ):
+            with self.subTest(corner_id=corner_id):
+                self.assertEqual(
+                    lint_mod.parse_corner_id(corner_id),
+                    lint_mod._parse_corner_id(corner_id)[0],
+                )
+
     def test_decode_rate_token_round_trip(self):
         self.assertEqual(lint_mod.decode_rate_token("742p5mbps"), 742.5)
         self.assertEqual(lint_mod.decode_rate_token("270mbps"), 270.0)

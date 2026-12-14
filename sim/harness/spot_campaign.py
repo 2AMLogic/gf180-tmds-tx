@@ -669,8 +669,9 @@ def build_envelope(
     expected_exit: int,
     start_record: dict | None = None,
     price_per_hour: float | None = None,
-) -> dict:
-    """The public-safe job envelope of one recorded campaign.
+) -> tuple[dict, str]:
+    """The public-safe job envelope of one recorded campaign, and the JSON
+    text it is published as.
 
     Allowlisted fields of the runner's ``run.json``, the job's ``status.json``
     and the submitter's ``group.json``, plus the identity the job was staged
@@ -678,6 +679,11 @@ def build_envelope(
     has closed the job, its completion record (wall clock and estimated
     cost). The collected shard must be the staged job: the source tarball
     sha256 and the commit agree across all three, or nothing is built.
+
+    Returns ``(envelope, text)``. ``text`` is the envelope under the strict
+    encoding (sorted keys, no nonfinite numbers) that the public-safety scan
+    checked. The caller writes it as the published file, plus a trailing
+    newline, so the scan and the file always read the same text.
     """
     run = _read_json(collected / "run.json", "the runner's run.json")
     status = _read_json(collected / "status.json", "the job's status.json")
@@ -772,7 +778,7 @@ def build_envelope(
             "the job envelope names a storage location, an ARN, a URL or a "
             "12-digit account id; refusing to write it"
         )
-    return envelope
+    return envelope, text
 
 
 def _campaign_record_id(
@@ -982,7 +988,7 @@ def record_on_worker(
         testbench_provenance=local,
     )
     expected_exit = EXIT_CHECK_FAILED if record["status"] == "fail" else EXIT_OK
-    envelope = build_envelope(
+    envelope, envelope_text = build_envelope(
         payload,
         collected,
         job,
@@ -1028,9 +1034,7 @@ def record_on_worker(
         prepared_experiment = prepared / experiment_dir.relative_to(REPO_ROOT)
         envelope_path = prepared / envelope_rel
         envelope_path.parent.mkdir(parents=True, exist_ok=True)
-        envelope_path.write_text(
-            json.dumps(envelope, indent=1, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
-        )
+        envelope_path.write_text(envelope_text + "\n", encoding="utf-8")
         snapshot = report.write_netlist_snapshot(tb, prepared_experiment, record_id)
         stored = _store_logs(experiment, record_id, logs, results, prepared)
         record["stored_evidence"] = stored
