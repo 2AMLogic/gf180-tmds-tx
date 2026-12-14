@@ -296,22 +296,51 @@ def validate_record_id(record_id: str) -> str | None:
     return None
 
 
-def _split_rate_token(corner_id: str) -> tuple[str, str | None]:
-    """Strip a trailing ``<rate>mbps`` token, if present and well-formed.
-
-    Returns ``(remainder, rate_token)``; ``rate_token`` is ``None`` when
-    ``corner_id`` carries no trailing rate field at all (the un-adapted
-    grammar's shape).
-    """
-    parts = corner_id.split("_")
-    if len(parts) >= 4 and _RATE_RE.match(parts[-1]):
-        return "_".join(parts[:-1]), parts[-1]
-    return corner_id, None
-
-
 def decode_rate_token(token: str) -> float:
     """``742p5mbps`` -> ``742.5``, ``270mbps`` -> ``270.0``."""
     return float(token[: -len("mbps")].replace("p", "."))
+
+
+def _parse_corner_id(corner_id: str) -> tuple[str | None, str | None]:
+    """``(diagnostic, rate_token)`` for ``corner_id``, split into fields once.
+
+    ``diagnostic`` is ``None`` when ``corner_id`` parses under the grammar
+    ``parse_corner_id`` documents, else why it does not; ``rate_token`` is
+    the trailing ``<rate>`` field of an id that parses, else ``None``.
+
+    The id is split on its underscores a single time. Its last field is
+    taken as the rate only when the three mandatory fields remain without
+    it *and* it matches ``<rate>``; any other last field stays in place to
+    fail a field check, in grammar order -- so a malformed trailing field
+    never hides behind an accepted rate, and a three-field id's last field
+    is its supply however much it looks like a rate. ``check_record``
+    consumes both halves of the one result per log name: the diagnostic for
+    the grammar check, the rate for the Operating point cross-check.
+    """
+    parts = corner_id.split("_")
+    rate_token = parts.pop() if len(parts) >= 4 and _RATE_RE.match(parts[-1]) else None
+    if len(parts) < 3:
+        return (
+            f"{corner_id!r} does not parse as <process>_<temp>c_<supply>[_<rate>] "
+            "(see the corner-id grammar in sim/README.md)"
+        ), None
+    process, temp, supply = parts[:-2], parts[-2], parts[-1]
+    if not all(_PROCESS_TOKEN_RE.match(token) for token in process):
+        return (
+            f"{corner_id!r}: process field {'_'.join(process)!r} is not one or more "
+            "lowercase alphanumeric tokens (tt, ss, bjt_ff, res_typical, ...)"
+        ), None
+    if not _TEMP_RE.match(temp):
+        return (
+            f"{corner_id!r}: temperature field {temp!r} is not a signed number "
+            "followed by 'c' (-40c, 27c, 125c)"
+        ), None
+    if supply != NO_SUPPLY and not _SUPPLY_RE.match(supply):
+        return (
+            f"{corner_id!r}: supply field {supply!r} is neither <volts>v / "
+            f"<node><volts>v (2.97v, nwell2p97v) nor the literal {NO_SUPPLY!r}"
+        ), None
+    return None, rate_token
 
 
 def parse_corner_id(corner_id: str) -> str | None:
@@ -328,36 +357,11 @@ def parse_corner_id(corner_id: str) -> str | None:
     Splitting on the *last two* (or, with a rate field, three) underscores is
     what lets the process field carry a device-family prefix; neither temp,
     supply, nor rate may contain one.
+
+    This is the diagnostic half of ``_parse_corner_id``, which also returns
+    the rate an id carries, for the checks that cross-check it.
     """
-    remainder, rate_token = _split_rate_token(corner_id)
-    parts = remainder.split("_")
-    if len(parts) < 3:
-        return (
-            f"{corner_id!r} does not parse as <process>_<temp>c_<supply>[_<rate>] "
-            "(see the corner-id grammar in sim/README.md)"
-        )
-    process, temp, supply = parts[:-2], parts[-2], parts[-1]
-    if not all(_PROCESS_TOKEN_RE.match(token) for token in process):
-        return (
-            f"{corner_id!r}: process field {'_'.join(process)!r} is not one or more "
-            "lowercase alphanumeric tokens (tt, ss, bjt_ff, res_typical, ...)"
-        )
-    if not _TEMP_RE.match(temp):
-        return (
-            f"{corner_id!r}: temperature field {temp!r} is not a signed number "
-            "followed by 'c' (-40c, 27c, 125c)"
-        )
-    if supply != NO_SUPPLY and not _SUPPLY_RE.match(supply):
-        return (
-            f"{corner_id!r}: supply field {supply!r} is neither <volts>v / "
-            f"<node><volts>v (2.97v, nwell2p97v) nor the literal {NO_SUPPLY!r}"
-        )
-    if rate_token is not None and not _RATE_RE.match(rate_token):
-        return (  # pragma: no cover - _split_rate_token already validated this
-            f"{corner_id!r}: trailing rate field {rate_token!r} is not "
-            "<digits>[p<digits>]mbps (742p5mbps, 270mbps)"
-        )
-    return None
+    return _parse_corner_id(corner_id)[0]
 
 
 # --- collection -------------------------------------------------------------
@@ -731,11 +735,10 @@ def check_record(
     rate_tokens: set[str] = set()
     for name in sorted(logs):
         corner_id = name[: -len(LOG_SUFFIX)]
-        reason = parse_corner_id(corner_id)
+        reason, rate_token = _parse_corner_id(corner_id)
         if reason:
             problems.append(Problem(problem_path + ("" if manifest is not None else name), reason))
             continue
-        _, rate_token = _split_rate_token(corner_id)
         if rate_token is not None:
             rate_tokens.add(rate_token)
     problems += _check_operating_point(path, fields, rate_tokens)
