@@ -11,10 +11,13 @@ than no table at all.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import math
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
@@ -23,7 +26,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 import compare_records as cmp_mod  # noqa: E402
-from _harness_fixtures import make_temp_dir  # noqa: E402
+from _harness_fixtures import make_temp_dir, run_cli  # noqa: E402
 
 RECORD_TEMPLATE = """# Record {rid}
 
@@ -43,15 +46,15 @@ RECORD_TEMPLATE = """# Record {rid}
 """
 
 
-def _record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> Path:
+def _record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> cmp_mod.Record:
     body = "\n".join(
         f"  | `{corner}` | {swing} | {vcm} | {verdict} |" for corner, swing, vcm, verdict in rows
     )
     path.write_text(RECORD_TEMPLATE.format(rid=rid, provenance=provenance, rows=body))
-    return path
+    return cmp_mod.load_record(path)
 
 
-def _pair(dir: Path, stem: str, table: list[tuple]) -> tuple[Path, Path]:
+def _pair(dir: Path, stem: str, table: list[tuple]) -> tuple[cmp_mod.Record, cmp_mod.Record]:
     baseline = [(corner, swing_a, vcm_a, "PASS") for corner, swing_a, _, vcm_a, _ in table]
     candidate = [(corner, swing_b, vcm_b, "PASS") for corner, _, swing_b, _, vcm_b in table]
     a = _record(dir / f"{stem}_a.md", f"20260105-000000-{stem}a1", "schematic", baseline)
@@ -68,42 +71,48 @@ class ParseTests(unittest.TestCase):
         self.dir = make_temp_dir(self)
 
     def test_parses_measurements_corners_and_verdicts(self):
-        path = _record(
+        record = _record(
             self.dir / "a.md",
             "20260101-000000-abcdef1",
             "schematic",
             [("tt_27c_3.30v", "0.5", "3.05", "PASS"), ("ss_125c_2.97v", "0.48", "3.06", "FAIL")],
         )
-        names, values, verdicts = cmp_mod.parse_results(path)
+        names, values, verdicts = cmp_mod.parse_results(record)
         self.assertEqual(names, ["swing", "vcm"])
         self.assertEqual(sorted(values), ["ss_125c_2.97v", "tt_27c_3.30v"])
         self.assertAlmostEqual(values["tt_27c_3.30v"]["swing"], 0.5)
         self.assertEqual(verdicts["ss_125c_2.97v"], "FAIL")
 
     def test_spread_table_is_not_mistaken_for_results(self):
-        path = _record(
+        record = _record(
             self.dir / "a.md",
             "20260101-000000-abcdef1",
             "schematic",
             [("tt_27c_3.30v", "0.5", "3.05", "PASS")],
         )
-        _, values, _ = cmp_mod.parse_results(path)
+        _, values, _ = cmp_mod.parse_results(record)
         self.assertEqual(list(values), ["tt_27c_3.30v"])
 
     def test_record_without_a_result_table_is_an_error(self):
         path = self.dir / "empty.md"
         path.write_text("# Record\n\nno tables here\n")
-        with self.assertRaises(cmp_mod.RecordError):
-            cmp_mod.parse_results(path)
+        with self.assertRaises(cmp_mod.RecordError) as caught:
+            cmp_mod.parse_results(cmp_mod.load_record(path))
+        self.assertIn(str(path), str(caught.exception))
 
     def test_provenance_is_reported(self):
-        path = _record(
+        record = _record(
             self.dir / "a.md",
             "20260101-000000-abcdef1",
             "extracted — DUT `layout/sim/x.spice`",
             [("tt_27c_3.30v", "0.5", "3.05", "PASS")],
         )
-        self.assertEqual(cmp_mod.provenance(path), "extracted")
+        self.assertEqual(cmp_mod.provenance(record), "extracted")
+
+    def test_provenance_falls_back_when_unstated(self):
+        path = self.dir / "a.md"
+        path.write_text("# Record\n\n- **Record ID**: 20260101-000000-abcdef1\n")
+        self.assertEqual(cmp_mod.provenance(cmp_mod.load_record(path)), "(unstated)")
 
 
 class CompareTests(unittest.TestCase):
@@ -244,11 +253,68 @@ class CompareTests(unittest.TestCase):
     def test_render_emits_one_row_per_measurement(self):
         rows, unmatched, verdicts = cmp_mod.compare(self.a, self.b)
         text = cmp_mod.render(
-            rows, "demo", "a", "b", self.a, self.b, unmatched, verdicts
+            rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
         )
         self.assertIn("| `swing` |", text)
         self.assertIn("| `vcm` |", text)
         self.assertIn("ss_125c_2.97v: PASS -> FAIL", text)
+        self.assertIn("- baseline  `a` — netlist provenance: schematic", text)
+        self.assertIn("- candidate `b` — netlist provenance: extracted", text)
+
+
+class MainTests(unittest.TestCase):
+    A = "20260101-000000-abcdef1"
+    B = "20260102-000000-abcdef2"
+
+    def setUp(self):
+        self.dir = make_temp_dir(self)
+        (self.dir / "demo" / "records").mkdir(parents=True)
+        self.a = _record(
+            self.dir / "demo" / "records" / f"{self.A}.md",
+            self.A,
+            "schematic",
+            [("tt_27c_3.30v", "0.500", "3.05", "PASS")],
+        )
+        self.b = _record(
+            self.dir / "demo" / "records" / f"{self.B}.md",
+            self.B,
+            "extracted",
+            [("tt_27c_3.30v", "0.510", "3.05", "PASS")],
+        )
+
+    def _main(self, *argv: str) -> tuple[int, str, str]:
+        err = io.StringIO()
+        with mock.patch.object(cmp_mod, "SIM_DIR", self.dir), contextlib.redirect_stderr(err):
+            code, out = run_cli(cmp_mod.main, argv)
+        return code, out, err.getvalue()
+
+    def test_each_record_is_read_once_per_comparison(self):
+        reads: list[Path] = []
+        read_text = Path.read_text
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            reads.append(path)
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counting_read_text):
+            code, out, _ = self._main("demo", self.A, self.B)
+        self.assertEqual(code, 0)
+        self.assertCountEqual(reads, [self.a.path, self.b.path])
+        self.assertIn("| `swing` |", out)
+        self.assertIn(f"- baseline  `{self.A}` — netlist provenance: schematic", out)
+        self.assertIn(f"- candidate `{self.B}` — netlist provenance: extracted", out)
+
+    def test_unknown_measurement_exits_one_without_a_report(self):
+        code, out, err = self._main("demo", self.A, self.B, "--measurements", "nope")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("error: measurement(s) not in both records: ['nope']", err)
+
+    def test_unknown_record_exits_one_without_a_report(self):
+        code, out, err = self._main("demo", self.A, "20260103-000000-abcdef3")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("error: no such record:", err)
 
 
 class RecordPathTests(unittest.TestCase):
