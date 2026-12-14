@@ -477,6 +477,7 @@ class GitProvenanceTests(unittest.TestCase):
 
     def setUp(self):
         self.root, self.git = init_git_repo(self)
+        self.git("config", "--local", "status.showUntrackedFiles", "normal")
         (self.root / "README.md").write_text("seed\n")
         # Pre-track the evidence directory itself (empty via .gitkeep) so a
         # later *new file inside it* is reported by git as an individual
@@ -505,6 +506,78 @@ class GitProvenanceTests(unittest.TestCase):
         evidence_dir = self.root / "sim" / "output-voltage-tc" / "records"
         (evidence_dir / "new-record.md").write_text("# new record\n")
         self.assertFalse(report_mod.working_tree_dirty(self.root))
+
+    def test_working_tree_dirty_false_for_collapsed_untracked_output_directories(self):
+        # Git lists an entirely untracked directory once, as its bare path
+        # with a trailing slash and no filename. Provenance must ignore the
+        # whole directory in that form too, not only files named below it.
+        # Git collapses an untracked tree to its topmost untracked directory;
+        # track manifests/ first so the artifact directory is the unit it
+        # names (sim/ already has tracked content from setUp).
+        manifests = self.root / "manifests"
+        manifests.mkdir()
+        (manifests / "README.md").write_text("manifests\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "add the manifests directory")
+
+        experiment = self.root / "sim" / "output-voltage-tc"
+        record_id = "20260731-112754-861c7a8"
+        log = experiment / "corners" / record_id / "tt_27c_3.30v.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("* log\n")
+        snapshot = experiment / "netlist-snapshots" / f"{record_id}.spice"
+        snapshot.parent.mkdir()
+        snapshot.write_text("* netlist\n")
+        manifest = manifests / "artifacts" / f"output-voltage-tc-{record_id}.manifest.json"
+        manifest.parent.mkdir()
+        manifest.write_text("{}\n")
+        self.assertEqual(
+            self.git("status", "--porcelain").stdout.splitlines(),
+            [
+                "?? manifests/artifacts/",
+                "?? sim/output-voltage-tc/corners/",
+                "?? sim/output-voltage-tc/netlist-snapshots/",
+            ],
+        )
+        self.assertFalse(report_mod.working_tree_dirty(self.root))
+
+        # Control: a sibling directory sharing only a name prefix is output
+        # this pattern does not own, so it still counts as a dirty input.
+        archive = experiment / "records-archive"
+        archive.mkdir()
+        (archive / f"{record_id}.md").write_text("# archived\n")
+        status = self.git("status", "--porcelain").stdout
+        self.assertIn("?? sim/output-voltage-tc/records-archive/", status)
+        self.assertTrue(report_mod.working_tree_dirty(self.root))
+
+    def test_working_tree_dirty_ignores_a_non_manifest_artifact_path(self):
+        # Provenance ignores the artifact directory whole, so a changed
+        # non-manifest file under it is not a modified input either (the
+        # linter's manifest rule protects only *.manifest.json -- a different
+        # scope, deliberately).
+        artifacts = self.root / "manifests" / "artifacts"
+        artifacts.mkdir(parents=True)
+        (artifacts / "README.md").write_text("v1\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "add the artifact directory")
+        (artifacts / "README.md").write_text("v2\n")
+        (artifacts / "output-voltage-tc-20260731-112754-861c7a8.manifest.json").write_text("{}\n")
+        self.assertEqual(
+            self.git("status", "--porcelain").stdout.splitlines(),
+            [
+                " M manifests/artifacts/README.md",
+                "?? manifests/artifacts/output-voltage-tc-20260731-112754-861c7a8.manifest.json",
+            ],
+        )
+        self.assertFalse(report_mod.working_tree_dirty(self.root))
+
+        # Control: a sibling of the artifact directory is not covered.
+        sibling = self.root / "manifests" / "artifacts-extra"
+        sibling.mkdir()
+        (sibling / "thing.bin").write_text("bytes\n")
+        status = self.git("status", "--porcelain").stdout
+        self.assertIn("?? manifests/artifacts-extra/", status)
+        self.assertTrue(report_mod.working_tree_dirty(self.root))
 
     def test_working_tree_dirty_ignore_matches_leading_space_first_line(self):
         # Issue #100: an unstaged ` M` entry sorting first must keep its
@@ -545,6 +618,78 @@ class GitProvenanceTests(unittest.TestCase):
             report_mod.git_identity(outside),
             {"commit": "unknown", "short": "unknown", "branch": "unknown"},
         )
+
+
+class EvidenceLayoutContractTests(unittest.TestCase):
+    """The writer and the checker share one ``sim/`` evidence layout.
+
+    ``report.py``'s provenance ignore pattern and ``evidence_lint.py``'s
+    capture pattern are both derived from the linter's directory constants,
+    so a directory change cannot make a run's own outputs count as modified
+    inputs, or make the writer emit paths the linter skips. The match scopes
+    stay different on purpose: the linter needs the path *below* the
+    directory to validate it, while provenance must also accept the bare
+    directory ``git status --porcelain`` prints for untracked output.
+    """
+
+    def test_report_reuses_the_linter_layout_constants(self):
+        for name in ("RECORDS_DIR", "SNAPSHOT_DIR", "CORNERS_DIR", "MANIFEST_DIR"):
+            with self.subTest(constant=name):
+                self.assertIs(getattr(report_mod, name), getattr(lint_mod, name))
+
+    def test_both_path_patterns_derive_from_the_shared_directory_prefix(self):
+        evidence_dirs = (lint_mod.RECORDS_DIR, lint_mod.SNAPSHOT_DIR, lint_mod.CORNERS_DIR)
+        expected_prefix = r"sim/(?P<slug>[^/]+)/(?P<kind>%s)/" % "|".join(
+            re.escape(d) for d in evidence_dirs
+        )
+        self.assertEqual(lint_mod.EVIDENCE_DIR_PREFIX, expected_prefix)
+        self.assertEqual(lint_mod.EVIDENCE_PATH_RE.pattern, rf"^{expected_prefix}(?P<rest>.+)$")
+        self.assertEqual(
+            report_mod._EVIDENCE_PATH_RE.pattern,
+            rf"^(?:{expected_prefix}|{re.escape(lint_mod.MANIFEST_DIR)}/)",
+        )
+
+    def test_provenance_and_linter_agree_on_which_paths_are_evidence(self):
+        # path, directory the linter validates below (None: not captured),
+        # whether provenance ignores it, whether the manifest rule protects it
+        record_id = "20260731-112754-861c7a8"
+        cases = [
+            (f"sim/x/records/{record_id}.md", "records", True, False),
+            (f"sim/x/records/{record_id}.job.json", "records", True, False),
+            (f"sim/x/netlist-snapshots/{record_id}.spice", "netlist-snapshots", True, False),
+            (f"sim/x/corners/{record_id}/tt_27c_3.30v.log", "corners", True, False),
+            (f"sim/x/records/nested/{record_id}.md", "records", True, False),
+            # An untracked directory as git collapses it: no filename below.
+            ("sim/x/records/", None, True, False),
+            ("sim/x/netlist-snapshots/", None, True, False),
+            ("sim/x/corners/", None, True, False),
+            ("manifests/artifacts/", None, True, False),
+            # Under the artifact directory only a manifest is protected.
+            (f"manifests/artifacts/x-{record_id}.manifest.json", None, True, True),
+            ("manifests/artifacts/README.md", None, True, False),
+            ("manifests/artifacts/extra/thing.bin", None, True, False),
+            # Neighbours sharing only a name prefix are inputs like any other.
+            ("sim/x/testbench/tb.json", None, False, False),
+            (f"sim/x/records-archive/{record_id}.md", None, False, False),
+            ("sim/x/corners-old/tt_27c_3.30v.log", None, False, False),
+            ("sim/harness/report.py", None, False, False),
+            ("sim/README.md", None, False, False),
+            ("manifests/artifacts-extra/x.manifest.json", None, False, False),
+            ("manifests/README.md", None, False, False),
+            (f"flow/tmds_encoder/records/{record_id}.md", None, False, False),
+            (f"records/{record_id}.md", None, False, False),
+        ]
+        for path, kind, ignored, protected in cases:
+            with self.subTest(path=path):
+                match = lint_mod.EVIDENCE_PATH_RE.match(path)
+                self.assertEqual(match.group("kind") if match else None, kind)
+                if match:
+                    self.assertEqual(
+                        f"sim/{match.group('slug')}/{match.group('kind')}/{match.group('rest')}",
+                        path,
+                    )
+                self.assertEqual(bool(report_mod._EVIDENCE_PATH_RE.match(path)), ignored)
+                self.assertEqual(bool(lint_mod.MANIFEST_PATH_RE.match(path)), protected)
 
 
 class ComposeDeckSaveLineTests(unittest.TestCase):
