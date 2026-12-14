@@ -16,6 +16,7 @@ still behaves identically to the source harness.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -1513,6 +1514,123 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
                         ".subckt dut\n.ends\n"
                     )
                 self.assertEqual(path.read_bytes(), self._text_bytes(expected))
+
+    def _write_snapshot_replacing_sources(
+        self, tb: tb_mod.Testbench, replacements: dict[Path, bytes]
+    ) -> tuple[Path, list[Path]]:
+        """Write ``tb``'s snapshot while each path in ``replacements`` is
+        overwritten on disk the moment the writer first reads it, so every
+        later read of that path sees the replacement, as it would after an
+        edit landing mid-write.
+
+        Returns the snapshot path and the paths replaced before the writer
+        returned -- a missing path means the writer never read it through
+        ``Path``, and the caller's snapshot proves nothing.
+        """
+        replaced: list[Path] = []
+        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+
+        def replace_after_first_read(path: Path, data: str | bytes) -> str | bytes:
+            if path in replacements and path not in replaced:
+                path.write_bytes(replacements[path])
+                replaced.append(path)
+            return data
+
+        def read_text(path: Path, *args, **kwargs):
+            return replace_after_first_read(path, real_read_text(path, *args, **kwargs))
+
+        def read_bytes(path: Path):
+            return replace_after_first_read(path, real_read_bytes(path))
+
+        with (
+            mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
+        ):
+            snapshot = report_mod.write_netlist_snapshot(tb, self.tmp / "exp", self.RECORD_ID)
+        return snapshot, replaced
+
+    def _read_text(self, data: bytes) -> str:
+        """What ``Path.read_text`` makes of ``data``: the default encoding,
+        and ``\\r\\n`` / ``\\r`` as ``\\n``."""
+        reference = self.tmp / "reference"
+        reference.write_bytes(data)
+        return reference.read_text()
+
+    def _snapshot_digests(self, snapshot: Path) -> list[str]:
+        """The ``* sha256`` headers of a snapshot, in the order written."""
+        return re.findall(r"^\* sha256     : ([0-9a-f]{64})$", snapshot.read_text(), re.MULTILINE)
+
+    def test_pvt_snapshot_digests_describe_the_text_under_them_when_a_source_changes(self):
+        """Issue #639: each source is read once. A file replaced on disk the
+        moment the writer has read it leaves the snapshot holding what that
+        read returned -- every digest header describes the text under it,
+        never a later file the writer never hashed."""
+        dut = self.tmp / "dut.spice"
+        tb = self._pvt_testbench("exp", "")
+        tb.dut = dut
+        as_read = {
+            tb.netlist: b"* fragment as read\r\nV1 in 0 DC 1\r",
+            dut: b".subckt dut\n* as read\n.ends\n",
+        }
+        for path, data in as_read.items():
+            path.write_bytes(data)
+        snapshot, replaced = self._write_snapshot_replacing_sources(
+            tb, {path: data.replace(b"as read", b"REPLACED") for path, data in as_read.items()}
+        )
+        self.assertCountEqual(replaced, as_read, "a source was never replaced during the write")
+        for path in as_read:
+            self.assertIn(b"REPLACED", path.read_bytes())
+        self.assertNotIn("REPLACED", snapshot.read_text())
+        self.assertEqual(
+            self._snapshot_digests(snapshot),
+            [hashlib.sha256(data).hexdigest() for data in as_read.values()],
+        )
+        self.assertEqual(
+            snapshot.read_text(),
+            f"* Frozen netlist snapshot for record {self.RECORD_ID}\n"
+            f"* source     : sim/exp/testbench/frag.spice\n"
+            f"* sha256     : {hashlib.sha256(as_read[tb.netlist]).hexdigest()}\n"
+            "* This is a verbatim copy taken at record time. Do not edit.\n"
+            "* fragment as read\nV1 in 0 DC 1\n"
+            "\n"
+            "* ---------------------------------------------------------------\n"
+            f"* DUT netlist included by this testbench ({tb.dut_provenance_class})\n"
+            f"* source     : {tb.dut_path}\n"
+            f"* sha256     : {hashlib.sha256(as_read[dut]).hexdigest()}\n"
+            "* ---------------------------------------------------------------\n"
+            "\n"
+            ".subckt dut\n* as read\n.ends\n",
+        )
+
+    def test_pvt_snapshot_text_is_what_read_text_makes_of_the_hashed_bytes(self):
+        """The text under each digest is ``read_text``'s decoding of the
+        hashed bytes -- the default encoding, CRLF and CR read as LF -- while
+        the digest covers the bytes as stored."""
+        dut = self.tmp / "dut.spice"
+        fragment = "* fragment\r\n* °C\rV1 in 0 DC 1\n".encode()
+        dut_deck = ".subckt dut\r\n.ends\r\n".encode()
+        tb = self._pvt_testbench("mixed", "")
+        tb.dut = dut
+        tb.netlist.write_bytes(fragment)
+        dut.write_bytes(dut_deck)
+        snapshot = report_mod.write_netlist_snapshot(tb, self.tmp / "mixed", self.RECORD_ID)
+        expected = (
+            f"* Frozen netlist snapshot for record {self.RECORD_ID}\n"
+            f"* source     : sim/mixed/testbench/frag.spice\n"
+            f"* sha256     : {hashlib.sha256(fragment).hexdigest()}\n"
+            "* This is a verbatim copy taken at record time. Do not edit.\n"
+            f"{self._read_text(fragment)}"
+            "\n"
+            "* ---------------------------------------------------------------\n"
+            f"* DUT netlist included by this testbench ({tb.dut_provenance_class})\n"
+            f"* source     : {tb.dut_path}\n"
+            f"* sha256     : {hashlib.sha256(dut_deck).hexdigest()}\n"
+            "* ---------------------------------------------------------------\n"
+            f"\n{self._read_text(dut_deck)}"
+        )
+        self.assertEqual(self._read_text(fragment), "* fragment\n* °C\nV1 in 0 DC 1\n")
+        self.assertEqual(self._read_text(dut_deck), ".subckt dut\n.ends\n")
+        self.assertEqual(snapshot.read_bytes(), self._text_bytes(expected))
 
     def test_pvt_record_bytes_are_the_rendered_markdown(self):
         record = self._record(self._pvt_testbench("exp", "* fragment\n"), 1.0)
