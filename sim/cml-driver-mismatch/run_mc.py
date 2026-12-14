@@ -238,11 +238,15 @@ def _sample_identity(entry, raw_cid, *, need_index):
     return index, seed
 
 
-def _samples_from_report(report, corners, label_of, par_tail, sw, seed_of, *, need_index=False):
+def _samples_from_report(
+    report, corners, label_of, par_tail, sw, seed_of, *, need_index=False, format_logs=True
+):
     """Map a `klt sim` report's corner entries to Samples; a unit with no
     values stays status ``error`` (never dropped from N). Sample index and
     seed come from the entry's ``monte_carlo`` block; ``seed_of`` is only the
-    fallback when the report states no seed."""
+    fallback when the report states no seed. ``format_logs`` (the default)
+    formats a successful unit's entry into ``Sample.log``; a failed unit's
+    entry, the only diagnostics its sample carries, is formatted either way."""
     by_name = {c.name: c for c in corners}
     out = []
     for entry in report.get("corners") or []:
@@ -267,20 +271,27 @@ def _samples_from_report(report, corners, label_of, par_tail, sw, seed_of, *, ne
                 status="ok" if ok else "error",
                 swing_dc=values.get("swing_dc"), vcm_dc=values.get("vcm_dc"),
                 seconds=float(entry.get("runtime_s") or 0.0),
-                log=json.dumps(entry, indent=2, sort_keys=True) + "\n",
+                log=(
+                    json.dumps(entry, indent=2, sort_keys=True) + "\n"
+                    if format_logs or not ok
+                    else ""
+                ),
             )
         )
     return out
 
 
 def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
-            stage_model_inputs: bool = False):
+            stage_model_inputs: bool = False, *, format_logs: bool = True):
     """Submit the sweep: one Monte Carlo request per process corner (fleet),
     one deterministic mismatch=0 request over all corners (fleet), and the
     single-unit negative control (the one run host rules allow locally).
     ``stage_model_inputs`` opts the fleet requests into
     ``options.stage_model_inputs`` (this client's own model closure); the
-    local negative control is unchanged either way.
+    local negative control is unchanged either way. ``format_logs`` reaches
+    the report mapper: every Sample carries its report entry as a log (the
+    default, which the record-writing path stores as evidence), or the
+    failed ones only, whose entries are the CLI's stderr diagnostics.
 
     Returns ``(samples, job_ids, ngspice, fleet_staging)`` where ``ngspice`` is
     the engine version(s) the reports state (not this host's probe; every
@@ -317,7 +328,7 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
         )
         got = _samples_from_report(
             report, [corner], lambda i: f"mc{i + 1:03d}", PAR_TAIL_NOMINAL, 1,
-            lambda c, i: first + i, need_index=True,
+            lambda c, i: first + i, need_index=True, format_logs=format_logs,
         )
         if len(got) != n_samples:
             raise batch.BatchError(
@@ -333,7 +344,8 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
     engines.append(batch.engine_version_from_report(report))
     fleet_staging.append(("nominal", job_of(report), batch.models_staged_from_report(report)))
     nominal = _samples_from_report(
-        report, corners, lambda i: "nominal", PAR_TAIL_NOMINAL, 0, lambda c, i: None
+        report, corners, lambda i: "nominal", PAR_TAIL_NOMINAL, 0, lambda c, i: None,
+        format_logs=format_logs,
     )
     if len(nominal) != len(corners):
         raise batch.BatchError(f"nominal: report has {len(nominal)} units, expected {len(corners)}")
@@ -349,7 +361,7 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
     )
     neg = _samples_from_report(
         report, [tt], lambda i: "mcneg", NEG_CTRL_PAR_TAIL, 1, lambda c, i: base_seed,
-        need_index=True,
+        need_index=True, format_logs=format_logs,
     )
     if len(neg) != 1:
         raise batch.BatchError(f"negative control: report has {len(neg)} units, expected 1")
@@ -626,12 +638,12 @@ def main(argv: list[str] | None = None) -> int:
     except PdkNotFound as exc:
         print(str(exc), file=sys.stderr)
         return 3
-    git = git_provenance(REPO_ROOT)
 
     # Raw logs are stored through the artifact broker, never committed. Fail
     # before simulating if that is impossible (no option commits bytes), so a
     # misconfigured host aborts in seconds instead of after the whole sweep.
     if not args.no_write:
+        git = git_provenance(REPO_ROOT)
         try:
             evidence_store.preflight(REPO_ROOT)
         except evidence_store.EvidenceStoreError as exc:
@@ -640,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
         record_id = allocate_record_id(REPO_ROOT, RECORDS_DIR, git=git)
         log_dir = evidence_store.stage_dir(EXPERIMENT_DIR.name, record_id)
     else:
+        git = None
         record_id = None
         log_dir = None
 
@@ -649,6 +662,7 @@ def main(argv: list[str] | None = None) -> int:
         results, job_ids, ngspice_v, fleet_staging = run_all(
             pdk, workdir, args.n_samples, args.base_seed,
             stage_model_inputs=args.stage_models,
+            format_logs=not args.no_write,
         )
     except batch.BatchError as exc:
         print(f"error: {exc}", file=sys.stderr)

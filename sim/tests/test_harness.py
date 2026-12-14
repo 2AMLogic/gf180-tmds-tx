@@ -112,6 +112,44 @@ class EvidenceLintCornerIdTests(unittest.TestCase):
         reason = lint_mod.parse_corner_id("tt_3.30v")
         self.assertIsNotNone(reason)
 
+    def test_internal_parse_returns_the_rate_of_an_id_that_parses(self):
+        self.assertEqual(
+            lint_mod._parse_corner_id("tt_27c_3.30v_742p5mbps"), (None, "742p5mbps")
+        )
+        self.assertEqual(lint_mod._parse_corner_id("tt_27c_3.30v"), (None, None))
+
+    def test_internal_parse_names_the_first_failing_field_and_lends_no_rate(self):
+        for corner_id, field in (
+            ("TT_27c_3.30v_742p5mbps", "process field 'TT'"),
+            ("tt_hot_3.30v_742p5mbps", "temperature field 'hot'"),
+            ("tt_27c_nominal_742p5mbps", "supply field 'nominal'"),
+        ):
+            with self.subTest(corner_id=corner_id):
+                reason, rate_token = lint_mod._parse_corner_id(corner_id)
+                self.assertIn(field, reason)
+                self.assertIsNone(rate_token)
+
+    def test_a_three_field_id_keeps_its_last_field_as_the_supply(self):
+        """The optional ``<rate>`` exists only as a fourth field: a three-field
+        id's last field is its supply, however much it looks like a rate."""
+        reason, rate_token = lint_mod._parse_corner_id("tt_27c_742p5mbps")
+        self.assertIn("supply field '742p5mbps'", reason)
+        self.assertIsNone(rate_token)
+
+    def test_public_validator_returns_the_internal_parses_diagnostic(self):
+        for corner_id in (
+            "tt_27c_3.30v",
+            "tt_27c_3.30v_742p5mbps",
+            "tt_27c_742p5mbps",
+            "tt_27c_nominal_742p5mbps",
+            "tt",
+        ):
+            with self.subTest(corner_id=corner_id):
+                self.assertEqual(
+                    lint_mod.parse_corner_id(corner_id),
+                    lint_mod._parse_corner_id(corner_id)[0],
+                )
+
     def test_decode_rate_token_round_trip(self):
         self.assertEqual(lint_mod.decode_rate_token("742p5mbps"), 742.5)
         self.assertEqual(lint_mod.decode_rate_token("270mbps"), 270.0)
@@ -608,7 +646,8 @@ class CliCoverageCheckTests(unittest.TestCase):
 
 
 class GitProvenanceTests(unittest.TestCase):
-    """Smoke coverage for ``report.git_provenance``/``working_tree_dirty``.
+    """Smoke coverage for ``report.git_provenance``/``git_identity``/
+    ``working_tree_dirty``.
 
     These wrap ``evidence_lint._git`` (issue #55's dedup target) and had no
     dedicated tests before that refactor; this locks in the pre-refactor
@@ -617,6 +656,7 @@ class GitProvenanceTests(unittest.TestCase):
 
     def setUp(self):
         self.root, self.git = init_git_repo(self)
+        self.git("config", "--local", "status.showUntrackedFiles", "normal")
         (self.root / "README.md").write_text("seed\n")
         # Pre-track the evidence directory itself (empty via .gitkeep) so a
         # later *new file inside it* is reported by git as an individual
@@ -646,6 +686,78 @@ class GitProvenanceTests(unittest.TestCase):
         (evidence_dir / "new-record.md").write_text("# new record\n")
         self.assertFalse(report_mod.working_tree_dirty(self.root))
 
+    def test_working_tree_dirty_false_for_collapsed_untracked_output_directories(self):
+        # Git lists an entirely untracked directory once, as its bare path
+        # with a trailing slash and no filename. Provenance must ignore the
+        # whole directory in that form too, not only files named below it.
+        # Git collapses an untracked tree to its topmost untracked directory;
+        # track manifests/ first so the artifact directory is the unit it
+        # names (sim/ already has tracked content from setUp).
+        manifests = self.root / "manifests"
+        manifests.mkdir()
+        (manifests / "README.md").write_text("manifests\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "add the manifests directory")
+
+        experiment = self.root / "sim" / "output-voltage-tc"
+        record_id = "20260731-112754-861c7a8"
+        log = experiment / "corners" / record_id / "tt_27c_3.30v.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("* log\n")
+        snapshot = experiment / "netlist-snapshots" / f"{record_id}.spice"
+        snapshot.parent.mkdir()
+        snapshot.write_text("* netlist\n")
+        manifest = manifests / "artifacts" / f"output-voltage-tc-{record_id}.manifest.json"
+        manifest.parent.mkdir()
+        manifest.write_text("{}\n")
+        self.assertEqual(
+            self.git("status", "--porcelain").stdout.splitlines(),
+            [
+                "?? manifests/artifacts/",
+                "?? sim/output-voltage-tc/corners/",
+                "?? sim/output-voltage-tc/netlist-snapshots/",
+            ],
+        )
+        self.assertFalse(report_mod.working_tree_dirty(self.root))
+
+        # Control: a sibling directory sharing only a name prefix is output
+        # this pattern does not own, so it still counts as a dirty input.
+        archive = experiment / "records-archive"
+        archive.mkdir()
+        (archive / f"{record_id}.md").write_text("# archived\n")
+        status = self.git("status", "--porcelain").stdout
+        self.assertIn("?? sim/output-voltage-tc/records-archive/", status)
+        self.assertTrue(report_mod.working_tree_dirty(self.root))
+
+    def test_working_tree_dirty_ignores_a_non_manifest_artifact_path(self):
+        # Provenance ignores the artifact directory whole, so a changed
+        # non-manifest file under it is not a modified input either (the
+        # linter's manifest rule protects only *.manifest.json -- a different
+        # scope, deliberately).
+        artifacts = self.root / "manifests" / "artifacts"
+        artifacts.mkdir(parents=True)
+        (artifacts / "README.md").write_text("v1\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "add the artifact directory")
+        (artifacts / "README.md").write_text("v2\n")
+        (artifacts / "output-voltage-tc-20260731-112754-861c7a8.manifest.json").write_text("{}\n")
+        self.assertEqual(
+            self.git("status", "--porcelain").stdout.splitlines(),
+            [
+                " M manifests/artifacts/README.md",
+                "?? manifests/artifacts/output-voltage-tc-20260731-112754-861c7a8.manifest.json",
+            ],
+        )
+        self.assertFalse(report_mod.working_tree_dirty(self.root))
+
+        # Control: a sibling of the artifact directory is not covered.
+        sibling = self.root / "manifests" / "artifacts-extra"
+        sibling.mkdir()
+        (sibling / "thing.bin").write_text("bytes\n")
+        status = self.git("status", "--porcelain").stdout
+        self.assertIn("?? manifests/artifacts-extra/", status)
+        self.assertTrue(report_mod.working_tree_dirty(self.root))
+
     def test_working_tree_dirty_ignore_matches_leading_space_first_line(self):
         # Issue #100: an unstaged ` M` entry sorting first must keep its
         # leading space, or `line[3:]` is off by one and the ignore misses.
@@ -667,6 +779,96 @@ class GitProvenanceTests(unittest.TestCase):
         self.assertEqual(prov["short"], "unknown")
         self.assertEqual(prov["branch"], "unknown")
         self.assertFalse(prov["dirty"])
+
+    def test_git_identity_is_the_provenance_without_the_working_tree_scan(self):
+        expected_commit = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.root / "README.md").write_text("changed\n")
+        with mock.patch.object(report_mod, "working_tree_dirty") as scan:
+            identity = report_mod.git_identity(self.root)
+        scan.assert_not_called()
+        prov = report_mod.git_provenance(self.root)
+        self.assertEqual(identity, {key: prov[key] for key in ("commit", "short", "branch")})
+        self.assertEqual(identity["commit"], expected_commit)
+        self.assertTrue(prov["dirty"])
+
+    def test_git_identity_falls_back_to_unknown_outside_a_git_checkout(self):
+        outside = make_temp_dir(self)
+        self.assertEqual(
+            report_mod.git_identity(outside),
+            {"commit": "unknown", "short": "unknown", "branch": "unknown"},
+        )
+
+
+class EvidenceLayoutContractTests(unittest.TestCase):
+    """The writer and the checker share one ``sim/`` evidence layout.
+
+    ``report.py``'s provenance ignore pattern and ``evidence_lint.py``'s
+    capture pattern are both derived from the linter's directory constants,
+    so a directory change cannot make a run's own outputs count as modified
+    inputs, or make the writer emit paths the linter skips. The match scopes
+    stay different on purpose: the linter needs the path *below* the
+    directory to validate it, while provenance must also accept the bare
+    directory ``git status --porcelain`` prints for untracked output.
+    """
+
+    def test_report_reuses_the_linter_layout_constants(self):
+        for name in ("RECORDS_DIR", "SNAPSHOT_DIR", "CORNERS_DIR", "MANIFEST_DIR"):
+            with self.subTest(constant=name):
+                self.assertIs(getattr(report_mod, name), getattr(lint_mod, name))
+
+    def test_both_path_patterns_derive_from_the_shared_directory_prefix(self):
+        evidence_dirs = (lint_mod.RECORDS_DIR, lint_mod.SNAPSHOT_DIR, lint_mod.CORNERS_DIR)
+        expected_prefix = r"sim/(?P<slug>[^/]+)/(?P<kind>%s)/" % "|".join(
+            re.escape(d) for d in evidence_dirs
+        )
+        self.assertEqual(lint_mod.EVIDENCE_DIR_PREFIX, expected_prefix)
+        self.assertEqual(lint_mod.EVIDENCE_PATH_RE.pattern, rf"^{expected_prefix}(?P<rest>.+)$")
+        self.assertEqual(
+            report_mod._EVIDENCE_PATH_RE.pattern,
+            rf"^(?:{expected_prefix}|{re.escape(lint_mod.MANIFEST_DIR)}/)",
+        )
+
+    def test_provenance_and_linter_agree_on_which_paths_are_evidence(self):
+        # path, directory the linter validates below (None: not captured),
+        # whether provenance ignores it, whether the manifest rule protects it
+        record_id = "20260731-112754-861c7a8"
+        cases = [
+            (f"sim/x/records/{record_id}.md", "records", True, False),
+            (f"sim/x/records/{record_id}.job.json", "records", True, False),
+            (f"sim/x/netlist-snapshots/{record_id}.spice", "netlist-snapshots", True, False),
+            (f"sim/x/corners/{record_id}/tt_27c_3.30v.log", "corners", True, False),
+            (f"sim/x/records/nested/{record_id}.md", "records", True, False),
+            # An untracked directory as git collapses it: no filename below.
+            ("sim/x/records/", None, True, False),
+            ("sim/x/netlist-snapshots/", None, True, False),
+            ("sim/x/corners/", None, True, False),
+            ("manifests/artifacts/", None, True, False),
+            # Under the artifact directory only a manifest is protected.
+            (f"manifests/artifacts/x-{record_id}.manifest.json", None, True, True),
+            ("manifests/artifacts/README.md", None, True, False),
+            ("manifests/artifacts/extra/thing.bin", None, True, False),
+            # Neighbours sharing only a name prefix are inputs like any other.
+            ("sim/x/testbench/tb.json", None, False, False),
+            (f"sim/x/records-archive/{record_id}.md", None, False, False),
+            ("sim/x/corners-old/tt_27c_3.30v.log", None, False, False),
+            ("sim/harness/report.py", None, False, False),
+            ("sim/README.md", None, False, False),
+            ("manifests/artifacts-extra/x.manifest.json", None, False, False),
+            ("manifests/README.md", None, False, False),
+            (f"flow/tmds_encoder/records/{record_id}.md", None, False, False),
+            (f"records/{record_id}.md", None, False, False),
+        ]
+        for path, kind, ignored, protected in cases:
+            with self.subTest(path=path):
+                match = lint_mod.EVIDENCE_PATH_RE.match(path)
+                self.assertEqual(match.group("kind") if match else None, kind)
+                if match:
+                    self.assertEqual(
+                        f"sim/{match.group('slug')}/{match.group('kind')}/{match.group('rest')}",
+                        path,
+                    )
+                self.assertEqual(bool(report_mod._EVIDENCE_PATH_RE.match(path)), ignored)
+                self.assertEqual(bool(lint_mod.MANIFEST_PATH_RE.match(path)), protected)
 
 
 class ComposeDeckSaveLineTests(unittest.TestCase):
@@ -751,6 +953,141 @@ class ComposeDeckSaveLineTests(unittest.TestCase):
         # trise is a raw `meas` fragment -- it prints via `meas` itself, no
         # separate `print` line (see compose_deck's own comment).
         self.assertNotIn("print m_trise", deck)
+
+
+class ComposeDeckMeasurementOrderTests(unittest.TestCase):
+    """Issue #609: ``compose_deck`` classifies each ``tb.measure`` entry once.
+
+    An entry is either a raw ``meas`` fragment (``TRIG ...``, which prints its
+    own ``m_<name>`` result) or a ``let`` vector expression (which needs a
+    following ``print m_<name>``). The deck keeps its two-block layout --
+    every declaration in manifest order, then every ``print`` in manifest
+    order -- but one pass over ``tb.measure`` now decides both halves: the
+    branch that emits a ``let`` also collects its ``print``. These tests pin
+    the rendered control block so the single pass stays byte-identical to the
+    two-pass deck it replaced, and count the classifications.
+
+    Text-only: ``compose_deck`` renders a string, it does not invoke ngspice
+    or read the PDK/netlist files it names.
+    """
+
+    RAW_TRISE = "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"
+    RAW_TFALL = "trig v(vd) VAL=0.4 FALL=1 TARG v(vd) VAL=-0.4 FALL=1"
+
+    def _tb(self, analyses: list, measure: dict) -> tb_mod.Testbench:
+        return load_testbench(
+            self, {"netlist": "frag.spice", "measure": measure, "analyses": analyses}
+        )
+
+    def _mixed_tb(self) -> tb_mod.Testbench:
+        # Raw and vector entries interleaved, a raw entry first: the deck must
+        # keep manifest order for the declarations and print only the vectors.
+        return self._tb(
+            ["tran 2e-12 20e-9"],
+            {
+                "trise": self.RAW_TRISE,
+                "swing": "vecmax(v(outp))-vecmin(v(outn))",
+                "tfall": self.RAW_TFALL,
+                "icc": "i(vsens)",
+            },
+        )
+
+    def _vector_only_tb(self) -> tb_mod.Testbench:
+        return self._tb(
+            ["op"], {"vout": "v(out)", "icc": "i(vsens)", "vdiff": "V(a,b)"}
+        )
+
+    @staticmethod
+    def _control_block(deck: str) -> list[str]:
+        lines = deck.splitlines()
+        return lines[lines.index(".control") : lines.index(".endc") + 1]
+
+    def test_mixed_bench_renders_each_declaration_then_each_print(self):
+        deck = runner_mod.compose_deck(self._mixed_tb(), fake_pdk(), make_point())
+        self.assertEqual(
+            self._control_block(deck),
+            [
+                ".control",
+                "set numdgt=10",
+                "set noaskquit",
+                "  save v(vdiff) v(outp) v(outn) v(vd) i(vsens)",
+                "  tran 2e-12 20e-9",
+                f"  meas tran m_trise {self.RAW_TRISE}",
+                "  let m_swing = vecmax(v(outp))-vecmin(v(outn))",
+                f"  meas tran m_tfall {self.RAW_TFALL}",
+                "  let m_icc = i(vsens)",
+                "  print m_swing",
+                "  print m_icc",
+                ".endc",
+            ],
+        )
+
+    def test_vector_only_bench_renders_each_let_then_each_print(self):
+        deck = runner_mod.compose_deck(self._vector_only_tb(), fake_pdk(), make_point())
+        self.assertEqual(
+            self._control_block(deck),
+            [
+                ".control",
+                "set numdgt=10",
+                "set noaskquit",
+                "  save v(out) i(vsens) V(a,b)",
+                "  op",
+                "  let m_vout = v(out)",
+                "  let m_icc = i(vsens)",
+                "  let m_vdiff = V(a,b)",
+                "  print m_vout",
+                "  print m_icc",
+                "  print m_vdiff",
+                ".endc",
+            ],
+        )
+
+    def test_raw_only_bench_emits_no_print_line(self):
+        # A `meas` prints "m_<name> = ..." itself; with no vector entry in the
+        # manifest the deck must carry no `print` command at all.
+        tfall = "TRIG v(vdiff) VAL=0.4 FALL=1 TARG v(vdiff) VAL=-0.4 FALL=1"
+        tb = self._tb(["tran 2e-12 20e-9"], {"trise": self.RAW_TRISE, "tfall": tfall})
+        block = self._control_block(
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        )
+        self.assertEqual(
+            [line for line in block if line.startswith("  meas ")],
+            [f"  meas tran m_trise {self.RAW_TRISE}", f"  meas tran m_tfall {tfall}"],
+        )
+        self.assertEqual([line for line in block if line.startswith("  print ")], [])
+
+    def test_every_print_follows_every_declaration(self):
+        # A `let` must be able to read any vector an earlier declaration made,
+        # and a `print` must see its own `let`: all declarations first, then
+        # all prints, whatever the manifest's interleaving.
+        for tb in (self._mixed_tb(), self._vector_only_tb()):
+            with self.subTest(measure=list(tb.measure)):
+                deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+                commands = [
+                    line
+                    for line in deck.splitlines()
+                    if line.startswith(("  let ", "  meas ", "  print "))
+                ]
+                prints = [
+                    i for i, line in enumerate(commands) if line.startswith("  print ")
+                ]
+                self.assertEqual(
+                    prints,
+                    list(range(len(commands) - len(prints), len(commands))),
+                )
+
+    def test_each_expression_is_classified_once(self):
+        # The composer used to walk `tb.measure` twice -- once to choose the
+        # declaration, once to decide on a `print` -- re-classifying every
+        # expression. One pass must classify each entry exactly once, in
+        # manifest order.
+        tb = self._mixed_tb()
+        with mock.patch.object(
+            runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
+        ) as classify:
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        expected = [mock.call(expr) for expr in tb.measure.values()]
+        self.assertEqual(classify.call_args_list, expected)
 
 
 class NoinitOptionTests(unittest.TestCase):
@@ -2080,6 +2417,148 @@ class ConsoleGridLinesTests(unittest.TestCase):
         )
 
 
+class SummarizeTests(unittest.TestCase):
+    """``summarize``: the one PVT summary behind the console lines, the
+    record's spread table and the grid-level spread checks. Issue #606: a
+    corner id is formatted for the two extrema of each measurement alone, so
+    these pin what that summary must keep -- the first sample on a tie, the
+    status and missing-measurement filters, the undefined spread at a zero
+    mean, and the field set a record publishes.
+    """
+
+    @staticmethod
+    def _ok(point, measurements):
+        return runner_mod.PointResult(point=point, status="ok", measurements=measurements)
+
+    def test_repeated_extrema_report_the_first_sample_at_each_tie(self):
+        results = [
+            self._ok(make_point("ff", 125.0, 3.63), {"vout": 2.0}),
+            self._ok(make_point("ss", -40.0, 2.97), {"vout": 0.5}),
+            self._ok(make_point("sf", 27.0, 3.3), {"vout": 0.5}),
+            self._ok(make_point("tt", 27.0, 3.3), {"vout": 2.0}),
+        ]
+        self.assertEqual(
+            report_mod.summarize(results, ["vout"])["vout"],
+            {
+                "n": 4,
+                "min": 0.5,
+                "min_at": "ss_-40c_2.97v",
+                "max": 2.0,
+                "max_at": "ff_125c_3.63v",
+                "mean": 1.25,
+                "spread_pct": 120.0,
+            },
+        )
+
+    def test_an_errored_point_cannot_supply_an_extreme(self):
+        results = [
+            self._ok(make_point("tt", 27.0, 3.3), {"vout": 1.0}),
+            runner_mod.PointResult(
+                point=make_point("ss", -40.0, 2.97),
+                status="failed",
+                measurements={"vout": -9.0},
+                message="Error: missing vdiff",
+            ),
+            runner_mod.PointResult(
+                point=make_point("ff", 125.0, 3.63),
+                status="error",
+                measurements={"vout": 9.0},
+                message="ngspice exited 1",
+            ),
+            self._ok(make_point("sf", 27.0, 3.3), {"vout": 3.0}),
+        ]
+        self.assertEqual(
+            report_mod.summarize(results, ["vout"])["vout"],
+            {
+                "n": 2,
+                "min": 1.0,
+                "min_at": "tt_27c_3.30v",
+                "max": 3.0,
+                "max_at": "sf_27c_3.30v",
+                "mean": 2.0,
+                "spread_pct": 100.0,
+            },
+        )
+
+    def test_a_point_without_the_measurement_is_left_out_of_it_alone(self):
+        results = [
+            self._ok(make_point("ss", -40.0, 3.3), {"vout": 1.0, "ileak": 0.5}),
+            self._ok(make_point("tt", 27.0, 3.3), {"ileak": 1.5}),
+            self._ok(make_point("ff", 125.0, 3.3), {"vout": 3.0}),
+        ]
+        self.assertEqual(
+            report_mod.summarize(results, ["vout", "ileak", "vdiff"]),
+            {
+                "vout": {
+                    "n": 2,
+                    "min": 1.0,
+                    "min_at": "ss_-40c_3.30v",
+                    "max": 3.0,
+                    "max_at": "ff_125c_3.30v",
+                    "mean": 2.0,
+                    "spread_pct": 100.0,
+                },
+                "ileak": {
+                    "n": 2,
+                    "min": 0.5,
+                    "min_at": "ss_-40c_3.30v",
+                    "max": 1.5,
+                    "max_at": "tt_27c_3.30v",
+                    "mean": 1.0,
+                    "spread_pct": 100.0,
+                },
+                "vdiff": {"n": 0},
+            },
+        )
+
+    def test_a_zero_mean_leaves_the_spread_undefined(self):
+        results = [
+            self._ok(make_point("ss", -40.0, 3.3), {"vdiff": -1.0}),
+            self._ok(make_point("ff", 125.0, 3.3), {"vdiff": 1.0}),
+        ]
+        self.assertEqual(
+            report_mod.summarize(results, ["vdiff"])["vdiff"],
+            {
+                "n": 2,
+                "min": -1.0,
+                "min_at": "ss_-40c_3.30v",
+                "max": 1.0,
+                "max_at": "ff_125c_3.30v",
+                "mean": 0.0,
+                "spread_pct": None,
+            },
+        )
+
+    def test_only_the_extrema_corner_ids_are_formatted(self):
+        points = [
+            make_point(corner, temp, vdd)
+            for corner in ("tt", "ss")
+            for temp in (-40.0, 125.0)
+            for vdd in (3.3, 3.63)
+        ]
+        results = [
+            self._ok(point, {"vout": float(i), "ileak": float(7 - i)})
+            for i, point in enumerate(points)
+        ]
+        names = ["vout", "ileak", "absent"]
+        formatted = []
+        corner_id = corners_mod.PvtPoint.corner_id
+
+        class CountingCornerId:
+            def __get__(self, point, owner=None):
+                formatted.append(point)
+                return corner_id.__get__(point, owner)
+
+        with mock.patch.object(corners_mod.PvtPoint, "corner_id", CountingCornerId()):
+            summary = report_mod.summarize(results, names)
+
+        self.assertEqual(summary, report_mod.summarize(results, names))
+        self.assertEqual(
+            [point.corner_id for point in formatted],
+            ["tt_-40c_3.30v", "ss_125c_3.63v", "ss_125c_3.63v", "tt_-40c_3.30v"],
+        )
+
+
 class ConsoleSummaryLinesTests(unittest.TestCase):
     HEADER = f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
 
@@ -2385,6 +2864,32 @@ class EvaluateResultsTests(unittest.TestCase):
                     record["matrix"], report_mod.matrix_conformance(tb, list(grid.points))
                 )
                 self.assertEqual(record["matrix"]["full"], full)
+
+    def test_build_record_publishes_the_testbench_provenance_it_is_supplied(self):
+        """``testbench_provenance`` is used as given -- the Spot ``record``
+        command passes the dict it compared with the receipt -- and record
+        construction then collects none of its own. Omitted, the record
+        collects the testbench's, as the corner CLI's does."""
+        tb = self._tb()
+        results = self._results(1.0, 1.0, 1.0)
+        collected = tb.provenance()
+        supplied = {**collected, "netlist_sha256": "0" * 64}
+        common = dict(
+            tb=tb, points=[r.point for r in results], results=results,
+            env=report_mod.environment(
+                fake_pdk(), "ngspice-47", make_temp_dir(self),
+                {"commit": "x", "branch": "main", "dirty": False},
+            ),
+            record_id="r", started_utc="t", wall_seconds=1.0,
+        )
+        with mock.patch.object(
+            tb_mod.Testbench,
+            "provenance",
+            side_effect=AssertionError("Testbench.provenance() collected a second time"),
+        ):
+            record = report_mod.build_record(**common, testbench_provenance=supplied)
+        self.assertEqual(record["testbench"], supplied)
+        self.assertEqual(report_mod.build_record(**common)["testbench"], collected)
 
 
 def _write_manifest(bench: Path, manifest: dict) -> Path:
