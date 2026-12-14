@@ -15,6 +15,16 @@ selected.
 
 ### 2026-12-14
 
+- **PR #567**: refactor(sim): reuse supply_points for matrix conformance rails
+- **PR #566**: refactor(sim): read each evidence record once per lint pass
+- **PR #561**: refactor(sim): pass the prepared environment into build_record
+- **PR #562**: refactor(sim): reuse one runtime environment per Monte Carlo record
+- **PR #559**: refactor(sim): fold the ignored-stage check into evidence preflight
+- **Issue #565** (closed): Reuse the PVT supply rail calculation in matrix conformance
+- **Issue #563** (closed): Share parsed Markdown between supersession and validation checks
+- **Issue #558** (closed): Use collected runtime provenance directly when recording Spot campaigns
+- **Issue #560** (closed): Reuse one runtime environment per Monte Carlo evidence record
+- **Issue #556** (closed): Make the ignored staging check part of evidence preflight
 - **PR #555**: refactor(sim): share the PVT verdict between Spot run and record
 - **PR #554**: refactor(sim): share the startup grid display across runners
 - **PR #552**: refactor: share testbench manifest location checks between CLI and loader
