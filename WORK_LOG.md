@@ -15,6 +15,63 @@ selected.
 
 ### 2026-12-14
 
+- **Issue #600** (closed): Fix missing overall_pass in the Monte Carlo record-display test on main
+- **Issue #646** (closed): Classify added encoder DEF components in one pass
+- **PR #649**: refactor: classify added encoder DEF components in one pass
+- **Issue #642** (closed): Vary only the netlist field between PEX supply points
+- **PR #647**: refactor: build each pex request envelope once per bench and rate
+- **Issue #640** (closed): Share the Spot campaign log inventory check
+- **PR #643**: refactor(sim): share the Spot campaign log inventory check
+- **Issue #638** (closed): Resolve the shared PEX include path once per generation
+- **PR #641**: refactor(sim): resolve the pex DUT include path once per generation
+- **Issue #633** (closed): Create evidence lint experiment buckets only on first use
+- **PR #636**: refactor(sim): build each evidence lint experiment bucket once
+- **Issue #629** (closed): Hash the extracted SPICE bytes used to generate DUT fragments
+- **PR #634**: fix(layout): read each DUT source once for text and sha256
+- **Issue #632** (closed): Reuse tracked-file digests in the artifact manifest checker
+- **PR #637**: perf(sim): hash each tracked file once in the manifest checker
+- **Issue #627** (closed): Resolve the PEX process corners once per bench
+- **PR #635**: refactor: resolve each pex bench's process corners once per bench
+- **Issue #624** (closed): Resolve each evidence record supersession once
+- **PR #631**: refactor(sim): parse each Supersedes value once in the evidence lint
+- **Issue #623** (closed): Skip Git provenance in Monte Carlo debug runs
+- **PR #630**: perf(sim): skip git provenance on Monte Carlo debug runs
+- **Issue #621** (closed): Read each simulation record once in the comparison CLI
+- **PR #625**: refactor(sim): read each record once in compare_records
+- **Issue #619** (closed): Reuse the validated corner rate in evidence lint
+- **PR #628**: refactor(sim): split each corner id once in the evidence lint
+- **Issue #622** (closed): Publish the Spot job envelope from its checked JSON
+- **PR #626**: refactor(sim): write the Spot job envelope from its checked JSON text
+- **Issue #617** (closed): Share simulation evidence directories with Git provenance
+- **PR #620**: refactor(sim): derive both evidence path patterns from one prefix
+- **Issue #596** (closed): Reuse parsed artifact manifests in evidence lint
+- **PR #603**: refactor(sim): parse each cited evidence manifest once per lint pass
+- **Issue #611** (closed): Skip the working-tree status scan when recording Spot campaigns
+- **PR #618**: perf(sim): skip the working-tree scan when recording Spot campaigns
+- **Issue #607** (closed): Reuse verified testbench hashes in the Spot campaign record
+- **PR #615**: refactor(sim): pass the verified testbench provenance to build_record
+- **Issue #609** (closed): Classify each local deck measurement once
+- **PR #613**: refactor(sim): classify each local deck measurement once
+- **Issue #606** (closed): Format only the extrema corner IDs in PVT summaries
+- **PR #612**: refactor(sim): format corner IDs only for PVT summary extrema
+- **Issue #598** (closed): Skip unused sample log formatting in Monte Carlo debug runs
+- **PR #604**: perf(sim): skip Monte Carlo sample log formatting on debug runs
+- **Issue #587** (closed): Read each PEX netlist fragment once per bench
+- **PR #590**: refactor: read each pex bench netlist fragment once per bench
+- **Issue #583** (closed): Reuse one overall Monte Carlo verdict for the record and CLI exit
+- **PR #592**: refactor(sim): pass one Monte Carlo verdict to the record renderer
+- **Issue #584** (closed): Validate each selected rate once in batch grid preflight
+- **PR #595**: refactor(sim): parse each distinct rate once in batch grid preflight
+- **Issue #571** (closed): Reuse the reported extrema when grading Monte Carlo corners
+- **PR #586**: refactor(sim): reuse one set of extrema per Monte Carlo corner
+- **Issue #580** (closed): Build one result after parsing a completed local ngspice run
+- **PR #588**: refactor(sim): build one PointResult per completed local ngspice run
+- **Issue #575** (closed): Use exclusive creation for append-only simulation records and snapshots
+- **PR #582**: fix: create simulation records and snapshots exclusively
+- **Issue #578** (closed): Release Monte Carlo reports after extracting engine versions
+- **PR #581**: perf: collect Monte Carlo engine versions without retaining reports
+- **Issue #576** (closed): Index corner IDs once when assembling batch grids
+- **PR #579**: refactor(sim): count batch grid corner IDs once in assemble
 - **PR #574**: refactor: reuse the PEX request stem in SPICE headers
 - **PR #572**: refactor(sim): track both record delta maxima in one corner scan
 - **PR #568**: refactor(sim): render batch job lines from the point rows
