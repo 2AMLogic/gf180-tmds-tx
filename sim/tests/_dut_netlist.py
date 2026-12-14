@@ -251,6 +251,12 @@ def _generate(test: TestCase, gen: ModuleType, source: Path, output: Path) -> st
     return output.read_text()
 
 
+def _expected_source_label(source: Path) -> str:
+    if source.is_relative_to(REPO_ROOT):
+        return str(source.relative_to(REPO_ROOT))
+    return source.name
+
+
 def assert_source_hash_names_the_bytes_translated(
     test: TestCase, gen: ModuleType, extracted: Path
 ) -> None:
@@ -308,7 +314,10 @@ def assert_source_hash_names_the_bytes_translated(
         "later read of the path",
     )
     test.assertEqual(
-        rendered, gen.translate(extracted.read_text(), source.name, sha256(extracted))
+        rendered,
+        gen.translate(
+            extracted.read_text(), _expected_source_label(source), sha256(extracted)
+        ),
     )
 
 
@@ -326,7 +335,9 @@ def assert_crlf_source_hashes_its_raw_bytes(
         source = (Path(tmp) / extracted.name).resolve()
         source.write_bytes(extracted.read_bytes().replace(b"\n", b"\r\n"))
         rendered = _generate(test, gen, source, source.with_name("dut.spice"))
-        expected = gen.translate(extracted.read_text(), source.name, sha256(source))
+        expected = gen.translate(
+            extracted.read_text(), _expected_source_label(source), sha256(source)
+        )
     test.assertEqual(rendered, expected)
 
 
