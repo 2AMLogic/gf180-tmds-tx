@@ -227,6 +227,33 @@ class BatchBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(batch_mod.BatchError, "unexpected point"):
             batch_mod.assemble(self.points[:2], ok)
 
+    def test_assemble_returns_results_in_grid_order(self):
+        ok = [batch_mod._failed(p, "error", "x") for p in self.points]
+        out = batch_mod.assemble(self.points, list(reversed(ok)))
+        self.assertEqual(len(out), len(ok))
+        for got, want in zip(out, ok):
+            self.assertIs(got, want)
+
+    def test_assemble_reports_all_problems_in_diagnostic_order(self):
+        a, b, c = (p.corner_id for p in self.points)
+        _, rb, rc = (batch_mod._failed(p, "error", "x") for p in self.points)
+        stray = [batch_mod._failed(make_point(corner=k), "error", "x") for k in ("ff", "sf")]
+        x, y = (r.point.corner_id for r in stray)
+        for name, results, problems in (
+            ("stray first, two points twice", [stray[0], rc, rc, rb, rb],
+             f"missing point {a}; duplicate point {b} (x2); duplicate point {c} (x2); "
+             f"unexpected point {x}"),
+            ("three copies, two strays", [stray[1], rb, rc, rb, stray[0], rb, stray[0]],
+             f"missing point {a}; duplicate point {b} (x3); "
+             f"unexpected point {y}; unexpected point {x}; unexpected point {x}"),
+        ):
+            with self.subTest(case=name):
+                with self.assertRaises(batch_mod.BatchError) as caught:
+                    batch_mod.assemble(self.points, results)
+                self.assertEqual(
+                    str(caught.exception), "batch grid not fully accounted for: " + problems
+                )
+
     def test_dry_run_prints_every_request_and_submits_nothing(self):
         text = self._dry_run_output([])
         self.assertEqual(text.count("# point "), len(_bench_grid(self.tb)))

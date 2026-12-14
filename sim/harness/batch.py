@@ -31,6 +31,7 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -524,17 +525,19 @@ def assemble(points: list[PvtPoint], results: list[PointResult]) -> list[PointRe
     """
     expected = [p.corner_id for p in points]
     got = [r.point.corner_id for r in results]
+    counts = Counter(got)
+    known = set(expected)
     problems = []
     for cid in expected:
-        n = got.count(cid)
+        n = counts[cid]
         if n == 0:
             problems.append(f"missing point {cid}")
         elif n > 1:
             problems.append(f"duplicate point {cid} (x{n})")
-    problems += [f"unexpected point {cid}" for cid in got if cid not in expected]
+    problems += [f"unexpected point {cid}" for cid in got if cid not in known]
     if problems:
         raise BatchError("batch grid not fully accounted for: " + "; ".join(problems))
-    by_id = {r.point.corner_id: r for r in results}
+    by_id = dict(zip(got, results))
     return [by_id[cid] for cid in expected]
 
 
