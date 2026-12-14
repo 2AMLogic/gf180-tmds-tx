@@ -979,6 +979,7 @@ def record_on_worker(
         supersedes=supersedes,
         statistical_convention=statistical_convention,
         subset_reason="",
+        testbench_provenance=local,
     )
     expected_exit = EXIT_CHECK_FAILED if record["status"] == "fail" else EXIT_OK
     envelope = build_envelope(
