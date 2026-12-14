@@ -136,14 +136,25 @@ def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH
     return False
 
 
-def git_provenance(repo_root: Path) -> dict:
+def git_identity(repo_root: Path) -> dict:
+    """The checkout's HEAD ``commit`` (full and ``short``) and ``branch``, each
+    ``"unknown"`` when git cannot answer.
+
+    :func:`git_provenance` adds the working-tree check on top of this. A
+    caller that records a run made from a known commit and takes its dirty
+    flag from that commit -- the Spot campaign recorder -- reads this instead,
+    and never pays for a checkout-wide ``git status`` it would discard.
+    """
     commit = _run_git("rev-parse", "HEAD", cwd=repo_root)
     return {
         "commit": commit or "unknown",
         "short": (commit[:7] if commit else "unknown"),
         "branch": _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root) or "unknown",
-        "dirty": working_tree_dirty(repo_root),
     }
+
+
+def git_provenance(repo_root: Path) -> dict:
+    return {**git_identity(repo_root), "dirty": working_tree_dirty(repo_root)}
 
 
 def format_record_id(short_sha: str, when: _dt.datetime) -> str:
@@ -434,6 +445,8 @@ def build_record(
     statistical_convention: str = "",
     subset_reason: str = "",
     backend: str = "local",
+    *,
+    testbench_provenance: dict | None = None,
 ) -> dict:
     """Assemble the record dict from a grid's results and a prepared environment.
 
@@ -442,6 +455,12 @@ def build_record(
     command passes what the job collected in its receipt. Record
     construction never probes the host itself, so a record rebuilt on
     another machine cannot pick up that machine's PDK or identity.
+
+    ``testbench_provenance`` is a :meth:`Testbench.provenance` dict the
+    caller already collected: the Spot ``record`` command passes the one it
+    compared with the receipt, so the record cites the hashes the receipt
+    was checked against. A caller that omits it -- the corner CLI -- gets
+    the testbench's own, read and hashed here.
     """
     verdict = evaluate_results(tb, results, expected_points=len(results))
 
@@ -480,7 +499,7 @@ def build_record(
         "statistical_convention": statistical_convention,
         "subset_reason": subset_reason,
         "matrix": matrix_conformance(tb, points),
-        "testbench": tb.provenance(),
+        "testbench": testbench_provenance if testbench_provenance is not None else tb.provenance(),
         "environment": env,
         "grid": {
             "corners": corners,

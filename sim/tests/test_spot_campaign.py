@@ -481,9 +481,25 @@ class RecordTests(CampaignCase):
         )
 
     def test_record_stores_the_logs_and_writes_every_committed_artifact(self):
+        """The recorder collects the local testbench provenance once, to
+        compare it with the receipt; the record cites that verified dict."""
         collected = self.finished()
-        code, _ = self.record(collected, "--ledger-record", str(self.write_ledger_record()))
+        receipt = json.loads(
+            (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
+        )
+        with (
+            patch.object(
+                tb_mod.Testbench,
+                "provenance",
+                autospec=True,
+                side_effect=tb_mod.Testbench.provenance,
+            ) as provenance,
+            patch.object(report, "write_record", wraps=report.write_record) as write,
+        ):
+            code, _ = self.record(collected, "--ledger-record", str(self.write_ledger_record()))
         self.assertEqual(code, spot_campaign.EXIT_OK)
+        self.assertEqual(provenance.call_count, 1)
+        self.assertEqual(write.call_args.args[0]["testbench"], receipt["testbench"])
         record_id = self.record_id()
 
         manifest_rel = f"manifests/artifacts/{EXPERIMENT}-{record_id}.manifest.json"
@@ -495,6 +511,10 @@ class RecordTests(CampaignCase):
         self.assertTrue(all(e["uri"].startswith("artifact:") for e in manifest["entries"]))
 
         text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(
+            f"- Testbench netlist sha256: `{receipt['testbench']['netlist_sha256']}`", text
+        )
+        self.assertIn(f"- Manifest sha256: `{receipt['testbench']['manifest_sha256']}`", text)
         self.assertIn(f"Stored evidence manifest: `{manifest_rel}`", text)
         self.assertIn("## Stored evidence", text)
         self.assertIn("## Campaign", text)
@@ -646,7 +666,10 @@ class RecordTests(CampaignCase):
         """``record`` runs on the submitting worker, where the job's PDK path
         is not: the record carries the runtime metadata the job collected
         (a distinct host and PDK version, no optional user) and the verified
-        source commit, and no PDK is reconstructed and asked again."""
+        source commit, and no PDK is reconstructed and asked again. The
+        submitting checkout's working tree is not scanned either: the record's
+        clean flag follows the source commit, so an unrelated local edit is
+        neither reported nor looked for."""
         collected = self.finished()
         path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
         payload = json.loads(path.read_text())
@@ -654,12 +677,19 @@ class RecordTests(CampaignCase):
         payload["pdk"]["open_pdks_version"] = "0f1e2d3c"
         del payload["user"]
         path.write_text(json.dumps(payload))
+        (self.root / "notes.txt").write_text("left uncommitted on the submitting worker\n")
+        self.assertTrue(report.working_tree_dirty(self.root))
 
         def refused(pdk):
             raise AssertionError("Pdk.provenance() was called on the submitting worker")
 
         with (
             patch.object(Pdk, "provenance", refused),
+            patch.object(
+                report,
+                "working_tree_dirty",
+                side_effect=AssertionError("the recorder scanned the submitting checkout's tree"),
+            ),
             patch.object(report, "write_record", wraps=report.write_record) as write,
         ):
             code, out = self.record(collected)

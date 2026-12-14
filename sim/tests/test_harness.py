@@ -467,7 +467,8 @@ class MatrixConformanceSupplyRailTests(unittest.TestCase):
 
 
 class GitProvenanceTests(unittest.TestCase):
-    """Smoke coverage for ``report.git_provenance``/``working_tree_dirty``.
+    """Smoke coverage for ``report.git_provenance``/``git_identity``/
+    ``working_tree_dirty``.
 
     These wrap ``evidence_lint._git`` (issue #55's dedup target) and had no
     dedicated tests before that refactor; this locks in the pre-refactor
@@ -599,6 +600,24 @@ class GitProvenanceTests(unittest.TestCase):
         self.assertEqual(prov["short"], "unknown")
         self.assertEqual(prov["branch"], "unknown")
         self.assertFalse(prov["dirty"])
+
+    def test_git_identity_is_the_provenance_without_the_working_tree_scan(self):
+        expected_commit = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.root / "README.md").write_text("changed\n")
+        with mock.patch.object(report_mod, "working_tree_dirty") as scan:
+            identity = report_mod.git_identity(self.root)
+        scan.assert_not_called()
+        prov = report_mod.git_provenance(self.root)
+        self.assertEqual(identity, {key: prov[key] for key in ("commit", "short", "branch")})
+        self.assertEqual(identity["commit"], expected_commit)
+        self.assertTrue(prov["dirty"])
+
+    def test_git_identity_falls_back_to_unknown_outside_a_git_checkout(self):
+        outside = make_temp_dir(self)
+        self.assertEqual(
+            report_mod.git_identity(outside),
+            {"commit": "unknown", "short": "unknown", "branch": "unknown"},
+        )
 
 
 class EvidenceLayoutContractTests(unittest.TestCase):
@@ -755,6 +774,141 @@ class ComposeDeckSaveLineTests(unittest.TestCase):
         # trise is a raw `meas` fragment -- it prints via `meas` itself, no
         # separate `print` line (see compose_deck's own comment).
         self.assertNotIn("print m_trise", deck)
+
+
+class ComposeDeckMeasurementOrderTests(unittest.TestCase):
+    """Issue #609: ``compose_deck`` classifies each ``tb.measure`` entry once.
+
+    An entry is either a raw ``meas`` fragment (``TRIG ...``, which prints its
+    own ``m_<name>`` result) or a ``let`` vector expression (which needs a
+    following ``print m_<name>``). The deck keeps its two-block layout --
+    every declaration in manifest order, then every ``print`` in manifest
+    order -- but one pass over ``tb.measure`` now decides both halves: the
+    branch that emits a ``let`` also collects its ``print``. These tests pin
+    the rendered control block so the single pass stays byte-identical to the
+    two-pass deck it replaced, and count the classifications.
+
+    Text-only: ``compose_deck`` renders a string, it does not invoke ngspice
+    or read the PDK/netlist files it names.
+    """
+
+    RAW_TRISE = "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"
+    RAW_TFALL = "trig v(vd) VAL=0.4 FALL=1 TARG v(vd) VAL=-0.4 FALL=1"
+
+    def _tb(self, analyses: list, measure: dict) -> tb_mod.Testbench:
+        return load_testbench(
+            self, {"netlist": "frag.spice", "measure": measure, "analyses": analyses}
+        )
+
+    def _mixed_tb(self) -> tb_mod.Testbench:
+        # Raw and vector entries interleaved, a raw entry first: the deck must
+        # keep manifest order for the declarations and print only the vectors.
+        return self._tb(
+            ["tran 2e-12 20e-9"],
+            {
+                "trise": self.RAW_TRISE,
+                "swing": "vecmax(v(outp))-vecmin(v(outn))",
+                "tfall": self.RAW_TFALL,
+                "icc": "i(vsens)",
+            },
+        )
+
+    def _vector_only_tb(self) -> tb_mod.Testbench:
+        return self._tb(
+            ["op"], {"vout": "v(out)", "icc": "i(vsens)", "vdiff": "V(a,b)"}
+        )
+
+    @staticmethod
+    def _control_block(deck: str) -> list[str]:
+        lines = deck.splitlines()
+        return lines[lines.index(".control") : lines.index(".endc") + 1]
+
+    def test_mixed_bench_renders_each_declaration_then_each_print(self):
+        deck = runner_mod.compose_deck(self._mixed_tb(), fake_pdk(), make_point())
+        self.assertEqual(
+            self._control_block(deck),
+            [
+                ".control",
+                "set numdgt=10",
+                "set noaskquit",
+                "  save v(vdiff) v(outp) v(outn) v(vd) i(vsens)",
+                "  tran 2e-12 20e-9",
+                f"  meas tran m_trise {self.RAW_TRISE}",
+                "  let m_swing = vecmax(v(outp))-vecmin(v(outn))",
+                f"  meas tran m_tfall {self.RAW_TFALL}",
+                "  let m_icc = i(vsens)",
+                "  print m_swing",
+                "  print m_icc",
+                ".endc",
+            ],
+        )
+
+    def test_vector_only_bench_renders_each_let_then_each_print(self):
+        deck = runner_mod.compose_deck(self._vector_only_tb(), fake_pdk(), make_point())
+        self.assertEqual(
+            self._control_block(deck),
+            [
+                ".control",
+                "set numdgt=10",
+                "set noaskquit",
+                "  save v(out) i(vsens) V(a,b)",
+                "  op",
+                "  let m_vout = v(out)",
+                "  let m_icc = i(vsens)",
+                "  let m_vdiff = V(a,b)",
+                "  print m_vout",
+                "  print m_icc",
+                "  print m_vdiff",
+                ".endc",
+            ],
+        )
+
+    def test_raw_only_bench_emits_no_print_line(self):
+        # A `meas` prints "m_<name> = ..." itself; with no vector entry in the
+        # manifest the deck must carry no `print` command at all.
+        tfall = "TRIG v(vdiff) VAL=0.4 FALL=1 TARG v(vdiff) VAL=-0.4 FALL=1"
+        tb = self._tb(["tran 2e-12 20e-9"], {"trise": self.RAW_TRISE, "tfall": tfall})
+        block = self._control_block(
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        )
+        self.assertEqual(
+            [line for line in block if line.startswith("  meas ")],
+            [f"  meas tran m_trise {self.RAW_TRISE}", f"  meas tran m_tfall {tfall}"],
+        )
+        self.assertEqual([line for line in block if line.startswith("  print ")], [])
+
+    def test_every_print_follows_every_declaration(self):
+        # A `let` must be able to read any vector an earlier declaration made,
+        # and a `print` must see its own `let`: all declarations first, then
+        # all prints, whatever the manifest's interleaving.
+        for tb in (self._mixed_tb(), self._vector_only_tb()):
+            with self.subTest(measure=list(tb.measure)):
+                deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+                commands = [
+                    line
+                    for line in deck.splitlines()
+                    if line.startswith(("  let ", "  meas ", "  print "))
+                ]
+                prints = [
+                    i for i, line in enumerate(commands) if line.startswith("  print ")
+                ]
+                self.assertEqual(
+                    prints,
+                    list(range(len(commands) - len(prints), len(commands))),
+                )
+
+    def test_each_expression_is_classified_once(self):
+        # The composer used to walk `tb.measure` twice -- once to choose the
+        # declaration, once to decide on a `print` -- re-classifying every
+        # expression. One pass must classify each entry exactly once, in
+        # manifest order.
+        tb = self._mixed_tb()
+        with mock.patch.object(
+            runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
+        ) as classify:
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        expected = [mock.call(expr) for expr in tb.measure.values()]
+        self.assertEqual(classify.call_args_list, expected)
 
 
 class NoinitOptionTests(unittest.TestCase):
@@ -2481,6 +2635,32 @@ class EvaluateResultsTests(unittest.TestCase):
             {"backend": "batch", "models_staged": None},
         )
         self.assertEqual(env, supplied)
+
+    def test_build_record_publishes_the_testbench_provenance_it_is_supplied(self):
+        """``testbench_provenance`` is used as given -- the Spot ``record``
+        command passes the dict it compared with the receipt -- and record
+        construction then collects none of its own. Omitted, the record
+        collects the testbench's, as the corner CLI's does."""
+        tb = self._tb()
+        results = self._results(1.0, 1.0, 1.0)
+        collected = tb.provenance()
+        supplied = {**collected, "netlist_sha256": "0" * 64}
+        common = dict(
+            tb=tb, points=[r.point for r in results], results=results,
+            env=report_mod.environment(
+                fake_pdk(), "ngspice-47", make_temp_dir(self),
+                {"commit": "x", "branch": "main", "dirty": False},
+            ),
+            record_id="r", started_utc="t", wall_seconds=1.0,
+        )
+        with mock.patch.object(
+            tb_mod.Testbench,
+            "provenance",
+            side_effect=AssertionError("Testbench.provenance() collected a second time"),
+        ):
+            record = report_mod.build_record(**common, testbench_provenance=supplied)
+        self.assertEqual(record["testbench"], supplied)
+        self.assertEqual(report_mod.build_record(**common)["testbench"], collected)
 
 
 def _write_manifest(bench: Path, manifest: dict) -> Path:
