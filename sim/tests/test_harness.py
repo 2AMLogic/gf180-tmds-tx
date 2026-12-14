@@ -1939,6 +1939,148 @@ class ConsoleGridLinesTests(unittest.TestCase):
         )
 
 
+class SummarizeTests(unittest.TestCase):
+    """``summarize``: the one PVT summary behind the console lines, the
+    record's spread table and the grid-level spread checks. Issue #606: a
+    corner id is formatted for the two extrema of each measurement alone, so
+    these pin what that summary must keep -- the first sample on a tie, the
+    status and missing-measurement filters, the undefined spread at a zero
+    mean, and the field set a record publishes.
+    """
+
+    @staticmethod
+    def _ok(point, measurements):
+        return runner_mod.PointResult(point=point, status="ok", measurements=measurements)
+
+    def test_repeated_extrema_report_the_first_sample_at_each_tie(self):
+        results = [
+            self._ok(make_point("ff", 125.0, 3.63), {"vout": 2.0}),
+            self._ok(make_point("ss", -40.0, 2.97), {"vout": 0.5}),
+            self._ok(make_point("sf", 27.0, 3.3), {"vout": 0.5}),
+            self._ok(make_point("tt", 27.0, 3.3), {"vout": 2.0}),
+        ]
+        self.assertEqual(
+            report_mod.summarize(results, ["vout"])["vout"],
+            {
+                "n": 4,
+                "min": 0.5,
+                "min_at": "ss_-40c_2.97v",
+                "max": 2.0,
+                "max_at": "ff_125c_3.63v",
+                "mean": 1.25,
+                "spread_pct": 120.0,
+            },
+        )
+
+    def test_an_errored_point_cannot_supply_an_extreme(self):
+        results = [
+            self._ok(make_point("tt", 27.0, 3.3), {"vout": 1.0}),
+            runner_mod.PointResult(
+                point=make_point("ss", -40.0, 2.97),
+                status="failed",
+                measurements={"vout": -9.0},
+                message="Error: missing vdiff",
+            ),
+            runner_mod.PointResult(
+                point=make_point("ff", 125.0, 3.63),
+                status="error",
+                measurements={"vout": 9.0},
+                message="ngspice exited 1",
+            ),
+            self._ok(make_point("sf", 27.0, 3.3), {"vout": 3.0}),
+        ]
+        self.assertEqual(
+            report_mod.summarize(results, ["vout"])["vout"],
+            {
+                "n": 2,
+                "min": 1.0,
+                "min_at": "tt_27c_3.30v",
+                "max": 3.0,
+                "max_at": "sf_27c_3.30v",
+                "mean": 2.0,
+                "spread_pct": 100.0,
+            },
+        )
+
+    def test_a_point_without_the_measurement_is_left_out_of_it_alone(self):
+        results = [
+            self._ok(make_point("ss", -40.0, 3.3), {"vout": 1.0, "ileak": 0.5}),
+            self._ok(make_point("tt", 27.0, 3.3), {"ileak": 1.5}),
+            self._ok(make_point("ff", 125.0, 3.3), {"vout": 3.0}),
+        ]
+        self.assertEqual(
+            report_mod.summarize(results, ["vout", "ileak", "vdiff"]),
+            {
+                "vout": {
+                    "n": 2,
+                    "min": 1.0,
+                    "min_at": "ss_-40c_3.30v",
+                    "max": 3.0,
+                    "max_at": "ff_125c_3.30v",
+                    "mean": 2.0,
+                    "spread_pct": 100.0,
+                },
+                "ileak": {
+                    "n": 2,
+                    "min": 0.5,
+                    "min_at": "ss_-40c_3.30v",
+                    "max": 1.5,
+                    "max_at": "tt_27c_3.30v",
+                    "mean": 1.0,
+                    "spread_pct": 100.0,
+                },
+                "vdiff": {"n": 0},
+            },
+        )
+
+    def test_a_zero_mean_leaves_the_spread_undefined(self):
+        results = [
+            self._ok(make_point("ss", -40.0, 3.3), {"vdiff": -1.0}),
+            self._ok(make_point("ff", 125.0, 3.3), {"vdiff": 1.0}),
+        ]
+        self.assertEqual(
+            report_mod.summarize(results, ["vdiff"])["vdiff"],
+            {
+                "n": 2,
+                "min": -1.0,
+                "min_at": "ss_-40c_3.30v",
+                "max": 1.0,
+                "max_at": "ff_125c_3.30v",
+                "mean": 0.0,
+                "spread_pct": None,
+            },
+        )
+
+    def test_only_the_extrema_corner_ids_are_formatted(self):
+        points = [
+            make_point(corner, temp, vdd)
+            for corner in ("tt", "ss")
+            for temp in (-40.0, 125.0)
+            for vdd in (3.3, 3.63)
+        ]
+        results = [
+            self._ok(point, {"vout": float(i), "ileak": float(7 - i)})
+            for i, point in enumerate(points)
+        ]
+        names = ["vout", "ileak", "absent"]
+        formatted = []
+        corner_id = corners_mod.PvtPoint.corner_id
+
+        class CountingCornerId:
+            def __get__(self, point, owner=None):
+                formatted.append(point)
+                return corner_id.__get__(point, owner)
+
+        with mock.patch.object(corners_mod.PvtPoint, "corner_id", CountingCornerId()):
+            summary = report_mod.summarize(results, names)
+
+        self.assertEqual(summary, report_mod.summarize(results, names))
+        self.assertEqual(
+            [point.corner_id for point in formatted],
+            ["tt_-40c_3.30v", "ss_125c_3.63v", "ss_125c_3.63v", "tt_-40c_3.30v"],
+        )
+
+
 class ConsoleSummaryLinesTests(unittest.TestCase):
     HEADER = f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
 
