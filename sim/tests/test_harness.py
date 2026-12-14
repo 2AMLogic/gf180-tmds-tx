@@ -950,6 +950,294 @@ class DeviceEvidenceAppendOnlyTests(unittest.TestCase):
             report_mod.write_device_netlist_snapshot(self.snapshot_dir, record, self.deck)
 
 
+class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
+    """Issue #575: the record and snapshot writers claim their destination by
+    creating it exclusively, so one operation both makes the file and enforces
+    the append-only collision rule.
+
+    A check-then-write writer can pass its own existence check twice: two
+    same-ID writers then both report success and the file holds bytes from
+    both inputs. Here two writers race for one destination and exactly one
+    must win, whichever reaches it first.
+    """
+
+    RECORD_ID = "20260101-000000-abc1234"
+    TAGS = ("a", "b")
+
+    #: The part of a deck a text-mode copy would alter: CRLF line endings, a
+    #: NUL, and a byte that is not UTF-8. :meth:`_deck` prefixes a title line.
+    BINARY_BODY = b"\xff\x00M0 d g s b nm w=1u l=0.28u\r\n"
+
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+
+    @classmethod
+    def _deck(cls, tag: str) -> bytes:
+        return f"* deck {tag}\r\n".encode("ascii") + cls.BINARY_BODY
+
+    def _text_bytes(self, text: str) -> bytes:
+        """The bytes ``Path.write_text`` produces for ``text``: what the text
+        writers wrote before they claimed their destination exclusively."""
+        reference = self.tmp / "reference"
+        reference.write_text(text)
+        data = reference.read_bytes()
+        reference.unlink()
+        return data
+
+    def _race(self, dest: Path, write) -> dict[str, tuple[object, BaseException | None]]:
+        """Run ``write(tag)`` for both tags at once against ``dest``.
+
+        The two writers are released together, and a writer that has just
+        looked ``dest`` up is held at one barrier until the other has too, so
+        a check-then-write implementation is forced into the race instead of
+        winning or losing it by scheduling luck. An exclusive create never
+        looks the name up, so the barrier is inert for it.
+
+        Returns ``{tag: (returned path, exception)}``.
+        """
+        looked = threading.Barrier(len(self.TAGS))
+        released = threading.Barrier(len(self.TAGS))
+        real_exists = Path.exists
+
+        def exists_then_hold(path: Path, **kwargs) -> bool:
+            there = real_exists(path, **kwargs)
+            if path == dest:
+                try:
+                    looked.wait(timeout=10)
+                except threading.BrokenBarrierError:
+                    pass
+            return there
+
+        outcomes: dict[str, tuple[object, BaseException | None]] = {}
+
+        def run(tag: str) -> None:
+            try:
+                released.wait(timeout=10)
+                outcomes[tag] = (write(tag), None)
+            except BaseException as exc:
+                outcomes[tag] = (None, exc)
+
+        threads = [threading.Thread(target=run, args=(tag,)) for tag in self.TAGS]
+        with mock.patch.object(Path, "exists", exists_then_hold):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+        self.assertFalse(any(thread.is_alive() for thread in threads), "a writer hung")
+        self.assertEqual(len(outcomes), len(self.TAGS), "a writer finished without an outcome")
+        return outcomes
+
+    def _assert_one_winner(self, dest: Path, write, expected: dict[str, bytes]) -> None:
+        """Both writers aim at ``dest``; ``expected`` maps each tag to the
+        bytes its input alone leaves there."""
+        outcomes = self._race(dest, write)
+        winners = {tag: path for tag, (path, exc) in outcomes.items() if exc is None}
+        losers = {tag: exc for tag, (path, exc) in outcomes.items() if exc is not None}
+        self.assertEqual(
+            len(winners),
+            1,
+            f"exactly one writer may claim {dest.name}; "
+            f"returned: {sorted(winners)}; raised: {losers!r}",
+        )
+        [(winner, path)] = winners.items()
+        self.assertEqual(path, dest)
+        [exc] = losers.values()
+        self.assertIsInstance(exc, report_mod.RecordExists)
+        self.assertEqual(dest.read_bytes(), expected[winner])
+
+    def _record(self, tb: tb_mod.Testbench, vout: float) -> dict:
+        """A complete PVT record of one ``tt`` sweep measuring ``vout``."""
+        results = [
+            runner_mod.PointResult(
+                point=make_point("tt", temp_c, 3.3),
+                status="ok",
+                measurements={"vout": vout},
+                message="",
+            )
+            for temp_c in (-40.0, 27.0, 125.0)
+        ]
+        return report_mod.build_record(
+            tb=tb,
+            points=[r.point for r in results],
+            results=results,
+            env=report_mod.environment(
+                fake_pdk(),
+                "ngspice-47",
+                self.tmp,
+                {"commit": "x", "short": "x", "branch": "main", "dirty": False},
+            ),
+            record_id=self.RECORD_ID,
+            started_utc="2026-01-01T00:00:00Z",
+            wall_seconds=1.0,
+        )
+
+    def _pvt_testbench(self, slug: str, body: str) -> tb_mod.Testbench:
+        """An op-point testbench loaded from ``<tmp>/sim/<slug>/testbench`` --
+        the repo's own layout, so a snapshot's ``source`` line is
+        ``sim/<slug>/testbench/frag.spice`` as it is for a real record."""
+        directory = self.tmp / "sim" / slug / "testbench"
+        directory.mkdir(parents=True)
+        (directory / "frag.spice").write_text(body)
+        manifest = {"netlist": "frag.spice", "analyses": ["op"], "measure": {"vout": "v(out)"}}
+        (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
+        return tb_mod.load(directory)
+
+    def test_device_record_same_id_race_has_one_winner(self):
+        records = self.tmp / "records"
+        bodies = {tag: f"# Record\n\nbody {tag}\n" for tag in self.TAGS}
+        self._assert_one_winner(
+            records / f"{self.RECORD_ID}.md",
+            lambda tag: report_mod.device_write_record(records, self.RECORD_ID, bodies[tag]),
+            {tag: body.encode("utf-8") for tag, body in bodies.items()},
+        )
+
+    def test_device_snapshot_same_id_race_has_one_winner(self):
+        snapshots = self.tmp / "netlist-snapshots"
+        decks = {}
+        for tag in self.TAGS:
+            decks[tag] = self.tmp / f"deck-{tag}.spice"
+            decks[tag].write_bytes(self._deck(tag))
+        self._assert_one_winner(
+            snapshots / f"{self.RECORD_ID}.spice",
+            lambda tag: report_mod.write_device_netlist_snapshot(
+                snapshots, self.RECORD_ID, decks[tag]
+            ),
+            {tag: decks[tag].read_bytes() for tag in self.TAGS},
+        )
+
+    def test_pvt_snapshot_same_id_race_has_one_winner(self):
+        experiment = self.tmp / "exp"
+        benches = {}
+        for tag in self.TAGS:
+            benches[tag] = self._pvt_testbench(f"exp-{tag}", f"* fragment {tag}\n")
+        alone = {}
+        for tag, tb in benches.items():
+            alone[tag] = report_mod.write_netlist_snapshot(
+                tb, self.tmp / f"alone-{tag}", self.RECORD_ID
+            ).read_bytes()
+        self._assert_one_winner(
+            experiment / report_mod.SNAPSHOT_DIR / f"{self.RECORD_ID}.spice",
+            lambda tag: report_mod.write_netlist_snapshot(
+                benches[tag], experiment, self.RECORD_ID
+            ),
+            alone,
+        )
+
+    def test_pvt_record_same_id_race_has_one_winner(self):
+        """The Markdown names its experiment directory, so each reference is
+        written alone under a directory also called ``exp``."""
+        experiment = self.tmp / "exp"
+        records = {}
+        for i, tag in enumerate(self.TAGS):
+            tb = self._pvt_testbench(f"exp-{tag}", f"* fragment {tag}\n")
+            records[tag] = self._record(tb, 1.0 + i)
+        alone = {}
+        for tag, record in records.items():
+            alone[tag] = report_mod.write_record(
+                record, self.tmp / f"alone-{tag}" / "exp"
+            ).read_bytes()
+        self.assertNotEqual(alone["a"], alone["b"])
+        self._assert_one_winner(
+            experiment / report_mod.RECORDS_DIR / f"{self.RECORD_ID}.md",
+            lambda tag: report_mod.write_record(records[tag], experiment),
+            alone,
+        )
+
+    def test_pvt_snapshot_bytes_are_the_composed_netlist(self):
+        """The header, the verbatim testbench fragment and -- when the DUT is
+        a separate file -- the DUT folded in after it, in ``write_text``'s
+        bytes, at the path the caller is handed back."""
+        dut = self.tmp / "dut.spice"
+        dut.write_text(".subckt dut\n.ends\n")
+        for name, with_dut in (("plain", False), ("with-dut", True)):
+            with self.subTest(with_dut=with_dut):
+                tb = self._pvt_testbench(name, "* fragment\nV1 in 0 DC 1\n")
+                tb.dut = dut if with_dut else None
+                path = report_mod.write_netlist_snapshot(tb, self.tmp / name, self.RECORD_ID)
+                self.assertEqual(
+                    path, self.tmp / name / "netlist-snapshots" / f"{self.RECORD_ID}.spice"
+                )
+                expected = (
+                    f"* Frozen netlist snapshot for record {self.RECORD_ID}\n"
+                    f"* source     : sim/{name}/testbench/frag.spice\n"
+                    f"* sha256     : {tb.netlist_sha256}\n"
+                    "* This is a verbatim copy taken at record time. Do not edit.\n"
+                    "* fragment\nV1 in 0 DC 1\n"
+                )
+                if with_dut:
+                    expected += (
+                        "\n"
+                        "* ---------------------------------------------------------------\n"
+                        f"* DUT netlist included by this testbench ({tb.dut_provenance_class})\n"
+                        f"* source     : {tb.dut_path}\n"
+                        f"* sha256     : {tb.dut_sha256}\n"
+                        "* ---------------------------------------------------------------\n"
+                        "\n"
+                        ".subckt dut\n.ends\n"
+                    )
+                self.assertEqual(path.read_bytes(), self._text_bytes(expected))
+
+    def test_pvt_record_bytes_are_the_rendered_markdown(self):
+        record = self._record(self._pvt_testbench("exp", "* fragment\n"), 1.0)
+        path = report_mod.write_record(record, self.tmp / "exp")
+        self.assertEqual(path, self.tmp / "exp" / "records" / f"{self.RECORD_ID}.md")
+        self.assertEqual(
+            path.read_bytes(), self._text_bytes(report_mod.render_record(record, "exp"))
+        )
+
+    def test_device_record_bytes_are_the_utf8_body(self):
+        body = "# Record\n\n−40 / 27 / 125 °C, × every rate\n"
+        path = report_mod.device_write_record(self.tmp / "records", self.RECORD_ID, body)
+        self.assertEqual(path, self.tmp / "records" / f"{self.RECORD_ID}.md")
+        self.assertEqual(path.read_bytes(), body.encode("utf-8"))
+
+    def test_device_snapshot_bytes_are_the_verbatim_deck(self):
+        deck = self.tmp / "deck.spice"
+        deck.write_bytes(self._deck("a"))
+        snapshots = self.tmp / "netlist-snapshots"
+        path = report_mod.write_device_netlist_snapshot(snapshots, self.RECORD_ID, deck)
+        self.assertEqual(path, snapshots / f"{self.RECORD_ID}.spice")
+        self.assertEqual(path.read_bytes(), self._deck("a"))
+
+    def test_an_input_failure_claims_no_destination(self):
+        """The inputs are read or rendered before the destination is claimed,
+        so a failure before the payload exists raises and leaves no empty
+        evidence file behind."""
+        gone = self.tmp / "gone.spice"
+        tb = self._pvt_testbench("exp", "* fragment\n")
+        tb.netlist.unlink()
+        for name, write, dest, error in (
+            (
+                "record that does not render",
+                lambda: report_mod.write_record({"record_id": self.RECORD_ID}, self.tmp / "exp"),
+                self.tmp / "exp" / "records" / f"{self.RECORD_ID}.md",
+                KeyError,
+            ),
+            (
+                "testbench netlist that cannot be read",
+                lambda: report_mod.write_netlist_snapshot(tb, self.tmp / "exp", self.RECORD_ID),
+                self.tmp / "exp" / "netlist-snapshots" / f"{self.RECORD_ID}.spice",
+                FileNotFoundError,
+            ),
+            (
+                "deck that cannot be read",
+                lambda: report_mod.write_device_netlist_snapshot(self.tmp, self.RECORD_ID, gone),
+                self.tmp / f"{self.RECORD_ID}.spice",
+                FileNotFoundError,
+            ),
+            (
+                "record body that is not text",
+                lambda: report_mod.device_write_record(self.tmp, self.RECORD_ID, None),
+                self.tmp / f"{self.RECORD_ID}.md",
+                TypeError,
+            ),
+        ):
+            with self.subTest(name):
+                with self.assertRaises(error):
+                    write()
+                self.assertFalse(dest.exists(), f"{dest} was claimed before the payload existed")
+
+
 class LocalGridStartupTests(unittest.TestCase):
     """Issue #415: ``run_grid`` seeds the grid work directory's
     ``.spiceinit`` from ``pdk.GF180_NGSPICE_INIT`` before any ngspice child
