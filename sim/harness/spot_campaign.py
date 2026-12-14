@@ -280,17 +280,8 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     def progress(result: PointResult) -> None:
         nonlocal completed
         completed += 1
-        if result.status == "ok":
-            detail = "  ".join(
-                f"{name}={report._fmt(result.measurements[name])}"
-                for name in tb.measure
-                if name in result.measurements
-            )
-        else:
-            detail = result.message
-        flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
         sys.stdout.write(
-            f"[{completed:>3}/{len(points)}] {flag} {result.point.corner_id:<32} {detail}\n"
+            report.console_progress_row(result, completed, len(points), list(tb.measure)) + "\n"
         )
 
     wall_start = time.monotonic()

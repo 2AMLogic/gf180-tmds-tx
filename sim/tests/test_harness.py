@@ -1454,5 +1454,57 @@ class ConsoleSummaryLinesTests(unittest.TestCase):
         )
 
 
+class ConsoleProgressRowTests(unittest.TestCase):
+    MEASURES = ["vout", "vdiff", "ileak"]
+
+    def test_ok_row_follows_manifest_order_and_skips_omitted_and_unrequested_readings(self):
+        result = runner_mod.PointResult(
+            point=make_point("ss", -40.0, 2.97),
+            status="ok",
+            measurements={"ileak": 1.25e-6, "spurious": 9.0, "vout": 0.5},
+        )
+        self.assertEqual(
+            report_mod.console_progress_row(result, 1, 27, self.MEASURES),
+            "[  1/27] ok   ss_-40c_2.97v" + " " * 20 + "vout=0.5  ileak=1.250000e-06",
+        )
+
+    def test_ok_row_without_readings_keeps_the_separator_after_the_point_id(self):
+        result = runner_mod.PointResult(point=make_point(), status="ok", measurements={})
+        self.assertEqual(
+            report_mod.console_progress_row(result, 2, 27, self.MEASURES),
+            "[  2/27] ok   tt_27c_3.30v" + " " * 21,
+        )
+
+    def test_failed_row_carries_the_point_message(self):
+        result = runner_mod.PointResult(
+            point=make_point("ff", 125.0, 3.63),
+            status="failed",
+            message="Error: fixture failure",
+        )
+        self.assertEqual(
+            report_mod.console_progress_row(result, 3, 27, self.MEASURES),
+            "[  3/27] FAIL ff_125c_3.63v" + " " * 20 + "Error: fixture failure",
+        )
+
+    def test_error_row_keeps_a_long_point_id_intact(self):
+        corner = corners_mod.Corner(name="x" * 24, sections=("typical",))
+        point = corners_mod.PvtPoint(corner=corner, temp_c=125.0, vdd=3.63)
+        self.assertGreater(len(point.corner_id), 32)
+        result = runner_mod.PointResult(
+            point=point, status="error", message="ngspice exited 1"
+        )
+        self.assertEqual(
+            report_mod.console_progress_row(result, 4, 27, self.MEASURES),
+            f"[  4/27] ERR  {point.corner_id} ngspice exited 1",
+        )
+
+    def test_completed_count_is_at_least_three_digits_wide(self):
+        result = runner_mod.PointResult(point=make_point(), status="ok", measurements={})
+        self.assertEqual(
+            report_mod.console_progress_row(result, 1000, 1000, self.MEASURES),
+            "[1000/1000] ok   tt_27c_3.30v" + " " * 21,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

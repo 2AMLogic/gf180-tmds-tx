@@ -1293,6 +1293,28 @@ class ConsoleSummaryParityTests(CampaignCase):
             body.append(line)
         return lines[start], body
 
+    def _progress_rows(self, stdout: str) -> list[str]:
+        return [line for line in stdout.splitlines() if line.startswith("[")]
+
+    def _run_spot_recording_writes(self) -> tuple[int, str, list[str]]:
+        """``_run_spot`` against a stdout that records every ``write`` call.
+
+        ``run_cli`` redirects to a plain ``StringIO``, which hides the write
+        boundary the Spot callback depends on.
+        """
+        writes: list[str] = []
+
+        class _Recorder(io.StringIO):
+            def write(self, text: str) -> int:
+                writes.append(text)
+                return super().write(text)
+
+        out = _Recorder()
+        with patch.dict(os.environ, self.runner_env()), contextlib.redirect_stdout(out):
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = spot_campaign.main(["run", EXPERIMENT])
+        return code, out.getvalue(), writes
+
     def test_passing_grid_matches_across_cli_quiet_spot_run_and_record(self):
         expected_rows = [f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
         with patch.object(
@@ -1493,6 +1515,55 @@ class ConsoleSummaryParityTests(CampaignCase):
             _, body = self._summary_block(stdout)
             self.assertEqual(body, expected_table)
             self.assertIn("results   :", stdout)
+
+    def test_progress_rows_match_across_cli_and_spot_run_and_quiet_cli_is_silent(self):
+        self._set_manifest(
+            {
+                **MANIFEST,
+                "measure": {"vout": "v(out)", "vdiff": "v(diff)"},
+                "checks": {"vout": {"min": 0, "max": 2}, "vdiff": {"min": 0, "max": 2}},
+            }
+        )
+        self.fail_points = {GRID[3]}
+        self.measurements_for = lambda _cid, _tb: {"vdiff": 0.5, "vout": 1.0}
+
+        def row(index: int) -> str:
+            cid = GRID[index - 1]
+            flag, detail = (
+                ("FAIL", "Error: fixture failure")
+                if cid in self.fail_points
+                else ("ok  ", "vout=1  vdiff=0.5")
+            )
+            return f"[{index:>3}/{len(GRID)}] {flag} {cid:<32} {detail}"
+
+        expected_rows = [row(index) for index in range(1, len(GRID) + 1)]
+
+        with patch.object(
+            report, "console_progress_row", wraps=report.console_progress_row
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            self.assertEqual(spy.call_count, len(GRID))
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            self.assertEqual(spy.call_count, len(GRID))
+            run_code, run_out, run_err = self._run_spot()
+        self.assertEqual(spy.call_count, 2 * len(GRID))
+
+        self.assertEqual(cli_code, cli_mod.EXIT_SIM_ERROR, cli_out + cli_err)
+        self.assertEqual(quiet_code, cli_mod.EXIT_SIM_ERROR, quiet_out + quiet_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_SIM_ERROR, run_out + run_err)
+        self.assertEqual((cli_err, quiet_err, run_err), ("", "", ""))
+
+        self.assertEqual(self._progress_rows(cli_out), expected_rows)
+        self.assertEqual(self._progress_rows(run_out), expected_rows)
+        self.assertEqual(self._progress_rows(quiet_out), [])
+
+    def test_spot_run_writes_each_progress_row_once_with_its_newline(self):
+        self.fail_points = {GRID[3]}
+        code, stdout, writes = self._run_spot_recording_writes()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout)
+        rows = self._progress_rows(stdout)
+        self.assertEqual(len(rows), len(GRID))
+        self.assertEqual([w for w in writes if "[" in w], [row + "\n" for row in rows])
 
 
 if __name__ == "__main__":
