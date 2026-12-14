@@ -40,19 +40,11 @@ EXIT_SIM_ERROR = 2
 EXIT_ENVIRONMENT = 3
 
 
-def _has_manifest(candidate: Path) -> bool:
-    if candidate.is_file() and candidate.name == tb_mod.MANIFEST_NAME:
-        return True
-    if (candidate / tb_mod.MANIFEST_NAME).is_file():
-        return True
-    return (candidate / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME).is_file()
-
-
 def _resolve_tb_path(argument: str) -> Path:
-    """Accept an experiment slug, an experiment dir, or a testbench dir."""
+    """Return the first matching candidate for the loader to resolve."""
     candidates = [Path(argument), SIM_DIR / argument]
     for candidate in candidates:
-        if _has_manifest(candidate):
+        if tb_mod.locate_manifest(candidate, prefer_nested=False) is not None:
             return candidate
     raise FileNotFoundError(
         f"no experiment {argument!r}; tried: "

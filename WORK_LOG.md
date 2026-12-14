@@ -13,6 +13,21 @@ selected.
 
 ## Entries
 
+### 2026-12-14
+
+- **PR #547**: refactor(sim): share per-point progress row formatting across runners
+- **PR #545**: refactor(sim): share console summary and check-failure output
+- **PR #543**: refactor(sim): share manifest grid defaults across runners
+- **PR #537**: refactor(sim): build PEX requests via shared batch request builder
+- **PR #541**: refactor(sim): share stored evidence paths across writer and linter
+- **PR #539**: refactor(sim): share ordered worker loop across PVT grid runners
+- **Issue #546** (closed): Share per-point progress row formatting in the simulation runners
+- **Issue #544** (closed): Share the simulation measurement table and check-failure output
+- **Issue #542** (closed): Share manifest grid defaults between the corner runner and Spot campaigns
+- **Issue #536** (closed): Reuse the shared batch request builder for generated PEX requests
+- **Issue #540** (closed): Share stored simulation evidence paths between the writer and linter
+- **Issue #538** (closed): Share ordered worker collection across the PVT grid runners
+
 ### 2026-12-13
 
 - **PR #533**: chore(loom): resync installed Loom to v0.20.125

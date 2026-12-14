@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import subprocess
@@ -1601,6 +1602,240 @@ class ConsoleProgressRowTests(unittest.TestCase):
             report_mod.console_progress_row(result, 1000, 1000, self.MEASURES),
             "[1000/1000] ok   tt_27c_3.30v" + " " * 21,
         )
+
+
+def _write_manifest(bench: Path, manifest: dict) -> Path:
+    """Write ``manifest`` and its netlist fragment into ``bench``; return the
+    manifest path. The caller creates the directory."""
+    (bench / "frag.spice").write_text("* fragment\n")
+    manifest_path = bench / tb_mod.MANIFEST_NAME
+    manifest_path.write_text(json.dumps(manifest))
+    return manifest_path
+
+
+def _experiment(case: unittest.TestCase, name: str = "exp") -> tuple[Path, Path, Path]:
+    """A standard-layout fixture in a fresh temporary directory.
+
+    Returns ``(<tmp>/<name>, <tmp>/<name>/testbench, <...>/testbench/tb.json)``.
+    """
+    exp = make_temp_dir(case) / name
+    bench = exp / tb_mod.TESTBENCH_DIRNAME
+    bench.mkdir(parents=True)
+    manifest = _write_manifest(bench, {"netlist": "frag.spice", "measure": {"vout": "v(out)"}})
+    return exp, bench, manifest
+
+
+class ManifestLocatorTests(unittest.TestCase):
+    """One manifest locator feeds both ``load()`` and the CLI (issue #549)."""
+
+    def test_locator_accepts_manifest_testbench_dir_and_experiment_dir(self):
+        exp, bench, manifest = _experiment(self)
+        self.assertEqual(tb_mod.locate_manifest(manifest), manifest)
+        self.assertEqual(tb_mod.locate_manifest(bench), manifest)
+        self.assertEqual(tb_mod.locate_manifest(exp), manifest)
+
+    def test_locator_returns_none_when_no_manifest_is_present(self):
+        empty = make_temp_dir(self) / "exp"
+        empty.mkdir()
+        (empty / "notes.txt").write_text("not a manifest\n")
+        self.assertIsNone(tb_mod.locate_manifest(empty))
+        self.assertIsNone(tb_mod.locate_manifest(empty / "notes.txt"))
+        self.assertIsNone(tb_mod.locate_manifest(empty / "missing"))
+
+    def test_locator_follows_a_linked_directory_and_a_symlink_named_tb_json(self):
+        exp, bench, manifest = _experiment(self)
+        linked_dir = exp.parent / "linked-exp"
+        linked_dir.symlink_to(exp, target_is_directory=True)
+        self.assertEqual(
+            tb_mod.locate_manifest(linked_dir),
+            linked_dir / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME,
+        )
+        link_home = exp.parent / "link-home"
+        link_home.mkdir()
+        linked_manifest = link_home / tb_mod.MANIFEST_NAME
+        linked_manifest.symlink_to(manifest)
+        self.assertEqual(tb_mod.locate_manifest(linked_manifest), linked_manifest)
+        self.assertEqual(tb_mod.locate_manifest(link_home), linked_manifest)
+        # The loader canonicalizes the path it is given: the ``tb.json`` symlink
+        # itself resolves onto the real manifest, while the directory holding it
+        # stays that directory -- so the netlist is sought beside the symlink.
+        self.assertEqual(tb_mod.load(linked_manifest).directory, bench.resolve())
+        with self.assertRaises(FileNotFoundError) as caught:
+            tb_mod.load(link_home)
+        self.assertEqual(
+            str(caught.exception),
+            f"{link_home.resolve() / tb_mod.MANIFEST_NAME}: netlist "
+            f"{(link_home / 'frag.spice').resolve()} does not exist",
+        )
+
+    def test_load_keeps_canonicalizing_before_it_locates(self):
+        _, bench, _ = _experiment(self)
+        differently_named = bench / "other.json"
+        differently_named.write_text("{}")
+        link_home = make_temp_dir(self) / "link-home"
+        link_home.mkdir()
+        (link_home / tb_mod.MANIFEST_NAME).symlink_to(differently_named)
+        self.assertIsNotNone(tb_mod.locate_manifest(link_home / tb_mod.MANIFEST_NAME))
+        with self.assertRaises(FileNotFoundError) as caught:
+            tb_mod.load(link_home / tb_mod.MANIFEST_NAME)
+        self.assertEqual(
+            str(caught.exception), f"no {tb_mod.MANIFEST_NAME} in {differently_named.resolve()}"
+        )
+
+    def test_load_reports_the_resolved_directory_when_no_manifest_is_present(self):
+        exp = make_temp_dir(self) / "exp"
+        exp.mkdir()
+        with self.assertRaises(FileNotFoundError) as caught:
+            tb_mod.load(exp)
+        self.assertEqual(str(caught.exception), f"no {tb_mod.MANIFEST_NAME} in {exp.resolve()}")
+
+    def test_nested_manifest_wins_over_a_direct_one_from_every_entry_path(self):
+        exp, bench, nested = _experiment(self)
+        nested.write_text(
+            json.dumps({"netlist": "frag.spice", "measure": {"vout": "v(out)"}, "name": "nested"})
+        )
+        direct = _write_manifest(
+            exp, {"netlist": "frag.spice", "measure": {"vout": "v(out)"}, "name": "direct"}
+        )
+        self.assertEqual(tb_mod.locate_manifest(exp), nested)
+        self.assertEqual(tb_mod.locate_manifest(direct), nested)
+        for entry in (exp, bench, nested, direct):
+            with self.subTest(entry=str(entry.relative_to(exp.parent))):
+                tb = tb_mod.load(entry)
+                self.assertEqual(tb.directory, bench.resolve())
+                self.assertEqual(tb.name, "nested")
+
+    def test_located_manifest_with_a_missing_netlist_surfaces_its_own_error(self):
+        exp, bench, _ = _experiment(self)
+        manifest = _write_manifest(bench, {"netlist": "gone.spice", "measure": {"vout": "v(out)"}})
+        self.assertEqual(tb_mod.locate_manifest(exp), manifest)
+        with self.assertRaises(FileNotFoundError) as caught:
+            tb_mod.load(exp)
+        self.assertEqual(
+            str(caught.exception),
+            f"{manifest.resolve()}: netlist {(bench / 'gone.spice').resolve()} does not exist",
+        )
+
+
+class CliManifestResolutionTests(unittest.TestCase):
+    """The CLI picks its candidate through the shared locator (issue #549)."""
+
+    def test_cli_passes_the_first_candidate_the_locator_accepts(self):
+        exp, _, _ = _experiment(self)
+        self.assertEqual(cli_mod._resolve_tb_path(str(exp)), Path(str(exp)))
+        self.assertEqual(
+            cli_mod._resolve_tb_path(str(exp / tb_mod.TESTBENCH_DIRNAME)),
+            Path(str(exp / tb_mod.TESTBENCH_DIRNAME)),
+        )
+
+    def test_cli_falls_back_to_the_sim_directory_for_a_bare_slug(self):
+        with contextlib.chdir(make_temp_dir(self)):
+            self.assertEqual(
+                cli_mod._resolve_tb_path("esd-clamp-cv"), cli_mod.SIM_DIR / "esd-clamp-cv"
+            )
+
+    def test_cli_prefers_the_working_directory_over_the_sim_directory(self):
+        cwd_exp, _, _ = _experiment(self, name="esd-clamp-cv")
+        with contextlib.chdir(cwd_exp.parent):
+            self.assertEqual(cli_mod._resolve_tb_path("esd-clamp-cv"), Path("esd-clamp-cv"))
+
+    def test_cli_lists_available_benches_when_no_candidate_matches(self):
+        with self.assertRaises(FileNotFoundError) as caught:
+            cli_mod._resolve_tb_path("no-such-experiment")
+        text = str(caught.exception)
+        self.assertIn(
+            "no experiment 'no-such-experiment'; tried: no-such-experiment, "
+            f"{cli_mod.SIM_DIR / 'no-such-experiment'}.",
+            text,
+        )
+        self.assertIn("Available: ", text)
+        for directory in tb_mod.discover(cli_mod.SIM_DIR):
+            self.assertIn(directory.name, text)
+
+    def test_cli_has_no_private_manifest_predicate(self):
+        self.assertFalse(hasattr(cli_mod, "_has_manifest"))
+
+    def _dry_run(self, argument: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch("subprocess.run") as run,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([argument, "--backend", "batch", "--dry-run"])
+        run.assert_not_called()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_cli_dry_run_output_is_identical_for_every_accepted_input_form(self):
+        slug = "esd-clamp-cv"
+        exp = cli_mod.SIM_DIR / slug
+        bench = exp / tb_mod.TESTBENCH_DIRNAME
+        tmp = make_temp_dir(self)
+        linked_dir = tmp / "linked-exp"
+        linked_dir.symlink_to(exp, target_is_directory=True)
+        link_home = tmp / "link-home"
+        link_home.mkdir()
+        (link_home / tb_mod.MANIFEST_NAME).symlink_to(bench / tb_mod.MANIFEST_NAME)
+        forms = {
+            "slug": slug,
+            "experiment dir": str(exp),
+            "testbench dir": str(bench),
+            "explicit tb.json": str(bench / tb_mod.MANIFEST_NAME),
+            "linked directory": str(linked_dir),
+            "symlink named tb.json": str(link_home / tb_mod.MANIFEST_NAME),
+        }
+        outputs = {}
+        for label, form in forms.items():
+            with self.subTest(form=label):
+                code, out, err = self._dry_run(form)
+                self.assertEqual(code, cli_mod.EXIT_OK, err)
+                self.assertIn("# point ", out)
+                self.assertIn("nothing submitted", err)
+                outputs[label] = (out, err)
+        self.assertEqual(len(set(outputs.values())), 1, "dry-run output differs across input forms")
+
+    def test_cli_dry_run_resolves_manifest_symlink_with_an_inaccessible_sibling(self):
+        exp, _, nested = _experiment(self)
+        direct = _write_manifest(
+            exp, {"netlist": "gone.spice", "measure": {"vout": "v(out)"}}
+        )
+        links = exp.parent / "links"
+        links.mkdir()
+        linked_manifest = links / tb_mod.MANIFEST_NAME
+        linked_manifest.symlink_to(direct)
+        denied_probe = links / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME
+        is_file = Path.is_file
+
+        def deny_sibling_probe(path: Path) -> bool:
+            if path == denied_probe:
+                raise PermissionError(f"cannot access {path}")
+            return is_file(path)
+
+        with mock.patch.object(Path, "is_file", deny_sibling_probe):
+            result = self._dry_run(str(linked_manifest))
+
+        self.assertEqual(result[0], cli_mod.EXIT_OK, result[2])
+        self.assertEqual(result, self._dry_run(str(nested)))
+
+    def test_cli_dry_run_surfaces_a_selected_manifest_missing_its_netlist(self):
+        exp, bench, _ = _experiment(self, name="broken-exp")
+        _write_manifest(bench, {"netlist": "gone.spice", "measure": {"vout": "v(out)"}})
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(exp), "--backend", "batch", "--dry-run"])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT)
+        self.assertEqual(
+            err.getvalue(),
+            "error: "
+            + f"{(bench / tb_mod.MANIFEST_NAME).resolve()}: netlist "
+            f"{(bench / 'gone.spice').resolve()} does not exist\n",
+        )
+        self.assertEqual(out.getvalue(), "")
 
 
 if __name__ == "__main__":
