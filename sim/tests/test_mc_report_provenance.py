@@ -1,4 +1,4 @@
-"""run_mc.py reads sample index / seed / engine version from the report.
+"""run_mc.py reads sample index / seed / engine version / job id from the report.
 
     python3 -m unittest sim.tests.test_mc_report_provenance -v
 
@@ -138,6 +138,37 @@ class EngineVersionTests(unittest.TestCase):
         for report in ({}, {"environment": None}, {"environment": {}}):
             with self.subTest(report=report):
                 self.assertEqual(batch.engine_from_reports([report]), "unreported (batch)")
+
+
+class JobIdTests(unittest.TestCase):
+    """Both fleet paths -- batch PVT and the Monte Carlo runner -- read the
+    job id of a ``klt sim`` receipt through the one ``job_id_from_report``
+    reader (issue #660), so a receipt layout change is one edit."""
+
+    def test_reads_the_receipts_job_id(self):
+        self.assertEqual(
+            batch.job_id_from_report({"environment": {"remote": {"job_id": "job-a"}}}), "job-a"
+        )
+
+    def test_numeric_job_id_reads_as_a_string(self):
+        self.assertEqual(
+            batch.job_id_from_report({"environment": {"remote": {"job_id": 20261214001}}}),
+            "20261214001",
+        )
+
+    def test_absent_and_null_fields_read_as_empty(self):
+        reports = (
+            {},
+            {"environment": None},
+            {"environment": {}},
+            {"environment": {"remote": None}},
+            {"environment": {"remote": {}}},
+            {"environment": {"remote": {"job_id": None}}},
+            {"environment": {"remote": {"job_id": ""}}},
+        )
+        for report in reports:
+            with self.subTest(report=report):
+                self.assertEqual(batch.job_id_from_report(report), "")
 
 
 if __name__ == "__main__":

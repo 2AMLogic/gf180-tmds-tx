@@ -193,6 +193,17 @@ class BatchBackendTests(unittest.TestCase):
         self.assertTrue(results[2].missing)
         self.assertEqual(self.status(results)["status"], "error")
 
+    def test_missing_job_id_is_an_error_not_an_unattributed_pass(self):
+        """A receipt that names no fleet job cannot be attributed, so its
+        point is an error with an empty id -- the batch PVT missing-ID policy
+        the shared reader leaves to its caller (issue #660)."""
+        self.set_modes({"tt_27c_3.30v": "nojob"})
+        results = self.grid()
+        self.assertEqual(results[1].status, "error")
+        self.assertEqual(results[1].job_id, "")
+        self.assertIn("report names no batch job_id", results[1].message)
+        self.assertEqual(self.status(results)["status"], "error")
+
     def test_submit_failure_is_loud_and_never_local(self):
         self.set_modes({"tt_27c_3.30v": "nojson"})
         with mock.patch("subprocess.run", wraps=subprocess.run) as run:

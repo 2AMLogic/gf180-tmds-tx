@@ -308,10 +308,6 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
     engines: list[str] = []
     fleet_staging: list[tuple[str, str, bool | None]] = []
 
-    def job_of(report):
-        remote = (report.get("environment") or {}).get("remote") or {}
-        return str(remote.get("job_id") or "")
-
     for k, corner in enumerate(corners):
         # seed_mode "sequential": sample j (0-based) runs `.options seed=` seed+j,
         # so this corner's sample i (1..N) keeps the pre-migration
@@ -324,7 +320,11 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
         )
         engines.append(batch.engine_version_from_report(report))
         fleet_staging.append(
-            (f"mc_{corner.name}", job_of(report), batch.models_staged_from_report(report))
+            (
+                f"mc_{corner.name}",
+                batch.job_id_from_report(report),
+                batch.models_staged_from_report(report),
+            )
         )
         got = _samples_from_report(
             report, [corner], lambda i: f"mc{i + 1:03d}", PAR_TAIL_NOMINAL, 1,
@@ -342,7 +342,9 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
         stage_model_inputs=stage_model_inputs,
     )
     engines.append(batch.engine_version_from_report(report))
-    fleet_staging.append(("nominal", job_of(report), batch.models_staged_from_report(report)))
+    fleet_staging.append(
+        ("nominal", batch.job_id_from_report(report), batch.models_staged_from_report(report))
+    )
     nominal = _samples_from_report(
         report, corners, lambda i: "nominal", PAR_TAIL_NOMINAL, 0, lambda c, i: None,
         format_logs=format_logs,

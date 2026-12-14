@@ -405,6 +405,18 @@ def engine_version_from_report(report: dict) -> str:
     return str((report.get("environment") or {}).get("engine_version") or "")
 
 
+def job_id_from_report(report: dict) -> str:
+    """The fleet job id one ``klt sim`` report's worker receipt names:
+    ``environment.remote.job_id``, or ``""`` when the report has no
+    environment, no (or a null) ``remote`` receipt, or no (or a null) id. The
+    one reader behind both fleet paths, so a receipt layout change is one
+    edit: batch PVT (:func:`_parse_report`, where an empty id is a point
+    error) and the Monte Carlo runner (``run_mc.run_all``, which keeps the
+    staging row and leaves the empty id out of its summary)."""
+    remote = (report.get("environment") or {}).get("remote") or {}
+    return str(remote.get("job_id") or "")
+
+
 def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -> PointResult:
     corners = report.get("corners")
     if not isinstance(corners, list):
@@ -415,8 +427,7 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
             point, "error", f"{kind} point: expected exactly 1 corner, report has {len(corners)}"
         )
     corner = corners[0]
-    remote = (report.get("environment") or {}).get("remote") or {}
-    job_id = str(remote.get("job_id") or "")
+    job_id = job_id_from_report(report)
     engine = engine_version_from_report(report)
     models_staged = models_staged_from_report(report)
     values = corner_values(corner)
