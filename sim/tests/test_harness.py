@@ -1096,5 +1096,103 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                 self.assertEqual(results, [])
 
 
+class SharedGridWorkerLoopTests(unittest.TestCase):
+    """Issue #538: the shared ``_run_grid_points`` worker loop returns results
+    in input order while firing ``on_result`` inside whichever worker finished
+    the point, across serial (``jobs <= 1``) and parallel (``jobs > 1``) counts.
+    """
+
+    def test_worker_counts_return_input_order_for_mixed_results(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
+        statuses = {
+            points[0].corner_id: "ok",
+            points[1].corner_id: "error",
+            points[2].corner_id: "failed",
+        }
+
+        def run_one(point):
+            return runner_mod.PointResult(point=point, status=statuses[point.corner_id])
+
+        for jobs in (0, 1, 2, 8):
+            with self.subTest(jobs=jobs):
+                callbacks = []
+                results = runner_mod._run_grid_points(
+                    points, run_one, jobs=jobs, on_result=callbacks.append
+                )
+                self.assertEqual(
+                    [r.point.corner_id for r in results],
+                    [p.corner_id for p in points],
+                )
+                self.assertEqual([r.status for r in results], ["ok", "error", "failed"])
+                self.assertCountEqual(
+                    [r.point.corner_id for r in callbacks],
+                    [p.corner_id for p in points],
+                )
+
+    def test_empty_grid_never_calls_worker_or_callback(self):
+        def run_one(point):
+            self.fail(f"worker called for empty grid: {point}")
+
+        def on_result(result):
+            self.fail(f"callback called for empty grid: {result}")
+
+        for jobs in (0, 1, 2, 8):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(
+                    runner_mod._run_grid_points(
+                        [], run_one, jobs=jobs, on_result=on_result
+                    ),
+                    [],
+                )
+
+    def test_parallel_callbacks_fire_in_completion_order_while_results_keep_input_order(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
+        for jobs in (2, 8):
+            with self.subTest(jobs=jobs):
+                second_reported = threading.Event()
+                callbacks = []
+
+                def on_result(result):
+                    callbacks.append(result)
+                    if result.point.corner_id == points[1].corner_id:
+                        second_reported.set()
+
+                def run_one(point):
+                    if point.corner_id == points[0].corner_id:
+                        self.assertTrue(second_reported.wait(timeout=10))
+                        return runner_mod.PointResult(point=point, status="ok")
+                    return runner_mod.PointResult(
+                        point=point, status="error", message="boom"
+                    )
+
+                results = runner_mod._run_grid_points(
+                    points, run_one, jobs=jobs, on_result=on_result
+                )
+                self.assertEqual(
+                    [r.point.corner_id for r in results],
+                    [p.corner_id for p in points],
+                )
+                self.assertEqual([r.status for r in results], ["ok", "error"])
+                self.assertEqual(
+                    [r.point.corner_id for r in callbacks],
+                    [p.corner_id for p in reversed(points)],
+                )
+
+    def test_none_callback_is_allowed(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results = runner_mod._run_grid_points(
+                    points,
+                    lambda p: runner_mod.PointResult(point=p, status="ok"),
+                    jobs=jobs,
+                    on_result=None,
+                )
+                self.assertEqual(
+                    [r.point.corner_id for r in results],
+                    [p.corner_id for p in points],
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
