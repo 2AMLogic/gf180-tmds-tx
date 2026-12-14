@@ -1604,6 +1604,114 @@ class ConsoleProgressRowTests(unittest.TestCase):
         )
 
 
+class EvaluateResultsTests(unittest.TestCase):
+    """``evaluate_results``: the one PVT verdict behind the record status and
+    the runner exit codes (issue #553)."""
+
+    def _tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": ["op"],
+                "measure": {"vout": "v(out)"},
+                "checks": {"vout": {"min": 0, "max": 2, "max_spread_pct": 10.0}},
+            },
+        )
+
+    @staticmethod
+    def _results(*values) -> list[runner_mod.PointResult]:
+        """One ``tt`` point per value, in order; ``None`` did not complete."""
+        temps = (-40.0, 27.0, 125.0)
+        return [
+            runner_mod.PointResult(
+                point=make_point("tt", temps[i], 3.3),
+                status="ok" if value is not None else "failed",
+                measurements={} if value is None else {"vout": value},
+                message="" if value is not None else "Error: fixture failure",
+            )
+            for i, value in enumerate(values)
+        ]
+
+    def test_a_complete_grid_within_spec_passes(self):
+        tb = self._tb()
+        results = self._results(1.0, 1.0, 1.0)
+        verdict = report_mod.evaluate_results(tb, results, expected_points=len(results))
+        self.assertEqual(verdict["status"], "pass")
+        self.assertEqual(verdict["n_ok"], 3)
+        self.assertEqual(verdict["failures"], [])
+        self.assertEqual(verdict["summary"], report_mod.summarize(results, list(tb.measure)))
+
+    def test_a_violated_check_fails_a_complete_grid(self):
+        tb = self._tb()
+        results = self._results(3.0, 1.0, 1.0)
+        verdict = report_mod.evaluate_results(tb, results, expected_points=len(results))
+        self.assertEqual(verdict["status"], "fail")
+        self.assertEqual(verdict["n_ok"], 3)
+        self.assertEqual(
+            [(f["kind"], f["at"]) for f in verdict["failures"]],
+            [("max", "tt_-40c_3.30v"), ("max_spread_pct", "grid")],
+        )
+        self.assertEqual(
+            verdict["failures"],
+            report_mod.evaluate_checks(tb.checks, results, verdict["summary"]),
+        )
+
+    def test_an_incomplete_grid_is_an_error_even_when_a_check_fails(self):
+        tb = self._tb()
+        results = self._results(None, 1.0, 3.0)
+        verdict = report_mod.evaluate_results(tb, results, expected_points=3)
+        self.assertEqual(verdict["status"], "error")
+        self.assertEqual(verdict["n_ok"], 2)
+        self.assertTrue(verdict["failures"])
+
+    def test_the_expected_point_count_decides_whether_a_grid_is_complete(self):
+        tb = self._tb()
+        results = self._results(1.0, 1.0, 1.0)
+        complete = report_mod.evaluate_results(tb, results, expected_points=len(results))
+        short = report_mod.evaluate_results(tb, results, expected_points=len(results) + 1)
+        self.assertEqual(complete["status"], "pass")
+        self.assertEqual(short["status"], "error")
+        self.assertEqual(short["n_ok"], len(results))
+        self.assertEqual(short["failures"], [])
+
+    def test_build_record_publishes_the_verdict_of_the_results_it_is_supplied(self):
+        """The record's status, points ok, summary and checks are the
+        evaluator's. ``points`` holds one point more than ``results``: record
+        construction classifies the results it is supplied, where the Spot
+        runner is judged against the grid it requested."""
+        tb = self._tb()
+        for values, status in (
+            ((1.0, 1.0, 1.0), "pass"),
+            ((3.0, 1.0, 1.0), "fail"),
+            ((None, 1.0, 3.0), "error"),
+        ):
+            with self.subTest(status=status):
+                results = self._results(*values)
+                record = report_mod.build_record(
+                    tb=tb,
+                    pdk=fake_pdk(),
+                    points=[r.point for r in results] + [make_point("ff", 125.0, 3.63)],
+                    results=results,
+                    ngspice="ngspice-47",
+                    repo_root=make_temp_dir(self),
+                    record_id="r",
+                    started_utc="t",
+                    wall_seconds=1.0,
+                    git={"commit": "x", "branch": "main", "dirty": False},
+                )
+                verdict = report_mod.evaluate_results(
+                    tb, results, expected_points=len(results)
+                )
+                self.assertEqual(record["status"], status)
+                self.assertEqual(record["status"], verdict["status"])
+                self.assertEqual(record["grid"]["points"], 4)
+                self.assertEqual(record["grid"]["points_ok"], verdict["n_ok"])
+                self.assertEqual(record["summary"], verdict["summary"])
+                self.assertEqual(record["checks"]["passed"], not verdict["failures"])
+                self.assertEqual(record["checks"]["failures"], verdict["failures"])
+
+
 def _write_manifest(bench: Path, manifest: dict) -> Path:
     """Write ``manifest`` and its netlist fragment into ``bench``; return the
     manifest path. The caller creates the directory."""

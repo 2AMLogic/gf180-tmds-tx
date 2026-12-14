@@ -255,6 +255,36 @@ def evaluate_checks(
     return failures
 
 
+def evaluate_results(
+    tb: Testbench, results: list[PointResult], *, expected_points: int
+) -> dict:
+    """The PVT verdict of one grid: summary, check failures, points ok, status.
+
+    Shared by :func:`build_record` (the corner CLI and the Spot ``record``
+    command) and the ``run`` command of ``sim/harness/spot_campaign.py``, so
+    a runner's exit code and the record rebuilt from the same results cannot
+    disagree on what the measurements mean. ``expected_points`` is the grid
+    the caller holds its results to: record construction classifies the
+    results it was supplied (``len(results)``), the Spot runner checks
+    against the grid it requested. A grid with fewer ``ok`` points than that
+    is ``error`` whatever the checks say (their failures are still
+    returned); otherwise a violated check is ``fail`` and a clean grid is
+    ``pass``. Each caller keeps its own exit code and precedence -- the Spot
+    runner's missing and empty log checks stay in its wrapper.
+    """
+    measure_names = list(tb.measure)
+    summary = summarize(results, measure_names)
+    failures = evaluate_checks(tb.checks, results, summary)
+    n_ok = sum(1 for r in results if r.status == "ok")
+    if n_ok != expected_points:
+        status = "error"
+    elif failures:
+        status = "fail"
+    else:
+        status = "pass"
+    return {"summary": summary, "failures": failures, "n_ok": n_ok, "status": status}
+
+
 def _models_staged_summary(results: list) -> object:
     """Collapse the per-point worker-reported staging states to one record value.
 
@@ -387,17 +417,7 @@ def build_record(
     git: dict | None = None,
     backend: str = "local",
 ) -> dict:
-    measure_names = list(tb.measure)
-    summary = summarize(results, measure_names)
-    failures = evaluate_checks(tb.checks, results, summary)
-    n_ok = sum(1 for r in results if r.status == "ok")
-
-    if n_ok != len(results):
-        status = "error"
-    elif failures:
-        status = "fail"
-    else:
-        status = "pass"
+    verdict = evaluate_results(tb, results, expected_points=len(results))
 
     corners = []
     seen = set()
@@ -430,7 +450,7 @@ def build_record(
     return {
         "record_id": record_id,
         "experiment": tb.experiment,
-        "status": status,
+        "status": verdict["status"],
         "started_utc": started_utc,
         "wall_seconds": round(wall_seconds, 2),
         "claim": claim or tb.claim,
@@ -446,15 +466,15 @@ def build_record(
             "supplies_v": sorted({p.vdd for p in points}),
             "rates_mbps": rates,
             "points": len(points),
-            "points_ok": n_ok,
+            "points_ok": verdict["n_ok"],
         },
         "measure": dict(tb.measure),
         "checks": {
             "spec": tb.checks,
-            "passed": not failures,
-            "failures": failures,
+            "passed": not verdict["failures"],
+            "failures": verdict["failures"],
         },
-        "summary": summary,
+        "summary": verdict["summary"],
         "points": [r.as_dict() for r in results],
     }
 

@@ -325,21 +325,19 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         json.dumps(payload, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )
 
+    verdict = report.evaluate_results(tb, results, expected_points=len(points))
     print()
-    n_ok = sum(1 for r in results if r.status == "ok")
-    print(f"summary ({n_ok}/{len(points)} points ok, {wall:.1f}s):")
+    print(f"summary ({verdict['n_ok']}/{len(points)} points ok, {wall:.1f}s):")
     if found != expected:
         print(f"  MISSING LOGS: {sorted(set(expected) - set(found))}", file=sys.stderr)
     if empty:
         print(f"  EMPTY LOGS (the store holds non-empty objects): {empty}", file=sys.stderr)
-    summary = report.summarize(results, list(tb.measure))
-    failures = report.evaluate_checks(tb.checks, results, summary)
-    for line in report.console_summary_lines(summary, failures):
+    for line in report.console_summary_lines(verdict["summary"], verdict["failures"]):
         print(line)
     print(f"results   : {out_dir / RESULTS_NAME}")
-    if found != expected or empty or n_ok != len(points):
+    if found != expected or empty or verdict["status"] == "error":
         return EXIT_SIM_ERROR
-    return EXIT_CHECK_FAILED if failures else EXIT_OK
+    return EXIT_CHECK_FAILED if verdict["status"] == "fail" else EXIT_OK
 
 
 # ---- record: on the submitting worker ---------------------------------------

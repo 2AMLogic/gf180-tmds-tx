@@ -1418,6 +1418,27 @@ class ConsoleSummaryParityTests(CampaignCase):
         self.assertIn("status    : FAIL", cli_out)
         self.assertIn("status    : FAIL", rec_out)
 
+    def test_cli_spot_run_and_record_decide_their_verdict_through_one_evaluator(self):
+        """``report.evaluate_results`` is the one verdict: the corner CLI, the
+        Spot ``run`` and the Spot ``record`` each ask it once, for the whole
+        requested grid, and agree on what it says."""
+        with patch.object(
+            report, "evaluate_results", wraps=report.evaluate_results
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            run_code, run_out, run_err = self._run_spot()
+            rec_code, rec_out, rec_err = self._run_record(self.collected(0))
+
+        self.assertEqual(cli_code, cli_mod.EXIT_OK, cli_out + cli_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_OK, run_out + run_err)
+        self.assertEqual(rec_code, spot_campaign.EXIT_OK, rec_out + rec_err)
+        self.assertEqual((cli_err, run_err, rec_err), ("", "", ""))
+        self.assertIn("status    : PASS", cli_out)
+        self.assertIn("status    : PASS", rec_out)
+        self.assertEqual(spy.call_count, 3)
+        for call in spy.call_args_list:
+            self.assertEqual(call.kwargs["expected_points"], len(GRID))
+
     def test_missing_data_matches_across_cli_quiet_and_spot_run(self):
         self._set_manifest(
             {
@@ -1515,6 +1536,38 @@ class ConsoleSummaryParityTests(CampaignCase):
             _, body = self._summary_block(stdout)
             self.assertEqual(body, expected_table)
             self.assertIn("results   :", stdout)
+
+    def test_spot_run_log_problems_outrank_a_failed_check(self):
+        """The wrapper's missing/empty log checks keep their exit precedence
+        over the measurement verdict: a failed check never turns a run with a
+        bad log into exit 1."""
+        self.skip_logs = {GRID[0]}
+        self.out_of_spec = {GRID[1]}
+        code, stdout, stderr = self._run_spot(
+            "--out", "sim/.work/spot-campaign/missing-log-failed-check"
+        )
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
+        self.assertIn(f"  MISSING LOGS: ['{GRID[0]}.log']", stderr)
+        _, body = self._summary_block(stdout)
+        self.assertIn(f"  CHECK FAIL vout max=2 got 3 at {GRID[1]}", body)
+
+    def test_spot_run_is_judged_against_the_requested_grid(self):
+        """The ``run`` verdict counts the requested grid, not the results the
+        runner happened to return: with every log present and non-empty, a
+        short result list alone makes the exit a simulation error."""
+
+        def short_grid(*args, **kwargs):
+            return self._fake_run_grid(*args, **kwargs)[:-1]
+
+        self._swap(runner, run_grid=short_grid)
+        out = "sim/.work/spot-campaign/short-grid"
+        code, stdout, stderr = self._run_spot("--out", out)
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
+        self.assertEqual(stderr, "")
+        run_heading, _ = self._summary_block(stdout)
+        self.assertRegex(run_heading, r"^summary \(26/27 points ok, \d+\.\ds\):$")
+        payload = json.loads((self.root / out / spot_campaign.RESULTS_NAME).read_text())
+        self.assertEqual(len(payload["results"]), len(GRID) - 1)
 
     def test_progress_rows_match_across_cli_and_spot_run_and_quiet_cli_is_silent(self):
         self._set_manifest(
