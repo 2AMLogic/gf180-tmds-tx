@@ -918,7 +918,8 @@ def record_on_worker(
     }
 
     ran = payload["testbench"]
-    local = tb.provenance()
+    inputs = report.capture_inputs(tb)
+    local = tb.provenance(inputs=inputs)
     drift = [key for key in TESTBENCH_IDENTITY_KEYS if local[key] != ran.get(key)]
     if drift:
         raise CampaignError(
@@ -1047,7 +1048,9 @@ def record_on_worker(
         envelope_path = prepared / envelope_rel
         envelope_path.parent.mkdir(parents=True, exist_ok=True)
         envelope_path.write_text(envelope_text + "\n", encoding="utf-8")
-        snapshot = report.write_netlist_snapshot(tb, prepared_experiment, record_id)
+        snapshot = report.write_netlist_snapshot(
+            tb, prepared_experiment, record_id, inputs=inputs
+        )
         stored = _store_logs(experiment, record_id, logs, results, prepared)
         record["stored_evidence"] = stored
         record_path = report.write_record(record, prepared_experiment)

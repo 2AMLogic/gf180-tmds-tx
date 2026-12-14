@@ -390,6 +390,7 @@ def run(args: argparse.Namespace) -> int:
         ngspice = batch_mod.engine_summary(results)
     wall = time.monotonic() - wall_start
 
+    inputs = report.capture_inputs(tb)
     record = report.build_record(
         tb=tb,
         points=points,
@@ -403,6 +404,7 @@ def run(args: argparse.Namespace) -> int:
         statistical_convention=args.statistical_convention,
         subset_reason=subset_reason,
         backend=args.backend,
+        testbench_provenance=tb.provenance(inputs=inputs),
     )
 
     print()
@@ -418,7 +420,7 @@ def run(args: argparse.Namespace) -> int:
         except evidence_store.EvidenceStoreError as exc:
             print(f"error: evidence not recorded: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
-        snapshot = report.write_netlist_snapshot(tb, experiment_dir, record_id)
+        snapshot = report.write_netlist_snapshot(tb, experiment_dir, record_id, inputs=inputs)
         record_path = report.write_record(record, experiment_dir)
         print()
         print(f"record    : {record_path}")

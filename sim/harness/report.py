@@ -62,7 +62,7 @@ from .evidence_lint import (
 )
 from .pdk import Pdk
 from .runner import PointResult, filter_progress_trace
-from .testbench import Testbench
+from .testbench import SpiceInput, SpiceInputs, Testbench
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
 #: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
@@ -459,10 +459,11 @@ def build_record(
     another machine cannot pick up that machine's PDK or identity.
 
     ``testbench_provenance`` is a :meth:`Testbench.provenance` dict the
-    caller already collected: the Spot ``record`` command passes the one it
-    compared with the receipt, so the record cites the hashes the receipt
-    was checked against. A caller that omits it -- the corner CLI -- gets
-    the testbench's own, read and hashed here.
+    caller already collected: both publication paths -- the Spot ``record``
+    command and the corner CLI -- pass the one built from their capture of
+    the SPICE inputs (:func:`capture_inputs`), so the record cites the hashes
+    the receipt was checked against and the snapshot freezes. A caller that
+    omits it gets the testbench's own, read and hashed here.
     """
     verdict = evaluate_results(tb, results, expected_points=len(results))
 
@@ -681,42 +682,66 @@ def _digest_and_text(source: Path) -> tuple[str, str]:
         return hashlib.sha256(data).hexdigest(), stream.read()
 
 
-def write_netlist_snapshot(tb: Testbench, experiment_dir: Path, record_id: str) -> Path:
+def capture_inputs(tb: Testbench) -> SpiceInputs:
+    """Read each of ``tb``'s SPICE inputs once: the testbench fragment and,
+    when the manifest names one, the DUT it includes.
+
+    A publication captures them where it collects the record's provenance and
+    hands the capture to both writers: the Markdown cites each digest and the
+    snapshot freezes the text it was computed from, so a file an edit swaps in
+    between is described by neither (issue #654).
+    """
+    return SpiceInputs(
+        netlist=SpiceInput(*_digest_and_text(tb.netlist)),
+        dut=None if tb.dut is None else SpiceInput(*_digest_and_text(tb.dut)),
+    )
+
+
+def write_netlist_snapshot(
+    tb: Testbench, experiment_dir: Path, record_id: str, *, inputs: SpiceInputs | None = None
+) -> Path:
     """Freeze the DUT netlist for this record.
 
     ``sim/README.md``: ``netlist-snapshots/<record-id>.spice`` is "the frozen
     DUT netlist used for this record", so later edits to ``testbench/`` never
     change what an existing record refers to.
+
+    ``inputs`` is the capture a publication took of ``tb``'s SPICE inputs
+    (:func:`capture_inputs`) when it collected the record's provenance: the
+    snapshot freezes that text under those digests, so it and the record
+    describe the same bytes (issue #654). Omitted, the inputs are captured
+    here, each read once for both.
     """
+    if inputs is None:
+        inputs = capture_inputs(tb)
     out_dir = experiment_dir / SNAPSHOT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{record_id}.spice"
-    netlist_sha256, body = _digest_and_text(tb.netlist)
     header = "\n".join(
         [
             f"* Frozen netlist snapshot for record {record_id}",
             f"* source     : {tb.netlist.relative_to(tb.experiment_dir.parent.parent)}",
-            f"* sha256     : {netlist_sha256}",
+            f"* sha256     : {inputs.netlist.sha256}",
             "* This is a verbatim copy taken at record time. Do not edit.",
             "",
         ]
     )
+    body = inputs.netlist.text
     if tb.dut is not None:
         # The DUT is a separate file the testbench only .includes, so a
         # testbench-only snapshot would not actually freeze the circuit this
         # record measured. sim/README.md calls this file "the frozen DUT
         # netlist used for this record", so the DUT belongs inside it.
-        dut_sha256, dut_text = _digest_and_text(tb.dut)
         body += "\n".join(
             [
                 "",
                 "* ---------------------------------------------------------------",
                 f"* DUT netlist included by this testbench ({tb.dut_provenance_class})",
                 f"* source     : {tb.dut_path}",
-                f"* sha256     : {dut_sha256}",
+                f"* sha256     : {inputs.dut.sha256}",
                 "* ---------------------------------------------------------------",
                 "",
-                dut_text,
+                inputs.dut.text,
             ]
         )
     _create_exclusive(
