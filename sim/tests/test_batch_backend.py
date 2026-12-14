@@ -115,10 +115,12 @@ class BatchBackendTests(unittest.TestCase):
 
     def status(self, results):
         record = report_mod.build_record(
-            tb=self.tb, pdk=mock.MagicMock(provenance=lambda: {}), points=self.points,
-            results=results, ngspice=batch_mod.engine_summary(results), repo_root=self.tmp,
-            record_id="r", started_utc="t", wall_seconds=1.0,
-            git={"commit": "x", "branch": "feature/x", "dirty": False}, backend="batch",
+            tb=self.tb, points=self.points, results=results,
+            env=report_mod.environment(
+                mock.MagicMock(provenance=lambda: {}), batch_mod.engine_summary(results),
+                self.tmp, {"commit": "x", "branch": "feature/x", "dirty": False},
+            ),
+            record_id="r", started_utc="t", wall_seconds=1.0, backend="batch",
         )
         return record
 

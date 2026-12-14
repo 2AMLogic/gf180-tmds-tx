@@ -570,9 +570,10 @@ def render_record(
     )
     lines.append(f"  - Netlist snapshot: `sim/cml-driver-mismatch/netlist-snapshots/{record_id}.spice`")
     lines.append(f"  - Stored evidence manifest: `{stored['manifest']}`")
+    env = environment(pdk, ngspice_v, REPO_ROOT, git)
     lines.append(
         f"- **Timestamp / author**: {_dt.datetime.now(_dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+00:00')}, "
-        f"{environment(pdk, ngspice_v, REPO_ROOT, git)['user']}"
+        f"{env['user']}"
     )
     lines.append("- **Supersedes**: (none)")
     lines.append("")
@@ -580,7 +581,6 @@ def render_record(
     lines.append("")
     lines.append("Everything needed to re-run this record:")
     lines.append("")
-    env = environment(pdk, ngspice_v, REPO_ROOT, git)
     lines.append(
         f"- PDK: {env['pdk']['variant']} @ open_pdks `{env['pdk']['open_pdks_version']}` "
         f"({env['pdk']['path']}, via {env['pdk']['discovered_via']})"

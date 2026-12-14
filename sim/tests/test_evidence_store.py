@@ -25,7 +25,7 @@ sys.path.insert(0, str(SIM_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _harness_fixtures import init_git_repo, load_run_mc  # noqa: E402
-from harness import evidence_lint, evidence_store, pdk as pdk_mod  # noqa: E402
+from harness import evidence_lint, evidence_store, pdk as pdk_mod, report as report_mod  # noqa: E402
 from test_evidence_lint import (  # noqa: E402
     OLDER_ID,
     RECORD_ID,
@@ -453,7 +453,17 @@ class RunMcEvidencePathTests(StoreCase):
                 self.assertNotIn("request `mcneg`", body)
 
     def test_run_stages_flat_stores_and_cites_the_manifest(self):
-        rc = self.run_mc.main(["--n-samples", "2"])
+        # A volare-style install: Pdk.provenance() reads SOURCES for the
+        # open_pdks version.
+        fake_pdk = self.root / "fake-pdk"
+        fake_pdk.mkdir()
+        (fake_pdk / "SOURCES").write_text("open_pdks 0f1e2d3c\n")
+        with mock.patch.object(
+            pdk_mod.Pdk, "provenance", autospec=True, side_effect=pdk_mod.Pdk.provenance
+        ) as provenance, mock.patch.object(
+            report_mod.getpass, "getuser", return_value="mc-author"
+        ):
+            rc = self.run_mc.main(["--n-samples", "2"])
         self.assertEqual(rc, 0)
         record_id = self._record_id()
         rel = f"manifests/artifacts/{self.BENCH}-{record_id}.manifest.json"
@@ -487,6 +497,19 @@ class RunMcEvidencePathTests(StoreCase):
         self.assertEqual(evidence_lint._cited_manifest(fields), rel)
         self.assertIn("## Stored evidence", text)
         self.assertEqual(self.lint_experiment(self.BENCH), [])
+
+        # One runtime environment per record: the author field and the
+        # Environment section share one PDK provenance lookup, and the
+        # published record still carries both.
+        self.assertEqual(provenance.call_count, 1)
+        self.assertTrue(
+            fields["Timestamp / author"].inline.endswith(", mc-author"),
+            fields["Timestamp / author"].inline,
+        )
+        self.assertIn(
+            f"- PDK: gf180mcuD @ open_pdks `0f1e2d3c` ({fake_pdk}, via test fixture)\n",
+            text,
+        )
 
     def test_no_write_runs_the_sweep_and_writes_nothing(self):
         rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
