@@ -666,7 +666,10 @@ class RecordTests(CampaignCase):
         """``record`` runs on the submitting worker, where the job's PDK path
         is not: the record carries the runtime metadata the job collected
         (a distinct host and PDK version, no optional user) and the verified
-        source commit, and no PDK is reconstructed and asked again."""
+        source commit, and no PDK is reconstructed and asked again. The
+        submitting checkout's working tree is not scanned either: the record's
+        clean flag follows the source commit, so an unrelated local edit is
+        neither reported nor looked for."""
         collected = self.finished()
         path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
         payload = json.loads(path.read_text())
@@ -674,12 +677,19 @@ class RecordTests(CampaignCase):
         payload["pdk"]["open_pdks_version"] = "0f1e2d3c"
         del payload["user"]
         path.write_text(json.dumps(payload))
+        (self.root / "notes.txt").write_text("left uncommitted on the submitting worker\n")
+        self.assertTrue(report.working_tree_dirty(self.root))
 
         def refused(pdk):
             raise AssertionError("Pdk.provenance() was called on the submitting worker")
 
         with (
             patch.object(Pdk, "provenance", refused),
+            patch.object(
+                report,
+                "working_tree_dirty",
+                side_effect=AssertionError("the recorder scanned the submitting checkout's tree"),
+            ),
             patch.object(report, "write_record", wraps=report.write_record) as write,
         ):
             code, out = self.record(collected)
