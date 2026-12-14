@@ -15,6 +15,12 @@ selected.
 
 ### 2026-12-14
 
+- **PR #555**: refactor(sim): share the PVT verdict between Spot run and record
+- **PR #554**: refactor(sim): share the startup grid display across runners
+- **PR #552**: refactor: share testbench manifest location checks between CLI and loader
+- **Issue #553** (closed): Use one PVT verdict for Spot receipts and recorded results
+- **Issue #551** (closed): Use the resolved PVT grid for both simulation startup displays
+- **Issue #549** (closed): Share testbench manifest location checks between the simulation CLI and loader
 - **PR #547**: refactor(sim): share per-point progress row formatting across runners
 - **PR #545**: refactor(sim): share console summary and check-failure output
 - **PR #543**: refactor(sim): share manifest grid defaults across runners
