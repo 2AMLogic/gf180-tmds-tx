@@ -170,6 +170,26 @@ def count_manifest_reads(root: Path):
 
 
 @contextlib.contextmanager
+def count_record_id_scans():
+    """Tally every text the lint scans for record ids.
+
+    Swaps ``RECORD_ID_IN_TEXT_RE`` in the lint module for a stand-in whose
+    ``findall`` counts the call and answers with the real pattern's, and
+    yields a ``list`` of the scanned values, complete once the block exits.
+    """
+    pattern = evidence_lint.RECORD_ID_IN_TEXT_RE
+    scans: list = []
+
+    class Counting:
+        def findall(self, value: str) -> list:
+            scans.append(value)
+            return pattern.findall(value)
+
+    with mock.patch.object(evidence_lint, "RECORD_ID_IN_TEXT_RE", Counting()):
+        yield scans
+
+
+@contextlib.contextmanager
 def count_rate_suffix_inspections():
     """Tally how often the lint weighs a corner id's last field as a ``<rate>``.
 
@@ -395,6 +415,46 @@ class RecordCheckTests(unittest.TestCase):
             ),
             problems,
         )
+
+    def test_a_mixed_supersedes_list_is_scanned_once(self):
+        """A head whose **Supersedes** names itself, a missing record and two
+        real predecessors has that value scanned for record ids once per
+        lint pass: the head scan, the reference checks and the log-count
+        comparison share the one parse. Every reference still gets its
+        diagnostic, and the head scan and the log count both act on the
+        *first* valid predecessor."""
+        base_id = "20260730-000000-0000000"
+        missing_id = "20260730-120000-0000000"
+        second_id = "20260801-120000-abc1234"
+
+        def logs(count: int) -> tuple:
+            return tuple(f"pt{i}_27c_3.30v.log" for i in range(count))
+
+        paths = write_experiment(self.root, record_id=base_id, logs=logs(12))
+        paths += write_experiment(
+            self.root,
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=base_id),
+            logs=logs(8),
+        )
+        paths += write_experiment(self.root, record_id=second_id, logs=logs(2))
+        supersedes = f"{RECORD_ID} {missing_id} {OLDER_ID} {second_id}"
+        paths += write_experiment(
+            self.root, text=valid_record(Supersedes=supersedes), logs=logs(4)
+        )
+        with count_record_id_scans() as scans:
+            problems = self.check(paths)
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn("**Supersedes** points at this record itself", problems[0])
+        self.assertIn(
+            f"**Supersedes** names {missing_id}, which has no record", problems[1]
+        )
+        self.assertIn(
+            f"holds 4 log(s), fewer than its Supersedes predecessor "
+            f"{OLDER_ID} (8 log(s))",
+            problems[2],
+        )
+        self.assertEqual(scans, [base_id, supersedes])
 
     def test_a_head_record_with_at_least_as_many_logs_as_its_predecessor_passes(self):
         predecessor_logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))

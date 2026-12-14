@@ -232,6 +232,25 @@ class ParsedManifest:
 
 
 @dataclass
+class ParsedSupersession:
+    """One record's non-empty **Supersedes** value as the lint read it, once.
+
+    ``references`` lists every record-id the value names, in the order it
+    names them. ``predecessor`` is the first of them that names another
+    record of the same experiment -- the one both the head scan
+    (``_superseded_record_ids``) and ``check_record``'s log-count comparison
+    act on -- or ``None`` when none does. ``none`` marks a "(none)" form,
+    which names nothing and is not an error. ``_check_supersedes`` validates
+    ``references`` whole, so a self-reference or a missing id is still
+    reported when a valid predecessor follows it.
+    """
+
+    references: list = field(default_factory=list)
+    predecessor: str | None = None
+    none: bool = False
+
+
+@dataclass
 class ParsedRecord:
     """One ``records/<record-id>.md`` as the lint read it, once per pass.
 
@@ -239,8 +258,10 @@ class ParsedRecord:
     and ``duplicates``; one that did not carries ``error`` and no fields.
     Every check that needs the record -- the supersession scan,
     ``check_record`` and the predecessor-log lookup inside it -- shares
-    this one parse, and so does every check that needs the stored-evidence
-    manifest a record cites: it is parsed with the record into
+    this one parse, and so does every check that needs what the record's
+    fields name: a non-empty **Supersedes** value is read once into
+    ``supersession`` (``None`` when the field is missing or blank), and the
+    stored-evidence manifest a record cites is parsed with the record into
     ``manifest`` (``None`` when the record cites none).
     """
 
@@ -248,6 +269,7 @@ class ParsedRecord:
     duplicates: list = field(default_factory=list)   # repeated field names
     error: str | None = None                         # why the read failed
     manifest: ParsedManifest | None = None           # the cited manifest, parsed
+    supersession: ParsedSupersession | None = None   # the Supersedes value, parsed
 
 
 # --- parsing ----------------------------------------------------------------
@@ -440,34 +462,50 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
 # --- record checks ----------------------------------------------------------
 
 
-def _resolve_supersedes_target(
-    value: str, record_id: str, experiment: Experiment
-) -> str | None:
-    """The one record-id ``value`` names within ``experiment``, if any.
+def _parsed_supersession(
+    record_id: str, experiment: Experiment, fields: dict
+) -> ParsedSupersession | None:
+    """The record's **Supersedes** value, parsed once.
 
-    ``None`` for a "(none)" form, prose with no record-id, a self-reference,
-    or a reference to a record outside this experiment -- all of those are
-    reported by ``_check_supersedes`` already; this helper only needs the
-    happy path a log-count comparison can act on.
+    ``None`` when the field is missing or blank -- the required-field checks
+    in ``check_record`` report both. A "(none)" form parses to an empty
+    ``ParsedSupersession`` that flags itself ``none``. Any other value is
+    scanned for record ids exactly once, here: ``references`` keeps every
+    id in the order written, and ``predecessor`` is the first that names
+    another record of this experiment. A self-reference, prose with no id
+    or a reference to a record outside this experiment leaves ``predecessor``
+    ``None`` -- ``_check_supersedes`` reports each; the log-count comparison
+    only needs the happy path.
     """
-    if _NO_SUPERSESSION_RE.match(value):
+    supersedes = fields.get("Supersedes")
+    if supersedes is None or not supersedes.value:
         return None
-    for other in RECORD_ID_IN_TEXT_RE.findall(value):
-        if other != record_id and other in experiment.records:
-            return other
-    return None
+    if _NO_SUPERSESSION_RE.match(supersedes.value):
+        return ParsedSupersession(none=True)
+    references = RECORD_ID_IN_TEXT_RE.findall(supersedes.value)
+    predecessor = next(
+        (
+            other
+            for other in references
+            if other != record_id and other in experiment.records
+        ),
+        None,
+    )
+    return ParsedSupersession(references=references, predecessor=predecessor)
 
 
 def _read_records(root: Path, experiment: Experiment) -> dict:
     """Every record in ``experiment``, each read and parsed exactly once.
 
-    Returns ``record-id -> ParsedRecord``. A record citing a stored-evidence
+    Returns ``record-id -> ParsedRecord``. A record with a non-empty
+    **Supersedes** value carries that value's parse too
+    (``ParsedRecord.supersession``), and a record citing a stored-evidence
     manifest carries that manifest's parse too (``ParsedRecord.manifest``),
-    so no manifest is read more than once per pass either. An unreadable
-    record maps to a ``ParsedRecord`` carrying ``error`` and no fields, so
-    each consumer keeps its own policy for that case: ``check_record``
-    reports it, while the supersession scan and the predecessor-log lookup
-    treat it as naming nothing.
+    so neither is read more than once per pass. An unreadable record maps
+    to a ``ParsedRecord`` carrying ``error`` and no fields, so each consumer
+    keeps its own policy for that case: ``check_record`` reports it, while
+    the supersession scan and the predecessor-log lookup treat it as naming
+    nothing.
     """
     parsed: dict = {}
     for record_id, path in experiment.records.items():
@@ -481,27 +519,26 @@ def _read_records(root: Path, experiment: Experiment) -> dict:
             fields=fields,
             duplicates=duplicates,
             manifest=_parsed_manifest(root, experiment.slug, record_id, fields),
+            supersession=_parsed_supersession(record_id, experiment, fields),
         )
     return parsed
 
 
-def _superseded_record_ids(experiment: Experiment, records: dict) -> set[str]:
+def _superseded_record_ids(records: dict) -> set[str]:
     """Record ids named in some *other* record's **Supersedes** field.
 
     A record in this set is no longer the head of its supersession chain --
     a later record has already taken over as the current, citable evidence
     for the claim, so the log-count-vs-predecessor check in ``check_record``
     does not re-litigate it (see that check's docstring note on why).
-    ``records`` is ``_read_records``' mapping for ``experiment``.
+    ``records`` is ``_read_records``' mapping for ``experiment``; the
+    predecessor each record resolved there is the id added.
     """
     superseded: set[str] = set()
-    for record_id, record in records.items():
-        supersedes = record.fields.get("Supersedes")
-        if supersedes is None or not supersedes.value:
-            continue
-        target = _resolve_supersedes_target(supersedes.value, record_id, experiment)
-        if target:
-            superseded.add(target)
+    for record in records.values():
+        supersession = record.supersession
+        if supersession is not None and supersession.predecessor is not None:
+            superseded.add(supersession.predecessor)
     return superseded
 
 
@@ -657,8 +694,9 @@ def check_record(
 
     ``records`` is ``_read_records``' mapping for ``experiment``: this
     record's entry supplies its fields, duplicate names, read error and the
-    parse of the manifest it cites, and its predecessor's entry supplies the
-    committed or stored logs behind the log-count comparison below.
+    parse of the **Supersedes** value and the manifest it cites, and its
+    predecessor's entry supplies the committed or stored logs behind the
+    log-count comparison below.
     """
     path = experiment.records[record_id]
     record = records[record_id]
@@ -694,9 +732,9 @@ def check_record(
             )
         )
 
-    supersedes = fields.get("Supersedes")
-    if supersedes is not None and supersedes.value:
-        problems += _check_supersedes(path, experiment, record_id, supersedes.value)
+    supersedes = record.supersession
+    if supersedes is not None:
+        problems += _check_supersedes(path, experiment, record_id, supersedes)
 
     if record_id not in experiment.snapshots:
         problems.append(
@@ -743,8 +781,8 @@ def check_record(
             rate_tokens.add(rate_token)
     problems += _check_operating_point(path, fields, rate_tokens)
 
-    if record_id not in superseded_ids and supersedes is not None and supersedes.value:
-        predecessor = _resolve_supersedes_target(supersedes.value, record_id, experiment)
+    if record_id not in superseded_ids and supersedes is not None:
+        predecessor = supersedes.predecessor
         if predecessor is not None:
             predecessor_logs = _log_names(experiment, predecessor, records)
             if len(logs) < len(predecessor_logs):
@@ -766,12 +804,17 @@ def check_record(
 
 
 def _check_supersedes(
-    path: str, experiment: Experiment, record_id: str, value: str
+    path: str, experiment: Experiment, record_id: str, supersedes: ParsedSupersession
 ) -> list:
-    if _NO_SUPERSESSION_RE.match(value):
+    """Reference diagnostics for one parsed **Supersedes** value.
+
+    Runs over the whole ordered ``references`` list, not just the
+    predecessor, so a self-reference or a missing id is reported even when
+    a valid predecessor follows it.
+    """
+    if supersedes.none:
         return []
-    referenced = RECORD_ID_IN_TEXT_RE.findall(value)
-    if not referenced:
+    if not supersedes.references:
         return [
             Problem(
                 path,
@@ -780,7 +823,7 @@ def _check_supersedes(
             )
         ]
     problems = []
-    for other in referenced:
+    for other in supersedes.references:
         if other == record_id:
             problems.append(Problem(path, "**Supersedes** points at this record itself"))
         elif other not in experiment.records:
@@ -801,7 +844,7 @@ def check_experiments(root: Path, experiments: dict) -> list:
         experiment = experiments[slug]
         problems += experiment.strays
         records = _read_records(root, experiment)
-        superseded_ids = _superseded_record_ids(experiment, records)
+        superseded_ids = _superseded_record_ids(records)
         for record_id in sorted(experiment.records):
             problems += check_record(root, experiment, record_id, records, superseded_ids)
         # Orphans: evidence with no record is evidence nobody can cite.
