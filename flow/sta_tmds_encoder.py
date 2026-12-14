@@ -515,10 +515,11 @@ def main() -> int:
             stem = f"{rid}.sta_{corner}_{target}"
             log_path = REPORTS_DIR / f"{stem}.log"
             print(f"STA: corner {corner}, target {target} ({freq_mhz:g} MHz) ...")
-            result = pnr.run_openroad(build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path)
-            log_text = log_path.read_text()
-            if result.returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
-                print(f"ERROR: openroad exited {result.returncode} -- see {log_path}", file=sys.stderr)
+            returncode, log_text = pnr.run_openroad(
+                build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path
+            )
+            if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
+                print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
                 return 1
             if "=== END ===" not in log_text:
                 print(f"ERROR: OpenSTA run did not reach the end marker -- see {log_path}", file=sys.stderr)
