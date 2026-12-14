@@ -365,6 +365,14 @@ def models_staged_from_report(report: dict) -> bool | None:
     return staged if isinstance(staged, bool) else None
 
 
+def engine_version_from_report(report: dict) -> str:
+    """The raw ngspice version string one ``klt sim`` report states:
+    ``environment.engine_version``, or ``""`` when the report has no
+    environment, a null one, or no (or a null) version field. Render it
+    through :func:`engine_from_versions`."""
+    return str((report.get("environment") or {}).get("engine_version") or "")
+
+
 def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -> PointResult:
     corners = report.get("corners")
     if not isinstance(corners, list):
@@ -377,7 +385,7 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
     corner = corners[0]
     remote = (report.get("environment") or {}).get("remote") or {}
     job_id = str(remote.get("job_id") or "")
-    engine = str((report.get("environment") or {}).get("engine_version") or "")
+    engine = engine_version_from_report(report)
     models_staged = models_staged_from_report(report)
     values = corner_values(corner)
     missing = [name for name in tb.measure if name not in values]
@@ -565,23 +573,21 @@ def run_grid(
     return assemble(points, results)
 
 
-def _engine_version_summary(versions) -> str:
-    """Render ngspice version strings for the record: drop empty strings,
+def engine_from_versions(versions) -> str:
+    """Render raw ngspice version strings for the record: drop empty strings,
     deduplicate, sort lexicographically, prefix digit-only strings with
-    ``ngspice-``, and join with a comma and a space."""
+    ``ngspice-``, and join with a comma and a space. The one rule behind
+    :func:`engine_summary` and :func:`engine_from_reports`."""
     rendered = sorted(set(versions) - {""})
     return ", ".join(f"ngspice-{v}" if v.isdigit() else v for v in rendered) or "unreported (batch)"
 
 
 def engine_summary(results: list[PointResult]) -> str:
     """The ngspice version(s) the batch runner reported, for the record."""
-    return _engine_version_summary(r.engine_version for r in results)
+    return engine_from_versions(r.engine_version for r in results)
 
 
 def engine_from_reports(reports: list[dict]) -> str:
     """Like :func:`engine_summary`, for raw ``klt sim`` reports: the ngspice
     version(s) their ``environment.engine_version`` fields state."""
-    return _engine_version_summary(
-        str((r.get("environment") or {}).get("engine_version") or "")
-        for r in reports
-    )
+    return engine_from_versions(engine_version_from_report(r) for r in reports)

@@ -68,7 +68,8 @@ class SampleIdentityTests(unittest.TestCase):
 
 
 class EngineVersionTests(unittest.TestCase):
-    """Both entry points share one rendering rule (issue #381)."""
+    """The three entry points share one rendering rule (issue #381); the
+    per-report field read is ``engine_version_from_report`` (issue #578)."""
 
     MIXED = ("ngspice-48", "47", "46", "47", "")
 
@@ -82,6 +83,27 @@ class EngineVersionTests(unittest.TestCase):
             )
             for v in versions
         ]
+
+    def test_reads_a_reports_version(self):
+        self.assertEqual(
+            batch.engine_version_from_report({"environment": {"engine_version": "47"}}), "47"
+        )
+        self.assertEqual(
+            batch.engine_version_from_report({"environment": {"engine_version": "ngspice-48"}}),
+            "ngspice-48",
+        )
+
+    def test_absent_null_and_empty_fields_read_as_empty(self):
+        reports = (
+            {},
+            {"environment": None},
+            {"environment": {}},
+            {"environment": {"engine_version": None}},
+            {"environment": {"engine_version": ""}},
+        )
+        for report in reports:
+            with self.subTest(report=report):
+                self.assertEqual(batch.engine_version_from_report(report), "")
 
     def test_reads_report_versions(self):
         reports = [
@@ -99,8 +121,9 @@ class EngineVersionTests(unittest.TestCase):
         reports = [{"environment": {"engine_version": v}} for v in self.MIXED]
         self.assertEqual(batch.engine_from_reports(reports), expected)
         self.assertEqual(batch.engine_summary(self._results(self.MIXED)), expected)
+        self.assertEqual(batch.engine_from_versions(self.MIXED), expected)
 
-    def test_unreported_through_both_entry_points(self):
+    def test_unreported_through_every_entry_point(self):
         self.assertEqual(
             batch.engine_summary(self._results(("", ""))), "unreported (batch)"
         )
@@ -108,6 +131,8 @@ class EngineVersionTests(unittest.TestCase):
             batch.engine_from_reports([{}, {"environment": None}, {"environment": {}}]),
             "unreported (batch)",
         )
+        self.assertEqual(batch.engine_from_versions(("", "")), "unreported (batch)")
+        self.assertEqual(batch.engine_from_versions([]), "unreported (batch)")
 
     def test_absent_null_and_empty_environment_are_unreported(self):
         for report in ({}, {"environment": None}, {"environment": {}}):
