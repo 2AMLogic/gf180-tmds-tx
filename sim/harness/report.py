@@ -448,6 +448,7 @@ def build_record(
     subset_reason: str = "",
     backend: str = "local",
     *,
+    conformance: dict | None = None,
     testbench_provenance: dict | None = None,
 ) -> dict:
     """Assemble the record dict from a grid's results and a prepared environment.
@@ -458,6 +459,14 @@ def build_record(
     construction never probes the host itself, so a record rebuilt on
     another machine cannot pick up that machine's PDK or identity.
 
+    ``conformance`` is a :func:`matrix_conformance` result the caller
+    already holds for ``tb`` and ``points``: the corner CLI passes the one
+    that admitted the run, so the record's ``matrix`` field is that
+    decision rather than a second check over the same points. Omitted, it
+    is calculated here for a caller that assembles a record without one --
+    the Spot ``record`` command, which rebuilds from collected results in a
+    separate process from the run that checked the grid.
+
     ``testbench_provenance`` is a :meth:`Testbench.provenance` dict the
     caller already collected: both publication paths -- the Spot ``record``
     command and the corner CLI -- pass the one built from their capture of
@@ -465,6 +474,8 @@ def build_record(
     the receipt was checked against and the snapshot freezes. A caller that
     omits it gets the testbench's own, read and hashed here.
     """
+    if conformance is None:
+        conformance = matrix_conformance(tb, points)
     verdict = evaluate_results(tb, results, expected_points=len(results))
 
     corners = []
@@ -501,7 +512,7 @@ def build_record(
         "supersedes": supersedes,
         "statistical_convention": statistical_convention,
         "subset_reason": subset_reason,
-        "matrix": matrix_conformance(tb, points),
+        "matrix": conformance,
         "testbench": testbench_provenance if testbench_provenance is not None else tb.provenance(),
         "environment": env,
         "grid": {

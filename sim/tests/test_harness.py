@@ -506,6 +506,146 @@ class MatrixConformanceSupplyRailTests(unittest.TestCase):
         self.assertTrue(conformance["full"], conformance["missing"])
 
 
+class CliCoverageCheckTests(unittest.TestCase):
+    """The corner CLI checks matrix coverage once, before the grid runs, and
+    that one result is the record's ``matrix`` field (issue #594)."""
+
+    REASON = "debugging one corner; not a full-matrix claim"
+
+    def _transient_tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": [DEFAULT_TRAN_LINE],
+                "measure": {"vout": "v(out)"},
+                "rates_mbps": [742.5, 270.0],
+                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+            },
+        )
+
+    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+        """The real CLI on ``tb``'s directory with every backend stubbed: the
+        PDK lookup, ngspice, both grid runners and the evidence preflight,
+        store and writers. Returns the exit code and captured output, every
+        ``matrix_conformance`` result in call order, the record
+        ``build_record`` returned (``None`` when none was built), and
+        whether the grid ran and evidence was stored."""
+        seen = {"conformance": [], "record": None, "dispatched": False}
+        conformance = report_mod.matrix_conformance
+        build_record = report_mod.build_record
+
+        def check(*args, **kwargs):
+            seen["conformance"].append(conformance(*args, **kwargs))
+            return seen["conformance"][-1]
+
+        def build(*args, **kwargs):
+            seen["record"] = build_record(*args, **kwargs)
+            return seen["record"]
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            seen["dispatched"] = True
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points_
+            ]
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(report_mod, "matrix_conformance", side_effect=check),
+            mock.patch.object(report_mod, "build_record", side_effect=build),
+            mock.patch.object(evidence_store_mod, "preflight") as preflight,
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m"}
+            ) as store,
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), "--quiet", *extra])
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "conformance": seen["conformance"],
+            "record": seen["record"],
+            "dispatched": seen["dispatched"],
+            "preflighted": preflight.called,
+            "stored": store.called,
+        }
+
+    def test_a_full_matrix_run_checks_coverage_once_and_records_that_result(self):
+        tb = self._transient_tb()
+        run = self._cli(tb)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [{"full": True, "missing": []}])
+        self.assertEqual(run["record"]["grid"]["points"], 90)
+        self.assertIs(run["record"]["matrix"], run["conformance"][0])
+        self.assertEqual(run["record"]["subset_reason"], "")
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_a_justified_subset_checks_coverage_once_and_keeps_its_reason(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27", "--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [conformance] = run["conformance"]
+        self.assertEqual(
+            conformance["missing"],
+            [
+                "temperature: missing -40 C, 125 C",
+                "process: only 1 corner(s) (tt); at least 3 expected",
+            ],
+        )
+        self.assertIs(run["record"]["matrix"], conformance)
+        self.assertEqual(run["record"]["subset_reason"], self.REASON)
+        self.assertEqual(run["record"]["grid"]["points"], 6)
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_an_unjustified_subset_is_refused_before_the_grid_runs(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27")
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn("this run is a subset of the PVT matrix CLAUDE.md mandates", run["err"])
+        self.assertIn("temperature: missing -40 C, 125 C", run["err"])
+        self.assertIn("--subset-reason", run["err"])
+        self.assertEqual(len(run["conformance"]), 1)
+        self.assertFalse(run["dispatched"])
+        self.assertFalse(run["preflighted"])
+        self.assertIsNone(run["record"])
+
+    def test_a_no_write_subset_runs_without_a_reason_and_stores_nothing(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(len(run["conformance"]), 1)
+        self.assertEqual(run["record"]["grid"]["points"], 6)
+        self.assertIs(run["record"]["matrix"], run["conformance"][0])
+        self.assertFalse(run["record"]["matrix"]["full"])
+        self.assertEqual(run["record"]["subset_reason"], "")
+        self.assertTrue(run["dispatched"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+        self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+
+    def test_a_batch_preview_prints_its_requests_without_checking_coverage(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--backend", "batch", "--dry-run", "--corners", "tt", "--temps", "27")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [])
+        grid = corners_mod.resolve_grid(tb, corners=["tt"], temperatures_c=[27.0])
+        self.assertEqual(run["out"], batch_mod.dry_run_text(tb, fake_pdk(), list(grid.points)))
+        self.assertIn("# 6 request(s); nothing submitted", run["err"])
+        self.assertFalse(run["dispatched"])
+        self.assertIsNone(run["record"])
+
+
 class GitProvenanceTests(unittest.TestCase):
     """Smoke coverage for ``report.git_provenance``/``git_identity``/
     ``working_tree_dirty``.
@@ -1042,6 +1182,26 @@ class NoinitOptionTests(unittest.TestCase):
         for opts in (deck_opts, body_opts):
             self.assertEqual(opts, [".options noinit"])
 
+    def test_an_explicitly_worded_noinit_keeps_its_place_and_wording(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["gmin=1e-13", "NoInit", "method=gear"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [".options gmin=1e-13", ".options NoInit", ".options method=gear"],
+            )
+
+    def test_each_option_is_normalized_once(self):
+        options = ["method=gear", "maxord=2", " REFTRACE = 1 "]
+        tb = options_testbench(self, options=options)
+        with mock.patch.object(
+            runner_mod, "_normalized_option", wraps=runner_mod._normalized_option
+        ) as normalize:
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        expected = [mock.call(option) for option in options]
+        self.assertEqual(normalize.call_args_list, expected)
+
     def test_noinit_does_not_change_which_measurements_are_printed(self):
         # The suppression must be invisible to every `let`/`print`/`meas`
         # line -- the `m_*` lines are what `_MEASURE_RE` parses out of the log.
@@ -1204,6 +1364,28 @@ class ProgressTraceOptionTests(unittest.TestCase):
         deck_opts, body_opts = both_options_lines(self, options=["noinit=0", "reftrace=1"])
         for opts in (deck_opts, body_opts):
             self.assertEqual(opts, [])
+
+    def test_reftrace_leaves_an_explicitly_worded_noinit_in_place(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["reftrace=1", "NoInit", "gmin=1e-13"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [".options NoInit", ".options gmin=1e-13"])
+
+    def test_a_consumed_entry_keeps_duplicates_order_and_the_default(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["gmin=1e-13", " RefTrace = 1 ", "gmin=1e-13", "method=gear"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [
+                    ".options gmin=1e-13",
+                    ".options gmin=1e-13",
+                    ".options method=gear",
+                    ".options noinit",
+                ],
+            )
 
     def test_wants_progress_trace_follows_the_manifest(self):
         self.assertFalse(runner_mod._wants_progress_trace(options_testbench(self)))
@@ -1954,6 +2136,21 @@ class LocalPointResultTests(unittest.TestCase):
                     'Error: RHS "-i(vdd)" invalid\n'
                     'Error: RHS "v(in)" invalid\n'
                 ),
+            ),
+            status="failed",
+            measurements=self._ONLY_VOUT,
+            missing=self._REST_MISSING,
+            message='Error: RHS "-i(vdd)" invalid',
+        )
+
+    def test_partial_measurements_with_a_diagnostic_after_a_bare_form_feed_quote_it(self):
+        # ``splitlines()`` separates on more than ``\n``: the line scan finds
+        # this diagnostic on its own, with no newline for an anchored prefix
+        # match to sit after.
+        self._assert_result(
+            self._replay(
+                stdout=self._VOUT,
+                stderr='spice: before\x0cError: RHS "-i(vdd)" invalid',
             ),
             status="failed",
             measurements=self._ONLY_VOUT,
@@ -2882,6 +3079,56 @@ class EvaluateResultsTests(unittest.TestCase):
             {"backend": "batch", "models_staged": None},
         )
         self.assertEqual(env, supplied)
+
+    def test_build_record_publishes_the_conformance_it_is_supplied(self):
+        """``conformance`` is the caller's own matrix check -- the corner CLI
+        passes the one that admitted the run -- published as the record's
+        ``matrix`` field without a second check over the same points."""
+        tb = self._tb()
+        results = self._results(1.0, 1.0, 1.0)
+        conformance = {"full": False, "missing": ["supply: missing 2.97 V, 3.63 V"]}
+        with mock.patch.object(
+            report_mod,
+            "matrix_conformance",
+            side_effect=AssertionError("a supplied result was checked again"),
+        ):
+            record = report_mod.build_record(
+                tb=tb,
+                points=[r.point for r in results],
+                results=results,
+                env={},
+                record_id="r",
+                started_utc="t",
+                wall_seconds=1.0,
+                conformance=conformance,
+            )
+        self.assertIs(record["matrix"], conformance)
+
+    def test_build_record_calculates_the_conformance_for_a_caller_that_has_none(self):
+        """Without a supplied result the record checks its own points: the
+        Spot ``record`` command assembles a record in a process that never
+        saw the run's check."""
+        tb = self._tb()
+        for corners, full in ((["tt"], False), (["tt", "ff", "ss"], True)):
+            with self.subTest(corners=corners):
+                grid = corners_mod.resolve_grid(tb, corners=corners)
+                results = [
+                    runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                    for p in grid.points
+                ]
+                record = report_mod.build_record(
+                    tb=tb,
+                    points=list(grid.points),
+                    results=results,
+                    env={},
+                    record_id="r",
+                    started_utc="t",
+                    wall_seconds=1.0,
+                )
+                self.assertEqual(
+                    record["matrix"], report_mod.matrix_conformance(tb, list(grid.points))
+                )
+                self.assertEqual(record["matrix"]["full"], full)
 
     def test_build_record_publishes_the_testbench_provenance_it_is_supplied(self):
         """``testbench_provenance`` is used as given -- the Spot ``record``
