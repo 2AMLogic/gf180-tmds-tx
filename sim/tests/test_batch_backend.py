@@ -10,6 +10,7 @@ with a canned ``klt sim`` JSON envelope (or a failure) per point.
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import io
 import json
@@ -651,6 +652,192 @@ class GridPreflightParseTests(unittest.TestCase):
         self.assertEqual(batch_mod._preflight_kinds(tb, grid), {"tran"})
 
 
+class GridMeasurementReuseTests(unittest.TestCase):
+    """Issue #610: a batch grid renders its measurements once, in the grid
+    preflight, and every point request takes that rendering.
+
+    The preview and the submission each refuse a grid whose analyses
+    disagree on their kind, so the one rendering the preflight validated
+    serves every point, while each request still selects its own analysis
+    arguments (a per-rate ``.tran`` window) from its point. The preflight
+    used to discard its rendering and every point re-validated and re-built
+    the same list: 91 renders for the 90-point eye-mask grid, in each path.
+    A standalone point request, handed no prepared rendering, still renders
+    and validates its own.
+    """
+
+    def setUp(self):
+        self.tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        self.grid = _bench_grid(self.tb)
+        self.rates = list(dict.fromkeys(p.rate_mbps for p in self.grid))
+
+    @contextlib.contextmanager
+    def rendered_kinds(self):
+        """Record the analysis kind of every measurement rendering made
+        inside the block."""
+        seen = []
+        render = batch_mod._measurements
+
+        def spy(tb, kind):
+            seen.append(kind)
+            return render(tb, kind)
+
+        with mock.patch.object(batch_mod, "_measurements", spy):
+            yield seen
+
+    @contextlib.contextmanager
+    def stubbed_submit(self):
+        """Replace ``klt sim`` with a canned ``pass`` report answering each
+        request with its own measurement names; yields the requests seen."""
+        seen = []
+
+        def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+            request = json.loads(Path(request_path).read_text())
+            seen.append(request)
+            corner = {
+                "corner_id": Path(request_path).name[: -len(".request.json")],
+                "status": "pass",
+                "runtime_s": 1.5,
+                "diagnostics": [],
+                "measurements": [
+                    {"name": m["name"], "value": 1.0, "status": "pass"}
+                    for m in request["measurements"]
+                ],
+            }
+            report = {
+                "status": "pass",
+                "corners": [corner],
+                "environment": {"engine_version": "46", "remote": {"job_id": "job-x"}},
+            }
+            return subprocess.CompletedProcess([], 0, json.dumps(report), ""), ""
+
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=fake_exec):
+            yield seen
+
+    def standalone_requests(self) -> dict[str, str]:
+        """Each point's request JSON as a standalone ``build_request`` renders
+        it: the reference both grid paths must reproduce, byte for byte."""
+        return {
+            p.corner_id: json.dumps(
+                batch_mod.build_request(
+                    self.tb, fake_pdk(), p, f"{p.corner_id}.body.spice",
+                    stage_model_inputs=True,
+                ),
+                indent=2,
+            )
+            for p in self.grid
+        }
+
+    def test_preview_renders_once_and_prints_each_standalone_request(self):
+        self.assertEqual(self.rates, [742.5, 270.0])
+        expected = self.standalone_requests()
+        with self.rendered_kinds() as seen:
+            text = batch_mod.dry_run_text(
+                self.tb, fake_pdk(), self.grid, stage_model_inputs=True
+            )
+        self.assertEqual(seen, ["tran"])
+        self.assertEqual(
+            text, "".join(f"# point {cid}\n{body}\n" for cid, body in expected.items())
+        )
+
+    def test_submission_renders_once_and_writes_each_standalone_request(self):
+        self.assertEqual(self.rates, [742.5, 270.0])
+        expected = self.standalone_requests()
+        workdir = make_temp_dir(self) / "work"
+        with self.stubbed_submit() as submitted, self.rendered_kinds() as seen:
+            results = batch_mod.run_grid(
+                self.tb, fake_pdk(), self.grid, workdir,
+                jobs=2, klt="/fake/klt", stage_model_inputs=True,
+            )
+        self.assertEqual(seen, ["tran"])
+        self.assertEqual([r.status for r in results], ["ok"] * len(self.grid))
+        self.assertEqual(len(submitted), len(self.grid))
+        on_disk = {
+            p.corner_id: (workdir / f"{p.corner_id}.request.json").read_text()
+            for p in self.grid
+        }
+        self.assertEqual(on_disk, {cid: body + "\n" for cid, body in expected.items()})
+
+    def test_shared_measurements_leave_each_rate_its_own_analysis(self):
+        tb = per_rate_testbench(self)
+        fast, slow = make_point(rate_mbps=742.5), make_point(rate_mbps=270.0)
+        prepared = batch_mod._preflight(tb, [fast, slow])
+        requests = [
+            batch_mod.build_request(tb, fake_pdk(), p, "b.spice", measurements=prepared)
+            for p in (fast, slow)
+        ]
+        self.assertEqual(
+            [r["analysis"]["args"] for r in requests], ["2e-12 5e-9", "2e-12 20e-9"]
+        )
+        self.assertEqual(prepared, tuple(batch_mod._measurements(tb, "tran")))
+        self.assertEqual([r["measurements"] for r in requests], [list(prepared)] * 2)
+
+    def test_prepared_measurements_are_read_only_and_copied_per_request(self):
+        preflight = batch_mod._preflight
+        build_request = batch_mod.build_request
+        prepared = before_workers = None
+        requests = []
+
+        def capture_preflight(tb, points):
+            nonlocal prepared, before_workers
+            prepared = preflight(tb, points)
+            before_workers = copy.deepcopy(prepared)
+            return prepared
+
+        def capture_request(*args, measurements, **kwargs):
+            self.assertIs(measurements, prepared)
+            request = build_request(*args, measurements=measurements, **kwargs)
+            requests.append(request)
+            return request
+
+        with (
+            self.stubbed_submit(),
+            mock.patch.object(batch_mod, "_preflight", capture_preflight),
+            mock.patch.object(batch_mod, "build_request", capture_request),
+        ):
+            batch_mod.run_grid(
+                self.tb, fake_pdk(), self.grid, make_temp_dir(self) / "work", klt="/fake/klt"
+            )
+        self.assertIsInstance(prepared, tuple)
+        self.assertEqual(prepared, before_workers)
+        self.assertEqual(len(requests), len(self.grid))
+        self.assertEqual(len({id(r["measurements"]) for r in requests}), len(requests))
+
+    def test_standalone_point_submission_renders_its_own_measurements(self):
+        point = self.grid[1]
+        workdir = make_temp_dir(self)
+        with self.stubbed_submit() as _, self.rendered_kinds() as seen:
+            result = batch_mod.run_point(
+                self.tb, fake_pdk(), point, workdir, klt="/fake/klt", stage_model_inputs=True
+            )
+        self.assertEqual(seen, ["tran"])
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(
+            (workdir / f"{point.corner_id}.request.json").read_text(),
+            self.standalone_requests()[point.corner_id] + "\n",
+        )
+
+    def test_standalone_point_request_still_validates_its_measurements(self):
+        tb = dataclasses.replace(per_rate_testbench(self), measure={"9bad": "v(x)"})
+        with self.assertRaisesRegex(batch_mod.BatchError, "not a valid klt sim name"):
+            batch_mod.build_request(tb, fake_pdk(), make_point(), "b.spice")
+
+    def test_grid_paths_still_refuse_inexpressible_measurements(self):
+        grid = [make_point(rate_mbps=742.5), make_point(rate_mbps=270.0)]
+        for case, measure, message in (
+            ("invalid name", {"9bad": "v(x)"}, "not a valid klt sim name"),
+            ("multiline expression", {"x": "v(x)\n+v(y)"}, "must be one line"),
+        ):
+            with self.subTest(case=case):
+                tb = dataclasses.replace(per_rate_testbench(self), measure=measure)
+                with self.assertRaisesRegex(batch_mod.BatchError, message):
+                    batch_mod.dry_run_text(tb, fake_pdk(), grid)
+                with mock.patch.object(batch_mod, "run_point") as submit:
+                    with self.assertRaisesRegex(batch_mod.BatchError, message):
+                        batch_mod.run_grid(tb, fake_pdk(), grid, make_temp_dir(self))
+                submit.assert_not_called()
+
+
 def _deck_shared_lines(deck: str) -> list[str]:
     """The directives of a full local deck that the batch body must also carry.
 
@@ -1034,6 +1221,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         second_reported = threading.Event()
         callbacks = []
         seen_calls = []
+        seen_measurements = []
 
         def on_result(result):
             callbacks.append(result)
@@ -1041,9 +1229,11 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
                 second_reported.set()
 
         def fake_run_point(
-            tb, pdk, point, workdir, timeout_s, log_dir, klt, *, stage_model_inputs=False
+            tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
+            stage_model_inputs=False, measurements=None,
         ):
             seen_calls.append((point.corner_id, timeout_s, log_dir, klt, stage_model_inputs))
+            seen_measurements.append(measurements)
             if point.corner_id == self.points[0].corner_id:
                 self.assertTrue(second_reported.wait(timeout=10))
                 return runner_mod.PointResult(point=point, status="ok")
@@ -1079,6 +1269,11 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
                 (self.points[1].corner_id, 77, log_dir, "/fake/klt", True),
             ],
         )
+        prepared = batch_mod._preflight(self.tb, self.points)
+        first, *rest = seen_measurements
+        self.assertEqual(first, prepared)
+        for measurements in rest:
+            self.assertIs(measurements, first)
 
     def test_worker_cap_and_serial_modes_preserve_batch_contract(self):
         seen_jobs = []
@@ -1089,7 +1284,8 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
             return real_loop(points, run_one, jobs=jobs, on_result=on_result)
 
         def fake_run_point(
-            tb, pdk, point, workdir, timeout_s, log_dir, klt, *, stage_model_inputs=False
+            tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
+            stage_model_inputs=False, measurements=None,
         ):
             return runner_mod.PointResult(point=point, status="ok")
 
