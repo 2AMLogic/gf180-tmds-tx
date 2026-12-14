@@ -253,24 +253,22 @@ def _option_lines(tb: Testbench) -> list[str]:
       as ``KEEP_OP_POINT_TABLE_OPTION``: there is no ngspice directive to
       word. See ``KEEP_PROGRESS_TRACE_OPTION``.
     """
-    declared = [
-        option
-        for option in tb.options
-        if _normalized_option(option)
-        not in (KEEP_OP_POINT_TABLE_OPTION, KEEP_PROGRESS_TRACE_OPTION)
-    ]
-    keep_op_point_table = any(
-        _normalized_option(option) == KEEP_OP_POINT_TABLE_OPTION
-        for option in tb.options
-    )
-
-    lines = [f".options {option}" for option in declared]
+    lines: list[str] = []
+    keep_op_point_table = False
+    already_worded = False
+    for option in tb.options:
+        normalized = _normalized_option(option)
+        if normalized == KEEP_OP_POINT_TABLE_OPTION:
+            keep_op_point_table = True
+            continue
+        if normalized == KEEP_PROGRESS_TRACE_OPTION:
+            continue
+        lines.append(f".options {option}")
+        if NOINIT_OPTION in normalized:
+            already_worded = True
     for key in ("reltol", "abstol", "vntol"):
         if key in tb.transient:
             lines.append(f".options {key}={tb.transient[key]!r}")
-    already_worded = any(
-        NOINIT_OPTION in _normalized_option(option) for option in declared
-    )
     if not keep_op_point_table and not already_worded:
         lines.append(f".options {NOINIT_OPTION}")
     return lines

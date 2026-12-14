@@ -1041,6 +1041,26 @@ class NoinitOptionTests(unittest.TestCase):
         for opts in (deck_opts, body_opts):
             self.assertEqual(opts, [".options noinit"])
 
+    def test_an_explicitly_worded_noinit_keeps_its_place_and_wording(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["gmin=1e-13", "NoInit", "method=gear"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [".options gmin=1e-13", ".options NoInit", ".options method=gear"],
+            )
+
+    def test_each_option_is_normalized_once(self):
+        options = ["method=gear", "maxord=2", " REFTRACE = 1 "]
+        tb = options_testbench(self, options=options)
+        with mock.patch.object(
+            runner_mod, "_normalized_option", wraps=runner_mod._normalized_option
+        ) as normalize:
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        expected = [mock.call(option) for option in options]
+        self.assertEqual(normalize.call_args_list, expected)
+
     def test_noinit_does_not_change_which_measurements_are_printed(self):
         # The suppression must be invisible to every `let`/`print`/`meas`
         # line -- the `m_*` lines are what `_MEASURE_RE` parses out of the log.
@@ -1203,6 +1223,28 @@ class ProgressTraceOptionTests(unittest.TestCase):
         deck_opts, body_opts = both_options_lines(self, options=["noinit=0", "reftrace=1"])
         for opts in (deck_opts, body_opts):
             self.assertEqual(opts, [])
+
+    def test_reftrace_leaves_an_explicitly_worded_noinit_in_place(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["reftrace=1", "NoInit", "gmin=1e-13"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [".options NoInit", ".options gmin=1e-13"])
+
+    def test_a_consumed_entry_keeps_duplicates_order_and_the_default(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["gmin=1e-13", " RefTrace = 1 ", "gmin=1e-13", "method=gear"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [
+                    ".options gmin=1e-13",
+                    ".options gmin=1e-13",
+                    ".options method=gear",
+                    ".options noinit",
+                ],
+            )
 
     def test_wants_progress_trace_follows_the_manifest(self):
         self.assertFalse(runner_mod._wants_progress_trace(options_testbench(self)))
