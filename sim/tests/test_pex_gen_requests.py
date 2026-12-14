@@ -337,7 +337,6 @@ class SharedBuilderTests(unittest.TestCase):
         ) as spy:
             request = gen._build_request(
                 tb,
-                tb.nominal_supply_v,
                 tb.rates_mbps[0],
                 [],
                 "bodies/cml-driver-eye_3.3v_742.5mbps.spice",
@@ -357,7 +356,7 @@ class SharedBuilderTests(unittest.TestCase):
         with mock.patch.dict(os.environ, misleading_env), mock.patch.object(
             pdk_mod, "find_pdk", side_effect=AssertionError("must stay offline")
         ):
-            request = gen._build_request(tb, tb.nominal_supply_v, tb.rates_mbps[0], [])
+            request = gen._build_request(tb, tb.rates_mbps[0], [], "bodies/test.spice")
             generated = gen.generate_all()
         self.assertEqual(
             list(request),
@@ -394,6 +393,12 @@ class SharedBuilderTests(unittest.TestCase):
         self.assertEqual(len(json_files), 12)
         for path, text in json_files.items():
             self.assertEqual(path.read_text(), text, f"{path.name} drifted")
+            body_path = path.parent / json.loads(text)["netlist"]
+            self.assertEqual(body_path.stem, path.stem)
+            self.assertTrue(
+                generated[body_path].startswith(f"* {path.stem} -- "),
+                f"{body_path.name} header must match its filename",
+            )
 
 
 class RealManifestSmokeTests(unittest.TestCase):
@@ -420,7 +425,7 @@ class RealManifestSmokeTests(unittest.TestCase):
                     kind, args = batch_mod._parse_analysis(
                         tb, tb.analyses_for_rate(rate)
                     )
-                    request = gen._build_request(tb, tb.nominal_supply_v, rate, [])
+                    request = gen._build_request(tb, rate, [], "bodies/test.spice")
                     self.assertEqual(
                         request["analysis"], {"kind": kind, "args": args}
                     )
