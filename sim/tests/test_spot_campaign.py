@@ -30,6 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _harness_fixtures import fake_pdk, init_git_repo, load_testbench, make_point, run_cli  # noqa: E402
 from harness import (  # noqa: E402
+    batch as batch_mod,
+    cli as cli_mod,
+    corners as corners_mod,
     evidence_lint,
     evidence_store,
     report,
@@ -1069,6 +1072,51 @@ class DefaultGridTests(unittest.TestCase):
         self.assertEqual(sorted({p.corner.name for p in points}), ["ff", "fs", "sf", "ss", "tt"])
         self.assertEqual(sorted({p.temp_c for p in points}), [-40.0, 27.0, 125.0])
         self.assertEqual(sorted({p.vdd for p in points}), [2.97, 3.3, 3.63])
+
+    def test_cli_dry_run_and_spot_default_grid_agree_for_all_checked_in_manifests(self):
+        manifests = sorted(REPO_SIM_DIR.glob("*/testbench/tb.json"))
+        self.assertEqual(len(manifests), 7)
+        with_rates = 0
+        without_rates = 0
+        for manifest in manifests:
+            slug = manifest.parent.parent.name
+            tb = tb_mod.load(manifest.parent)
+            spot_points = spot_campaign.default_grid(tb)
+            resolved = corners_mod.resolve_grid(tb)
+            captured: dict[str, list[corners_mod.PvtPoint]] = {}
+
+            def fake_dry_run(
+                tb_,
+                pdk_,
+                points_,
+                timeout_,
+                stage_model_inputs=False,
+                _captured=captured,
+            ):
+                _captured["points"] = list(points_)
+                return ""
+
+            with (
+                patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+                patch.object(batch_mod, "dry_run_text", side_effect=fake_dry_run),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                rc = cli_mod.main([slug, "--backend", "batch", "--dry-run"])
+
+            with self.subTest(experiment=slug):
+                self.assertEqual(rc, cli_mod.EXIT_OK)
+                self.assertEqual(captured["points"], spot_points)
+                self.assertEqual(list(resolved.points), spot_points)
+                self.assertTrue(report.matrix_conformance(tb, spot_points)["full"])
+                if tb.rates_mbps:
+                    with_rates += 1
+                    self.assertEqual(len(spot_points), 90)
+                else:
+                    without_rates += 1
+                    self.assertEqual(len(spot_points), 45)
+        self.assertEqual(with_rates, 5)
+        self.assertEqual(without_rates, 2)
 
     def _record(self) -> dict:
         tb = load_testbench(

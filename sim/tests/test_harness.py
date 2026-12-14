@@ -15,6 +15,8 @@ still behaves identically to the source harness.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import re
 import subprocess
@@ -42,6 +44,8 @@ from _harness_fixtures import (  # noqa: E402
     options_testbench,
     per_rate_testbench,
 )
+from harness import batch as batch_mod  # noqa: E402
+from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_lint as lint_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
@@ -1192,6 +1196,201 @@ class SharedGridWorkerLoopTests(unittest.TestCase):
                     [r.point.corner_id for r in results],
                     [p.corner_id for p in points],
                 )
+
+
+class ManifestGridResolverTests(unittest.TestCase):
+    def _transient_tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": [DEFAULT_TRAN_LINE],
+                "measure": {"vout": "v(out)"},
+                "rates_mbps": [742.5, 270.0],
+                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+            },
+        )
+
+    def _dc_tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": ["op"],
+                "measure": {"vout": "v(out)"},
+            },
+        )
+
+    def test_resolve_grid_uses_manifest_defaults_with_rate_axis(self):
+        tb = self._transient_tb()
+        grid = corners_mod.resolve_grid(tb)
+        self.assertEqual([c.name for c in grid.corners], ["tt", "ff", "ss", "fs", "sf"])
+        self.assertEqual(grid.temperatures_c, (-40.0, 27.0, 125.0))
+        self.assertEqual(grid.nominal_supply_v, 3.3)
+        self.assertEqual(grid.supply_tolerance, 0.1)
+        self.assertEqual(grid.supplies, (2.97, 3.3, 3.63))
+        self.assertEqual(grid.rates_mbps, (742.5, 270.0))
+        self.assertEqual(len(grid.points), 90)
+        self.assertEqual(grid.points[0].corner_id, "tt_-40c_2.97v_742p5mbps")
+        self.assertEqual(grid.points[1].corner_id, "tt_-40c_2.97v_270mbps")
+        self.assertEqual(grid.points[-1].corner_id, "sf_125c_3.63v_270mbps")
+
+    def test_resolve_grid_omits_rate_axis_for_dc_bench(self):
+        tb = self._dc_tb()
+        grid = corners_mod.resolve_grid(tb)
+        self.assertIsNone(grid.rates_mbps)
+        self.assertEqual(len(grid.points), 45)
+        self.assertTrue(all(p.rate_mbps is None for p in grid.points))
+        self.assertEqual(grid.points[0].corner_id, "tt_-40c_2.97v")
+        self.assertEqual(grid.points[-1].corner_id, "sf_125c_3.63v")
+
+    def test_resolve_grid_corner_precedence(self):
+        tb = self._dc_tb()
+        from_corners = corners_mod.resolve_grid(
+            tb, corners=["ff", "tt"], corner_set="full"
+        )
+        self.assertEqual([c.name for c in from_corners.corners], ["ff", "tt"])
+
+        from_set = corners_mod.resolve_grid(tb, corner_set="full")
+        self.assertEqual(
+            [c.name for c in from_set.corners],
+            ["tt", "ff", "ss", "fs", "sf", "res_ff", "res_ss", "bjt_ff", "bjt_ss"],
+        )
+
+        from_manifest = corners_mod.resolve_grid(tb)
+        self.assertEqual(
+            [c.name for c in from_manifest.corners],
+            ["tt", "ff", "ss", "fs", "sf"],
+        )
+
+    def test_resolve_grid_preserves_explicit_axis_order_and_zero_tolerance(self):
+        tb = self._transient_tb()
+        grid = corners_mod.resolve_grid(
+            tb,
+            corners=["ff", "tt"],
+            temperatures_c=[125.0, -40.0],
+            nominal_supply_v=3.2,
+            supply_tolerance=0.0,
+            rates_mbps=[270.0, 742.5],
+        )
+        self.assertEqual(grid.supplies, (3.2,))
+        self.assertEqual(grid.nominal_supply_v, 3.2)
+        self.assertEqual(grid.supply_tolerance, 0.0)
+        self.assertEqual(
+            [p.corner_id for p in grid.points],
+            [
+                "ff_125c_3.20v_270mbps",
+                "ff_125c_3.20v_742p5mbps",
+                "ff_-40c_3.20v_270mbps",
+                "ff_-40c_3.20v_742p5mbps",
+                "tt_125c_3.20v_270mbps",
+                "tt_125c_3.20v_742p5mbps",
+                "tt_-40c_3.20v_270mbps",
+                "tt_-40c_3.20v_742p5mbps",
+            ],
+        )
+
+    def test_resolve_grid_rejects_empty_rates_override(self):
+        tb = self._transient_tb()
+        with self.assertRaises(ValueError):
+            corners_mod.resolve_grid(tb, rates_mbps=[])
+
+    def test_cli_explicit_overrides_and_corner_precedence_in_dry_run(self):
+        captured: dict[str, list[corners_mod.PvtPoint]] = {}
+
+        def fake_dry_run(tb_, pdk_, points_, timeout_, stage_model_inputs=False):
+            captured["points"] = list(points_)
+            return ""
+
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(batch_mod, "dry_run_text", side_effect=fake_dry_run),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            rc = cli_mod.main(
+                [
+                    "cml-driver-eye",
+                    "--backend",
+                    "batch",
+                    "--dry-run",
+                    "--corner-set",
+                    "full",
+                    "--corners",
+                    "ff",
+                    "tt",
+                    "--temps",
+                    "125",
+                    "-40",
+                    "--supply",
+                    "3.2",
+                    "--supply-tol",
+                    "0",
+                    "--rates",
+                    "270",
+                    "742.5",
+                ]
+            )
+        self.assertEqual(rc, cli_mod.EXIT_OK)
+        self.assertEqual(
+            [p.corner_id for p in captured["points"]],
+            [
+                "ff_125c_3.20v_270mbps",
+                "ff_125c_3.20v_742p5mbps",
+                "ff_-40c_3.20v_270mbps",
+                "ff_-40c_3.20v_742p5mbps",
+                "tt_125c_3.20v_270mbps",
+                "tt_125c_3.20v_742p5mbps",
+                "tt_-40c_3.20v_270mbps",
+                "tt_-40c_3.20v_742p5mbps",
+            ],
+        )
+
+    def test_cli_summary_reports_resolved_axes(self):
+        tb = self._transient_tb()
+        stdout = io.StringIO()
+
+        def fake_run_grid(tb_, pdk_, points_, workdir_, **kwargs):
+            return [
+                runner_mod.PointResult(
+                    point=p, status="ok", measurements={"vout": 1.0}
+                )
+                for p in points_
+            ]
+
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=fake_run_grid),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            rc = cli_mod.main(
+                [
+                    str(tb.directory),
+                    "--no-write",
+                    "--corners",
+                    "ff",
+                    "tt",
+                    "--temps",
+                    "125",
+                    "-40",
+                    "--supply",
+                    "3.2",
+                    "--supply-tol",
+                    "0",
+                    "--rates",
+                    "270",
+                    "742.5",
+                ]
+            )
+        self.assertEqual(rc, cli_mod.EXIT_OK)
+        text = stdout.getvalue()
+        self.assertIn("corners   : ff, tt", text)
+        self.assertIn("temps (C) : 125, -40", text)
+        self.assertIn("supply (V): 3.2 (nominal 3.2 +/-0%)", text)
+        self.assertIn("rate (Mbps/lane): 270, 742.5", text)
+        self.assertIn("points    : 8", text)
 
 
 if __name__ == "__main__":

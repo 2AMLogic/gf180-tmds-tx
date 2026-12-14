@@ -283,14 +283,16 @@ def run(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
 
-    corner_names = args.corners or ([args.corner_set] if args.corner_set else list(tb.corners))
-    corner_list = corners_mod.resolve_corners(corner_names)
-    temperatures = args.temps if args.temps is not None else list(tb.temperatures_c)
-    nominal = args.supply if args.supply is not None else tb.nominal_supply_v
-    tolerance = args.supply_tol if args.supply_tol is not None else tb.supply_tolerance
-    supplies = corners_mod.supply_points(nominal, tolerance)
-    rates = args.rates if args.rates is not None else (list(tb.rates_mbps) or None)
-    points = corners_mod.build_grid(corner_list, temperatures, supplies, rates)
+    grid = corners_mod.resolve_grid(
+        tb,
+        corners=args.corners,
+        corner_set=args.corner_set,
+        temperatures_c=args.temps,
+        nominal_supply_v=args.supply,
+        supply_tolerance=args.supply_tol,
+        rates_mbps=args.rates,
+    )
+    points = list(grid.points)
 
     # sim/README.md: an evidence record must cover the full mandated PVT (and,
     # for a transient bench, rate) matrix unless it states why a subset was
@@ -357,12 +359,12 @@ def run(args: argparse.Namespace) -> int:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
             print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
-        print(f"corners   : {', '.join(c.name for c in corner_list)}")
-        print(f"temps (C) : {', '.join(report._fmt(t) for t in temperatures)}")
-        print(f"supply (V): {', '.join(report._fmt(v) for v in supplies)} "
-              f"(nominal {report._fmt(nominal)} +/-{tolerance * 100:g}%)")
-        if rates:
-            print(f"rate (Mbps/lane): {', '.join(report._fmt(r) for r in rates)}")
+        print(f"corners   : {', '.join(c.name for c in grid.corners)}")
+        print(f"temps (C) : {', '.join(report._fmt(t) for t in grid.temperatures_c)}")
+        print(f"supply (V): {', '.join(report._fmt(v) for v in grid.supplies)} "
+              f"(nominal {report._fmt(grid.nominal_supply_v)} +/-{grid.supply_tolerance * 100:g}%)")
+        if grid.rates_mbps:
+            print(f"rate (Mbps/lane): {', '.join(report._fmt(r) for r in grid.rates_mbps)}")
         print(f"points    : {len(points)}  (jobs={jobs})")
         print(f"record id : {record_id}")
         print()
