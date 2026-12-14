@@ -691,6 +691,76 @@ class McRequestTests(unittest.TestCase):
         self.assertEqual(request["backend"], "local")
         self.assertNotIn("batch", request)
 
+    def test_temperatures_c_sweeps_multiple_temperatures(self):
+        request = batch_mod.build_mc_request(
+            fake_pdk(),
+            [corners_mod.CORNERS["tt"], corners_mod.CORNERS["ss"]],
+            "b.spice",
+            measurements=_MC_MEAS,
+            temperatures_c=(-40, 27, 125),
+        )
+        self.assertEqual(request["corners"]["temperature_c"], [-40.0, 27.0, 125.0])
+        self.assertTrue(all(isinstance(t, float) for t in request["corners"]["temperature_c"]))
+
+    def test_temperature_argument_validation(self):
+        zero_temp = batch_mod.build_mc_request(
+            fake_pdk(), [corners_mod.CORNERS["tt"]], "b.spice",
+            measurements=_MC_MEAS, temp_c=0.0,
+        )
+        self.assertEqual(zero_temp["corners"]["temperature_c"], [0.0])
+        with self.assertRaises(ValueError):
+            batch_mod.build_mc_request(
+                fake_pdk(), [corners_mod.CORNERS["tt"]], "b.spice",
+                measurements=_MC_MEAS,
+            )
+        with self.assertRaises(ValueError):
+            batch_mod.build_mc_request(
+                fake_pdk(), [corners_mod.CORNERS["tt"]], "b.spice",
+                measurements=_MC_MEAS, temp_c=27.0, temperatures_c=(27.0,),
+            )
+        with self.assertRaises(ValueError):
+            batch_mod.build_mc_request(
+                fake_pdk(), [corners_mod.CORNERS["tt"]], "b.spice",
+                measurements=_MC_MEAS, temperatures_c=(),
+            )
+        with self.assertRaises(TypeError):
+            batch_mod.build_mc_request(
+                fake_pdk(), [corners_mod.CORNERS["tt"]], "b.spice",
+                measurements=_MC_MEAS, temperatures_c="27",
+            )
+
+    def test_param_file_extends_models_in_order(self):
+        self.assertNotIn("param_file", _mc_request()["models"])
+        rel_req = _mc_request(param_file="libs.tech/ngspice/design.ngspice")
+        self.assertEqual(
+            list(rel_req["models"]), ["pdk", "lib", "param_file"]
+        )
+        self.assertEqual(
+            rel_req["models"]["param_file"], "libs.tech/ngspice/design.ngspice"
+        )
+        pdk = fake_pdk()
+        abs_req = _mc_request(param_file=pdk.design_include)
+        self.assertEqual(
+            abs_req["models"]["param_file"], "libs.tech/ngspice/design.ngspice"
+        )
+        with self.assertRaises(ValueError):
+            _mc_request(param_file="")
+
+    def test_max_units_per_job_extends_batch_block_only(self):
+        self.assertNotIn("max_units_per_job", _mc_request()["batch"])
+        batch_req = _mc_request(max_units_per_job=11)
+        self.assertEqual(
+            list(batch_req["batch"]), ["capacity_wait_s", "max_units_per_job"]
+        )
+        self.assertEqual(
+            batch_req["batch"], {"capacity_wait_s": 600, "max_units_per_job": 11}
+        )
+        local_req = _mc_request(backend="local", max_units_per_job=11)
+        self.assertNotIn("batch", local_req)
+        for bad in (0, -3, True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                _mc_request(max_units_per_job=bad)
+
     def test_corner_values_skips_non_numeric(self):
         corner = {"measurements": [
             {"name": "a", "value": 1}, {"name": "b", "value": None}, {"name": "c", "value": True},

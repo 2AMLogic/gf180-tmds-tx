@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import unittest
@@ -42,6 +43,7 @@ if str(PEX_DIR) not in sys.path:
 import gen_requests as gen  # noqa: E402
 from _harness_fixtures import make_temp_dir  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
+from harness import pdk as pdk_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
 
@@ -321,6 +323,77 @@ class AnalysisSelectionTests(unittest.TestCase):
             gen.main(["--check"])
         self.assertIn(self.EYE, str(ctx.exception))
         self.assertIn("exactly one analysis", str(ctx.exception))
+
+
+class SharedBuilderTests(unittest.TestCase):
+    """Issue #536: PEX request envelopes come from ``harness.batch.build_mc_request``
+    rather than a parallel dict literal, while staying offline with pinned
+    model paths and byte-identical JSON key order."""
+
+    def test_request_uses_shared_builder_and_inherits_harness_defaults(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        with mock.patch.object(batch_mod, "CAPACITY_WAIT_S", 900), mock.patch.object(
+            gen, "build_mc_request", wraps=batch_mod.build_mc_request
+        ) as spy:
+            request = gen._build_request(
+                tb,
+                tb.nominal_supply_v,
+                tb.rates_mbps[0],
+                [],
+                "bodies/cml-driver-eye_3.3v_742.5mbps.spice",
+            )
+        spy.assert_called_once()
+        self.assertEqual(request["batch"]["capacity_wait_s"], 900)
+        self.assertEqual(request["batch"]["max_units_per_job"], gen.MAX_UNITS_PER_JOB)
+        self.assertEqual(request["netlist"], "bodies/cml-driver-eye_3.3v_742.5mbps.spice")
+
+    def test_offline_generation_pins_models_and_key_order(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        misleading_env = {
+            "GF180_PDK_PATH": "/tmp/wrong-pdk/gf180mcuC",
+            "PDK_ROOT": "/tmp/wrong-pdk",
+            "PDK": "gf180mcuC",
+        }
+        with mock.patch.dict(os.environ, misleading_env), mock.patch.object(
+            pdk_mod, "find_pdk", side_effect=AssertionError("must stay offline")
+        ):
+            request = gen._build_request(tb, tb.nominal_supply_v, tb.rates_mbps[0], [])
+            generated = gen.generate_all()
+        self.assertEqual(
+            list(request),
+            [
+                "netlist",
+                "engine",
+                "backend",
+                "models",
+                "corners",
+                "analysis",
+                "measurements",
+                "options",
+                "batch",
+            ],
+        )
+        self.assertEqual(list(request["models"]), ["pdk", "lib", "param_file"])
+        self.assertEqual(
+            request["models"],
+            {
+                "pdk": "gf180mcuD",
+                "lib": "libs.tech/ngspice/sm141064.ngspice",
+                "param_file": "libs.tech/ngspice/design.ngspice",
+            },
+        )
+        self.assertEqual(list(request["corners"]), ["process", "temperature_c"])
+        self.assertEqual(request["corners"]["temperature_c"], [-40.0, 27.0, 125.0])
+        self.assertEqual(
+            list(request["options"]), ["timeout_s", "keep_artifacts", "ngspice_init"]
+        )
+        self.assertEqual(
+            list(request["batch"]), ["capacity_wait_s", "max_units_per_job"]
+        )
+        json_files = {p: text for p, text in generated.items() if p.suffix == ".json"}
+        self.assertEqual(len(json_files), 12)
+        for path, text in json_files.items():
+            self.assertEqual(path.read_text(), text, f"{path.name} drifted")
 
 
 class RealManifestSmokeTests(unittest.TestCase):

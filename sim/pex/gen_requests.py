@@ -54,11 +54,15 @@ Each body carries:
   positionally;
 - the bench's netlist fragment, inlined verbatim.
 
-And each request sets ``models.pdk``/``models.lib``/``models.param_file``
-(the PDK design include as a request field, both legs get it), the bench's
-process corner bundles and temperatures, its transient analysis, and its
-``measure`` map translated into ``klt sim`` measurement entries -- see
-``_translate_measurements`` for the dependency rules.
+And each request is built through ``harness.batch.build_mc_request`` --
+sharing engine, common options, process-corner serialization and batch
+capacity wait with the per-point PVT and Monte Carlo paths (issue #536) --
+with a pinned offline ``Pdk`` stand-in and PEX's three fields
+(``models.param_file`` for the PDK design include, the bench's full
+``temperatures_c`` list, and ``batch.max_units_per_job``), plus its
+transient analysis and ``measure`` map translated into ``klt sim``
+measurement entries -- see ``_translate_measurements`` for the dependency
+rules.
 
 The analysis a request sends is the one line its rate selects
 (``Testbench.analyses_for_rate``), split by the batch backend's parser
@@ -81,10 +85,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
-from harness.batch import BatchError, _parse_analysis  # noqa: E402
+from harness.batch import BatchError, _parse_analysis, build_mc_request  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS, PvtPoint, resolve_corners, supply_points  # noqa: E402
-from harness.pdk import GF180_NGSPICE_INIT  # noqa: E402
-from harness.runner import DEFAULT_TIMEOUT_S, _is_raw_meas_expr, _option_lines, _param_lines  # noqa: E402
+from harness.pdk import GF180_NGSPICE_INIT, Pdk  # noqa: E402
+from harness.runner import _is_raw_meas_expr, _option_lines, _param_lines  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
 PEX_DIR = SIM_DIR / "pex"
@@ -108,11 +112,7 @@ BENCHES = ("cml-driver-eye", "cml-driver-eye-mask")
 #: DR-0010 pins the PDK variant for this block; committed requests must not
 #: depend on which PDK install happened to generate them.
 PDK_VARIANT = "gf180mcuD"
-MODELS_LIB = "libs.tech/ngspice/sm141064.ngspice"
 MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
-
-#: Host rule: every batch ``klt sim`` request carries a capacity wait.
-CAPACITY_WAIT_S = 600
 
 #: The bench manifests declare ``reltol=1e-06`` for the harness's own
 #: records. The pex bodies deliberately override it with ngspice's own
@@ -388,9 +388,13 @@ def _compose_body(tb, vdd: float, rate: float, dut_rel: str) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def _build_request(tb, vdd: float, rate: float, measurements: list[dict]) -> dict:
-    # Per-rate transient windows (issue #405): this request's baked rate
-    # selects its own 'tran' line, exactly as the harness backends do.
+def _build_request(
+    tb,
+    vdd: float,
+    rate: float,
+    measurements: list[dict],
+    netlist_name: str | None = None,
+) -> dict:
     try:
         kind, args = _parse_analysis(tb, tb.analyses_for_rate(rate))
     except BatchError as exc:
@@ -398,32 +402,25 @@ def _build_request(tb, vdd: float, rate: float, measurements: list[dict]) -> dic
             f"{exc} -- pex requests are batch-backend klt sim requests too:"
             " every rate must select exactly one analysis line"
         ) from exc
-    corners = resolve_corners(list(tb.corners))
-    return {
-        "netlist": None,  # filled by the caller, which knows the stem
-        "engine": "ngspice",
-        "backend": "batch",
-        "models": {
-            "pdk": PDK_VARIANT,
-            "lib": MODELS_LIB,
-            "param_file": MODELS_PARAM_FILE,
-        },
-        "corners": {
-            "process": [
-                {"name": corner.name, "sections": list(corner.sections)}
-                for corner in corners
-            ],
-            "temperature_c": [float(t) for t in tb.temperatures_c],
-        },
-        "analysis": {"kind": kind, "args": args},
-        "measurements": measurements,
-        "options": {
-            "timeout_s": DEFAULT_TIMEOUT_S,
-            "keep_artifacts": True,
-            "ngspice_init": list(GF180_NGSPICE_INIT),
-        },
-        "batch": {"capacity_wait_s": CAPACITY_WAIT_S, "max_units_per_job": MAX_UNITS_PER_JOB},
-    }
+    if netlist_name is None:
+        netlist_name = f"bodies/{tb.name}_{vdd:g}v_{rate:g}mbps.spice"
+    pdk = Pdk(
+        path=Path("/nonexistent") / PDK_VARIANT,
+        variant=PDK_VARIANT,
+        source="pinned",
+    )
+    return build_mc_request(
+        pdk,
+        resolve_corners(list(tb.corners)),
+        netlist_name,
+        measurements=measurements,
+        temperatures_c=tb.temperatures_c,
+        analysis=(kind, args),
+        ngspice_init=GF180_NGSPICE_INIT,
+        backend="batch",
+        param_file=MODELS_PARAM_FILE,
+        max_units_per_job=MAX_UNITS_PER_JOB,
+    )
 
 
 def generate_all() -> dict[Path, str]:
@@ -456,8 +453,7 @@ def generate_all() -> dict[Path, str]:
                 body_rel = f"bodies/{stem}.spice"
                 dut_rel = os_rel(BODIES_DIR, DUT_FILE)
                 body = _compose_body(tb, vdd, rate, dut_rel)
-                request = _build_request(tb, vdd, rate, measurements)
-                request["netlist"] = body_rel
+                request = _build_request(tb, vdd, rate, measurements, body_rel)
                 files[REQUESTS_DIR / f"{stem}.json"] = (
                     json.dumps(request, indent=2) + "\n"
                 )
