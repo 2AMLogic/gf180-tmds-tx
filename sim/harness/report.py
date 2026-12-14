@@ -476,6 +476,32 @@ def _fmt(value) -> str:
     return str(value)
 
 
+def console_progress_row(
+    result: PointResult,
+    completed: int,
+    total: int,
+    measure_names: list[str],
+) -> str:
+    """Format one per-point progress row for the console.
+
+    Shared by ``sim/harness/cli.py`` and the ``run`` command of
+    ``sim/harness/spot_campaign.py``. Each caller keeps its own completion
+    count and output: the corner CLI's ``--quiet`` guard, and the Spot
+    runner's single ``sys.stdout.write`` of row plus newline, which keeps
+    rows from interleaving when callbacks fire inside worker threads.
+    """
+    flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
+    if result.status == "ok":
+        detail = "  ".join(
+            f"{name}={_fmt(result.measurements[name])}"
+            for name in measure_names
+            if name in result.measurements
+        )
+    else:
+        detail = result.message
+    return f"[{completed:>3}/{total}] {flag} {result.point.corner_id:<32} {detail}"
+
+
 def console_summary_lines(
     summary: dict[str, dict],
     failures: list[dict],

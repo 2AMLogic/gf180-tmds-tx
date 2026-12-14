@@ -376,16 +376,7 @@ def run(args: argparse.Namespace) -> int:
         completed += 1
         if args.quiet:
             return
-        flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
-        detail = ""
-        if result.status == "ok":
-            detail = "  ".join(
-                f"{name}={report._fmt(result.measurements[name])}" for name in tb.measure
-                if name in result.measurements
-            )
-        else:
-            detail = result.message
-        print(f"[{completed:>3}/{len(points)}] {flag} {result.point.corner_id:<32} {detail}")
+        print(report.console_progress_row(result, completed, len(points), list(tb.measure)))
 
     wall_start = time.monotonic()
     stage_kw = {"stage_model_inputs": args.stage_models} if batch else {}
