@@ -48,6 +48,7 @@ from .corners import (
     RATE_TARGET_MBPS,
     PvtPoint,
     ResolvedGrid,
+    supply_points,
 )
 from . import evidence_store
 from .evidence_lint import _git
@@ -381,12 +382,7 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     rates = {round(p.rate_mbps, 6) for p in points if p.rate_mbps is not None}
 
     required_temps = {round(t, 6) for t in DEFAULT_TEMPERATURES_C}
-    nominal = tb.nominal_supply_v
-    required_supplies = {
-        round(nominal * (1.0 - DEFAULT_SUPPLY_TOLERANCE), 6),
-        round(nominal, 6),
-        round(nominal * (1.0 + DEFAULT_SUPPLY_TOLERANCE), 6),
-    }
+    required_supplies = set(supply_points(tb.nominal_supply_v, DEFAULT_SUPPLY_TOLERANCE))
     required_rates = {round(r, 6) for r in tb.rates_mbps}
 
     missing: list[str] = []

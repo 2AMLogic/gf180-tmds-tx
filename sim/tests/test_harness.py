@@ -438,6 +438,34 @@ class MatrixConformanceRateAxisTests(unittest.TestCase):
         self.assertTrue(tb.manifest_sha256)
 
 
+class MatrixConformanceSupplyRailTests(unittest.TestCase):
+    def _tb(self, supply_tolerance: float) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "measure": {"x": "v(x)"},
+                "nominal_supply_v": 3.3,
+                "supply_tolerance": supply_tolerance,
+            },
+        )
+
+    def test_narrower_requested_tolerance_leaves_the_ratified_rails_missing(self):
+        tb = self._tb(supply_tolerance=0.05)
+        grid = corners_mod.resolve_grid(tb)
+        self.assertEqual(grid.supplies, (3.135, 3.3, 3.465))
+        conformance = report_mod.matrix_conformance(tb, list(grid.points))
+        self.assertFalse(conformance["full"])
+        self.assertEqual(conformance["missing"], ["supply: missing 2.97 V, 3.63 V"])
+
+    def test_ratified_tolerance_grid_for_the_same_bench_is_full(self):
+        tb = self._tb(supply_tolerance=0.05)
+        grid = corners_mod.resolve_grid(tb, supply_tolerance=0.10)
+        self.assertEqual(grid.supplies, (2.97, 3.3, 3.63))
+        conformance = report_mod.matrix_conformance(tb, list(grid.points))
+        self.assertTrue(conformance["full"], conformance["missing"])
+
+
 class GitProvenanceTests(unittest.TestCase):
     """Smoke coverage for ``report.git_provenance``/``working_tree_dirty``.
 
