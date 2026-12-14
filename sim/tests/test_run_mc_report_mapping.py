@@ -3,20 +3,25 @@
     python3 -m unittest sim.tests.test_run_mc_report_mapping -v
 
 Report dicts are fed straight into ``run_mc._samples_from_report`` and
-``run_mc.run_all`` (with ``_run`` stubbed to return a report). The fixtures
-under ``sim/tests/fixtures/`` are entries captured from real ``klt sim``
-reports (see their ``_provenance`` key). No PDK, ngspice or network.
+``run_mc.run_all`` (with ``_run`` stubbed to return a report), and through
+the CLI built on them. The fixtures under ``sim/tests/fixtures/`` are
+entries captured from real ``klt sim`` reports (see their ``_provenance``
+key). No PDK, ngspice or network.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import dataclasses
 import gc
+import io
 import json
 import sys
 import unittest
 import weakref
 from pathlib import Path
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -25,7 +30,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import load_run_mc  # noqa: E402
+from _harness_fixtures import fake_pdk, load_run_mc  # noqa: E402
 from harness import batch  # noqa: E402
 from harness import evidence_lint  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
@@ -47,14 +52,14 @@ def _receipt(job_id: str | None = None, staged: bool | None = None) -> dict:
     return remote
 
 
-def _map(report, corners, *, mc: bool):
+def _map(report, corners, *, mc: bool, **kw):
     if mc:
         return run_mc._samples_from_report(
             report, corners, lambda i: f"mc{i + 1:03d}", run_mc.PAR_TAIL_NOMINAL, 1,
-            lambda c, i: 20260815 + i,
+            lambda c, i: 20260815 + i, **kw,
         )
     return run_mc._samples_from_report(
-        report, corners, lambda i: "nominal", run_mc.PAR_TAIL_NOMINAL, 0, lambda c, i: None
+        report, corners, lambda i: "nominal", run_mc.PAR_TAIL_NOMINAL, 0, lambda c, i: None, **kw
     )
 
 
@@ -145,8 +150,39 @@ class ErrorEntryTests(unittest.TestCase):
         self.assertIsNone(samples[1].swing_dc)
 
 
-class RunAllGuardTests(unittest.TestCase):
-    """``run_all`` with ``_run`` stubbed to return canned reports."""
+class SampleLogTests(unittest.TestCase):
+    """``format_logs`` (issue #598): a successful unit's entry is formatted
+    into ``Sample.log`` for a caller that stores it; a failed unit's entry,
+    the only diagnostics its sample carries, is formatted either way."""
+
+    def setUp(self):
+        self.report = copy.deepcopy(_fixture("klt_report_mc_tt.json"))
+        self.report["corners"][1]["status"] = "error"  # mc002 fails
+
+    def _samples(self, **kw):
+        return _map(self.report, [CORNERS["tt"]], mc=True, **kw)
+
+    def test_the_default_formats_every_samples_log(self):
+        samples = self._samples()
+        self.assertEqual(len(samples), 3)
+        for s, entry in zip(samples, self.report["corners"]):
+            self.assertEqual(s.log, json.dumps(entry, indent=2, sort_keys=True) + "\n")
+
+    def test_format_logs_false_keeps_the_failed_samples_log_only(self):
+        complete, skipped = self._samples(), self._samples(format_logs=False)
+        self.assertEqual([s.status for s in skipped], ["ok", "error", "ok"])
+        self.assertEqual([s.log for s in skipped], ["", complete[1].log, ""])
+        self.assertEqual(
+            complete[1].log, json.dumps(self.report["corners"][1], indent=2, sort_keys=True) + "\n"
+        )
+        for a, b in zip(complete, skipped):
+            self.assertEqual(dataclasses.replace(a, log=""), dataclasses.replace(b, log=""))
+
+
+class _StubbedSweep:
+    """``run_all``'s sweep with ``_run`` stubbed to return canned reports:
+    ``N`` Monte Carlo samples per process corner (the tt fixture, re-keyed),
+    the nominal reference and the negative control."""
 
     N = 3
     BASE_SEED = 20260814  # first tt sample seed = base + 1 = the fixture's 20260815
@@ -171,18 +207,23 @@ class RunAllGuardTests(unittest.TestCase):
         its report states. Every report is a fresh object nobody else holds,
         weakly tracked in ``report_refs`` so a test can see when ``run_all``
         lets go of it; ``alive_at_control`` is which were still alive when
-        the local negative control was submitted."""
+        the local negative control was submitted. ``served`` keeps a copy of
+        each report's corner entries and ``run_calls`` each submit's name,
+        corners and keywords."""
         reports = {
             "nominal": nominal or self.nominal,
             "mcneg": neg or self.neg,
         }
 
         self.run_seeds = {}
+        self.run_calls = []
+        self.served = {}
         self.report_refs: list[tuple[str, weakref.ref]] = []
         self.alive_at_control: list[str] | None = None
 
         def fake_run(pdk, workdir, name, corners, **kw):
             self.run_seeds[name] = kw.get("seed")
+            self.run_calls.append((name, [c.name for c in corners], kw))
             if name == "mcneg":
                 gc.collect()
                 self.alive_at_control = [n for n, ref in self.report_refs if ref() is not None]
@@ -197,12 +238,48 @@ class RunAllGuardTests(unittest.TestCase):
             if engines and name in engines:
                 report.setdefault("environment", {})["engine_version"] = engines[name]
             self.report_refs.append((name, weakref.ref(report)))
+            self.served[name] = copy.deepcopy(report["corners"])
             return report, ""
 
         run_mc._run = fake_run
 
-    def _run_all(self):
-        return run_mc.run_all(None, Path("."), self.N, self.BASE_SEED)
+    def _run_all(self, **kw):
+        return run_mc.run_all(None, Path("."), self.N, self.BASE_SEED, **kw)
+
+
+class RunAllGuardTests(_StubbedSweep, unittest.TestCase):
+    """``run_all`` with ``_run`` stubbed to return canned reports."""
+
+    def test_the_default_keeps_every_samples_log(self):
+        """The default is complete logs: each Sample carries the entry its
+        report served as indented, sorted JSON, byte for byte (#598)."""
+        self._stub()
+        samples, *_ = self._run_all()
+        served = [entry for entries in self.served.values() for entry in entries]
+        self.assertEqual(
+            [s.log for s in samples],
+            [json.dumps(entry, indent=2, sort_keys=True) + "\n" for entry in served],
+        )
+
+    def test_format_logs_false_skips_only_a_successful_samples_log(self):
+        """``format_logs=False`` changes nothing a debug run reads or
+        returns: a failed sample keeps the entry ``main`` prints, every other
+        field of every Sample, each request and the fleet metadata are the
+        default's (#598)."""
+        failed = copy.deepcopy(self.mc)
+        failed["corners"][1]["status"] = "error"  # mc002 fails at each process corner
+        self._stub(mc=failed)
+        complete, jobs, engine, staging = self._run_all()
+        requests = self.run_calls.copy()
+        self.run_calls.clear()
+        skipped, *rest = self._run_all(format_logs=False)
+        self.assertEqual([s.status for s in skipped].count("error"), 5)
+        self.assertEqual(len(skipped), len(complete))
+        for a, b in zip(complete, skipped):
+            self.assertEqual(b.log, a.log if a.status == "error" else "")
+            self.assertEqual(dataclasses.replace(a, log=""), dataclasses.replace(b, log=""))
+        self.assertEqual(rest, [jobs, engine, staging])
+        self.assertEqual(self.run_calls, requests)
 
     def test_complete_reports_map_every_unit(self):
         self._stub()
@@ -333,6 +410,76 @@ class RunAllGuardTests(unittest.TestCase):
             batch.BatchError, r"negative control: report has 0 units, expected 1"
         ):
             self._run_all()
+
+
+class CliLogFormattingTests(_StubbedSweep, unittest.TestCase):
+    """``--no-write`` prints the statistics and a failed sample's entry and
+    stores nothing, so ``main`` asks ``run_all`` for no successful sample's
+    log: a debug run formats only what it reads, and prints what the same
+    sweep prints with every log formatted (issue #598)."""
+
+    CORNERS = ("tt", "ff", "ss", "fs", "sf")
+    DEBUG = ("--n-samples", "3", "--no-write")
+
+    def setUp(self):
+        super().setUp()
+        for patcher in (
+            mock.patch.object(run_mc, "find_pdk", fake_pdk),
+            mock.patch.object(run_mc, "git_provenance", lambda root: {}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _cli(self, argv):
+        """``(exit status, stdout, stderr, serialized logs)`` of one ``main`` run."""
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(run_mc.json, "dumps", wraps=run_mc.json.dumps) as dumps,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = run_mc.main(argv)
+        return code, out.getvalue(), err.getvalue(), dumps.call_count
+
+    def _with_complete_logs(self, argv):
+        """``_cli`` with ``run_all`` asked for every sample's log."""
+        real = run_mc.run_all
+
+        def run_all(*args, **kwargs):
+            kwargs["format_logs"] = True
+            return real(*args, **kwargs)
+
+        with mock.patch.object(run_mc, "run_all", run_all):
+            return self._cli(argv)
+
+    def _assert_debug_output_matches_the_complete_logs_run(self, argv, run):
+        complete = self._with_complete_logs(argv)
+        self.assertEqual(run[:3], complete[:3])
+        self.assertEqual(complete[3], 21)  # one log per sample of the sweep
+
+    def test_a_successful_debug_run_formats_no_log(self):
+        self._stub()
+        run = self._cli(self.DEBUG)
+        self.assertEqual((run[0], run[2], run[3]), (0, "", 0))
+        self.assertEqual(len(run[1].splitlines()), 1 + len(self.CORNERS))
+        self.assertIn("negative control: swing=0.4698 V, vcm=3.0651 V\n", run[1])
+        self._assert_debug_output_matches_the_complete_logs_run(self.DEBUG, run)
+
+    def test_a_debug_run_formats_the_failed_samples_logs_only(self):
+        failed = copy.deepcopy(self.mc)
+        failed["corners"][1]["status"] = "error"  # mc002 fails at each process corner
+        self._stub(mc=failed)
+        run = self._cli(self.DEBUG)
+        self.assertEqual((run[0], run[1], run[3]), (2, "", 5))
+        expected = ""
+        for corner in self.CORNERS:
+            entry = json.dumps(self.served[f"mc_{corner}"][1], indent=2, sort_keys=True) + "\n"
+            expected += (
+                f"ERROR: {corner}_mc002_27c_3.30v did not produce measurements\n"
+                f"{entry[-2000:]}\n"
+            )
+        self.assertEqual(run[2], expected)
+        self._assert_debug_output_matches_the_complete_logs_run(self.DEBUG, run)
 
 
 if __name__ == "__main__":

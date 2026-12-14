@@ -262,16 +262,24 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
         if components[n][0] != cell
     )
     extra = sorted(set(components) - set(instances))
-    physical_only = [n for n in extra if _PHYSICAL_ONLY_RE.search(components[n][0])]
-    timing_inserted = [n for n in extra if components[n][1] and n not in physical_only]
-    unexpected = [n for n in extra if n not in physical_only and n not in timing_inserted]
+    physical_only = 0
+    timing_inserted = 0
+    unexpected = []
+    for name in extra:
+        cell, source_timing = components[name]
+        if _PHYSICAL_ONLY_RE.search(cell):
+            physical_only += 1
+        elif source_timing:
+            timing_inserted += 1
+        else:
+            unexpected.append(name)
     if unexpected:
         raise StaError(
             f"{len(unexpected)} DEF component(s) are neither netlist instances, "
             "physical-only cells, nor SOURCE TIMING (CTS/hold-repair) insertions "
             f"(e.g. {unexpected[:5]}) -- unexplained layout content"
         )
-    return len(instances), len(physical_only), len(timing_inserted), resized
+    return len(instances), physical_only, timing_inserted, resized
 
 
 def build_sdc(freq_mhz: float, target: str) -> str:
@@ -515,10 +523,11 @@ def main() -> int:
             stem = f"{rid}.sta_{corner}_{target}"
             log_path = REPORTS_DIR / f"{stem}.log"
             print(f"STA: corner {corner}, target {target} ({freq_mhz:g} MHz) ...")
-            result = pnr.run_openroad(build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path)
-            log_text = log_path.read_text()
-            if result.returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
-                print(f"ERROR: openroad exited {result.returncode} -- see {log_path}", file=sys.stderr)
+            returncode, log_text = pnr.run_openroad(
+                build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path
+            )
+            if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
+                print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
                 return 1
             if "=== END ===" not in log_text:
                 print(f"ERROR: OpenSTA run did not reach the end marker -- see {log_path}", file=sys.stderr)
