@@ -1393,6 +1393,103 @@ class ManifestGridResolverTests(unittest.TestCase):
         self.assertIn("points    : 8", text)
 
 
+class ConsoleGridLinesTests(unittest.TestCase):
+    def _transient_tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": [DEFAULT_TRAN_LINE],
+                "measure": {"vout": "v(out)"},
+                "rates_mbps": [742.5, 270.0],
+                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+            },
+        )
+
+    def _dc_tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": ["op"],
+                "measure": {"vout": "v(out)"},
+            },
+        )
+
+    def test_axes_keep_their_resolved_order_and_a_zero_tolerance_lists_one_rail(self):
+        grid = corners_mod.resolve_grid(
+            self._transient_tb(),
+            corners=["ff", "tt"],
+            temperatures_c=[125.0, -40.0],
+            nominal_supply_v=3.2,
+            supply_tolerance=0.0,
+            rates_mbps=[270.0, 742.5],
+        )
+        self.assertEqual(
+            report_mod.console_grid_lines(grid, 3),
+            [
+                "corners   : ff, tt",
+                "temps (C) : 125, -40",
+                "supply (V): 3.2 (nominal 3.2 +/-0%)",
+                "rate (Mbps/lane): 270, 742.5",
+                "points    : 8  (jobs=3)",
+            ],
+        )
+
+    def test_manifest_defaults_list_every_rail_and_no_rate_row_for_a_dc_bench(self):
+        grid = corners_mod.resolve_grid(self._dc_tb())
+        self.assertEqual(
+            report_mod.console_grid_lines(grid, 8),
+            [
+                "corners   : tt, ff, ss, fs, sf",
+                "temps (C) : -40, 27, 125",
+                "supply (V): 2.97, 3.3, 3.63 (nominal 3.3 +/-10%)",
+                "points    : 45  (jobs=8)",
+            ],
+        )
+
+    def test_sorted_corners_and_supplies_alphabetizes_corners_and_lists_rails_once(self):
+        grid = corners_mod.resolve_grid(
+            self._dc_tb(), corners=["tt", "ff", "ss", "fs", "sf"], supply_tolerance=1e-9
+        )
+        self.assertEqual(
+            report_mod.console_grid_lines(grid, 8),
+            [
+                "corners   : tt, ff, ss, fs, sf",
+                "temps (C) : -40, 27, 125",
+                "supply (V): 3.3, 3.3, 3.3 (nominal 3.3 +/-1e-07%)",
+                "points    : 45  (jobs=8)",
+            ],
+        )
+        self.assertEqual(
+            report_mod.console_grid_lines(grid, 8, sort_corners_and_supplies=True),
+            [
+                "corners   : ff, fs, sf, ss, tt",
+                "temps (C) : -40, 27, 125",
+                "supply (V): 3.3 (nominal 3.3 +/-1e-07%)",
+                "points    : 45  (jobs=8)",
+            ],
+        )
+
+    def test_sorted_corners_and_supplies_leaves_temperatures_and_rates_in_resolved_order(self):
+        grid = corners_mod.resolve_grid(
+            self._transient_tb(),
+            corners=["ss", "tt", "ff"],
+            temperatures_c=[27.0, -40.0, 125.0],
+            rates_mbps=[742.5, 270.0, 742.5],
+        )
+        self.assertEqual(
+            report_mod.console_grid_lines(grid, 4, sort_corners_and_supplies=True),
+            [
+                "corners   : ff, ss, tt",
+                "temps (C) : 27, -40, 125",
+                "supply (V): 2.97, 3.3, 3.63 (nominal 3.3 +/-10%)",
+                "rate (Mbps/lane): 742.5, 270, 742.5",
+                "points    : 81  (jobs=4)",
+            ],
+        )
+
+
 class ConsoleSummaryLinesTests(unittest.TestCase):
     HEADER = f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
 

@@ -1565,6 +1565,95 @@ class ConsoleSummaryParityTests(CampaignCase):
         self.assertEqual(len(rows), len(GRID))
         self.assertEqual([w for w in writes if "[" in w], [row + "\n" for row in rows])
 
+    def _around_grid_block(self, stdout: str) -> tuple[str, list[str], str]:
+        """The startup grid rows with the line before and the line after them."""
+        lines = stdout.splitlines()
+        starts = [i for i, line in enumerate(lines) if line.startswith("corners   :")]
+        self.assertEqual(len(starts), 1, stdout)
+        first = starts[0]
+        last = next(i for i in range(first, len(lines)) if lines[i].startswith("points    :"))
+        return lines[first - 1], lines[first : last + 1], lines[last + 1]
+
+    def test_startup_grid_block_comes_from_one_formatter_in_cli_and_spot_run(self):
+        with patch.object(
+            report, "console_grid_lines", wraps=report.console_grid_lines
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli("-j", "2")
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot("-j", "3")
+
+        self.assertEqual(spy.call_count, 2)
+        self.assertEqual(cli_code, cli_mod.EXIT_OK, cli_out + cli_err)
+        self.assertEqual(quiet_code, cli_mod.EXIT_OK, quiet_out + quiet_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_OK, run_out + run_err)
+        self.assertEqual((cli_err, quiet_err, run_err), ("", "", ""))
+
+        # Each command hands the formatter the grid it runs and its own worker count.
+        mandated = spot_campaign.default_grid(spot_campaign.load_experiment(EXPERIMENT))
+        cli_call, run_call = spy.call_args_list
+        for call, jobs in ((cli_call, 2), (run_call, 3)):
+            self.assertIsInstance(call.args[0], corners_mod.ResolvedGrid)
+            self.assertEqual(list(call.args[0].points), mandated)
+            self.assertEqual(call.args[1:], (jobs,))
+        self.assertEqual(cli_call.kwargs, {})
+        self.assertEqual(run_call.kwargs, {"sort_corners_and_supplies": True})
+
+        shared = [
+            "temps (C) : -40, 27, 125",
+            "supply (V): 2.97, 3.3, 3.63 (nominal 3.3 +/-10%)",
+        ]
+        cli_before, cli_block, cli_after = self._around_grid_block(cli_out)
+        run_before, run_block, run_after = self._around_grid_block(run_out)
+        self.assertEqual(
+            cli_block, ["corners   : tt, ff, ss", *shared, "points    : 27  (jobs=2)"]
+        )
+        self.assertEqual(
+            run_block, ["corners   : ff, ss, tt", *shared, "points    : 27  (jobs=3)"]
+        )
+        self.assertNotIn("corners   :", quiet_out)
+
+        # Each command keeps its own provenance lines around the shared rows,
+        # which open the run, ahead of the first progress row.
+        self.assertEqual(cli_before, "ngspice   : ngspice-47-test")
+        self.assertEqual(run_before, "ngspice   : ngspice-47-test")
+        self.assertTrue(cli_after.startswith("record id : "), cli_after)
+        self.assertRegex(
+            run_after, r"^source    : commit [0-9a-f]{40}; tarball sha256 [0-9a-f]{64}$"
+        )
+        self.assertLess(cli_out.index("points    :"), cli_out.index("[  1/27]"))
+        self.assertLess(run_out.index("points    :"), run_out.index("[  1/27]"))
+
+    def test_startup_grid_block_keeps_each_commands_corner_order_and_the_rate_row(self):
+        self._set_manifest(
+            {
+                **MANIFEST,
+                "corners": ["ss", "tt", "ff"],
+                "temperatures_c": [27, -40, 125],
+                "rates_mbps": [742.5, 270.0],
+                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+                "analyses": ["tran 2e-12 20e-9"],
+            }
+        )
+        cli_code, cli_out, cli_err = self._run_corner_cli("-j", "2")
+        run_code, run_out, run_err = self._run_spot("-j", "4")
+
+        self.assertEqual(cli_code, cli_mod.EXIT_OK, cli_out + cli_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_OK, run_out + run_err)
+        self.assertEqual((cli_err, run_err), ("", ""))
+        shared = [
+            "temps (C) : 27, -40, 125",
+            "supply (V): 2.97, 3.3, 3.63 (nominal 3.3 +/-10%)",
+            "rate (Mbps/lane): 742.5, 270",
+        ]
+        self.assertEqual(
+            self._around_grid_block(cli_out)[1],
+            ["corners   : ss, tt, ff", *shared, "points    : 54  (jobs=2)"],
+        )
+        self.assertEqual(
+            self._around_grid_block(run_out)[1],
+            ["corners   : ff, ss, tt", *shared, "points    : 54  (jobs=4)"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

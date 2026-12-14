@@ -231,7 +231,8 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         raise CampaignError(f"--out {out_rel!r} must be a path relative to the source root")
     tb = load_experiment(experiment)
     pdk = pinned_pdk()
-    points = default_grid(tb)
+    grid = corners_mod.resolve_grid(tb)
+    points = list(grid.points)
     conformance = report.matrix_conformance(tb, points)
     if not conformance["full"]:
         raise CampaignError(
@@ -260,15 +261,8 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     print(f"ngspice   : {ngspice}")
     if tb.dut is not None:
         print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
-    print(f"corners   : {', '.join(sorted({p.corner.name for p in points}))}")
-    print(f"temps (C) : {', '.join(report._fmt(t) for t in tb.temperatures_c)}")
-    print(
-        f"supply (V): {', '.join(report._fmt(v) for v in sorted({p.vdd for p in points}))} "
-        f"(nominal {report._fmt(tb.nominal_supply_v)} +/-{tb.supply_tolerance * 100:g}%)"
-    )
-    if tb.rates_mbps:
-        print(f"rate (Mbps/lane): {', '.join(report._fmt(r) for r in tb.rates_mbps)}")
-    print(f"points    : {len(points)}  (jobs={workers})")
+    for line in report.console_grid_lines(grid, workers, sort_corners_and_supplies=True):
+        print(line)
     print(
         f"source    : commit {rs[ENV_SOURCE_COMMIT] or '(none)'}; "
         f"tarball sha256 {rs[ENV_SRC_SHA256] or '(unknown)'}"
