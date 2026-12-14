@@ -15,7 +15,11 @@ pin the semantics directly, on synthetic benches shaped like the real
 manifests' raw TRIG/TARG cards, PARAM formulas and expr chains. Also pins
 the analysis a request sends (issue #530): it is the one line the request's
 rate selects, split by the batch backend's parser, and a bench that selects
-two lines is refused by name before any file is written.
+two lines is refused by name before any file is written. Also pins the
+translator's dependency handling (issue #591): the round-based ``expr``
+emission order, an unknown reference and a dependency cycle refused by
+name, and each non-raw measurement's references parsed exactly once for
+all three passes.
 """
 
 from __future__ import annotations
@@ -99,6 +103,52 @@ class EmissionOrderTests(unittest.TestCase):
         self.assertEqual(
             entries[5]["expr"],
             "max(height_c0_0, height_c0_1)",
+        )
+
+    def test_declared_order_that_satisfies_dependencies_is_kept(self):
+        # All three are admitted in one round, and a formula may reference
+        # a name admitted earlier in the same round, so an order that
+        # already works is emitted exactly as declared.
+        entries = gen._translate_measurements(_tb({
+            "amplitude": "vecmax(v(outp))",
+            "height": "m_amplitude*2",
+            "vcm": "vecmin(v(outp))",
+        }))
+        self.assertEqual(
+            [entry["name"] for entry in entries],
+            ["amplitude", "height", "vcm"],
+        )
+
+    def test_deferred_formula_follows_the_round_that_admitted_its_input(self):
+        # The pass works in rounds over the still-deferred names, in
+        # declared order: swing and vcm are admitted together, and margin
+        # -- which missed that round -- follows both, although vcm is
+        # declared after it.
+        entries = gen._translate_measurements(_tb({
+            "margin": "m_swing*0.3",
+            "swing": "vecmax(v(outp))",
+            "vcm": "vecmin(v(outp))",
+        }))
+        self.assertEqual(
+            [entry["name"] for entry in entries], ["swing", "vcm", "margin"]
+        )
+
+    def test_reversed_declaration_chain_emits_inputs_first(self):
+        # A chain declared back to front: each round admits only the next
+        # input, so a deferred formula is re-visited on every round until
+        # its inputs are emitted.
+        entries = gen._translate_measurements(_tb({
+            "margin": "m_height*0.3",
+            "height": "m_amplitude*2",
+            "amplitude": "vecmax(v(outp))",
+        }))
+        self.assertEqual(
+            [entry["name"] for entry in entries],
+            ["amplitude", "height", "margin"],
+        )
+        self.assertEqual(
+            [entry["expr"] for entry in entries],
+            ["vecmax(v(outp))", "amplitude*2", "height*0.3"],
         )
 
     def test_no_measurement_lost_or_renamed(self):
@@ -252,6 +302,63 @@ class MixedDependencyRejectionTests(unittest.TestCase):
         self.assertIn("bad", str(ctx.exception))
         self.assertIn("trise_ui_c0", str(ctx.exception))
         self.assertIn("cannot be expressed in either", str(ctx.exception))
+
+
+class DependencyRejectionTests(unittest.TestCase):
+    """The two dependency diagnostics no other test here reaches: a
+    reference to a name the bench never declares, and a dependency cycle
+    among the expressions left in ``expr`` form."""
+
+    def test_unknown_reference_rejected(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gen._translate_measurements(_tb({
+                "ui_ref": RAW_UI,
+                "trise_ui_c0": "m_trise_c0/m_ui_ref",  # trise_c0 never declared
+            }))
+        self.assertIn("trise_ui_c0", str(ctx.exception))
+        self.assertIn("unknown measurement(s) ['trise_c0']", str(ctx.exception))
+
+    def test_dependency_cycle_rejected(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gen._translate_measurements(_tb({
+                "a": "m_b*2",
+                "b": "m_a + 1",
+            }))
+        self.assertIn(
+            "cyclic measurement dependencies among ['a', 'b']", str(ctx.exception)
+        )
+
+    def test_self_reference_rejected_as_a_cycle(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gen._translate_measurements(_tb({"a": "m_a*2"}))
+        self.assertIn(
+            "cyclic measurement dependencies among ['a']", str(ctx.exception)
+        )
+
+
+class DependencyParseTests(unittest.TestCase):
+    """Issue #591: each non-raw measurement's ``m_`` references are parsed
+    once, and that one dependency map feeds PARAM selection, the
+    unreadable-result check and the topological pass. The translator used
+    to re-scan every formula in each of those passes and again on every
+    round that deferred it."""
+
+    def test_references_parsed_once_per_measurement(self):
+        benches = [_tb({
+            "margin": "m_height*0.3",
+            "height": "m_amplitude*2",
+            "amplitude": "vecmax(v(outp))",
+        })]
+        benches += [tb_mod.load(SIM_DIR / slug) for slug in gen.BENCHES]
+        for tb in benches:
+            with self.subTest(bench=tb.name):
+                non_raw = sum(
+                    1 for expr in tb.measure.values()
+                    if not gen._is_raw_meas_expr(expr)
+                )
+                with mock.patch.object(gen, "_m_refs", wraps=gen._m_refs) as spy:
+                    gen._translate_measurements(tb)
+                self.assertEqual(spy.call_count, non_raw)
 
 
 class AnalysisSelectionTests(unittest.TestCase):
