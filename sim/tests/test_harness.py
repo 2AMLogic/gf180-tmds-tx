@@ -1415,6 +1415,21 @@ class LocalPointResultTests(unittest.TestCase):
             message='Error: RHS "-i(vdd)" invalid',
         )
 
+    def test_partial_measurements_with_a_diagnostic_after_a_bare_form_feed_quote_it(self):
+        # ``splitlines()`` separates on more than ``\n``: the line scan finds
+        # this diagnostic on its own, with no newline for an anchored prefix
+        # match to sit after.
+        self._assert_result(
+            self._replay(
+                stdout=self._VOUT,
+                stderr='spice: before\x0cError: RHS "-i(vdd)" invalid',
+            ),
+            status="failed",
+            measurements=self._ONLY_VOUT,
+            missing=self._REST_MISSING,
+            message='Error: RHS "-i(vdd)" invalid',
+        )
+
     def test_partial_measurements_without_a_diagnostic_cite_the_exit_code(self):
         self._assert_result(
             self._replay(stdout=self._VOUT),
