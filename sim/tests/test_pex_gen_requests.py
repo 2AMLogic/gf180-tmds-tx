@@ -401,6 +401,56 @@ class SharedBuilderTests(unittest.TestCase):
             )
 
 
+class FragmentReadTests(unittest.TestCase):
+    """Issue #587: a bench's netlist fragment is read once per bench, before
+    the supply/rate loop, and that text is handed to the renderer.
+
+    The renderer used to open and trim ``tb.netlist`` for every point, so an
+    edit to the fragment during generation could leave two points of one
+    bench with different stimulus text inlined. Every point of a bench is now
+    assembled from one read: with the shared loader's validation read, that
+    is two reads per bench where there were seven."""
+
+    def test_fragment_read_once_per_bench_besides_loader(self):
+        reads: list[Path] = []
+        real_read_text = Path.read_text
+
+        def spy(self, *args, **kwargs):
+            reads.append(self)
+            return real_read_text(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=spy):
+            files = gen.generate_all()
+        self.assertEqual(len(files), 24)
+        for slug in gen.BENCHES:
+            with self.subTest(slug=slug):
+                fragment = tb_mod.load(SIM_DIR / slug).netlist
+                # One read is the shared loader's validation
+                # (harness.testbench.validate_netlist), the other is the
+                # generator's single rendering read.
+                self.assertEqual(reads.count(fragment), 2)
+
+    def test_renderer_inlines_the_text_it_is_given(self):
+        """``_compose_body`` assembles from the text its caller passed and
+        never opens ``tb.netlist`` itself: a fragment that does not exist on
+        disk still renders, trailing newlines are trimmed as before, and the
+        body ends with exactly one newline."""
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        tb.netlist = Path("/nonexistent/fragment.spice")
+        body = gen._compose_body(
+            tb,
+            tb.nominal_supply_v,
+            tb.rates_mbps[0],
+            "gf180_tmds_pad_ring_assembly.spice",
+            "unit-stem",
+            "X1 in out 0 0 nch W=1 L=0.15\n\n\n",
+        )
+        marker = (
+            f"* ---- {tb.name} netlist fragment, inlined verbatim --------------"
+        )
+        self.assertEqual(body.split(marker, 1)[1], "\nX1 in out 0 0 nch W=1 L=0.15\n")
+
+
 class RealManifestSmokeTests(unittest.TestCase):
     """The guards reject nothing in today's bench manifests: both benches
     still translate, with every declared measurement present exactly once
