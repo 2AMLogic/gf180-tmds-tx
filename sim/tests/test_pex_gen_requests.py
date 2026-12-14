@@ -15,7 +15,11 @@ pin the semantics directly, on synthetic benches shaped like the real
 manifests' raw TRIG/TARG cards, PARAM formulas and expr chains. Also pins
 the analysis a request sends (issue #530): it is the one line the request's
 rate selects, split by the batch backend's parser, and a bench that selects
-two lines is refused by name before any file is written.
+two lines is refused by name before any file is written. And the process
+corners (issue #627): resolved once per bench, with that one list feeding
+both outputs -- a body's header count is the length of the list its request
+serializes -- while the resolver's default, ordering, deduplication and
+unknown-name error reach the generated set unchanged.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import unittest
@@ -43,6 +48,7 @@ if str(PEX_DIR) not in sys.path:
 import gen_requests as gen  # noqa: E402
 from _harness_fixtures import make_temp_dir  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
+from harness import corners as corners_mod  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
@@ -54,6 +60,10 @@ def _tb(measure: dict[str, str]) -> SimpleNamespace:
 
 RAW_UI = "TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 RISE=1"
 RAW_TRISE = "TRIG v(vd_c0) VAL=-0.4 RISE=1 TARG v(vd_c0) VAL=0.4 RISE=1"
+
+_HEADER_CORNER_COUNT_RE = re.compile(
+    r"^\* corner grid  : (\d+) process corners x", re.MULTILINE
+)
 
 
 class EmissionOrderTests(unittest.TestCase):
@@ -338,6 +348,7 @@ class SharedBuilderTests(unittest.TestCase):
             request = gen._build_request(
                 tb,
                 tb.rates_mbps[0],
+                gen.resolve_corners(list(tb.corners)),
                 [],
                 "bodies/cml-driver-eye_3.3v_742.5mbps.spice",
             )
@@ -356,7 +367,13 @@ class SharedBuilderTests(unittest.TestCase):
         with mock.patch.dict(os.environ, misleading_env), mock.patch.object(
             pdk_mod, "find_pdk", side_effect=AssertionError("must stay offline")
         ):
-            request = gen._build_request(tb, tb.rates_mbps[0], [], "bodies/test.spice")
+            request = gen._build_request(
+                tb,
+                tb.rates_mbps[0],
+                gen.resolve_corners(list(tb.corners)),
+                [],
+                "bodies/test.spice",
+            )
             generated = gen.generate_all()
         self.assertEqual(
             list(request),
@@ -441,6 +458,7 @@ class FragmentReadTests(unittest.TestCase):
             tb,
             tb.nominal_supply_v,
             tb.rates_mbps[0],
+            gen.resolve_corners(list(tb.corners)),
             "gf180_tmds_pad_ring_assembly.spice",
             "unit-stem",
             "X1 in out 0 0 nch W=1 L=0.15\n\n\n",
@@ -449,6 +467,191 @@ class FragmentReadTests(unittest.TestCase):
             f"* ---- {tb.name} netlist fragment, inlined verbatim --------------"
         )
         self.assertEqual(body.split(marker, 1)[1], "\nX1 in out 0 0 nch W=1 L=0.15\n")
+
+
+def _header_corner_count(body: str) -> int:
+    """The ``N`` in a body's ``* corner grid  : N process corners x`` line."""
+    match = _HEADER_CORNER_COUNT_RE.search(body)
+    if match is None:
+        raise AssertionError("body carries no corner-grid header line")
+    return int(match.group(1))
+
+
+def _patched_loader(slug: str, tb: tb_mod.Testbench):
+    """``load_testbench`` stand-in: ``tb`` for the ``slug`` bench, the real
+    loader for every other bench."""
+    real_load = gen.load_testbench
+
+    def load(directory):
+        return tb if Path(directory).name == slug else real_load(directory)
+
+    return mock.patch.object(gen, "load_testbench", side_effect=load)
+
+
+def _generate_for_corners(slug: str, corners: tuple[str, ...]):
+    """``generate_all`` with the ``slug`` bench's declared corner names
+    replaced by ``corners``: that bench's generated files, and each of its
+    points as a ``(body text, parsed request)`` pair."""
+    tb = tb_mod.load(SIM_DIR / slug)
+    tb.corners = corners
+    with _patched_loader(slug, tb):
+        files = gen.generate_all()
+    files = {
+        path: text
+        for path, text in files.items()
+        if path.name.startswith(f"{slug}_")
+    }
+    pairs = []
+    for path, text in sorted(files.items()):
+        if path.suffix == ".json":
+            request = json.loads(text)
+            pairs.append((files[gen.REQUESTS_DIR / request["netlist"]], request))
+    return files, pairs
+
+
+class CornerResolutionTests(unittest.TestCase):
+    """Issue #627: a bench's process corners are resolved once per bench and
+    that one list feeds both outputs -- its length is the SPICE header's
+    count, and the shared request builder serializes the same list.
+
+    The body and request builders each used to expand and deduplicate the
+    manifest's corner names at every supply/rate pair (24 resolver calls
+    across ``generate_all``, 12 per bench), so the header count agreed with
+    the request's corner list only because two separate calls returned the
+    same thing. The resolver itself is untouched; these tests pin that its
+    default, ordering, deduplication and unknown-name error reach the
+    generated set unchanged.
+    """
+
+    EYE = "cml-driver-eye"
+
+    #: (label, declared names). The committed set name, its explicit
+    #: members, an empty selection (the resolver's default) and a repeated
+    #: one (deduplicated, declared order kept) all resolve to the committed
+    #: list.
+    DEFAULT_EQUIVALENT = (
+        ("set name", ("mos",)),
+        ("explicit members", ("tt", "ff", "ss", "fs", "sf")),
+        ("empty selection", ()),
+        ("repeated names", ("mos", "tt", "mos")),
+    )
+    #: Selections that resolve to something other than the committed list: a
+    #: subset, a declared order that is neither sorted nor the set's own,
+    #: and a set adding passive skews.
+    OTHER_SELECTIONS = (
+        ("subset", ("ss", "tt")),
+        ("declared order kept", ("ss", "ff")),
+        ("full set", ("full",)),
+    )
+
+    def test_corners_resolved_once_per_bench(self):
+        """One ``resolve_corners`` call per bench, carrying that bench's
+        declared names."""
+        with mock.patch.object(
+            gen, "resolve_corners", wraps=gen.resolve_corners
+        ) as spy:
+            files = gen.generate_all()
+        self.assertEqual(len(files), 24)
+        declared = [list(tb_mod.load(SIM_DIR / slug).corners) for slug in gen.BENCHES]
+        self.assertEqual(spy.call_count, len(declared))
+        self.assertEqual(
+            [list(call.args[0]) for call in spy.call_args_list], declared
+        )
+
+    def test_body_header_counts_the_list_it_is_given(self):
+        """The renderer never interprets the manifest: it counts the list its
+        caller resolved."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        corners = gen.resolve_corners(["ss", "tt"])
+        with mock.patch.object(
+            gen, "resolve_corners", side_effect=AssertionError("renderer resolved corners")
+        ):
+            body = gen._compose_body(
+                tb,
+                tb.nominal_supply_v,
+                tb.rates_mbps[0],
+                corners,
+                "gf180_tmds_pad_ring_assembly.spice",
+                "unit-stem",
+                "X1 in out 0 0 nch W=1 L=0.15\n",
+            )
+        self.assertEqual(_header_corner_count(body), 2)
+
+    def test_request_builder_passes_the_same_list_through(self):
+        """The shared builder receives the caller's list itself -- the object,
+        not a second resolution or a copy."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        corners = gen.resolve_corners(["ss", "tt"])
+        with mock.patch.object(
+            gen,
+            "resolve_corners",
+            side_effect=AssertionError("request builder resolved corners"),
+        ), mock.patch.object(
+            gen, "build_mc_request", wraps=batch_mod.build_mc_request
+        ) as spy:
+            request = gen._build_request(
+                tb, tb.rates_mbps[0], corners, [], "bodies/test.spice"
+            )
+        self.assertIs(spy.call_args.args[1], corners)
+        self.assertEqual(
+            [corner["name"] for corner in request["corners"]["process"]], ["ss", "tt"]
+        )
+
+    def test_every_point_agrees_with_the_shared_resolver(self):
+        """For whatever a bench declares, the header count and the request's
+        corner list both equal what ``resolve_corners`` makes of it."""
+        for label, selection in self.DEFAULT_EQUIVALENT + self.OTHER_SELECTIONS:
+            with self.subTest(selection=label):
+                expected = [
+                    corner.name
+                    for corner in corners_mod.resolve_corners(list(selection))
+                ]
+                _files, pairs = _generate_for_corners(self.EYE, selection)
+                self.assertEqual(len(pairs), 6)
+                for body, request in pairs:
+                    stem = request["netlist"]
+                    self.assertEqual(
+                        [corner["name"] for corner in request["corners"]["process"]],
+                        expected,
+                        stem,
+                    )
+                    self.assertEqual(_header_corner_count(body), len(expected), stem)
+
+    def test_default_equivalent_selections_reproduce_the_committed_files(self):
+        """An empty selection takes the resolver's default and a repeated one
+        is deduplicated: like the set name and its explicit members, they
+        resolve to the committed list, so every generated byte of the bench
+        matches what is committed."""
+        for label, selection in self.DEFAULT_EQUIVALENT:
+            with self.subTest(selection=label):
+                files, _pairs = _generate_for_corners(self.EYE, selection)
+                self.assertEqual(len(files), 12)
+                for path, text in sorted(files.items()):
+                    self.assertEqual(path.read_text(), text, path.name)
+
+    def test_unknown_corner_name_is_the_resolvers_error_before_writing(self):
+        """The resolver's ``KeyError`` surfaces unwrapped, and nothing reaches
+        the output tree -- the valid bench is generated first (``BENCHES``
+        reversed here), so an empty tree also rules out a generator that
+        wrote each bench as it went."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        tb.corners = ("tt", "no_such_corner")
+        out_dir = make_temp_dir(self) / "requests"
+        out_dir.mkdir()
+        with _patched_loader(self.EYE, tb), mock.patch.multiple(
+            gen,
+            BENCHES=("cml-driver-eye-mask", self.EYE),
+            REPO_ROOT=out_dir.parent,
+            REQUESTS_DIR=out_dir,
+            BODIES_DIR=out_dir / "bodies",
+        ), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyError) as ctx:
+                gen.main([])
+        with self.assertRaises(KeyError) as oracle:
+            corners_mod.resolve_corners(["tt", "no_such_corner"])
+        self.assertEqual(str(ctx.exception), str(oracle.exception))
+        self.assertIn("'no_such_corner'", str(ctx.exception))
+        self.assertEqual(list(out_dir.iterdir()), [])
 
 
 class RealManifestSmokeTests(unittest.TestCase):
@@ -475,7 +678,13 @@ class RealManifestSmokeTests(unittest.TestCase):
                     kind, args = batch_mod._parse_analysis(
                         tb, tb.analyses_for_rate(rate)
                     )
-                    request = gen._build_request(tb, rate, [], "bodies/test.spice")
+                    request = gen._build_request(
+                        tb,
+                        rate,
+                        gen.resolve_corners(list(tb.corners)),
+                        [],
+                        "bodies/test.spice",
+                    )
                     self.assertEqual(
                         request["analysis"], {"kind": kind, "args": args}
                     )
