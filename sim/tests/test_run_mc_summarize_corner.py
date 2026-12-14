@@ -176,6 +176,7 @@ class VerdictDisplayTests(unittest.TestCase):
             git={"commit": "c" * 40, "short": "ccccccc", "branch": "main", "dirty": False},
             wall_seconds=1.0, dut_sha256="0" * 64, fragment_sha256="0" * 64,
             stored={"manifest": "manifests/artifacts/x.manifest.json", "entries": []},
+            overall_pass=False,
         )
         self.assertIn(
             "  | `tt` | 2 | 0.425000 | 0.125000 | 0.300000 | 0.550000 | FAIL | "
