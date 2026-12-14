@@ -638,12 +638,12 @@ def main(argv: list[str] | None = None) -> int:
     except PdkNotFound as exc:
         print(str(exc), file=sys.stderr)
         return 3
-    git = git_provenance(REPO_ROOT)
 
     # Raw logs are stored through the artifact broker, never committed. Fail
     # before simulating if that is impossible (no option commits bytes), so a
     # misconfigured host aborts in seconds instead of after the whole sweep.
     if not args.no_write:
+        git = git_provenance(REPO_ROOT)
         try:
             evidence_store.preflight(REPO_ROOT)
         except evidence_store.EvidenceStoreError as exc:
@@ -652,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
         record_id = allocate_record_id(REPO_ROOT, RECORDS_DIR, git=git)
         log_dir = evidence_store.stage_dir(EXPERIMENT_DIR.name, record_id)
     else:
+        git = None
         record_id = None
         log_dir = None
 
