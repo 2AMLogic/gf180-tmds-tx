@@ -106,15 +106,23 @@ def write_experiment(
     return paths
 
 
-@contextlib.contextmanager
-def count_record_reads(root: Path):
-    """Tally how often the lint reads each ``records/<record-id>.md``.
+def _record_id_of(rel: str) -> str | None:
+    """The record id when ``rel`` is a ``records/<record-id>.md``, else ``None``."""
+    match = evidence_lint.EVIDENCE_PATH_RE.match(rel)
+    if match and match.group("kind") == evidence_lint.RECORDS_DIR:
+        return match.group("rest")[: -len(evidence_lint.RECORD_SUFFIX)]
+    return None
 
-    Wraps ``Path.read_text`` for the duration of the ``with`` block and
-    yields a ``record-id -> read count`` mapping, complete once the block
-    exits. Only files under ``root`` that the lint itself treats as a record
-    are counted, whether or not the read succeeds.
-    """
+
+def _manifest_path_of(rel: str) -> str | None:
+    """``rel`` when it is a stored-evidence manifest, else ``None``."""
+    return rel if evidence_lint.MANIFEST_PATH_RE.match(rel) else None
+
+
+@contextlib.contextmanager
+def _count_reads(root: Path, key_of):
+    """Tally ``Path.read_text`` calls under ``root`` by the key ``key_of``
+    gives each path (``None``: not counted), whether or not the read succeeds."""
     root = root.resolve()
     counts: dict = {}
     read_text = Path.read_text
@@ -125,13 +133,37 @@ def count_record_reads(root: Path):
         except ValueError:
             pass
         else:
-            match = evidence_lint.EVIDENCE_PATH_RE.match(rel)
-            if match and match.group("kind") == evidence_lint.RECORDS_DIR:
-                record_id = match.group("rest")[: -len(evidence_lint.RECORD_SUFFIX)]
-                counts[record_id] = counts.get(record_id, 0) + 1
+            key = key_of(rel)
+            if key is not None:
+                counts[key] = counts.get(key, 0) + 1
         return read_text(self, *args, **kwargs)
 
     with mock.patch.object(Path, "read_text", counting_read_text):
+        yield counts
+
+
+@contextlib.contextmanager
+def count_record_reads(root: Path):
+    """Tally how often the lint reads each ``records/<record-id>.md``.
+
+    Wraps ``Path.read_text`` for the duration of the ``with`` block and
+    yields a ``record-id -> read count`` mapping, complete once the block
+    exits. Only files under ``root`` that the lint itself treats as a record
+    are counted, whether or not the read succeeds.
+    """
+    with _count_reads(root, _record_id_of) as counts:
+        yield counts
+
+
+@contextlib.contextmanager
+def count_manifest_reads(root: Path):
+    """The same tally for each stored-evidence manifest the lint reads.
+
+    Yields a ``manifests/artifacts/<name>.manifest.json -> read count``
+    mapping. Nest it inside ``count_record_reads`` to watch both kinds at
+    once.
+    """
+    with _count_reads(root, _manifest_path_of) as counts:
         yield counts
 
 

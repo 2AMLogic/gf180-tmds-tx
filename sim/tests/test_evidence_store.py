@@ -31,6 +31,7 @@ from harness import evidence_lint, evidence_store, pdk as pdk_mod, report as rep
 from test_evidence_lint import (  # noqa: E402
     OLDER_ID,
     RECORD_ID,
+    count_manifest_reads,
     count_record_reads,
     valid_record,
     write_experiment,
@@ -256,16 +257,35 @@ class ManifestBackedLintTests(StoreCase):
     def test_an_undersized_successor_of_a_manifest_backed_predecessor_is_rejected(self):
         """The chain-head rule counts a predecessor's stored logs: a head
         with fewer committed logs than the manifest its **Supersedes**
-        predecessor cites fails, and the predecessor's Markdown is read once
-        for the whole pass."""
+        predecessor cites fails, and each file of the predecessor's that the
+        pass needs -- its Markdown and its manifest -- is read once."""
         self.successor_chain(head_logs=("tt_27c_3.30v.log",))
-        with count_record_reads(self.root) as reads:
+        manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
+        with (
+            count_record_reads(self.root) as reads,
+            count_manifest_reads(self.root) as manifest_reads,
+        ):
             problems = [str(p) for p in self.lint_experiment("bench")]
         self.assertTrue(
             any("holds 1 log(s), fewer than its Supersedes predecessor" in p for p in problems),
             problems,
         )
         self.assertEqual(reads, {RECORD_ID: 1, OLDER_ID: 1})
+        self.assertEqual(manifest_reads, {manifest: 1})
+
+    def test_a_predecessors_manifest_diagnostics_are_reported_once_at_its_own_check(self):
+        """The head sorts before its predecessor, so the count runs on a
+        manifest result the predecessor's own check has not reported yet:
+        that result's diagnostics still surface exactly once, under the
+        record citing the manifest, and the head is held against no logs."""
+        self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
+        manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
+        (self.root / manifest).write_text("{}")
+        with count_manifest_reads(self.root) as manifest_reads:
+            problems = self.lint_experiment("bench")
+        self.assertEqual(manifest_reads, {manifest: 1})
+        self.assertEqual([p.path for p in problems], [manifest], [str(p) for p in problems])
+        self.assertIn("unreadable stored-evidence manifest", str(problems[0]))
 
     def test_a_successor_with_as_many_logs_as_a_manifest_backed_predecessor_passes(self):
         self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
