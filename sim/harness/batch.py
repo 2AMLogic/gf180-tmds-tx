@@ -31,6 +31,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -185,13 +186,22 @@ def build_request(
     )
 
 
+def _pdk_relative(pdk: Pdk, path: str | Path) -> str:
+    target = Path(path)
+    try:
+        return target.relative_to(pdk.path).as_posix()
+    except ValueError:
+        return target.as_posix()
+
+
 def build_mc_request(
     pdk: Pdk,
     corners,
     netlist_name: str,
     *,
     measurements: list[dict],
-    temp_c: float,
+    temp_c: float | None = None,
+    temperatures_c: Iterable[float] | None = None,
     n: int | None = None,
     seed: int | None = None,
     vary: str = "mismatch",
@@ -202,32 +212,59 @@ def build_mc_request(
     backend: str = "batch",
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
+    param_file: str | Path | None = None,
+    max_units_per_job: int | None = None,
 ) -> dict:
     """A ``klt sim`` request for a Monte Carlo (or, with ``n=None``, a plain
     multi-corner deterministic) run of an already-written circuit body.
 
-    The one request builder for both this module's submit paths: the Monte
-    Carlo bench (``run_mc.py``) calls it directly and ``build_request`` calls
-    it for one PVT point, so an ``options`` key added here reaches both.
-    ``monte_carlo`` is omitted when ``n`` is None. With ``seed_mode``
-    ``sequential`` sample ``k`` (0-based) runs ``.options seed=<seed>+k``, so a
-    campaign documented as ``base + draw_index`` is reproducible draw-for-draw.
-    ``backend`` is ``batch`` except for a single-unit run (one corner, n=1),
-    which host rules allow locally. ``ngspice_init`` lines become the request's
-    ``options.ngspice_init`` (a ``.spiceinit`` in the unit's directory), the
-    reproducible way to select a compatibility mode such as
-    ``set ngbehavior=hsa`` instead of relying on a host ``~/.spiceinit``.
-    ``stage_model_inputs`` adds ``options.stage_model_inputs: true`` on batch
-    requests only (see ``build_request``); a local single-unit run already
-    executes this host's own models, so staging it would be meaningless.
-    Used by sim/cml-driver-mismatch/run_mc.py.
+    The one request builder for all ``klt sim`` request callers: ``run_mc.py``
+    and ``sim/pex/gen_requests.py`` call it directly, and ``build_request``
+    calls it for one PVT point, so a change to the engine, common options,
+    process-corner serialization or batch capacity wait reaches every caller.
+    Pass either ``temp_c`` (one temperature) or ``temperatures_c`` (a
+    non-empty sequence of temperatures for a multi-temperature sweep).
+    ``param_file`` adds ``models.param_file`` (relativized against ``pdk.path``
+    when inside it, like ``models.lib``) for callers such as ``klt pex`` whose
+    bodies cannot carry a second ``.include``. ``max_units_per_job`` adds
+    ``batch.max_units_per_job`` on batch requests to split wide sweeps under
+    the fleet job ceiling. ``monte_carlo`` is omitted when ``n`` is None. With
+    ``seed_mode`` ``sequential`` sample ``k`` (0-based) runs ``.options
+    seed=<seed>+k``, so a campaign documented as ``base + draw_index`` is
+    reproducible draw-for-draw. ``backend`` is ``batch`` except for a
+    single-unit run (one corner, n=1), which host rules allow locally.
+    ``ngspice_init`` lines become the request's ``options.ngspice_init`` (a
+    ``.spiceinit`` in the unit's directory), the reproducible way to select a
+    compatibility mode such as ``set ngbehavior=hsa`` instead of relying on a
+    host ``~/.spiceinit``. ``stage_model_inputs`` adds
+    ``options.stage_model_inputs: true`` on batch requests only (see
+    ``build_request``); a local single-unit run already executes this host's
+    own models, so staging it would be meaningless.
     """
+    if (temp_c is None) == (temperatures_c is None):
+        raise ValueError("pass exactly one of temp_c or temperatures_c")
+    if temperatures_c is not None:
+        if isinstance(temperatures_c, (str, bytes)):
+            raise TypeError("temperatures_c must be an iterable of floats, not str/bytes")
+        temps = [float(t) for t in temperatures_c]
+        if not temps:
+            raise ValueError("temperatures_c must not be empty")
+    else:
+        temps = [temp_c]
+    if max_units_per_job is not None and (
+        isinstance(max_units_per_job, bool)
+        or not isinstance(max_units_per_job, int)
+        or max_units_per_job < 1
+    ):
+        raise ValueError(
+            f"max_units_per_job must be a positive integer, got {max_units_per_job!r}"
+        )
     kind, args = analysis
-    model_lib = Path(pdk.model_lib)
-    try:
-        lib_rel = str(model_lib.relative_to(pdk.path))
-    except ValueError:
-        lib_rel = str(model_lib)
+    models = {"pdk": pdk.variant, "lib": _pdk_relative(pdk, pdk.model_lib)}
+    if param_file is not None:
+        if not str(param_file).strip():
+            raise ValueError("param_file must not be empty")
+        models["param_file"] = _pdk_relative(pdk, param_file)
     options = {"timeout_s": timeout_s, "keep_artifacts": True}
     if ngspice_init:
         options["ngspice_init"] = list(ngspice_init)
@@ -237,10 +274,10 @@ def build_mc_request(
         "netlist": netlist_name,
         "engine": "ngspice",
         "backend": backend,
-        "models": {"pdk": pdk.variant, "lib": lib_rel},
+        "models": models,
         "corners": {
             "process": [{"name": c.name, "sections": list(c.sections)} for c in corners],
-            "temperature_c": [temp_c],
+            "temperature_c": temps,
         },
         "analysis": {"kind": kind, "args": args},
         "measurements": list(measurements),
@@ -255,7 +292,10 @@ def build_mc_request(
             "seed_scope": seed_scope,
         }
     if backend == "batch":
-        request["batch"] = {"capacity_wait_s": CAPACITY_WAIT_S}
+        batch_cfg = {"capacity_wait_s": CAPACITY_WAIT_S}
+        if max_units_per_job is not None:
+            batch_cfg["max_units_per_job"] = max_units_per_job
+        request["batch"] = batch_cfg
     return request
 
 
