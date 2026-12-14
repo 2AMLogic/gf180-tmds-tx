@@ -127,11 +127,6 @@ class StoreRunTests(StoreCase):
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "append-only"):
             self.store()
 
-    def test_stage_inside_tracked_tree_is_refused(self):
-        evidence_store.require_ignored_stage(self.root / "sim" / ".work" / ".stage", self.root)
-        with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "not git-ignored"):
-            evidence_store.require_ignored_stage(self.root / "sim" / "bench", self.root)
-
 
 class SharedPathContractTests(StoreCase):
     def test_writer_and_linter_share_manifest_path_and_stored_log_prefix(self):
@@ -179,21 +174,42 @@ class SharedPathContractTests(StoreCase):
 
 
 class PreflightTests(StoreCase):
+    """One call covers the artifact prerequisites and the ignored stage root."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(
+            evidence_store, "STAGE_ROOT", self.root / "sim" / ".work" / ".stage"
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.broker_env = {evidence_store.ENV_BROKER: "http://x"}
+
     def test_unset_broker_fails_closed(self):
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "KLT_ARTIFACT_BROKER"):
-            evidence_store.preflight(str(self.klt), env={})
+            evidence_store.preflight(self.root, str(self.klt), env={})
 
     def test_missing_klt_fails_closed(self):
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "not found"):
-            evidence_store.preflight("no-such-klt", env={evidence_store.ENV_BROKER: "http://x"})
+            evidence_store.preflight(self.root, "no-such-klt", env=self.broker_env)
 
     def test_klt_without_artifact_put_fails_closed(self):
         os.environ["FAKE_KLT_HELP_RC"] = "2"
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "artifact put"):
-            evidence_store.preflight(str(self.klt), env={evidence_store.ENV_BROKER: "http://x"})
+            evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
 
-    def test_configured_host_passes(self):
-        evidence_store.preflight(str(self.klt), env={evidence_store.ENV_BROKER: "http://x"})
+    def test_configured_host_with_ignored_stage_passes(self):
+        evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
+
+    def test_configured_host_with_trackable_stage_is_refused(self):
+        with mock.patch.object(evidence_store, "STAGE_ROOT", self.root / "sim" / "bench"):
+            with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "not git-ignored"):
+                evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
+
+    def test_trackable_stage_is_reported_after_the_artifact_checks(self):
+        with mock.patch.object(evidence_store, "STAGE_ROOT", self.root / "sim" / "bench"):
+            with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "KLT_ARTIFACT_BROKER"):
+                evidence_store.preflight(self.root, str(self.klt), env={})
 
 
 class ManifestBackedLintTests(StoreCase):
