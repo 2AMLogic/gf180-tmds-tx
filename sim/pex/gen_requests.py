@@ -62,7 +62,10 @@ with a pinned offline ``Pdk`` stand-in and PEX's three fields
 ``temperatures_c`` list, and ``batch.max_units_per_job``), plus its
 transient analysis and ``measure`` map translated into ``klt sim``
 measurement entries -- see ``_translate_measurements`` for the dependency
-rules.
+rules. The envelope is built once per bench and rate (issue #642): every
+field is fixed by the bench, the rate's analysis and the batch defaults, so
+within a rate the three supply points differ in ``netlist`` alone -- the
+path of the supply's own body, bound when that point is serialized.
 
 The analysis a request sends is the one line its rate selects
 (``Testbench.analyses_for_rate``), split by the batch backend's parser
@@ -414,10 +417,17 @@ def _build_request(
     rate: float,
     corners: list[Corner],
     measurements: list[dict],
-    netlist_name: str,
 ) -> dict:
-    """The companion request of a body: ``corners`` is the same per-bench
-    resolved list the body's header counted, passed to the shared builder."""
+    """The request envelope one (bench, rate) shares across its supply
+    points, built through the shared builder once: ``corners`` is the same
+    per-bench resolved list the body's header counted, and the analysis is
+    the one line ``rate`` selects.
+
+    Supply and rate are baked into the body, so nothing else in the envelope
+    varies between a rate's supply points. It carries no ``netlist``: that
+    names each supply's own body, and the caller binds it when it serializes
+    the point (``_bind_netlist``).
+    """
     try:
         kind, args = _parse_analysis(tb, tb.analyses_for_rate(rate))
     except BatchError as exc:
@@ -430,10 +440,10 @@ def _build_request(
         variant=PDK_VARIANT,
         source="pinned",
     )
-    return build_mc_request(
+    request = build_mc_request(
         pdk,
         corners,
-        netlist_name,
+        "",
         measurements=measurements,
         temperatures_c=tb.temperatures_c,
         analysis=(kind, args),
@@ -442,6 +452,15 @@ def _build_request(
         param_file=MODELS_PARAM_FILE,
         max_units_per_job=MAX_UNITS_PER_JOB,
     )
+    del request["netlist"]
+    return request
+
+
+def _bind_netlist(envelope: dict, body_rel: str) -> dict:
+    """The request of one supply point: the (bench, rate) envelope behind
+    that supply's own body path, ``netlist`` first as every committed
+    request has it."""
+    return {"netlist": body_rel, **envelope}
 
 
 def generate_all() -> dict[Path, str]:
@@ -476,14 +495,18 @@ def generate_all() -> dict[Path, str]:
         measurements = _translate_measurements(tb)
         fragment = tb.netlist.read_text()
         corners = resolve_corners(list(tb.corners))
+        envelopes = {
+            rate: _build_request(tb, rate, corners, measurements)
+            for rate in tb.rates_mbps
+        }
         for vdd in supply_points(tb.nominal_supply_v, tb.supply_tolerance):
             for rate in tb.rates_mbps:
                 stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
                 body_rel = f"bodies/{stem}.spice"
                 body = _compose_body(tb, vdd, rate, corners, dut_rel, stem, fragment)
-                request = _build_request(tb, rate, corners, measurements, body_rel)
                 files[REQUESTS_DIR / f"{stem}.json"] = (
-                    json.dumps(request, indent=2) + "\n"
+                    json.dumps(_bind_netlist(envelopes[rate], body_rel), indent=2)
+                    + "\n"
                 )
                 files[BODIES_DIR / f"{stem}.spice"] = body
 
