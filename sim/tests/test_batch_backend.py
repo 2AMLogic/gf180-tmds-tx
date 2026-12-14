@@ -15,6 +15,7 @@ import json
 import stat
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -776,6 +777,121 @@ class SubmitRequestTests(unittest.TestCase):
                     str(caught.exception), f"klt sim exit 4, no JSON report: {expected}"
                 )
                 self.assertIsInstance(caught.exception.__cause__, ValueError)
+
+
+class BatchGridWorkerCollectionTests(unittest.TestCase):
+    """Issue #538: ``batch.run_grid`` delegates ordered worker collection to
+    ``runner._run_grid_points`` while keeping preflight, the ``MAX_IN_FLIGHT``
+    worker cap, argument forwarding, and ``assemble`` coverage validation in
+    the batch wrapper.
+    """
+
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+        self.tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
+        self.points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
+
+    def test_parallel_results_keep_grid_order_while_callbacks_follow_completion(self):
+        second_reported = threading.Event()
+        callbacks = []
+        seen_calls = []
+
+        def on_result(result):
+            callbacks.append(result)
+            if result.point.corner_id == self.points[1].corner_id:
+                second_reported.set()
+
+        def fake_run_point(
+            tb, pdk, point, workdir, timeout_s, log_dir, klt, *, stage_model_inputs=False
+        ):
+            seen_calls.append((point.corner_id, timeout_s, log_dir, klt, stage_model_inputs))
+            if point.corner_id == self.points[0].corner_id:
+                self.assertTrue(second_reported.wait(timeout=10))
+                return runner_mod.PointResult(point=point, status="ok")
+            return runner_mod.PointResult(point=point, status="error", message="failed")
+
+        log_dir = self.tmp / "logs"
+        with mock.patch.object(batch_mod, "run_point", side_effect=fake_run_point):
+            results = batch_mod.run_grid(
+                self.tb,
+                fake_pdk(),
+                self.points,
+                self.tmp / "work",
+                jobs=2,
+                timeout_s=77,
+                on_result=on_result,
+                log_dir=log_dir,
+                klt="/fake/klt",
+                stage_model_inputs=True,
+            )
+
+        self.assertEqual(
+            [r.point.corner_id for r in results], [p.corner_id for p in self.points]
+        )
+        self.assertEqual([r.status for r in results], ["ok", "error"])
+        self.assertEqual(
+            [r.point.corner_id for r in callbacks],
+            [p.corner_id for p in reversed(self.points)],
+        )
+        self.assertCountEqual(
+            seen_calls,
+            [
+                (self.points[0].corner_id, 77, log_dir, "/fake/klt", True),
+                (self.points[1].corner_id, 77, log_dir, "/fake/klt", True),
+            ],
+        )
+
+    def test_worker_cap_and_serial_modes_preserve_batch_contract(self):
+        seen_jobs = []
+        real_loop = runner_mod._run_grid_points
+
+        def spy_loop(points, run_one, *, jobs=1, on_result=None):
+            seen_jobs.append(jobs)
+            return real_loop(points, run_one, jobs=jobs, on_result=on_result)
+
+        def fake_run_point(
+            tb, pdk, point, workdir, timeout_s, log_dir, klt, *, stage_model_inputs=False
+        ):
+            return runner_mod.PointResult(point=point, status="ok")
+
+        with mock.patch.object(
+            batch_mod, "_run_grid_points", side_effect=spy_loop
+        ), mock.patch.object(batch_mod, "run_point", side_effect=fake_run_point):
+            for requested in (0, 1, 2, 8):
+                with self.subTest(requested=requested):
+                    results = batch_mod.run_grid(
+                        self.tb,
+                        fake_pdk(),
+                        self.points,
+                        self.tmp / "work",
+                        jobs=requested,
+                    )
+                    self.assertEqual(
+                        [r.point.corner_id for r in results],
+                        [p.corner_id for p in self.points],
+                    )
+
+        self.assertEqual(seen_jobs, [1, 1, batch_mod.MAX_IN_FLIGHT, batch_mod.MAX_IN_FLIGHT])
+
+    def test_empty_grid_and_assemble_coverage_validation_remain_in_batch_wrapper(self):
+        with mock.patch.object(
+            batch_mod, "run_point", side_effect=AssertionError("should not run")
+        ):
+            self.assertEqual(
+                batch_mod.run_grid(self.tb, fake_pdk(), [], self.tmp / "work", jobs=2),
+                [],
+            )
+
+        bogus = make_point(temp_c=125.0)
+        with mock.patch.object(
+            batch_mod,
+            "run_point",
+            return_value=runner_mod.PointResult(point=bogus, status="ok"),
+        ):
+            with self.assertRaisesRegex(batch_mod.BatchError, "unexpected point"):
+                batch_mod.run_grid(
+                    self.tb, fake_pdk(), self.points[:1], self.tmp / "work", jobs=1
+                )
 
 
 if __name__ == "__main__":
