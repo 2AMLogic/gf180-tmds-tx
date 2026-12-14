@@ -11,9 +11,11 @@ reports (see their ``_provenance`` key). No PDK, ngspice or network.
 from __future__ import annotations
 
 import copy
+import gc
 import json
 import sys
 import unittest
+import weakref
 from pathlib import Path
 
 SIM_DIR = Path(__file__).resolve().parents[1]
@@ -54,6 +56,11 @@ def _map(report, corners, *, mc: bool):
     return run_mc._samples_from_report(
         report, corners, lambda i: "nominal", run_mc.PAR_TAIL_NOMINAL, 0, lambda c, i: None
     )
+
+
+class _Report(dict):
+    """A `klt sim` report a test can hold a weak reference to (a plain dict
+    supports none), so it can observe when ``run_all`` lets go of one."""
 
 
 class McReportTests(unittest.TestCase):
@@ -159,25 +166,37 @@ class RunAllGuardTests(unittest.TestCase):
         self._orig = run_mc._run
         self.addCleanup(setattr, run_mc, "_run", self._orig)
 
-    def _stub(self, *, mc=None, nominal=None, neg=None, receipts=None):
+    def _stub(self, *, mc=None, nominal=None, neg=None, receipts=None, engines=None):
+        """``engines`` maps a request name to the ``environment.engine_version``
+        its report states. Every report is a fresh object nobody else holds,
+        weakly tracked in ``report_refs`` so a test can see when ``run_all``
+        lets go of it; ``alive_at_control`` is which were still alive when
+        the local negative control was submitted."""
         reports = {
             "nominal": nominal or self.nominal,
             "mcneg": neg or self.neg,
         }
 
         self.run_seeds = {}
+        self.report_refs: list[tuple[str, weakref.ref]] = []
+        self.alive_at_control: list[str] | None = None
 
         def fake_run(pdk, workdir, name, corners, **kw):
             self.run_seeds[name] = kw.get("seed")
+            if name == "mcneg":
+                gc.collect()
+                self.alive_at_control = [n for n, ref in self.report_refs if ref() is not None]
             if name.startswith("mc_"):
-                report = copy.deepcopy(mc or self.mc)  # tt entries re-keyed to this corner
+                report = copy.deepcopy(_Report(mc or self.mc))  # tt entries re-keyed to this corner
                 for entry in report["corners"]:
                     entry["corner_id"] = entry["corner_id"].replace("tt/", f"{corners[0].name}/", 1)
             else:
-                report = reports[name]
+                report = copy.deepcopy(_Report(reports[name]))
             if receipts and name in receipts:
-                report = copy.deepcopy(report)
                 report["environment"] = {"remote": receipts[name]}
+            if engines and name in engines:
+                report.setdefault("environment", {})["engine_version"] = engines[name]
+            self.report_refs.append((name, weakref.ref(report)))
             return report, ""
 
         run_mc._run = fake_run
@@ -254,6 +273,45 @@ class RunAllGuardTests(unittest.TestCase):
         expected.add("tt_mcneg_27c_3.30v")
         self.assertEqual({s.corner_id for s in samples}, expected)
         self.assertEqual(len(samples), len(expected))  # no duplicate ids collapsed
+
+    def test_engine_summary_includes_the_local_control_version(self):
+        """``ngspice`` is rendered from every report's ``environment.engine_version``
+        through ``batch``'s one rule (#381): raw strings deduplicated and sorted
+        before the ``ngspice-`` prefix, a null field dropped. The fleet requests
+        and the local negative control all count."""
+        self._stub(engines={
+            "mc_tt": "47", "mc_ff": "47", "mc_ss": "46", "mc_fs": "ngspice-48",
+            "mc_sf": None,  # null field: unreported
+            "nominal": "47",
+            "mcneg": "45",  # stated only by the local negative control
+        })
+        _samples, _jobs, engine, _staging = self._run_all()
+        self.assertEqual(engine, "ngspice-45, ngspice-46, ngspice-47, ngspice-48")
+
+    def test_engine_summary_is_unreported_without_any_version(self):
+        self._stub()  # the fixtures carry no environment
+        _samples, _jobs, engine, _staging = self._run_all()
+        self.assertEqual(engine, "unreported (batch)")
+
+    def test_completed_reports_are_released_while_their_sample_logs_remain(self):
+        """``run_all`` does not retain the parsed reports for the engine
+        summary: by the local control submission every Monte Carlo report is
+        gone, none outlives the return, and each Sample keeps its log."""
+        self._stub()
+        samples, _jobs, _engine, _staging = self._run_all()
+        names = [f"mc_{n}" for n in ("tt", "ff", "ss", "fs", "sf")]
+        self.assertEqual([n for n, _ref in self.report_refs], [*names, "nominal", "mcneg"])
+        # Only the request just consumed (still ``run_all``'s ``report`` local)
+        # may be alive at the control submission.
+        self.assertEqual([n for n in self.alive_at_control if n.startswith("mc_")], [])
+        gc.collect()
+        self.assertEqual([n for n, ref in self.report_refs if ref() is not None], [])
+        n_corners = len(names)
+        self.assertEqual(len(samples), n_corners * self.N + n_corners + 1)
+        for s in samples:
+            entry = json.loads(s.log)  # the report entry, serialized before release
+            self.assertEqual(entry["status"], "pass")
+            self.assertEqual({m["name"] for m in entry["measurements"]}, {"swing_dc", "vcm_dc"})
 
     def test_short_mc_report_raises(self):
         short = copy.deepcopy(self.mc)
