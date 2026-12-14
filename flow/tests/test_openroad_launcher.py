@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Tests for the shared OpenROAD launcher and its three callers (issue #644).
+
+Stdlib ``unittest``, no PDK, no ``klt``, no ``openroad`` -- run by
+``python3 -m unittest discover -s flow/tests`` locally and by CI's PDK-free
+``test`` job.
+
+``pnr.run_openroad`` has OpenROAD's stdout and stderr in memory when it
+writes the evidence log, and since #103/#112 the P&R, SDF-extraction and STA
+drivers all launch through it. Each used to reopen the log it had just
+written to scan or parse it -- ten reads across the five corners and two
+targets of one STA run. The launcher now returns ``(exit code, log text)``,
+the same bytes it wrote, and the three callers parse that.
+
+``LauncherTest`` drives it with a stubbed OpenROAD process that emits both
+streams and exits non-zero, and replays every tracked OpenROAD log through it
+to pin that a parser's input is byte-identical to the saved file.
+``DriverTest`` runs each driver's ``main()`` against a stub launcher that
+writes no log, under a ``Path.read_text`` guard that refuses anything under
+the run's reports directory: a driver that reopens its log fails here instead
+of quietly working, and each verdict must come from the returned text.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import subprocess
+import sys
+import tempfile
+import unittest
+from itertools import product
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "flow"))
+
+import pnr_tmds_encoder as pnr  # noqa: E402
+import sdf_tmds_encoder as sdf  # noqa: E402
+import sta_tmds_encoder as sta  # noqa: E402
+import synth_tmds_encoder as synth  # noqa: E402
+
+REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
+
+#: Saved logs of real runs, replayed as the stub process's output.
+PNR_LOG = REPORTS_DIR / f"{sta.PNR_RECORD_ID}.pnr.log"
+SDF_LOG = REPORTS_DIR / f"{sta.SPEF_RECORD_ID}.sta.log"
+STA_ID = "20260817-110611-37e197a"
+
+#: A record id no committed record uses, so every run's log path is known.
+RID = "20990101-000000-0a1b2c3"
+
+STDOUT = "OpenROAD v0.0\n[INFO] placed 12 objects\n"
+STDERR = "[ERROR] no object found\n"
+
+#: ``driver -> (module, argv, the log its first launch writes)``.
+DRIVERS = {
+    "pnr": (pnr, ["pnr_tmds_encoder.py", "--no-record", "--skip-gds"], f"{RID}.pnr.log"),
+    "sdf": (sdf, ["sdf_tmds_encoder.py", "--no-record"], f"{RID}.sta.log"),
+    "sta": (sta, ["sta_tmds_encoder.py", "--no-record"], f"{RID}.sta_tt_025C_3v30_720p60.log"),
+}
+
+#: The log text each driver refuses even at exit zero. Only the P&R driver
+#: does not look for OpenROAD's bracketed ``[ERROR`` form.
+REFUSED_TEXT = {
+    "pnr": ("Error: cannot read\n",),
+    "sdf": ("Error: cannot read\n", "[ERROR ORD-0037] cannot read\n"),
+    "sta": ("Error: cannot read\n", "[ERROR STA-0123] cannot read\n"),
+}
+
+
+def tracked_openroad_logs() -> list[Path]:
+    """Every saved P&R, SDF-extraction and STA log under ``reports/``."""
+    logs: set[Path] = set()
+    for pattern in ("*.pnr.log", "*.sta.log", "*.sta_*_*.log"):
+        logs.update(REPORTS_DIR.glob(pattern))
+    return sorted(logs)
+
+
+def touch(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    return path
+
+
+def stub_pdk(root: Path) -> SimpleNamespace:
+    """A PDK skeleton holding every file ``lef_paths`` and the STA driver's
+    liberty lookup require, so both run for real."""
+    lib = pnr.STD_CELL_LIB
+    base = root / "libs.ref" / lib
+    for rel in (
+        f"techlef/{lib}__nom.tlef",
+        f"lef/{lib}.lef",
+        f"gds/{lib}.gds",
+        *(f"lib/{lib}__{corner}.lib" for corner, _desc in sta.CORNERS),
+    ):
+        touch(base / rel)
+    return SimpleNamespace(path=root, variant="stubvariant", source="the stub PDK")
+
+
+def archived_sta_log(log_path: Path) -> str:
+    """The archived run's log for the corner and target ``log_path`` names."""
+    return (REPORTS_DIR / (STA_ID + log_path.name[len(RID) :])).read_text()
+
+
+def sta_verdict_line(
+    corner: str, target: str, freq_mhz: float, log_text: str, log_path: Path
+) -> str:
+    """The per-run line ``sta.main()`` prints once ``Result`` has parsed it."""
+    r = sta.Result(corner, target, freq_mhz, log_text, log_path)
+    return (
+        f"  setup {'PASS' if r.setup_pass else 'FAIL'} "
+        f"(worst {r.setup_slack:+.4f} ns, {r.setup_violators} violating "
+        f"endpoints), hold {'PASS' if r.hold_pass else 'FAIL'} "
+        f"(worst {r.hold_slack:+.4f} ns, {r.hold_violators} violating "
+        f"endpoints), Fmax {r.fmax_mhz:.2f} MHz"
+    )
+
+
+class StubLauncher:
+    """Stands in for ``run_openroad``: records every ``(script, log path)``
+    it is given, creates the artifacts a successful run leaves behind, and
+    answers with ``reply(script, log_path)``. It writes no log."""
+
+    def __init__(self, reply, artifacts=()):
+        self.reply = reply
+        self.artifacts = list(artifacts)
+        self.calls: list[tuple[str, Path]] = []
+
+    @property
+    def log_paths(self) -> list[Path]:
+        return [log_path for _script, log_path in self.calls]
+
+    def __call__(self, script: str, log_path: Path) -> tuple[int, str]:
+        self.calls.append((script, log_path))
+        for artifact in self.artifacts:
+            touch(artifact)
+        return self.reply(script, log_path)
+
+
+class LauncherTest(unittest.TestCase):
+    """``run_openroad`` against a stubbed OpenROAD process."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log_path = Path(tmp.name) / "run" / "record.log"
+        self.process = subprocess.CompletedProcess(
+            ["openroad"], 3, stdout=STDOUT, stderr=STDERR
+        )
+
+    def launch(self, process: subprocess.CompletedProcess | None = None):
+        with mock.patch("subprocess.run", return_value=process or self.process) as run:
+            return pnr.run_openroad("exit\n", self.log_path), run
+
+    def test_returns_the_exit_code_and_both_streams_in_order(self):
+        (returncode, log_text), _ = self.launch()
+        self.assertEqual((returncode, log_text), (3, STDOUT + STDERR))
+
+    def test_saved_log_holds_the_returned_text(self):
+        (_, log_text), _ = self.launch()
+        self.assertEqual(self.log_path.read_text(), log_text)
+
+    def test_saves_the_tcl_beside_the_log_and_runs_it(self):
+        _, run = self.launch()
+        tcl_path = self.log_path.with_suffix(".tcl")
+        self.assertEqual(tcl_path.read_text(), "exit\n")
+        run.assert_called_once_with(
+            ["openroad", "-no_init", "-exit", str(tcl_path)],
+            cwd=pnr.REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_creates_the_log_directory(self):
+        self.launch()
+        self.assertTrue(self.log_path.parent.is_dir())
+
+    def test_empty_stream_contributes_no_text(self):
+        for returncode, stdout, stderr in (
+            (0, None, None),
+            (0, "", ""),
+            (1, "", STDERR),
+            (1, STDOUT, None),
+        ):
+            with self.subTest(returncode=returncode, stdout=stdout, stderr=stderr):
+                process = subprocess.CompletedProcess([], returncode, stdout=stdout, stderr=stderr)
+                self.assertEqual(
+                    self.launch(process)[0], (returncode, (stdout or "") + (stderr or ""))
+                )
+
+    def test_failed_log_write_stops_the_caller(self):
+        write_text = Path.write_text
+
+        def refuse_log(path, text, *args, **kwargs):
+            if path == self.log_path:
+                raise OSError("disk full")
+            return write_text(path, text, *args, **kwargs)
+
+        with (
+            mock.patch("subprocess.run", return_value=self.process),
+            mock.patch.object(Path, "write_text", refuse_log),
+        ):
+            with self.assertRaises(OSError):
+                pnr.run_openroad("exit\n", self.log_path)
+
+    def test_tracked_logs_round_trip_byte_for_byte(self):
+        logs = tracked_openroad_logs()
+        self.assertTrue(logs)
+        mismatched = []
+        for log in logs:
+            text = log.read_text()
+            for stdout, stderr in ((text, ""), ("", text)):
+                process = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=stderr)
+                returned = self.launch(process)[0]
+                if (returned, self.log_path.read_text()) != ((0, text), text):
+                    mismatched.append(log.name)
+        self.assertEqual(mismatched, [])
+
+
+class DriverTest(unittest.TestCase):
+    """Each driver's ``main()``, launched through ``StubLauncher``.
+
+    Everything else ``main()`` touches is pointed at a temporary directory:
+    the PDK skeleton, the upstream artifacts an earlier stage leaves behind,
+    the output trees, and the canonical SDC -- which the STA driver rewrites
+    in place and so must never be the committed one here.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        pdk = stub_pdk(root / "pdk")
+        netlist = touch(root / "upstream" / "tmds_encoder.synth.v")
+        routed_def = touch(root / "upstream" / "tmds_encoder.def")
+        spef = touch(root / "upstream" / "tmds_encoder.spef")
+        final_def = touch(root / "pnr" / "tmds_encoder.def")
+        self.reports = root / "reports"
+
+        self.replace(
+            pnr,
+            BUILD_DIR=root / "build",
+            REPORTS_DIR=self.reports,
+            FINAL_DEF=final_def,
+            find_pdk=lambda: pdk,
+        )
+        self.replace(
+            sdf,
+            REPORTS_DIR=self.reports,
+            STA_DIR=root / "sdf_sta",
+            ROUTED_DEF=routed_def,
+            SDF_PATH=root / "sdf_sta" / "tmds_encoder.sdf",
+            SPEF_PATH=root / "sdf_sta" / "tmds_encoder.spef",
+            find_pdk=lambda: pdk,
+        )
+        self.replace(
+            sta,
+            REPORTS_DIR=self.reports,
+            STA_DIR=root / "sta",
+            SDC=root / "sta" / "tmds_encoder.sdc",
+            NETLIST=netlist,
+            ROUTED_DEF=routed_def,
+            SPEF=spef,
+            find_pdk=lambda: pdk,
+            assert_def_matches_netlist=lambda netlist, routed_def: (7, 3, 2, []),
+        )
+        self.replace(synth, record_id=lambda when: RID)
+
+    def replace(self, module, **attrs):
+        for name, value in attrs.items():
+            patcher = mock.patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def drive(self, driver, reply, artifacts=()):
+        """One ``--no-record`` run of ``driver``, every launch answered by
+        ``reply``. Returns ``(exit code, stdout, stderr, launcher)``."""
+        launcher = StubLauncher(reply, artifacts)
+        self.replace(pnr, run_openroad=launcher)
+        read_text = Path.read_text
+
+        def refuse_reread(path, *args, **kwargs):
+            if path.is_relative_to(self.reports):
+                raise AssertionError(f"{path} was reopened after the launch")
+            return read_text(path, *args, **kwargs)
+
+        module, argv, _log_name = DRIVERS[driver]
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(Path, "read_text", refuse_reread),
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = module.main()
+        return code, out.getvalue(), err.getvalue(), launcher
+
+    def test_pnr_driver_parses_the_returned_text(self):
+        text = PNR_LOG.read_text()
+        code, out, err, launcher = self.drive("pnr", lambda script, log_path: (0, text))
+        log_path = self.reports / f"{RID}.pnr.log"
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(launcher.log_paths, [log_path])
+        self.assertFalse(log_path.exists())
+        self.assertIn(
+            f"OK: routed DEF written to {pnr.FINAL_DEF} ({pnr.parse_utilization(text)})", out
+        )
+
+    def test_sdf_driver_parses_the_returned_text(self):
+        text = SDF_LOG.read_text()
+        code, out, err, launcher = self.drive(
+            "sdf", lambda script, log_path: (0, text), artifacts=[sdf.SDF_PATH, sdf.SPEF_PATH]
+        )
+        log_path = self.reports / f"{RID}.sta.log"
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(launcher.log_paths, [log_path])
+        self.assertFalse(log_path.exists())
+        self.assertIn(
+            f"OK: SDF written to {sdf.SDF_PATH}, SPEF written to {sdf.SPEF_PATH} "
+            f"(worst unconstrained input-to-register delay: "
+            f"{sdf.parse_worst_unconstrained_delay(text)} ns; {sdf.parse_net_counts(text)})",
+            out,
+        )
+
+    def test_sta_driver_parses_the_returned_text_at_every_corner_and_target(self):
+        code, out, err, launcher = self.drive(
+            "sta", lambda script, log_path: (0, archived_sta_log(log_path))
+        )
+        runs = [
+            (corner, target, freq_mhz, self.reports / f"{RID}.sta_{corner}_{target}.log")
+            for (target, freq_mhz), (corner, _desc) in product(sta.TARGETS, sta.CORNERS)
+        ]
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(launcher.log_paths, [log_path for _c, _t, _f, log_path in runs])
+        self.assertEqual(
+            [line for line in out.splitlines() if line.startswith("  setup ")],
+            [
+                sta_verdict_line(corner, target, freq_mhz, archived_sta_log(log_path), log_path)
+                for corner, target, freq_mhz, log_path in runs
+            ],
+        )
+        self.assertFalse(list(self.reports.glob("*.log")))
+
+    def test_nonzero_exit_stops_each_driver(self):
+        for driver in DRIVERS:
+            with self.subTest(driver=driver):
+                code, _out, err, launcher = self.drive(
+                    driver, lambda script, log_path: (3, STDOUT + STDERR)
+                )
+                log_path = self.reports / DRIVERS[driver][2]
+                self.assertEqual((code, err), (1, f"ERROR: openroad exited 3 -- see {log_path}\n"))
+                self.assertEqual(launcher.log_paths, [log_path])
+
+    def test_error_text_stops_each_driver_at_exit_zero(self):
+        for driver, needles in REFUSED_TEXT.items():
+            for needle in needles:
+                with self.subTest(driver=driver, needle=needle):
+                    code, _out, err, launcher = self.drive(
+                        driver, lambda script, log_path: (0, needle)
+                    )
+                    log_path = self.reports / DRIVERS[driver][2]
+                    self.assertEqual(
+                        (code, err), (1, f"ERROR: openroad exited 0 -- see {log_path}\n")
+                    )
+                    self.assertEqual(launcher.log_paths, [log_path])
+
+    def test_sta_driver_stops_on_a_log_without_the_end_marker(self):
+        code, _out, err, launcher = self.drive("sta", lambda script, log_path: (0, "=== TNS ===\n"))
+        log_path = self.reports / DRIVERS["sta"][2]
+        self.assertEqual(
+            (code, err),
+            (1, f"ERROR: OpenSTA run did not reach the end marker -- see {log_path}\n"),
+        )
+        self.assertEqual(launcher.log_paths, [log_path])
+
+
+if __name__ == "__main__":
+    unittest.main()

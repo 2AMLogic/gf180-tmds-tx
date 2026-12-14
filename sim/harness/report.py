@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
+import hashlib
+import io
 import platform
 import re
 import socket
@@ -676,6 +678,20 @@ def _create_exclusive(
         raise RecordExists(message) from None
 
 
+def _digest_and_text(source: Path) -> tuple[str, str]:
+    """``(sha256, text)`` of ``source``, both from one read of its bytes.
+
+    The digest properties on :class:`Testbench` hash a read of their own, so
+    a snapshot that took its digest from one read and its text from another
+    could carry one file's digest above a replaced file's text (issue #639).
+    The text is what ``Path.read_text`` makes of the same bytes: the default
+    encoding, strict errors and universal newlines.
+    """
+    data = source.read_bytes()
+    with io.TextIOWrapper(io.BytesIO(data)) as stream:
+        return hashlib.sha256(data).hexdigest(), stream.read()
+
+
 def write_netlist_snapshot(tb: Testbench, experiment_dir: Path, record_id: str) -> Path:
     """Freeze the DUT netlist for this record.
 
@@ -686,31 +702,32 @@ def write_netlist_snapshot(tb: Testbench, experiment_dir: Path, record_id: str) 
     out_dir = experiment_dir / SNAPSHOT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{record_id}.spice"
+    netlist_sha256, body = _digest_and_text(tb.netlist)
     header = "\n".join(
         [
             f"* Frozen netlist snapshot for record {record_id}",
             f"* source     : {tb.netlist.relative_to(tb.experiment_dir.parent.parent)}",
-            f"* sha256     : {tb.netlist_sha256}",
+            f"* sha256     : {netlist_sha256}",
             "* This is a verbatim copy taken at record time. Do not edit.",
             "",
         ]
     )
-    body = tb.netlist.read_text()
     if tb.dut is not None:
         # The DUT is a separate file the testbench only .includes, so a
         # testbench-only snapshot would not actually freeze the circuit this
         # record measured. sim/README.md calls this file "the frozen DUT
         # netlist used for this record", so the DUT belongs inside it.
+        dut_sha256, dut_text = _digest_and_text(tb.dut)
         body += "\n".join(
             [
                 "",
                 "* ---------------------------------------------------------------",
                 f"* DUT netlist included by this testbench ({tb.dut_provenance_class})",
                 f"* source     : {tb.dut_path}",
-                f"* sha256     : {tb.dut_sha256}",
+                f"* sha256     : {dut_sha256}",
                 "* ---------------------------------------------------------------",
                 "",
-                tb.dut.read_text(),
+                dut_text,
             ]
         )
     _create_exclusive(
