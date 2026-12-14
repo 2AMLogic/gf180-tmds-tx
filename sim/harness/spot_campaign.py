@@ -99,9 +99,8 @@ ENTRY_POINT = "sim/run_spot_campaign.py"
 #: filling it in from the submitting host.
 OPTIONAL_METADATA_KEYS = ("python", "platform", "host", "user")
 
-#: What the job's ``Pdk.provenance()`` wrote: a record's ``environment.pdk``
-#: is the receipt's own copy, so a receipt without it describes no PDK.
-PDK_PROVENANCE_KEYS = ("path", "variant", "open_pdks_version", "discovered_via")
+#: The recorder requires the PDK identity. Older receipts may omit the version.
+REQUIRED_PDK_KEYS = ("path", "variant", "discovered_via")
 
 #: An envelope is committed to a public repository: it may name a job, an
 #: image and a commit, never where the job's bytes live or who pays for them.
@@ -361,11 +360,13 @@ def _require_payload(payload: dict, experiment: str) -> None:
     pdk = payload["pdk"]
     if not isinstance(pdk, dict):
         pdk = {}
-    missing = [key for key in PDK_PROVENANCE_KEYS if key not in pdk]
+    missing = [key for key in REQUIRED_PDK_KEYS if key not in pdk]
     if missing:
         raise CampaignError(
             "results.json's pdk lacks the PDK identity the job ran: " + ", ".join(missing)
         )
+    if not isinstance(pdk["path"], str):
+        raise CampaignError("results.json's pdk.path must be a string")
 
 
 def _result_from(

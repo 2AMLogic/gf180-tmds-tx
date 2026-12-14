@@ -422,7 +422,15 @@ class RunTests(CampaignCase):
         self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
         self.assertTrue(all(r["status"] == "ok" for r in payload["results"]))
         self.assertEqual(payload["ngspice"], "ngspice-47-test")
-        self.assertEqual(payload["pdk"]["variant"], "gf180mcuD")
+        self.assertEqual(
+            payload["pdk"],
+            {
+                "path": str(self.root / "fake-pdk"),
+                "variant": "gf180mcuD",
+                "open_pdks_version": "unknown",
+                "discovered_via": "test fixture",
+            },
+        )
         for key, value in report.runtime_metadata().items():
             self.assertEqual(payload[key], value, key)
         self.assertEqual(payload["runner"][spot_campaign.ENV_SOURCE_COMMIT], self.head)
@@ -438,12 +446,6 @@ class RunTests(CampaignCase):
         code, _ = run_quietly(spot_campaign.main, ["run", "thin"], self.runner_env())
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assertEqual(self.grid_calls, 0)
-
-    def test_run_collects_the_pdk_identity_record_requires(self):
-        self.assertEqual(
-            spot_campaign.PDK_PROVENANCE_KEYS,
-            tuple(self._fake_find_pdk("gf180mcuD").provenance()),
-        )
 
     def test_run_exits_nonzero_and_keeps_the_results_when_a_point_fails(self):
         self.fail_points = {GRID[-1]}
@@ -680,7 +682,7 @@ class RecordTests(CampaignCase):
         collected = self.finished()
         path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
         payload = json.loads(path.read_text())
-        for key in spot_campaign.PDK_PROVENANCE_KEYS:
+        for key in ("path", "variant", "discovered_via"):
             with self.subTest(key=key):
                 pdk = dict(payload["pdk"])
                 del pdk[key]
@@ -688,6 +690,32 @@ class RecordTests(CampaignCase):
                 code, out = self.record(collected)
                 self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
                 self.assert_nothing_written()
+
+    def test_record_refuses_a_null_pdk_path(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        payload["pdk"]["path"] = None
+        path.write_text(json.dumps(payload))
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("pdk.path must be a string", out)
+        self.assert_nothing_written()
+
+    def test_record_accepts_a_receipt_without_an_open_pdks_version(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        del payload["pdk"]["open_pdks_version"]
+        path.write_text(json.dumps(payload))
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        record = self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md"
+        self.assertIn("open_pdks `None`", record.read_text())
+        self.assertIsNone(self.envelope(record_id)["campaign"]["open_pdks_version"])
 
     def test_record_refuses_a_checkout_that_is_not_the_commit_that_ran(self):
         collected = self.finished()
