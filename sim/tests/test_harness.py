@@ -614,8 +614,9 @@ class MatrixConformanceSupplyRailTests(unittest.TestCase):
 
 
 class CliCoverageCheckTests(unittest.TestCase):
-    """The corner CLI checks matrix coverage once, before the grid runs, and
-    that one result is the record's ``matrix`` field (issue #594)."""
+    """The corner CLI checks matrix coverage once, before a recording run's
+    grid runs, and that one result is the record's ``matrix`` field (issue
+    #594); a ``--no-write`` debug run makes no coverage check (issue #685)."""
 
     REASON = "debugging one corner; not a full-matrix claim"
 
@@ -735,8 +736,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         tb = self._transient_tb()
         run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
-        [conformance] = run["conformance"]
-        self.assertFalse(conformance["full"])
+        self.assertEqual(run["conformance"], [])
         self.assertIsNone(run["record"])
         self.assertTrue(run["dispatched"])
         self.assertFalse(run["preflighted"])

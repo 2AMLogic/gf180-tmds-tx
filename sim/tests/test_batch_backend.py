@@ -44,6 +44,7 @@ from _harness_fixtures import (  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
+from harness import evidence_store as evidence_store_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -519,6 +520,94 @@ class BatchBackendTests(unittest.TestCase):
         local_request, _ = seen[1]
         self.assertEqual(local_request["backend"], "local")
         self.assertNotIn("stage_model_inputs", local_request["options"])
+
+
+class BatchCliEngineSummaryTests(unittest.TestCase):
+    """Issue #685: the corner CLI summarizes the batch workers' ngspice
+    versions for its record only.
+
+    Only the record's ``environment.ngspice`` reads that summary, so a
+    ``--no-write`` batch run makes none and a recording run makes one, after
+    the grid, from the versions the workers reported. The grid is real:
+    ``batch.run_grid`` submits each point of a six-point grid to the stub
+    ``klt``, whose reports state ``engine_version`` 46.
+    """
+
+    REASON = "six points to reach the record; not a full-matrix claim"
+
+    def setUp(self):
+        tmp = make_temp_dir(self)
+        modes = tmp / "modes.json"
+        modes.write_text("{}")
+        self.klt = tmp / "klt-stub"
+        self.klt.write_text(STUB.format(python=sys.executable, modes=str(modes)))
+        self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
+        self.scratch = tmp / "scratch"
+
+    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+        """The real CLI on ``tb``'s own directory: ``--backend batch`` on the
+        six-point ``--corners tt --temps 27`` grid (three supplies x two
+        rates), submitted point by point by the real ``batch.run_grid`` to
+        the stub ``klt``. The PDK lookup, the evidence preflight and store
+        and the record writers are stubbed, and the run's work and staging
+        directories sit inside this case's temporary directory. Returns the
+        exit code, captured output, the ``engine_summary`` spy, the record
+        handed to ``write_record`` (``None`` when none was), and whether the
+        evidence preflight and store ran."""
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "WORK_DIR", self.scratch / "work"),
+            mock.patch.object(evidence_store_mod, "STAGE_ROOT", self.scratch / "stage"),
+            mock.patch.object(batch_mod, "KLT", str(self.klt)),
+            mock.patch.object(
+                batch_mod, "engine_summary", wraps=batch_mod.engine_summary
+            ) as engines,
+            mock.patch.object(evidence_store_mod, "preflight") as preflight,
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m"}
+            ) as store,
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main(
+                [str(tb.directory), "--backend", "batch", "--corners", "tt", "--temps", "27"]
+                + list(extra)
+            )
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "engines": engines,
+            "record": write.call_args.args[0] if write.called else None,
+            "preflighted": preflight.called,
+            "stored": store.called,
+        }
+
+    def test_a_no_write_run_summarizes_no_worker_engine_versions(self):
+        run = self._cli(per_rate_testbench(self), "--no-write")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["engines"].call_count, 0)
+        self.assertIn("summary (6/6 points ok", run["out"])
+        self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+
+    def test_a_recording_run_summarizes_the_worker_versions_once_for_its_record(self):
+        run = self._cli(per_rate_testbench(self), "--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [call] = run["engines"].call_args_list
+        self.assertEqual([r.engine_version for r in call.args[0]], ["46"] * 6)
+        record = run["record"]
+        self.assertEqual(record["grid"]["points"], 6)
+        self.assertEqual(record["environment"]["backend"], "batch")
+        self.assertEqual(record["environment"]["ngspice"], "ngspice-46")
+        self.assertEqual(record["subset_reason"], self.REASON)
+        self.assertTrue(run["preflighted"])
+        self.assertTrue(run["stored"])
 
 
 class PerRateAnalysisSelectionTests(unittest.TestCase):
