@@ -2851,17 +2851,34 @@ class ConsoleGridLinesTests(unittest.TestCase):
 
 
 class SummarizeTests(unittest.TestCase):
-    """``summarize``: the one PVT summary behind the console lines, the
-    record's spread table and the grid-level spread checks. Issue #606: a
-    corner id is formatted for the two extrema of each measurement alone, so
-    these pin what that summary must keep -- the first sample on a tie, the
-    status and missing-measurement filters, the undefined spread at a zero
-    mean, and the field set a record publishes.
+    """The summary of the ``evaluate_results`` verdict: the one PVT summary
+    behind the console lines, the record's spread table and the grid-level
+    spread checks. The evaluator selects the grid's ``ok`` results once for
+    the summary, the limits and the count (issue #666), so each case here
+    reads the summary through it. Issue #606: a corner id is formatted for
+    the two extrema of each measurement alone, so these pin what that
+    summary must keep -- the first sample on a tie, the status and
+    missing-measurement filters, the undefined spread at a zero mean, and
+    the field set a record publishes.
     """
 
     @staticmethod
     def _ok(point, measurements):
         return runner_mod.PointResult(point=point, status="ok", measurements=measurements)
+
+    def _verdict(self, results, *names, checks=None) -> dict:
+        """The evaluator's verdict on a bench that measures each of
+        ``names`` from its own node and holds them to ``checks``."""
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": ["op"],
+                "measure": {name: f"v({name})" for name in names},
+                "checks": checks or {},
+            },
+        )
+        return report_mod.evaluate_results(tb, results, expected_points=len(results))
 
     def test_repeated_extrema_report_the_first_sample_at_each_tie(self):
         results = [
@@ -2871,7 +2888,7 @@ class SummarizeTests(unittest.TestCase):
             self._ok(make_point("tt", 27.0, 3.3), {"vout": 2.0}),
         ]
         self.assertEqual(
-            report_mod.summarize(results, ["vout"])["vout"],
+            self._verdict(results, "vout")["summary"]["vout"],
             {
                 "n": 4,
                 "min": 0.5,
@@ -2883,7 +2900,10 @@ class SummarizeTests(unittest.TestCase):
             },
         )
 
-    def test_an_errored_point_cannot_supply_an_extreme(self):
+    def test_an_unsuccessful_point_supplies_neither_an_extreme_nor_a_limit_reading(self):
+        """A failed and an errored point carry out-of-limit readings; only
+        the two ``ok`` points reach the summary, the limits and the count,
+        which agree on two."""
         results = [
             self._ok(make_point("tt", 27.0, 3.3), {"vout": 1.0}),
             runner_mod.PointResult(
@@ -2900,17 +2920,23 @@ class SummarizeTests(unittest.TestCase):
             ),
             self._ok(make_point("sf", 27.0, 3.3), {"vout": 3.0}),
         ]
+        verdict = self._verdict(results, "vout", checks={"vout": {"min": 0.0, "max": 5.0}})
         self.assertEqual(
-            report_mod.summarize(results, ["vout"])["vout"],
+            verdict["summary"],
             {
-                "n": 2,
-                "min": 1.0,
-                "min_at": "tt_27c_3.30v",
-                "max": 3.0,
-                "max_at": "sf_27c_3.30v",
-                "mean": 2.0,
-                "spread_pct": 100.0,
+                "vout": {
+                    "n": 2,
+                    "min": 1.0,
+                    "min_at": "tt_27c_3.30v",
+                    "max": 3.0,
+                    "max_at": "sf_27c_3.30v",
+                    "mean": 2.0,
+                    "spread_pct": 100.0,
+                },
             },
+        )
+        self.assertEqual(
+            (verdict["n_ok"], verdict["failures"], verdict["status"]), (2, [], "error")
         )
 
     def test_a_point_without_the_measurement_is_left_out_of_it_alone(self):
@@ -2920,7 +2946,7 @@ class SummarizeTests(unittest.TestCase):
             self._ok(make_point("ff", 125.0, 3.3), {"vout": 3.0}),
         ]
         self.assertEqual(
-            report_mod.summarize(results, ["vout", "ileak", "vdiff"]),
+            self._verdict(results, "vout", "ileak", "vdiff")["summary"],
             {
                 "vout": {
                     "n": 2,
@@ -2950,7 +2976,7 @@ class SummarizeTests(unittest.TestCase):
             self._ok(make_point("ff", 125.0, 3.3), {"vdiff": 1.0}),
         ]
         self.assertEqual(
-            report_mod.summarize(results, ["vdiff"])["vdiff"],
+            self._verdict(results, "vdiff")["summary"]["vdiff"],
             {
                 "n": 2,
                 "min": -1.0,
@@ -2983,9 +3009,9 @@ class SummarizeTests(unittest.TestCase):
                 return corner_id.__get__(point, owner)
 
         with mock.patch.object(corners_mod.PvtPoint, "corner_id", CountingCornerId()):
-            summary = report_mod.summarize(results, names)
+            summary = self._verdict(results, *names)["summary"]
 
-        self.assertEqual(summary, report_mod.summarize(results, names))
+        self.assertEqual(summary, self._verdict(results, *names)["summary"])
         self.assertEqual(
             [point.corner_id for point in formatted],
             ["tt_-40c_3.30v", "ss_125c_3.63v", "ss_125c_3.63v", "tt_-40c_3.30v"],
@@ -3010,16 +3036,26 @@ class ConsoleSummaryLinesTests(unittest.TestCase):
                 measurements={"vout": 2.5, "vdiff": 1.0, "ileak": 2.5e-6},
             ),
         ]
-        summary = report_mod.summarize(results, ["vout", "vdiff", "missing_meas", "ileak"])
-        failures = report_mod.evaluate_checks(
+        tb = load_testbench(
+            self,
             {
-                "vout": {"min": 1.0, "max": 2.0, "max_spread_pct": 50.0},
-                "vdiff": {"min_spread_pct": 5.0},
-                "missing_meas": {"max_spread_pct": 10.0},
+                "netlist": "frag.spice",
+                "analyses": ["op"],
+                "measure": {
+                    "vout": "v(out)",
+                    "vdiff": "v(diff)",
+                    "missing_meas": "v(missing)",
+                    "ileak": "v(ileak)",
+                },
+                "checks": {
+                    "vout": {"min": 1.0, "max": 2.0, "max_spread_pct": 50.0},
+                    "vdiff": {"min_spread_pct": 5.0},
+                    "missing_meas": {"max_spread_pct": 10.0},
+                },
             },
-            results,
-            summary,
         )
+        verdict = report_mod.evaluate_results(tb, results, expected_points=len(results))
+        summary, failures = verdict["summary"], verdict["failures"]
 
         expected_body = [
             f"  {'vout':<16}{'0.5':>16}{'2.5':>16}{'1.5':>16}{'133.333':>12}",
@@ -3141,7 +3177,20 @@ class EvaluateResultsTests(unittest.TestCase):
         self.assertEqual(verdict["status"], "pass")
         self.assertEqual(verdict["n_ok"], 3)
         self.assertEqual(verdict["failures"], [])
-        self.assertEqual(verdict["summary"], report_mod.summarize(results, list(tb.measure)))
+        self.assertEqual(
+            verdict["summary"],
+            {
+                "vout": {
+                    "n": 3,
+                    "min": 1.0,
+                    "min_at": "tt_-40c_3.30v",
+                    "max": 1.0,
+                    "max_at": "tt_-40c_3.30v",
+                    "mean": 1.0,
+                    "spread_pct": 0.0,
+                },
+            },
+        )
 
     def test_a_violated_check_fails_a_complete_grid(self):
         tb = self._tb()
@@ -3150,12 +3199,23 @@ class EvaluateResultsTests(unittest.TestCase):
         self.assertEqual(verdict["status"], "fail")
         self.assertEqual(verdict["n_ok"], 3)
         self.assertEqual(
-            [(f["kind"], f["at"]) for f in verdict["failures"]],
-            [("max", "tt_-40c_3.30v"), ("max_spread_pct", "grid")],
-        )
-        self.assertEqual(
             verdict["failures"],
-            report_mod.evaluate_checks(tb.checks, results, verdict["summary"]),
+            [
+                {
+                    "measurement": "vout",
+                    "kind": "max",
+                    "limit": 2,
+                    "value": 3.0,
+                    "at": "tt_-40c_3.30v",
+                },
+                {
+                    "measurement": "vout",
+                    "kind": "max_spread_pct",
+                    "limit": 10.0,
+                    "value": 120.0,
+                    "at": "grid",
+                },
+            ],
         )
 
     def test_an_incomplete_grid_is_an_error_even_when_a_check_fails(self):
