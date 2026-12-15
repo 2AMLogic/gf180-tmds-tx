@@ -102,6 +102,21 @@ def _job_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith("  - batch job ")]
 
 
+@contextlib.contextmanager
+def parsed_lists():
+    """Collect the analysis lists ``batch._parse_analysis`` is given inside
+    the block, in call order."""
+    seen = []
+    parse = batch_mod._parse_analysis
+
+    def spy(bench, analyses):
+        seen.append(analyses)
+        return parse(bench, analyses)
+
+    with mock.patch.object(batch_mod, "_parse_analysis", spy):
+        yield seen
+
+
 class BatchBackendTests(unittest.TestCase):
     def setUp(self):
         self.tmp = make_temp_dir(self)
@@ -499,10 +514,13 @@ class PerRateAnalysisSelectionTests(unittest.TestCase):
     def test_preflight_accepts_per_rate_windows_across_the_grid(self):
         # One analysis per request still holds when different rates map to
         # different windows, as long as every line agrees on its kind.
-        kinds = batch_mod._preflight_kinds(
+        prepared = batch_mod._preflight(
             self.tb, [make_point(rate_mbps=742.5), make_point(rate_mbps=270.0)]
         )
-        self.assertEqual(kinds, {"tran"})
+        self.assertEqual(
+            dict(prepared.analyses),
+            {742.5: ("tran", "2e-12 5e-9"), 270.0: ("tran", "2e-12 20e-9")},
+        )
 
 
 class DryRunPreflightTests(unittest.TestCase):
@@ -586,6 +604,15 @@ class GridPreflightParseTests(unittest.TestCase):
     ``SLOW_TRAN_LINE`` is a second per-rate window, valid for 270.0 Mbps and
     distinct from the default line, so the parser's inputs tell the three
     rates apart.
+
+    Issue #665 keeps what those parses produced. The preflight used to reduce
+    them to a kind set and drop the arguments, and the point request builder
+    parsed its rate's line again: 93 parses for the 90-point eye-mask grid,
+    in each path. It now returns each rate's ``(kind, args)`` keyed by the
+    rate that selects it, beside the shared measurements, and the grid paths
+    hand every point its rate's entry. The default is still parsed once, for
+    validation; only a rate's own parse is handed out, and a rateless
+    point's rate ``None`` is the rate that selects the default line.
     """
 
     SLOW_TRAN_LINE = "tran 2e-12 20e-9 0 40e-12"
@@ -595,14 +622,7 @@ class GridPreflightParseTests(unittest.TestCase):
     ) -> list[tuple[str, ...]]:
         """Run the preflight on ``points``; the analysis lists the parser
         was given, in call order."""
-        seen = []
-        parse = batch_mod._parse_analysis
-
-        def spy(bench, analyses):
-            seen.append(analyses)
-            return parse(bench, analyses)
-
-        with mock.patch.object(batch_mod, "_parse_analysis", spy):
+        with parsed_lists() as seen:
             batch_mod._preflight(tb, points)
         return seen
 
@@ -628,6 +648,28 @@ class GridPreflightParseTests(unittest.TestCase):
             [tb.analyses, (SHORT_TRAN_LINE,), tb.analyses, (self.SLOW_TRAN_LINE,)],
         )
 
+    def test_each_rate_is_handed_the_analysis_its_own_line_parsed_to(self):
+        tb = per_rate_testbench(
+            self, analyses_by_rate={"742.5": SHORT_TRAN_LINE, "270.0": self.SLOW_TRAN_LINE}
+        )
+        grid = [
+            make_point(temp_c=temp, rate_mbps=rate)
+            for temp in (-40.0, 27.0)
+            for rate in (742.5, None, 270.0, 742.5)
+        ]
+        prepared = batch_mod._preflight(tb, grid)
+        # Keyed by the rate alone, in first-seen order; the rateless points
+        # take the default line's parse.
+        self.assertEqual(
+            dict(prepared.analyses),
+            {
+                742.5: ("tran", "2e-12 5e-9"),
+                None: ("tran", "2e-12 20e-9"),
+                270.0: ("tran", "2e-12 20e-9 0 40e-12"),
+            },
+        )
+        self.assertEqual(list(prepared.analyses), [742.5, None, 270.0])
+
     def test_committed_eye_mask_grid_parses_the_default_and_each_rate(self):
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
         grid = _bench_grid(tb)
@@ -636,11 +678,25 @@ class GridPreflightParseTests(unittest.TestCase):
         self.assertEqual(
             self.parsed(tb, grid), [tb.analyses] + [tb.analyses_for_rate(r) for r in rates]
         )
+        self.assertEqual(
+            dict(batch_mod._preflight(tb, grid).analyses),
+            {
+                742.5: ("tran", "20e-12 205e-9 0 40e-12"),
+                270.0: ("tran", "20e-12 560e-9 0 40e-12"),
+            },
+        )
 
     def test_empty_grid_parses_the_default_once(self):
-        tb = per_rate_testbench(self)
+        tb = per_rate_testbench(self, measure={"x": "TRIG v(x) val=1 rise=1"})
         self.assertEqual(self.parsed(tb, []), [tb.analyses])
-        self.assertEqual(batch_mod._preflight_kinds(tb, []), {"tran"})
+        prepared = batch_mod._preflight(tb, [])
+        # No rate to hand an analysis to, but the rendering is still validated
+        # for the default's kind.
+        self.assertEqual(dict(prepared.analyses), {})
+        self.assertEqual(
+            prepared.measurements,
+            ({"name": "x", "spice": ".meas tran x TRIG v(x) val=1 rise=1"},),
+        )
 
     def test_selected_mixed_kind_override_is_refused_by_preview_and_submission(self):
         tb = self.mixed_kind_tb()
@@ -660,21 +716,28 @@ class GridPreflightParseTests(unittest.TestCase):
         grid = [make_point(temp_c=temp, rate_mbps=270.0) for temp in (-40.0, 27.0, 125.0)]
         grid.append(make_point())
         self.assertEqual(self.parsed(tb, grid), [tb.analyses] * 3)
-        self.assertEqual(batch_mod._preflight_kinds(tb, grid), {"tran"})
+        # The ``op`` override at 742.5 is never parsed, so it is not prepared.
+        prepared = batch_mod._preflight(tb, grid)
+        self.assertEqual(
+            dict(prepared.analyses),
+            {270.0: ("tran", "2e-12 20e-9"), None: ("tran", "2e-12 20e-9")},
+        )
 
 
 class GridMeasurementReuseTests(unittest.TestCase):
     """Issue #610: a batch grid renders its measurements once, in the grid
-    preflight, and every point request takes that rendering.
+    preflight, and every point request takes that rendering. Issue #665: the
+    same for the analysis the preflight parsed -- every point request takes
+    its rate's ``(kind, args)`` instead of parsing the line again.
 
     The preview and the submission each refuse a grid whose analyses
     disagree on their kind, so the one rendering the preflight validated
-    serves every point, while each request still selects its own analysis
-    arguments (a per-rate ``.tran`` window) from its point. The preflight
-    used to discard its rendering and every point re-validated and re-built
-    the same list: 91 renders for the 90-point eye-mask grid, in each path.
-    A standalone point request, handed no prepared rendering, still renders
-    and validates its own.
+    serves every point, and each rate's parsed analysis is the one the
+    preflight validated, while each request still carries its own rate's
+    analysis arguments (a per-rate ``.tran`` window). The preflight used to
+    discard both and every point derived them again: 91 renders and 93
+    parses for the 90-point eye-mask grid, in each path. A standalone point
+    request, handed no prepared input, still renders and parses its own.
     """
 
     def setUp(self):
@@ -739,28 +802,40 @@ class GridMeasurementReuseTests(unittest.TestCase):
             for p in self.grid
         }
 
-    def test_preview_renders_once_and_prints_each_standalone_request(self):
+    def test_preview_prepares_once_and_prints_each_standalone_request(self):
         self.assertEqual(self.rates, [742.5, 270.0])
         expected = self.standalone_requests()
-        with self.rendered_kinds() as seen:
+        with self.rendered_kinds() as seen, parsed_lists() as parsed:
             text = batch_mod.dry_run_text(
                 self.tb, fake_pdk(), self.grid, stage_model_inputs=True
             )
         self.assertEqual(seen, ["tran"])
+        # The preflight's default and two rates; the 90 points parse nothing
+        # themselves (93 before), and each still prints its rate's window.
+        self.assertEqual(
+            parsed, [self.tb.analyses] + [self.tb.analyses_for_rate(r) for r in self.rates]
+        )
         self.assertEqual(
             text, "".join(f"# point {cid}\n{body}\n" for cid, body in expected.items())
         )
 
-    def test_submission_renders_once_and_writes_each_standalone_request(self):
+    def test_submission_prepares_once_and_writes_each_standalone_request(self):
         self.assertEqual(self.rates, [742.5, 270.0])
         expected = self.standalone_requests()
         workdir = make_temp_dir(self) / "work"
-        with self.stubbed_submit() as submitted, self.rendered_kinds() as seen:
+        with (
+            self.stubbed_submit() as submitted,
+            self.rendered_kinds() as seen,
+            parsed_lists() as parsed,
+        ):
             results = batch_mod.run_grid(
                 self.tb, fake_pdk(), self.grid, workdir,
                 jobs=2, klt="/fake/klt", stage_model_inputs=True,
             )
         self.assertEqual(seen, ["tran"])
+        self.assertEqual(
+            parsed, [self.tb.analyses] + [self.tb.analyses_for_rate(r) for r in self.rates]
+        )
         self.assertEqual([r.status for r in results], ["ok"] * len(self.grid))
         self.assertEqual(len(submitted), len(self.grid))
         on_disk = {
@@ -769,35 +844,71 @@ class GridMeasurementReuseTests(unittest.TestCase):
         }
         self.assertEqual(on_disk, {cid: body + "\n" for cid, body in expected.items()})
 
-    def test_shared_measurements_leave_each_rate_its_own_analysis(self):
+    def test_shared_inputs_leave_each_rate_its_own_analysis(self):
         tb = per_rate_testbench(self)
         fast, slow = make_point(rate_mbps=742.5), make_point(rate_mbps=270.0)
         prepared = batch_mod._preflight(tb, [fast, slow])
         requests = [
-            batch_mod.build_request(tb, fake_pdk(), p, "b.spice", measurements=prepared)
+            batch_mod.build_request(
+                tb, fake_pdk(), p, "b.spice",
+                measurements=prepared.measurements, analysis=prepared.analyses[p.rate_mbps],
+            )
             for p in (fast, slow)
         ]
         self.assertEqual(
             [r["analysis"]["args"] for r in requests], ["2e-12 5e-9", "2e-12 20e-9"]
         )
-        self.assertEqual(prepared, tuple(batch_mod._measurements(tb, "tran")))
-        self.assertEqual([r["measurements"] for r in requests], [list(prepared)] * 2)
+        self.assertEqual(
+            dict(prepared.analyses),
+            {742.5: ("tran", "2e-12 5e-9"), 270.0: ("tran", "2e-12 20e-9")},
+        )
+        self.assertEqual(prepared.measurements, tuple(batch_mod._measurements(tb, "tran")))
+        self.assertEqual([r["measurements"] for r in requests], [list(prepared.measurements)] * 2)
 
-    def test_prepared_measurements_are_read_only_and_copied_per_request(self):
+    def test_rateless_and_unmapped_rates_take_the_default_through_the_grid(self):
+        # A rate with no override and a rateless point both select the default
+        # line; through the grid path that is still what their requests carry.
+        tb = per_rate_testbench(self)
+        rates = (742.5, None, 270.0, 135.0)
+        grid = [
+            make_point(temp_c=temp, rate_mbps=rate)
+            for temp in (-40.0, 27.0)
+            for rate in rates + rates[:1]
+        ]
+        with parsed_lists() as parsed:
+            text = batch_mod.dry_run_text(tb, fake_pdk(), grid)
+        self.assertEqual(parsed, [tb.analyses] + [tb.analyses_for_rate(r) for r in rates])
+        chunks = text.split("# point ")[1:]
+        self.assertEqual(len(chunks), len(grid))
+        for point, chunk in zip(grid, chunks):
+            standalone = batch_mod.build_request(
+                tb, fake_pdk(), point, f"{point.corner_id}.body.spice"
+            )
+            self.assertEqual(json.loads(chunk.split("\n", 1)[1]), standalone)
+
+    def test_prepared_inputs_are_read_only_and_local_to_one_grid(self):
         preflight = batch_mod._preflight
         build_request = batch_mod.build_request
         prepared = before_workers = None
         requests = []
+        handed = []
 
         def capture_preflight(tb, points):
             nonlocal prepared, before_workers
             prepared = preflight(tb, points)
-            before_workers = copy.deepcopy(prepared)
+            before_workers = (copy.deepcopy(prepared.measurements), dict(prepared.analyses))
             return prepared
 
-        def capture_request(*args, measurements, **kwargs):
-            self.assertIs(measurements, prepared)
-            request = build_request(*args, measurements=measurements, **kwargs)
+        def capture_request(
+            tb, pdk, point, netlist_name, *args, measurements, analysis, **kwargs
+        ):
+            self.assertIs(measurements, prepared.measurements)
+            self.assertIs(analysis, prepared.analyses[point.rate_mbps])
+            handed.append(analysis)
+            request = build_request(
+                tb, pdk, point, netlist_name, *args,
+                measurements=measurements, analysis=analysis, **kwargs,
+            )
             requests.append(request)
             return request
 
@@ -809,10 +920,24 @@ class GridMeasurementReuseTests(unittest.TestCase):
             batch_mod.run_grid(
                 self.tb, fake_pdk(), self.grid, make_temp_dir(self) / "work", klt="/fake/klt"
             )
-        self.assertIsInstance(prepared, tuple)
-        self.assertEqual(prepared, before_workers)
+        self.assertEqual((prepared.measurements, dict(prepared.analyses)), before_workers)
         self.assertEqual(len(requests), len(self.grid))
         self.assertEqual(len({id(r["measurements"]) for r in requests}), len(requests))
+        # Two rates, so two prepared analyses -- the preflight's own objects,
+        # one per rate, not a parse per point.
+        self.assertEqual(len({id(a) for a in handed}), len(self.rates))
+        self.assertEqual(set(map(id, handed)), {id(a) for a in prepared.analyses.values()})
+        # And nothing a worker could rebind: a frozen result, a tuple
+        # rendering and a read-only rate map.
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            prepared.measurements = ()
+        with self.assertRaises(TypeError):
+            prepared.analyses[742.5] = ("op", "")
+        # Built per grid, never cached: the next grid gets its own.
+        other = batch_mod._preflight(self.tb, [make_point(rate_mbps=270.0)])
+        self.assertIsNot(other, prepared)
+        self.assertEqual(dict(other.analyses), {270.0: ("tran", "20e-12 560e-9 0 40e-12")})
+        self.assertEqual((prepared.measurements, dict(prepared.analyses)), before_workers)
 
     def test_standalone_point_submission_renders_its_own_measurements(self):
         point = self.grid[1]
@@ -827,6 +952,24 @@ class GridMeasurementReuseTests(unittest.TestCase):
             (workdir / f"{point.corner_id}.request.json").read_text(),
             self.standalone_requests()[point.corner_id] + "\n",
         )
+
+    def test_standalone_point_request_still_parses_its_own_analysis(self):
+        point = self.grid[1]
+        line = self.tb.analyses_for_rate(point.rate_mbps)
+        with self.stubbed_submit(), parsed_lists() as parsed:
+            batch_mod.build_request(self.tb, fake_pdk(), point, "b.spice")
+            result = batch_mod.run_point(
+                self.tb, fake_pdk(), point, make_temp_dir(self), klt="/fake/klt"
+            )
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(parsed, [line, line])
+        # Which still refuses a default of two lines, as the preflight does.
+        two_lines = per_rate_testbench(self, analyses=[DEFAULT_TRAN_LINE, "op"])
+        with parsed_lists() as parsed, self.assertRaisesRegex(
+            batch_mod.BatchError, "exactly one analysis"
+        ):
+            batch_mod.build_request(two_lines, fake_pdk(), make_point(), "b.spice")
+        self.assertEqual(parsed, [two_lines.analyses])
 
     def test_standalone_point_request_still_validates_its_measurements(self):
         tb = dataclasses.replace(per_rate_testbench(self), measure={"9bad": "v(x)"})
@@ -1233,6 +1376,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         callbacks = []
         seen_calls = []
         seen_measurements = []
+        seen_analyses = []
 
         def on_result(result):
             callbacks.append(result)
@@ -1241,10 +1385,11 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
 
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
-            stage_model_inputs=False, measurements=None,
+            stage_model_inputs=False, measurements=None, analysis=None,
         ):
             seen_calls.append((point.corner_id, timeout_s, log_dir, klt, stage_model_inputs))
             seen_measurements.append(measurements)
+            seen_analyses.append(analysis)
             if point.corner_id == self.points[0].corner_id:
                 self.assertTrue(second_reported.wait(timeout=10))
                 return runner_mod.PointResult(point=point, status="ok")
@@ -1282,9 +1427,14 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         )
         prepared = batch_mod._preflight(self.tb, self.points)
         first, *rest = seen_measurements
-        self.assertEqual(first, prepared)
+        self.assertEqual(first, prepared.measurements)
         for measurements in rest:
             self.assertIs(measurements, first)
+        # Both points are handed the one analysis parsed for their rate, not
+        # a parse each.
+        self.assertEqual(seen_analyses, [("ac", "lin 1 100meg 100meg")] * len(self.points))
+        for analysis in seen_analyses[1:]:
+            self.assertIs(analysis, seen_analyses[0])
 
     def test_worker_cap_and_serial_modes_preserve_batch_contract(self):
         seen_jobs = []
@@ -1296,7 +1446,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
 
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
-            stage_model_inputs=False, measurements=None,
+            stage_model_inputs=False, measurements=None, analysis=None,
         ):
             return runner_mod.PointResult(point=point, status="ok")
 
