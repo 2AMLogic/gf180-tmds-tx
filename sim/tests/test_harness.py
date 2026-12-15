@@ -2273,6 +2273,20 @@ class LocalPointResultTests(unittest.TestCase):
             message="",
         )
 
+    def test_a_measurement_after_a_bare_form_feed_is_still_parsed(self):
+        # The measurement reader keeps ``splitlines()`` semantics, like the
+        # diagnostic reader below: it separates on more than ``\n``, so this
+        # measurement is found after a form feed with no newline before it.
+        self._assert_result(
+            self._replay(
+                stdout="m_vout = 6.9043645202e-01\x0cm_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+            ),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
     def test_partial_measurements_with_a_diagnostic_quote_its_first_line(self):
         self._assert_result(
             self._replay(
