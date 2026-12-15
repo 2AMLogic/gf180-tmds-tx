@@ -372,12 +372,12 @@ def _compose_body(
     the single DUT include, the shared wrapper, the inlined bench fragment.
 
     ``dut_rel`` is the include spelling the caller derived once per
-    generation. ``fragment`` is the bench's netlist text, read once per bench
-    by the caller so every supply/rate point of a bench is assembled from the
-    same stimulus text. ``corners`` is the bench's process-corner list,
-    resolved once per bench by the caller: the header states its length,
-    which is therefore the length of the very list the companion request
-    serializes.
+    generation. ``fragment`` is the bench's netlist text as the shared
+    loader validated it, handed down by the caller so every supply/rate
+    point of a bench is assembled from the same stimulus text. ``corners``
+    is the bench's process-corner list, resolved once per bench by the
+    caller: the header states its length, which is therefore the length of
+    the very list the companion request serializes.
     """
     point = PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=vdd, rate_mbps=rate)
     lines = [
@@ -482,6 +482,12 @@ def generate_all() -> dict[Path, str]:
     the supply/rate loop: every body carries the one include spelling derived
     from them, and the structural checker compares each body's own include
     target against that same resolved DUT.
+
+    Each bench's fragment is the text the shared loader validated
+    (``Testbench.netlist_text``), never read again here: the body contract
+    checked below covers the DUT include and pin order only, so an edit that
+    lands after the loader's read -- an appended ``.end`` the loader would
+    have rejected -- must not be able to reach a body (issue #689).
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -501,7 +507,7 @@ def generate_all() -> dict[Path, str]:
         if not tb.rates_mbps:
             raise SystemExit(f"{slug}: pex requests require a rate axis")
         measurements = _translate_measurements(tb)
-        fragment = tb.netlist.read_text()
+        fragment = tb.netlist_text
         corners = resolve_corners(list(tb.corners))
         envelopes = {
             rate: _build_request(tb, rate, corners, measurements)

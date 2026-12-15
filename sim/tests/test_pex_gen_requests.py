@@ -532,16 +532,24 @@ class SharedBuilderTests(unittest.TestCase):
 
 
 class FragmentReadTests(unittest.TestCase):
-    """Issue #587: a bench's netlist fragment is read once per bench, before
-    the supply/rate loop, and that text is handed to the renderer.
+    """Issue #587 / issue #689: a bench's netlist fragment is read once per
+    bench -- by the shared loader, which validates it -- and that validated
+    text is what every supply/rate point is rendered from.
 
     The renderer used to open and trim ``tb.netlist`` for every point, so an
     edit to the fragment during generation could leave two points of one
-    bench with different stimulus text inlined. Every point of a bench is now
-    assembled from one read: with the shared loader's validation read, that
-    is two reads per bench where there were seven."""
+    bench with different stimulus text inlined (#587 made that one rendering
+    read beside the loader's validation read, two per bench where there were
+    seven). The generator then re-read the fragment after the loader had
+    validated it, and its structural checks cover only the DUT include and
+    pin order, so an edit landing between those two reads -- an appended
+    ``.end`` -- reached every body unchecked. The loader now keeps the text
+    it validated (``Testbench.netlist_text``) and the generator renders
+    that: one read per bench, the loader's."""
 
-    def test_fragment_read_once_per_bench_besides_loader(self):
+    EYE = "cml-driver-eye"
+
+    def test_fragment_read_once_per_bench(self):
         reads: list[Path] = []
         real_read_text = Path.read_text
 
@@ -555,10 +563,61 @@ class FragmentReadTests(unittest.TestCase):
         for slug in gen.BENCHES:
             with self.subTest(slug=slug):
                 fragment = tb_mod.load(SIM_DIR / slug).netlist
-                # One read is the shared loader's validation
-                # (harness.testbench.validate_netlist), the other is the
-                # generator's single rendering read.
-                self.assertEqual(reads.count(fragment), 2)
+                # The shared loader's validation read
+                # (harness.testbench.validate_netlist) is the only one: the
+                # generator renders the text that read validated.
+                self.assertEqual(reads.count(fragment), 1)
+
+    def test_bodies_carry_the_validated_text_not_a_later_read(self):
+        """Issue #689: a forbidden directive a later read of a fragment would
+        return -- an edit landing after the loader's validation read -- never
+        reaches a body. Every read of a fragment beyond the first returns the
+        fragment with ``.end`` appended, text the loader would reject but the
+        generator's structural checks would accept, and every generated file
+        must still be the committed one, byte for byte."""
+        fragments = {tb_mod.load(SIM_DIR / slug).netlist for slug in gen.BENCHES}
+        validated_reads: list[Path] = []
+        real_read_text = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            text = real_read_text(self, *args, **kwargs)
+            if self in fragments:
+                if self in validated_reads:
+                    return text + "\n.end\n"
+                validated_reads.append(self)
+            return text
+
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text):
+            files = gen.generate_all()
+        self.assertCountEqual(validated_reads, fragments)
+        self.assertEqual(len([path for path in files if path.suffix == ".spice"]), 12)
+        for path, text in files.items():
+            injected = [
+                line.strip()
+                for line in text.splitlines()
+                if line.strip().lower() == ".end"
+            ]
+            self.assertEqual(
+                injected, [], f"{path.name} carries a directive the loader never saw"
+            )
+            self.assertEqual(path.read_text(), text, path.name)
+
+    def test_forbidden_directive_in_the_validated_read_is_rejected(self):
+        """The loader's check still governs the one read the generator
+        renders: a fragment that carries ``.end`` when it is read is refused
+        by the loader's own diagnostic -- fragment, line and directive --
+        before any body is composed."""
+        bench_dir = make_temp_dir(self) / self.EYE
+        shutil.copytree(SIM_DIR / self.EYE / "testbench", bench_dir / "testbench")
+        fragment = tb_mod.load(bench_dir).netlist
+        fragment.write_text(fragment.read_text() + "\n.end\n")
+        lineno = len(fragment.read_text().splitlines())
+        with mock.patch.multiple(gen, BENCHES=(self.EYE,), SIM_DIR=bench_dir.parent):
+            with self.assertRaises(ValueError) as ctx:
+                gen.generate_all()
+        self.assertIn(str(fragment), str(ctx.exception))
+        self.assertIn("netlist fragments must not contain", str(ctx.exception))
+        self.assertIn(f"line {lineno}: .end", str(ctx.exception))
 
     def test_renderer_inlines_the_text_it_is_given(self):
         """``_compose_body`` assembles from the text its caller passed and
