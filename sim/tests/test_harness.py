@@ -56,6 +56,16 @@ from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
 
+@contextlib.contextmanager
+def counted_preparations():
+    """Count the control-command preparations ``runner`` makes inside the
+    block: one per nonempty grid, one per standalone call (issue #656)."""
+    with mock.patch.object(
+        runner_mod, "_control_commands", wraps=runner_mod._control_commands
+    ) as prepared:
+        yield prepared
+
+
 class CornerIdRateAxisTests(unittest.TestCase):
     def test_corner_id_without_rate_matches_unadapted_grammar(self):
         corner = corners_mod.CORNERS["tt"]
@@ -2211,6 +2221,143 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                     on_result=None,
                 )
                 self.assertEqual(results, [])
+
+    def test_empty_grid_prepares_no_commands(self):
+        def fake_run(cmd, **kwargs):
+            self.fail(f"ngspice launched for an empty grid: {cmd}")
+
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs), counted_preparations() as prepared:
+                results = self._run(
+                    make_temp_dir(self),
+                    points=[],
+                    jobs=jobs,
+                    fake_run=fake_run,
+                    on_result=None,
+                )
+                self.assertEqual(results, [])
+                self.assertEqual(prepared.call_count, 0)
+
+
+class LocalGridCommandPreparationTests(unittest.TestCase):
+    """Issue #656: the local ``run_grid`` prepares the ``.control`` commands
+    that depend on the testbench alone -- the ``save`` line naming the
+    vectors ``tb.measure`` reads, then every ``meas``/``let`` declaration
+    followed by every ``print`` it needs -- once per grid, and every point's
+    deck takes that preparation. Each deck still selects its own analysis
+    lines by its rate, between the two shared sections. The grid used to
+    scan and classify the same expressions for every point it composed a
+    deck for: 5,040 classifications for the 90-point eye-realmux grid.
+    ``compose_deck`` and ``run_point`` called standalone, handed no
+    preparation, still make their own.
+
+    No PDK, no ngspice: the subprocess is a stub answering every point with
+    a complete transcript, and each deck it was handed is compared with what
+    standalone ``compose_deck`` renders for the same point.
+    """
+
+    RAW_TRISE = "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"
+
+    def setUp(self):
+        # Raw and vector entries interleaved, so the shared section carries
+        # a `meas`, `let`s and their `print`s and the save line several
+        # vectors; the two rates map to different `.tran` windows, so the
+        # analysis between the shared sections differs per point.
+        self.tb = per_rate_testbench(
+            self,
+            measure={
+                "trise": self.RAW_TRISE,
+                "swing": "vecmax(v(outp))-vecmin(v(outn))",
+                "icc": "i(vsens)",
+            },
+        )
+        self.points = [
+            make_point(rate_mbps=742.5, temp_c=-40.0),
+            make_point(rate_mbps=270.0, temp_c=125.0),
+        ]
+
+    @contextlib.contextmanager
+    def stubbed_ngspice(self):
+        """Replace ngspice with a stub answering every point with a complete
+        transcript for the ``setUp`` bench."""
+
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    "m_trise  = 8.00000e-10 targ=1.00000e-09 trig=2.00000e-10\n"
+                    "m_swing = 6.9043645202e-01\n"
+                    "m_icc = -1.2345678901e-03\n"
+                ),
+                stderr="",
+            )
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            yield
+
+    def standalone_decks(self) -> dict[str, str]:
+        """Each point's deck as standalone ``compose_deck`` renders it: the
+        reference the grid's own decks must reproduce, byte for byte."""
+        return {
+            p.corner_id: runner_mod.compose_deck(self.tb, fake_pdk(), p)
+            for p in self.points
+        }
+
+    def test_grid_prepares_once_and_each_deck_matches_standalone_composition(self):
+        expected = self.standalone_decks()
+        fast, slow = (p.corner_id for p in self.points)
+        self.assertIn(f"  {SHORT_TRAN_LINE}", expected[fast].splitlines())
+        self.assertIn(f"  {DEFAULT_TRAN_LINE}", expected[slow].splitlines())
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                workdir = make_temp_dir(self)
+                with self.stubbed_ngspice(), counted_preparations() as prepared:
+                    results = runner_mod.run_grid(
+                        self.tb, fake_pdk(), self.points, workdir, jobs=jobs
+                    )
+                self.assertEqual(prepared.call_count, 1)
+                self.assertEqual([r.status for r in results], ["ok", "ok"])
+                self.assertEqual(
+                    {
+                        p.corner_id: (workdir / f"{p.corner_id}.spice").read_text()
+                        for p in self.points
+                    },
+                    expected,
+                )
+
+    def test_grid_classifies_each_expression_once_across_all_its_points(self):
+        with self.stubbed_ngspice(), mock.patch.object(
+            runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
+        ) as classify:
+            runner_mod.run_grid(
+                self.tb, fake_pdk(), self.points, make_temp_dir(self), jobs=2
+            )
+        self.assertEqual(
+            classify.call_args_list,
+            [mock.call(expr) for expr in self.tb.measure.values()],
+        )
+
+    def test_standalone_point_and_composer_prepare_their_own_commands(self):
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_preparations() as prepared:
+            runner_mod.run_point(self.tb, fake_pdk(), point, workdir)
+            deck = runner_mod.compose_deck(self.tb, fake_pdk(), point)
+        self.assertEqual(prepared.call_count, 2)
+        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+
+    def test_prepared_commands_are_immutable_and_reproduce_the_standalone_decks(self):
+        prepared = runner_mod._control_commands(self.tb)
+        self.assertIsInstance(prepared.save, tuple)
+        self.assertIsInstance(prepared.measure, tuple)
+        expected = self.standalone_decks()
+        for point in self.points:
+            with self.subTest(rate_mbps=point.rate_mbps):
+                self.assertEqual(
+                    runner_mod.compose_deck(self.tb, fake_pdk(), point, prepared),
+                    expected[point.corner_id],
+                )
 
 
 class SharedGridWorkerLoopTests(unittest.TestCase):
