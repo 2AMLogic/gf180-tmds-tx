@@ -335,8 +335,10 @@ def run(args: argparse.Namespace) -> int:
     # Sample git state *before* the run: the record must describe the tree
     # the netlist was generated from. (Raw per-corner logs are staged under
     # the git-ignored scratch root and stored via the artifact broker, so
-    # the run itself never dirties the tracked tree.)
-    git = report.git_provenance(REPO_ROOT)
+    # the run itself never dirties the tracked tree.) A ``--no-write`` run
+    # builds no record, so it takes only the commit identity its record id
+    # and work directory need, and skips the working-tree scan.
+    git = report.git_identity(REPO_ROOT) if args.no_write else report.git_provenance(REPO_ROOT)
     record_id = report.allocate_record_id(REPO_ROOT, records_dir, started, git=git)
     workdir = WORK_DIR / tb.experiment / record_id
     log_dir = None if args.no_write else evidence_store.stage_dir(tb.experiment, record_id)
