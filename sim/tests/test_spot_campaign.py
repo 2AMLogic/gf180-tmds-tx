@@ -13,6 +13,7 @@ hands back.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -772,6 +773,55 @@ class RecordTests(CampaignCase):
         code, _ = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assert_nothing_written()
+
+    def test_record_and_snapshot_cite_the_inputs_the_receipt_check_read(self):
+        """Issue #654: the recorder captures the fragment and the DUT once, to
+        check them against the receipt; the Markdown cites that capture's
+        digests and the snapshot freezes its text. A source replaced on disk
+        after the check -- here while the artifact store is probed -- reaches
+        neither output."""
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        (bench / "frag.spice").write_text("* fragment as captured\nV1 in 0 DC 1\n")
+        (bench / "dut.spice").write_text(".subckt dut\n* as captured\n.ends\n")
+        manifest = json.loads((bench / "tb.json").read_text())
+        (bench / "tb.json").write_text(json.dumps({**manifest, "dut": "dut.spice"}))
+        collected = self.finished()
+        sources = {
+            bench / name: (bench / name).read_bytes() for name in ("frag.spice", "dut.spice")
+        }
+        receipt = json.loads(
+            (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
+        )["testbench"]
+        self.assertEqual(
+            [receipt["netlist_sha256"], receipt["dut_sha256"]],
+            [hashlib.sha256(data).hexdigest() for data in sources.values()],
+        )
+        real_preflight = evidence_store.preflight
+
+        def preflight(*args, **kwargs):
+            real_preflight(*args, **kwargs)
+            for path, data in sources.items():
+                path.write_bytes(data.replace(b"as captured", b"REPLACED"))
+
+        with patch.object(evidence_store, "preflight", side_effect=preflight):
+            code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+        record_id = self.record_id()
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(f"- Testbench netlist sha256: `{receipt['netlist_sha256']}`", text)
+        self.assertIn(f"sha256 `{receipt['dut_sha256']}`", text)
+        snapshot = self.root / "sim" / EXPERIMENT / "netlist-snapshots" / f"{record_id}.spice"
+        frozen = snapshot.read_text()
+        self.assertEqual(
+            re.findall(r"^\* sha256     : ([0-9a-f]{64})$", frozen, re.MULTILINE),
+            [receipt["netlist_sha256"], receipt["dut_sha256"]],
+        )
+        for path, data in sources.items():
+            self.assertIn(b"REPLACED", path.read_bytes(), "the edit never landed")
+            self.assertIn(data.decode(), frozen)
+        self.assertNotIn("REPLACED", text)
+        self.assertNotIn("REPLACED", frozen)
 
     def test_record_refuses_an_incomplete_grid(self):
         self.fail_points = {GRID[4]}

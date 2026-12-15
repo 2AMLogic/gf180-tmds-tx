@@ -16,6 +16,7 @@ still behaves identically to the source harness.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -49,9 +50,20 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_lint as lint_mod  # noqa: E402
+from harness import evidence_store as evidence_store_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
+
+
+@contextlib.contextmanager
+def counted_preparations():
+    """Count the control-command preparations ``runner`` makes inside the
+    block: one per nonempty grid, one per standalone call (issue #656)."""
+    with mock.patch.object(
+        runner_mod, "_control_commands", wraps=runner_mod._control_commands
+    ) as prepared:
+        yield prepared
 
 
 class CornerIdRateAxisTests(unittest.TestCase):
@@ -502,6 +514,167 @@ class MatrixConformanceSupplyRailTests(unittest.TestCase):
         self.assertEqual(grid.supplies, (2.97, 3.3, 3.63))
         conformance = report_mod.matrix_conformance(tb, list(grid.points))
         self.assertTrue(conformance["full"], conformance["missing"])
+
+
+class CliCoverageCheckTests(unittest.TestCase):
+    """The corner CLI checks matrix coverage once, before the grid runs, and
+    that one result is the record's ``matrix`` field (issue #594)."""
+
+    REASON = "debugging one corner; not a full-matrix claim"
+
+    def _transient_tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": [DEFAULT_TRAN_LINE],
+                "measure": {"vout": "v(out)"},
+                "rates_mbps": [742.5, 270.0],
+                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+            },
+        )
+
+    def _cli(
+        self, tb: tb_mod.Testbench, *extra: str, netlist_after_grid: bytes | None = None
+    ) -> dict:
+        """The real CLI on ``tb``'s directory with every backend stubbed: the
+        PDK lookup, ngspice, both grid runners and the evidence preflight,
+        store and writers. Returns the exit code and captured output, every
+        ``matrix_conformance`` result in call order, the record
+        ``build_record`` returned (``None`` when none was built), and
+        whether the grid ran and evidence was stored."""
+        seen = {"conformance": [], "record": None, "dispatched": False}
+        conformance = report_mod.matrix_conformance
+        build_record = report_mod.build_record
+
+        def check(*args, **kwargs):
+            seen["conformance"].append(conformance(*args, **kwargs))
+            return seen["conformance"][-1]
+
+        def build(*args, **kwargs):
+            seen["record"] = build_record(*args, **kwargs)
+            return seen["record"]
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            seen["dispatched"] = True
+            if netlist_after_grid is not None:
+                tb_.netlist.write_bytes(netlist_after_grid)
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points_
+            ]
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(report_mod, "matrix_conformance", side_effect=check),
+            mock.patch.object(report_mod, "build_record", side_effect=build),
+            mock.patch.object(evidence_store_mod, "preflight") as preflight,
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m"}
+            ) as store,
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), "--quiet", *extra])
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "conformance": seen["conformance"],
+            "record": seen["record"],
+            "dispatched": seen["dispatched"],
+            "preflighted": preflight.called,
+            "stored": store.called,
+        }
+
+    def test_a_full_matrix_run_checks_coverage_once_and_records_that_result(self):
+        tb = self._transient_tb()
+        run = self._cli(tb)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [{"full": True, "missing": []}])
+        self.assertEqual(run["record"]["grid"]["points"], 90)
+        self.assertIs(run["record"]["matrix"], run["conformance"][0])
+        self.assertEqual(run["record"]["subset_reason"], "")
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_a_justified_subset_checks_coverage_once_and_keeps_its_reason(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27", "--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [conformance] = run["conformance"]
+        self.assertEqual(
+            conformance["missing"],
+            [
+                "temperature: missing -40 C, 125 C",
+                "process: only 1 corner(s) (tt); at least 3 expected",
+            ],
+        )
+        self.assertIs(run["record"]["matrix"], conformance)
+        self.assertEqual(run["record"]["subset_reason"], self.REASON)
+        self.assertEqual(run["record"]["grid"]["points"], 6)
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_an_unjustified_subset_is_refused_before_the_grid_runs(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27")
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn("this run is a subset of the PVT matrix CLAUDE.md mandates", run["err"])
+        self.assertIn("temperature: missing -40 C, 125 C", run["err"])
+        self.assertIn("--subset-reason", run["err"])
+        self.assertEqual(len(run["conformance"]), 1)
+        self.assertFalse(run["dispatched"])
+        self.assertFalse(run["preflighted"])
+        self.assertIsNone(run["record"])
+
+    def test_a_no_write_subset_runs_without_a_reason_and_stores_nothing(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [conformance] = run["conformance"]
+        self.assertFalse(conformance["full"])
+        self.assertIsNone(run["record"])
+        self.assertTrue(run["dispatched"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+        self.assertIn("summary (6/6 points ok", run["out"])
+        self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+
+    def test_no_write_summarizes_a_run_after_the_netlist_changes_to_non_utf8(self):
+        tb = self._transient_tb()
+        replacement = b"* regenerated with a Latin-1 comment: \xb5\n"
+        run = self._cli(
+            tb,
+            "--corners",
+            "tt",
+            "--temps",
+            "27",
+            "--no-write",
+            netlist_after_grid=replacement,
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(tb.netlist.read_bytes(), replacement)
+        self.assertIn("summary (6/6 points ok", run["out"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["stored"])
+
+    def test_a_batch_preview_prints_its_requests_without_checking_coverage(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--backend", "batch", "--dry-run", "--corners", "tt", "--temps", "27")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [])
+        grid = corners_mod.resolve_grid(tb, corners=["tt"], temperatures_c=[27.0])
+        self.assertEqual(run["out"], batch_mod.dry_run_text(tb, fake_pdk(), list(grid.points)))
+        self.assertIn("# 6 request(s); nothing submitted", run["err"])
+        self.assertFalse(run["dispatched"])
+        self.assertIsNone(run["record"])
 
 
 class GitProvenanceTests(unittest.TestCase):
@@ -1040,6 +1213,26 @@ class NoinitOptionTests(unittest.TestCase):
         for opts in (deck_opts, body_opts):
             self.assertEqual(opts, [".options noinit"])
 
+    def test_an_explicitly_worded_noinit_keeps_its_place_and_wording(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["gmin=1e-13", "NoInit", "method=gear"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [".options gmin=1e-13", ".options NoInit", ".options method=gear"],
+            )
+
+    def test_each_option_is_normalized_once(self):
+        options = ["method=gear", "maxord=2", " REFTRACE = 1 "]
+        tb = options_testbench(self, options=options)
+        with mock.patch.object(
+            runner_mod, "_normalized_option", wraps=runner_mod._normalized_option
+        ) as normalize:
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        expected = [mock.call(option) for option in options]
+        self.assertEqual(normalize.call_args_list, expected)
+
     def test_noinit_does_not_change_which_measurements_are_printed(self):
         # The suppression must be invisible to every `let`/`print`/`meas`
         # line -- the `m_*` lines are what `_MEASURE_RE` parses out of the log.
@@ -1203,6 +1396,28 @@ class ProgressTraceOptionTests(unittest.TestCase):
         for opts in (deck_opts, body_opts):
             self.assertEqual(opts, [])
 
+    def test_reftrace_leaves_an_explicitly_worded_noinit_in_place(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["reftrace=1", "NoInit", "gmin=1e-13"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [".options NoInit", ".options gmin=1e-13"])
+
+    def test_a_consumed_entry_keeps_duplicates_order_and_the_default(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["gmin=1e-13", " RefTrace = 1 ", "gmin=1e-13", "method=gear"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [
+                    ".options gmin=1e-13",
+                    ".options gmin=1e-13",
+                    ".options method=gear",
+                    ".options noinit",
+                ],
+            )
+
     def test_wants_progress_trace_follows_the_manifest(self):
         self.assertFalse(runner_mod._wants_progress_trace(options_testbench(self)))
         self.assertTrue(
@@ -1277,8 +1492,7 @@ class DeviceEvidenceAppendOnlyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = make_temp_dir(self)
         self.snapshot_dir = self.tmp / "netlist-snapshots"
-        self.deck = self.tmp / "deck.spice"
-        self.deck.write_text("* deck\n")
+        self.deck = b"* deck\n"
 
     def test_write_device_netlist_snapshot_refuses_a_collision(self):
         record = "20260101-000000-abc1234"
@@ -1408,14 +1622,17 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
             wall_seconds=1.0,
         )
 
-    def _pvt_testbench(self, slug: str, body: str) -> tb_mod.Testbench:
+    def _pvt_testbench(self, slug: str, body: str, dut: Path | None = None) -> tb_mod.Testbench:
         """An op-point testbench loaded from ``<tmp>/sim/<slug>/testbench`` --
         the repo's own layout, so a snapshot's ``source`` line is
-        ``sim/<slug>/testbench/frag.spice`` as it is for a real record."""
+        ``sim/<slug>/testbench/frag.spice`` as it is for a real record. A
+        ``dut`` is named by the manifest as the testbench's second input."""
         directory = self.tmp / "sim" / slug / "testbench"
         directory.mkdir(parents=True)
         (directory / "frag.spice").write_text(body)
         manifest = {"netlist": "frag.spice", "analyses": ["op"], "measure": {"vout": "v(out)"}}
+        if dut is not None:
+            manifest["dut"] = str(dut)
         (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
         return tb_mod.load(directory)
 
@@ -1430,16 +1647,13 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
 
     def test_device_snapshot_same_id_race_has_one_winner(self):
         snapshots = self.tmp / "netlist-snapshots"
-        decks = {}
-        for tag in self.TAGS:
-            decks[tag] = self.tmp / f"deck-{tag}.spice"
-            decks[tag].write_bytes(self._deck(tag))
+        decks = {tag: self._deck(tag) for tag in self.TAGS}
         self._assert_one_winner(
             snapshots / f"{self.RECORD_ID}.spice",
             lambda tag: report_mod.write_device_netlist_snapshot(
                 snapshots, self.RECORD_ID, decks[tag]
             ),
-            {tag: decks[tag].read_bytes() for tag in self.TAGS},
+            decks,
         )
 
     def test_pvt_snapshot_same_id_race_has_one_winner(self):
@@ -1514,6 +1728,210 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
                     )
                 self.assertEqual(path.read_bytes(), self._text_bytes(expected))
 
+    def _write_snapshot_replacing_sources(
+        self, tb: tb_mod.Testbench, replacements: dict[Path, bytes]
+    ) -> tuple[Path, list[Path]]:
+        """Write ``tb``'s snapshot while each path in ``replacements`` is
+        overwritten on disk the moment the writer first reads it, so every
+        later read of that path sees the replacement, as it would after an
+        edit landing mid-write.
+
+        Returns the snapshot path and the paths replaced before the writer
+        returned -- a missing path means the writer never read it through
+        ``Path``, and the caller's snapshot proves nothing.
+        """
+        replaced: list[Path] = []
+        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+
+        def replace_after_first_read(path: Path, data: str | bytes) -> str | bytes:
+            if path in replacements and path not in replaced:
+                path.write_bytes(replacements[path])
+                replaced.append(path)
+            return data
+
+        def read_text(path: Path, *args, **kwargs):
+            return replace_after_first_read(path, real_read_text(path, *args, **kwargs))
+
+        def read_bytes(path: Path):
+            return replace_after_first_read(path, real_read_bytes(path))
+
+        with (
+            mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
+        ):
+            snapshot = report_mod.write_netlist_snapshot(tb, self.tmp / "exp", self.RECORD_ID)
+        return snapshot, replaced
+
+    def _read_text(self, data: bytes) -> str:
+        """What ``Path.read_text`` makes of ``data``: the default encoding,
+        and ``\\r\\n`` / ``\\r`` as ``\\n``."""
+        reference = self.tmp / "reference"
+        reference.write_bytes(data)
+        return reference.read_text()
+
+    def _snapshot_digests(self, snapshot: Path) -> list[str]:
+        """The ``* sha256`` headers of a snapshot, in the order written."""
+        return re.findall(r"^\* sha256     : ([0-9a-f]{64})$", snapshot.read_text(), re.MULTILINE)
+
+    def test_pvt_snapshot_digests_describe_the_text_under_them_when_a_source_changes(self):
+        """Issue #639: each source is read once. A file replaced on disk the
+        moment the writer has read it leaves the snapshot holding what that
+        read returned -- every digest header describes the text under it,
+        never a later file the writer never hashed."""
+        dut = self.tmp / "dut.spice"
+        tb = self._pvt_testbench("exp", "")
+        tb.dut = dut
+        as_read = {
+            tb.netlist: b"* fragment as read\r\nV1 in 0 DC 1\r",
+            dut: b".subckt dut\n* as read\n.ends\n",
+        }
+        for path, data in as_read.items():
+            path.write_bytes(data)
+        snapshot, replaced = self._write_snapshot_replacing_sources(
+            tb, {path: data.replace(b"as read", b"REPLACED") for path, data in as_read.items()}
+        )
+        self.assertCountEqual(replaced, as_read, "a source was never replaced during the write")
+        for path in as_read:
+            self.assertIn(b"REPLACED", path.read_bytes())
+        self.assertNotIn("REPLACED", snapshot.read_text())
+        self.assertEqual(
+            self._snapshot_digests(snapshot),
+            [hashlib.sha256(data).hexdigest() for data in as_read.values()],
+        )
+        self.assertEqual(
+            snapshot.read_text(),
+            f"* Frozen netlist snapshot for record {self.RECORD_ID}\n"
+            f"* source     : sim/exp/testbench/frag.spice\n"
+            f"* sha256     : {hashlib.sha256(as_read[tb.netlist]).hexdigest()}\n"
+            "* This is a verbatim copy taken at record time. Do not edit.\n"
+            "* fragment as read\nV1 in 0 DC 1\n"
+            "\n"
+            "* ---------------------------------------------------------------\n"
+            f"* DUT netlist included by this testbench ({tb.dut_provenance_class})\n"
+            f"* source     : {tb.dut_path}\n"
+            f"* sha256     : {hashlib.sha256(as_read[dut]).hexdigest()}\n"
+            "* ---------------------------------------------------------------\n"
+            "\n"
+            ".subckt dut\n* as read\n.ends\n",
+        )
+
+    def test_pvt_snapshot_text_is_what_read_text_makes_of_the_hashed_bytes(self):
+        """The text under each digest is ``read_text``'s decoding of the
+        hashed bytes -- the default encoding, CRLF and CR read as LF -- while
+        the digest covers the bytes as stored."""
+        dut = self.tmp / "dut.spice"
+        dut_deck = b".subckt dut\r\n.ends\r\n"
+        tb = self._pvt_testbench("mixed", "")
+        tb.dut = dut
+        dut.write_bytes(dut_deck)
+
+        for name, fragment in (
+            ("ascii", b"* fragment\r\n* C\rV1 in 0 DC 1\n"),
+            ("non-ascii", "* fragment\r\n* °C\rV1 in 0 DC 1\n".encode("utf-8")),
+        ):
+            with self.subTest(fixture=name):
+                tb.netlist.write_bytes(fragment)
+                experiment = self.tmp / name
+                dest = experiment / report_mod.SNAPSHOT_DIR / f"{self.RECORD_ID}.spice"
+                try:
+                    fragment_text = self._read_text(fragment)
+                except UnicodeDecodeError as reference_error:
+                    with self.assertRaises(UnicodeDecodeError) as error:
+                        report_mod.write_netlist_snapshot(tb, experiment, self.RECORD_ID)
+                    self.assertEqual(error.exception.args, reference_error.args)
+                    self.assertFalse(dest.exists())
+                    continue
+
+                snapshot = report_mod.write_netlist_snapshot(tb, experiment, self.RECORD_ID)
+                expected = (
+                    f"* Frozen netlist snapshot for record {self.RECORD_ID}\n"
+                    f"* source     : sim/mixed/testbench/frag.spice\n"
+                    f"* sha256     : {hashlib.sha256(fragment).hexdigest()}\n"
+                    "* This is a verbatim copy taken at record time. Do not edit.\n"
+                    f"{fragment_text}\n"
+                    "* ---------------------------------------------------------------\n"
+                    f"* DUT netlist included by this testbench ({tb.dut_provenance_class})\n"
+                    f"* source     : {tb.dut_path}\n"
+                    f"* sha256     : {hashlib.sha256(dut_deck).hexdigest()}\n"
+                    "* ---------------------------------------------------------------\n"
+                    f"\n{self._read_text(dut_deck)}"
+                )
+                self.assertEqual(snapshot.read_bytes(), self._text_bytes(expected))
+
+    def test_corner_cli_record_and_snapshot_cite_one_capture_of_each_source(self):
+        """Issue #654: the corner CLI captures the fragment and the DUT once,
+        where it collects the record's provenance; the Markdown cites that
+        capture's digests and the snapshot freezes its text. A source an edit
+        replaces while the logs are stored -- after the record is built --
+        reaches neither output."""
+        dut = self.tmp / "dut.spice"
+        dut.write_text(".subckt dut\n* as captured\n.ends\n")
+        tb = self._pvt_testbench("exp", "* fragment as captured\nV1 in 0 DC 1\n", dut=dut)
+        sources = {tb.netlist: tb.netlist.read_bytes(), dut: dut.read_bytes()}
+
+        def ok_grid(tb_, pdk_, points_, workdir_, **kwargs):
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points_
+            ]
+
+        def store_replacing(bench, record_id, stage, repo_root):
+            for path, data in sources.items():
+                path.write_bytes(data.replace(b"as captured", b"REPLACED"))
+            return {"manifest": "manifests/artifacts/none.manifest.json", "entries": []}
+
+        git = {"commit": "c" * 40, "short": "abc1234", "branch": "main", "dirty": False}
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "REPO_ROOT", self.tmp),
+            mock.patch.object(cli_mod, "SIM_DIR", self.tmp / "sim"),
+            mock.patch.object(cli_mod, "WORK_DIR", self.tmp / "sim" / ".work"),
+            mock.patch.object(
+                evidence_store_mod, "STAGE_ROOT", self.tmp / "sim" / ".work" / ".stage"
+            ),
+            mock.patch.object(evidence_store_mod, "preflight"),
+            mock.patch.object(evidence_store_mod, "store_run", side_effect=store_replacing),
+            mock.patch.object(report_mod, "git_provenance", return_value=git),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=ok_grid),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = cli_mod.main(
+                [
+                    str(tb.directory),
+                    "--corners",
+                    "tt",
+                    "--temps",
+                    "27",
+                    "--supply-tol",
+                    "0",
+                    "--subset-reason",
+                    "one point exercises the publication path",
+                ]
+            )
+        self.assertEqual(code, cli_mod.EXIT_OK)
+
+        [record_path] = (self.tmp / "sim" / "exp" / report_mod.RECORDS_DIR).glob("*.md")
+        snapshot = self.tmp / "sim" / "exp" / report_mod.SNAPSHOT_DIR / f"{record_path.stem}.spice"
+        captured = {path: hashlib.sha256(data).hexdigest() for path, data in sources.items()}
+        replaced = [
+            hashlib.sha256(data.replace(b"as captured", b"REPLACED")).hexdigest()
+            for data in sources.values()
+        ]
+        for path in sources:
+            self.assertIn(b"REPLACED", path.read_bytes(), "the edit never landed")
+        text = record_path.read_text()
+        self.assertIn(f"- Testbench netlist sha256: `{captured[tb.netlist]}`", text)
+        self.assertIn(f"- DUT netlist: `{tb.dut_path}` sha256 `{captured[dut]}`", text)
+        self.assertNotIn("REPLACED", text)
+        frozen = snapshot.read_text()
+        self.assertEqual(self._snapshot_digests(snapshot), [captured[tb.netlist], captured[dut]])
+        for data in sources.values():
+            self.assertIn(data.decode(), frozen)
+        for digest in replaced:
+            self.assertNotIn(digest, text + frozen)
+
     def test_pvt_record_bytes_are_the_rendered_markdown(self):
         record = self._record(self._pvt_testbench("exp", "* fragment\n"), 1.0)
         path = report_mod.write_record(record, self.tmp / "exp")
@@ -1529,10 +1947,10 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), body.encode("utf-8"))
 
     def test_device_snapshot_bytes_are_the_verbatim_deck(self):
-        deck = self.tmp / "deck.spice"
-        deck.write_bytes(self._deck("a"))
         snapshots = self.tmp / "netlist-snapshots"
-        path = report_mod.write_device_netlist_snapshot(snapshots, self.RECORD_ID, deck)
+        path = report_mod.write_device_netlist_snapshot(
+            snapshots, self.RECORD_ID, self._deck("a")
+        )
         self.assertEqual(path, snapshots / f"{self.RECORD_ID}.spice")
         self.assertEqual(path.read_bytes(), self._deck("a"))
 
@@ -1540,7 +1958,7 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         """The inputs are read or rendered before the destination is claimed,
         so a failure before the payload exists raises and leaves no empty
         evidence file behind."""
-        gone = self.tmp / "gone.spice"
+        deck_path = self.tmp / "deck.spice"
         tb = self._pvt_testbench("exp", "* fragment\n")
         tb.netlist.unlink()
         for name, write, dest, error in (
@@ -1557,10 +1975,12 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
                 FileNotFoundError,
             ),
             (
-                "deck that cannot be read",
-                lambda: report_mod.write_device_netlist_snapshot(self.tmp, self.RECORD_ID, gone),
+                "deck of the wrong type",
+                lambda: report_mod.write_device_netlist_snapshot(
+                    self.tmp, self.RECORD_ID, deck_path
+                ),
                 self.tmp / f"{self.RECORD_ID}.spice",
-                FileNotFoundError,
+                TypeError,
             ),
             (
                 "record body that is not text",
@@ -1752,6 +2172,21 @@ class LocalPointResultTests(unittest.TestCase):
             message='Error: RHS "-i(vdd)" invalid',
         )
 
+    def test_partial_measurements_with_a_diagnostic_after_a_bare_form_feed_quote_it(self):
+        # ``splitlines()`` separates on more than ``\n``: the line scan finds
+        # this diagnostic on its own, with no newline for an anchored prefix
+        # match to sit after.
+        self._assert_result(
+            self._replay(
+                stdout=self._VOUT,
+                stderr='spice: before\x0cError: RHS "-i(vdd)" invalid',
+            ),
+            status="failed",
+            measurements=self._ONLY_VOUT,
+            missing=self._REST_MISSING,
+            message='Error: RHS "-i(vdd)" invalid',
+        )
+
     def test_partial_measurements_without_a_diagnostic_cite_the_exit_code(self):
         self._assert_result(
             self._replay(stdout=self._VOUT),
@@ -1884,6 +2319,143 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                     on_result=None,
                 )
                 self.assertEqual(results, [])
+
+    def test_empty_grid_prepares_no_commands(self):
+        def fake_run(cmd, **kwargs):
+            self.fail(f"ngspice launched for an empty grid: {cmd}")
+
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs), counted_preparations() as prepared:
+                results = self._run(
+                    make_temp_dir(self),
+                    points=[],
+                    jobs=jobs,
+                    fake_run=fake_run,
+                    on_result=None,
+                )
+                self.assertEqual(results, [])
+                self.assertEqual(prepared.call_count, 0)
+
+
+class LocalGridCommandPreparationTests(unittest.TestCase):
+    """Issue #656: the local ``run_grid`` prepares the ``.control`` commands
+    that depend on the testbench alone -- the ``save`` line naming the
+    vectors ``tb.measure`` reads, then every ``meas``/``let`` declaration
+    followed by every ``print`` it needs -- once per grid, and every point's
+    deck takes that preparation. Each deck still selects its own analysis
+    lines by its rate, between the two shared sections. The grid used to
+    scan and classify the same expressions for every point it composed a
+    deck for: 5,040 classifications for the 90-point eye-realmux grid.
+    ``compose_deck`` and ``run_point`` called standalone, handed no
+    preparation, still make their own.
+
+    No PDK, no ngspice: the subprocess is a stub answering every point with
+    a complete transcript, and each deck it was handed is compared with what
+    standalone ``compose_deck`` renders for the same point.
+    """
+
+    RAW_TRISE = "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"
+
+    def setUp(self):
+        # Raw and vector entries interleaved, so the shared section carries
+        # a `meas`, `let`s and their `print`s and the save line several
+        # vectors; the two rates map to different `.tran` windows, so the
+        # analysis between the shared sections differs per point.
+        self.tb = per_rate_testbench(
+            self,
+            measure={
+                "trise": self.RAW_TRISE,
+                "swing": "vecmax(v(outp))-vecmin(v(outn))",
+                "icc": "i(vsens)",
+            },
+        )
+        self.points = [
+            make_point(rate_mbps=742.5, temp_c=-40.0),
+            make_point(rate_mbps=270.0, temp_c=125.0),
+        ]
+
+    @contextlib.contextmanager
+    def stubbed_ngspice(self):
+        """Replace ngspice with a stub answering every point with a complete
+        transcript for the ``setUp`` bench."""
+
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    "m_trise  = 8.00000e-10 targ=1.00000e-09 trig=2.00000e-10\n"
+                    "m_swing = 6.9043645202e-01\n"
+                    "m_icc = -1.2345678901e-03\n"
+                ),
+                stderr="",
+            )
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            yield
+
+    def standalone_decks(self) -> dict[str, str]:
+        """Each point's deck as standalone ``compose_deck`` renders it: the
+        reference the grid's own decks must reproduce, byte for byte."""
+        return {
+            p.corner_id: runner_mod.compose_deck(self.tb, fake_pdk(), p)
+            for p in self.points
+        }
+
+    def test_grid_prepares_once_and_each_deck_matches_standalone_composition(self):
+        expected = self.standalone_decks()
+        fast, slow = (p.corner_id for p in self.points)
+        self.assertIn(f"  {SHORT_TRAN_LINE}", expected[fast].splitlines())
+        self.assertIn(f"  {DEFAULT_TRAN_LINE}", expected[slow].splitlines())
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                workdir = make_temp_dir(self)
+                with self.stubbed_ngspice(), counted_preparations() as prepared:
+                    results = runner_mod.run_grid(
+                        self.tb, fake_pdk(), self.points, workdir, jobs=jobs
+                    )
+                self.assertEqual(prepared.call_count, 1)
+                self.assertEqual([r.status for r in results], ["ok", "ok"])
+                self.assertEqual(
+                    {
+                        p.corner_id: (workdir / f"{p.corner_id}.spice").read_text()
+                        for p in self.points
+                    },
+                    expected,
+                )
+
+    def test_grid_classifies_each_expression_once_across_all_its_points(self):
+        with self.stubbed_ngspice(), mock.patch.object(
+            runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
+        ) as classify:
+            runner_mod.run_grid(
+                self.tb, fake_pdk(), self.points, make_temp_dir(self), jobs=2
+            )
+        self.assertEqual(
+            classify.call_args_list,
+            [mock.call(expr) for expr in self.tb.measure.values()],
+        )
+
+    def test_standalone_point_and_composer_prepare_their_own_commands(self):
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_preparations() as prepared:
+            runner_mod.run_point(self.tb, fake_pdk(), point, workdir)
+            deck = runner_mod.compose_deck(self.tb, fake_pdk(), point)
+        self.assertEqual(prepared.call_count, 2)
+        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+
+    def test_prepared_commands_are_immutable_and_reproduce_the_standalone_decks(self):
+        prepared = runner_mod._control_commands(self.tb)
+        self.assertIsInstance(prepared.save, tuple)
+        self.assertIsInstance(prepared.measure, tuple)
+        expected = self.standalone_decks()
+        for point in self.points:
+            with self.subTest(rate_mbps=point.rate_mbps):
+                self.assertEqual(
+                    runner_mod.compose_deck(self.tb, fake_pdk(), point, prepared),
+                    expected[point.corner_id],
+                )
 
 
 class SharedGridWorkerLoopTests(unittest.TestCase):
@@ -2673,6 +3245,56 @@ class EvaluateResultsTests(unittest.TestCase):
             {"backend": "batch", "models_staged": None},
         )
         self.assertEqual(env, supplied)
+
+    def test_build_record_publishes_the_conformance_it_is_supplied(self):
+        """``conformance`` is the caller's own matrix check -- the corner CLI
+        passes the one that admitted the run -- published as the record's
+        ``matrix`` field without a second check over the same points."""
+        tb = self._tb()
+        results = self._results(1.0, 1.0, 1.0)
+        conformance = {"full": False, "missing": ["supply: missing 2.97 V, 3.63 V"]}
+        with mock.patch.object(
+            report_mod,
+            "matrix_conformance",
+            side_effect=AssertionError("a supplied result was checked again"),
+        ):
+            record = report_mod.build_record(
+                tb=tb,
+                points=[r.point for r in results],
+                results=results,
+                env={},
+                record_id="r",
+                started_utc="t",
+                wall_seconds=1.0,
+                conformance=conformance,
+            )
+        self.assertIs(record["matrix"], conformance)
+
+    def test_build_record_calculates_the_conformance_for_a_caller_that_has_none(self):
+        """Without a supplied result the record checks its own points: the
+        Spot ``record`` command assembles a record in a process that never
+        saw the run's check."""
+        tb = self._tb()
+        for corners, full in ((["tt"], False), (["tt", "ff", "ss"], True)):
+            with self.subTest(corners=corners):
+                grid = corners_mod.resolve_grid(tb, corners=corners)
+                results = [
+                    runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                    for p in grid.points
+                ]
+                record = report_mod.build_record(
+                    tb=tb,
+                    points=list(grid.points),
+                    results=results,
+                    env={},
+                    record_id="r",
+                    started_utc="t",
+                    wall_seconds=1.0,
+                )
+                self.assertEqual(
+                    record["matrix"], report_mod.matrix_conformance(tb, list(grid.points))
+                )
+                self.assertEqual(record["matrix"]["full"], full)
 
     def test_build_record_publishes_the_testbench_provenance_it_is_supplied(self):
         """``testbench_provenance`` is used as given -- the Spot ``record``

@@ -120,6 +120,24 @@ REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+@dataclass(frozen=True)
+class SpiceInput:
+    """One SPICE input as a single publication captured it: the sha256 of the
+    bytes read, and the text ``Path.read_text`` makes of those same bytes."""
+
+    sha256: str
+    text: str
+
+
+@dataclass(frozen=True)
+class SpiceInputs:
+    """A testbench's SPICE inputs, each captured by one read: the fragment
+    and, when the manifest names one, the DUT it includes."""
+
+    netlist: SpiceInput
+    dut: SpiceInput | None = None
+
+
 @dataclass
 class Testbench:
     directory: Path
@@ -213,7 +231,19 @@ class Testbench:
             return "frozen schematic"
         return "schematic"
 
-    def provenance(self) -> dict:
+    def provenance(self, *, inputs: SpiceInputs | None = None) -> dict:
+        """``inputs`` is the capture a publication took of this testbench's
+        SPICE inputs where it collected provenance (``report.capture_inputs``):
+        given, their digests are cited as captured, so the record and the
+        snapshot written from the same capture describe the same bytes (issue
+        #654). The manifest is hashed here either way; omitted, each SPICE
+        input is read and hashed here too.
+        """
+        if inputs is None:
+            netlist_sha256, dut_sha256 = self.netlist_sha256, self.dut_sha256
+        else:
+            netlist_sha256 = inputs.netlist.sha256
+            dut_sha256 = inputs.dut.sha256 if inputs.dut is not None else ""
         record = {
             "name": self.name,
             "description": self.description,
@@ -221,10 +251,10 @@ class Testbench:
             "experiment": self.experiment,
             "directory": self.directory.name,
             "netlist": self.netlist.name,
-            "netlist_sha256": self.netlist_sha256,
+            "netlist_sha256": netlist_sha256,
             "manifest_sha256": self.manifest_sha256,
             "dut": self.dut_path,
-            "dut_sha256": self.dut_sha256,
+            "dut_sha256": dut_sha256,
             "dut_provenance_class": self.dut_provenance_class,
             "nominal_supply_v": self.nominal_supply_v,
             "supply_tolerance": self.supply_tolerance,

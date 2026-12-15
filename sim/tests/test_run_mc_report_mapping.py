@@ -15,8 +15,10 @@ import contextlib
 import copy
 import dataclasses
 import gc
+import hashlib
 import io
 import json
+import re
 import sys
 import unittest
 import weakref
@@ -30,8 +32,8 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import fake_pdk, load_run_mc  # noqa: E402
-from harness import batch  # noqa: E402
+from _harness_fixtures import fake_pdk, load_run_mc, make_temp_dir, run_cli  # noqa: E402
+from harness import batch, evidence_store  # noqa: E402
 from harness import evidence_lint  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 
@@ -480,6 +482,96 @@ class CliLogFormattingTests(_StubbedSweep, unittest.TestCase):
             )
         self.assertEqual(run[2], expected)
         self._assert_debug_output_matches_the_complete_logs_run(self.DEBUG, run)
+
+
+#: A negative-control report outside the DR-0002 window: ``render_record``
+#: refuses to write a record around a control point that did not fail.
+FAILING_CONTROL = {
+    "corners": [
+        {
+            "corner_id": "tt/novdd/27C/mc0",
+            "status": "pass",
+            "runtime_s": 1.0,
+            "measurements": [
+                {"name": "swing_dc", "value": 0.1},
+                {"name": "vcm_dc", "value": 2.0},
+            ],
+            "monte_carlo": {"sample_index": 0, "seed": 20260814},
+        }
+    ]
+}
+
+
+class CliSnapshotDigestTests(_StubbedSweep, unittest.TestCase):
+    """The record-writing CLI hashes the testbench fragment before the logs
+    are stored and freezes the snapshot after, so an edit landing in between
+    must not leave the record citing one version of the file while the
+    snapshot archives another (issue #651): the digest the record publishes
+    is the SHA-256 of the snapshot's bytes."""
+
+    #: Mixed line endings and a byte no text decode round-trips: what the
+    #: verbatim snapshot has to keep.
+    FRAGMENT = b"* fragment\r\nV1 in 0 DC 1\nM0 d g s b nm w=1u l=0.28u\r\n\xff\n"
+    EDITED = b"* fragment, edited while the logs were being stored\n"
+
+    def setUp(self):
+        super().setUp()
+        self.root = make_temp_dir(self)
+        self.fragment = self.root / "cml_driver_mismatch.spice"
+        self.fragment.write_bytes(self.FRAGMENT)
+        dut = self.root / "cml_driver_dut_mismatch.spice"
+        dut.write_bytes(b"* dut\n")
+        bench = self.root / "sim" / "cml-driver-mismatch"
+        self.records = bench / "records"
+        self.snapshots = bench / "netlist-snapshots"
+        git = {"commit": "c" * 40, "short": "abc1234", "branch": "main", "dirty": False}
+        self._patch(
+            run_mc,
+            REPO_ROOT=self.root,
+            SIM_DIR=self.root / "sim",
+            DUT_PATH=dut,
+            FRAGMENT_PATH=self.fragment,
+            SNAPSHOT_DIR=self.snapshots,
+            RECORDS_DIR=self.records,
+            find_pdk=fake_pdk,
+            git_provenance=lambda root: git,
+        )
+        self._patch(
+            evidence_store,
+            STAGE_ROOT=self.root / "sim" / ".work" / ".stage",
+            preflight=lambda root: None,
+            store_run=self._store_run,
+        )
+
+    def _patch(self, obj, **attrs):
+        for name, value in attrs.items():
+            patcher = mock.patch.object(obj, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _store_run(self, bench, record_id, log_dir, repo_root):
+        """The artifact store, with an edit to the fragment landing inside
+        it: after ``main`` hashed the file, before it freezes the snapshot."""
+        self.fragment.write_bytes(self.EDITED)
+        return {
+            "manifest": f"manifests/artifacts/{bench}-{record_id}.manifest.json",
+            "entries": [],
+        }
+
+    def test_the_published_digest_is_the_sha256_of_the_snapshot(self):
+        self._stub(neg=copy.deepcopy(FAILING_CONTROL))
+        rc, _out = run_cli(run_mc.main, ["--n-samples", str(self.N)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.fragment.read_bytes(), self.EDITED)
+        [record] = self.records.glob("*.md")
+        snapshot = self.snapshots / f"{record.stem}.spice"
+        published = re.search(
+            r"^- Testbench fragment sha256: `([0-9a-f]{64})`$",
+            record.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        ).group(1)
+        self.assertEqual(published, hashlib.sha256(snapshot.read_bytes()).hexdigest())
+        self.assertEqual(snapshot.read_bytes(), self.FRAGMENT)
 
 
 if __name__ == "__main__":

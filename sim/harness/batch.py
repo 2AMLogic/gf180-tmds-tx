@@ -130,14 +130,19 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
     return out
 
 
-def _preflight(tb: Testbench, points: list[PvtPoint]) -> None:
+def _preflight(tb: Testbench, points: list[PvtPoint]) -> tuple[dict, ...]:
     """Refuse a grid that cannot be expressed as batch requests before any
     request is built or submitted: one analysis per request, one analysis
     kind across the grid, and every measurement expressible. The ``--dry-run``
     preview and the submission both run this one check (issue #504), so an
     operator catches an invalid grid before attempting a fleet run.
+
+    Returns the grid's one measurements rendering, validated for the kind
+    every point agreed on, for :func:`build_request` to take instead of
+    rendering and validating it again per point (issue #610). A tuple: one
+    rendering per grid, handed read-only to every worker.
     """
-    _measurements(tb, _preflight_kinds(tb, points).pop())
+    return tuple(_measurements(tb, _preflight_kinds(tb, points).pop()))
 
 
 def compose_body(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
@@ -169,6 +174,7 @@ def build_request(
     netlist_name: str,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
 ) -> dict:
     """The ``klt sim`` request document for one PVT point.
 
@@ -177,6 +183,14 @@ def build_request(
     share the one builder so the per-point and Monte Carlo request documents
     cannot drift apart; the point's ``GF180_NGSPICE_INIT`` rides along as
     ``options.ngspice_init`` exactly as a Monte Carlo request's own lines do.
+
+    ``measurements`` is the grid preflight's rendering for the grid this
+    point belongs to (:func:`_preflight`), which already validated every
+    entry for the one analysis kind that grid runs -- this point's kind too,
+    since the preflight refused any other. A grid hands it to every point so
+    the measurements are rendered once per grid, while each request still
+    selects its own analysis arguments. A standalone request leaves it
+    ``None`` and renders and validates its own (issue #610).
 
     ``stage_model_inputs`` adds ``options.stage_model_inputs: true`` so the
     submitter's ``models.lib`` and its full ``.include``/``.lib`` closure
@@ -187,7 +201,8 @@ def build_request(
     kind, args = _analysis(tb, point)
     return build_mc_request(
         pdk, [point.corner], netlist_name,
-        measurements=_measurements(tb, kind), temp_c=point.temp_c,
+        measurements=_measurements(tb, kind) if measurements is None else measurements,
+        temp_c=point.temp_c,
         analysis=(kind, args), ngspice_init=GF180_NGSPICE_INIT,
         backend="batch", timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
     )
@@ -206,7 +221,7 @@ def build_mc_request(
     corners,
     netlist_name: str,
     *,
-    measurements: list[dict],
+    measurements: Iterable[dict],
     temp_c: float | None = None,
     temperatures_c: Iterable[float] | None = None,
     n: int | None = None,
@@ -240,6 +255,9 @@ def build_mc_request(
     seed=<seed>+k``, so a campaign documented as ``base + draw_index`` is
     reproducible draw-for-draw. ``backend`` is ``batch`` except for a
     single-unit run (one corner, n=1), which host rules allow locally.
+    ``measurements`` may be any iterable of ``klt sim`` measurement entries;
+    the request carries its own list copy, so a grid can share one
+    rendering across all its requests.
     ``ngspice_init`` lines become the request's ``options.ngspice_init`` (a
     ``.spiceinit`` in the unit's directory), the reproducible way to select a
     compatibility mode such as ``set ngbehavior=hsa`` instead of relying on a
@@ -313,14 +331,19 @@ def write_point_files(
     workdir: Path,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
 ) -> Path:
-    """Write the body and request for ``point`` under ``workdir``; return the request path."""
+    """Write the body and request for ``point`` under ``workdir``; return the request path.
+
+    ``measurements`` is the grid preflight's rendering for ``point``'s grid,
+    passed through to :func:`build_request`; ``None`` renders it here.
+    """
     workdir.mkdir(parents=True, exist_ok=True)
     body_name = f"{point.corner_id}.body.spice"
     (workdir / body_name).write_text(compose_body(tb, pdk, point))
     request = build_request(
         tb, pdk, point, body_name, timeout_s=timeout_s,
-        stage_model_inputs=stage_model_inputs,
+        stage_model_inputs=stage_model_inputs, measurements=measurements,
     )
     path = workdir / f"{point.corner_id}.request.json"
     path.write_text(json.dumps(request, indent=2) + "\n")
@@ -337,14 +360,16 @@ def dry_run_text(
     """Printable requests for every point; submits nothing.
 
     Runs the same grid preflight as :func:`run_grid` first, so the preview
-    refuses exactly the grids a submission would refuse (issue #504).
+    refuses exactly the grids a submission would refuse (issue #504), and
+    like it hands the preflight's one measurements rendering to every
+    request (issue #610).
     """
-    _preflight(tb, points)
+    measurements = _preflight(tb, points)
     chunks = []
     for point in points:
         request = build_request(
             tb, pdk, point, f"{point.corner_id}.body.spice", timeout_s,
-            stage_model_inputs=stage_model_inputs,
+            stage_model_inputs=stage_model_inputs, measurements=measurements,
         )
         chunks.append(f"# point {point.corner_id}\n" + json.dumps(request, indent=2))
     return "\n".join(chunks) + "\n"
@@ -380,6 +405,18 @@ def engine_version_from_report(report: dict) -> str:
     return str((report.get("environment") or {}).get("engine_version") or "")
 
 
+def job_id_from_report(report: dict) -> str:
+    """The fleet job id one ``klt sim`` report's worker receipt names:
+    ``environment.remote.job_id``, or ``""`` when the report has no
+    environment, no (or a null) ``remote`` receipt, or no (or a null) id. The
+    one reader behind both fleet paths, so a receipt layout change is one
+    edit: batch PVT (:func:`_parse_report`, where an empty id is a point
+    error) and the Monte Carlo runner (``run_mc.run_all``, which keeps the
+    staging row and leaves the empty id out of its summary)."""
+    remote = (report.get("environment") or {}).get("remote") or {}
+    return str(remote.get("job_id") or "")
+
+
 def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -> PointResult:
     corners = report.get("corners")
     if not isinstance(corners, list):
@@ -390,8 +427,7 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
             point, "error", f"{kind} point: expected exactly 1 corner, report has {len(corners)}"
         )
     corner = corners[0]
-    remote = (report.get("environment") or {}).get("remote") or {}
-    job_id = str(remote.get("job_id") or "")
+    job_id = job_id_from_report(report)
     engine = engine_version_from_report(report)
     models_staged = models_staged_from_report(report)
     values = corner_values(corner)
@@ -471,14 +507,20 @@ def run_point(
     log_dir: Path | None = None,
     klt: str | None = None,
     stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
 ) -> PointResult:
     """Submit one point to the batch fleet. Never raises for a sim failure and
-    never runs ngspice locally."""
+    never runs ngspice locally.
+
+    ``measurements`` is the grid preflight's rendering for ``point``'s grid,
+    passed through to :func:`build_request`; ``None`` renders it here.
+    """
     klt = klt or KLT
     log_dir = workdir if log_dir is None else log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     request_path = write_point_files(
-        tb, pdk, point, workdir, timeout_s, stage_model_inputs=stage_model_inputs
+        tb, pdk, point, workdir, timeout_s, stage_model_inputs=stage_model_inputs,
+        measurements=measurements,
     )
     out_dir = workdir / f"{point.corner_id}.out"
     log_name = f"{point.corner_id}.log"
@@ -567,14 +609,18 @@ def run_grid(
     klt: str | None = None,
     stage_model_inputs: bool = False,
 ) -> list[PointResult]:
-    """Submit every point; results come back in grid order."""
-    _preflight(tb, points)
+    """Submit every point; results come back in grid order.
+
+    The preflight's one measurements rendering goes to every point's
+    request, so it is rendered and validated once per grid (issue #610).
+    """
+    measurements = _preflight(tb, points)
     jobs = max(1, min(jobs, MAX_IN_FLIGHT))
     results = _run_grid_points(
         points,
         lambda point: run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt,
-            stage_model_inputs=stage_model_inputs,
+            stage_model_inputs=stage_model_inputs, measurements=measurements,
         ),
         jobs=jobs,
         on_result=on_result,

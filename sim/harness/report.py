@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
+import hashlib
+import io
 import platform
 import re
 import socket
@@ -60,7 +62,7 @@ from .evidence_lint import (
 )
 from .pdk import Pdk
 from .runner import PointResult, filter_progress_trace
-from .testbench import Testbench
+from .testbench import SpiceInput, SpiceInputs, Testbench
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
 #: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
@@ -448,6 +450,7 @@ def build_record(
     subset_reason: str = "",
     backend: str = "local",
     *,
+    conformance: dict | None = None,
     testbench_provenance: dict | None = None,
 ) -> dict:
     """Assemble the record dict from a grid's results and a prepared environment.
@@ -458,12 +461,23 @@ def build_record(
     construction never probes the host itself, so a record rebuilt on
     another machine cannot pick up that machine's PDK or identity.
 
+    ``conformance`` is a :func:`matrix_conformance` result the caller
+    already holds for ``tb`` and ``points``: the corner CLI passes the one
+    that admitted the run, so the record's ``matrix`` field is that
+    decision rather than a second check over the same points. Omitted, it
+    is calculated here for a caller that assembles a record without one --
+    the Spot ``record`` command, which rebuilds from collected results in a
+    separate process from the run that checked the grid.
+
     ``testbench_provenance`` is a :meth:`Testbench.provenance` dict the
-    caller already collected: the Spot ``record`` command passes the one it
-    compared with the receipt, so the record cites the hashes the receipt
-    was checked against. A caller that omits it -- the corner CLI -- gets
-    the testbench's own, read and hashed here.
+    caller already collected: both publication paths -- the Spot ``record``
+    command and the corner CLI -- pass the one built from their capture of
+    the SPICE inputs (:func:`capture_inputs`), so the record cites the hashes
+    the receipt was checked against and the snapshot freezes. A caller that
+    omits it gets the testbench's own, read and hashed here.
     """
+    if conformance is None:
+        conformance = matrix_conformance(tb, points)
     verdict = evaluate_results(tb, results, expected_points=len(results))
 
     corners = []
@@ -500,7 +514,7 @@ def build_record(
         "supersedes": supersedes,
         "statistical_convention": statistical_convention,
         "subset_reason": subset_reason,
-        "matrix": matrix_conformance(tb, points),
+        "matrix": conformance,
         "testbench": testbench_provenance if testbench_provenance is not None else tb.provenance(),
         "environment": env,
         "grid": {
@@ -667,13 +681,52 @@ def _create_exclusive(
         raise RecordExists(message) from None
 
 
-def write_netlist_snapshot(tb: Testbench, experiment_dir: Path, record_id: str) -> Path:
+def _digest_and_text(source: Path) -> tuple[str, str]:
+    """``(sha256, text)`` of ``source``, both from one read of its bytes.
+
+    The digest properties on :class:`Testbench` hash a read of their own, so
+    a snapshot that took its digest from one read and its text from another
+    could carry one file's digest above a replaced file's text (issue #639).
+    The text is what ``Path.read_text`` makes of the same bytes: the default
+    encoding, strict errors and universal newlines.
+    """
+    data = source.read_bytes()
+    with io.TextIOWrapper(io.BytesIO(data)) as stream:
+        return hashlib.sha256(data).hexdigest(), stream.read()
+
+
+def capture_inputs(tb: Testbench) -> SpiceInputs:
+    """Read each of ``tb``'s SPICE inputs once: the testbench fragment and,
+    when the manifest names one, the DUT it includes.
+
+    A publication captures them where it collects the record's provenance and
+    hands the capture to both writers: the Markdown cites each digest and the
+    snapshot freezes the text it was computed from, so a file an edit swaps in
+    between is described by neither (issue #654).
+    """
+    return SpiceInputs(
+        netlist=SpiceInput(*_digest_and_text(tb.netlist)),
+        dut=None if tb.dut is None else SpiceInput(*_digest_and_text(tb.dut)),
+    )
+
+
+def write_netlist_snapshot(
+    tb: Testbench, experiment_dir: Path, record_id: str, *, inputs: SpiceInputs | None = None
+) -> Path:
     """Freeze the DUT netlist for this record.
 
     ``sim/README.md``: ``netlist-snapshots/<record-id>.spice`` is "the frozen
     DUT netlist used for this record", so later edits to ``testbench/`` never
     change what an existing record refers to.
+
+    ``inputs`` is the capture a publication took of ``tb``'s SPICE inputs
+    (:func:`capture_inputs`) when it collected the record's provenance: the
+    snapshot freezes that text under those digests, so it and the record
+    describe the same bytes (issue #654). Omitted, the inputs are captured
+    here, each read once for both.
     """
+    if inputs is None:
+        inputs = capture_inputs(tb)
     out_dir = experiment_dir / SNAPSHOT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{record_id}.spice"
@@ -681,12 +734,12 @@ def write_netlist_snapshot(tb: Testbench, experiment_dir: Path, record_id: str) 
         [
             f"* Frozen netlist snapshot for record {record_id}",
             f"* source     : {tb.netlist.relative_to(tb.experiment_dir.parent.parent)}",
-            f"* sha256     : {tb.netlist_sha256}",
+            f"* sha256     : {inputs.netlist.sha256}",
             "* This is a verbatim copy taken at record time. Do not edit.",
             "",
         ]
     )
-    body = tb.netlist.read_text()
+    body = inputs.netlist.text
     if tb.dut is not None:
         # The DUT is a separate file the testbench only .includes, so a
         # testbench-only snapshot would not actually freeze the circuit this
@@ -698,10 +751,10 @@ def write_netlist_snapshot(tb: Testbench, experiment_dir: Path, record_id: str) 
                 "* ---------------------------------------------------------------",
                 f"* DUT netlist included by this testbench ({tb.dut_provenance_class})",
                 f"* source     : {tb.dut_path}",
-                f"* sha256     : {tb.dut_sha256}",
+                f"* sha256     : {inputs.dut.sha256}",
                 "* ---------------------------------------------------------------",
                 "",
-                tb.dut.read_text(),
+                inputs.dut.text,
             ]
         )
     _create_exclusive(
@@ -1075,16 +1128,20 @@ def write_device_corner_log(
     return path
 
 
-def write_device_netlist_snapshot(snapshot_dir: Path, record: str, deck: Path) -> Path:
+def write_device_netlist_snapshot(snapshot_dir: Path, record: str, deck: bytes) -> Path:
     """Freeze ``deck`` as ``netlist-snapshots/<record-id>.spice``.
 
     A device testbench is a single self-contained file with no separate DUT to
-    fold in, so unlike :func:`write_netlist_snapshot` this is a verbatim copy.
+    fold in, so unlike :func:`write_netlist_snapshot` this is a verbatim copy
+    of ``deck``: the bytes the caller already read, not a path this writer
+    reads again. A caller that hashes the same buffer for its record thereby
+    publishes a digest that describes the snapshot even if the file changes
+    in between.
     """
     snapshot_dir.mkdir(parents=True, exist_ok=True)
     path = snapshot_dir / f"{record}.spice"
     _create_exclusive(
-        path, deck.read_bytes(), f"{path} already exists; append-only evidence is never rewritten"
+        path, deck, f"{path} already exists; append-only evidence is never rewritten"
     )
     return path
 

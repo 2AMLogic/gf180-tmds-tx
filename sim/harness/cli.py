@@ -286,22 +286,6 @@ def run(args: argparse.Namespace) -> int:
     )
     points = list(grid.points)
 
-    # sim/README.md: an evidence record must cover the full mandated PVT (and,
-    # for a transient bench, rate) matrix unless it states why a subset was
-    # used. Refuse to record a thin run without that justification rather
-    # than quietly banking weak evidence.
-    conformance = report.matrix_conformance(tb, points)
-    subset_reason = args.subset_reason or tb.subset_reason
-    if not args.no_write and not args.dry_run and not conformance["full"] and not subset_reason:
-        print(
-            "error: this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - "
-            + "\n  - ".join(conformance["missing"])
-            + "\nRecord it with --subset-reason '<why>', or re-run the full matrix,"
-            "\nor use --no-write if this is just a debugging run.",
-            file=sys.stderr,
-        )
-        return EXIT_ENVIRONMENT
-
     if args.dry_run:
         try:
             print(
@@ -315,6 +299,22 @@ def run(args: argparse.Namespace) -> int:
             return EXIT_ENVIRONMENT
         print(f"# {len(points)} request(s); nothing submitted", file=sys.stderr)
         return EXIT_OK
+
+    # sim/README.md: an evidence record must cover the full mandated PVT (and,
+    # for a transient bench, rate) matrix unless it states why a subset was
+    # used. Refuse to record a thin run without that justification rather
+    # than quietly banking weak evidence.
+    conformance = report.matrix_conformance(tb, points)
+    subset_reason = args.subset_reason or tb.subset_reason
+    if not args.no_write and not conformance["full"] and not subset_reason:
+        print(
+            "error: this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - "
+            + "\n  - ".join(conformance["missing"])
+            + "\nRecord it with --subset-reason '<why>', or re-run the full matrix,"
+            "\nor use --no-write if this is just a debugging run.",
+            file=sys.stderr,
+        )
+        return EXIT_ENVIRONMENT
 
     # Raw logs are stored through the artifact broker, never committed. Fail
     # before simulating if that is impossible (no option commits bytes).
@@ -393,6 +393,7 @@ def run(args: argparse.Namespace) -> int:
     if args.no_write:
         verdict = report.evaluate_results(tb, results, expected_points=len(results))
     else:
+        inputs = report.capture_inputs(tb)
         record = report.build_record(
             tb=tb,
             points=points,
@@ -406,6 +407,8 @@ def run(args: argparse.Namespace) -> int:
             statistical_convention=args.statistical_convention,
             subset_reason=subset_reason,
             backend=args.backend,
+            conformance=conformance,
+            testbench_provenance=tb.provenance(inputs=inputs),
         )
         verdict = {
             "n_ok": record["grid"]["points_ok"],
@@ -427,7 +430,7 @@ def run(args: argparse.Namespace) -> int:
         except evidence_store.EvidenceStoreError as exc:
             print(f"error: evidence not recorded: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
-        snapshot = report.write_netlist_snapshot(tb, experiment_dir, record_id)
+        snapshot = report.write_netlist_snapshot(tb, experiment_dir, record_id, inputs=inputs)
         record_path = report.write_record(record, experiment_dir)
         print()
         print(f"record    : {record_path}")
