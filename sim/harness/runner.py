@@ -73,7 +73,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -339,7 +339,7 @@ def filter_progress_trace(text: str, *, keep: bool = False) -> str:
     noinit`` touches only the operating-point node table (issue #305/#317,
     verified on ngspice-47) -- so the write path is the only lever. Applied
     at write time, after everything that *reads* the output has seen it:
-    ``parse_measurements``, the exit-status handling and the ngspice-error
+    the measurement read, the exit-status handling and the ngspice-error
     extraction in ``run_point`` all still see the unfiltered text, and no
     ``m_*`` line can match the anchored pattern anyway.
 
@@ -541,9 +541,11 @@ class PointResult:
         return record
 
 
-def parse_measurements(text: str) -> dict[str, float]:
+def _measurements_from_lines(lines: Iterable[str]) -> dict[str, float]:
+    """The ``m_*`` values in an ngspice transcript already split into lines
+    (``str.splitlines``), for readers that share one split of a transcript."""
     found: dict[str, float] = {}
-    for line in text.splitlines():
+    for line in lines:
         match = _MEAS_RE.match(line)
         if match:
             try:
@@ -551,6 +553,10 @@ def parse_measurements(text: str) -> dict[str, float]:
             except ValueError:  # pragma: no cover - regex already constrains this
                 continue
     return found
+
+
+def parse_measurements(text: str) -> dict[str, float]:
+    return _measurements_from_lines(text.splitlines())
 
 
 def run_point(
@@ -620,12 +626,13 @@ def run_point(
         filter_progress_trace(output, keep=_wants_progress_trace(tb))
     )
 
-    measurements = parse_measurements(output)
+    lines = output.splitlines()
+    measurements = _measurements_from_lines(lines)
     missing = [name for name in tb.measure if name not in measurements]
     message = ""
     if missing:
         first_error = next(
-            (line.strip() for line in output.splitlines() if _ERROR_RE.match(line)), ""
+            (line.strip() for line in lines if _ERROR_RE.match(line)), ""
         )
         message = first_error or f"ngspice exit {returncode}, no measurements parsed"
 
