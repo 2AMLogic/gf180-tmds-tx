@@ -276,9 +276,15 @@ def _translate_measurements(tb) -> list[dict]:
         {"name": name, "spice": f".meas tran {name} {raw[name]}"} for name in raw
     ]
 
+    # Each non-raw measurement's m_ references, parsed once: PARAM
+    # selection, the unreadable-result check and the topological pass all
+    # read this one map rather than re-scanning the formula.
+    dep_map: dict[str, set[str]] = {
+        name: _m_refs(expr) for name, expr in exprs.items()
+    }
+
     param_form: dict[str, str] = {}
-    for name, expr in exprs.items():
-        deps = _m_refs(expr)
+    for name, deps in dep_map.items():
         unknown = deps - raw.keys() - exprs.keys()
         if unknown:
             raise SystemExit(
@@ -286,7 +292,7 @@ def _translate_measurements(tb) -> list[dict]:
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw.keys():
-            param_form[name] = _rewrite_expr(expr)
+            param_form[name] = _rewrite_expr(exprs[name])
     for name, rewritten in param_form.items():
         entries.append({"name": name, "spice": f".meas tran {name} PARAM='{rewritten}'"})
         del exprs[name]
@@ -300,7 +306,7 @@ def _translate_measurements(tb) -> list[dict]:
     # the PARAM names have just been removed from it -- and evaluates
     # against an unknown vector at run time.
     for name in exprs:
-        deps = _m_refs(exprs[name])
+        deps = dep_map[name]
         unreadable = sorted((deps & raw.keys()) | (deps & param_form.keys()))
         if unreadable:
             raise SystemExit(
@@ -312,14 +318,16 @@ def _translate_measurements(tb) -> list[dict]:
             )
 
     # Topological order over remaining exprs (deps on other exprs), stable:
-    # declared order wherever it already satisfies the dependencies.
+    # declared order wherever it already satisfies the dependencies. The
+    # two checks above leave every reference of a name still in exprs
+    # pointing at another name still in exprs, so the parsed references
+    # are the dependency set as they stand.
     ordered: list[str] = []
     remaining = list(exprs)
     while remaining:
         progressed = False
         for name in list(remaining):
-            deps = _m_refs(exprs[name]) & exprs.keys()
-            if deps <= set(ordered):
+            if dep_map[name] <= set(ordered):
                 ordered.append(name)
                 remaining.remove(name)
                 progressed = True
