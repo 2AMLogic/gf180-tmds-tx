@@ -11,6 +11,7 @@ than no table at all.
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import io
 import math
@@ -255,6 +256,26 @@ class CompareTests(unittest.TestCase):
         )
         with self.assertRaises(cmp_mod.RecordError):
             cmp_mod.compare(self.a, cmp_mod.parse_results(d))
+
+    def test_lookup_inputs_are_built_once_per_comparison(self):
+        a, b = _pair(
+            self.dir,
+            "once",
+            [
+                ("ff_-40c_3.63v", "0.500", "0.510", "3.05", "3.06"),
+                ("ss_125c_2.97v", "0.400", "0.380", "3.06", "3.07"),
+            ],
+        )
+        made_set = mock.Mock(side_effect=set)
+        made_float = mock.Mock(side_effect=float)
+        with mock.patch.object(builtins, "set", made_set), mock.patch.object(
+            builtins, "float", made_float
+        ):
+            rows, unmatched, _ = cmp_mod.compare(a, b)
+        self.assertEqual(made_set.call_count, 1)
+        self.assertEqual(made_float.call_count, 1)
+        self.assertEqual(unmatched, [])
+        self.assertEqual(_row(rows, "swing")["abs"]["corner"], "ss_125c_2.97v")
 
     def test_render_emits_one_row_per_measurement(self):
         rows, unmatched, verdicts = cmp_mod.compare(self.a, self.b)

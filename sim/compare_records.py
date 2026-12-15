@@ -130,24 +130,28 @@ def compare(
     names_a, values_a, verdicts_a = baseline
     names_b, values_b, verdicts_b = candidate
 
-    common_corners = sorted(set(values_a) & set(values_b))
+    corners_a = values_a.keys()
+    corners_b = values_b.keys()
+    common_corners = sorted(corners_a & corners_b)
     if not common_corners:
         raise RecordError("the two records share no corner-id")
 
-    names = [n for n in names_a if n in set(names_b)]
+    candidate_names = set(names_b)
+    names = [n for n in names_a if n in candidate_names]
     if wanted:
         missing = [n for n in wanted if n not in names]
         if missing:
             raise RecordError(f"measurement(s) not in both records: {missing}")
         names = [n for n in names if n in wanted]
 
+    nan = float("nan")
     rows: list[dict] = []
     for name in names:
         worst_abs = None
         worst_rel = None
         for corner in common_corners:
-            a = values_a[corner].get(name, float("nan"))
-            b = values_b[corner].get(name, float("nan"))
+            a = values_a[corner].get(name, nan)
+            b = values_b[corner].get(name, nan)
             if a != a or b != b:
                 continue
             delta = b - a
@@ -160,8 +164,8 @@ def compare(
             continue
         rows.append({"measurement": name, "abs": worst_abs, "rel": worst_rel})
 
-    only_a = sorted(set(values_a) - set(values_b))
-    only_b = sorted(set(values_b) - set(values_a))
+    only_a = sorted(corners_a - corners_b)
+    only_b = sorted(corners_b - corners_a)
 
     verdict_diffs = [
         f"{corner}: {verdicts_a.get(corner, '?')} -> {verdicts_b.get(corner, '?')}"
