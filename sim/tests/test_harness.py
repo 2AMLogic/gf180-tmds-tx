@@ -534,7 +534,9 @@ class CliCoverageCheckTests(unittest.TestCase):
             },
         )
 
-    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+    def _cli(
+        self, tb: tb_mod.Testbench, *extra: str, netlist_after_grid: bytes | None = None
+    ) -> dict:
         """The real CLI on ``tb``'s directory with every backend stubbed: the
         PDK lookup, ngspice, both grid runners and the evidence preflight,
         store and writers. Returns the exit code and captured output, every
@@ -555,6 +557,8 @@ class CliCoverageCheckTests(unittest.TestCase):
 
         def grid(tb_, pdk_, points_, workdir_, **kwargs):
             seen["dispatched"] = True
+            if netlist_after_grid is not None:
+                tb_.netlist.write_bytes(netlist_after_grid)
             return [
                 runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
                 for p in points_
@@ -643,6 +647,25 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertFalse(run["preflighted"])
         self.assertFalse(run["stored"])
         self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+
+    def test_no_write_summarizes_a_run_after_the_netlist_changes_to_non_utf8(self):
+        tb = self._transient_tb()
+        replacement = b"* regenerated with a Latin-1 comment: \xb5\n"
+        run = self._cli(
+            tb,
+            "--corners",
+            "tt",
+            "--temps",
+            "27",
+            "--no-write",
+            netlist_after_grid=replacement,
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("summary (6/6 points ok", run["out"])
+        self.assertEqual(
+            run["record"]["testbench"]["netlist_sha256"], hashlib.sha256(replacement).hexdigest()
+        )
+        self.assertFalse(run["stored"])
 
     def test_a_batch_preview_prints_its_requests_without_checking_coverage(self):
         tb = self._transient_tb()
@@ -1601,14 +1624,17 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
             wall_seconds=1.0,
         )
 
-    def _pvt_testbench(self, slug: str, body: str) -> tb_mod.Testbench:
+    def _pvt_testbench(self, slug: str, body: str, dut: Path | None = None) -> tb_mod.Testbench:
         """An op-point testbench loaded from ``<tmp>/sim/<slug>/testbench`` --
         the repo's own layout, so a snapshot's ``source`` line is
-        ``sim/<slug>/testbench/frag.spice`` as it is for a real record."""
+        ``sim/<slug>/testbench/frag.spice`` as it is for a real record. A
+        ``dut`` is named by the manifest as the testbench's second input."""
         directory = self.tmp / "sim" / slug / "testbench"
         directory.mkdir(parents=True)
         (directory / "frag.spice").write_text(body)
         manifest = {"netlist": "frag.spice", "analyses": ["op"], "measure": {"vout": "v(out)"}}
+        if dut is not None:
+            manifest["dut"] = str(dut)
         (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
         return tb_mod.load(directory)
 
@@ -1833,6 +1859,80 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
                     f"\n{self._read_text(dut_deck)}"
                 )
                 self.assertEqual(snapshot.read_bytes(), self._text_bytes(expected))
+
+    def test_corner_cli_record_and_snapshot_cite_one_capture_of_each_source(self):
+        """Issue #654: the corner CLI captures the fragment and the DUT once,
+        where it collects the record's provenance; the Markdown cites that
+        capture's digests and the snapshot freezes its text. A source an edit
+        replaces while the logs are stored -- after the record is built --
+        reaches neither output."""
+        dut = self.tmp / "dut.spice"
+        dut.write_text(".subckt dut\n* as captured\n.ends\n")
+        tb = self._pvt_testbench("exp", "* fragment as captured\nV1 in 0 DC 1\n", dut=dut)
+        sources = {tb.netlist: tb.netlist.read_bytes(), dut: dut.read_bytes()}
+
+        def ok_grid(tb_, pdk_, points_, workdir_, **kwargs):
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points_
+            ]
+
+        def store_replacing(bench, record_id, stage, repo_root):
+            for path, data in sources.items():
+                path.write_bytes(data.replace(b"as captured", b"REPLACED"))
+            return {"manifest": "manifests/artifacts/none.manifest.json", "entries": []}
+
+        git = {"commit": "c" * 40, "short": "abc1234", "branch": "main", "dirty": False}
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "REPO_ROOT", self.tmp),
+            mock.patch.object(cli_mod, "SIM_DIR", self.tmp / "sim"),
+            mock.patch.object(cli_mod, "WORK_DIR", self.tmp / "sim" / ".work"),
+            mock.patch.object(
+                evidence_store_mod, "STAGE_ROOT", self.tmp / "sim" / ".work" / ".stage"
+            ),
+            mock.patch.object(evidence_store_mod, "preflight"),
+            mock.patch.object(evidence_store_mod, "store_run", side_effect=store_replacing),
+            mock.patch.object(report_mod, "git_provenance", return_value=git),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=ok_grid),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = cli_mod.main(
+                [
+                    str(tb.directory),
+                    "--corners",
+                    "tt",
+                    "--temps",
+                    "27",
+                    "--supply-tol",
+                    "0",
+                    "--subset-reason",
+                    "one point exercises the publication path",
+                ]
+            )
+        self.assertEqual(code, cli_mod.EXIT_OK)
+
+        [record_path] = (self.tmp / "sim" / "exp" / report_mod.RECORDS_DIR).glob("*.md")
+        snapshot = self.tmp / "sim" / "exp" / report_mod.SNAPSHOT_DIR / f"{record_path.stem}.spice"
+        captured = {path: hashlib.sha256(data).hexdigest() for path, data in sources.items()}
+        replaced = [
+            hashlib.sha256(data.replace(b"as captured", b"REPLACED")).hexdigest()
+            for data in sources.values()
+        ]
+        for path in sources:
+            self.assertIn(b"REPLACED", path.read_bytes(), "the edit never landed")
+        text = record_path.read_text()
+        self.assertIn(f"- Testbench netlist sha256: `{captured[tb.netlist]}`", text)
+        self.assertIn(f"- DUT netlist: `{tb.dut_path}` sha256 `{captured[dut]}`", text)
+        self.assertNotIn("REPLACED", text)
+        frozen = snapshot.read_text()
+        self.assertEqual(self._snapshot_digests(snapshot), [captured[tb.netlist], captured[dut]])
+        for data in sources.values():
+            self.assertIn(data.decode(), frozen)
+        for digest in replaced:
+            self.assertNotIn(digest, text + frozen)
 
     def test_pvt_record_bytes_are_the_rendered_markdown(self):
         record = self._record(self._pvt_testbench("exp", "* fragment\n"), 1.0)
