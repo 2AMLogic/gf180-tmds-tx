@@ -47,11 +47,11 @@ Each body carries:
   directory, which is how ngspice and every ``klt sim`` backend resolve a
   relative include;
 - the shared six-pin ``cml_driver`` adapter (ideal ``vvdd_rail`` on the
-  assembly's VDD ring, same adapter as
-  ``layout/sim/gf180_tmds_pad_ring_assembly_dut.spice``), in the *body*
-  because ``klt pex`` swaps only the DUT include: both legs must share the
-  wrapper. It wires the assembly in the DUT's declared seven-pin order,
-  positionally;
+  assembly's VDD ring), rendered by ``layout/scripts/pad_ring_wrapper.py``
+  -- the same four cards ``layout/sim/gf180_tmds_pad_ring_assembly_dut.spice``
+  closes around the extracted assembly -- in the *body* because ``klt pex``
+  swaps only the DUT include: both legs must share the wrapper. It wires the
+  assembly in the DUT's declared seven-pin order, positionally;
 - the bench's netlist fragment, inlined verbatim.
 
 And each request is built through ``harness.batch.build_mc_request`` --
@@ -100,6 +100,14 @@ from harness.corners import (  # noqa: E402
 from harness.pdk import GF180_NGSPICE_INIT, Pdk  # noqa: E402
 from harness.runner import _is_raw_meas_expr, _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
+
+# The pad-ring wrapper's four cards are rendered beside the extracted-DUT
+# translators, which close the standalone DUT around the same adapter.
+SCRIPTS_DIR = REPO_ROOT / "layout" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 PEX_DIR = SIM_DIR / "pex"
 REQUESTS_DIR = PEX_DIR / "requests"
@@ -187,8 +195,11 @@ def _dut_pins(dut_text: str) -> list[str]:
 def _wrapper_block(dut_rel: str) -> list[str]:
     """The shared six-pin adapter, wiring the assembly in pin order.
 
-    Emitted into every body (``klt pex`` swaps only the DUT include, so the
-    wrapper must live where both legs share it byte-identically).
+    The four active cards are ``pad_ring_wrapper.wrapper_cards`` on the DUT's
+    fixed seven-pin order -- the same cards the standalone DUT carries --
+    under the comments that explain them here. Emitted into every body
+    (``klt pex`` swaps only the DUT include, so the wrapper must live where
+    both legs share it byte-identically).
     """
     return [
         "* ---- shared DUT adapter (identical on both pex legs) ---------------",
@@ -202,10 +213,7 @@ def _wrapper_block(dut_rel: str) -> list[str]:
         "* held at the testbench core rail vdd_val by an ideal source inside the",
         "* wrapper, since the six-pin boundary has no VDD pin -- the same adapter",
         "* layout/sim/gf180_tmds_pad_ring_assembly_dut.spice documents.",
-        ".subckt cml_driver OUTP OUTN INP INN IBIAS VSS",
-        "vvdd_rail VDD 0 dc {vdd_val}",
-        f"xcore {' '.join(EXPECTED_PINS)} {DUT_SUBCKT}",
-        ".ends",
+        *wrapper_cards(EXPECTED_PINS),
     ]
 
 
@@ -559,9 +567,13 @@ def _structural_checks(
       compared against ``dut_path``);
     - the wrapper's ``xcore`` X line wires the assembly positionally in the
       DUT's declared pin order -- the same-count-permutation guard;
+    - the wrapper's ``vvdd_rail`` source is present exactly once per body:
+      without it the assembly's VDD ring floats on both legs, and the deck
+      still parses (issue #695);
     - every request names its own body, which exists in the generated set.
     """
     expected_x = f"xcore {' '.join(pins)} {DUT_SUBCKT}".lower()
+    expected_vdd = "vvdd_rail vdd 0 dc {vdd_val}"
     for path, text in files.items():
         if path.suffix != ".spice":
             continue
@@ -580,12 +592,18 @@ def _structural_checks(
                 f"{path.name}: include target {target} does not resolve to "
                 f"{DUT_FILE.name}"
             )
-        if not any(
-            line.strip().lower() == expected_x for line in text.splitlines()
-        ):
+        cards = [line.strip().lower() for line in text.splitlines()]
+        if expected_x not in cards:
             raise SystemExit(
                 f"{path.name}: wrapper X line {expected_x!r} not found "
                 "(pin order must match the DUT header positionally)"
+            )
+        found = cards.count(expected_vdd)
+        if found != 1:
+            raise SystemExit(
+                f"{path.name}: {found} `vvdd_rail VDD 0 dc {{vdd_val}}` cards, "
+                "expected exactly one (the wrapper's ideal source holds the "
+                "assembly's VDD ring at the testbench core rail vdd_val)"
             )
     for path, text in files.items():
         if path.suffix != ".json":
