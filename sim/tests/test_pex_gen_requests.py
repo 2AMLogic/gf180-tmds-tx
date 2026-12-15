@@ -27,9 +27,10 @@ supply-specific body and carries its rate's analysis.
 Also pins the translator's dependency handling (issue #591): the round-based
 ``expr`` emission order, an unknown reference and a dependency cycle refused
 by name, and each non-raw measurement's references parsed exactly once for
-all three passes. And the wrapper's VDD rail source (issue #695): a body
-that lost its ``vvdd_rail`` card, or carries it twice, fails the structural
-checks by name.
+all three passes. And the wrapper (issue #695): a body that lost its
+``vvdd_rail`` card, or carries it twice, fails the structural checks by name,
+and the block each body inlines is the shared renderer's four cards
+(``layout/scripts/pad_ring_wrapper.py``) under this generator's own comments.
 """
 
 from __future__ import annotations
@@ -48,7 +49,8 @@ from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
-for _dir in (SIM_DIR, TESTS_DIR):
+SCRIPTS_DIR = SIM_DIR.parent / "layout" / "scripts"
+for _dir in (SIM_DIR, TESTS_DIR, SCRIPTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 PEX_DIR = SIM_DIR / "pex"
@@ -61,6 +63,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
+from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 
 def _tb(measure: dict[str, str]) -> SimpleNamespace:
@@ -910,12 +913,15 @@ class FixedPathResolutionTests(unittest.TestCase):
 
 class VddRailSourceTests(unittest.TestCase):
     """Issue #695: the wrapper's ideal ``vvdd_rail`` source is part of the
-    ``klt pex`` body contract the structural checks assert.
+    ``klt pex`` body contract the structural checks assert, and the wrapper a
+    body inlines is the one shared renderer's.
 
-    They used to cover only the include target and the positional ``xcore``
-    card, so a body that had lost its VDD rail source -- the assembly's VDD
-    ring floating on both legs -- passed ``--check`` and every test; only the
-    standalone DUT suite pinned its own rail connection.
+    The checks used to cover only the include target and the positional
+    ``xcore`` card, so a body that had lost its VDD rail source -- the
+    assembly's VDD ring floating on both legs -- passed ``--check`` and every
+    test; only the standalone DUT suite pinned its own rail connection. The
+    four cards are now rendered once for both callers by
+    ``layout/scripts/pad_ring_wrapper.py``.
     """
 
     VDD_RAIL = "vvdd_rail VDD 0 dc {vdd_val}"
@@ -954,6 +960,16 @@ class VddRailSourceTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             self._generate_with_bodies(duplicate)
         self.assertIn(f"2 `{self.VDD_RAIL}` cards", str(ctx.exception))
+
+    def test_wrapper_block_inlines_the_shared_renderers_cards(self):
+        """The adapter block beside the DUT include ends with the shared
+        renderer's four cards in the fixed seven-pin order, under comments
+        only -- so a wrapper change lands once, for this generator and the
+        standalone DUT alike."""
+        block = gen._wrapper_block("gf180_tmds_pad_ring_assembly.spice")
+        cards = wrapper_cards(gen.EXPECTED_PINS)
+        self.assertEqual(block[-len(cards):], cards)
+        self.assertTrue(all(line.startswith("*") for line in block[: -len(cards)]))
 
 
 def _baked_point(body: str) -> tuple[float, float]:
