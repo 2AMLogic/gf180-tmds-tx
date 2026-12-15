@@ -86,6 +86,42 @@ def fake_pdk() -> Pdk:
     return Pdk(path=Path("/nonexistent/gf180mcuD"), variant="gf180mcuD", source="test")
 
 
+NAMED_SOURCES = "gf180mcu 0f1e2d3c\nopen_pdks 9a8b7c6d\n"
+LEGACY_SOURCES = "legacy-install-2024-08-11\n"
+
+
+def metadata_pdk(case: unittest.TestCase, sources: str | None = None) -> Pdk:
+    """``fake_pdk`` with a real variant directory that ``SOURCES`` may sit in.
+
+    ``sources`` is that file's text -- ``NAMED_SOURCES`` carries an
+    ``open_pdks <commit>`` entry, ``LEGACY_SOURCES`` only a first line --
+    or ``None`` to leave the file out, the ``unknown`` fallback. The
+    directory outlives the call and is removed on the case's cleanup, so a
+    test can rewrite ``<pdk.path>/SOURCES`` between two grids over the same
+    ``Pdk``.
+    """
+    path = make_temp_dir(case) / "gf180mcuD"
+    path.mkdir()
+    if sources is not None:
+        (path / "SOURCES").write_text(sources)
+    return Pdk(path=path, variant="gf180mcuD", source="test")
+
+
+@contextlib.contextmanager
+def counted_sources_reads():
+    """Count the reads of a PDK's ``SOURCES`` file made inside the block."""
+    seen = []
+    read_text = Path.read_text
+
+    def spy(self, *args, **kwargs):
+        if self.name == "SOURCES":
+            seen.append(self)
+        return read_text(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "read_text", spy):
+        yield seen
+
+
 def make_point(
     corner: str = "tt",
     temp_c: float = 27.0,

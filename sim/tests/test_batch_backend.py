@@ -30,11 +30,15 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     DEFAULT_TRAN_LINE,
+    LEGACY_SOURCES,
+    NAMED_SOURCES,
     SHORT_TRAN_LINE,
+    counted_sources_reads,
     fake_pdk,
     load_run_mc,
     make_point,
     make_temp_dir,
+    metadata_pdk,
     per_rate_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
@@ -114,6 +118,36 @@ def parsed_lists():
         return parse(bench, analyses)
 
     with mock.patch.object(batch_mod, "_parse_analysis", spy):
+        yield seen
+
+
+@contextlib.contextmanager
+def stubbed_submit():
+    """Replace ``klt sim`` with a canned ``pass`` report answering each
+    request with its own measurement names; yields the requests seen."""
+    seen = []
+
+    def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+        request = json.loads(Path(request_path).read_text())
+        seen.append(request)
+        corner = {
+            "corner_id": Path(request_path).name[: -len(".request.json")],
+            "status": "pass",
+            "runtime_s": 1.5,
+            "diagnostics": [],
+            "measurements": [
+                {"name": m["name"], "value": 1.0, "status": "pass"}
+                for m in request["measurements"]
+            ],
+        }
+        report = {
+            "status": "pass",
+            "corners": [corner],
+            "environment": {"engine_version": "46", "remote": {"job_id": "job-x"}},
+        }
+        return subprocess.CompletedProcess([], 0, json.dumps(report), ""), ""
+
+    with mock.patch.object(batch_mod, "_exec_klt", side_effect=fake_exec):
         yield seen
 
 
@@ -773,35 +807,6 @@ class GridMeasurementReuseTests(unittest.TestCase):
         with mock.patch.object(batch_mod, "_measurements", spy):
             yield seen
 
-    @contextlib.contextmanager
-    def stubbed_submit(self):
-        """Replace ``klt sim`` with a canned ``pass`` report answering each
-        request with its own measurement names; yields the requests seen."""
-        seen = []
-
-        def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
-            request = json.loads(Path(request_path).read_text())
-            seen.append(request)
-            corner = {
-                "corner_id": Path(request_path).name[: -len(".request.json")],
-                "status": "pass",
-                "runtime_s": 1.5,
-                "diagnostics": [],
-                "measurements": [
-                    {"name": m["name"], "value": 1.0, "status": "pass"}
-                    for m in request["measurements"]
-                ],
-            }
-            report = {
-                "status": "pass",
-                "corners": [corner],
-                "environment": {"engine_version": "46", "remote": {"job_id": "job-x"}},
-            }
-            return subprocess.CompletedProcess([], 0, json.dumps(report), ""), ""
-
-        with mock.patch.object(batch_mod, "_exec_klt", side_effect=fake_exec):
-            yield seen
-
     def standalone_requests(self) -> dict[str, str]:
         """Each point's request JSON as a standalone ``build_request`` renders
         it: the reference both grid paths must reproduce, byte for byte."""
@@ -843,7 +848,7 @@ class GridMeasurementReuseTests(unittest.TestCase):
         expected = self.standalone_requests()
         workdir = make_temp_dir(self) / "work"
         with (
-            self.stubbed_submit() as submitted,
+            stubbed_submit() as submitted,
             self.rendered_kinds() as seen,
             parsed_lists() as parsed,
         ):
@@ -932,7 +937,7 @@ class GridMeasurementReuseTests(unittest.TestCase):
             return request
 
         with (
-            self.stubbed_submit(),
+            stubbed_submit(),
             mock.patch.object(batch_mod, "_preflight", capture_preflight),
             mock.patch.object(batch_mod, "build_request", capture_request),
         ):
@@ -961,7 +966,7 @@ class GridMeasurementReuseTests(unittest.TestCase):
     def test_standalone_point_submission_renders_its_own_measurements(self):
         point = self.grid[1]
         workdir = make_temp_dir(self)
-        with self.stubbed_submit() as _, self.rendered_kinds() as seen:
+        with stubbed_submit() as _, self.rendered_kinds() as seen:
             result = batch_mod.run_point(
                 self.tb, fake_pdk(), point, workdir, klt="/fake/klt", stage_model_inputs=True
             )
@@ -975,7 +980,7 @@ class GridMeasurementReuseTests(unittest.TestCase):
     def test_standalone_point_request_still_parses_its_own_analysis(self):
         point = self.grid[1]
         line = self.tb.analyses_for_rate(point.rate_mbps)
-        with self.stubbed_submit(), parsed_lists() as parsed:
+        with stubbed_submit(), parsed_lists() as parsed:
             batch_mod.build_request(self.tb, fake_pdk(), point, "b.spice")
             result = batch_mod.run_point(
                 self.tb, fake_pdk(), point, make_temp_dir(self), klt="/fake/klt"
@@ -1009,6 +1014,143 @@ class GridMeasurementReuseTests(unittest.TestCase):
                     with self.assertRaisesRegex(batch_mod.BatchError, message):
                         batch_mod.run_grid(tb, fake_pdk(), grid, make_temp_dir(self))
                 submit.assert_not_called()
+
+
+class GridPdkVersionTests(unittest.TestCase):
+    """Issue #675: a batch grid resolves the client PDK's version once, after
+    its preflight and before any point's worker starts, and every body takes
+    that string for its ``pdk=`` provenance annotation. The grid used to read
+    the PDK's ``SOURCES`` file for every point it composed a body for, and
+    twice per point when the file has no named ``open_pdks`` entry: 90 and
+    180 reads for the 90-point eye-mask grid. Nothing caches the string
+    beyond the grid, so a later grid over the same ``Pdk`` observes a changed
+    installation. ``compose_body`` and ``run_point`` called standalone,
+    handed no version, still read the current one themselves, and the
+    preview -- request JSON only -- never looks.
+
+    No PDK, no klt: ``SOURCES`` is a file in a temporary directory and the
+    submit is the stubbed canned ``pass`` report; each body the grid wrote is
+    compared with what standalone ``compose_body`` renders for the same
+    point and ``Pdk``.
+    """
+
+    FORMATS = (
+        ("named", NAMED_SOURCES, "9a8b7c6d", 1),
+        ("legacy", LEGACY_SOURCES, "legacy-install-2024-08-11", 1),
+        ("missing", None, "unknown", 0),
+    )
+
+    def setUp(self):
+        # Both rates and a rateless point, so the bodies differ in their
+        # rate note while sharing the one annotation.
+        self.tb = per_rate_testbench(self)
+        self.points = [
+            make_point(temp_c=-40.0, rate_mbps=742.5),
+            make_point(temp_c=27.0, rate_mbps=270.0),
+            make_point(temp_c=125.0),
+        ]
+
+    def standalone_bodies(self, pdk) -> dict[str, str]:
+        """Each point's body as standalone ``compose_body`` renders it for
+        ``pdk``: the reference the grid's own bodies must reproduce, byte for
+        byte."""
+        return {p.corner_id: batch_mod.compose_body(self.tb, pdk, p) for p in self.points}
+
+    def counted_grid_run(self, pdk, jobs: int) -> tuple[list, dict[str, str], list]:
+        """Submit the ``setUp`` grid over ``pdk``; returns the results, the
+        bodies written and the ``SOURCES`` reads made."""
+        workdir = make_temp_dir(self) / "work"
+        with stubbed_submit(), counted_sources_reads() as reads:
+            results = batch_mod.run_grid(
+                self.tb, pdk, self.points, workdir, jobs=jobs, klt="/fake/klt"
+            )
+        bodies = {
+            p.corner_id: (workdir / f"{p.corner_id}.body.spice").read_text() for p in self.points
+        }
+        return results, bodies, reads
+
+    def assert_grid_output(self, pdk, version: str, *, reads: int):
+        """Serial and parallel workers alike: the grid makes ``reads``
+        ``SOURCES`` reads, and every body it wrote is byte-identical to its
+        standalone rendering and carries ``version``."""
+        expected = self.standalone_bodies(pdk)
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results, bodies, seen = self.counted_grid_run(pdk, jobs)
+                self.assertEqual(len(seen), reads)
+                self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+                self.assertEqual(bodies, expected)
+                for body in bodies.values():
+                    self.assertIn(f"  pdk=gf180mcuD@{version}", body)
+
+    def test_grid_reads_once_and_each_body_matches_standalone_composition(self):
+        for name, sources, version, reads in self.FORMATS:
+            with self.subTest(sources=name):
+                self.assert_grid_output(metadata_pdk(self, sources), version, reads=reads)
+
+    def test_every_point_is_handed_the_grids_one_version_string(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        handed = []
+        run_point = batch_mod.run_point
+
+        def spy(tb, pdk_arg, point, workdir, *args, pdk_version, **kwargs):
+            handed.append(pdk_version)
+            return run_point(tb, pdk_arg, point, workdir, *args, pdk_version=pdk_version, **kwargs)
+
+        with stubbed_submit(), mock.patch.object(batch_mod, "run_point", side_effect=spy):
+            results = batch_mod.run_grid(
+                self.tb, pdk, self.points, make_temp_dir(self) / "work", jobs=2, klt="/fake/klt"
+            )
+        self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+        self.assertEqual(handed, ["9a8b7c6d"] * len(self.points))
+        for version in handed[1:]:
+            self.assertIs(version, handed[0])
+
+    def test_standalone_point_and_composer_read_the_current_version_themselves(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with stubbed_submit(), counted_sources_reads() as reads:
+            result = batch_mod.run_point(self.tb, pdk, point, workdir, klt="/fake/klt")
+            body = batch_mod.compose_body(self.tb, pdk, point)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual((workdir / f"{point.corner_id}.body.spice").read_text(), body)
+        self.assertIn("  pdk=gf180mcuD@9a8b7c6d", body)
+
+    def test_preview_needs_no_version_lookup(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        with counted_sources_reads() as reads:
+            text = batch_mod.dry_run_text(self.tb, pdk, self.points)
+        self.assertEqual(reads, [])
+        self.assertEqual(text.count("# point "), len(self.points))
+
+    def test_empty_grid_reads_no_metadata(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        with counted_sources_reads() as reads:
+            results = batch_mod.run_grid(
+                self.tb, pdk, [], make_temp_dir(self) / "work", jobs=2, klt="/fake/klt"
+            )
+        self.assertEqual(results, [])
+        self.assertEqual(reads, [])
+
+    def test_later_grid_observes_a_changed_sources_file(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        _, first, reads = self.counted_grid_run(pdk, jobs=2)
+        self.assertEqual(len(reads), 1)
+        (pdk.path / "SOURCES").write_text(LEGACY_SOURCES)
+        _, second, reads = self.counted_grid_run(pdk, jobs=2)
+        # Read again for the new grid, which now carries the changed version.
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(second, self.standalone_bodies(pdk))
+        for body in second.values():
+            self.assertIn("  pdk=gf180mcuD@legacy-install-2024-08-11", body)
+        self.assertNotEqual(second, first)
+        (pdk.path / "SOURCES").unlink()
+        _, third, reads = self.counted_grid_run(pdk, jobs=2)
+        self.assertEqual(reads, [])
+        for body in third.values():
+            self.assertIn("  pdk=gf180mcuD@unknown", body)
 
 
 def _deck_shared_lines(deck: str) -> list[str]:
@@ -1396,6 +1538,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         seen_calls = []
         seen_measurements = []
         seen_analyses = []
+        seen_versions = []
 
         def on_result(result):
             callbacks.append(result)
@@ -1404,11 +1547,12 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
 
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
-            stage_model_inputs=False, measurements=None, analysis=None, options=None,
+            stage_model_inputs=False, measurements=None, analysis=None, pdk_version=None, options=None,
         ):
             seen_calls.append((point.corner_id, timeout_s, log_dir, klt, stage_model_inputs))
             seen_measurements.append(measurements)
             seen_analyses.append(analysis)
+            seen_versions.append(pdk_version)
             if point.corner_id == self.points[0].corner_id:
                 self.assertTrue(second_reported.wait(timeout=10))
                 return runner_mod.PointResult(point=point, status="ok")
@@ -1454,6 +1598,8 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         self.assertEqual(seen_analyses, [("ac", "lin 1 100meg 100meg")] * len(self.points))
         for analysis in seen_analyses[1:]:
             self.assertIs(analysis, seen_analyses[0])
+        # Both points take the grid's one reading of the PDK version.
+        self.assertEqual(seen_versions, ["unknown"] * len(self.points))
 
     def test_worker_cap_and_serial_modes_preserve_batch_contract(self):
         seen_jobs = []
@@ -1465,7 +1611,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
 
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
-            stage_model_inputs=False, measurements=None, analysis=None, options=None,
+            stage_model_inputs=False, measurements=None, analysis=None, pdk_version=None, options=None,
         ):
             return runner_mod.PointResult(point=point, status="ok")
 

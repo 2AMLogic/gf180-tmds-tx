@@ -37,13 +37,17 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     DEFAULT_TRAN_LINE,
+    LEGACY_SOURCES,
+    NAMED_SOURCES,
     SHORT_TRAN_LINE,
     both_options_lines,
+    counted_sources_reads,
     fake_pdk,
     init_git_repo,
     load_testbench,
     make_point,
     make_temp_dir,
+    metadata_pdk,
     options_testbench,
     per_rate_testbench,
 )
@@ -2575,6 +2579,157 @@ class LocalGridCommandPreparationTests(unittest.TestCase):
                     runner_mod.compose_deck(self.tb, fake_pdk(), point, prepared),
                     expected[point.corner_id],
                 )
+
+
+class PdkVersionTests(unittest.TestCase):
+    """Issue #675: ``Pdk.version`` reads ``SOURCES`` once per lookup and
+    parses both formats from that one text -- the named ``open_pdks`` entry
+    when there is one, otherwise the legacy first line -- and keeps the
+    ``unknown`` fallback. The legacy form used to read the file a second
+    time once the named scan came up empty."""
+
+    def test_named_entry_is_taken_from_the_one_read(self):
+        with counted_sources_reads() as reads:
+            version = metadata_pdk(self, NAMED_SOURCES).version
+        self.assertEqual(version, "9a8b7c6d")
+        self.assertEqual(len(reads), 1)
+
+    def test_legacy_first_line_comes_from_the_same_read(self):
+        pdk = metadata_pdk(self, LEGACY_SOURCES + "not a version line\n")
+        with counted_sources_reads() as reads:
+            version = pdk.version
+        self.assertEqual(version, "legacy-install-2024-08-11")
+        self.assertEqual(len(reads), 1)
+
+    def test_missing_file_is_unknown_and_reads_nothing(self):
+        with counted_sources_reads() as reads:
+            version = metadata_pdk(self).version
+        self.assertEqual(version, "unknown")
+        self.assertEqual(reads, [])
+
+    def test_blank_file_is_unknown(self):
+        with counted_sources_reads() as reads:
+            version = metadata_pdk(self, " \n\n").version
+        self.assertEqual(version, "unknown")
+        self.assertEqual(len(reads), 1)
+
+
+class LocalGridPdkVersionTests(unittest.TestCase):
+    """Issue #675: the local ``run_grid`` resolves the client PDK's version
+    once, before any point's worker starts, and every deck takes that string
+    for its ``pdk=`` provenance annotation. The grid used to read the PDK's
+    ``SOURCES`` file for every point it composed a deck for, and twice per
+    point when the file has no named ``open_pdks`` entry: 90 and 180 reads
+    for the 90-point eye-mask grid. Nothing caches the string beyond the
+    grid, so a later grid over the same ``Pdk`` observes a changed
+    installation. ``compose_deck`` and ``run_point`` called standalone,
+    handed no version, still read the current one themselves.
+
+    No PDK, no ngspice: ``SOURCES`` is a file in a temporary directory and
+    the subprocess is a stub answering every point with a complete
+    transcript; each deck the grid wrote is compared with what standalone
+    ``compose_deck`` renders for the same point and ``Pdk``.
+    """
+
+    FORMATS = (
+        ("named", NAMED_SOURCES, "9a8b7c6d", 1),
+        ("legacy", LEGACY_SOURCES, "legacy-install-2024-08-11", 1),
+        ("missing", None, "unknown", 0),
+    )
+
+    def setUp(self):
+        # Both rates and a rateless point, so the decks differ in their
+        # analysis line while sharing the one annotation.
+        self.tb = per_rate_testbench(self)
+        self.points = [
+            make_point(temp_c=-40.0, rate_mbps=742.5),
+            make_point(temp_c=27.0, rate_mbps=270.0),
+            make_point(temp_c=125.0),
+        ]
+
+    @contextlib.contextmanager
+    def stubbed_ngspice(self):
+        """Replace ngspice with a stub answering every point with a complete
+        transcript for the ``setUp`` bench."""
+        stdout = "".join(f"m_{name} = 1.0\n" for name in self.tb.measure)
+
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            yield
+
+    def standalone_decks(self, pdk) -> dict[str, str]:
+        """Each point's deck as standalone ``compose_deck`` renders it for
+        ``pdk``: the reference the grid's own decks must reproduce, byte for
+        byte."""
+        return {p.corner_id: runner_mod.compose_deck(self.tb, pdk, p) for p in self.points}
+
+    def counted_grid_run(self, pdk, jobs: int) -> tuple[list, dict[str, str], list]:
+        """Run the ``setUp`` grid over ``pdk``; returns the results, the
+        decks written and the ``SOURCES`` reads made."""
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            results = runner_mod.run_grid(self.tb, pdk, self.points, workdir, jobs=jobs)
+        decks = {p.corner_id: (workdir / f"{p.corner_id}.spice").read_text() for p in self.points}
+        return results, decks, reads
+
+    def assert_grid_output(self, pdk, version: str, *, reads: int):
+        """Serial and parallel workers alike: the grid makes ``reads``
+        ``SOURCES`` reads, and every deck it wrote is byte-identical to its
+        standalone rendering and carries ``version``."""
+        expected = self.standalone_decks(pdk)
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results, decks, seen = self.counted_grid_run(pdk, jobs)
+                self.assertEqual(len(seen), reads)
+                self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+                self.assertEqual(decks, expected)
+                for deck in decks.values():
+                    self.assertIn(f"  pdk=gf180mcuD@{version}", deck)
+
+    def test_grid_reads_once_and_each_deck_matches_standalone_composition(self):
+        for name, sources, version, reads in self.FORMATS:
+            with self.subTest(sources=name):
+                self.assert_grid_output(metadata_pdk(self, sources), version, reads=reads)
+
+    def test_standalone_point_and_composer_read_the_current_version_themselves(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            result = runner_mod.run_point(self.tb, pdk, point, workdir)
+            deck = runner_mod.compose_deck(self.tb, pdk, point)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+        self.assertIn("  pdk=gf180mcuD@9a8b7c6d", deck)
+
+    def test_empty_grid_reads_no_metadata(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            results = runner_mod.run_grid(self.tb, pdk, [], workdir, jobs=2)
+        self.assertEqual(results, [])
+        self.assertEqual(reads, [])
+
+    def test_later_grid_observes_a_changed_sources_file(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        _, first, reads = self.counted_grid_run(pdk, jobs=2)
+        self.assertEqual(len(reads), 1)
+        (pdk.path / "SOURCES").write_text(LEGACY_SOURCES)
+        _, second, reads = self.counted_grid_run(pdk, jobs=2)
+        # Read again for the new grid, which now carries the changed version.
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(second, self.standalone_decks(pdk))
+        for deck in second.values():
+            self.assertIn("  pdk=gf180mcuD@legacy-install-2024-08-11", deck)
+        self.assertNotEqual(second, first)
+        (pdk.path / "SOURCES").unlink()
+        _, third, reads = self.counted_grid_run(pdk, jobs=2)
+        self.assertEqual(reads, [])
+        for deck in third.values():
+            self.assertIn("  pdk=gf180mcuD@unknown", deck)
 
 
 class SharedGridWorkerLoopTests(unittest.TestCase):
