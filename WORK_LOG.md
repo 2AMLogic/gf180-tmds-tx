@@ -13,8 +13,51 @@ selected.
 
 ## Entries
 
+### 2026-12-15
+
+- **Issue #677** (closed): Remove unreachable command-field fallbacks from Spot envelopes
+- **PR #681**: refactor: drop dead receipt fallbacks in Spot envelope builder
+- **Issue #675** (closed): Read PDK version metadata once per PVT grid
+- **PR #678**: perf: read PDK version metadata once per PVT grid
+- **Issue #672** (closed): Reuse the formatted corner ID across PVT point consumers
+- **PR #676**: refactor(sim): format each PVT point's corner id once and reuse it
+- **Issue #667** (closed): Reuse lookup inputs in simulation record comparisons
+- **PR #674**: refactor(sim): reuse lookup inputs in compare_records
+- **Issue #593** (closed): Skip evidence record assembly for run_corners.py --no-write
+- **PR #605**: perf(sim): skip evidence record assembly on --no-write corner runs
+- **Issue #659** (closed): Store normalized Markdown text on RecordField
+- **PR #664**: refactor(sim): assemble each evidence field value once in the parser
+- **Issue #669** (closed): Reuse corner-ID parses across simulation evidence records
+- **PR #673**: perf(sim): cache corner-ID grammar results across evidence records
+- **Issue #665** (closed): Reuse parsed rate analyses when building batch grid requests
+- **PR #670**: refactor(sim): reuse the batch preflight's parsed analyses per point
+- **Issue #666** (closed): Select successful PVT results once per verdict
+- **PR #668**: refactor(sim): select ok points once in the PVT verdict evaluator
+- **Issue #658** (closed): Classify committed corner logs once in evidence lint
+- **PR #663**: refactor(sim): classify each record's committed corner logs once
+- **Issue #660** (closed): Share klt receipt job ID parsing across PVT and Monte Carlo
+- **PR #662**: refactor(sim): read the receipt job id through one shared reader
+- **Issue #654** (closed): Share captured SPICE inputs across PVT evidence writers
+- **PR #657**: fix(sim): capture each PVT SPICE input once for record and snapshot
+- **Issue #656** (closed): Render local ngspice measurement commands once per PVT grid
+- **PR #661**: refactor(sim): prepare local deck measurement commands once per grid
+
 ### 2026-12-14
 
+- **Issue #651** (closed): Use one fragment read for the Monte Carlo record digest and snapshot
+- **PR #655**: fix(sim): snapshot the Monte Carlo fragment from its hashed bytes
+- **Issue #594** (closed): Reuse the corner CLI coverage check in simulation records
+- **PR #602**: refactor(sim): reuse the corner CLI's coverage check in its record
+- **Issue #648** (closed): Classify ngspice manifest options in one pass
+- **PR #653**: refactor(sim): classify manifest options once in the shared options renderer
+- **Issue #597** (closed): Remove the redundant ngspice error-prefix scan
+- **PR #601**: refactor(sim): drop the redundant ngspice error-prefix scan in run_point
+- **Issue #610** (closed): Reuse rendered measurements across batch grid requests
+- **PR #616**: refactor(sim): render batch grid measurements once per grid
+- **Issue #639** (closed): Read each SPICE input once when writing PVT snapshots
+- **PR #645**: fix(sim): read each PVT snapshot source once for text and sha256
+- **Issue #644** (closed): Use captured OpenROAD output directly in the encoder flow
+- **PR #650**: refactor(flow): return OpenROAD log text from the shared launcher
 - **Issue #600** (closed): Fix missing overall_pass in the Monte Carlo record-display test on main
 - **Issue #646** (closed): Classify added encoder DEF components in one pass
 - **PR #649**: refactor: classify added encoder DEF components in one pass
@@ -416,9 +459,3 @@ selected.
 ### 2026-10-16
 
 - **PR #225**: Bump Repo Skills 0.24.1 -> 0.24.3
-
-### 2026-10-15
-
-- **PR #221**: feat(layout): draw VDD-side pd2nw clamp and Nwell tap on the pad-ring DVDD strap
-- **Issue #210** (closed): Pad-ring assembly: DVDD ring strap is unlabelled dead metal, so VDD cannot be a proven supply (T1 item 11 analog unmet)
-- **PR #218**: Bump Repo Skills 0.19.5 -> 0.24.1
