@@ -865,7 +865,9 @@ class GridMeasurementReuseTests(unittest.TestCase):
     """Issue #610: a batch grid renders its measurements once, in the grid
     preflight, and every point request takes that rendering. Issue #665: the
     same for the analysis the preflight parsed -- every point request takes
-    its rate's ``(kind, args)`` instead of parsing the line again.
+    its rate's ``(kind, args)`` instead of parsing the line again. Issue #690:
+    the preview and the submission render each point's request through one
+    helper, which names the body file the submission writes.
 
     The preview and the submission each refuse a grid whose analyses
     disagree on their kind, so the one rendering the preflight validated
@@ -917,11 +919,15 @@ class GridMeasurementReuseTests(unittest.TestCase):
             self.rendered_kinds() as seen,
             parsed_lists() as parsed,
             mock.patch.object(batch_mod, "_prepare_options") as options,
+            mock.patch.object(batch_mod, "compose_body") as compose,
+            mock.patch.object(batch_mod, "write_point_files") as write,
         ):
             text = batch_mod.dry_run_text(
                 self.tb, fake_pdk(), self.grid, stage_model_inputs=True
             )
         options.assert_not_called()
+        compose.assert_not_called()
+        write.assert_not_called()
         self.assertEqual(seen, ["tran"])
         # The preflight's default and two rates; the 90 points parse nothing
         # themselves (93 before), and each still prints its rate's window.
@@ -931,6 +937,29 @@ class GridMeasurementReuseTests(unittest.TestCase):
         self.assertEqual(
             text, "".join(f"# point {cid}\n{body}\n" for cid, body in expected.items())
         )
+        # Still a request per point under its own heading, each naming the
+        # body file the submission writes -- composed by nobody here.
+        self.assertEqual(text.count("# point "), len(self.grid))
+        self.assertEqual(self.preview_sections(text), expected)
+        self.assertEqual(self.preview_netlist_names(text), self.body_names())
+
+    def body_names(self) -> dict[str, str]:
+        """The body file basename each point's request names."""
+        return {p.corner_id: batch_mod._body_name(p) for p in self.grid}
+
+    def preview_sections(self, text: str) -> dict[str, str]:
+        """Each preview section's request JSON, keyed by its point."""
+        out = {}
+        for chunk in text.split("# point ")[1:]:
+            cid, _, body = chunk.partition("\n")
+            out[cid] = body.removesuffix("\n")
+        return out
+
+    def preview_netlist_names(self, text: str) -> dict[str, str]:
+        """Each preview section's ``netlist`` field, keyed by its point."""
+        return {
+            cid: json.loads(body)["netlist"] for cid, body in self.preview_sections(text).items()
+        }
 
     def test_submission_prepares_once_and_writes_each_standalone_request(self):
         self.assertEqual(self.rates, [742.5, 270.0])
@@ -956,6 +985,39 @@ class GridMeasurementReuseTests(unittest.TestCase):
             for p in self.grid
         }
         self.assertEqual(on_disk, {cid: body + "\n" for cid, body in expected.items()})
+        self.assert_each_request_names_its_own_body(workdir)
+
+    def assert_each_request_names_its_own_body(self, workdir: Path) -> None:
+        """Every written request's ``netlist`` is a bare basename that
+        resolves, beside the request, to the body composed for its point."""
+        names = self.body_names()
+        for point in self.grid:
+            request = json.loads((workdir / f"{point.corner_id}.request.json").read_text())
+            netlist = request["netlist"]
+            self.assertEqual(netlist, names[point.corner_id])
+            self.assertEqual(Path(netlist).name, netlist)
+            written = workdir / netlist
+            self.assertTrue(written.is_file(), f"{netlist} missing beside its request")
+            self.assertEqual(
+                written.read_text(), batch_mod.compose_body(self.tb, fake_pdk(), point)
+            )
+
+    def test_preview_names_the_bodies_the_submission_writes(self):
+        # The preview composes nothing, so its ``netlist`` names are a
+        # promise; the submission keeps it, file for file, and each request
+        # file holds exactly the preview's own section.
+        text = batch_mod.dry_run_text(self.tb, fake_pdk(), self.grid, stage_model_inputs=True)
+        workdir = make_temp_dir(self) / "work"
+        with stubbed_submit():
+            results = batch_mod.run_grid(
+                self.tb, fake_pdk(), self.grid, workdir, jobs=2, klt="/fake/klt",
+                stage_model_inputs=True,
+            )
+        self.assertEqual([r.status for r in results], ["ok"] * len(self.grid))
+        self.assertEqual(self.preview_netlist_names(text), self.body_names())
+        self.assert_each_request_names_its_own_body(workdir)
+        for cid, body in self.preview_sections(text).items():
+            self.assertEqual((workdir / f"{cid}.request.json").read_text(), body + "\n")
 
     def test_shared_inputs_leave_each_rate_its_own_analysis(self):
         tb = per_rate_testbench(self)
