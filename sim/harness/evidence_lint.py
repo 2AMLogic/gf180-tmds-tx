@@ -192,19 +192,23 @@ class Problem:
         return f"{self.path}: {self.message}" if self.path else self.message
 
 
-@dataclass
+@dataclass(frozen=True)
 class RecordField:
-    """One ``- **Name**: value`` field plus its indented continuation lines."""
+    """One ``- **Name**: value`` field: its name, the record line it starts
+    on, and its normalized value.
+
+    ``value`` is the inline text plus every indented continuation line up to
+    the next top-level line -- so multi-line fields (Corner matrix run,
+    Result, Links) are read whole -- each line stripped and joined with
+    newlines, the blank ones dropped. ``parse_fields`` assembles it once,
+    when the field's block closes, so the required-field checks and the
+    semantic checks (Record ID, Supersedes, Links) read stored text rather
+    than rebuilding the same value per access.
+    """
 
     name: str
     line: int
-    inline: str
-    continuation: list[str] = field(default_factory=list)
-
-    @property
-    def value(self) -> str:
-        parts = [self.inline.strip()] + [line.strip() for line in self.continuation]
-        return "\n".join(part for part in parts if part)
+    value: str
 
 
 @dataclass
@@ -291,27 +295,45 @@ def parse_fields(text: str) -> tuple[dict, list[str]]:
 
     Returns ``(fields, duplicate_names)``. A field's value is its inline text
     plus every indented line up to the next top-level line, so multi-line
-    fields (Corner matrix run, Result, Links) are read whole.
+    fields (Corner matrix run, Result, Links) are read whole; it is
+    assembled here, once, when the field's block closes. A name that repeats
+    keeps its first occurrence's value and line -- the repeat's own lines
+    never reach it -- and is reported in ``duplicate_names``.
     """
     fields: dict = {}
     duplicates: list[str] = []
-    current: RecordField | None = None
+    # The block being read: its header's name and line, whether the field is
+    # its name's first occurrence, and the block's raw lines so far.
+    header: tuple[str, int] | None = None
+    first = False
+    parts: list[str] = []
+
+    def close_block() -> None:
+        """Keep the block's field when it is its name's first occurrence."""
+        nonlocal header, parts
+        if header is not None and first:
+            name, number = header
+            kept = [stripped for stripped in map(str.strip, parts) if stripped]
+            fields[name] = RecordField(name, number, "\n".join(kept))
+        header, parts = None, []
+
     for number, line in enumerate(text.splitlines(), start=1):
         match = FIELD_RE.match(line)
         if match:
+            close_block()
             name = match.group("name").strip()
-            current = RecordField(name=name, line=number, inline=match.group("value"))
-            if name in fields:
+            header, parts = (name, number), [match.group("value")]
+            first = name not in fields
+            if not first:
                 duplicates.append(name)
-            else:
-                fields[name] = current
             continue
-        if current is None or not line.strip():
+        if header is None or not line.strip():
             continue
         if line[:1].isspace():
-            current.continuation.append(line)
+            parts.append(line)
         else:
-            current = None  # a heading, rule, or paragraph ends the field block
+            close_block()  # a heading, rule, or paragraph ends the field block
+    close_block()
     return fields, duplicates
 
 

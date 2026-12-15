@@ -20,6 +20,7 @@ cross-check) pass rate-bearing overrides.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 import shutil
 import sys
@@ -218,6 +219,20 @@ def count_experiment_builds():
 
 
 @contextlib.contextmanager
+def count_field_builds():
+    """Tally how often the lint builds a ``RecordField``.
+
+    Wraps ``evidence_lint.RecordField`` for the duration of the ``with``
+    block and yields the wrapped class: its ``call_count`` is complete
+    once the block exits.
+    """
+    with mock.patch.object(
+        evidence_lint, "RecordField", wraps=evidence_lint.RecordField
+    ) as record_field:
+        yield record_field
+
+
+@contextlib.contextmanager
 def count_log_suffix_checks(experiment: evidence_lint.Experiment):
     """Tally how often the lint weighs a committed corner file's basename
     against the log suffix.
@@ -322,6 +337,57 @@ class FieldParsingTests(unittest.TestCase):
         )
         self.assertEqual(list(fields), ["Result"])
 
+    def test_a_field_value_is_its_stripped_lines_joined_without_blanks(self):
+        """A field's value is its inline text and each indented continuation
+        line, stripped and joined with newlines: a bare header's empty inline
+        text and a blank line inside the block are both dropped, and a
+        top-level line ends the block."""
+        text = "\n".join([
+            "- **Links**:  ",
+            "  - Raw logs: `sim/x/corners/<id>/`  ",
+            "",
+            "    deeper",
+            "## Environment",
+        ])
+        fields, _ = evidence_lint.parse_fields(text)
+        links = fields["Links"]
+        self.assertEqual(
+            (links.name, links.line, links.value),
+            ("Links", 1, "- Raw logs: `sim/x/corners/<id>/`\ndeeper"),
+        )
+
+    def test_a_field_carries_its_name_line_and_value_only(self):
+        """The raw inline text and continuation lines stay in the parser: a
+        returned field is its name, its header line and the value assembled
+        from them, nothing else."""
+        self.assertEqual(
+            [f.name for f in dataclasses.fields(evidence_lint.RecordField)],
+            ["name", "line", "value"],
+        )
+
+    def test_a_repeated_field_keeps_the_first_occurrence_value_and_line(self):
+        """A repeat brings its own continuation lines, and none of them
+        reach the first occurrence: it keeps its value and line, a field
+        after the repeat is read on its own, and the repeat is reported."""
+        text = "\n".join([
+            "- **Record ID**: first",
+            "- **Claim**: first claim",
+            "  - first continuation",
+            "- **Claim**: second claim",
+            "  - second continuation",
+            "## Result",
+            "  - not a continuation",
+            "- **Links**: see logs",
+        ])
+        fields, duplicates = evidence_lint.parse_fields(text)
+        self.assertEqual(duplicates, ["Claim"])
+        self.assertEqual(list(fields), ["Record ID", "Claim", "Links"])
+        self.assertEqual(
+            (fields["Claim"].name, fields["Claim"].line, fields["Claim"].value),
+            ("Claim", 2, "first claim\n- first continuation"),
+        )
+        self.assertEqual((fields["Links"].line, fields["Links"].value), (8, "see logs"))
+
 
 class RecordCheckTests(unittest.TestCase):
     def setUp(self):
@@ -359,6 +425,42 @@ class RecordCheckTests(unittest.TestCase):
         paths = write_experiment(self.root, text=valid_record(**{"Record ID": OLDER_ID}))
         problems = self.check(paths)
         self.assertTrue(any("but the filename says" in p for p in problems), problems)
+
+    def test_a_repeated_field_is_reported_and_lends_nothing_to_the_first(self):
+        """A repeated field brings its own indented continuation, and none of
+        it reaches the first occurrence: the checks read the first value --
+        a repeat naming another record is not a Record-ID mismatch -- and the
+        repeat is reported, once, as a duplicate."""
+        paths = write_experiment(
+            self.root,
+            text=valid_record().replace(
+                f"- **Record ID**: {RECORD_ID}\n",
+                f"- **Record ID**: {RECORD_ID}\n"
+                f"- **Record ID**: {OLDER_ID}\n"
+                "  - the repeat's own continuation\n",
+            ),
+        )
+        self.assertEqual(self.check(paths), [
+            f"sim/output-voltage-tc/records/{RECORD_ID}.md: "
+            "field **Record ID** appears more than once"
+        ])
+
+    def test_a_repeat_does_not_fill_an_empty_first_occurrence(self):
+        """An empty first occurrence stays empty, and is reported at its own
+        line, however much text a repeat of the field carries."""
+        paths = write_experiment(
+            self.root,
+            text=valid_record(Claim="").replace(
+                "- **Claim**:\n",
+                "- **Claim**:\n- **Claim**: the repeat, not empty\n  - continuation\n",
+            ),
+        )
+        self.assertEqual(self.check(paths), [
+            f"sim/output-voltage-tc/records/{RECORD_ID}.md: "
+            "field **Claim** appears more than once",
+            f"sim/output-voltage-tc/records/{RECORD_ID}.md: "
+            "required field **Claim** is empty (line 4)",
+        ])
 
     def test_a_malformed_filename_is_reported(self):
         paths = write_experiment(self.root, record_id="not-a-record-id")
@@ -602,6 +704,27 @@ class RecordCheckTests(unittest.TestCase):
         with count_experiment_builds() as build:
             self.assertEqual(self.check(paths), [])
         self.assertEqual(build.call_count, 2)
+
+    def test_each_retained_field_is_built_once_per_lint_pass(self):
+        """Every field a record keeps is built once, its value assembled with
+        it: the required-field, Record ID, Supersedes and Links checks read
+        that value without building it again, and a repeated field -- kept
+        for its first occurrence only -- adds no build."""
+        paths = write_experiment(self.root, record_id=OLDER_ID)
+        paths += write_experiment(
+            self.root,
+            text=valid_record(Supersedes=OLDER_ID).replace(
+                f"- **Record ID**: {RECORD_ID}\n",
+                f"- **Record ID**: {RECORD_ID}\n- **Record ID**: {OLDER_ID}\n  - repeat\n",
+            ),
+        )
+        with count_field_builds() as build:
+            self.assertEqual(
+                self.check(paths),
+                [f"sim/output-voltage-tc/records/{RECORD_ID}.md: "
+                 "field **Record ID** appears more than once"],
+            )
+        self.assertEqual(build.call_count, 2 * len(evidence_lint.REQUIRED_FIELDS))
 
     def test_each_committed_corner_file_is_classified_once_per_lint_pass(self):
         """A record's own corner-id and rate checks and the log-count
