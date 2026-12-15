@@ -353,6 +353,42 @@ def build_mc_request(
     return request
 
 
+def _body_name(point: PvtPoint) -> str:
+    """The basename of ``point``'s circuit body file: the one spelling of it,
+    so a request's ``netlist`` names the file the submission writes and the
+    preview shows the same name (issue #690)."""
+    return f"{point.corner_id}.body.spice"
+
+
+def _point_request(
+    tb: Testbench,
+    pdk: Pdk,
+    point: PvtPoint,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
+) -> str:
+    """``point``'s ``klt sim`` request document, serialized as the request
+    file and the preview print it (issue #690).
+
+    The one rendering behind :func:`write_point_files` and
+    :func:`dry_run_text`: the ``netlist`` is :func:`_body_name`'s basename
+    and the document is :func:`build_request`'s, handed the per-point options
+    and the grid preflight's preparation when the caller has one -- ``None``
+    has ``build_request`` derive them, as a standalone request does. A change
+    to the body filename or the serialization therefore reaches the operator's
+    preview and the submitted file together. Composes no body and writes
+    nothing, so the preview stays independent of both. Callers that name
+    their own body file call :func:`build_request` directly.
+    """
+    request = build_request(
+        tb, pdk, point, _body_name(point), timeout_s=timeout_s,
+        stage_model_inputs=stage_model_inputs, measurements=measurements, analysis=analysis,
+    )
+    return json.dumps(request, indent=2)
+
+
 def write_point_files(
     tb: Testbench,
     pdk: Pdk,
@@ -371,17 +407,21 @@ def write_point_files(
     for ``point``'s grid, passed through to :func:`build_request`; ``None``
     derives them here. ``pdk_version`` is the grid's reading of
     ``pdk.version`` for the body's ``pdk=`` annotation, passed through to
-    :func:`compose_body` (issue #675); ``None`` reads the current one.
+    :func:`compose_body` (issue #675); ``None`` reads the current one. The
+    body goes to :func:`_body_name`'s file, the one the request's
+    ``netlist`` names (issue #690).
     """
     workdir.mkdir(parents=True, exist_ok=True)
-    body_name = f"{point.corner_id}.body.spice"
-    (workdir / body_name).write_text(compose_body(tb, pdk, point, pdk_version, options=options))
-    request = build_request(
-        tb, pdk, point, body_name, timeout_s=timeout_s,
-        stage_model_inputs=stage_model_inputs, measurements=measurements, analysis=analysis,
+    (workdir / _body_name(point)).write_text(
+        compose_body(tb, pdk, point, pdk_version, options=options)
     )
     path = workdir / f"{point.corner_id}.request.json"
-    path.write_text(json.dumps(request, indent=2) + "\n")
+    path.write_text(
+        _point_request(
+            tb, pdk, point, timeout_s, stage_model_inputs, measurements, analysis
+        )
+        + "\n"
+    )
     return path
 
 
@@ -397,17 +437,21 @@ def dry_run_text(
     Runs the same grid preflight as :func:`run_grid` first, so the preview
     refuses exactly the grids a submission would refuse (issue #504), and
     like it hands every request the preflight's one measurements rendering
-    (issue #610) and its own rate's parsed analysis (issue #665).
+    (issue #610) and its own rate's parsed analysis (issue #665). Each
+    point's document is the one :func:`write_point_files` renders (issue
+    #690), under a ``# point <corner id>`` heading; no body is composed and
+    nothing is written.
     """
     prepared = _preflight(tb, points)
     chunks = []
     for point in points:
-        request = build_request(
-            tb, pdk, point, f"{point.corner_id}.body.spice", timeout_s,
-            stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
-            analysis=prepared.analyses[point.rate_mbps],
+        chunks.append(
+            f"# point {point.corner_id}\n"
+            + _point_request(
+                tb, pdk, point, timeout_s, stage_model_inputs,
+                prepared.measurements, prepared.analyses[point.rate_mbps],
+            )
         )
-        chunks.append(f"# point {point.corner_id}\n" + json.dumps(request, indent=2))
     return "\n".join(chunks) + "\n"
 
 
