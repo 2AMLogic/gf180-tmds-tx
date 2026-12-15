@@ -190,12 +190,18 @@ def allocate_record_id(
         when += _dt.timedelta(seconds=1)
 
 
-def summarize(results: list[PointResult], measure_names: list[str]) -> dict:
-    """Min / max / mean / spread of each measurement across the PVT grid."""
+def _summarize(ok_results: list[PointResult], measure_names: list[str]) -> dict:
+    """Min / max / mean / spread of each measurement across the PVT grid.
+
+    ``ok_results`` are the grid's ``ok`` results in grid order, selected
+    once by :func:`evaluate_results` -- the one place a point's eligibility
+    is decided, so the summary cannot adopt a reading the limit checks or
+    the completion count reject. A result without a measurement is left out
+    of that measurement's summary alone.
+    """
     summary: dict[str, dict] = {}
-    ok = [r for r in results if r.status == "ok"]
     for name in measure_names:
-        samples = [(r.measurements[name], r.point) for r in ok if name in r.measurements]
+        samples = [(r.measurements[name], r.point) for r in ok_results if name in r.measurements]
         if not samples:
             summary[name] = {"n": 0}
             continue
@@ -215,19 +221,25 @@ def summarize(results: list[PointResult], measure_names: list[str]) -> dict:
     return summary
 
 
-def evaluate_checks(
+def _evaluate_checks(
     checks: dict[str, dict],
-    results: list[PointResult],
+    ok_results: list[PointResult],
     summary: dict,
 ) -> list[dict]:
-    """Return a list of check failures (empty list == everything passed)."""
+    """Return a list of check failures (empty list == everything passed).
+
+    The point-level limits read ``ok_results`` -- the grid's ``ok`` results
+    in grid order, selected once by :func:`evaluate_results` -- and the
+    spread limits read the ``summary`` built from that same list. A result
+    without the measurement contributes no reading to that limit.
+    """
     failures: list[dict] = []
     for name, spec in checks.items():
         low = spec.get("min")
         high = spec.get("max")
         if low is not None or high is not None:
-            for result in results:
-                if result.status != "ok" or name not in result.measurements:
+            for result in ok_results:
+                if name not in result.measurements:
                     continue
                 value = result.measurements[name]
                 if low is not None and value < low:
@@ -298,11 +310,18 @@ def evaluate_results(
     returned); otherwise a violated check is ``fail`` and a clean grid is
     ``pass``. Each caller keeps its own exit code and precedence -- the Spot
     runner's missing and empty log checks stay in its wrapper.
+
+    The ``ok`` results are selected here, once, in grid order: that one
+    list is the completion count, the only input to the measurement summary
+    (:func:`_summarize`) and the only input to the point-level limits
+    (:func:`_evaluate_checks`), so a change to what makes a point eligible
+    reaches all three together. Every point of ``results`` is still the
+    caller's to serialize.
     """
-    measure_names = list(tb.measure)
-    summary = summarize(results, measure_names)
-    failures = evaluate_checks(tb.checks, results, summary)
-    n_ok = sum(1 for r in results if r.status == "ok")
+    ok_results = [r for r in results if r.status == "ok"]
+    summary = _summarize(ok_results, list(tb.measure))
+    failures = _evaluate_checks(tb.checks, ok_results, summary)
+    n_ok = len(ok_results)
     if n_ok != expected_points:
         status = "error"
     elif failures:
