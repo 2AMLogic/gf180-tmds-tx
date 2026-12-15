@@ -16,6 +16,7 @@ still behaves identically to the source harness.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
@@ -85,6 +86,98 @@ class CornerIdRateAxisTests(unittest.TestCase):
         corner = corners_mod.CORNERS["tt"]
         point = corners_mod.PvtPoint(corner=corner, temp_c=-40.0, vdd=2.97, rate_mbps=270.0)
         self.assertEqual(point.corner_id, "tt_-40c_2.97v_270mbps")
+
+    def test_corner_id_is_formatted_once_and_reused_per_point(self):
+        rateless = make_point("tt", 27.0, 3.3)
+        rated = make_point("tt", 27.0, 3.3, rate_mbps=742.5)
+        formatter = corners_mod.PvtPoint.corner_id.func
+
+        with mock.patch.object(
+            corners_mod.PvtPoint.corner_id, "func", wraps=formatter
+        ) as formatted:
+            ids = {
+                point: [point.corner_id for _ in range(3)]
+                for point in (rateless, rated)
+            }
+
+        self.assertEqual(
+            formatted.call_args_list, [mock.call(rateless), mock.call(rated)]
+        )
+        for point, expected in (
+            (rateless, "tt_27c_3.30v"),
+            (rated, "tt_27c_3.30v_742p5mbps"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(ids[point], [expected] * 3)
+                self.assertTrue(all(value is ids[point][0] for value in ids[point]))
+
+    def test_replace_after_reading_the_id_derives_the_replacements_own_id(self):
+        point = make_point("tt", 27.0, 3.3)
+        self.assertEqual(point.corner_id, "tt_27c_3.30v")
+
+        rated = dataclasses.replace(point, rate_mbps=742.5)
+        self.assertEqual(rated.corner_id, "tt_27c_3.30v_742p5mbps")
+        retimed = dataclasses.replace(rated, rate_mbps=270.0)
+        self.assertEqual(retimed.corner_id, "tt_27c_3.30v_270mbps")
+        unrated = dataclasses.replace(retimed, rate_mbps=None)
+        self.assertEqual(unrated.corner_id, "tt_27c_3.30v")
+
+        self.assertEqual(point.corner_id, "tt_27c_3.30v")
+        self.assertEqual(rated.corner_id, "tt_27c_3.30v_742p5mbps")
+
+    def test_reading_the_id_leaves_equality_hash_and_the_dict_unchanged(self):
+        rated = make_point("tt", 27.0, 3.3, rate_mbps=270.0)
+        fresh_rated = make_point("tt", 27.0, 3.3, rate_mbps=270.0)
+        rateless = make_point("ss", -40.0, 2.97)
+        fresh_rateless = make_point("ss", -40.0, 2.97)
+        self.assertEqual(rated.corner_id, "tt_27c_3.30v_270mbps")
+        self.assertEqual(rateless.corner_id, "ss_-40c_2.97v")
+
+        self.assertEqual(rated, fresh_rated)
+        self.assertEqual(hash(rated), hash(fresh_rated))
+        self.assertEqual(rateless, fresh_rateless)
+        self.assertEqual(hash(rateless), hash(fresh_rateless))
+        self.assertNotEqual(rated, rateless)
+        self.assertEqual(
+            {rated, fresh_rated, rateless, fresh_rateless}, {rated, rateless}
+        )
+        self.assertEqual(dataclasses.asdict(rated), dataclasses.asdict(fresh_rated))
+        self.assertEqual(rated.as_dict(), fresh_rated.as_dict())
+        self.assertEqual(rateless.as_dict(), fresh_rateless.as_dict())
+
+        self.assertEqual(
+            rated.as_dict(),
+            {
+                "corner": "tt",
+                "corner_sections": [
+                    "typical", "res_typical", "bjt_typical", "diode_typical",
+                    "moscap_typical", "mimcap_typical",
+                ],
+                "temp_c": 27.0,
+                "vdd": 3.3,
+                "corner_id": "tt_27c_3.30v_270mbps",
+                "rate_mbps": 270.0,
+            },
+        )
+        self.assertEqual(
+            rateless.as_dict(),
+            {
+                "corner": "ss",
+                "corner_sections": list(corners_mod.CORNERS["ss"].sections),
+                "temp_c": -40.0,
+                "vdd": 2.97,
+                "corner_id": "ss_-40c_2.97v",
+            },
+        )
+        self.assertEqual(
+            dataclasses.asdict(rated),
+            {
+                "corner": dataclasses.asdict(rated.corner),
+                "temp_c": 27.0,
+                "vdd": 3.3,
+                "rate_mbps": 270.0,
+            },
+        )
 
     def test_build_grid_without_rates_matches_unadapted_point_count(self):
         corners = corners_mod.resolve_corners(["mos"])
@@ -3157,9 +3250,15 @@ class SummarizeTests(unittest.TestCase):
         corner_id = corners_mod.PvtPoint.corner_id
 
         class CountingCornerId:
+            """A data descriptor, so it outranks the id a point caches in its
+            instance ``__dict__`` and every read of it is recorded."""
+
             def __get__(self, point, owner=None):
                 formatted.append(point)
                 return corner_id.__get__(point, owner)
+
+            def __set__(self, point, value):
+                raise AttributeError("corner_id is read-only")
 
         with mock.patch.object(corners_mod.PvtPoint, "corner_id", CountingCornerId()):
             summary = self._verdict(results, *names)["summary"]
