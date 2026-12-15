@@ -723,7 +723,7 @@ def engine_from_versions(versions) -> str:
     """Render raw ngspice version strings for the record: drop empty strings,
     deduplicate, sort lexicographically, prefix digit-only strings with
     ``ngspice-``, and join with a comma and a space. The one rule behind
-    :func:`engine_summary` and :func:`engine_from_reports`."""
+    :func:`engine_summary`."""
     rendered = sorted(set(versions) - {""})
     return ", ".join(f"ngspice-{v}" if v.isdigit() else v for v in rendered) or "unreported (batch)"
 
@@ -731,9 +731,3 @@ def engine_from_versions(versions) -> str:
 def engine_summary(results: list[PointResult]) -> str:
     """The ngspice version(s) the batch runner reported, for the record."""
     return engine_from_versions(r.engine_version for r in results)
-
-
-def engine_from_reports(reports: list[dict]) -> str:
-    """Like :func:`engine_summary`, for raw ``klt sim`` reports: the ngspice
-    version(s) their ``environment.engine_version`` fields state."""
-    return engine_from_versions(engine_version_from_report(r) for r in reports)
