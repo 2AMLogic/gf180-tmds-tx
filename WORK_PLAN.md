@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T01:31:22Z (snapshot; compare against live labels)_
+_Generated: 2026-12-15T03:56:47Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,27 +46,20 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
-- **#591**: Reuse parsed measurement dependencies in the PEX request generator
 - **#679**: Skip the Git status scan for PVT debug runs
-- **#680**: Prepare ngspice manifest options once per PVT grid
-- **#683**: Reuse ngspice output lines when a PVT point misses measurements
-- **#685**: Compute matrix coverage and worker versions only when recording evidence
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
-- **#599**: refactor(sim): parse each PEX measurement's dependencies once *(held)*
-- **#682**: perf(sim): prepare ngspice options once per PVT grid
-- **#684**: perf: skip the working-tree git scan for --no-write PVT runs
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#548**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
-- **#686**: refactor: split ngspice transcript once per local PVT point — closes #683
+- **#684**: perf: skip the working-tree git scan for --no-write PVT runs — closes #679
 
 ## Proposed
 
@@ -98,9 +91,9 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 2 |
-| PRs awaiting review | 4 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 2 |
 | Curated | 7 |
 | Architect / Hermit proposals | 3 |

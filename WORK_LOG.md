@@ -15,6 +15,18 @@ selected.
 
 ### 2026-12-15
 
+- **PR #692**: refactor: share batch request rendering between preview and submit
+- **PR #691**: fix: render pex bodies from the loader-validated fragment text
+- **PR #688**: perf(sim): compute coverage and engine versions only for evidence
+- **PR #682**: perf(sim): prepare ngspice options once per PVT grid
+- **PR #599**: refactor(sim): parse each PEX measurement's dependencies once
+- **PR #686**: refactor: split ngspice transcript once per local PVT point
+- **Issue #690** (closed): Share batch PVT request rendering between preview and submission
+- **Issue #689** (closed): Generate PEX bodies from the validated SPICE text
+- **Issue #685** (closed): Compute matrix coverage and worker versions only when recording evidence
+- **Issue #680** (closed): Prepare ngspice manifest options once per PVT grid
+- **Issue #591** (closed): Reuse parsed measurement dependencies in the PEX request generator
+- **Issue #683** (closed): Reuse ngspice output lines when a PVT point misses measurements
 - **Issue #677** (closed): Remove unreachable command-field fallbacks from Spot envelopes
 - **PR #681**: refactor: drop dead receipt fallbacks in Spot envelope builder
 - **Issue #675** (closed): Read PDK version metadata once per PVT grid
