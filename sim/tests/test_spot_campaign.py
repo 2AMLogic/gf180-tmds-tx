@@ -1641,6 +1641,170 @@ class ConsoleSummaryParityTests(CampaignCase):
         for call in spy.call_args_list:
             self.assertEqual(call.kwargs["expected_points"], len(GRID))
 
+    def _run_cli_counting_report_calls(self, *argv: str):
+        """The corner CLI on ``argv``, with the ``report`` calls a run may make
+        once its grid is back counted: ``evaluate_results``, ``environment``
+        and ``build_record``."""
+        with (
+            patch.object(report, "evaluate_results", wraps=report.evaluate_results) as verdict,
+            patch.object(report, "environment", wraps=report.environment) as environment,
+            patch.object(report, "build_record", wraps=report.build_record) as build_record,
+        ):
+            code, out, err = self._capture(cli_mod.main, [EXPERIMENT, *argv])
+        return code, out, err, verdict, environment, build_record
+
+    def test_no_write_run_decides_through_the_evaluator_without_building_a_record(self):
+        """A ``--no-write`` run reaches its verdict through
+        ``report.evaluate_results`` alone -- once, for the results the grid
+        returned, held to the count ``build_record`` gives them -- and never
+        probes the environment or assembles the record it would discard. Its
+        summary, trailing lines and exit code are those of a record-writing
+        run."""
+        complete = len(GRID)
+        passing = [self.HEADER, f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
+
+        def short_grid(*args, **kwargs):
+            return self._fake_run_grid(*args, **kwargs)[:-1]
+
+        def debug_run(name, **overrides):
+            return {
+                "name": name,
+                "argv": [],
+                "code": cli_mod.EXIT_OK,
+                "returned": complete,
+                "n_ok": complete,
+                "rows": complete,
+                "status": "PASS",
+                "body": passing,
+                **overrides,
+            }
+
+        cases = [
+            debug_run("verbose"),
+            debug_run("quiet", argv=["--quiet"], rows=0),
+            debug_run(
+                "failed check",
+                out_of_spec={GRID[1]},
+                code=cli_mod.EXIT_CHECK_FAILED,
+                status="FAIL",
+                body=[
+                    self.HEADER,
+                    f"  {'vout':<16}{'1':>16}{'3':>16}{'1.07407':>16}{'186.207':>12}",
+                    f"  CHECK FAIL vout max=2 got 3 at {GRID[1]}",
+                ],
+            ),
+            debug_run(
+                "simulation error",
+                fail_points={GRID[3]},
+                code=cli_mod.EXIT_SIM_ERROR,
+                n_ok=complete - 1,
+                status="ERROR",
+            ),
+            debug_run(
+                "short result list", short_grid=True, returned=complete - 1, n_ok=complete - 1
+            ),
+        ]
+        for expected in cases:
+            with self.subTest(case=expected["name"]):
+                self.out_of_spec = expected.get("out_of_spec", set())
+                self.fail_points = expected.get("fail_points", set())
+                runner_patch = (
+                    patch.object(runner, "run_grid", short_grid)
+                    if expected.get("short_grid")
+                    else contextlib.nullcontext()
+                )
+                with runner_patch:
+                    code, out, err, verdict, environment, build_record = (
+                        self._run_cli_counting_report_calls("--no-write", *expected["argv"])
+                    )
+                self.assertEqual(code, expected["code"], out + err)
+                self.assertEqual(err, "")
+                self.assertEqual((environment.call_count, build_record.call_count), (0, 0))
+                self.assertEqual(verdict.call_count, 1)
+                self.assertEqual(verdict.call_args.kwargs["expected_points"], expected["returned"])
+                self.assertEqual(verdict.call_args.args[0].experiment, EXPERIMENT)
+                self.assertEqual(
+                    [r.point.corner_id for r in verdict.call_args.args[1]],
+                    GRID[: expected["returned"]],
+                )
+                heading, body = self._summary_block(out)
+                self.assertRegex(
+                    heading, rf"^summary \({expected['n_ok']}/{complete} points ok, \d+\.\ds\):$"
+                )
+                self.assertEqual(body, expected["body"])
+                self.assertEqual(len(self._progress_rows(out)), expected["rows"])
+                self.assertIn("evidence  : not recorded (--no-write)", out)
+                self.assertIn(f"work dir  : {self.root / 'sim' / '.work'}", out)
+                self.assertIn(f"status    : {expected['status']}", out)
+                for kind in ("records", "netlist-snapshots", "corners"):
+                    self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
+                self.assertFalse((self.root / "manifests").exists())
+
+    def test_recording_run_builds_the_record_with_its_environment_and_every_point(self):
+        """Without ``--no-write`` the run still assembles the evidence record:
+        ``report.environment`` is sampled once, from the PDK, the ngspice
+        version and the git provenance taken before the grid ran, and
+        ``report.build_record`` is called once with it and reaches the same
+        evaluator. The record on disk carries that environment and one result
+        row per point, and its console summary is a ``--no-write`` run's."""
+        provenance = report.git_provenance(self.root)
+        code, out, err, verdict, environment, build_record = self._run_cli_counting_report_calls()
+        self.assertEqual(code, cli_mod.EXIT_OK, out + err)
+        self.assertEqual(err, "")
+        self.assertEqual(
+            (environment.call_count, build_record.call_count, verdict.call_count), (1, 1, 1)
+        )
+        self.assertEqual(verdict.call_args.kwargs["expected_points"], len(GRID))
+
+        pdk, ngspice, repo_root, git = environment.call_args.args
+        self.assertEqual(pdk.path, self.root / "fake-pdk")
+        self.assertEqual((ngspice, repo_root), ("ngspice-47-test", self.root))
+        self.assertEqual(git, provenance)
+        built = build_record.call_args.kwargs
+        self.assertEqual(built["env"], report.environment(pdk, ngspice, repo_root, provenance))
+        self.assertEqual([r.point.corner_id for r in built["results"]], GRID)
+        self.assertEqual([p.corner_id for p in built["points"]], GRID)
+        self.assertEqual(built["backend"], "local")
+
+        lines = out.splitlines()
+        record_id = next(line for line in lines if line.startswith("record id : "))
+        record_id = record_id.split("record id : ", 1)[1]
+        self.assertEqual(built["record_id"], record_id)
+        record_path = next(line for line in lines if line.startswith("record    : "))
+        record_path = Path(record_path.split("record    : ", 1)[1])
+        self.assertEqual(
+            record_path, self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md"
+        )
+        text = record_path.read_text()
+        user = report.runtime_metadata()["user"]
+        self.assertRegex(
+            text,
+            rf"(?m)^- \*\*Timestamp / author\*\*: [^,\n]+, {re.escape(user)}$",
+        )
+        for line in (
+            "## Environment",
+            f"- PDK: {pdk.variant} @ open_pdks `unknown` ({self.root / 'fake-pdk'}, "
+            "found via test fixture)",
+            "- ngspice: ngspice-47-test",
+            f"- Harness: sim/harness {HARNESS_VERSION}, python {sys.version.split()[0]}",
+            f"- git: `{provenance['commit']}` on `{provenance['branch']}`"
+            f" ({'dirty' if provenance['dirty'] else 'clean'})",
+        ):
+            self.assertIn(line, text)
+        header = "  | corner-id | vout | pass/fail |\n  |---|---|---|\n"
+        rows = text.split(header, 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(rows, [f"  | `{cid}` | 1 | PASS |" for cid in GRID])
+        self.assertIn("  - **Overall: PASS**", text)
+        manifest = self.root / "manifests" / "artifacts" / f"{EXPERIMENT}-{record_id}.manifest.json"
+        self.assertTrue(manifest.is_file(), manifest)
+
+        _, body = self._summary_block(out)
+        _, debug_body = self._summary_block(self._run_corner_cli()[1])
+        self.assertEqual(body, debug_body)
+        self.assertNotIn("not recorded", out)
+        self.assertIn(f"record    : {record_path}", out)
+        self.assertIn("status    : PASS", out)
+
     def test_missing_data_matches_across_cli_quiet_and_spot_run(self):
         self._set_manifest(
             {

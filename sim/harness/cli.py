@@ -390,27 +390,36 @@ def run(args: argparse.Namespace) -> int:
         ngspice = batch_mod.engine_summary(results)
     wall = time.monotonic() - wall_start
 
-    inputs = None if args.no_write else report.capture_inputs(tb)
-    record = report.build_record(
-        tb=tb,
-        points=points,
-        results=results,
-        env=report.environment(pdk, ngspice, REPO_ROOT, git),
-        record_id=record_id,
-        started_utc=started.isoformat(timespec="seconds"),
-        wall_seconds=wall,
-        claim=args.claim,
-        supersedes=args.supersedes,
-        statistical_convention=args.statistical_convention,
-        subset_reason=subset_reason,
-        backend=args.backend,
-        conformance=conformance,
-        testbench_provenance=tb.provenance(inputs=inputs),
-    )
+    if args.no_write:
+        verdict = report.evaluate_results(tb, results, expected_points=len(results))
+    else:
+        inputs = report.capture_inputs(tb)
+        record = report.build_record(
+            tb=tb,
+            points=points,
+            results=results,
+            env=report.environment(pdk, ngspice, REPO_ROOT, git),
+            record_id=record_id,
+            started_utc=started.isoformat(timespec="seconds"),
+            wall_seconds=wall,
+            claim=args.claim,
+            supersedes=args.supersedes,
+            statistical_convention=args.statistical_convention,
+            subset_reason=subset_reason,
+            backend=args.backend,
+            conformance=conformance,
+            testbench_provenance=tb.provenance(inputs=inputs),
+        )
+        verdict = {
+            "n_ok": record["grid"]["points_ok"],
+            "summary": record["summary"],
+            "failures": record["checks"]["failures"],
+            "status": record["status"],
+        }
 
     print()
-    print(f"summary ({record['grid']['points_ok']}/{len(points)} points ok, {wall:.1f}s):")
-    for line in report.console_summary_lines(record["summary"], record["checks"]["failures"]):
+    print(f"summary ({verdict['n_ok']}/{len(points)} points ok, {wall:.1f}s):")
+    for line in report.console_summary_lines(verdict["summary"], verdict["failures"]):
         print(line)
 
     if not args.no_write:
@@ -432,11 +441,11 @@ def run(args: argparse.Namespace) -> int:
         print()
         print("evidence  : not recorded (--no-write)")
     print(f"work dir  : {workdir}")
-    print(f"status    : {record['status'].upper()}")
+    print(f"status    : {verdict['status'].upper()}")
 
-    if record["status"] == "error":
+    if verdict["status"] == "error":
         return EXIT_SIM_ERROR
-    if record["status"] == "fail":
+    if verdict["status"] == "fail":
         return EXIT_CHECK_FAILED
     return EXIT_OK
 
