@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T03:56:47Z (snapshot; compare against live labels)_
+_Generated: 2026-12-15T17:05:47Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,6 +46,7 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
+- **#589**: Retire the unused batch.engine_from_reports adapter
 - **#679**: Skip the Git status scan for PVT debug runs
 
 ## PRs Awaiting Review
@@ -60,6 +61,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 - **#548**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
 - **#684**: perf: skip the working-tree git scan for --no-write PVT runs — closes #679
+- **#703**: refactor: drop unused engine_from_reports adapter from sim harness — closes #589
 
 ## Proposed
 
@@ -75,9 +77,8 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#589**: Retire the unused batch.engine_from_reports adapter *(hermit)* *(held)*
 - **#608**: Build klt transcripts only when writing PVT logs *(hermit)* *(held)*
-- **#671**: Drop the unused per-sample runtime copy from the Monte Carlo report mapper *(hermit)* *(held)*
+- **#704**: Hash the testbench manifest from the bytes the harness loads *(hermit)*
 
 ## Epics
 
@@ -91,11 +92,11 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 2 |
 | PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 2 |
+| Approved PRs awaiting merge | 3 |
 | Curated | 7 |
-| Architect / Hermit proposals | 3 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
