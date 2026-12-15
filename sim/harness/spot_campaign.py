@@ -732,7 +732,7 @@ def build_envelope(
     envelope = {
         "schema_version": ENVELOPE_SCHEMA_VERSION,
         "kind": "repo-script",
-        "repo": job.get("repo") or run.get("repo"),
+        "repo": job["repo"],
         "issue": job.get("issue"),
         "group": group,
         "job": job_id,
@@ -740,8 +740,8 @@ def build_envelope(
         "image_profile": job.get("image_profile"),
         "capacity": job.get("capacity"),
         "timeout_seconds": job.get("timeout_seconds"),
-        "script": spec.get("script") or run.get("script"),
-        "args": list(spec.get("args") or []),
+        "script": spec["script"],
+        "args": list(spec["args"]),
         # A payload without requested_jobs cannot confirm the staged -j was the
         # executed one, so the arguments are not evidence of the command run.
         "args_verified": payload.get("requested_jobs") is not None,
