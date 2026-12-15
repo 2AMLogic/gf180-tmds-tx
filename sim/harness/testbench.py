@@ -162,6 +162,12 @@ class Testbench:
     options: tuple[str, ...] = ()
     rates_mbps: tuple[float, ...] = ()
     transient: dict[str, object] = field(default_factory=dict)
+    #: The netlist fragment as ``load`` read it -- the very text
+    #: ``validate_netlist`` checked, kept so a caller that goes on to render
+    #: the fragment uses what was validated instead of reading the file
+    #: again (issue #689). Empty on a ``Testbench`` that did not come from
+    #: ``load``.
+    netlist_text: str = ""
 
     @property
     def experiment(self) -> str:
@@ -389,15 +395,15 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
         transient=dict(manifest.get("transient", {})),
     )
-    validate_netlist(tb)
+    tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
     validate_transient(tb)
     return tb
 
 
-def _offending_directives(path: Path, forbidden: tuple[str, ...]) -> list[str]:
+def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     problems: list[str] = []
-    for lineno, raw in enumerate(path.read_text().splitlines(), start=1):
+    for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip().lower()
         if not line.startswith("."):
             continue
@@ -417,7 +423,7 @@ def validate_dut(tb: Testbench) -> None:
     """
     if tb.dut is None:
         return
-    problems = _offending_directives(tb.dut, FORBIDDEN_DUT_DIRECTIVES)
+    problems = _offending_directives(tb.dut.read_text(), FORBIDDEN_DUT_DIRECTIVES)
     if problems:
         raise ValueError(
             f"{tb.dut}: a DUT netlist must hold subcircuit definitions only, no "
@@ -426,20 +432,27 @@ def validate_dut(tb: Testbench) -> None:
         )
 
 
-def validate_netlist(tb: Testbench) -> None:
+def validate_netlist(tb: Testbench) -> str:
     """Reject fragments that try to own what the harness owns.
 
     Catching this here is much friendlier than debugging a duplicated
     ``.end`` or a hardcoded ``.temp 27`` that silently pins every corner to
     room temperature.
+
+    Returns the fragment text that was checked: a caller that renders the
+    fragment afterwards uses this text rather than reading the file again,
+    so an edit landing between the two reads cannot hand the renderer a
+    directive this check never saw (issue #689).
     """
-    problems = _offending_directives(tb.netlist, FORBIDDEN_DIRECTIVES)
+    text = tb.netlist.read_text()
+    problems = _offending_directives(text, FORBIDDEN_DIRECTIVES)
     if problems:
         raise ValueError(
             f"{tb.netlist}: netlist fragments must not contain "
             f"{', '.join(FORBIDDEN_DIRECTIVES)} -- the harness supplies the models, "
             "corner libs, temperature and control block:\n" + "\n".join(problems)
         )
+    return text
 
 
 def validate_transient(tb: Testbench) -> None:

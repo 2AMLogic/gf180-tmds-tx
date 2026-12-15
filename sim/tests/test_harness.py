@@ -421,6 +421,30 @@ class TestbenchTransientValidationTests(unittest.TestCase):
         self.assertEqual(tb.transient, {})
 
 
+class TestbenchNetlistTextTests(unittest.TestCase):
+    """Issue #689: ``load`` keeps the fragment text it validated on the
+    ``Testbench`` (``netlist_text``), so a caller that renders the fragment
+    uses what was checked instead of reading the file again."""
+
+    def test_loaded_testbench_carries_the_text_that_was_validated(self):
+        tb = load_testbench(
+            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, "V1 in 0 DC 1\n"
+        )
+        self.assertEqual(tb.netlist_text, "V1 in 0 DC 1\n")
+
+    def test_forbidden_directive_is_rejected_with_its_line(self):
+        with self.assertRaises(ValueError) as ctx:
+            load_testbench(
+                self,
+                {"netlist": "frag.spice", "measure": {"x": "v(x)"}},
+                "V1 in 0 DC 1\n.temp 27\n.END\n",
+            )
+        message = str(ctx.exception)
+        self.assertIn("netlist fragments must not contain", message)
+        self.assertIn("line 2: .temp 27", message)
+        self.assertIn("line 3: .END", message)
+
+
 class PerRateTransientWindowTests(unittest.TestCase):
     """Issue #405: a transient bench may map individual rates to their own
     ``.tran`` window (one ``tstop`` sized for the 270 Mbps fallback simulates
