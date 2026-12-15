@@ -549,8 +549,8 @@ class RunMcEvidencePathTests(StoreCase):
         # published record still carries both.
         self.assertEqual(provenance.call_count, 1)
         self.assertTrue(
-            fields["Timestamp / author"].inline.endswith(", mc-author"),
-            fields["Timestamp / author"].inline,
+            fields["Timestamp / author"].value.endswith(", mc-author"),
+            fields["Timestamp / author"].value,
         )
         self.assertIn(
             f"- PDK: gf180mcuD @ open_pdks `0f1e2d3c` ({fake_pdk}, via test fixture)\n",
