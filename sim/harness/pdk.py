@@ -120,16 +120,21 @@ class Pdk:
 
     @property
     def version(self) -> str:
-        """open_pdks commit recorded by volare, or 'unknown'."""
+        """open_pdks commit recorded by volare, or 'unknown'.
+
+        ``SOURCES`` is read once: its named ``open_pdks`` entry wins, and the
+        same text supplies the legacy first-line form when there is none.
+        """
         sources = self.path / "SOURCES"
         if sources.is_file():
-            for line in sources.read_text().splitlines():
+            text = sources.read_text()
+            for line in text.splitlines():
                 parts = line.split()
                 if len(parts) >= 2 and parts[0] == "open_pdks":
                     return parts[1]
-            text = sources.read_text().strip()
-            if text:
-                return text.splitlines()[0].strip()
+            stripped = text.strip()
+            if stripped:
+                return stripped.splitlines()[0].strip()
         return "unknown"
 
     def provenance(self) -> dict:
