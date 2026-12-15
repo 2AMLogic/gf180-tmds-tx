@@ -1468,7 +1468,7 @@ class ProgressTraceFilterTests(unittest.TestCase):
 
 class ProgressTraceOptionTests(unittest.TestCase):
     """Issue #317: the ``"reftrace=1"`` manifest ``options`` entry keeps the
-    solver progress trace. It is consumed by ``_option_lines`` -- never
+    solver progress trace. It is consumed by ``_prepare_options`` -- never
     emitted, since ngspice has no directive for it -- exactly the way
     ``"noinit=0"`` is consumed for the node table (issue #305), so both
     escape hatches share the one mechanism: a manifest ``options`` entry.
@@ -1511,13 +1511,34 @@ class ProgressTraceOptionTests(unittest.TestCase):
                 ],
             )
 
-    def test_wants_progress_trace_follows_the_manifest(self):
-        self.assertFalse(runner_mod._wants_progress_trace(options_testbench(self)))
-        self.assertTrue(
-            runner_mod._wants_progress_trace(
-                options_testbench(self, options=["reftrace=1"])
-            )
-        )
+    def test_local_grid_classifies_options_once_and_matches_standalone_output(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 125.0)]
+        pdk = fake_pdk()
+        trace = " Reference value :  1.234e-09\n"
+        measurement = "m_vout = 3.3\n"
+        proc = subprocess.CompletedProcess([], 0, trace + measurement, "warning\n")
+        for options, expected_log in (
+            (["method=gear"], measurement + "\nwarning\n"),
+            (["NoInit = 0", " REFTRACE = 1 "], proc.stdout + "\n" + proc.stderr),
+        ):
+            with self.subTest(options=options), mock.patch.object(
+                runner_mod.subprocess, "run", return_value=proc
+            ):
+                tb = options_testbench(self, options=options)
+                workdir = make_temp_dir(self)
+                standalone = workdir / "standalone"
+                runner_mod.run_point(tb, pdk, points[0], standalone)
+                log = (standalone / f"{points[0].corner_id}.log").read_bytes()
+                self.assertEqual(log, expected_log.encode())
+                with mock.patch.object(
+                    runner_mod, "_normalized_option", wraps=runner_mod._normalized_option
+                ) as normalize:
+                    results = runner_mod.run_grid(tb, pdk, points, workdir, jobs=2)
+                self.assertEqual(normalize.call_args_list, [mock.call(o) for o in options])
+                for result in results:
+                    deck = runner_mod.compose_deck(tb, pdk, result.point)
+                    self.assertEqual((workdir / result.deck).read_bytes(), deck.encode())
+                    self.assertEqual((workdir / result.log).read_bytes(), log)
 
 
 class DeviceCornerLogTraceFilterTests(unittest.TestCase):
@@ -2413,12 +2434,16 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                 )
                 self.assertEqual(results, [])
 
-    def test_empty_grid_prepares_no_commands(self):
+    def test_empty_grid_prepares_no_commands_or_options(self):
         def fake_run(cmd, **kwargs):
             self.fail(f"ngspice launched for an empty grid: {cmd}")
 
         for jobs in (1, 2):
-            with self.subTest(jobs=jobs), counted_preparations() as prepared:
+            with (
+                self.subTest(jobs=jobs),
+                counted_preparations() as prepared,
+                mock.patch.object(runner_mod, "_prepare_options") as options,
+            ):
                 results = self._run(
                     make_temp_dir(self),
                     points=[],
@@ -2428,6 +2453,7 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                 )
                 self.assertEqual(results, [])
                 self.assertEqual(prepared.call_count, 0)
+                options.assert_not_called()
 
 
 class LocalGridCommandPreparationTests(unittest.TestCase):

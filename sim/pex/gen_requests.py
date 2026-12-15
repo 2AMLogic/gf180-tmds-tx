@@ -98,7 +98,7 @@ from harness.corners import (  # noqa: E402
     supply_points,
 )
 from harness.pdk import GF180_NGSPICE_INIT, Pdk  # noqa: E402
-from harness.runner import _is_raw_meas_expr, _option_lines, _param_lines  # noqa: E402
+from harness.runner import _is_raw_meas_expr, _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
 PEX_DIR = SIM_DIR / "pex"
@@ -392,7 +392,7 @@ def _compose_body(
     # PEX_RELTOL above for the full convergence matrix behind that.
     lines += [
         line
-        for line in _option_lines(tb)
+        for line in _prepare_options(tb).lines
         if not line.lower().startswith(".options reltol")
     ]
     lines += [

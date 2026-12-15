@@ -178,6 +178,20 @@ class BatchBackendTests(unittest.TestCase):
         for key in ("batch_job_ids", "batch_models_staged"):
             self.assertNotIn(key, record["environment"])
 
+    def test_grid_classifies_options_once_and_matches_standalone_bodies(self):
+        for options in (("method=gear",), ("NoInit = 0", " REFTRACE = 1 ")):
+            with self.subTest(options=options):
+                self.tb = dataclasses.replace(self.tb, options=options)
+                with mock.patch.object(
+                    runner_mod, "_normalized_option", wraps=runner_mod._normalized_option
+                ) as normalize:
+                    results = self.grid()
+                self.assertEqual(normalize.call_args_list, [mock.call(o) for o in options])
+                for result in results:
+                    body = batch_mod.compose_body(self.tb, fake_pdk(), result.point)
+                    path = self.tmp / "work" / f"{result.point.corner_id}.body.spice"
+                    self.assertEqual(path.read_bytes(), body.encode())
+
     def test_batch_request_selects_per_finger_model_bins(self):
         for stage_models in (False, True):
             with self.subTest(stage_models=stage_models):
@@ -805,10 +819,15 @@ class GridMeasurementReuseTests(unittest.TestCase):
     def test_preview_prepares_once_and_prints_each_standalone_request(self):
         self.assertEqual(self.rates, [742.5, 270.0])
         expected = self.standalone_requests()
-        with self.rendered_kinds() as seen, parsed_lists() as parsed:
+        with (
+            self.rendered_kinds() as seen,
+            parsed_lists() as parsed,
+            mock.patch.object(batch_mod, "_prepare_options") as options,
+        ):
             text = batch_mod.dry_run_text(
                 self.tb, fake_pdk(), self.grid, stage_model_inputs=True
             )
+        options.assert_not_called()
         self.assertEqual(seen, ["tran"])
         # The preflight's default and two rates; the 90 points parse nothing
         # themselves (93 before), and each still prints its rate's window.
@@ -1126,10 +1145,10 @@ class SharedCompositionTests(unittest.TestCase):
         tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
         point = _bench_grid(tb)[0]
         pdk = fake_pdk()
-        real = runner_mod._option_lines
+        real = runner_mod._param_lines
 
         with mock.patch.object(
-            runner_mod, "_option_lines", lambda t: real(t) + [".options noinit"]
+            runner_mod, "_param_lines", lambda t, p: real(t, p) + [".param extra=1"]
         ):
             # compose_deck reads the patched helper; compose_body holds its own
             # reference to the real one, so the two now disagree.
@@ -1385,7 +1404,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
 
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
-            stage_model_inputs=False, measurements=None, analysis=None,
+            stage_model_inputs=False, measurements=None, analysis=None, options=None,
         ):
             seen_calls.append((point.corner_id, timeout_s, log_dir, klt, stage_model_inputs))
             seen_measurements.append(measurements)
@@ -1446,7 +1465,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
 
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
-            stage_model_inputs=False, measurements=None, analysis=None,
+            stage_model_inputs=False, measurements=None, analysis=None, options=None,
         ):
             return runner_mod.PointResult(point=point, status="ok")
 
@@ -1470,13 +1489,15 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         self.assertEqual(seen_jobs, [1, 1, batch_mod.MAX_IN_FLIGHT, batch_mod.MAX_IN_FLIGHT])
 
     def test_empty_grid_and_assemble_coverage_validation_remain_in_batch_wrapper(self):
-        with mock.patch.object(
-            batch_mod, "run_point", side_effect=AssertionError("should not run")
+        with (
+            mock.patch.object(batch_mod, "run_point", side_effect=AssertionError("should not run")),
+            mock.patch.object(batch_mod, "_prepare_options") as options,
         ):
             self.assertEqual(
                 batch_mod.run_grid(self.tb, fake_pdk(), [], self.tmp / "work", jobs=2),
                 [],
             )
+            options.assert_not_called()
 
         bogus = make_point(temp_c=125.0)
         with mock.patch.object(
