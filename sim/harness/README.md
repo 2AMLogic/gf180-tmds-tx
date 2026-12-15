@@ -256,10 +256,9 @@ the node table, the third keeps the solver progress trace:
 | anything else naming `noinit` | The testbench is wording the directive itself: its entry is emitted verbatim and the harness does not add a second one. |
 | `"reftrace=1"` | **Keep** ngspice's ` Reference value :` transient solver progress trace (issue #317). Consumed by the harness, never emitted — there is no ngspice directive for it, so `runner.run_point` (local backend) and `report.write_device_corner_log` drop these lines from the log at write time (`runner.filter_progress_trace`, the one shared filter) unless this entry is present. Everything else in the log survives byte for byte. Whitespace- and case-insensitive. |
 
-Both netlist-assembly paths — `runner.compose_deck` (local) and
-`batch.compose_body` (batch) — render this block from one shared
-`runner._option_lines`, so a deck and a `klt sim` body can never drift apart
-on what they ask ngspice for.
+Local and batch grids prepare the option lines and the trace setting once
+per testbench run. Standalone decks and batch bodies use the same option
+rules. A batch dry run prints request JSON and skips body preparation.
 
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
