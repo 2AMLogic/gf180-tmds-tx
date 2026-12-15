@@ -15,6 +15,10 @@ selected.
 
 ### 2026-12-15
 
+- **PR #697**: refactor: share the pad-ring wrapper renderer between generators
+- **PR #696**: perf(sim): prepare pex body options once per testbench
+- **Issue #695** (closed): Share the pad-ring simulation wrapper between the PEX and extracted DUT generators
+- **Issue #694** (closed): Prepare PEX body options once per testbench
 - **PR #692**: refactor: share batch request rendering between preview and submit
 - **PR #691**: fix: render pex bodies from the loader-validated fragment text
 - **PR #688**: perf(sim): compute coverage and engine versions only for evidence
