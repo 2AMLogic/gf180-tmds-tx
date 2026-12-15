@@ -22,7 +22,10 @@ serializes -- while the resolver's default, ordering, deduplication and
 unknown-name error reach the generated set unchanged. And the request
 envelope (issue #642): built once per bench and rate, so a rate's supply
 points differ in ``netlist`` alone while each still names its own
-supply-specific body and carries its rate's analysis.
+supply-specific body and carries its rate's analysis. And the option block
+(issue #694): prepared once per bench -- the shared option builder's lines
+with the manifest's own ``reltol`` filtered out -- and handed to every
+point's body renderer, which reads no options itself.
 
 Also pins the translator's dependency handling (issue #591): the round-based
 ``expr`` emission order, an unknown reference and a dependency cycle refused
@@ -639,6 +642,7 @@ class FragmentReadTests(unittest.TestCase):
             "gf180_tmds_pad_ring_assembly.spice",
             "unit-stem",
             "X1 in out 0 0 nch W=1 L=0.15\n\n\n",
+            (".options noinit",),
         )
         marker = (
             f"* ---- {tb.name} netlist fragment, inlined verbatim --------------"
@@ -757,6 +761,7 @@ class CornerResolutionTests(unittest.TestCase):
                 "gf180_tmds_pad_ring_assembly.spice",
                 "unit-stem",
                 "X1 in out 0 0 nch W=1 L=0.15\n",
+                (".options noinit",),
             )
         self.assertEqual(_header_corner_count(body), 2)
 
@@ -837,6 +842,105 @@ class CornerResolutionTests(unittest.TestCase):
         self.assertEqual(list(out_dir.iterdir()), [])
 
 
+def _emitted_options(body: str) -> list[str]:
+    """Every ``.options`` line a body carries, in order."""
+    return [
+        line for line in body.splitlines() if line.lower().startswith(".options")
+    ]
+
+
+class OptionPreparationTests(unittest.TestCase):
+    """Issue #694: a bench's option lines -- the shared option builder's
+    rendering of its manifest options and transient tolerances with the
+    manifest's own ``reltol`` line filtered out -- are prepared once per
+    bench and handed to every supply/rate point's body renderer.
+
+    The renderer used to walk the loaded bench's options and tolerances at
+    every point (12 preparations across ``generate_all``, 6 per bench), so
+    each point repeated the same normalization, formatting and filtering
+    for lines that depend on the bench alone. The shared builder, the
+    filter, the option order and the PEX ``reltol`` override are unchanged.
+    """
+
+    EYE = "cml-driver-eye"
+
+    def test_options_prepared_once_per_bench(self):
+        """One shared-builder call per bench, carrying the loaded testbench
+        the generator renders."""
+        loaded: list[tb_mod.Testbench] = []
+        real_load = gen.load_testbench
+
+        def load(directory):
+            tb = real_load(directory)
+            loaded.append(tb)
+            return tb
+
+        with mock.patch.object(
+            gen, "load_testbench", side_effect=load
+        ), mock.patch.object(
+            gen, "_prepare_options", wraps=gen._prepare_options
+        ) as spy:
+            files = gen.generate_all()
+        self.assertEqual(len(files), 24)
+        self.assertEqual(spy.call_count, len(loaded))
+        for tb, call in zip(loaded, spy.call_args_list):
+            self.assertIs(call.args[0], tb)
+
+    def test_renderer_emits_the_option_lines_it_is_given(self):
+        """The renderer reads no options: it appends the lines its caller
+        filtered, in that order, with the PEX ``reltol`` override after
+        them."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        given = (".options method=gear", ".options abstol=1e-12")
+        with mock.patch.object(
+            gen,
+            "_prepare_options",
+            side_effect=AssertionError("renderer prepared options"),
+        ):
+            body = gen._compose_body(
+                tb,
+                tb.nominal_supply_v,
+                tb.rates_mbps[0],
+                gen.resolve_corners(list(tb.corners)),
+                "gf180_tmds_pad_ring_assembly.spice",
+                "unit-stem",
+                "X1 in out 0 0 nch W=1 L=0.15\n",
+                given,
+            )
+        self.assertEqual(
+            _emitted_options(body), [*given, f".options reltol={gen.PEX_RELTOL}"]
+        )
+
+    def test_explicit_options_and_manifest_reltol_flow_through_once_per_bench(self):
+        """A bench declaring manifest options and its own ``reltol``: every
+        body carries the explicit option verbatim and first, the tolerances
+        the shared builder renders, and the PEX ``reltol`` in place of the
+        manifest's -- and the two harness-level entries it consumes
+        (``NoInit = 0`` keeps the node table, so no ``noinit`` line;
+        ``REFTRACE = 1`` is never a directive) reach no body -- all from one
+        preparation of that bench across the whole generator."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        tb.options = ("method=gear", "NoInit = 0", "REFTRACE = 1")
+        tb.transient = {**tb.transient, "reltol": 4e-4}
+        with mock.patch.object(
+            gen, "_prepare_options", wraps=gen._prepare_options
+        ) as spy:
+            _files, pairs = _generate_for(self.EYE, tb)
+        self.assertEqual(spy.call_count, len(gen.BENCHES))
+        eye_calls = [call for call in spy.call_args_list if call.args[0] is tb]
+        self.assertEqual(len(eye_calls), 1)
+        expected = [
+            ".options method=gear",
+            ".options abstol=1e-09",
+            ".options vntol=1e-06",
+            f".options reltol={gen.PEX_RELTOL}",
+        ]
+        self.assertEqual(len(pairs), 6)
+        for body, request in pairs:
+            with self.subTest(body=request["netlist"]):
+                self.assertEqual(_emitted_options(body), expected)
+
+
 class FixedPathResolutionTests(unittest.TestCase):
     """Issue #638: the schematic DUT and the body directory are resolved once
     per generation, in ``generate_all`` before the supply/rate loop, and the
@@ -876,22 +980,30 @@ class FixedPathResolutionTests(unittest.TestCase):
         single DUT include is missing, wrong or duplicated."""
         real_compose = gen._compose_body
 
-        def without_include(tb, vdd, rate, corners, dut_rel, stem, fragment):
-            body = real_compose(tb, vdd, rate, corners, dut_rel, stem, fragment)
+        def without_include(
+            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+        ):
+            body = real_compose(
+                tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+            )
             kept = [
                 line for line in body.splitlines() if not gen._INCLUDE_RE.match(line)
             ]
             return "\n".join(kept) + "\n"
 
-        def wrong_include(tb, vdd, rate, corners, dut_rel, stem, fragment):
+        def wrong_include(
+            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+        ):
             return real_compose(
-                tb, vdd, rate, corners, "elsewhere.spice", stem, fragment
+                tb, vdd, rate, corners, "elsewhere.spice", stem, fragment, option_lines
             )
 
-        def extra_include(tb, vdd, rate, corners, dut_rel, stem, fragment):
-            return real_compose(tb, vdd, rate, corners, dut_rel, stem, fragment) + (
-                '.include "elsewhere.spice"\n'
-            )
+        def extra_include(
+            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+        ):
+            return real_compose(
+                tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+            ) + '.include "elsewhere.spice"\n'
 
         faults = (
             ("missing", without_include, "0 .include/.inc lines"),
@@ -932,9 +1044,8 @@ class VddRailSourceTests(unittest.TestCase):
         emits a body whose wrapper is faulty."""
         real_compose = gen._compose_body
 
-        def compose(tb, vdd, rate, corners, dut_rel, stem, fragment):
-            body = real_compose(tb, vdd, rate, corners, dut_rel, stem, fragment)
-            return transform(body)
+        def compose(*args):
+            return transform(real_compose(*args))
 
         with mock.patch.object(gen, "_compose_body", side_effect=compose):
             return gen.generate_all()

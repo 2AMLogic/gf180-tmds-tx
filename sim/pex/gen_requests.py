@@ -375,6 +375,7 @@ def _compose_body(
     dut_rel: str,
     stem: str,
     fragment: str,
+    option_lines: tuple[str, ...],
 ) -> str:
     """One request body for (bench, supply, rate): harness param/options,
     the single DUT include, the shared wrapper, the inlined bench fragment.
@@ -385,7 +386,12 @@ def _compose_body(
     point of a bench is assembled from the same stimulus text. ``corners``
     is the bench's process-corner list, resolved once per bench by the
     caller: the header states its length, which is therefore the length of
-    the very list the companion request serializes.
+    the very list the companion request serializes. ``option_lines`` is the
+    bench's option block as the caller prepared it once per bench -- the
+    shared option builder's rendering of the manifest options and transient
+    tolerances with the manifest's own ``reltol`` line filtered out
+    (issue #694) -- so the renderer reads no options itself and every point
+    of a bench carries the same lines.
     """
     point = PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=vdd, rate_mbps=rate)
     lines = [
@@ -404,13 +410,7 @@ def _compose_body(
         for line in _param_lines(tb, point)
         if not line.startswith(".param temp_c=")
     ]
-    # The bench's own reltol line is dropped and overridden below: see
-    # PEX_RELTOL above for the full convergence matrix behind that.
-    lines += [
-        line
-        for line in _prepare_options(tb).lines
-        if not line.lower().startswith(".options reltol")
-    ]
+    lines += option_lines
     lines += [
         "* reltol: ngspice's default 1e-3, not this bench's 1e-6. With 1e-6 every",
         "* tested Linux ngspice build collapses the transient at the FIRST stimulus",
@@ -496,6 +496,12 @@ def generate_all() -> dict[Path, str]:
     checked below covers the DUT include and pin order only, so an edit that
     lands after the loader's read -- an appended ``.end`` the loader would
     have rejected -- must not be able to reach a body (issue #689).
+
+    Each bench's option lines are prepared the same way, once per loaded
+    bench: the shared option builder renders its manifest options and
+    transient tolerances, the manifest's own ``reltol`` line is filtered
+    out, and that one tuple reaches every supply/rate point's body, which
+    overrides it with ``PEX_RELTOL`` (issue #694).
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -517,6 +523,14 @@ def generate_all() -> dict[Path, str]:
         measurements = _translate_measurements(tb)
         fragment = tb.netlist_text
         corners = resolve_corners(list(tb.corners))
+        # The bench's own reltol line is dropped and overridden in the body
+        # with PEX_RELTOL: see PEX_RELTOL above for the full convergence
+        # matrix behind that.
+        option_lines = tuple(
+            line
+            for line in _prepare_options(tb).lines
+            if not line.lower().startswith(".options reltol")
+        )
         envelopes = {
             rate: _build_request(tb, rate, corners, measurements)
             for rate in tb.rates_mbps
@@ -525,7 +539,9 @@ def generate_all() -> dict[Path, str]:
             for rate in tb.rates_mbps:
                 stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
                 body_rel = f"bodies/{stem}.spice"
-                body = _compose_body(tb, vdd, rate, corners, dut_rel, stem, fragment)
+                body = _compose_body(
+                    tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+                )
                 files[REQUESTS_DIR / f"{stem}.json"] = (
                     json.dumps(_bind_netlist(envelopes[rate], body_rel), indent=2)
                     + "\n"
