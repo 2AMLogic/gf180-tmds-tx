@@ -445,6 +445,64 @@ class TestbenchNetlistTextTests(unittest.TestCase):
         self.assertIn("line 3: .END", message)
 
 
+class TestbenchManifestDigestTests(unittest.TestCase):
+    """Issue #704: ``load`` parses the manifest and derives its digest from
+    the same bytes, keeping the digest on the ``Testbench`` for
+    ``provenance``. The settings a loaded testbench carries and the digest it
+    cites therefore describe one read, whatever an edit does to the file
+    afterwards; the ``manifest_sha256`` property stays the live file's
+    digest, and a fresh load sees the edit."""
+
+    CRLF_MANIFEST = (
+        b'{\r\n  "netlist": "frag.spice",\r\n  "measure": {"x": "v(x)"},\r\n'
+        b'  "nominal_supply_v": 3.3\r\n}\r\n'
+    )
+
+    def _load(self, data: bytes) -> tuple[tb_mod.Testbench, Path]:
+        directory = make_temp_dir(self) / "exp" / "testbench"
+        directory.mkdir(parents=True)
+        (directory / "frag.spice").write_text("* fragment\nV1 in 0 DC 1\n")
+        manifest_path = directory / tb_mod.MANIFEST_NAME
+        manifest_path.write_bytes(data)
+        return tb_mod.load(directory), manifest_path
+
+    def test_loaded_testbench_cites_the_bytes_its_settings_were_parsed_from(self):
+        original = hashlib.sha256(self.CRLF_MANIFEST).hexdigest()
+        tb, manifest_path = self._load(self.CRLF_MANIFEST)
+        self.assertEqual(tb.nominal_supply_v, 3.3)
+        self.assertEqual(tb.provenance()["manifest_sha256"], original)
+        # The digest is of the bytes on disk, CRLF included -- not of the
+        # newline-normalised text the parse saw.
+        lf_only = self.CRLF_MANIFEST.replace(b"\r\n", b"\n")
+        self.assertNotEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(lf_only).hexdigest())
+
+        edited = self.CRLF_MANIFEST.replace(b"3.3", b"5.0")
+        manifest_path.write_bytes(edited)
+
+        self.assertEqual(tb.nominal_supply_v, 3.3)
+        self.assertEqual(tb.provenance()["manifest_sha256"], original)
+        self.assertEqual(tb.manifest_sha256, hashlib.sha256(edited).hexdigest())
+
+        reloaded = tb_mod.load(manifest_path)
+        self.assertEqual(reloaded.nominal_supply_v, 5.0)
+        self.assertEqual(reloaded.provenance()["manifest_sha256"], tb.manifest_sha256)
+
+    def test_provenance_hashes_the_live_manifest_for_a_testbench_built_directly(self):
+        directory = make_temp_dir(self) / "exp" / "testbench"
+        directory.mkdir(parents=True)
+        netlist = directory / "frag.spice"
+        netlist.write_text("* fragment\n")
+        manifest_path = directory / tb_mod.MANIFEST_NAME
+        data = b'{"netlist": "frag.spice", "measure": {"x": "v(x)"}}\n'
+        manifest_path.write_bytes(data)
+        tb = tb_mod.Testbench(directory=directory, name="exp", netlist=netlist)
+        self.assertEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(data).hexdigest())
+
+        edited = data.replace(b"v(x)", b"v(y)")
+        manifest_path.write_bytes(edited)
+        self.assertEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(edited).hexdigest())
+
+
 class PerRateTransientWindowTests(unittest.TestCase):
     """Issue #405: a transient bench may map individual rates to their own
     ``.tran`` window (one ``tstop`` sized for the 270 Mbps fallback simulates
