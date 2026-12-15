@@ -331,18 +331,21 @@ def _translate_measurements(tb) -> list[dict]:
     # pointing at another name still in exprs, so the parsed references
     # are the dependency set as they stand.
     ordered: list[str] = []
-    remaining = list(exprs)
-    while remaining:
-        progressed = False
-        for name in list(remaining):
-            if dep_map[name] <= set(ordered):
+    emitted: set[str] = set()
+    deferred = list(exprs)
+    while deferred:
+        waiting: list[str] = []
+        for name in deferred:
+            if dep_map[name] <= emitted:
                 ordered.append(name)
-                remaining.remove(name)
-                progressed = True
-        if not progressed:
+                emitted.add(name)
+            else:
+                waiting.append(name)
+        if len(waiting) == len(deferred):
             raise SystemExit(
-                f"{tb.name}: cyclic measurement dependencies among {remaining}"
+                f"{tb.name}: cyclic measurement dependencies among {waiting}"
             )
+        deferred = waiting
     for name in ordered:
         entries.append({"name": name, "expr": _rewrite_expr(exprs[name])})
 

@@ -361,6 +361,17 @@ class DependencyRejectionTests(unittest.TestCase):
             "cyclic measurement dependencies among ['a']", str(ctx.exception)
         )
 
+    def test_cycle_found_after_an_admitted_round_names_only_the_deferred(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gen._translate_measurements(_tb({
+                "z": "m_y*2",
+                "amplitude": "vecmax(v(outp))",
+                "y": "m_z + m_amplitude",
+            }))
+        self.assertIn(
+            "cyclic measurement dependencies among ['z', 'y']", str(ctx.exception)
+        )
+
 
 class DependencyParseTests(unittest.TestCase):
     """Issue #591: each non-raw measurement's ``m_`` references are parsed
