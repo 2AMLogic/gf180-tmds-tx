@@ -51,6 +51,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -208,7 +209,7 @@ class PvtPoint:
     vdd: float
     rate_mbps: float | None = None
 
-    @property
+    @cached_property
     def corner_id(self) -> str:
         """The ``<process>_<temp>c_<supply>v[_<rate>mbps]`` id from
         ``sim/README.md``.
@@ -224,6 +225,13 @@ class PvtPoint:
         rate axis). The trailing ``<rate>`` field is present only when
         ``rate_mbps`` is set -- omitting it for every non-transient testbench
         keeps this identical to the un-adapted gf180-bandgap grammar.
+
+        A point and its :class:`Corner` are frozen, so the id cannot change
+        over the point's lifetime: the string is formatted once on first
+        access and reused by every later consumer of the same point (the
+        runner's deck and log names, the batch backend's file and request
+        names, the report's checks and Markdown). A replacement point
+        (:func:`dataclasses.replace`) is a new instance and formats its own.
         """
         base = f"{self.corner.name}_{self.temp_c:g}c_{self.vdd:.2f}v"
         if self.rate_mbps is None:
