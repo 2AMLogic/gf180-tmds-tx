@@ -561,29 +561,36 @@ class RecordCheckTests(unittest.TestCase):
             self.assertEqual(self.check(paths), [])
         self.assertEqual(reads, {oldest_id: 1, OLDER_ID: 1, newest_id: 1})
 
-    def test_each_corner_log_name_is_split_once_per_lint_pass(self):
-        """The grammar check and the rate collection share one parse of each
-        log name: the optional ``<rate>`` suffix rule is weighed once per
-        four-field name, not once to validate and again to recover the rate."""
+    def test_repeated_corner_ids_share_parses_across_records(self):
+        bad_id = "TT_27c_3.30v_742p5mbps"
+        reason = evidence_lint.parse_corner_id(bad_id)
         logs = (
             "tt_27c_3.30v.log",
             "ss_-40c_2.97v.log",
             "tt_27c_3.30v_742p5mbps.log",
             "ss_-40c_2.97v_270mbps.log",
+            f"{bad_id}.log",
         )
-        paths = write_experiment(
-            self.root,
-            text=valid_record(
-                **{
-                    "Operating point": "270 Mbps/lane, 742.5 Mbps/lane",
-                    "Transient settings": "tstep=2e-12s tstop=2e-08s",
-                }
-            ),
-            logs=logs,
-        )
+        fields = {
+            "Operating point": "270 Mbps/lane, 742.5 Mbps/lane",
+            "Transient settings": "tstep=2e-12s tstop=2e-08s",
+        }
+        paths = []
+        for record_id in (RECORD_ID, OLDER_ID):
+            paths += write_experiment(
+                self.root,
+                record_id=record_id,
+                text=valid_record(record_id, **fields),
+                logs=logs,
+            )
+        evidence_lint._parse_corner_id.cache_clear()
         with count_rate_suffix_inspections() as suffix_rule:
-            self.assertEqual(self.check(paths), [])
-        self.assertEqual(suffix_rule.call_count, 2)
+            problems = self.check(paths)
+        self.assertEqual(problems, [
+            f"sim/output-voltage-tc/corners/{record_id}/{bad_id}.log: {reason}"
+            for record_id in (OLDER_ID, RECORD_ID)
+        ])
+        self.assertEqual(suffix_rule.call_count, 3)
 
     def test_each_experiment_is_built_once_per_lint_pass(self):
         """Every evidence path under one ``sim/<slug>/`` lands in the one

@@ -75,6 +75,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 # Layout constants -- the one definition of the sim/ evidence layout (the
@@ -333,6 +334,7 @@ def decode_rate_token(token: str) -> float:
     return float(token[: -len("mbps")].replace("p", "."))
 
 
+@lru_cache(maxsize=1024)
 def _parse_corner_id(corner_id: str) -> tuple[str | None, str | None]:
     """``(diagnostic, rate_token)`` for ``corner_id``, split into fields once.
 
