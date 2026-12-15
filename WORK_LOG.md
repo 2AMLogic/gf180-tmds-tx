@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-15
 
+- **PR #700**: refactor(sim): order PEX measurements against one emitted-name set
+- **Issue #699** (closed): Reuse the emitted-name set when ordering PEX measurements
 - **PR #697**: refactor: share the pad-ring wrapper renderer between generators
 - **PR #696**: perf(sim): prepare pex body options once per testbench
 - **Issue #695** (closed): Share the pad-ring simulation wrapper between the PEX and extracted DUT generators
