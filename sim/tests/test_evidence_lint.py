@@ -232,6 +232,40 @@ def count_field_builds():
         yield record_field
 
 
+@contextlib.contextmanager
+def count_log_suffix_checks(experiment: evidence_lint.Experiment):
+    """Tally how often the lint weighs a committed corner file's basename
+    against the log suffix.
+
+    Swaps every basename in ``experiment.corner_files`` -- the listing
+    ``collect_experiments`` built, sidecars included -- for a stand-in whose
+    ``endswith`` counts the call and answers like the real name, and yields
+    a ``record-id -> [basename]`` mapping with one entry per check, complete
+    once the block exits. The listing is restored on exit.
+    """
+    checks: dict = {}
+    corner_files = experiment.corner_files
+    listing = {record_id: list(names) for record_id, names in corner_files.items()}
+
+    class Counting(str):
+        def __new__(cls, name: str, record_id: str):
+            self = super().__new__(cls, name)
+            self.record_id = record_id
+            return self
+
+        def endswith(self, suffix, *args):
+            checks.setdefault(self.record_id, []).append(str(self))
+            return str.endswith(self, suffix, *args)
+
+    for record_id, names in listing.items():
+        corner_files[record_id] = [Counting(name, record_id) for name in names]
+    try:
+        yield checks
+    finally:
+        corner_files.clear()
+        corner_files.update(listing)
+
+
 class CornerIdGrammarTests(unittest.TestCase):
     def test_every_corner_id_in_the_committed_corpus_parses(self):
         for corner_id in CORPUS_CORNER_IDS:
@@ -685,11 +719,51 @@ class RecordCheckTests(unittest.TestCase):
             )
         self.assertEqual(build.call_count, 2 * len(evidence_lint.REQUIRED_FIELDS))
 
+    def test_each_committed_corner_file_is_classified_once_per_lint_pass(self):
+        """A record's own corner-id and rate checks and the log-count
+        comparison that reads it as a predecessor share one classification
+        of its committed corner files: each basename is weighed against the
+        log suffix once per lint pass, not once per consumer. The listing
+        stays whole for the diagnostics that read it: a sidecar is left out
+        of both log counts, and a directory holding nothing else is still
+        reported."""
+        sidecar = "summary.json"
+        sidecar_id = "20260801-120000-abc1234"
+        predecessor_logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(
+            self.root, record_id=OLDER_ID, logs=predecessor_logs + (sidecar,)
+        )
+        paths += write_experiment(
+            self.root,
+            text=valid_record(Supersedes=OLDER_ID),
+            logs=predecessor_logs[:4] + (sidecar,),
+        )
+        paths += write_experiment(self.root, record_id=sidecar_id, logs=(sidecar,))
+        experiments = evidence_lint.collect_experiments(paths)
+        with count_log_suffix_checks(experiments["output-voltage-tc"]) as checks:
+            problems = [
+                str(p) for p in evidence_lint.check_experiments(self.root, experiments)
+            ]
+        self.assertEqual(
+            checks,
+            {
+                OLDER_ID: sorted(predecessor_logs + (sidecar,)),
+                RECORD_ID: sorted(predecessor_logs[:4] + (sidecar,)),
+                sidecar_id: [sidecar],
+            },
+        )
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn(
+            f"holds 4 log(s), fewer than its Supersedes predecessor {OLDER_ID} (12 log(s))",
+            problems[0],
+        )
+        self.assertIn(f"corners/{sidecar_id}/ holds no <corner-id>.log file", problems[1])
+
     def test_an_unreadable_record_keeps_its_diagnostic_and_names_nothing(self):
         """A record that cannot be read is reported once, where the per-record
         checks emit it, and nothing else is learned from it: the record it
         would have superseded stays a head, and a head that supersedes it is
-        held against no logs."""
+        held against no logs, as none are committed under it."""
         oldest_id = "20260731-000000-0000000"
         newest_id = "20260801-120000-abc1234"
         logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
@@ -721,6 +795,32 @@ class RecordCheckTests(unittest.TestCase):
             problems,
         )
         self.assertEqual(reads, {oldest_id: 1, OLDER_ID: 1, RECORD_ID: 1, newest_id: 1})
+
+    def test_an_unreadable_predecessor_still_contributes_its_committed_logs(self):
+        """A predecessor's committed logs are counted from its directory,
+        whatever became of its Markdown: a head that supersedes a record
+        whose Markdown does not read is held against the logs committed
+        under it, and the unreadable record still reports nothing else."""
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=OLDER_ID, logs=logs)
+        paths += write_experiment(
+            self.root, text=valid_record(Supersedes=OLDER_ID), logs=logs[:4]
+        )
+        (self.root / "sim/output-voltage-tc/records" / f"{OLDER_ID}.md").write_bytes(
+            b"\xff\xfe not utf-8"
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(
+            problems[0].startswith(
+                f"sim/output-voltage-tc/records/{OLDER_ID}.md: unreadable: "
+            ),
+            problems,
+        )
+        self.assertIn(
+            f"holds 4 log(s), fewer than its Supersedes predecessor {OLDER_ID} (12 log(s))",
+            problems[1],
+        )
 
     def test_non_evidence_paths_are_ignored(self):
         paths = write_experiment(self.root)

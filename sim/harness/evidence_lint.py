@@ -267,6 +267,15 @@ class ParsedRecord:
     ``supersession`` (``None`` when the field is missing or blank), and the
     stored-evidence manifest a record cites is parsed with the record into
     ``manifest`` (``None`` when the record cites none).
+
+    ``committed_logs`` is classified once per record too, and whether or
+    not the record read: the ``<corner-id>.log`` basenames among the files
+    committed under its ``corners/<record-id>/``. The record's own
+    corner-id and rate checks and the log-count comparison that reads it as
+    a predecessor both take them from here, so the complete listing on
+    ``Experiment.corner_files`` -- sidecars included -- is screened by
+    suffix once per record, and a predecessor still contributes its
+    committed logs when its Markdown does not read.
     """
 
     fields: dict = field(default_factory=dict)       # field name -> RecordField
@@ -274,6 +283,7 @@ class ParsedRecord:
     error: str | None = None                         # why the read failed
     manifest: ParsedManifest | None = None           # the cited manifest, parsed
     supersession: ParsedSupersession | None = None   # the Supersedes value, parsed
+    committed_logs: list = field(default_factory=list)  # committed [<corner-id>.log]
 
 
 # --- parsing ----------------------------------------------------------------
@@ -524,23 +534,32 @@ def _read_records(root: Path, experiment: Experiment) -> dict:
     **Supersedes** value carries that value's parse too
     (``ParsedRecord.supersession``), and a record citing a stored-evidence
     manifest carries that manifest's parse too (``ParsedRecord.manifest``),
-    so neither is read more than once per pass. An unreadable record maps
-    to a ``ParsedRecord`` carrying ``error`` and no fields, so each consumer
-    keeps its own policy for that case: ``check_record`` reports it, while
-    the supersession scan and the predecessor-log lookup treat it as naming
-    nothing.
+    so neither is read more than once per pass. The ``<corner-id>.log``
+    basenames among a record's committed corner files are classified once
+    here as well, into ``ParsedRecord.committed_logs``, before the record
+    is read: the listing is the directory's, so it holds for a predecessor
+    whatever became of its Markdown.
+
+    An unreadable record maps to a ``ParsedRecord`` carrying ``error`` and
+    no fields, so each consumer keeps its own policy for that case:
+    ``check_record`` reports it and the supersession scan treats it as
+    naming nothing, while the predecessor-log lookup still counts the
+    committed logs classified here.
     """
     parsed: dict = {}
     for record_id, path in experiment.records.items():
+        names = experiment.corner_files.get(record_id, [])
+        committed_logs = [name for name in names if name.endswith(LOG_SUFFIX)]
         try:
             text = (root / path).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            parsed[record_id] = ParsedRecord(error=str(exc))
+            parsed[record_id] = ParsedRecord(committed_logs=committed_logs, error=str(exc))
             continue
         fields, duplicates = parse_fields(text)
         parsed[record_id] = ParsedRecord(
             fields=fields,
             duplicates=duplicates,
+            committed_logs=committed_logs,
             manifest=_parsed_manifest(root, experiment.slug, record_id, fields),
             supersession=_parsed_supersession(record_id, experiment, fields),
         )
@@ -687,22 +706,23 @@ def _parsed_manifest(
     return ParsedManifest(cited=cited, logs=logs, problems=problems)
 
 
-def _log_names(experiment: Experiment, record_id: str, records: dict) -> list:
+def _log_names(records: dict, record_id: str) -> list:
     """Log basenames of a record in either form (committed logs or manifest).
 
     Committed logs are preferred when the record has any; otherwise a record
     citing a stored-evidence manifest contributes the manifest's entry names.
-    Both come from what the lint already holds -- ``experiment.corner_files``
-    and the ``records`` mapping ``_read_records`` returned, the cited
-    manifest's parse included -- so nothing is read here, and the parse's
-    diagnostics stay with the citing record's own check.
+    Both come from what the lint already holds -- the ``records`` mapping
+    ``_read_records`` returned, each record's committed log basenames
+    classified once into ``ParsedRecord.committed_logs`` and the cited
+    manifest's parse included -- so nothing is read or screened here, and
+    the parse's diagnostics stay with the citing record's own check.
     """
-    on_disk = [
-        n for n in experiment.corner_files.get(record_id, []) if n.endswith(LOG_SUFFIX)
-    ]
-    if on_disk or record_id not in records:
-        return on_disk
-    manifest = records[record_id].manifest
+    record = records.get(record_id)
+    if record is None:
+        return []
+    if record.committed_logs:
+        return record.committed_logs
+    manifest = record.manifest
     return manifest.logs if manifest is not None else []
 
 
@@ -785,7 +805,7 @@ def check_record(
         logs, problem_path = manifest.logs, manifest.cited
         problems += manifest.problems
     else:
-        logs = [name for name in names if name.endswith(LOG_SUFFIX)]
+        logs = record.committed_logs
         if not names:
             problems.append(Problem(path, f"no raw per-corner logs at {corner_dir}"))
         elif not logs:
@@ -807,7 +827,7 @@ def check_record(
     if record_id not in superseded_ids and supersedes is not None:
         predecessor = supersedes.predecessor
         if predecessor is not None:
-            predecessor_logs = _log_names(experiment, predecessor, records)
+            predecessor_logs = _log_names(records, predecessor)
             if len(logs) < len(predecessor_logs):
                 problems.append(
                     Problem(
