@@ -32,8 +32,10 @@ import os
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 from .corners import PvtPoint
 from .pdk import GF180_NGSPICE_INIT, Pdk
@@ -89,31 +91,16 @@ def _analysis(tb: Testbench, point: PvtPoint) -> tuple[str, str]:
     return _parse_analysis(tb, tb.analyses_for_rate(point.rate_mbps))
 
 
-def _preflight_kinds(tb: Testbench, points: list[PvtPoint]) -> set[str]:
-    """Analysis kinds this grid will run, refusing an inexpressible bench
-    before anything is submitted: the default ``analyses`` and every
-    per-rate window the grid will run (issue #405) must each be exactly one
-    line (the ``klt sim`` one-analysis-per-request contract), and all of
-    them must agree on their kind -- one measurements rendering is shared
-    across the grid.
-
-    A point's analysis is selected by its rate alone, so the default and
-    each distinct rate of the grid -- rateless points included -- are
-    parsed once each, in first-seen order, however many temperature,
-    process and supply points the grid repeats a rate over.
+@dataclass(frozen=True)
+class GridPreflight:
+    """What :func:`_preflight` prepares once for a batch grid and every
+    point's request then takes read-only: the grid's one measurements
+    rendering (issue #610) and, keyed by the rate that selects it, the
+    ``(kind, args)`` each distinct rate's analysis parsed to (issue #665).
     """
-    rates: dict[float | None, None] = dict.fromkeys(p.rate_mbps for p in points)
-    kinds = {
-        _parse_analysis(tb, analyses)[0]
-        for analyses in [tb.analyses] + [tb.analyses_for_rate(rate) for rate in rates]
-    }
-    if len(kinds) > 1:
-        raise BatchError(
-            f"{tb.name}: a batch grid must run one analysis kind across all its "
-            f"points (one measurements rendering serves the whole grid); got "
-            f"{sorted(kinds)}"
-        )
-    return kinds
+
+    measurements: tuple[dict, ...]
+    analyses: Mapping[float | None, tuple[str, str]]
 
 
 def _measurements(tb: Testbench, kind: str) -> list[dict]:
@@ -130,19 +117,44 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
     return out
 
 
-def _preflight(tb: Testbench, points: list[PvtPoint]) -> tuple[dict, ...]:
+def _preflight(tb: Testbench, points: list[PvtPoint]) -> GridPreflight:
     """Refuse a grid that cannot be expressed as batch requests before any
-    request is built or submitted: one analysis per request, one analysis
-    kind across the grid, and every measurement expressible. The ``--dry-run``
+    request is built or submitted: the default ``analyses`` and every
+    per-rate window the grid will run (issue #405) must each be exactly one
+    line (the ``klt sim`` one-analysis-per-request contract), all of them
+    must agree on their kind -- one measurements rendering is shared across
+    the grid -- and every measurement must be expressible. The ``--dry-run``
     preview and the submission both run this one check (issue #504), so an
     operator catches an invalid grid before attempting a fleet run.
 
-    Returns the grid's one measurements rendering, validated for the kind
-    every point agreed on, for :func:`build_request` to take instead of
-    rendering and validating it again per point (issue #610). A tuple: one
-    rendering per grid, handed read-only to every worker.
+    Returns what every request of the grid then takes instead of deriving
+    it again per point: the one measurements rendering, validated for the
+    kind every analysis agreed on (issue #610), and the ``(kind, args)``
+    each distinct rate's analysis parsed to, keyed by that rate (issue
+    #665). A point's analysis is selected by its rate alone, so the rates
+    come from the grid in first-seen order, rateless points included, and
+    are parsed once each however many temperature, process and supply
+    points repeat a rate (issue #584); the default is parsed for
+    validation alone, since only a rate selects an analysis. An override
+    the grid does not select is never read.
+
+    Built once per grid and never cached across grids, and read-only
+    throughout, so the workers that share it cannot mutate it.
     """
-    return tuple(_measurements(tb, _preflight_kinds(tb, points).pop()))
+    kinds = {_parse_analysis(tb, tb.analyses)[0]}
+    analyses: dict[float | None, tuple[str, str]] = {}
+    for rate in dict.fromkeys(p.rate_mbps for p in points):
+        parsed = _parse_analysis(tb, tb.analyses_for_rate(rate))
+        analyses[rate] = parsed
+        kinds.add(parsed[0])
+    if len(kinds) > 1:
+        raise BatchError(
+            f"{tb.name}: a batch grid must run one analysis kind across all its "
+            f"points (one measurements rendering serves the whole grid); got "
+            f"{sorted(kinds)}"
+        )
+    (kind,) = kinds
+    return GridPreflight(tuple(_measurements(tb, kind)), MappingProxyType(analyses))
 
 
 def compose_body(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
@@ -175,6 +187,7 @@ def build_request(
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
     measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
 ) -> dict:
     """The ``klt sim`` request document for one PVT point.
 
@@ -184,13 +197,14 @@ def build_request(
     cannot drift apart; the point's ``GF180_NGSPICE_INIT`` rides along as
     ``options.ngspice_init`` exactly as a Monte Carlo request's own lines do.
 
-    ``measurements`` is the grid preflight's rendering for the grid this
-    point belongs to (:func:`_preflight`), which already validated every
-    entry for the one analysis kind that grid runs -- this point's kind too,
-    since the preflight refused any other. A grid hands it to every point so
-    the measurements are rendered once per grid, while each request still
-    selects its own analysis arguments. A standalone request leaves it
-    ``None`` and renders and validates its own (issue #610).
+    ``measurements`` and ``analysis`` are the grid preflight's preparation
+    for the grid this point belongs to (:func:`_preflight`): the one
+    measurements rendering, which already validated every entry for the one
+    analysis kind that grid runs -- this point's kind too, since the
+    preflight refused any other -- and this point's rate's parsed ``(kind,
+    args)``, a per-rate transient window included. A grid hands them to
+    every point so both are derived once per grid (issues #610, #665). A
+    standalone request leaves them ``None`` and renders and parses its own.
 
     ``stage_model_inputs`` adds ``options.stage_model_inputs: true`` so the
     submitter's ``models.lib`` and its full ``.include``/``.lib`` closure
@@ -198,7 +212,7 @@ def build_request(
     (klt docs/cli/sim.md, "Staging the request's model inputs") instead of
     the fleet image's PDK tree. The worker uses its image models by default.
     """
-    kind, args = _analysis(tb, point)
+    kind, args = _analysis(tb, point) if analysis is None else analysis
     return build_mc_request(
         pdk, [point.corner], netlist_name,
         measurements=_measurements(tb, kind) if measurements is None else measurements,
@@ -332,18 +346,20 @@ def write_point_files(
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
     measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
 ) -> Path:
     """Write the body and request for ``point`` under ``workdir``; return the request path.
 
-    ``measurements`` is the grid preflight's rendering for ``point``'s grid,
-    passed through to :func:`build_request`; ``None`` renders it here.
+    ``measurements`` and ``analysis`` are the grid preflight's preparation
+    for ``point``'s grid, passed through to :func:`build_request`; ``None``
+    derives them here.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     body_name = f"{point.corner_id}.body.spice"
     (workdir / body_name).write_text(compose_body(tb, pdk, point))
     request = build_request(
         tb, pdk, point, body_name, timeout_s=timeout_s,
-        stage_model_inputs=stage_model_inputs, measurements=measurements,
+        stage_model_inputs=stage_model_inputs, measurements=measurements, analysis=analysis,
     )
     path = workdir / f"{point.corner_id}.request.json"
     path.write_text(json.dumps(request, indent=2) + "\n")
@@ -361,15 +377,16 @@ def dry_run_text(
 
     Runs the same grid preflight as :func:`run_grid` first, so the preview
     refuses exactly the grids a submission would refuse (issue #504), and
-    like it hands the preflight's one measurements rendering to every
-    request (issue #610).
+    like it hands every request the preflight's one measurements rendering
+    (issue #610) and its own rate's parsed analysis (issue #665).
     """
-    measurements = _preflight(tb, points)
+    prepared = _preflight(tb, points)
     chunks = []
     for point in points:
         request = build_request(
             tb, pdk, point, f"{point.corner_id}.body.spice", timeout_s,
-            stage_model_inputs=stage_model_inputs, measurements=measurements,
+            stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
+            analysis=prepared.analyses[point.rate_mbps],
         )
         chunks.append(f"# point {point.corner_id}\n" + json.dumps(request, indent=2))
     return "\n".join(chunks) + "\n"
@@ -508,19 +525,21 @@ def run_point(
     klt: str | None = None,
     stage_model_inputs: bool = False,
     measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
 ) -> PointResult:
     """Submit one point to the batch fleet. Never raises for a sim failure and
     never runs ngspice locally.
 
-    ``measurements`` is the grid preflight's rendering for ``point``'s grid,
-    passed through to :func:`build_request`; ``None`` renders it here.
+    ``measurements`` and ``analysis`` are the grid preflight's preparation
+    for ``point``'s grid, passed through to :func:`build_request`; ``None``
+    derives them here.
     """
     klt = klt or KLT
     log_dir = workdir if log_dir is None else log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     request_path = write_point_files(
         tb, pdk, point, workdir, timeout_s, stage_model_inputs=stage_model_inputs,
-        measurements=measurements,
+        measurements=measurements, analysis=analysis,
     )
     out_dir = workdir / f"{point.corner_id}.out"
     log_name = f"{point.corner_id}.log"
@@ -611,16 +630,18 @@ def run_grid(
 ) -> list[PointResult]:
     """Submit every point; results come back in grid order.
 
-    The preflight's one measurements rendering goes to every point's
-    request, so it is rendered and validated once per grid (issue #610).
+    The preflight's one measurements rendering and its parsed analysis for
+    each rate go to every point's request, so both are derived once per
+    grid (issues #610, #665).
     """
-    measurements = _preflight(tb, points)
+    prepared = _preflight(tb, points)
     jobs = max(1, min(jobs, MAX_IN_FLIGHT))
     results = _run_grid_points(
         points,
         lambda point: run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt,
-            stage_model_inputs=stage_model_inputs, measurements=measurements,
+            stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
+            analysis=prepared.analyses[point.rate_mbps],
         ),
         jobs=jobs,
         on_result=on_result,
