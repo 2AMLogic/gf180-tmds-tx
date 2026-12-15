@@ -297,13 +297,15 @@ def evaluate_results(
 ) -> dict:
     """The PVT verdict of one grid: summary, check failures, points ok, status.
 
-    Shared by :func:`build_record` (the corner CLI and the Spot ``record``
-    command) and the ``run`` command of ``sim/harness/spot_campaign.py``, so
-    a runner's exit code and the record rebuilt from the same results cannot
-    disagree on what the measurements mean. ``expected_points`` is the grid
-    the caller holds its results to: record construction classifies the
-    results it was supplied (``len(results)``), the Spot runner checks
-    against the grid it requested. A grid with fewer ``ok`` points than that
+    Shared by :func:`build_record` (the corner CLI's evidence runs and the
+    Spot ``record`` command), the corner CLI's ``--no-write`` runs, which
+    skip record construction, and the ``run`` command of
+    ``sim/harness/spot_campaign.py``, so a runner's exit code and the record
+    rebuilt from the same results cannot disagree on what the measurements
+    mean. ``expected_points`` is the grid the caller holds its results to:
+    record construction and a ``--no-write`` run classify the results they
+    were supplied (``len(results)``), the Spot runner checks against the
+    grid it requested. A grid with fewer ``ok`` points than that
     is ``error`` whatever the checks say (their failures are still
     returned); otherwise a violated check is ``fail`` and a clean grid is
     ``pass``. Each caller keeps its own exit code and precedence -- the Spot

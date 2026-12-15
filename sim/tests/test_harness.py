@@ -638,14 +638,13 @@ class CliCoverageCheckTests(unittest.TestCase):
         tb = self._transient_tb()
         run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
-        self.assertEqual(len(run["conformance"]), 1)
-        self.assertEqual(run["record"]["grid"]["points"], 6)
-        self.assertIs(run["record"]["matrix"], run["conformance"][0])
-        self.assertFalse(run["record"]["matrix"]["full"])
-        self.assertEqual(run["record"]["subset_reason"], "")
+        [conformance] = run["conformance"]
+        self.assertFalse(conformance["full"])
+        self.assertIsNone(run["record"])
         self.assertTrue(run["dispatched"])
         self.assertFalse(run["preflighted"])
         self.assertFalse(run["stored"])
+        self.assertIn("summary (6/6 points ok", run["out"])
         self.assertIn("evidence  : not recorded (--no-write)", run["out"])
 
     def test_no_write_summarizes_a_run_after_the_netlist_changes_to_non_utf8(self):
@@ -661,10 +660,9 @@ class CliCoverageCheckTests(unittest.TestCase):
             netlist_after_grid=replacement,
         )
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(tb.netlist.read_bytes(), replacement)
         self.assertIn("summary (6/6 points ok", run["out"])
-        self.assertEqual(
-            run["record"]["testbench"]["netlist_sha256"], hashlib.sha256(replacement).hexdigest()
-        )
+        self.assertIsNone(run["record"])
         self.assertFalse(run["stored"])
 
     def test_a_batch_preview_prints_its_requests_without_checking_coverage(self):
