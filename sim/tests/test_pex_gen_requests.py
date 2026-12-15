@@ -27,7 +27,9 @@ supply-specific body and carries its rate's analysis.
 Also pins the translator's dependency handling (issue #591): the round-based
 ``expr`` emission order, an unknown reference and a dependency cycle refused
 by name, and each non-raw measurement's references parsed exactly once for
-all three passes.
+all three passes. And the wrapper's VDD rail source (issue #695): a body
+that lost its ``vvdd_rail`` card, or carries it twice, fails the structural
+checks by name.
 """
 
 from __future__ import annotations
@@ -904,6 +906,54 @@ class FixedPathResolutionTests(unittest.TestCase):
             ), self.assertRaises(SystemExit) as ctx:
                 gen.generate_all()
             self.assertIn(message, str(ctx.exception))
+
+
+class VddRailSourceTests(unittest.TestCase):
+    """Issue #695: the wrapper's ideal ``vvdd_rail`` source is part of the
+    ``klt pex`` body contract the structural checks assert.
+
+    They used to cover only the include target and the positional ``xcore``
+    card, so a body that had lost its VDD rail source -- the assembly's VDD
+    ring floating on both legs -- passed ``--check`` and every test; only the
+    standalone DUT suite pinned its own rail connection.
+    """
+
+    VDD_RAIL = "vvdd_rail VDD 0 dc {vdd_val}"
+
+    def _generate_with_bodies(self, transform):
+        """``generate_all`` with every composed body passed through
+        ``transform`` -- the renderer is handed the shared spelling but
+        emits a body whose wrapper is faulty."""
+        real_compose = gen._compose_body
+
+        def compose(tb, vdd, rate, corners, dut_rel, stem, fragment):
+            body = real_compose(tb, vdd, rate, corners, dut_rel, stem, fragment)
+            return transform(body)
+
+        with mock.patch.object(gen, "_compose_body", side_effect=compose):
+            return gen.generate_all()
+
+    def test_body_that_lost_the_vdd_rail_source_is_rejected(self):
+        """The issue's in-memory probe: ``vvdd_rail`` dropped from every
+        body, which every structural check used to accept."""
+        def drop(body):
+            return "".join(
+                line + "\n"
+                for line in body.splitlines()
+                if not line.lower().startswith("vvdd_rail ")
+            )
+
+        with self.assertRaises(SystemExit) as ctx:
+            self._generate_with_bodies(drop)
+        self.assertIn(f"0 `{self.VDD_RAIL}` cards", str(ctx.exception))
+
+    def test_body_with_a_second_vdd_rail_source_is_rejected(self):
+        def duplicate(body):
+            return body.replace(self.VDD_RAIL, f"{self.VDD_RAIL}\n{self.VDD_RAIL}")
+
+        with self.assertRaises(SystemExit) as ctx:
+            self._generate_with_bodies(duplicate)
+        self.assertIn(f"2 `{self.VDD_RAIL}` cards", str(ctx.exception))
 
 
 def _baked_point(body: str) -> tuple[float, float]:

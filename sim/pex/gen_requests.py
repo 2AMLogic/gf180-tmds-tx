@@ -543,9 +543,13 @@ def _structural_checks(
       compared against ``dut_path``);
     - the wrapper's ``xcore`` X line wires the assembly positionally in the
       DUT's declared pin order -- the same-count-permutation guard;
+    - the wrapper's ``vvdd_rail`` source is present exactly once per body:
+      without it the assembly's VDD ring floats on both legs, and the deck
+      still parses (issue #695);
     - every request names its own body, which exists in the generated set.
     """
     expected_x = f"xcore {' '.join(pins)} {DUT_SUBCKT}".lower()
+    expected_vdd = "vvdd_rail vdd 0 dc {vdd_val}"
     for path, text in files.items():
         if path.suffix != ".spice":
             continue
@@ -564,12 +568,18 @@ def _structural_checks(
                 f"{path.name}: include target {target} does not resolve to "
                 f"{DUT_FILE.name}"
             )
-        if not any(
-            line.strip().lower() == expected_x for line in text.splitlines()
-        ):
+        cards = [line.strip().lower() for line in text.splitlines()]
+        if expected_x not in cards:
             raise SystemExit(
                 f"{path.name}: wrapper X line {expected_x!r} not found "
                 "(pin order must match the DUT header positionally)"
+            )
+        found = cards.count(expected_vdd)
+        if found != 1:
+            raise SystemExit(
+                f"{path.name}: {found} `vvdd_rail VDD 0 dc {{vdd_val}}` cards, "
+                "expected exactly one (the wrapper's ideal source holds the "
+                "assembly's VDD ring at the testbench core rail vdd_val)"
             )
     for path, text in files.items():
         if path.suffix != ".json":

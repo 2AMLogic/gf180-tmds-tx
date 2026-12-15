@@ -155,7 +155,8 @@ fi
 # requests/bodies are generated from the eye-bench definitions by
 # sim/pex/gen_requests.py, so a bench edit must flow into the pex requests
 # with one regen. --check also re-asserts the klt pex body contracts
-# (exactly one DUT .include per body, positional seven-pin wrapper order).
+# (exactly one DUT .include per body, positional seven-pin wrapper order,
+# exactly one wrapper vvdd_rail source per body).
 if ! python3 sim/pex/gen_requests.py --check; then
   echo "FAIL: sim/pex/requests are stale or structurally invalid"
   echo "  regenerate with: python3 sim/pex/gen_requests.py"
