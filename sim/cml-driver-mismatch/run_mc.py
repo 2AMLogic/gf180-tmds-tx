@@ -150,7 +150,6 @@ class Sample:
     status: str = "pending"
     swing_dc: float | None = None
     vcm_dc: float | None = None
-    seconds: float = 0.0
     log: str = ""
 
 
@@ -270,7 +269,6 @@ def _samples_from_report(
                 par_pair=PAR_PAIR_NOMINAL, par_tail=par_tail, par_mirror=PAR_MIRROR_NOMINAL,
                 status="ok" if ok else "error",
                 swing_dc=values.get("swing_dc"), vcm_dc=values.get("vcm_dc"),
-                seconds=float(entry.get("runtime_s") or 0.0),
                 log=(
                     json.dumps(entry, indent=2, sort_keys=True) + "\n"
                     if format_logs or not ok

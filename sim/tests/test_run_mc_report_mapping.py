@@ -469,7 +469,7 @@ class CliLogFormattingTests(_StubbedSweep, unittest.TestCase):
 
     def test_a_debug_run_formats_the_failed_samples_logs_only(self):
         failed = copy.deepcopy(self.mc)
-        failed["corners"][1]["status"] = "error"  # mc002 fails at each process corner
+        failed["corners"][1].update(status="error", runtime_s="unavailable")
         self._stub(mc=failed)
         run = self._cli(self.DEBUG)
         self.assertEqual((run[0], run[1], run[3]), (2, "", 5))
