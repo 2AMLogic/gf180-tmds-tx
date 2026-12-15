@@ -83,6 +83,7 @@ captured solver settings keep describing the deck that actually ran.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -168,6 +169,12 @@ class Testbench:
     #: again (issue #689). Empty on a ``Testbench`` that did not come from
     #: ``load``.
     netlist_text: str = ""
+    #: The SHA-256 of the manifest bytes ``load`` parsed -- the bytes the
+    #: settings above were derived from -- so ``provenance`` cites that
+    #: digest rather than hashing a fresh read of a file an edit may have
+    #: replaced in the meantime (issue #704). Empty on a ``Testbench`` that
+    #: did not come from ``load``; ``provenance`` then hashes the live file.
+    manifest_digest: str = ""
 
     @property
     def experiment(self) -> str:
@@ -242,8 +249,10 @@ class Testbench:
         SPICE inputs where it collected provenance (``report.capture_inputs``):
         given, their digests are cited as captured, so the record and the
         snapshot written from the same capture describe the same bytes (issue
-        #654). The manifest is hashed here either way; omitted, each SPICE
-        input is read and hashed here too.
+        #654). The manifest digest is the one ``load`` took of the bytes it
+        parsed (issue #704); on a ``Testbench`` built directly it is a read
+        and hash of the live file here, as each SPICE input is when
+        ``inputs`` is omitted.
         """
         if inputs is None:
             netlist_sha256, dut_sha256 = self.netlist_sha256, self.dut_sha256
@@ -258,7 +267,7 @@ class Testbench:
             "directory": self.directory.name,
             "netlist": self.netlist.name,
             "netlist_sha256": netlist_sha256,
-            "manifest_sha256": self.manifest_sha256,
+            "manifest_sha256": self.manifest_digest or self.manifest_sha256,
             "dut": self.dut_path,
             "dut_sha256": dut_sha256,
             "dut_provenance_class": self.dut_provenance_class,
@@ -345,7 +354,14 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
         raise FileNotFoundError(f"no {MANIFEST_NAME} in {directory}")
     directory = manifest_path.parent
 
-    manifest = json.loads(manifest_path.read_text())
+    # One read for both the parsed settings and the digest ``provenance``
+    # cites (issue #704), so they always describe the same bytes. The digest
+    # is of the bytes themselves, CRLF included; the text is what
+    # ``Path.read_text`` makes of them (default encoding, strict errors,
+    # universal newlines), so the parse sees exactly what it always did.
+    manifest_bytes = manifest_path.read_bytes()
+    with io.TextIOWrapper(io.BytesIO(manifest_bytes)) as stream:
+        manifest = json.loads(stream.read())
 
     netlist = directory / _require(manifest, "netlist", manifest_path)
     if not netlist.is_file():
@@ -394,6 +410,7 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
         options=tuple(manifest.get("options", ())),
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
         transient=dict(manifest.get("transient", {})),
+        manifest_digest=hashlib.sha256(manifest_bytes).hexdigest(),
     )
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)

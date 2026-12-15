@@ -774,6 +774,52 @@ class RecordTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assert_nothing_written()
 
+    def test_record_refuses_a_manifest_changed_since_the_run(self):
+        """A manifest-only edit after the run: the recorder's fresh load
+        hashes the current bytes, which no longer match the receipt's, so
+        nothing is recorded even though the edit changes no setting."""
+        collected = self.finished()
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        (bench / "tb.json").write_text(json.dumps(MANIFEST, indent=1))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("manifest_sha256", out)
+        self.assert_nothing_written()
+
+    def test_receipt_cites_the_manifest_bytes_the_loaded_settings_came_from(self):
+        """Issue #704: the worker's receipt carries the SHA-256 of the
+        manifest bytes ``load`` parsed, not of a later read. A manifest an
+        edit replaces after the loader read it -- here while the grid runs --
+        describes settings the campaign never used, so the receipt keeps the
+        original digest next to the original settings, and the recorder's
+        fresh load sees the edit and refuses."""
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        original = (bench / "tb.json").read_bytes()
+        loaded = []
+
+        def edit_then_run(tb, pdk, points, workdir, **kwargs):
+            loaded.append(tb)
+            manifest = json.loads(original)
+            (bench / "tb.json").write_text(json.dumps({**manifest, "params": {"vref": "2.5"}}))
+            return self._fake_run_grid(tb, pdk, points, workdir, **kwargs)
+
+        self._swap(runner, run_grid=edit_then_run)
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+        edited = (bench / "tb.json").read_bytes()
+        self.assertNotEqual(edited, original)
+        [tb] = loaded
+        self.assertEqual(tb.params, {}, "the campaign ran on the settings first loaded")
+        receipt = self.results()["testbench"]
+        self.assertEqual(receipt["manifest_sha256"], hashlib.sha256(original).hexdigest())
+        self.assertNotEqual(receipt["manifest_sha256"], hashlib.sha256(edited).hexdigest())
+
+        code, out = self.record(self.collected())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("manifest_sha256", out)
+        self.assert_nothing_written()
+
     def test_record_and_snapshot_cite_the_inputs_the_receipt_check_read(self):
         """Issue #654: the recorder captures the fragment and the DUT once, to
         check them against the receipt; the Markdown cites that capture's
