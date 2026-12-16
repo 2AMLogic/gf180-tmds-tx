@@ -15,6 +15,12 @@ selected.
 
 ### 2026-12-15
 
+- **PR #706**: fix(sim): hash the manifest from the bytes the loader parsed
+- **Issue #704** (closed): Hash the testbench manifest from the bytes the harness loads
+- **Issue #589** (closed): Retire the unused batch.engine_from_reports adapter
+- **PR #703**: refactor: drop unused engine_from_reports adapter from sim harness
+- **Issue #671** (closed): Drop the unused per-sample runtime copy from the Monte Carlo report mapper
+- **PR #702**: fix(sim): preserve Monte Carlo diagnostics when runtime is unavailable
 - **PR #700**: refactor(sim): order PEX measurements against one emitted-name set
 - **Issue #699** (closed): Reuse the emitted-name set when ordering PEX measurements
 - **PR #697**: refactor: share the pad-ring wrapper renderer between generators
@@ -473,7 +479,3 @@ selected.
 - **PR #235**: docs(spec): correct transposed fd_io pad pitch/depth via DR-0019
 - **Issue #234** (closed): docs: pad pitch and depth transposed in pad-ring survey and DR-0011
 - **PR #232**: feat(signoff): grade T1 item 5 digital from a klt sta envelope
-
-### 2026-10-16
-
-- **PR #225**: Bump Repo Skills 0.24.1 -> 0.24.3
