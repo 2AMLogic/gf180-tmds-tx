@@ -269,12 +269,7 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
         request = _compose_request(pdk, blocks, cell_name, output, shorted)
         request_path = work_dir / "compose_request.json"
         request_path.write_text(json.dumps(request, indent=2))
-        cmd = [klt, "gen-compose", str(request_path), "--format", "json"]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode not in (0, 3):
-            sys.stderr.write(proc.stderr)
-            raise subprocess.CalledProcessError(proc.returncode, cmd, proc.stdout, proc.stderr)
-        result = json.loads(proc.stdout)
+        result = _run_klt(klt, ["gen-compose", str(request_path)])
         if result.get("unrouted_nets"):
             raise RuntimeError(f"unrouted nets: {result['unrouted_nets']}")
         return result
