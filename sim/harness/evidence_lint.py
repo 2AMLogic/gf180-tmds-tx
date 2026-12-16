@@ -966,6 +966,31 @@ def default_base_ref() -> str:
     return f"origin/{base}" if base else "origin/main"
 
 
+def _append_only_skip_reason(root: Path, base_ref: str) -> str:
+    """Why ``git merge-base`` could not name a base for ``check_append_only``.
+
+    The probes run in the order that keeps each skip reason's precedence:
+    a directory outside git and an unborn HEAD are reported before anything
+    is said about ``base_ref``, and unrelated histories only once every ref
+    resolves.
+    """
+    inside = _git(root, "rev-parse", "--is-inside-work-tree")
+    if inside is None:
+        return "git is not available"
+    if inside.returncode != 0:
+        return f"{root} is not a git checkout"
+    head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if head is None or head.returncode != 0:
+        return "no commits to compare (unborn HEAD)"
+    resolved = _git(root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
+    if resolved is None or resolved.returncode != 0:
+        return (
+            f"{base_ref} does not resolve here (shallow clone, or no such remote "
+            "branch) -- run `git fetch origin main` for the full check"
+        )
+    return f"no merge base between HEAD and {base_ref}"
+
+
 def check_append_only(root: Path, base_ref: str) -> tuple[list, str | None]:
     """Evidence modified or deleted since the merge base with ``base_ref``.
 
@@ -977,24 +1002,22 @@ def check_append_only(root: Path, base_ref: str) -> tuple[list, str | None]:
     itself: unrelated commits landing on main after this branch's point must
     not read as this branch modifying evidence, and an uncommitted edit to a
     committed record is exactly the mistake this check exists to catch.
+
+    ``git merge-base`` runs first: when it names a base the diff follows at
+    once, two Git processes in all. The checkout, HEAD and base-ref probes
+    run only when it cannot, to say which skip reason applies (issue #743).
     """
-    inside = _git(root, "rev-parse", "--is-inside-work-tree")
-    if inside is None:
+    merge_base = _git(
+        root,
+        "merge-base",
+        "--",
+        f"{base_ref}^{{commit}}",
+        "HEAD^{commit}",
+    )
+    if merge_base is None:
         return [], "git is not available"
-    if inside.returncode != 0:
-        return [], f"{root} is not a git checkout"
-    head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    if head is None or head.returncode != 0:
-        return [], "no commits to compare (unborn HEAD)"
-    resolved = _git(root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
-    if resolved is None or resolved.returncode != 0:
-        return [], (
-            f"{base_ref} does not resolve here (shallow clone, or no such remote "
-            "branch) -- run `git fetch origin main` for the full check"
-        )
-    merge_base = _git(root, "merge-base", base_ref, "HEAD")
-    if merge_base is None or merge_base.returncode != 0:
-        return [], f"no merge base between HEAD and {base_ref}"
+    if merge_base.returncode != 0:
+        return [], _append_only_skip_reason(root, base_ref)
     base_sha = merge_base.stdout.strip()
 
     # --no-renames so a rename surfaces as delete+add and trips the D filter;

@@ -266,6 +266,23 @@ def count_log_suffix_checks(experiment: evidence_lint.Experiment):
         corner_files.update(listing)
 
 
+@contextlib.contextmanager
+def count_git_calls():
+    """Tally every git invocation the lint makes.
+
+    Wraps ``evidence_lint._git`` for the duration of the ``with`` block and
+    yields the wrapped function: its ``call_args_list`` is complete once the
+    block exits.
+    """
+    with mock.patch.object(evidence_lint, "_git", wraps=evidence_lint._git) as git:
+        yield git
+
+
+def git_argv(git) -> list:
+    """The argv of each call the wrapped ``git`` recorded, without ``root``."""
+    return [call.args[1:] for call in git.call_args_list]
+
+
 class CornerIdGrammarTests(unittest.TestCase):
     def test_every_corner_id_in_the_committed_corpus_parses(self):
         for corner_id in CORPUS_CORNER_IDS:
@@ -897,16 +914,131 @@ class AppendOnlyTests(unittest.TestCase):
         (harness / "report.py").write_text("# v2\n")
         self.assertEqual(self.check(), [])
 
-    def test_an_unresolvable_base_ref_skips_rather_than_failing(self):
-        problems, skipped = evidence_lint.check_append_only(self.root, "origin/nope")
+    def test_a_comparable_checkout_runs_only_merge_base_and_diff(self):
+        with count_git_calls() as git:
+            self.assertEqual(self.check(), [])
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", f"{self.base}^{{commit}}", "HEAD^{commit}"),
+                (
+                    "diff",
+                    "--name-status",
+                    "--no-renames",
+                    "--diff-filter=MD",
+                    self.base,
+                    "--",
+                    "sim",
+                    evidence_lint.MANIFEST_DIR,
+                ),
+            ],
+        )
+
+    def test_the_diff_compares_the_merge_base_to_the_working_tree(self):
+        branch = self.git("symbolic-ref", "--short", "HEAD").stdout.strip()
+        self.git("checkout", "--quiet", "-b", "ahead")
+        record = self.root / "sim/output-voltage-tc/records" / f"{RECORD_ID}.md"
+        record.write_text(record.read_text() + "\n- **Note**: landed on the base\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "edit a record on the base")
+        tip = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("checkout", "--quiet", branch)
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(self.root, "ahead")
+        self.assertEqual((problems, skipped), ([], None))
+        self.assertIn(self.base, git_argv(git)[1])
+        self.assertNotIn(tip, git_argv(git)[1])
+
+    def test_a_missing_git_skips_before_any_probe_runs(self):
+        with mock.patch.object(evidence_lint, "_git", return_value=None) as git:
+            problems, skipped = evidence_lint.check_append_only(self.root, self.base)
+        self.assertEqual((problems, skipped), ([], "git is not available"))
+        self.assertEqual(git.call_count, 1)
+
+    def test_an_unborn_head_is_reported_before_the_base_ref_is_probed(self):
+        self.git("checkout", "--quiet", "--orphan", "unborn")
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(
+                self.root, "origin/nope"
+            )
+        self.assertEqual(
+            (problems, skipped), ([], "no commits to compare (unborn HEAD)")
+        )
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", "origin/nope^{commit}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+                ("rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+            ],
+        )
+
+    def test_a_non_commit_base_ref_skips_rather_than_failing(self):
+        tree = f"{self.base}^{{tree}}"
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(self.root, tree)
         self.assertEqual(problems, [])
-        self.assertIsNotNone(skipped)
+        self.assertIn(f"{tree} does not resolve here", skipped)
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", f"{tree}^{{commit}}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+                ("rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+                ("rev-parse", "--verify", "--quiet", f"{tree}^{{commit}}"),
+            ],
+        )
+
+    def test_unrelated_histories_skip_after_every_probe_passes(self):
+        orphan = self.git(
+            "commit-tree", "-m", "unrelated", "HEAD^{tree}"
+        ).stdout.strip()
+        self.git("update-ref", "refs/heads/unrelated", orphan)
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(self.root, "unrelated")
+        self.assertEqual(
+            (problems, skipped), ([], "no merge base between HEAD and unrelated")
+        )
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", "unrelated^{commit}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+                ("rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+                ("rev-parse", "--verify", "--quiet", "unrelated^{commit}"),
+            ],
+        )
+
+    def test_an_unresolvable_base_ref_skips_rather_than_failing(self):
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(
+                self.root, "origin/nope"
+            )
+        self.assertEqual(problems, [])
+        self.assertIn("origin/nope does not resolve here", skipped)
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", "origin/nope^{commit}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+                ("rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+                ("rev-parse", "--verify", "--quiet", "origin/nope^{commit}"),
+            ],
+        )
 
     def test_a_directory_outside_git_skips(self):
         outside = make_temp_dir(self)
-        problems, skipped = evidence_lint.check_append_only(outside, "origin/main")
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(outside, "origin/main")
         self.assertEqual(problems, [])
         self.assertIn("not a git checkout", skipped)
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", "origin/main^{commit}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+            ],
+        )
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
