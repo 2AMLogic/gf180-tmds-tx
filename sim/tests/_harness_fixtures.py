@@ -19,9 +19,12 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -291,3 +294,101 @@ def both_options_lines(
         [ln.strip() for ln in deck.splitlines() if ln.strip().startswith(".options")],
         [ln.strip() for ln in body.splitlines() if ln.strip().startswith(".options")],
     )
+
+
+FAKE_KLT = textwrap.dedent(
+    '''\
+    #!/usr/bin/env python3
+    import hashlib, json, os, sys
+    args = sys.argv[1:]
+    assert args[:2] == ["artifact", "put"], args
+    if "--help" in args:
+        sys.exit(int(os.environ.get("FAKE_KLT_HELP_RC", "0")))
+    if os.environ.get("FAKE_KLT_FAIL_ON") and os.environ["FAKE_KLT_FAIL_ON"] in args[-1]:
+        print("broker unreachable", file=sys.stderr)
+        sys.exit(1)
+    manifest = args[args.index("--manifest") + 1]
+    name = args[args.index("--name") + 1]
+    data = open(args[-1], "rb").read()
+    sha = hashlib.sha256(data).hexdigest()
+    doc = {"schema_version": 1, "entries": []}
+    if os.path.exists(manifest):
+        doc = json.load(open(manifest))
+    doc["entries"].append({
+        "sha256": sha, "size": len(data), "kind": "evidence",
+        "producer": {"tool": "klt", "version": "0", "loom.repo": "o/r", "commit": None},
+        "uri": "artifact:evidence/o__r/" + sha, "name": name, "media_type": "text/plain",
+    })
+    json.dump(doc, open(manifest, "w"))
+    '''
+)
+
+
+class FixtureError(RuntimeError):
+    """A shared fixture cannot be set up on this host.
+
+    An environment problem, never a product failure: the message names the
+    cause and the way around it.
+    """
+
+
+def _noexec_message(stub: Path, resolved: str | None) -> str:
+    fell_through = (
+        ""
+        if resolved is None
+        else f" shutil.which('klt') resolved to {resolved!r} instead, so the tests "
+        "would run that klt."
+    )
+    return (
+        f"the fake klt at {stub} cannot be executed from its temp directory: a "
+        f"noexec mount keeps the execute bit but cannot run the file.{fell_through} "
+        "Set TMPDIR to a directory on an executable filesystem, outside any git "
+        "checkout, and rerun: TMPDIR=<that directory> "
+        "python3 -m unittest discover -s sim/tests -q"
+    )
+
+
+def _write_fake_klt(path: Path) -> Path:
+    path.write_text(FAKE_KLT)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+def fake_klt(path: Path) -> Path:
+    """Write the ``klt`` artifact-command stub (:data:`FAKE_KLT`) to ``path``.
+
+    The stub stands in for ``klt artifact put``: it checks the subcommand,
+    honours the ``FAKE_KLT_HELP_RC`` and ``FAKE_KLT_FAIL_ON`` simulated
+    failures and appends the manifest entry the real one does. Returns
+    ``path`` for a caller that hands the stub to ``evidence_store``
+    explicitly (``klt=str(path)``); the file lives in the caller's own
+    fixture directory, so it registers no cleanup. Raises
+    :class:`FixtureError` when the directory cannot execute it.
+    """
+    _write_fake_klt(path)
+    if not os.access(path, os.X_OK):
+        raise FixtureError(_noexec_message(path, None))
+    return path
+
+
+def install_fake_klt(case: unittest.TestCase, directory: Path) -> Path:
+    """The ``klt`` stub (:data:`FAKE_KLT`) as ``directory/klt``, ``directory`` first on ``PATH``.
+
+    For the suites whose code resolves a plain ``klt`` (``run_mc.py``, the
+    Spot campaign); the previous ``PATH`` is put back on ``case``'s cleanup.
+    Fails with :class:`FixtureError` unless ``shutil.which("klt")`` resolves
+    to the stub, before the case can run an artifact command: a temp
+    directory that cannot execute it makes the lookup skip the stub and
+    offer the next ``klt`` on ``PATH`` -- an installed one (issue #750).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    stub = _write_fake_klt(directory / "klt")
+    patcher = mock.patch.dict(
+        os.environ, {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}"}
+    )
+    patcher.start()
+    case.addCleanup(patcher.stop)
+    resolved = shutil.which("klt")
+    if resolved is None or Path(resolved) != stub:
+        raise FixtureError(_noexec_message(stub, resolved))
+    return stub
