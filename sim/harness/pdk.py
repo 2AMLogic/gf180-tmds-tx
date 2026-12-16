@@ -15,6 +15,14 @@ Resolution order (first hit wins):
 4. ``sim/pdk.json``      -- committed defaults: variant + search roots.
 5. Built-in search roots -- volare store, open_pdks install prefixes.
 
+Two ways in, one resolver. ``find_pdk`` is ordinary discovery: the variant
+is the caller's, else ``PDK``, else the config files', else the default.
+``find_pinned_pdk`` is what a Spot campaign uses: the variant is the
+committed ``sim/pdk.json``'s alone -- whatever the image exports as ``PDK``
+-- and that one read of the file also supplies the search roots, over which
+``sim/pdk.local.json`` is overlaid. A missing or malformed committed config
+is refused there; it never falls through to the built-in default.
+
 Ported from `2AMLogic/gf180-bandgap` (sim/harness/pdk.py) via
 `2AMLogic/gf180-gate-driver`: PDK resolution has nothing to do with supply
 rails or transient stimulus, so neither sibling's adaptation touches this
@@ -39,6 +47,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
 
 DEFAULT_VARIANT = "gf180mcuD"
+
+COMMITTED_CONFIG = "pdk.json"
+LOCAL_CONFIG = "pdk.local.json"
 
 #: gf180mcu's MOS models select bins by per-finger width (W/NF), so ngspice
 #: must start with ``wnflag`` set, and the solver is pinned single-threaded
@@ -90,6 +101,10 @@ automatically. If your PDK lives somewhere else, point the harness at it:
 
 class PdkNotFound(RuntimeError):
     """Raised when no usable gf180mcu install can be located."""
+
+
+class PdkConfigError(RuntimeError):
+    """Raised when a PDK config file is missing, unreadable or not JSON."""
 
 
 @dataclass(frozen=True)
@@ -150,28 +165,33 @@ def _is_valid_variant_dir(path: Path) -> bool:
     return (path / "libs.tech" / "ngspice" / "sm141064.ngspice").is_file()
 
 
-def _load_config() -> dict:
-    """Merge sim/pdk.json with sim/pdk.local.json (local wins)."""
-    config: dict = {}
-    for name in ("pdk.json", "pdk.local.json"):
-        candidate = SIM_DIR / name
-        if candidate.is_file():
-            try:
-                config.update(json.loads(candidate.read_text()))
-            except json.JSONDecodeError as exc:  # pragma: no cover - config typo
-                raise RuntimeError(f"{candidate} is not valid JSON: {exc}") from exc
-    return config
+def _read_config(path: Path) -> dict:
+    """One config file as a mapping: empty when the file is absent, refused
+    by name when it cannot be read or is not JSON."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise PdkConfigError(f"cannot read {path}: {exc}") from exc
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise PdkConfigError(f"{path} is not valid JSON: {exc}") from exc
+
+
+def _merge_local(config: dict, sim_dir: Path) -> dict:
+    """Overlay ``sim/pdk.local.json`` on ``config`` (local wins)."""
+    return {**config, **_read_config(sim_dir / LOCAL_CONFIG)}
 
 
 def _expand(path: str) -> Path:
     return Path(os.path.expandvars(os.path.expanduser(path)))
 
 
-def find_pdk(variant: str | None = None) -> Pdk:
-    """Locate a gf180mcu install, or raise :class:`PdkNotFound`."""
-    config = _load_config()
-    variant = variant or os.environ.get("PDK") or config.get("variant") or DEFAULT_VARIANT
-
+def _resolve(variant: str, config: dict) -> Pdk:
+    """Locate ``variant`` by the resolution order above, over ``config``'s
+    ``search_roots``, or raise :class:`PdkNotFound`."""
     direct = os.environ.get("GF180_PDK_PATH")
     if direct:
         path = _expand(direct)
@@ -203,3 +223,46 @@ def find_pdk(variant: str | None = None) -> Pdk:
         "Looked for gf180mcu variant %r in:\n  %s\n\n%s"
         % (variant, "\n  ".join(tried), INSTALL_HINT)
     )
+
+
+def find_pdk(variant: str | None = None) -> Pdk:
+    """Locate a gf180mcu install, or raise :class:`PdkNotFound`.
+
+    ``variant`` wins over ``PDK``, then the config files' ``variant``, then
+    :data:`DEFAULT_VARIANT`; the search roots come from ``sim/pdk.json``
+    with ``sim/pdk.local.json`` overlaid.
+    """
+    config = _merge_local(_read_config(SIM_DIR / COMMITTED_CONFIG), SIM_DIR)
+    variant = variant or os.environ.get("PDK") or config.get("variant") or DEFAULT_VARIANT
+    return _resolve(variant, config)
+
+
+def find_pinned_pdk(sim_dir: Path | None = None) -> Pdk:
+    """The PDK the committed ``sim/pdk.json`` pins, whatever the host exports.
+
+    A fleet image bakes several variants and its runner may export any of
+    them as ``PDK``, which :func:`find_pdk` honours. Here the variant is the
+    committed file's, and that one read also supplies its ``search_roots``
+    for :func:`find_pdk`'s resolution order (``GF180_PDK_PATH``,
+    ``PDK_ROOT``, then the roots); ``sim/pdk.local.json`` is overlaid on the
+    roots, and its ``variant`` does not move the pin. A ``GF180_PDK_PATH``
+    naming another variant is refused, not silently used.
+
+    Raises :class:`PdkConfigError` when the committed config is missing or
+    either file is unreadable or malformed, :class:`PdkNotFound` when no
+    install of the pinned variant can be located.
+    """
+    sim_dir = SIM_DIR if sim_dir is None else sim_dir
+    committed = sim_dir / COMMITTED_CONFIG
+    if not committed.is_file():
+        raise PdkConfigError(
+            f"{committed} is missing: the committed config pins the PDK variant"
+        )
+    config = _read_config(committed)
+    variant = config.get("variant") or DEFAULT_VARIANT
+    pdk = _resolve(variant, _merge_local(config, sim_dir))
+    if pdk.variant != variant:
+        raise PdkNotFound(
+            f"resolved PDK variant {pdk.variant!r}, not the pinned {variant!r}"
+        )
+    return pdk
