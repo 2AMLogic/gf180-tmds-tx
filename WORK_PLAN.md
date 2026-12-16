@@ -7,12 +7,12 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-16T22:27:19Z (snapshot; compare against live labels)_
+_Generated: 2026-12-16T23:43:04Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#756**: Bump Repo Skills 0.27.3 -> 0.29.20 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -33,7 +33,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#749**: Share failure handling for generated DUT and PEX lint checks
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -46,21 +46,18 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
-- **#745**: Map PdkConfigError to a clean refusal outside the Spot path
-- **#750**: Share the artifact klt stub across simulation evidence tests
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
-- **#751**: fix: refuse a malformed PDK config cleanly on every non-Spot path
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#756**: Bump Repo Skills 0.27.3 -> 0.29.20 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -73,7 +70,6 @@ Issues carrying `loom:curated`.
 - **#317**: Filter ngspice's 'Reference value :' progress trace out of harness logs: 96% of what survives .options noinit *(curated)* *(held)*
 - **#370**: sim/harness batch: opt in to options.stage_model_inputs and re-run the one-point fleet probe with the client's own model closure *(curated)* *(held)*
 - **#404**: cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform *(curated)* *(held)*
-- **#745**: Map PdkConfigError to a clean refusal outside the Spot path *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -87,15 +83,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 4 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 3 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 2 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 8 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 7 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->

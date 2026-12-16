@@ -15,6 +15,14 @@ selected.
 
 ### 2026-12-16
 
+- **PR #757**: refactor(sim): share one corner-id formatter for PVT and Monte Carlo
+- **PR #754**: test: share the klt artifact stub and refuse a noexec temp dir
+- **PR #751**: fix: refuse a malformed PDK config cleanly on every non-Spot path
+- **PR #753**: refactor: fold lint's generated-output checks into one function
+- **Issue #755** (closed): Share corner ID formatting for PVT and Monte Carlo evidence
+- **Issue #750** (closed): Share the artifact klt stub across simulation evidence tests
+- **Issue #745** (closed): Map PdkConfigError to a clean refusal outside the Spot path
+- **Issue #749** (closed): Share failure handling for generated DUT and PEX lint checks
 - **PR #748**: refactor: split each PEX SPICE body once in structural checks
 - **PR #746**: perf(sim): try merge-base first in the append-only evidence check
 - **PR #741**: refactor: resolve the Spot PDK pin in the resolver from one read
