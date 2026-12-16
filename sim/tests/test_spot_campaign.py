@@ -1734,13 +1734,36 @@ class ConsoleSummaryParityTests(CampaignCase):
             code, out, err = self._capture(cli_mod.main, [EXPERIMENT, *argv])
         return code, out, err, verdict, environment, build_record
 
+    @contextlib.contextmanager
+    def _trace_scan_and_grid(self):
+        """Count the working-tree scans a run takes and note, in ``order``,
+        whether it took one before the grid ran. Both call through."""
+        order: list[str] = []
+        real_scan, real_grid = report.working_tree_dirty, runner.run_grid
+
+        def traced(name, real):
+            def call(*args, **kwargs):
+                order.append(name)
+                return real(*args, **kwargs)
+
+            return call
+
+        with (
+            patch.object(
+                report, "working_tree_dirty", side_effect=traced("scan", real_scan)
+            ) as scan,
+            patch.object(runner, "run_grid", side_effect=traced("grid", real_grid)),
+        ):
+            yield scan, order
+
     def test_no_write_run_decides_through_the_evaluator_without_building_a_record(self):
         """A ``--no-write`` run reaches its verdict through
         ``report.evaluate_results`` alone -- once, for the results the grid
         returned, held to the count ``build_record`` gives them -- and never
-        probes the environment or assembles the record it would discard. Its
-        summary, trailing lines and exit code are those of a record-writing
-        run."""
+        probes the environment, scans the working tree or assembles the
+        record it would discard: the commit identity alone still names its
+        record id and work directory. Its summary, trailing lines and exit
+        code are those of a record-writing run."""
         complete = len(GRID)
         passing = [self.HEADER, f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
 
@@ -1794,13 +1817,14 @@ class ConsoleSummaryParityTests(CampaignCase):
                     if expected.get("short_grid")
                     else contextlib.nullcontext()
                 )
-                with runner_patch:
+                with runner_patch, self._trace_scan_and_grid() as (scan, order):
                     code, out, err, verdict, environment, build_record = (
                         self._run_cli_counting_report_calls("--no-write", *expected["argv"])
                     )
                 self.assertEqual(code, expected["code"], out + err)
                 self.assertEqual(err, "")
                 self.assertEqual((environment.call_count, build_record.call_count), (0, 0))
+                self.assertEqual((scan.call_count, order), (0, ["grid"]))
                 self.assertEqual(verdict.call_count, 1)
                 self.assertEqual(verdict.call_args.kwargs["expected_points"], expected["returned"])
                 self.assertEqual(verdict.call_args.args[0].experiment, EXPERIMENT)
@@ -1815,7 +1839,12 @@ class ConsoleSummaryParityTests(CampaignCase):
                 self.assertEqual(body, expected["body"])
                 self.assertEqual(len(self._progress_rows(out)), expected["rows"])
                 self.assertIn("evidence  : not recorded (--no-write)", out)
-                self.assertIn(f"work dir  : {self.root / 'sim' / '.work'}", out)
+                workdir = next(line for line in out.splitlines() if line.startswith("work dir  : "))
+                self.assertRegex(
+                    workdir,
+                    rf"^work dir  : {re.escape(str(self.root / 'sim' / '.work' / EXPERIMENT))}"
+                    rf"/\d{{8}}-\d{{6}}-{self.head[:7]}$",
+                )
                 self.assertIn(f"status    : {expected['status']}", out)
                 for kind in ("records", "netlist-snapshots", "corners"):
                     self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
@@ -1824,14 +1853,17 @@ class ConsoleSummaryParityTests(CampaignCase):
     def test_recording_run_builds_the_record_with_its_environment_and_every_point(self):
         """Without ``--no-write`` the run still assembles the evidence record:
         ``report.environment`` is sampled once, from the PDK, the ngspice
-        version and the git provenance taken before the grid ran, and
+        version and the git provenance taken before the grid ran -- the
+        working tree is scanned once, before any worker starts -- and
         ``report.build_record`` is called once with it and reaches the same
         evaluator. The record on disk carries that environment and one result
         row per point, and its console summary is a ``--no-write`` run's."""
         provenance = report.git_provenance(self.root)
-        code, out, err, verdict, environment, build_record = self._run_cli_counting_report_calls()
+        with self._trace_scan_and_grid() as (scan, order):
+            code, out, err, verdict, environment, build_record = self._run_cli_counting_report_calls()
         self.assertEqual(code, cli_mod.EXIT_OK, out + err)
         self.assertEqual(err, "")
+        self.assertEqual((scan.call_count, order), (1, ["scan", "grid"]))
         self.assertEqual(
             (environment.call_count, build_record.call_count, verdict.call_count), (1, 1, 1)
         )
