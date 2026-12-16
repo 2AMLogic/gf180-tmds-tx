@@ -138,13 +138,13 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:3d2cff5e04bfc0f185357864881afdd5c11cfc9f9771b5acd850252fb85b4736",
+        "content_hash": "sha256:1dc6bcde7819878f33887d0b041fe800c40d5130c6aa7c924ad46c6bf73d71db",
         "input_verified": true,
         "exit_status": 0,
         "artifact_binding": {
           "t1_item": 1,
           "path": null,
-          "content_hash": "sha256:3d2cff5e04bfc0f185357864881afdd5c11cfc9f9771b5acd850252fb85b4736",
+          "content_hash": "sha256:1dc6bcde7819878f33887d0b041fe800c40d5130c6aa7c924ad46c6bf73d71db",
           "input_verified": true,
           "members": [
             {
@@ -160,7 +160,7 @@
                 "path": "flow/synth_tmds_encoder.py",
                 "scope": "repo"
               },
-              "content_hash": "sha256:f69a236f64745919ddf0c1e4a4c59f9edf3a2a41a92368edf22681124709cef9",
+              "content_hash": "sha256:e610454b6a0a8012389cf4004911a73893de0e3c554f785558650221eb68e1fb",
               "status": "verified"
             },
             {
@@ -208,7 +208,7 @@
                 "path": "signoff/attest/item1-digital.json",
                 "scope": "repo"
               },
-              "content_hash": "sha256:82f256c18bfa8516da7f9c91833d632f7257454c62b21e55eb571425d6bfb852",
+              "content_hash": "sha256:258767ed21f961e6151d1520c325b0152845b101c492a732c2ec07421e71c4e3",
               "status": "verified"
             }
           ],
@@ -219,7 +219,7 @@
             "inventory_schema_version": 1,
             "check_count": 9,
             "passed_count": 9,
-            "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it. DISCLOSURE: the freshness checks are the hash tripwire only; Yosys/OpenROAD were NOT re-run when stamping (the gf180mcu_fd_sc_mcu9t5v0 std-cell library was absent on the stamping host), the pins rest on flow record 20260817-110611-37e197a. rtl/tmds_serializer.v and rtl/tmds_tx_lane.v are listed as sources but have no committed synthesized netlist (DR-0014 moves the serializer to the custom domain)."
+            "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it. The freshness checks verify file hashes. For issue #724, Yosys was rerun and reproduced the committed synthesis netlist apart from the tool version header. The OpenROAD pin rests on flow record 20260817-110611-37e197a. OpenROAD was not rerun for this stamp update. rtl/tmds_serializer.v and rtl/tmds_tx_lane.v are listed as sources but have no committed synthesized netlist (DR-0014 moves the serializer to the custom domain)."
           }
         }
       }

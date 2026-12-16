@@ -47,11 +47,11 @@ Each body carries:
   directory, which is how ngspice and every ``klt sim`` backend resolve a
   relative include;
 - the shared six-pin ``cml_driver`` adapter (ideal ``vvdd_rail`` on the
-  assembly's VDD ring, same adapter as
-  ``layout/sim/gf180_tmds_pad_ring_assembly_dut.spice``), in the *body*
-  because ``klt pex`` swaps only the DUT include: both legs must share the
-  wrapper. It wires the assembly in the DUT's declared seven-pin order,
-  positionally;
+  assembly's VDD ring), rendered by ``layout/scripts/pad_ring_wrapper.py``
+  -- the same four cards ``layout/sim/gf180_tmds_pad_ring_assembly_dut.spice``
+  closes around the extracted assembly -- in the *body* because ``klt pex``
+  swaps only the DUT include: both legs must share the wrapper. It wires the
+  assembly in the DUT's declared seven-pin order, positionally;
 - the bench's netlist fragment, inlined verbatim.
 
 And each request is built through ``harness.batch.build_mc_request`` --
@@ -98,8 +98,16 @@ from harness.corners import (  # noqa: E402
     supply_points,
 )
 from harness.pdk import GF180_NGSPICE_INIT, Pdk  # noqa: E402
-from harness.runner import _is_raw_meas_expr, _option_lines, _param_lines  # noqa: E402
+from harness.runner import _is_raw_meas_expr, _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
+
+# The pad-ring wrapper's four cards are rendered beside the extracted-DUT
+# translators, which close the standalone DUT around the same adapter.
+SCRIPTS_DIR = REPO_ROOT / "layout" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 PEX_DIR = SIM_DIR / "pex"
 REQUESTS_DIR = PEX_DIR / "requests"
@@ -187,8 +195,11 @@ def _dut_pins(dut_text: str) -> list[str]:
 def _wrapper_block(dut_rel: str) -> list[str]:
     """The shared six-pin adapter, wiring the assembly in pin order.
 
-    Emitted into every body (``klt pex`` swaps only the DUT include, so the
-    wrapper must live where both legs share it byte-identically).
+    The four active cards are ``pad_ring_wrapper.wrapper_cards`` on the DUT's
+    fixed seven-pin order -- the same cards the standalone DUT carries --
+    under the comments that explain them here. Emitted into every body
+    (``klt pex`` swaps only the DUT include, so the wrapper must live where
+    both legs share it byte-identically).
     """
     return [
         "* ---- shared DUT adapter (identical on both pex legs) ---------------",
@@ -202,10 +213,7 @@ def _wrapper_block(dut_rel: str) -> list[str]:
         "* held at the testbench core rail vdd_val by an ideal source inside the",
         "* wrapper, since the six-pin boundary has no VDD pin -- the same adapter",
         "* layout/sim/gf180_tmds_pad_ring_assembly_dut.spice documents.",
-        ".subckt cml_driver OUTP OUTN INP INN IBIAS VSS",
-        "vvdd_rail VDD 0 dc {vdd_val}",
-        f"xcore {' '.join(EXPECTED_PINS)} {DUT_SUBCKT}",
-        ".ends",
+        *wrapper_cards(EXPECTED_PINS),
     ]
 
 
@@ -276,9 +284,15 @@ def _translate_measurements(tb) -> list[dict]:
         {"name": name, "spice": f".meas tran {name} {raw[name]}"} for name in raw
     ]
 
+    # Each non-raw measurement's m_ references, parsed once: PARAM
+    # selection, the unreadable-result check and the topological pass all
+    # read this one map rather than re-scanning the formula.
+    dep_map: dict[str, set[str]] = {
+        name: _m_refs(expr) for name, expr in exprs.items()
+    }
+
     param_form: dict[str, str] = {}
-    for name, expr in exprs.items():
-        deps = _m_refs(expr)
+    for name, deps in dep_map.items():
         unknown = deps - raw.keys() - exprs.keys()
         if unknown:
             raise SystemExit(
@@ -286,7 +300,7 @@ def _translate_measurements(tb) -> list[dict]:
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw.keys():
-            param_form[name] = _rewrite_expr(expr)
+            param_form[name] = _rewrite_expr(exprs[name])
     for name, rewritten in param_form.items():
         entries.append({"name": name, "spice": f".meas tran {name} PARAM='{rewritten}'"})
         del exprs[name]
@@ -300,7 +314,7 @@ def _translate_measurements(tb) -> list[dict]:
     # the PARAM names have just been removed from it -- and evaluates
     # against an unknown vector at run time.
     for name in exprs:
-        deps = _m_refs(exprs[name])
+        deps = dep_map[name]
         unreadable = sorted((deps & raw.keys()) | (deps & param_form.keys()))
         if unreadable:
             raise SystemExit(
@@ -312,21 +326,26 @@ def _translate_measurements(tb) -> list[dict]:
             )
 
     # Topological order over remaining exprs (deps on other exprs), stable:
-    # declared order wherever it already satisfies the dependencies.
+    # declared order wherever it already satisfies the dependencies. The
+    # two checks above leave every reference of a name still in exprs
+    # pointing at another name still in exprs, so the parsed references
+    # are the dependency set as they stand.
     ordered: list[str] = []
-    remaining = list(exprs)
-    while remaining:
-        progressed = False
-        for name in list(remaining):
-            deps = _m_refs(exprs[name]) & exprs.keys()
-            if deps <= set(ordered):
+    emitted: set[str] = set()
+    deferred = list(exprs)
+    while deferred:
+        waiting: list[str] = []
+        for name in deferred:
+            if dep_map[name] <= emitted:
                 ordered.append(name)
-                remaining.remove(name)
-                progressed = True
-        if not progressed:
+                emitted.add(name)
+            else:
+                waiting.append(name)
+        if len(waiting) == len(deferred):
             raise SystemExit(
-                f"{tb.name}: cyclic measurement dependencies among {remaining}"
+                f"{tb.name}: cyclic measurement dependencies among {waiting}"
             )
+        deferred = waiting
     for name in ordered:
         entries.append({"name": name, "expr": _rewrite_expr(exprs[name])})
 
@@ -359,17 +378,23 @@ def _compose_body(
     dut_rel: str,
     stem: str,
     fragment: str,
+    option_lines: tuple[str, ...],
 ) -> str:
     """One request body for (bench, supply, rate): harness param/options,
     the single DUT include, the shared wrapper, the inlined bench fragment.
 
     ``dut_rel`` is the include spelling the caller derived once per
-    generation. ``fragment`` is the bench's netlist text, read once per bench
-    by the caller so every supply/rate point of a bench is assembled from the
-    same stimulus text. ``corners`` is the bench's process-corner list,
-    resolved once per bench by the caller: the header states its length,
-    which is therefore the length of the very list the companion request
-    serializes.
+    generation. ``fragment`` is the bench's netlist text as the shared
+    loader validated it, handed down by the caller so every supply/rate
+    point of a bench is assembled from the same stimulus text. ``corners``
+    is the bench's process-corner list, resolved once per bench by the
+    caller: the header states its length, which is therefore the length of
+    the very list the companion request serializes. ``option_lines`` is the
+    bench's option block as the caller prepared it once per bench -- the
+    shared option builder's rendering of the manifest options and transient
+    tolerances with the manifest's own ``reltol`` line filtered out
+    (issue #694) -- so the renderer reads no options itself and every point
+    of a bench carries the same lines.
     """
     point = PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=vdd, rate_mbps=rate)
     lines = [
@@ -388,13 +413,7 @@ def _compose_body(
         for line in _param_lines(tb, point)
         if not line.startswith(".param temp_c=")
     ]
-    # The bench's own reltol line is dropped and overridden below: see
-    # PEX_RELTOL above for the full convergence matrix behind that.
-    lines += [
-        line
-        for line in _option_lines(tb)
-        if not line.lower().startswith(".options reltol")
-    ]
+    lines += option_lines
     lines += [
         "* reltol: ngspice's default 1e-3, not this bench's 1e-6. With 1e-6 every",
         "* tested Linux ngspice build collapses the transient at the FIRST stimulus",
@@ -474,6 +493,18 @@ def generate_all() -> dict[Path, str]:
     the supply/rate loop: every body carries the one include spelling derived
     from them, and the structural checker compares each body's own include
     target against that same resolved DUT.
+
+    Each bench's fragment is the text the shared loader validated
+    (``Testbench.netlist_text``), never read again here: the body contract
+    checked below covers the DUT include and pin order only, so an edit that
+    lands after the loader's read -- an appended ``.end`` the loader would
+    have rejected -- must not be able to reach a body (issue #689).
+
+    Each bench's option lines are prepared the same way, once per loaded
+    bench: the shared option builder renders its manifest options and
+    transient tolerances, the manifest's own ``reltol`` line is filtered
+    out, and that one tuple reaches every supply/rate point's body, which
+    overrides it with ``PEX_RELTOL`` (issue #694).
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -493,8 +524,16 @@ def generate_all() -> dict[Path, str]:
         if not tb.rates_mbps:
             raise SystemExit(f"{slug}: pex requests require a rate axis")
         measurements = _translate_measurements(tb)
-        fragment = tb.netlist.read_text()
+        fragment = tb.netlist_text
         corners = resolve_corners(list(tb.corners))
+        # The bench's own reltol line is dropped and overridden in the body
+        # with PEX_RELTOL: see PEX_RELTOL above for the full convergence
+        # matrix behind that.
+        option_lines = tuple(
+            line
+            for line in _prepare_options(tb).lines
+            if not line.lower().startswith(".options reltol")
+        )
         envelopes = {
             rate: _build_request(tb, rate, corners, measurements)
             for rate in tb.rates_mbps
@@ -503,7 +542,9 @@ def generate_all() -> dict[Path, str]:
             for rate in tb.rates_mbps:
                 stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
                 body_rel = f"bodies/{stem}.spice"
-                body = _compose_body(tb, vdd, rate, corners, dut_rel, stem, fragment)
+                body = _compose_body(
+                    tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+                )
                 files[REQUESTS_DIR / f"{stem}.json"] = (
                     json.dumps(_bind_netlist(envelopes[rate], body_rel), indent=2)
                     + "\n"
@@ -529,9 +570,13 @@ def _structural_checks(
       compared against ``dut_path``);
     - the wrapper's ``xcore`` X line wires the assembly positionally in the
       DUT's declared pin order -- the same-count-permutation guard;
+    - the wrapper's ``vvdd_rail`` source is present exactly once per body:
+      without it the assembly's VDD ring floats on both legs, and the deck
+      still parses (issue #695);
     - every request names its own body, which exists in the generated set.
     """
     expected_x = f"xcore {' '.join(pins)} {DUT_SUBCKT}".lower()
+    expected_vdd = "vvdd_rail vdd 0 dc {vdd_val}"
     for path, text in files.items():
         if path.suffix != ".spice":
             continue
@@ -550,12 +595,18 @@ def _structural_checks(
                 f"{path.name}: include target {target} does not resolve to "
                 f"{DUT_FILE.name}"
             )
-        if not any(
-            line.strip().lower() == expected_x for line in text.splitlines()
-        ):
+        cards = [line.strip().lower() for line in text.splitlines()]
+        if expected_x not in cards:
             raise SystemExit(
                 f"{path.name}: wrapper X line {expected_x!r} not found "
                 "(pin order must match the DUT header positionally)"
+            )
+        found = cards.count(expected_vdd)
+        if found != 1:
+            raise SystemExit(
+                f"{path.name}: {found} `vvdd_rail VDD 0 dc {{vdd_val}}` cards, "
+                "expected exactly one (the wrapper's ideal source holds the "
+                "assembly's VDD ring at the testbench core rail vdd_val)"
             )
     for path, text in files.items():
         if path.suffix != ".json":

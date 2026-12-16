@@ -308,6 +308,15 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         raise CampaignError(str(exc)) from exc
     wall = time.monotonic() - wall_start
 
+    inputs = report.capture_inputs(tb)
+    drift = report.dut_digest_drift(results, inputs)
+    if drift:
+        raise CampaignError(
+            f"the DUT netlist {tb.dut_path} changed during the run. "
+            f"The digest cited by {len(drift)} of {len(results)} decks differs "
+            "from the captured DUT. Re-run against a stable DUT."
+        )
+
     logs, missing = _log_inventory(log_dir, points)
     empty = [log.name for log in logs if log.stat().st_size == 0]
     payload = {
@@ -325,7 +334,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         "out": out_rel,
         "ngspice": ngspice,
         "pdk": pdk.provenance(),
-        "testbench": tb.provenance(),
+        "testbench": tb.provenance(inputs=inputs),
         "points": [p.as_dict() for p in points],
         "results": [r.as_dict() for r in results],
         "image": image_identity(),
@@ -732,7 +741,7 @@ def build_envelope(
     envelope = {
         "schema_version": ENVELOPE_SCHEMA_VERSION,
         "kind": "repo-script",
-        "repo": job.get("repo") or run.get("repo"),
+        "repo": job["repo"],
         "issue": job.get("issue"),
         "group": group,
         "job": job_id,
@@ -740,8 +749,8 @@ def build_envelope(
         "image_profile": job.get("image_profile"),
         "capacity": job.get("capacity"),
         "timeout_seconds": job.get("timeout_seconds"),
-        "script": spec.get("script") or run.get("script"),
-        "args": list(spec.get("args") or []),
+        "script": spec["script"],
+        "args": list(spec["args"]),
         # A payload without requested_jobs cannot confirm the staged -j was the
         # executed one, so the arguments are not evidence of the command run.
         "args_verified": payload.get("requested_jobs") is not None,

@@ -37,13 +37,19 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     DEFAULT_TRAN_LINE,
+    LEGACY_SOURCES,
+    NAMED_SOURCES,
     SHORT_TRAN_LINE,
     both_options_lines,
+    counted_byte_reads,
+    counted_sources_reads,
+    dut_testbench,
     fake_pdk,
     init_git_repo,
     load_testbench,
     make_point,
     make_temp_dir,
+    metadata_pdk,
     options_testbench,
     per_rate_testbench,
 )
@@ -417,6 +423,88 @@ class TestbenchTransientValidationTests(unittest.TestCase):
         self.assertEqual(tb.transient, {})
 
 
+class TestbenchNetlistTextTests(unittest.TestCase):
+    """Issue #689: ``load`` keeps the fragment text it validated on the
+    ``Testbench`` (``netlist_text``), so a caller that renders the fragment
+    uses what was checked instead of reading the file again."""
+
+    def test_loaded_testbench_carries_the_text_that_was_validated(self):
+        tb = load_testbench(
+            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, "V1 in 0 DC 1\n"
+        )
+        self.assertEqual(tb.netlist_text, "V1 in 0 DC 1\n")
+
+    def test_forbidden_directive_is_rejected_with_its_line(self):
+        with self.assertRaises(ValueError) as ctx:
+            load_testbench(
+                self,
+                {"netlist": "frag.spice", "measure": {"x": "v(x)"}},
+                "V1 in 0 DC 1\n.temp 27\n.END\n",
+            )
+        message = str(ctx.exception)
+        self.assertIn("netlist fragments must not contain", message)
+        self.assertIn("line 2: .temp 27", message)
+        self.assertIn("line 3: .END", message)
+
+
+class TestbenchManifestDigestTests(unittest.TestCase):
+    """Issue #704: ``load`` parses the manifest and derives its digest from
+    the same bytes, keeping the digest on the ``Testbench`` for
+    ``provenance``. The settings a loaded testbench carries and the digest it
+    cites therefore describe one read, whatever an edit does to the file
+    afterwards; the ``manifest_sha256`` property stays the live file's
+    digest, and a fresh load sees the edit."""
+
+    CRLF_MANIFEST = (
+        b'{\r\n  "netlist": "frag.spice",\r\n  "measure": {"x": "v(x)"},\r\n'
+        b'  "nominal_supply_v": 3.3\r\n}\r\n'
+    )
+
+    def _load(self, data: bytes) -> tuple[tb_mod.Testbench, Path]:
+        directory = make_temp_dir(self) / "exp" / "testbench"
+        directory.mkdir(parents=True)
+        (directory / "frag.spice").write_text("* fragment\nV1 in 0 DC 1\n")
+        manifest_path = directory / tb_mod.MANIFEST_NAME
+        manifest_path.write_bytes(data)
+        return tb_mod.load(directory), manifest_path
+
+    def test_loaded_testbench_cites_the_bytes_its_settings_were_parsed_from(self):
+        original = hashlib.sha256(self.CRLF_MANIFEST).hexdigest()
+        tb, manifest_path = self._load(self.CRLF_MANIFEST)
+        self.assertEqual(tb.nominal_supply_v, 3.3)
+        self.assertEqual(tb.provenance()["manifest_sha256"], original)
+        # The digest is of the bytes on disk, CRLF included -- not of the
+        # newline-normalised text the parse saw.
+        lf_only = self.CRLF_MANIFEST.replace(b"\r\n", b"\n")
+        self.assertNotEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(lf_only).hexdigest())
+
+        edited = self.CRLF_MANIFEST.replace(b"3.3", b"5.0")
+        manifest_path.write_bytes(edited)
+
+        self.assertEqual(tb.nominal_supply_v, 3.3)
+        self.assertEqual(tb.provenance()["manifest_sha256"], original)
+        self.assertEqual(tb.manifest_sha256, hashlib.sha256(edited).hexdigest())
+
+        reloaded = tb_mod.load(manifest_path)
+        self.assertEqual(reloaded.nominal_supply_v, 5.0)
+        self.assertEqual(reloaded.provenance()["manifest_sha256"], tb.manifest_sha256)
+
+    def test_provenance_hashes_the_live_manifest_for_a_testbench_built_directly(self):
+        directory = make_temp_dir(self) / "exp" / "testbench"
+        directory.mkdir(parents=True)
+        netlist = directory / "frag.spice"
+        netlist.write_text("* fragment\n")
+        manifest_path = directory / tb_mod.MANIFEST_NAME
+        data = b'{"netlist": "frag.spice", "measure": {"x": "v(x)"}}\n'
+        manifest_path.write_bytes(data)
+        tb = tb_mod.Testbench(directory=directory, name="exp", netlist=netlist)
+        self.assertEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(data).hexdigest())
+
+        edited = data.replace(b"v(x)", b"v(y)")
+        manifest_path.write_bytes(edited)
+        self.assertEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(edited).hexdigest())
+
+
 class PerRateTransientWindowTests(unittest.TestCase):
     """Issue #405: a transient bench may map individual rates to their own
     ``.tran`` window (one ``tstop`` sized for the 270 Mbps fallback simulates
@@ -610,8 +698,9 @@ class MatrixConformanceSupplyRailTests(unittest.TestCase):
 
 
 class CliCoverageCheckTests(unittest.TestCase):
-    """The corner CLI checks matrix coverage once, before the grid runs, and
-    that one result is the record's ``matrix`` field (issue #594)."""
+    """The corner CLI checks matrix coverage once, before a recording run's
+    grid runs, and that one result is the record's ``matrix`` field (issue
+    #594); a ``--no-write`` debug run makes no coverage check (issue #685)."""
 
     REASON = "debugging one corner; not a full-matrix claim"
 
@@ -731,8 +820,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         tb = self._transient_tb()
         run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
-        [conformance] = run["conformance"]
-        self.assertFalse(conformance["full"])
+        self.assertEqual(run["conformance"], [])
         self.assertIsNone(run["record"])
         self.assertTrue(run["dispatched"])
         self.assertFalse(run["preflighted"])
@@ -768,6 +856,170 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertIn("# 6 request(s); nothing submitted", run["err"])
         self.assertFalse(run["dispatched"])
         self.assertIsNone(run["record"])
+
+
+class CliDutDriftTests(unittest.TestCase):
+    """Issue #710: a recording run refuses to publish when the DUT its
+    netlists cited no longer hashes to the file at publication.
+
+    Both grids compose every deck and body from one read of the DUT, but
+    ngspice and ``klt sim`` open the included file by path to simulate, so
+    an edit landing between that read and a point's run is simulated under
+    bytes no deck names. The CLI compares the digest each result carries
+    (``PointResult.dut_sha256``) with the capture its record and snapshot
+    are written from and stops before anything is stored. The real CLI runs
+    on the bench's directory with every backend stubbed -- the PDK lookup,
+    ngspice, both grid runners and the evidence preflight, store and
+    writers. The stubbed grid stamps its results the way the real one does,
+    with the DUT's digest as the grid read it, and may edit the DUT
+    afterwards, the way a mid-run edit would land.
+    """
+
+    REASON = "one point exercises the publication path; not a full-matrix claim"
+    EDITED = ".subckt dut_under_test\n* edited while the grid ran\n.ends\n"
+
+    def _cli(self, tb, dut, *extra, edit_after_grid=None, cites=None) -> dict:
+        """Run the CLI on ``tb``'s one-point grid. ``edit_after_grid``
+        rewrites the DUT once the stubbed grid returns; ``cites`` overrides
+        the digest the stubbed results carry (default: the DUT's digest as
+        it stands when the grid runs). Returns the exit code, captured
+        output, whether a record was built and whether evidence was stored
+        or written."""
+        seen = {"record": None}
+        build_record = report_mod.build_record
+
+        def build(*args, **kwargs):
+            seen["record"] = build_record(*args, **kwargs)
+            return seen["record"]
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            cited = tb_.dut_sha256 if cites is None else cites
+            results = [
+                runner_mod.PointResult(
+                    point=p, status="ok", measurements={"vout": 1.0}, dut_sha256=cited
+                )
+                for p in points_
+            ]
+            if edit_after_grid is not None:
+                dut.write_text(edit_after_grid)
+            return results
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(report_mod, "build_record", side_effect=build),
+            mock.patch.object(evidence_store_mod, "preflight") as preflight,
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m"}
+            ) as store,
+            mock.patch.object(
+                report_mod, "write_netlist_snapshot", return_value=Path("s")
+            ) as snapshot,
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main(
+                [
+                    str(tb.directory), "--quiet", "--corners", "tt", "--temps", "27",
+                    "--supply-tol", "0", "--subset-reason", self.REASON, *extra,
+                ]
+            )
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "record": seen["record"],
+            "preflighted": preflight.called,
+            "stored": store.called,
+            "snapshotted": snapshot.called,
+            "written": write.called,
+        }
+
+    def assert_nothing_published(self, run: dict) -> None:
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+        self.assertIsNone(run["record"])
+        self.assertTrue(run["preflighted"], "the coverage check and preflight ran first")
+        self.assertFalse(run["stored"])
+        self.assertFalse(run["snapshotted"])
+        self.assertFalse(run["written"])
+
+    def test_a_dut_edited_while_the_grid_ran_stops_publication_on_both_backends(self):
+        tb, dut = dut_testbench(self)
+        cited = hashlib.sha256(dut.read_bytes()).hexdigest()
+        for backend in ("local", "batch"):
+            with self.subTest(backend=backend):
+                dut.write_text(".subckt dut_under_test\n* as prepared\n.ends\n")
+                extra = ("--backend", "batch") if backend == "batch" else ()
+                run = self._cli(tb, dut, *extra, edit_after_grid=self.EDITED)
+                self.assert_nothing_published(run)
+                self.assertIn(f"the DUT netlist {tb.dut_path} changed during the run", run["err"])
+                self.assertIn(f"1 of 1 points cite sha256 {cited}", run["err"])
+                self.assertIn("nothing recorded", run["err"])
+                self.assertNotIn("record    :", run["out"])
+        self.assertEqual(dut.read_text(), self.EDITED, "the edit is left in place")
+
+    def test_an_unchanged_dut_is_recorded_with_the_digest_its_deck_cited(self):
+        tb, dut = dut_testbench(self)
+        cited = hashlib.sha256(dut.read_bytes()).hexdigest()
+        for backend in ("local", "batch"):
+            with self.subTest(backend=backend):
+                extra = ("--backend", "batch") if backend == "batch" else ()
+                run = self._cli(tb, dut, *extra)
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                self.assertEqual(run["record"]["testbench"]["dut_sha256"], cited)
+                self.assertEqual(run["record"]["grid"]["points_ok"], 1)
+                self.assertTrue(run["stored"])
+                self.assertTrue(run["snapshotted"])
+                self.assertTrue(run["written"])
+                self.assertIn("record    : r", run["out"])
+
+    def test_a_result_citing_no_digest_on_a_dut_bench_is_refused(self):
+        """Nothing vouches for the bytes such a point's simulator read, so
+        it counts as a mismatch rather than being waved through."""
+        tb, dut = dut_testbench(self)
+        run = self._cli(tb, dut, cites="")
+        self.assert_nothing_published(run)
+        self.assertIn("changed during the run", run["err"])
+        self.assertIn("cite sha256 <none>", run["err"])
+
+    def test_a_no_write_run_summarizes_without_consulting_the_dut(self):
+        """A debugging run publishes nothing, so a mid-run edit has no
+        record to misdescribe and the summary still prints."""
+        tb, dut = dut_testbench(self)
+        run = self._cli(tb, dut, "--no-write", edit_after_grid=self.EDITED)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("summary (1/1 points ok", run["out"])
+        self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+
+    def test_drift_reports_the_stale_results_in_grid_order_and_nothing_else(self):
+        """``report.dut_digest_drift`` keeps grid order, passes the results
+        that cite the capture and, for a testbench with no DUT, passes the
+        results that cite nothing."""
+        tb, dut = dut_testbench(self)
+        stale = "f" * 64
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
+        current = hashlib.sha256(dut.read_bytes()).hexdigest()
+        results = [
+            runner_mod.PointResult(point=points[0], status="ok", dut_sha256=stale),
+            runner_mod.PointResult(point=points[1], status="ok", dut_sha256=current),
+            runner_mod.PointResult(point=points[2], status="error", dut_sha256=""),
+        ]
+        drift = report_mod.dut_digest_drift(results, report_mod.capture_inputs(tb))
+        self.assertEqual([r.point for r in drift], [points[0], points[2]])
+        self.assertEqual(
+            report_mod.dut_digest_drift(
+                [runner_mod.PointResult(point=points[0], status="ok", dut_sha256="")],
+                report_mod.capture_inputs(options_testbench(self)),
+            ),
+            [],
+        )
 
 
 class GitProvenanceTests(unittest.TestCase):
@@ -1468,7 +1720,7 @@ class ProgressTraceFilterTests(unittest.TestCase):
 
 class ProgressTraceOptionTests(unittest.TestCase):
     """Issue #317: the ``"reftrace=1"`` manifest ``options`` entry keeps the
-    solver progress trace. It is consumed by ``_option_lines`` -- never
+    solver progress trace. It is consumed by ``_prepare_options`` -- never
     emitted, since ngspice has no directive for it -- exactly the way
     ``"noinit=0"`` is consumed for the node table (issue #305), so both
     escape hatches share the one mechanism: a manifest ``options`` entry.
@@ -1511,13 +1763,34 @@ class ProgressTraceOptionTests(unittest.TestCase):
                 ],
             )
 
-    def test_wants_progress_trace_follows_the_manifest(self):
-        self.assertFalse(runner_mod._wants_progress_trace(options_testbench(self)))
-        self.assertTrue(
-            runner_mod._wants_progress_trace(
-                options_testbench(self, options=["reftrace=1"])
-            )
-        )
+    def test_local_grid_classifies_options_once_and_matches_standalone_output(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 125.0)]
+        pdk = fake_pdk()
+        trace = " Reference value :  1.234e-09\n"
+        measurement = "m_vout = 3.3\n"
+        proc = subprocess.CompletedProcess([], 0, trace + measurement, "warning\n")
+        for options, expected_log in (
+            (["method=gear"], measurement + "\nwarning\n"),
+            (["NoInit = 0", " REFTRACE = 1 "], proc.stdout + "\n" + proc.stderr),
+        ):
+            with self.subTest(options=options), mock.patch.object(
+                runner_mod.subprocess, "run", return_value=proc
+            ):
+                tb = options_testbench(self, options=options)
+                workdir = make_temp_dir(self)
+                standalone = workdir / "standalone"
+                runner_mod.run_point(tb, pdk, points[0], standalone)
+                log = (standalone / f"{points[0].corner_id}.log").read_bytes()
+                self.assertEqual(log, expected_log.encode())
+                with mock.patch.object(
+                    runner_mod, "_normalized_option", wraps=runner_mod._normalized_option
+                ) as normalize:
+                    results = runner_mod.run_grid(tb, pdk, points, workdir, jobs=2)
+                self.assertEqual(normalize.call_args_list, [mock.call(o) for o in options])
+                for result in results:
+                    deck = runner_mod.compose_deck(tb, pdk, result.point)
+                    self.assertEqual((workdir / result.deck).read_bytes(), deck.encode())
+                    self.assertEqual((workdir / result.log).read_bytes(), log)
 
 
 class DeviceCornerLogTraceFilterTests(unittest.TestCase):
@@ -1963,8 +2236,12 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         sources = {tb.netlist: tb.netlist.read_bytes(), dut: dut.read_bytes()}
 
         def ok_grid(tb_, pdk_, points_, workdir_, **kwargs):
+            # Stamped with the DUT digest the real grid's decks would cite
+            # (issue #710), so publication sees the run as consistent.
             return [
-                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                runner_mod.PointResult(
+                    point=p, status="ok", measurements={"vout": 1.0}, dut_sha256=tb_.dut_sha256
+                )
                 for p in points_
             ]
 
@@ -2248,6 +2525,20 @@ class LocalPointResultTests(unittest.TestCase):
             message="",
         )
 
+    def test_a_measurement_after_a_bare_form_feed_is_still_parsed(self):
+        # The measurement reader keeps ``splitlines()`` semantics, like the
+        # diagnostic reader below: it separates on more than ``\n``, so this
+        # measurement is found after a form feed with no newline before it.
+        self._assert_result(
+            self._replay(
+                stdout="m_vout = 6.9043645202e-01\x0cm_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+            ),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
     def test_partial_measurements_with_a_diagnostic_quote_its_first_line(self):
         self._assert_result(
             self._replay(
@@ -2413,12 +2704,16 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                 )
                 self.assertEqual(results, [])
 
-    def test_empty_grid_prepares_no_commands(self):
+    def test_empty_grid_prepares_no_commands_or_options(self):
         def fake_run(cmd, **kwargs):
             self.fail(f"ngspice launched for an empty grid: {cmd}")
 
         for jobs in (1, 2):
-            with self.subTest(jobs=jobs), counted_preparations() as prepared:
+            with (
+                self.subTest(jobs=jobs),
+                counted_preparations() as prepared,
+                mock.patch.object(runner_mod, "_prepare_options") as options,
+            ):
                 results = self._run(
                     make_temp_dir(self),
                     points=[],
@@ -2428,6 +2723,7 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                 )
                 self.assertEqual(results, [])
                 self.assertEqual(prepared.call_count, 0)
+                options.assert_not_called()
 
 
 class LocalGridCommandPreparationTests(unittest.TestCase):
@@ -2549,6 +2845,346 @@ class LocalGridCommandPreparationTests(unittest.TestCase):
                     runner_mod.compose_deck(self.tb, fake_pdk(), point, prepared),
                     expected[point.corner_id],
                 )
+
+
+class PdkVersionTests(unittest.TestCase):
+    """Issue #675: ``Pdk.version`` reads ``SOURCES`` once per lookup and
+    parses both formats from that one text -- the named ``open_pdks`` entry
+    when there is one, otherwise the legacy first line -- and keeps the
+    ``unknown`` fallback. The legacy form used to read the file a second
+    time once the named scan came up empty."""
+
+    def test_named_entry_is_taken_from_the_one_read(self):
+        with counted_sources_reads() as reads:
+            version = metadata_pdk(self, NAMED_SOURCES).version
+        self.assertEqual(version, "9a8b7c6d")
+        self.assertEqual(len(reads), 1)
+
+    def test_legacy_first_line_comes_from_the_same_read(self):
+        pdk = metadata_pdk(self, LEGACY_SOURCES + "not a version line\n")
+        with counted_sources_reads() as reads:
+            version = pdk.version
+        self.assertEqual(version, "legacy-install-2024-08-11")
+        self.assertEqual(len(reads), 1)
+
+    def test_missing_file_is_unknown_and_reads_nothing(self):
+        with counted_sources_reads() as reads:
+            version = metadata_pdk(self).version
+        self.assertEqual(version, "unknown")
+        self.assertEqual(reads, [])
+
+    def test_blank_file_is_unknown(self):
+        with counted_sources_reads() as reads:
+            version = metadata_pdk(self, " \n\n").version
+        self.assertEqual(version, "unknown")
+        self.assertEqual(len(reads), 1)
+
+
+class LocalGridPdkVersionTests(unittest.TestCase):
+    """Issue #675: the local ``run_grid`` resolves the client PDK's version
+    once, before any point's worker starts, and every deck takes that string
+    for its ``pdk=`` provenance annotation. The grid used to read the PDK's
+    ``SOURCES`` file for every point it composed a deck for, and twice per
+    point when the file has no named ``open_pdks`` entry: 90 and 180 reads
+    for the 90-point eye-mask grid. Nothing caches the string beyond the
+    grid, so a later grid over the same ``Pdk`` observes a changed
+    installation. ``compose_deck`` and ``run_point`` called standalone,
+    handed no version, still read the current one themselves.
+
+    No PDK, no ngspice: ``SOURCES`` is a file in a temporary directory and
+    the subprocess is a stub answering every point with a complete
+    transcript; each deck the grid wrote is compared with what standalone
+    ``compose_deck`` renders for the same point and ``Pdk``.
+    """
+
+    FORMATS = (
+        ("named", NAMED_SOURCES, "9a8b7c6d", 1),
+        ("legacy", LEGACY_SOURCES, "legacy-install-2024-08-11", 1),
+        ("missing", None, "unknown", 0),
+    )
+
+    def setUp(self):
+        # Both rates and a rateless point, so the decks differ in their
+        # analysis line while sharing the one annotation.
+        self.tb = per_rate_testbench(self)
+        self.points = [
+            make_point(temp_c=-40.0, rate_mbps=742.5),
+            make_point(temp_c=27.0, rate_mbps=270.0),
+            make_point(temp_c=125.0),
+        ]
+
+    @contextlib.contextmanager
+    def stubbed_ngspice(self):
+        """Replace ngspice with a stub answering every point with a complete
+        transcript for the ``setUp`` bench."""
+        stdout = "".join(f"m_{name} = 1.0\n" for name in self.tb.measure)
+
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            yield
+
+    def standalone_decks(self, pdk) -> dict[str, str]:
+        """Each point's deck as standalone ``compose_deck`` renders it for
+        ``pdk``: the reference the grid's own decks must reproduce, byte for
+        byte."""
+        return {p.corner_id: runner_mod.compose_deck(self.tb, pdk, p) for p in self.points}
+
+    def counted_grid_run(self, pdk, jobs: int) -> tuple[list, dict[str, str], list]:
+        """Run the ``setUp`` grid over ``pdk``; returns the results, the
+        decks written and the ``SOURCES`` reads made."""
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            results = runner_mod.run_grid(self.tb, pdk, self.points, workdir, jobs=jobs)
+        decks = {p.corner_id: (workdir / f"{p.corner_id}.spice").read_text() for p in self.points}
+        return results, decks, reads
+
+    def assert_grid_output(self, pdk, version: str, *, reads: int):
+        """Serial and parallel workers alike: the grid makes ``reads``
+        ``SOURCES`` reads, and every deck it wrote is byte-identical to its
+        standalone rendering and carries ``version``."""
+        expected = self.standalone_decks(pdk)
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results, decks, seen = self.counted_grid_run(pdk, jobs)
+                self.assertEqual(len(seen), reads)
+                self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+                self.assertEqual(decks, expected)
+                for deck in decks.values():
+                    self.assertIn(f"  pdk=gf180mcuD@{version}", deck)
+
+    def test_grid_reads_once_and_each_deck_matches_standalone_composition(self):
+        for name, sources, version, reads in self.FORMATS:
+            with self.subTest(sources=name):
+                self.assert_grid_output(metadata_pdk(self, sources), version, reads=reads)
+
+    def test_standalone_point_and_composer_read_the_current_version_themselves(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            result = runner_mod.run_point(self.tb, pdk, point, workdir)
+            deck = runner_mod.compose_deck(self.tb, pdk, point)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+        self.assertIn("  pdk=gf180mcuD@9a8b7c6d", deck)
+
+    def test_empty_grid_reads_no_metadata(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            results = runner_mod.run_grid(self.tb, pdk, [], workdir, jobs=2)
+        self.assertEqual(results, [])
+        self.assertEqual(reads, [])
+
+    def test_later_grid_observes_a_changed_sources_file(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        _, first, reads = self.counted_grid_run(pdk, jobs=2)
+        self.assertEqual(len(reads), 1)
+        (pdk.path / "SOURCES").write_text(LEGACY_SOURCES)
+        _, second, reads = self.counted_grid_run(pdk, jobs=2)
+        # Read again for the new grid, which now carries the changed version.
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(second, self.standalone_decks(pdk))
+        for deck in second.values():
+            self.assertIn("  pdk=gf180mcuD@legacy-install-2024-08-11", deck)
+        self.assertNotEqual(second, first)
+        (pdk.path / "SOURCES").unlink()
+        _, third, reads = self.counted_grid_run(pdk, jobs=2)
+        self.assertEqual(reads, [])
+        for deck in third.values():
+            self.assertIn("  pdk=gf180mcuD@unknown", deck)
+
+
+class LocalGridDutPreparationTests(unittest.TestCase):
+    """Issue #710: the local ``run_grid`` reads and hashes the DUT once,
+    before any point's worker starts, and every deck takes the provenance
+    comment and include rendered from that read -- alongside the control
+    commands, option lines and PDK version the grid already shares. The grid
+    used to read and hash the same DUT file for every point it composed a
+    deck for: 90 reads of the post-layout extracted DUT for the 90-point eye
+    grid. Nothing caches the preparation beyond the grid, so a later grid
+    over the same ``Testbench`` observes an edited DUT. ``compose_deck`` and
+    ``run_point`` called standalone, handed no preparation, still read the
+    current DUT themselves.
+
+    Because ngspice opens the included file by path, each result carries the
+    digest its deck cited (``PointResult.dut_sha256``) whatever the point's
+    outcome, and a publication refuses to record when the DUT no longer
+    hashes to it (``CliDutDriftTests``).
+
+    No PDK, no ngspice: the DUT is a file in a temporary directory, the
+    subprocess is a stub answering every point with a transcript, and each
+    deck the grid wrote is compared with what standalone ``compose_deck``
+    renders for the same point.
+    """
+
+    def setUp(self):
+        self.tb, self.dut = dut_testbench(self)
+        self.points = [
+            make_point(temp_c=-40.0),
+            make_point(temp_c=27.0),
+            make_point(temp_c=125.0),
+        ]
+
+    @contextlib.contextmanager
+    def stubbed_ngspice(self, outcome=None):
+        """Replace ngspice with a stub answering every point with a complete
+        transcript, except the corner ids ``outcome`` maps to ``"failed"``
+        (no measurements) or ``"timeout"``."""
+        outcome = outcome or {}
+
+        def fake_run(cmd, **kwargs):
+            corner_id = Path(cmd[-1]).stem
+            if outcome.get(corner_id) == "timeout":
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            stdout = "" if outcome.get(corner_id) == "failed" else "m_vout = 1.0\n"
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            yield
+
+    def standalone_decks(self) -> dict[str, str]:
+        """Each point's deck as standalone ``compose_deck`` renders it: the
+        reference the grid's own decks must reproduce, byte for byte."""
+        return {p.corner_id: runner_mod.compose_deck(self.tb, fake_pdk(), p) for p in self.points}
+
+    def counted_grid_run(self, jobs: int, outcome=None) -> tuple[list, dict[str, str], list]:
+        """Run the ``setUp`` grid; returns the results, the decks written and
+        the DUT reads made."""
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(outcome), counted_byte_reads(self.dut) as reads:
+            results = runner_mod.run_grid(
+                self.tb, fake_pdk(), self.points, workdir, jobs=jobs, timeout_s=5
+            )
+        decks = {p.corner_id: (workdir / f"{p.corner_id}.spice").read_text() for p in self.points}
+        return results, decks, reads
+
+    def test_grid_reads_the_dut_once_and_each_deck_matches_standalone_composition(self):
+        expected = self.standalone_decks()
+        digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results, decks, reads = self.counted_grid_run(jobs)
+                self.assertEqual(len(reads), 1)
+                self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+                self.assertEqual(decks, expected)
+                self.assertEqual([r.dut_sha256 for r in results], [digest] * len(self.points))
+                for deck in decks.values():
+                    self.assertIn(f"* provenance: schematic  sha256 {digest}", deck)
+                    self.assertIn(f'.include "{self.dut}"', deck)
+
+    def test_every_point_is_handed_the_grids_one_preparation(self):
+        handed = []
+        run_point = runner_mod.run_point
+
+        def spy(tb, pdk, point, workdir, *args, dut, **kwargs):
+            handed.append(dut)
+            return run_point(tb, pdk, point, workdir, *args, dut=dut, **kwargs)
+
+        with self.stubbed_ngspice(), mock.patch.object(runner_mod, "run_point", side_effect=spy):
+            results = runner_mod.run_grid(
+                self.tb, fake_pdk(), self.points, make_temp_dir(self), jobs=2
+            )
+        self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+        self.assertEqual(len(handed), len(self.points))
+        for dut in handed[1:]:
+            self.assertIs(dut, handed[0])
+        digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        self.assertEqual(
+            handed[0],
+            runner_mod.PreparedDut(
+                (
+                    f"* provenance: schematic  sha256 {digest}",
+                    f'.include "{self.dut}"',
+                ),
+                digest,
+            ),
+        )
+
+    def test_every_result_carries_the_digest_its_deck_cited_whatever_its_outcome(self):
+        outcome = {self.points[1].corner_id: "failed", self.points[2].corner_id: "timeout"}
+        digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        results, decks, _ = self.counted_grid_run(jobs=2, outcome=outcome)
+        self.assertEqual([r.status for r in results], ["ok", "failed", "error"])
+        self.assertEqual([r.dut_sha256 for r in results], [digest] * len(self.points))
+        for deck in decks.values():
+            self.assertIn(f"* provenance: schematic  sha256 {digest}", deck)
+        # The stamp is the publication's check, not part of the record: the
+        # testbench provenance carries the DUT digest once.
+        for result in results:
+            self.assertNotIn("dut_sha256", result.as_dict())
+
+    def test_standalone_point_and_composer_read_the_current_dut_themselves(self):
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_byte_reads(self.dut) as reads:
+            result = runner_mod.run_point(self.tb, fake_pdk(), point, workdir)
+            deck = runner_mod.compose_deck(self.tb, fake_pdk(), point)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(result.dut_sha256, hashlib.sha256(self.dut.read_bytes()).hexdigest())
+        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+
+    def test_a_testbench_without_a_dut_reads_nothing_and_cites_nothing(self):
+        self.tb = options_testbench(self)
+        results, decks, reads = self.counted_grid_run(jobs=2)
+        self.assertEqual(reads, [])
+        self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+        self.assertEqual([r.dut_sha256 for r in results], [""] * len(self.points))
+        self.assertEqual(decks, self.standalone_decks())
+        for deck in decks.values():
+            self.assertNotIn("provenance:", deck)
+            self.assertNotIn("device under test", deck)
+
+    def test_empty_grid_reads_no_dut(self):
+        with self.stubbed_ngspice(), counted_byte_reads(self.dut) as reads:
+            results = runner_mod.run_grid(
+                self.tb, fake_pdk(), [], make_temp_dir(self), jobs=2
+            )
+        self.assertEqual(results, [])
+        self.assertEqual(reads, [])
+
+    def test_later_grid_observes_changed_dut_bytes(self):
+        original = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        _, first, reads = self.counted_grid_run(jobs=2)
+        self.assertEqual(len(reads), 1)
+        self.dut.write_text(".subckt dut_under_test\n* edited\n.ends\n")
+        results, second, reads = self.counted_grid_run(jobs=2)
+        # Read again for the new grid, which now cites the edited bytes.
+        self.assertEqual(len(reads), 1)
+        edited = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        self.assertNotEqual(edited, original)
+        self.assertEqual(second, self.standalone_decks())
+        for deck in second.values():
+            self.assertIn(f"* provenance: schematic  sha256 {edited}", deck)
+        self.assertEqual({r.dut_sha256 for r in results}, {edited})
+        self.assertNotEqual(second, first)
+
+    def test_prepared_lines_preserve_an_extracted_duts_class_path_and_digest(self):
+        """The tracked post-layout pad-ring DUT renders exactly as before the
+        grid shared it: the ``extracted`` class read off its ``layout/``
+        path, the repo-relative include and the digest of its bytes."""
+        dut = SIM_DIR.parent / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_dut.spice"
+        tb = dataclasses.replace(self.tb, dut=dut)
+        prepared = runner_mod._prepare_dut(tb)
+        digest = hashlib.sha256(dut.read_bytes()).hexdigest()
+        self.assertEqual(
+            prepared,
+            runner_mod.PreparedDut(
+                (
+                    f"* provenance: extracted  sha256 {digest}",
+                    f'.include "{dut}"',
+                ),
+                digest,
+            ),
+        )
+        self.assertEqual(runner_mod._dut_lines(tb), list(prepared.lines))
+        self.assertIsInstance(prepared.lines, tuple)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            prepared.sha256 = "0" * 64
 
 
 class SharedGridWorkerLoopTests(unittest.TestCase):

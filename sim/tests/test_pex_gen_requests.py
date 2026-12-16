@@ -22,7 +22,18 @@ serializes -- while the resolver's default, ordering, deduplication and
 unknown-name error reach the generated set unchanged. And the request
 envelope (issue #642): built once per bench and rate, so a rate's supply
 points differ in ``netlist`` alone while each still names its own
-supply-specific body and carries its rate's analysis.
+supply-specific body and carries its rate's analysis. And the option block
+(issue #694): prepared once per bench -- the shared option builder's lines
+with the manifest's own ``reltol`` filtered out -- and handed to every
+point's body renderer, which reads no options itself.
+
+Also pins the translator's dependency handling (issue #591): the round-based
+``expr`` emission order, an unknown reference and a dependency cycle refused
+by name, and each non-raw measurement's references parsed exactly once for
+all three passes. And the wrapper (issue #695): a body that lost its
+``vvdd_rail`` card, or carries it twice, fails the structural checks by name,
+and the block each body inlines is the shared renderer's four cards
+(``layout/scripts/pad_ring_wrapper.py``) under this generator's own comments.
 """
 
 from __future__ import annotations
@@ -41,7 +52,8 @@ from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
-for _dir in (SIM_DIR, TESTS_DIR):
+SCRIPTS_DIR = SIM_DIR.parent / "layout" / "scripts"
+for _dir in (SIM_DIR, TESTS_DIR, SCRIPTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 PEX_DIR = SIM_DIR / "pex"
@@ -54,6 +66,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
+from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 
 def _tb(measure: dict[str, str]) -> SimpleNamespace:
@@ -116,6 +129,52 @@ class EmissionOrderTests(unittest.TestCase):
         self.assertEqual(
             entries[5]["expr"],
             "max(height_c0_0, height_c0_1)",
+        )
+
+    def test_declared_order_that_satisfies_dependencies_is_kept(self):
+        # All three are admitted in one round, and a formula may reference
+        # a name admitted earlier in the same round, so an order that
+        # already works is emitted exactly as declared.
+        entries = gen._translate_measurements(_tb({
+            "amplitude": "vecmax(v(outp))",
+            "height": "m_amplitude*2",
+            "vcm": "vecmin(v(outp))",
+        }))
+        self.assertEqual(
+            [entry["name"] for entry in entries],
+            ["amplitude", "height", "vcm"],
+        )
+
+    def test_deferred_formula_follows_the_round_that_admitted_its_input(self):
+        # The pass works in rounds over the still-deferred names, in
+        # declared order: swing and vcm are admitted together, and margin
+        # -- which missed that round -- follows both, although vcm is
+        # declared after it.
+        entries = gen._translate_measurements(_tb({
+            "margin": "m_swing*0.3",
+            "swing": "vecmax(v(outp))",
+            "vcm": "vecmin(v(outp))",
+        }))
+        self.assertEqual(
+            [entry["name"] for entry in entries], ["swing", "vcm", "margin"]
+        )
+
+    def test_reversed_declaration_chain_emits_inputs_first(self):
+        # A chain declared back to front: each round admits only the next
+        # input, so a deferred formula is re-visited on every round until
+        # its inputs are emitted.
+        entries = gen._translate_measurements(_tb({
+            "margin": "m_height*0.3",
+            "height": "m_amplitude*2",
+            "amplitude": "vecmax(v(outp))",
+        }))
+        self.assertEqual(
+            [entry["name"] for entry in entries],
+            ["amplitude", "height", "margin"],
+        )
+        self.assertEqual(
+            [entry["expr"] for entry in entries],
+            ["vecmax(v(outp))", "amplitude*2", "height*0.3"],
         )
 
     def test_no_measurement_lost_or_renamed(self):
@@ -271,6 +330,74 @@ class MixedDependencyRejectionTests(unittest.TestCase):
         self.assertIn("cannot be expressed in either", str(ctx.exception))
 
 
+class DependencyRejectionTests(unittest.TestCase):
+    """The two dependency diagnostics no other test here reaches: a
+    reference to a name the bench never declares, and a dependency cycle
+    among the expressions left in ``expr`` form."""
+
+    def test_unknown_reference_rejected(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gen._translate_measurements(_tb({
+                "ui_ref": RAW_UI,
+                "trise_ui_c0": "m_trise_c0/m_ui_ref",  # trise_c0 never declared
+            }))
+        self.assertIn("trise_ui_c0", str(ctx.exception))
+        self.assertIn("unknown measurement(s) ['trise_c0']", str(ctx.exception))
+
+    def test_dependency_cycle_rejected(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gen._translate_measurements(_tb({
+                "a": "m_b*2",
+                "b": "m_a + 1",
+            }))
+        self.assertIn(
+            "cyclic measurement dependencies among ['a', 'b']", str(ctx.exception)
+        )
+
+    def test_self_reference_rejected_as_a_cycle(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gen._translate_measurements(_tb({"a": "m_a*2"}))
+        self.assertIn(
+            "cyclic measurement dependencies among ['a']", str(ctx.exception)
+        )
+
+    def test_cycle_found_after_an_admitted_round_names_only_the_deferred(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gen._translate_measurements(_tb({
+                "z": "m_y*2",
+                "amplitude": "vecmax(v(outp))",
+                "y": "m_z + m_amplitude",
+            }))
+        self.assertIn(
+            "cyclic measurement dependencies among ['z', 'y']", str(ctx.exception)
+        )
+
+
+class DependencyParseTests(unittest.TestCase):
+    """Issue #591: each non-raw measurement's ``m_`` references are parsed
+    once, and that one dependency map feeds PARAM selection, the
+    unreadable-result check and the topological pass. The translator used
+    to re-scan every formula in each of those passes and again on every
+    round that deferred it."""
+
+    def test_references_parsed_once_per_measurement(self):
+        benches = [_tb({
+            "margin": "m_height*0.3",
+            "height": "m_amplitude*2",
+            "amplitude": "vecmax(v(outp))",
+        })]
+        benches += [tb_mod.load(SIM_DIR / slug) for slug in gen.BENCHES]
+        for tb in benches:
+            with self.subTest(bench=tb.name):
+                non_raw = sum(
+                    1 for expr in tb.measure.values()
+                    if not gen._is_raw_meas_expr(expr)
+                )
+                with mock.patch.object(gen, "_m_refs", wraps=gen._m_refs) as spy:
+                    gen._translate_measurements(tb)
+                self.assertEqual(spy.call_count, non_raw)
+
+
 class AnalysisSelectionTests(unittest.TestCase):
     """Issue #530: a request's analysis is the one line its rate selects,
     split by the batch backend's parser (``harness.batch._parse_analysis``).
@@ -424,16 +551,24 @@ class SharedBuilderTests(unittest.TestCase):
 
 
 class FragmentReadTests(unittest.TestCase):
-    """Issue #587: a bench's netlist fragment is read once per bench, before
-    the supply/rate loop, and that text is handed to the renderer.
+    """Issue #587 / issue #689: a bench's netlist fragment is read once per
+    bench -- by the shared loader, which validates it -- and that validated
+    text is what every supply/rate point is rendered from.
 
     The renderer used to open and trim ``tb.netlist`` for every point, so an
     edit to the fragment during generation could leave two points of one
-    bench with different stimulus text inlined. Every point of a bench is now
-    assembled from one read: with the shared loader's validation read, that
-    is two reads per bench where there were seven."""
+    bench with different stimulus text inlined (#587 made that one rendering
+    read beside the loader's validation read, two per bench where there were
+    seven). The generator then re-read the fragment after the loader had
+    validated it, and its structural checks cover only the DUT include and
+    pin order, so an edit landing between those two reads -- an appended
+    ``.end`` -- reached every body unchecked. The loader now keeps the text
+    it validated (``Testbench.netlist_text``) and the generator renders
+    that: one read per bench, the loader's."""
 
-    def test_fragment_read_once_per_bench_besides_loader(self):
+    EYE = "cml-driver-eye"
+
+    def test_fragment_read_once_per_bench(self):
         reads: list[Path] = []
         real_read_text = Path.read_text
 
@@ -447,10 +582,61 @@ class FragmentReadTests(unittest.TestCase):
         for slug in gen.BENCHES:
             with self.subTest(slug=slug):
                 fragment = tb_mod.load(SIM_DIR / slug).netlist
-                # One read is the shared loader's validation
-                # (harness.testbench.validate_netlist), the other is the
-                # generator's single rendering read.
-                self.assertEqual(reads.count(fragment), 2)
+                # The shared loader's validation read
+                # (harness.testbench.validate_netlist) is the only one: the
+                # generator renders the text that read validated.
+                self.assertEqual(reads.count(fragment), 1)
+
+    def test_bodies_carry_the_validated_text_not_a_later_read(self):
+        """Issue #689: a forbidden directive a later read of a fragment would
+        return -- an edit landing after the loader's validation read -- never
+        reaches a body. Every read of a fragment beyond the first returns the
+        fragment with ``.end`` appended, text the loader would reject but the
+        generator's structural checks would accept, and every generated file
+        must still be the committed one, byte for byte."""
+        fragments = {tb_mod.load(SIM_DIR / slug).netlist for slug in gen.BENCHES}
+        validated_reads: list[Path] = []
+        real_read_text = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            text = real_read_text(self, *args, **kwargs)
+            if self in fragments:
+                if self in validated_reads:
+                    return text + "\n.end\n"
+                validated_reads.append(self)
+            return text
+
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text):
+            files = gen.generate_all()
+        self.assertCountEqual(validated_reads, fragments)
+        self.assertEqual(len([path for path in files if path.suffix == ".spice"]), 12)
+        for path, text in files.items():
+            injected = [
+                line.strip()
+                for line in text.splitlines()
+                if line.strip().lower() == ".end"
+            ]
+            self.assertEqual(
+                injected, [], f"{path.name} carries a directive the loader never saw"
+            )
+            self.assertEqual(path.read_text(), text, path.name)
+
+    def test_forbidden_directive_in_the_validated_read_is_rejected(self):
+        """The loader's check still governs the one read the generator
+        renders: a fragment that carries ``.end`` when it is read is refused
+        by the loader's own diagnostic -- fragment, line and directive --
+        before any body is composed."""
+        bench_dir = make_temp_dir(self) / self.EYE
+        shutil.copytree(SIM_DIR / self.EYE / "testbench", bench_dir / "testbench")
+        fragment = tb_mod.load(bench_dir).netlist
+        fragment.write_text(fragment.read_text() + "\n.end\n")
+        lineno = len(fragment.read_text().splitlines())
+        with mock.patch.multiple(gen, BENCHES=(self.EYE,), SIM_DIR=bench_dir.parent):
+            with self.assertRaises(ValueError) as ctx:
+                gen.generate_all()
+        self.assertIn(str(fragment), str(ctx.exception))
+        self.assertIn("netlist fragments must not contain", str(ctx.exception))
+        self.assertIn(f"line {lineno}: .end", str(ctx.exception))
 
     def test_renderer_inlines_the_text_it_is_given(self):
         """``_compose_body`` assembles from the text its caller passed and
@@ -467,6 +653,7 @@ class FragmentReadTests(unittest.TestCase):
             "gf180_tmds_pad_ring_assembly.spice",
             "unit-stem",
             "X1 in out 0 0 nch W=1 L=0.15\n\n\n",
+            (".options noinit",),
         )
         marker = (
             f"* ---- {tb.name} netlist fragment, inlined verbatim --------------"
@@ -585,6 +772,7 @@ class CornerResolutionTests(unittest.TestCase):
                 "gf180_tmds_pad_ring_assembly.spice",
                 "unit-stem",
                 "X1 in out 0 0 nch W=1 L=0.15\n",
+                (".options noinit",),
             )
         self.assertEqual(_header_corner_count(body), 2)
 
@@ -665,6 +853,105 @@ class CornerResolutionTests(unittest.TestCase):
         self.assertEqual(list(out_dir.iterdir()), [])
 
 
+def _emitted_options(body: str) -> list[str]:
+    """Every ``.options`` line a body carries, in order."""
+    return [
+        line for line in body.splitlines() if line.lower().startswith(".options")
+    ]
+
+
+class OptionPreparationTests(unittest.TestCase):
+    """Issue #694: a bench's option lines -- the shared option builder's
+    rendering of its manifest options and transient tolerances with the
+    manifest's own ``reltol`` line filtered out -- are prepared once per
+    bench and handed to every supply/rate point's body renderer.
+
+    The renderer used to walk the loaded bench's options and tolerances at
+    every point (12 preparations across ``generate_all``, 6 per bench), so
+    each point repeated the same normalization, formatting and filtering
+    for lines that depend on the bench alone. The shared builder, the
+    filter, the option order and the PEX ``reltol`` override are unchanged.
+    """
+
+    EYE = "cml-driver-eye"
+
+    def test_options_prepared_once_per_bench(self):
+        """One shared-builder call per bench, carrying the loaded testbench
+        the generator renders."""
+        loaded: list[tb_mod.Testbench] = []
+        real_load = gen.load_testbench
+
+        def load(directory):
+            tb = real_load(directory)
+            loaded.append(tb)
+            return tb
+
+        with mock.patch.object(
+            gen, "load_testbench", side_effect=load
+        ), mock.patch.object(
+            gen, "_prepare_options", wraps=gen._prepare_options
+        ) as spy:
+            files = gen.generate_all()
+        self.assertEqual(len(files), 24)
+        self.assertEqual(spy.call_count, len(loaded))
+        for tb, call in zip(loaded, spy.call_args_list):
+            self.assertIs(call.args[0], tb)
+
+    def test_renderer_emits_the_option_lines_it_is_given(self):
+        """The renderer reads no options: it appends the lines its caller
+        filtered, in that order, with the PEX ``reltol`` override after
+        them."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        given = (".options method=gear", ".options abstol=1e-12")
+        with mock.patch.object(
+            gen,
+            "_prepare_options",
+            side_effect=AssertionError("renderer prepared options"),
+        ):
+            body = gen._compose_body(
+                tb,
+                tb.nominal_supply_v,
+                tb.rates_mbps[0],
+                gen.resolve_corners(list(tb.corners)),
+                "gf180_tmds_pad_ring_assembly.spice",
+                "unit-stem",
+                "X1 in out 0 0 nch W=1 L=0.15\n",
+                given,
+            )
+        self.assertEqual(
+            _emitted_options(body), [*given, f".options reltol={gen.PEX_RELTOL}"]
+        )
+
+    def test_explicit_options_and_manifest_reltol_flow_through_once_per_bench(self):
+        """A bench declaring manifest options and its own ``reltol``: every
+        body carries the explicit option verbatim and first, the tolerances
+        the shared builder renders, and the PEX ``reltol`` in place of the
+        manifest's -- and the two harness-level entries it consumes
+        (``NoInit = 0`` keeps the node table, so no ``noinit`` line;
+        ``REFTRACE = 1`` is never a directive) reach no body -- all from one
+        preparation of that bench across the whole generator."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        tb.options = ("method=gear", "NoInit = 0", "REFTRACE = 1")
+        tb.transient = {**tb.transient, "reltol": 4e-4}
+        with mock.patch.object(
+            gen, "_prepare_options", wraps=gen._prepare_options
+        ) as spy:
+            _files, pairs = _generate_for(self.EYE, tb)
+        self.assertEqual(spy.call_count, len(gen.BENCHES))
+        eye_calls = [call for call in spy.call_args_list if call.args[0] is tb]
+        self.assertEqual(len(eye_calls), 1)
+        expected = [
+            ".options method=gear",
+            ".options abstol=1e-09",
+            ".options vntol=1e-06",
+            f".options reltol={gen.PEX_RELTOL}",
+        ]
+        self.assertEqual(len(pairs), 6)
+        for body, request in pairs:
+            with self.subTest(body=request["netlist"]):
+                self.assertEqual(_emitted_options(body), expected)
+
+
 class FixedPathResolutionTests(unittest.TestCase):
     """Issue #638: the schematic DUT and the body directory are resolved once
     per generation, in ``generate_all`` before the supply/rate loop, and the
@@ -704,22 +991,30 @@ class FixedPathResolutionTests(unittest.TestCase):
         single DUT include is missing, wrong or duplicated."""
         real_compose = gen._compose_body
 
-        def without_include(tb, vdd, rate, corners, dut_rel, stem, fragment):
-            body = real_compose(tb, vdd, rate, corners, dut_rel, stem, fragment)
+        def without_include(
+            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+        ):
+            body = real_compose(
+                tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+            )
             kept = [
                 line for line in body.splitlines() if not gen._INCLUDE_RE.match(line)
             ]
             return "\n".join(kept) + "\n"
 
-        def wrong_include(tb, vdd, rate, corners, dut_rel, stem, fragment):
+        def wrong_include(
+            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+        ):
             return real_compose(
-                tb, vdd, rate, corners, "elsewhere.spice", stem, fragment
+                tb, vdd, rate, corners, "elsewhere.spice", stem, fragment, option_lines
             )
 
-        def extra_include(tb, vdd, rate, corners, dut_rel, stem, fragment):
-            return real_compose(tb, vdd, rate, corners, dut_rel, stem, fragment) + (
-                '.include "elsewhere.spice"\n'
-            )
+        def extra_include(
+            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+        ):
+            return real_compose(
+                tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+            ) + '.include "elsewhere.spice"\n'
 
         faults = (
             ("missing", without_include, "0 .include/.inc lines"),
@@ -737,6 +1032,66 @@ class FixedPathResolutionTests(unittest.TestCase):
             ), self.assertRaises(SystemExit) as ctx:
                 gen.generate_all()
             self.assertIn(message, str(ctx.exception))
+
+
+class VddRailSourceTests(unittest.TestCase):
+    """Issue #695: the wrapper's ideal ``vvdd_rail`` source is part of the
+    ``klt pex`` body contract the structural checks assert, and the wrapper a
+    body inlines is the one shared renderer's.
+
+    The checks used to cover only the include target and the positional
+    ``xcore`` card, so a body that had lost its VDD rail source -- the
+    assembly's VDD ring floating on both legs -- passed ``--check`` and every
+    test; only the standalone DUT suite pinned its own rail connection. The
+    four cards are now rendered once for both callers by
+    ``layout/scripts/pad_ring_wrapper.py``.
+    """
+
+    VDD_RAIL = "vvdd_rail VDD 0 dc {vdd_val}"
+
+    def _generate_with_bodies(self, transform):
+        """``generate_all`` with every composed body passed through
+        ``transform`` -- the renderer is handed the shared spelling but
+        emits a body whose wrapper is faulty."""
+        real_compose = gen._compose_body
+
+        def compose(*args):
+            return transform(real_compose(*args))
+
+        with mock.patch.object(gen, "_compose_body", side_effect=compose):
+            return gen.generate_all()
+
+    def test_body_that_lost_the_vdd_rail_source_is_rejected(self):
+        """The issue's in-memory probe: ``vvdd_rail`` dropped from every
+        body, which every structural check used to accept."""
+        def drop(body):
+            return "".join(
+                line + "\n"
+                for line in body.splitlines()
+                if not line.lower().startswith("vvdd_rail ")
+            )
+
+        with self.assertRaises(SystemExit) as ctx:
+            self._generate_with_bodies(drop)
+        self.assertIn(f"0 `{self.VDD_RAIL}` cards", str(ctx.exception))
+
+    def test_body_with_a_second_vdd_rail_source_is_rejected(self):
+        def duplicate(body):
+            return body.replace(self.VDD_RAIL, f"{self.VDD_RAIL}\n{self.VDD_RAIL}")
+
+        with self.assertRaises(SystemExit) as ctx:
+            self._generate_with_bodies(duplicate)
+        self.assertIn(f"2 `{self.VDD_RAIL}` cards", str(ctx.exception))
+
+    def test_wrapper_block_inlines_the_shared_renderers_cards(self):
+        """The adapter block beside the DUT include ends with the shared
+        renderer's four cards in the fixed seven-pin order, under comments
+        only -- so a wrapper change lands once, for this generator and the
+        standalone DUT alike."""
+        block = gen._wrapper_block("gf180_tmds_pad_ring_assembly.spice")
+        cards = wrapper_cards(gen.EXPECTED_PINS)
+        self.assertEqual(block[-len(cards):], cards)
+        self.assertTrue(all(line.startswith("*") for line in block[: -len(cards)]))
 
 
 def _baked_point(body: str) -> tuple[float, float]:

@@ -7,12 +7,12 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-14T20:13:53Z (snapshot; compare against live labels)_
+_Generated: 2026-12-16T19:43:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#548**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -46,24 +46,19 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
-- **#571**: Reuse the reported extrema when grading Monte Carlo corners
-- **#575**: Use exclusive creation for append-only simulation records and snapshots
-- **#578**: Release Monte Carlo reports after extracting engine versions
-- **#580**: Build one result after parsing a completed local ngspice run
+- **#679**: Skip the Git status scan for PVT debug runs
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
-- **#581**: perf: collect Monte Carlo engine versions without retaining reports
-- **#582**: fix: create simulation records and snapshots exclusively
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#548**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
+- **#684**: perf: skip the working-tree git scan for --no-write PVT runs — closes #679
 
 ## Proposed
 
@@ -79,8 +74,7 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#583**: Reuse one overall Monte Carlo verdict for the record and CLI exit *(hermit)*
-- **#584**: Validate each selected rate once in batch grid preflight *(hermit)*
+- **#608**: Build klt transcripts only when writing PVT logs *(hermit)* *(held)*
 
 ## Epics
 
@@ -90,15 +84,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
-| Held, no other bucket | 1 |
-| PRs awaiting review | 3 |
+| In Progress (`loom:building`) | 2 |
+| Held, no other bucket | 2 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 1 |
 | Curated | 7 |
-| Architect / Hermit proposals | 2 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->

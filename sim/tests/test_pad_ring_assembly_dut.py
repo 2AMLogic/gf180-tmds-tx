@@ -58,6 +58,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import gen_pad_ring_assembly_dut as gen  # noqa: E402
+from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 EXTRACTED = REPO_ROOT / "layout" / "gds" / "gf180_tmds_pad_ring_assembly.spice"
 DUT = REPO_ROOT / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_dut.spice"
@@ -246,6 +247,21 @@ class WrapperTests(unittest.TestCase):
             "-- this is what makes the missing vsubs pin electrically sound "
             "rather than a floating node",
         )
+
+    def test_wrapper_cards_are_the_shared_renderers_in_the_extraction_pin_order(self):
+        """A fresh translation's wrapper carries exactly the shared renderer's
+        active cards (`layout/scripts/pad_ring_wrapper.py`, issue #695) for
+        the extraction's declared pin order -- `TAIL` promoted and kept --
+        with only this DUT's own pin-order note inside the subckt, so this
+        DUT and the `klt pex` bodies cannot drift apart."""
+        text = gen.translate(EXTRACTED.read_text(), "synthetic", "0" * 64)
+        core_pins = subckt_pins(text, "gf180_tmds_pad_ring_assembly")
+        self.assertIn("TAIL", core_pins)
+        lines = text.splitlines()
+        start = lines.index(f".subckt {gen.WRAPPER_SUBCKT} {' '.join(gen.WRAPPER_PINS)}")
+        end = lines.index(".ends", start)
+        active = [line for line in lines[start : end + 1] if not line.startswith("*")]
+        self.assertEqual(active, wrapper_cards(core_pins))
 
 
 #: `klt extract --parasitics` distributes each net's parasitic resistance as

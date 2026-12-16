@@ -35,11 +35,6 @@ KLayout-free job (same convention as the two generators).
 
 from __future__ import annotations
 
-try:  # pragma: no cover -- exercised by whichever environment is present
-    import klayout.db as db
-except ModuleNotFoundError:  # pragma: no cover
-    db = None
-
 from gf180_layers import (
     COMP,
     CONTACT,
@@ -61,6 +56,7 @@ from gf180_layers import (
     VIA3,
     VIA4,
     _box,
+    make_drawers,
 )
 
 VIA_SIZE = 0.26  # via*.width.1 is a fixed 0.26 x 0.26um square at every level (klt >= 0.7)
@@ -194,7 +190,9 @@ def _draw_ring_strap(
         x += STRAP_STITCH_PITCH_UM
 
 
-def _draw_substrate_tap(top, L, ox: float, oy: float, net_name: str, via_half: float = VIA_HALF) -> None:
+def _draw_substrate_tap(
+    top, L, ox: float, oy: float, net_name: str, via_half: float = VIA_HALF
+) -> dict[str, float]:
     """Draw an explicit substrate tap: Pplus-covered Comp *outside* every
     Nwell (these tiles draw no Nwell at the tap), contacted and strapped
     straight up through Metal1/Metal2 into the caller's already-drawn Metal3
@@ -206,14 +204,15 @@ def _draw_substrate_tap(top, L, ox: float, oy: float, net_name: str, via_half: f
     Metal2->Metal3 via2 landing below) -- DR-0011's "substrate tap ...
     required on a real net" requirement, not yet exercised by any
     previously-committed cell in this repo.
+
+    Returns the absolute (x, y) centre of the Via1/Via2 stack it drew, for a
+    caller routing into the tap to land on: a via drawn there coincides with
+    the tap's own cut, while one 0.25um away would merge with it into a 0.26
+    x 0.51um rectangle that via*.width.1's fixed square size rejects. The fit
+    study ignores it.
     """
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), ox + x0, oy + y0, ox + x1, oy + y1))
-
-    def label(spec, text, x, y):
-        trans = db.DTrans(db.DPoint(ox + x, oy + y))
-        top.shapes(L(spec)).insert(db.DText(text, trans))
+    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
 
     # Same 1x1um Comp + 2-stacked-contact idiom the pre-#149 placeholder
     # cathode used (DRC-clean under the current deck) -- Pplus in place of
@@ -244,6 +243,7 @@ def _draw_substrate_tap(top, L, ox: float, oy: float, net_name: str, via_half: f
     vcx, vcy = cx, (sy0 + sy1) / 2
     rect(VIA1, vcx - via_half, vcy - via_half, vcx + via_half, vcy + via_half)
     rect(VIA2, vcx - via_half, vcy - via_half, vcx + via_half, vcy + via_half)
+    return {"x": ox + vcx, "y": oy + vcy}
 
 
 def _draw_diode_clamp_array(
@@ -272,8 +272,7 @@ def _draw_diode_clamp_array(
     `bus_dy1`.
     """
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), ox + x0, oy + y0, ox + x1, oy + y1))
+    _, rect, _ = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
 
     rows = clamp_rows(n_fingers)
     array_x1 = _row_span(max(rows))
@@ -349,11 +348,7 @@ def _draw_production_pad(
     bus centre"); the fit study ignores it.
     """
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), ox + x0, oy + y0, ox + x1, oy + y1))
-
-    def label(spec, text, x, y):
-        top.shapes(L(spec)).insert(db.DText(text, db.DTrans(db.DPoint(ox + x, oy + y))))
+    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
 
     m = _draw_diode_clamp_array(top, L, ox, oy, NPLUS, n_fingers, bus_width)
     array_y1 = m["array_y1"]

@@ -300,25 +300,27 @@ def run(args: argparse.Namespace) -> int:
         print(f"# {len(points)} request(s); nothing submitted", file=sys.stderr)
         return EXIT_OK
 
-    # sim/README.md: an evidence record must cover the full mandated PVT (and,
-    # for a transient bench, rate) matrix unless it states why a subset was
-    # used. Refuse to record a thin run without that justification rather
-    # than quietly banking weak evidence.
-    conformance = report.matrix_conformance(tb, points)
     subset_reason = args.subset_reason or tb.subset_reason
-    if not args.no_write and not conformance["full"] and not subset_reason:
-        print(
-            "error: this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - "
-            + "\n  - ".join(conformance["missing"])
-            + "\nRecord it with --subset-reason '<why>', or re-run the full matrix,"
-            "\nor use --no-write if this is just a debugging run.",
-            file=sys.stderr,
-        )
-        return EXIT_ENVIRONMENT
-
-    # Raw logs are stored through the artifact broker, never committed. Fail
-    # before simulating if that is impossible (no option commits bytes).
+    conformance = None
     if not args.no_write:
+        # sim/README.md: an evidence record must cover the full mandated PVT
+        # (and, for a transient bench, rate) matrix unless it states why a
+        # subset was used. Refuse to record a thin run without that
+        # justification rather than quietly banking weak evidence.
+        conformance = report.matrix_conformance(tb, points)
+        if not conformance["full"] and not subset_reason:
+            print(
+                "error: this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - "
+                + "\n  - ".join(conformance["missing"])
+                + "\nRecord it with --subset-reason '<why>', or re-run the full matrix,"
+                "\nor use --no-write if this is just a debugging run.",
+                file=sys.stderr,
+            )
+            return EXIT_ENVIRONMENT
+
+        # Raw logs are stored through the artifact broker, never committed.
+        # Fail before simulating if that is impossible (no option commits
+        # bytes).
         try:
             evidence_store.preflight(REPO_ROOT)
         except evidence_store.EvidenceStoreError as exc:
@@ -388,14 +390,29 @@ def run(args: argparse.Namespace) -> int:
         # Never fall back to a local run: report and stop.
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_SIM_ERROR
-    if batch:
-        ngspice = batch_mod.engine_summary(results)
     wall = time.monotonic() - wall_start
 
     if args.no_write:
         verdict = report.evaluate_results(tb, results, expected_points=len(results))
     else:
+        if batch:
+            ngspice = batch_mod.engine_summary(results)
         inputs = report.capture_inputs(tb)
+        # Every netlist was composed from one read of the DUT, but ngspice
+        # and klt opened the file by path to simulate. A DUT that changed in
+        # between was simulated under bytes no netlist cites, so the record
+        # would describe a run that never happened (issue #710).
+        drift = report.dut_digest_drift(results, inputs)
+        if drift:
+            cited = ", ".join(sorted({r.dut_sha256 or "<none>" for r in drift}))
+            print(
+                f"error: the DUT netlist {tb.dut_path} changed during the run: the "
+                f"generated netlists of {len(drift)} of {len(results)} points cite "
+                f"sha256 {cited}, not the file's current digest; nothing recorded "
+                "-- re-run against a stable DUT",
+                file=sys.stderr,
+            )
+            return EXIT_ENVIRONMENT
         record = report.build_record(
             tb=tb,
             points=points,

@@ -13,8 +13,101 @@ selected.
 
 ## Entries
 
+### 2026-12-16
+
+- **PR #735**: chore(loom): resync installed Loom to v0.20.144
+- **PR #733**: refactor: land pad-ring VSS route on the substrate tap's drawn via
+- **Issue #732** (closed): Use the drawn substrate-tap landing for pad-ring routing
+- **PR #731**: docs: classify the pad-ring assembly's 74 deck-drift DRC findings
+- **Issue #729** (closed): layout: current gf180mcu deck reports 74 DRC violations on the committed pad_ring_assembly pair that its signed-off reports record as clean
+- **PR #728**: docs: add GDS reproducibility report with proven regeneration pins
+- **PR #727**: fix: claim encoder flow evidence records by exclusive create
+- **PR #726**: refactor: share one digest-and-text reader across the harness
+- **PR #715**: refactor: share origin offsets across pad-ring drawers
+- **Issue #720** (closed): layout: committed cml_driver_core GDS pair is not reproducible from its generator with the current klt
+- **Issue #724** (closed): Reuse exclusive creation for append-only encoder flow records
+- **Issue #723** (closed): Share the evidence file reader for manifest and SPICE digests
+- **Issue #712** (closed): Share origin-offset drawing across the pad-ring generators
+
+- **Issue #718** (closed): Reuse the parsed default analysis in batch grid preflight
+- **PR #722**: perf: reuse the parsed default analysis in batch grid preflight
+- **Issue #713** (closed): Classify encoder STA cell-type changes in one pass
+- **PR #719**: refactor: classify encoder STA resizes and retypes in one pass
+- **Issue #714** (closed): Route gen_cml_driver_core's gen-compose call through its own _run_klt helper
+- **PR #717**: refactor: route gen-compose through _run_klt in gen_cml_driver_core
+- **PR #711**: perf: prepare the DUT provenance lines once per PVT grid
+- **Issue #710** (closed): Prepare the DUT provenance lines once per PVT grid
+- **PR #548**: chore(loom): resync installed Loom to v0.20.136
+
+### 2026-12-15
+
+- **PR #706**: fix(sim): hash the manifest from the bytes the loader parsed
+- **Issue #704** (closed): Hash the testbench manifest from the bytes the harness loads
+- **Issue #589** (closed): Retire the unused batch.engine_from_reports adapter
+- **PR #703**: refactor: drop unused engine_from_reports adapter from sim harness
+- **Issue #671** (closed): Drop the unused per-sample runtime copy from the Monte Carlo report mapper
+- **PR #702**: fix(sim): preserve Monte Carlo diagnostics when runtime is unavailable
+- **PR #700**: refactor(sim): order PEX measurements against one emitted-name set
+- **Issue #699** (closed): Reuse the emitted-name set when ordering PEX measurements
+- **PR #697**: refactor: share the pad-ring wrapper renderer between generators
+- **PR #696**: perf(sim): prepare pex body options once per testbench
+- **Issue #695** (closed): Share the pad-ring simulation wrapper between the PEX and extracted DUT generators
+- **Issue #694** (closed): Prepare PEX body options once per testbench
+- **PR #692**: refactor: share batch request rendering between preview and submit
+- **PR #691**: fix: render pex bodies from the loader-validated fragment text
+- **PR #688**: perf(sim): compute coverage and engine versions only for evidence
+- **PR #682**: perf(sim): prepare ngspice options once per PVT grid
+- **PR #599**: refactor(sim): parse each PEX measurement's dependencies once
+- **PR #686**: refactor: split ngspice transcript once per local PVT point
+- **Issue #690** (closed): Share batch PVT request rendering between preview and submission
+- **Issue #689** (closed): Generate PEX bodies from the validated SPICE text
+- **Issue #685** (closed): Compute matrix coverage and worker versions only when recording evidence
+- **Issue #680** (closed): Prepare ngspice manifest options once per PVT grid
+- **Issue #591** (closed): Reuse parsed measurement dependencies in the PEX request generator
+- **Issue #683** (closed): Reuse ngspice output lines when a PVT point misses measurements
+- **Issue #677** (closed): Remove unreachable command-field fallbacks from Spot envelopes
+- **PR #681**: refactor: drop dead receipt fallbacks in Spot envelope builder
+- **Issue #675** (closed): Read PDK version metadata once per PVT grid
+- **PR #678**: perf: read PDK version metadata once per PVT grid
+- **Issue #672** (closed): Reuse the formatted corner ID across PVT point consumers
+- **PR #676**: refactor(sim): format each PVT point's corner id once and reuse it
+- **Issue #667** (closed): Reuse lookup inputs in simulation record comparisons
+- **PR #674**: refactor(sim): reuse lookup inputs in compare_records
+- **Issue #593** (closed): Skip evidence record assembly for run_corners.py --no-write
+- **PR #605**: perf(sim): skip evidence record assembly on --no-write corner runs
+- **Issue #659** (closed): Store normalized Markdown text on RecordField
+- **PR #664**: refactor(sim): assemble each evidence field value once in the parser
+- **Issue #669** (closed): Reuse corner-ID parses across simulation evidence records
+- **PR #673**: perf(sim): cache corner-ID grammar results across evidence records
+- **Issue #665** (closed): Reuse parsed rate analyses when building batch grid requests
+- **PR #670**: refactor(sim): reuse the batch preflight's parsed analyses per point
+- **Issue #666** (closed): Select successful PVT results once per verdict
+- **PR #668**: refactor(sim): select ok points once in the PVT verdict evaluator
+- **Issue #658** (closed): Classify committed corner logs once in evidence lint
+- **PR #663**: refactor(sim): classify each record's committed corner logs once
+- **Issue #660** (closed): Share klt receipt job ID parsing across PVT and Monte Carlo
+- **PR #662**: refactor(sim): read the receipt job id through one shared reader
+- **Issue #654** (closed): Share captured SPICE inputs across PVT evidence writers
+- **PR #657**: fix(sim): capture each PVT SPICE input once for record and snapshot
+- **Issue #656** (closed): Render local ngspice measurement commands once per PVT grid
+- **PR #661**: refactor(sim): prepare local deck measurement commands once per grid
+
 ### 2026-12-14
 
+- **Issue #651** (closed): Use one fragment read for the Monte Carlo record digest and snapshot
+- **PR #655**: fix(sim): snapshot the Monte Carlo fragment from its hashed bytes
+- **Issue #594** (closed): Reuse the corner CLI coverage check in simulation records
+- **PR #602**: refactor(sim): reuse the corner CLI's coverage check in its record
+- **Issue #648** (closed): Classify ngspice manifest options in one pass
+- **PR #653**: refactor(sim): classify manifest options once in the shared options renderer
+- **Issue #597** (closed): Remove the redundant ngspice error-prefix scan
+- **PR #601**: refactor(sim): drop the redundant ngspice error-prefix scan in run_point
+- **Issue #610** (closed): Reuse rendered measurements across batch grid requests
+- **PR #616**: refactor(sim): render batch grid measurements once per grid
+- **Issue #639** (closed): Read each SPICE input once when writing PVT snapshots
+- **PR #645**: fix(sim): read each PVT snapshot source once for text and sha256
+- **Issue #644** (closed): Use captured OpenROAD output directly in the encoder flow
+- **PR #650**: refactor(flow): return OpenROAD log text from the shared launcher
 - **Issue #600** (closed): Fix missing overall_pass in the Monte Carlo record-display test on main
 - **Issue #646** (closed): Classify added encoder DEF components in one pass
 - **PR #649**: refactor: classify added encoder DEF components in one pass
@@ -412,13 +505,3 @@ selected.
 - **PR #235**: docs(spec): correct transposed fd_io pad pitch/depth via DR-0019
 - **Issue #234** (closed): docs: pad pitch and depth transposed in pad-ring survey and DR-0011
 - **PR #232**: feat(signoff): grade T1 item 5 digital from a klt sta envelope
-
-### 2026-10-16
-
-- **PR #225**: Bump Repo Skills 0.24.1 -> 0.24.3
-
-### 2026-10-15
-
-- **PR #221**: feat(layout): draw VDD-side pd2nw clamp and Nwell tap on the pad-ring DVDD strap
-- **Issue #210** (closed): Pad-ring assembly: DVDD ring strap is unlabelled dead metal, so VDD cannot be a proven supply (T1 item 11 analog unmet)
-- **PR #218**: Bump Repo Skills 0.19.5 -> 0.24.1

@@ -119,6 +119,7 @@ from gf180_layers import (  # shared layer table (issue #255)
     VIA2,
     _box,
     layer_cache,
+    make_drawers,
 )
 
 
@@ -179,11 +180,7 @@ def _draw_vdd_clamp(
     landing, for the caller to route down to the DVDD strap.
     """
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), ox + x0, oy + y0, ox + x1, oy + y1))
-
-    def label(spec, text, x, y):
-        top.shapes(L(spec)).insert(db.DText(text, db.DTrans(db.DPoint(ox + x, oy + y))))
+    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
 
     m = _draw_diode_clamp_array(top, L, ox, oy, PPLUS, n_fingers, bus_width)
     array_x1 = m["array_x1"]
@@ -345,7 +342,7 @@ def build(
     # -- Substrate tap, tied into the DVSS strap at the pad-pair gap -------
     tap_x = PAD_PITCH_UM - 0.5
     tap_y = DVSS_BAND[0]
-    _draw_substrate_tap(top, L, tap_x, tap_y, "VSS")
+    tap_land = _draw_substrate_tap(top, L, tap_x, tap_y, "VSS")
 
     # -- Two diode-clamped pads: OUTP (west slot), OUTN (east slot) --------
     # Each structure is centred in its own PAD_PITCH_UM slot (scope item 4)
@@ -406,10 +403,10 @@ def build(
     )
 
     # -- Route driver VSS into the substrate tap / DVSS strap ---------------
-    # Coincide exactly with the tap's own via1 (`_draw_substrate_tap`'s vcy =
-    # 1.75) -- two 0.26um vias 0.25um apart would merge into one 0.26 x 0.51um
-    # via, which via1.width.1's fixed square size rejects.
-    tap_land_x, tap_land_y = tap_x + 0.5, tap_y + 1.75
+    # Land on the tap's own via1/via2 stack, at the centre `_draw_substrate_tap`
+    # returns -- two 0.26um vias 0.25um apart would merge into one 0.26 x
+    # 0.51um via, which via1.width.1's fixed square size rejects.
+    tap_land_x, tap_land_y = tap_land["x"], tap_land["y"]
     _land_via_stack(top, L, vss_x, vss_y)
     _land_via_stack(top, L, tap_land_x, tap_land_y)
     _route(
