@@ -49,13 +49,19 @@ class StoreCase(unittest.TestCase):
     def setUp(self):
         self.root, self.git = init_git_repo(self)
         (self.root / ".gitignore").write_text("sim/.work/\n")
-        self.klt = fake_klt(self.root / "fake-klt")
+        self.klt = self.make_klt()
         self.stage = self.root / "sim" / ".work" / ".stage" / "bench" / RECORD_ID
         self.stage.mkdir(parents=True)
         (self.stage / "tt_27c_3.30v.log").write_text("log one\n")
         (self.stage / "ss_-40c_2.97v.log").write_text("log two\n")
         self.env_backup = dict(os.environ)
         self.addCleanup(self._restore_env)
+
+    def make_klt(self):
+        """The ``klt`` stub the case hands ``evidence_store`` by explicit path;
+        a suite that resolves plain ``klt`` on ``PATH`` overrides this to
+        install the one copy there instead."""
+        return fake_klt(self.root / "fake-klt")
 
     def _restore_env(self):
         os.environ.clear()
@@ -379,10 +385,18 @@ class RunMcEvidencePathTests(StoreCase):
         self.sweep_calls = 0
         self.format_logs_requested = []
         self._swap(self.run_mc, run_all=self._fake_run_all)
-        install_fake_klt(self, self.root / "bin")  # run_mc resolves plain `klt` on PATH
         os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
 
     # -- stubs and helpers -------------------------------------------
+
+    def test_the_only_stub_is_the_one_on_path(self):
+        self.assertEqual(self.klt, self.root / "bin" / "klt")
+        self.assertEqual(Path(shutil.which("klt")), self.klt)
+        self.assertFalse((self.root / "fake-klt").exists())
+
+    def make_klt(self):
+        # run_mc resolves plain `klt` on PATH: the one stub lives at bin/klt.
+        return install_fake_klt(self, self.root / "bin")
 
     def _swap(self, obj, **attrs):
         saved = {name: getattr(obj, name) for name in attrs}
