@@ -88,7 +88,7 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness import batch, evidence_store  # noqa: E402
-from harness.corners import CORNER_SETS, CORNERS, Corner  # noqa: E402
+from harness.corners import CORNER_SETS, CORNERS, Corner, format_corner_id  # noqa: E402
 from harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 from harness.report import (  # noqa: E402
     device_write_record,
@@ -255,7 +255,7 @@ def _samples_from_report(
         label = label_of(index)
         # Ratified corner-id grammar (sim/README.md): <process>_<temp>c_<supply>;
         # the sample label rides in the process field (`tt_mc001`), as before.
-        cid = f"{corner.name}_{label}_{TEMP_C:g}c_{VDD_V:.2f}v"
+        cid = format_corner_id(f"{corner.name}_{label}", TEMP_C, VDD_V)
         values = batch.corner_values(entry)
         ok = (
             entry.get("status") not in ("error", "inconclusive")

@@ -84,6 +84,24 @@ class McReportTests(unittest.TestCase):
             self.assertIsNone(evidence_lint.parse_corner_id(s.corner_id), s.corner_id)
         self.assertEqual(self.samples[0].corner_id, "tt_mc001_27c_3.30v")
 
+    def test_ids_come_from_the_shared_corner_id_formatter(self):
+        """The mapper hands ``format_corner_id`` its process field with the
+        sample label already attached, so PVT and Monte Carlo ids share one
+        rule for the temperature and supply fields."""
+        formatter = run_mc.format_corner_id
+
+        with mock.patch.object(run_mc, "format_corner_id", wraps=formatter) as formatted:
+            samples = _map(self.report, [CORNERS["tt"]], mc=True)
+
+        self.assertEqual(
+            formatted.call_args_list,
+            [mock.call(f"tt_mc{i:03d}", run_mc.TEMP_C, run_mc.VDD_V) for i in (1, 2, 3)],
+        )
+        self.assertEqual(
+            [s.corner_id for s in samples],
+            ["tt_mc001_27c_3.30v", "tt_mc002_27c_3.30v", "tt_mc003_27c_3.30v"],
+        )
+
     def test_seeds_are_the_ones_the_report_states(self):
         stated = [e["monte_carlo"]["seed"] for e in self.report["corners"]]
         self.assertEqual([s.seed for s in self.samples], stated)
