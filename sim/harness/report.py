@@ -33,8 +33,6 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
-import hashlib
-import io
 import platform
 import re
 import socket
@@ -62,7 +60,7 @@ from .evidence_lint import (
 )
 from .pdk import Pdk
 from .runner import PointResult, filter_progress_trace
-from .testbench import SpiceInput, SpiceInputs, Testbench
+from .testbench import SpiceInput, SpiceInputs, Testbench, digest_and_text
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
 #: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
@@ -700,20 +698,6 @@ def _create_exclusive(
         raise RecordExists(message) from None
 
 
-def _digest_and_text(source: Path) -> tuple[str, str]:
-    """``(sha256, text)`` of ``source``, both from one read of its bytes.
-
-    The digest properties on :class:`Testbench` hash a read of their own, so
-    a snapshot that took its digest from one read and its text from another
-    could carry one file's digest above a replaced file's text (issue #639).
-    The text is what ``Path.read_text`` makes of the same bytes: the default
-    encoding, strict errors and universal newlines.
-    """
-    data = source.read_bytes()
-    with io.TextIOWrapper(io.BytesIO(data)) as stream:
-        return hashlib.sha256(data).hexdigest(), stream.read()
-
-
 def capture_inputs(tb: Testbench) -> SpiceInputs:
     """Read each of ``tb``'s SPICE inputs once: the testbench fragment and,
     when the manifest names one, the DUT it includes.
@@ -721,11 +705,12 @@ def capture_inputs(tb: Testbench) -> SpiceInputs:
     A publication captures them where it collects the record's provenance and
     hands the capture to both writers: the Markdown cites each digest and the
     snapshot freezes the text it was computed from, so a file an edit swaps in
-    between is described by neither (issue #654).
+    between is described by neither (issue #654). Each input's digest and text
+    come from one read (:func:`sim.harness.testbench.digest_and_text`).
     """
     return SpiceInputs(
-        netlist=SpiceInput(*_digest_and_text(tb.netlist)),
-        dut=None if tb.dut is None else SpiceInput(*_digest_and_text(tb.dut)),
+        netlist=SpiceInput(*digest_and_text(tb.netlist)),
+        dut=None if tb.dut is None else SpiceInput(*digest_and_text(tb.dut)),
     )
 
 

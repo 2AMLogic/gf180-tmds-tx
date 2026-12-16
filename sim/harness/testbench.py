@@ -339,6 +339,23 @@ def locate_manifest(path: str | Path, *, prefer_nested: bool = True) -> Path | N
     return None
 
 
+def digest_and_text(source: Path) -> tuple[str, str]:
+    """``(sha256, text)`` of ``source``, both from one read of its bytes.
+
+    The one file-read contract behind every recorded input digest: the
+    manifest loader hashes the bytes it parses (issue #704), and a
+    publication's snapshot hashes the bytes it freezes the text of (issue
+    #639). A digest taken from one read and a text from another could carry
+    one file's digest above a replaced file's text, so both come from the
+    same read here. The digest is of the bytes themselves, CRLF included;
+    the text is what ``Path.read_text`` makes of them: the default encoding,
+    strict errors and universal newlines.
+    """
+    data = source.read_bytes()
+    with io.TextIOWrapper(io.BytesIO(data)) as stream:
+        return hashlib.sha256(data).hexdigest(), stream.read()
+
+
 def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
     """Load a testbench manifest into a :class:`Testbench`.
 
@@ -355,13 +372,9 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
     directory = manifest_path.parent
 
     # One read for both the parsed settings and the digest ``provenance``
-    # cites (issue #704), so they always describe the same bytes. The digest
-    # is of the bytes themselves, CRLF included; the text is what
-    # ``Path.read_text`` makes of them (default encoding, strict errors,
-    # universal newlines), so the parse sees exactly what it always did.
-    manifest_bytes = manifest_path.read_bytes()
-    with io.TextIOWrapper(io.BytesIO(manifest_bytes)) as stream:
-        manifest = json.loads(stream.read())
+    # cites (issue #704), so they always describe the same bytes.
+    manifest_digest, manifest_text = digest_and_text(manifest_path)
+    manifest = json.loads(manifest_text)
 
     netlist = directory / _require(manifest, "netlist", manifest_path)
     if not netlist.is_file():
@@ -410,7 +423,7 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
         options=tuple(manifest.get("options", ())),
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
         transient=dict(manifest.get("transient", {})),
-        manifest_digest=hashlib.sha256(manifest_bytes).hexdigest(),
+        manifest_digest=manifest_digest,
     )
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
