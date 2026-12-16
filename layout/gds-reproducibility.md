@@ -31,7 +31,11 @@ the bytes still differ where a generator re-writes the stream through
 ## 1. Inputs
 
 Build base: `e0a2744397c174bc728f9af02bbbb36bd15e4edb` (`origin/main`,
-2026-12-16). Generators and references are the files at that commit.
+2026-12-16). Generators and references are the files at that commit. All
+six generations were repeated after syncing with `origin/main` at
+`1a9c5d65` (same day), whose `a416a12a` refactors the pad drawing helpers
+`gen_pad_v2.py` imports: same verdicts and XOR counts as reported below,
+the CML pair byte-for-byte.
 
 | role | what ran | identity |
 | --- | --- | --- |
