@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -45,13 +47,27 @@ class CheckerTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
 
-    def commit(self, files: dict) -> list:
+    def stage(self, files: dict) -> None:
         for rel, data in files.items():
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data if isinstance(data, bytes) else data.encode())
         subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+
+    def commit(self, files: dict) -> checker.CheckResult:
+        self.stage(files)
         return checker.check(self.root)
+
+    def cli(self) -> tuple[list[str], int, int]:
+        """The CLI's output lines, exit status and number of ``git ls-files`` runs."""
+        out = io.StringIO()
+        with (
+            mock.patch.object(checker.subprocess, "run", wraps=subprocess.run) as run,
+            contextlib.redirect_stdout(out),
+        ):
+            status = checker.main(["--root", str(self.root)])
+        listings = sum(1 for call in run.call_args_list if call.args[0][:2] == ["git", "ls-files"])
+        return out.getvalue().splitlines(), status, listings
 
     def manifest(self, *entries, **top) -> str:
         body = {"schema_version": 1, "entries": list(entries)}
@@ -59,10 +75,11 @@ class CheckerTests(unittest.TestCase):
         return json.dumps(body)
 
     def test_valid_manifest_passes(self):
-        self.assertEqual(
-            self.commit({"manifests/artifacts/bench-run.manifest.json": self.manifest(entry())}),
-            [],
+        result = self.commit(
+            {"manifests/artifacts/bench-run.manifest.json": self.manifest(entry())}
         )
+        self.assertEqual(result.problems, [])
+        self.assertEqual(result.manifests_checked, 1)
 
     def test_bad_schema_is_rejected(self):
         problems = self.commit(
@@ -71,7 +88,7 @@ class CheckerTests(unittest.TestCase):
                 "manifests/artifacts/b.manifest.json": self.manifest(entry(size=0, kind="x")),
                 "manifests/artifacts/c.manifest.json": self.manifest({"sha256": SHA}),
             }
-        )
+        ).problems
         text = "\n".join(problems)
         self.assertIn("a.manifest.json: not {schema_version", text)
         self.assertIn("b.manifest.json: entries[0]: size must be a positive integer", text)
@@ -83,7 +100,7 @@ class CheckerTests(unittest.TestCase):
             with self.subTest(uri=uri):
                 problems = self.commit(
                     {"manifests/artifacts/x.manifest.json": self.manifest(entry(uri=uri))}
-                )
+                ).problems
                 self.assertTrue(any("logical artifact:" in p for p in problems), problems)
 
     def test_storage_location_text_is_rejected(self):
@@ -93,7 +110,7 @@ class CheckerTests(unittest.TestCase):
                     entry(media_type="arn:aws:s3:::bucket")
                 )
             }
-        )
+        ).problems
         self.assertTrue(any("storage location" in p for p in problems), problems)
 
     def test_uri_key_must_end_in_sha(self):
@@ -103,7 +120,7 @@ class CheckerTests(unittest.TestCase):
                     entry(uri="artifact:evidence/o__r/" + "0" * 64)
                 )
             }
-        )
+        ).problems
         self.assertTrue(any("does not end in" in p for p in problems), problems)
 
     def test_bytes_committed_at_entry_name_are_rejected(self):
@@ -112,7 +129,7 @@ class CheckerTests(unittest.TestCase):
                 "manifests/artifacts/x.manifest.json": self.manifest(entry()),
                 NAME: b"different bytes",
             }
-        )
+        ).problems
         self.assertTrue(any("committed at" in p for p in problems), problems)
 
     def test_bytes_committed_anywhere_by_sha_are_rejected(self):
@@ -121,7 +138,7 @@ class CheckerTests(unittest.TestCase):
                 "manifests/artifacts/x.manifest.json": self.manifest(entry()),
                 "elsewhere/copy.log": PAYLOAD,
             }
-        )
+        ).problems
         self.assertTrue(any("also committed at elsewhere/copy.log" in p for p in problems), problems)
 
     def test_same_size_candidates_are_hashed_once_across_manifests(self):
@@ -142,7 +159,7 @@ class CheckerTests(unittest.TestCase):
                     NAME: NEAR_MISS,
                     "elsewhere/copy.log": PAYLOAD,
                 }
-            )
+            ).problems
         hashed_paths = [call.args[0] for call in hashed.call_args_list]
         self.assertEqual(
             sorted(p.relative_to(self.root).as_posix() for p in hashed_paths),
@@ -165,14 +182,35 @@ class CheckerTests(unittest.TestCase):
                     "manifests/artifacts/x.manifest.json": self.manifest(entry()),
                     "elsewhere/copy.log": PAYLOAD,
                 }
-            ),
+            ).problems,
             ["manifests/artifacts/x.manifest.json: entries[0]: " + ELSEWHERE_MATCH],
         )
         (self.root / "elsewhere/copy.log").write_bytes(NEAR_MISS)
-        self.assertEqual(checker.check(self.root), [])
+        self.assertEqual(checker.check(self.root).problems, [])
 
     def test_no_manifests_is_clean(self):
-        self.assertEqual(self.commit({"README.md": "x"}), [])
+        result = self.commit({"README.md": "x"})
+        self.assertEqual(result.problems, [])
+        self.assertEqual(result.manifests_checked, 0)
+
+    def test_cli_lists_index_once_and_counts_failing_manifests(self):
+        self.stage({"README.md": "x"})
+        self.assertEqual(self.cli(), (["0 stored-evidence manifest(s) checked"], 0, 1))
+        self.stage({"manifests/artifacts/good.manifest.json": self.manifest(entry())})
+        self.assertEqual(self.cli(), (["1 stored-evidence manifest(s) checked"], 0, 1))
+        bad = "manifests/artifacts/bad.manifest.json"
+        self.stage({bad: self.manifest(entry(size=0))})
+        self.assertEqual(
+            self.cli(),
+            (
+                [
+                    "2 stored-evidence manifest(s) checked",
+                    f"{bad}: entries[0]: size must be a positive integer",
+                ],
+                1,
+                1,
+            ),
+        )
 
 
 if __name__ == "__main__":
