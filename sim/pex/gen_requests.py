@@ -601,9 +601,8 @@ def _structural_checks(
     for path, text in files.items():
         if path.suffix != ".spice":
             continue
-        includes = [
-            line for line in text.splitlines() if _INCLUDE_RE.match(line)
-        ]
+        lines = text.splitlines()
+        includes = [line for line in lines if _INCLUDE_RE.match(line)]
         if len(includes) != 1:
             raise SystemExit(
                 f"{path.name}: {len(includes)} .include/.inc lines (klt pex "
@@ -616,7 +615,7 @@ def _structural_checks(
                 f"{path.name}: include target {target} does not resolve to "
                 f"{DUT_FILE.name}"
             )
-        cards = [line.strip().lower() for line in text.splitlines()]
+        cards = [line.strip().lower() for line in lines]
         if expected_x not in cards:
             raise SystemExit(
                 f"{path.name}: wrapper X line {expected_x!r} not found "
