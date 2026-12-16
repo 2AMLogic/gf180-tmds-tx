@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-16T08:44:23Z (snapshot; compare against live labels)_
+_Generated: 2026-12-16T19:43:44Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -47,19 +47,12 @@ Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
 - **#679**: Skip the Git status scan for PVT debug runs
-- **#712**: Share origin-offset drawing across the pad-ring generators
-- **#713**: Classify encoder STA cell-type changes in one pass
-- **#714**: Route gen_cml_driver_core's gen-compose call through its own _run_klt helper
-- **#718**: Reuse the parsed default analysis in batch grid preflight
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
-- **#715**: refactor: share origin offsets across pad-ring drawers
-- **#717**: refactor: route gen-compose through _run_klt in gen_cml_driver_core
-- **#719**: refactor: classify encoder STA resizes and retypes in one pass
 
 ## Approved (Awaiting Merge)
 
@@ -82,7 +75,6 @@ Issues carrying `loom:curated`.
 ## Proposed (Architect / Hermit)
 
 - **#608**: Build klt transcripts only when writing PVT logs *(hermit)* *(held)*
-- **#712**: Share origin-offset drawing across the pad-ring generators *(hermit)*
 
 ## Epics
 
@@ -96,11 +88,11 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 2 |
-| PRs awaiting review | 4 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 1 |
 | Curated | 7 |
-| Architect / Hermit proposals | 2 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->

@@ -15,6 +15,9 @@ selected.
 
 ### 2026-12-16
 
+- **PR #735**: chore(loom): resync installed Loom to v0.20.144
+- **PR #733**: refactor: land pad-ring VSS route on the substrate tap's drawn via
+- **Issue #732** (closed): Use the drawn substrate-tap landing for pad-ring routing
 - **PR #731**: docs: classify the pad-ring assembly's 74 deck-drift DRC findings
 - **Issue #729** (closed): layout: current gf180mcu deck reports 74 DRC violations on the committed pad_ring_assembly pair that its signed-off reports record as clean
 - **PR #728**: docs: add GDS reproducibility report with proven regeneration pins
