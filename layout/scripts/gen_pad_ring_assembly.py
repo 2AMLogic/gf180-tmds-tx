@@ -119,6 +119,7 @@ from gf180_layers import (  # shared layer table (issue #255)
     VIA2,
     _box,
     layer_cache,
+    make_drawers,
 )
 
 
@@ -179,11 +180,7 @@ def _draw_vdd_clamp(
     landing, for the caller to route down to the DVDD strap.
     """
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), ox + x0, oy + y0, ox + x1, oy + y1))
-
-    def label(spec, text, x, y):
-        top.shapes(L(spec)).insert(db.DText(text, db.DTrans(db.DPoint(ox + x, oy + y))))
+    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
 
     m = _draw_diode_clamp_array(top, L, ox, oy, PPLUS, n_fingers, bus_width)
     array_x1 = m["array_x1"]
