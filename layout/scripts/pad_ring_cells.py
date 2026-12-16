@@ -35,11 +35,6 @@ KLayout-free job (same convention as the two generators).
 
 from __future__ import annotations
 
-try:  # pragma: no cover -- exercised by whichever environment is present
-    import klayout.db as db
-except ModuleNotFoundError:  # pragma: no cover
-    db = None
-
 from gf180_layers import (
     COMP,
     CONTACT,
@@ -61,6 +56,7 @@ from gf180_layers import (
     VIA3,
     VIA4,
     _box,
+    make_drawers,
 )
 
 VIA_SIZE = 0.26  # via*.width.1 is a fixed 0.26 x 0.26um square at every level (klt >= 0.7)
@@ -208,12 +204,7 @@ def _draw_substrate_tap(top, L, ox: float, oy: float, net_name: str, via_half: f
     previously-committed cell in this repo.
     """
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), ox + x0, oy + y0, ox + x1, oy + y1))
-
-    def label(spec, text, x, y):
-        trans = db.DTrans(db.DPoint(ox + x, oy + y))
-        top.shapes(L(spec)).insert(db.DText(text, trans))
+    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
 
     # Same 1x1um Comp + 2-stacked-contact idiom the pre-#149 placeholder
     # cathode used (DRC-clean under the current deck) -- Pplus in place of
@@ -272,8 +263,7 @@ def _draw_diode_clamp_array(
     `bus_dy1`.
     """
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), ox + x0, oy + y0, ox + x1, oy + y1))
+    _, rect, _ = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
 
     rows = clamp_rows(n_fingers)
     array_x1 = _row_span(max(rows))
@@ -349,11 +339,7 @@ def _draw_production_pad(
     bus centre"); the fit study ignores it.
     """
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), ox + x0, oy + y0, ox + x1, oy + y1))
-
-    def label(spec, text, x, y):
-        top.shapes(L(spec)).insert(db.DText(text, db.DTrans(db.DPoint(ox + x, oy + y))))
+    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
 
     m = _draw_diode_clamp_array(top, L, ox, oy, NPLUS, n_fingers, bus_width)
     array_y1 = m["array_y1"]
