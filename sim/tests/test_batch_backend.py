@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import hashlib
 import io
 import json
 import stat
@@ -33,7 +34,9 @@ from _harness_fixtures import (  # noqa: E402
     LEGACY_SOURCES,
     NAMED_SOURCES,
     SHORT_TRAN_LINE,
+    counted_byte_reads,
     counted_sources_reads,
+    dut_testbench,
     fake_pdk,
     load_run_mc,
     make_point,
@@ -1304,6 +1307,144 @@ class GridPdkVersionTests(unittest.TestCase):
             self.assertIn("  pdk=gf180mcuD@unknown", body)
 
 
+class GridDutPreparationTests(unittest.TestCase):
+    """Issue #710: a batch grid reads and hashes the DUT once, after its
+    preflight and before any point's worker starts, and every body takes the
+    provenance comment and include rendered from that read -- alongside the
+    measurements rendering, parsed analyses, option lines and PDK version
+    the grid already shares. The grid used to read and hash the same DUT
+    file for every point it composed a body for: 90 reads of the post-layout
+    extracted DUT for the 90-point eye grid. Nothing caches the preparation
+    beyond the grid, so a later grid over the same ``Testbench`` observes an
+    edited DUT. ``compose_body`` and ``run_point`` called standalone, handed
+    no preparation, still read the current DUT themselves, and the preview
+    -- request JSON only -- never looks.
+
+    ``klt sim`` opens the included file by path on the fleet, so each result
+    carries the digest its body cited (``PointResult.dut_sha256``) whatever
+    the point's outcome, and the corner CLI refuses to record when the DUT
+    no longer hashes to it (``test_harness.CliDutDriftTests``).
+
+    No PDK, no klt: the DUT is a file in a temporary directory and the
+    submit is the stubbed canned ``pass`` report; each body the grid wrote
+    is compared with what standalone ``compose_body`` renders for the same
+    point.
+    """
+
+    def setUp(self):
+        self.tb, self.dut = dut_testbench(self)
+        self.points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
+
+    def standalone_bodies(self) -> dict[str, str]:
+        """Each point's body as standalone ``compose_body`` renders it: the
+        reference the grid's own bodies must reproduce, byte for byte."""
+        return {p.corner_id: batch_mod.compose_body(self.tb, fake_pdk(), p) for p in self.points}
+
+    def counted_grid_run(self, jobs: int) -> tuple[list, dict[str, str], list]:
+        """Submit the ``setUp`` grid; returns the results, the bodies
+        written and the DUT reads made."""
+        workdir = make_temp_dir(self) / "work"
+        with stubbed_submit(), counted_byte_reads(self.dut) as reads:
+            results = batch_mod.run_grid(
+                self.tb, fake_pdk(), self.points, workdir, jobs=jobs, klt="/fake/klt"
+            )
+        bodies = {
+            p.corner_id: (workdir / f"{p.corner_id}.body.spice").read_text() for p in self.points
+        }
+        return results, bodies, reads
+
+    def test_grid_reads_the_dut_once_and_each_body_matches_standalone_composition(self):
+        expected = self.standalone_bodies()
+        digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results, bodies, reads = self.counted_grid_run(jobs)
+                self.assertEqual(len(reads), 1)
+                self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+                self.assertEqual(bodies, expected)
+                self.assertEqual([r.dut_sha256 for r in results], [digest] * len(self.points))
+                for body in bodies.values():
+                    self.assertIn(f"* provenance: schematic  sha256 {digest}", body)
+                    self.assertIn(f'.include "{self.dut}"', body)
+
+    def test_every_result_carries_the_digest_its_body_cited_whatever_its_outcome(self):
+        """A point klt could not launch, a point whose report is missing and
+        a passing point all carry the digest the grid prepared."""
+        digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        workdir = make_temp_dir(self) / "work"
+        no_klt = batch_mod.run_point(
+            self.tb, fake_pdk(), self.points[0], workdir, klt="/nonexistent/bin/klt"
+        )
+        no_json = subprocess.CompletedProcess([], 4, stdout="", stderr="batch_no_capacity\n")
+        with mock.patch.object(batch_mod, "_exec_klt", return_value=(no_json, "transcript")):
+            silent = batch_mod.run_point(
+                self.tb, fake_pdk(), self.points[1], workdir, klt="/fake/klt"
+            )
+        with stubbed_submit():
+            passed = batch_mod.run_point(
+                self.tb, fake_pdk(), self.points[2], workdir, klt="/fake/klt"
+            )
+        self.assertEqual(
+            [r.status for r in (no_klt, silent, passed)], ["error", "error", "ok"]
+        )
+        self.assertEqual({r.dut_sha256 for r in (no_klt, silent, passed)}, {digest})
+        for result in (no_klt, silent, passed):
+            self.assertNotIn("dut_sha256", result.as_dict())
+
+    def test_standalone_point_and_composer_read_the_current_dut_themselves(self):
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with stubbed_submit(), counted_byte_reads(self.dut) as reads:
+            result = batch_mod.run_point(self.tb, fake_pdk(), point, workdir, klt="/fake/klt")
+            body = batch_mod.compose_body(self.tb, fake_pdk(), point)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(result.dut_sha256, hashlib.sha256(self.dut.read_bytes()).hexdigest())
+        self.assertEqual((workdir / f"{point.corner_id}.body.spice").read_text(), body)
+
+    def test_preview_needs_no_dut_read(self):
+        with counted_byte_reads(self.dut) as reads:
+            text = batch_mod.dry_run_text(self.tb, fake_pdk(), self.points)
+        self.assertEqual(reads, [])
+        self.assertEqual(text.count("# point "), len(self.points))
+        self.assertNotIn("provenance:", text)
+        self.assertNotIn(str(self.dut), text)
+
+    def test_a_testbench_without_a_dut_reads_nothing_and_cites_nothing(self):
+        self.tb = per_rate_testbench(self)
+        results, bodies, reads = self.counted_grid_run(jobs=2)
+        self.assertEqual(reads, [])
+        self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+        self.assertEqual([r.dut_sha256 for r in results], [""] * len(self.points))
+        self.assertEqual(bodies, self.standalone_bodies())
+        for body in bodies.values():
+            self.assertNotIn("provenance:", body)
+
+    def test_empty_grid_reads_no_dut(self):
+        with stubbed_submit(), counted_byte_reads(self.dut) as reads:
+            results = batch_mod.run_grid(
+                self.tb, fake_pdk(), [], make_temp_dir(self) / "work", jobs=2, klt="/fake/klt"
+            )
+        self.assertEqual(results, [])
+        self.assertEqual(reads, [])
+
+    def test_later_grid_observes_changed_dut_bytes(self):
+        original = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        _, first, reads = self.counted_grid_run(jobs=2)
+        self.assertEqual(len(reads), 1)
+        self.dut.write_text(".subckt dut_under_test\n* edited\n.ends\n")
+        results, second, reads = self.counted_grid_run(jobs=2)
+        # Read again for the new grid, which now cites the edited bytes.
+        self.assertEqual(len(reads), 1)
+        edited = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        self.assertNotEqual(edited, original)
+        self.assertEqual(second, self.standalone_bodies())
+        for body in second.values():
+            self.assertIn(f"* provenance: schematic  sha256 {edited}", body)
+        self.assertEqual({r.dut_sha256 for r in results}, {edited})
+        self.assertNotEqual(second, first)
+
+
 def _deck_shared_lines(deck: str) -> list[str]:
     """The directives of a full local deck that the batch body must also carry.
 
@@ -1690,6 +1831,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         seen_measurements = []
         seen_analyses = []
         seen_versions = []
+        seen_duts = []
 
         def on_result(result):
             callbacks.append(result)
@@ -1698,12 +1840,14 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
 
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
-            stage_model_inputs=False, measurements=None, analysis=None, pdk_version=None, options=None,
+            stage_model_inputs=False, measurements=None, analysis=None, pdk_version=None,
+            options=None, dut=None,
         ):
             seen_calls.append((point.corner_id, timeout_s, log_dir, klt, stage_model_inputs))
             seen_measurements.append(measurements)
             seen_analyses.append(analysis)
             seen_versions.append(pdk_version)
+            seen_duts.append(dut)
             if point.corner_id == self.points[0].corner_id:
                 self.assertTrue(second_reported.wait(timeout=10))
                 return runner_mod.PointResult(point=point, status="ok")
@@ -1751,6 +1895,11 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
             self.assertIs(analysis, seen_analyses[0])
         # Both points take the grid's one reading of the PDK version.
         self.assertEqual(seen_versions, ["unknown"] * len(self.points))
+        # ... and the grid's one preparation of the DUT comment and include
+        # (issue #710): the same frozen object, not a read per point.
+        self.assertEqual(len(seen_duts), len(self.points))
+        for dut in seen_duts[1:]:
+            self.assertIs(dut, seen_duts[0])
 
     def test_worker_cap_and_serial_modes_preserve_batch_contract(self):
         seen_jobs = []
@@ -1762,7 +1911,8 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
 
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
-            stage_model_inputs=False, measurements=None, analysis=None, pdk_version=None, options=None,
+            stage_model_inputs=False, measurements=None, analysis=None, pdk_version=None,
+            options=None, dut=None,
         ):
             return runner_mod.PointResult(point=point, status="ok")
 

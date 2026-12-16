@@ -65,6 +65,17 @@ finger without depending on a host ``~/.spiceinit`` -- the same startup the
 batch and PEX request builders already ship as ``options.ngspice_init``.
 See ``_ensure_local_startup`` for why the file must exist before ngspice
 opens the deck (and why the deck's own ``.control`` block is too late).
+
+A seventh adaptation, added for issue #710: both ``run_grid`` backends read
+and hash the DUT once per nonempty grid and hand every point the provenance
+comment and include rendered from that read (``_prepare_dut``), as they
+already hand it the option lines and the PDK version. The grid used to read
+and hash the same DUT file for every point -- 90 reads of a post-layout
+extracted DUT for the 90-point eye grid. Standalone decks, bodies and points
+still render their own. The simulators open the included file by path, so
+every result carries the digest its deck cited (``PointResult.dut_sha256``)
+and a publication refuses to record when the DUT no longer hashes to it
+(``report.dut_digest_drift``).
 """
 
 from __future__ import annotations
@@ -283,16 +294,51 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
     return PreparedOptions(tuple(lines), keep_progress_trace)
 
 
+@dataclass(frozen=True)
+class PreparedDut:
+    """The DUT provenance comment and include every point of a grid shares,
+    with the digest they cite: ``lines`` is what the composers emit above the
+    testbench include and ``sha256`` the digest the comment names -- both
+    empty (``()`` and ``""``) for a testbench with no DUT. Frozen and made
+    of a tuple: the workers that share one preparation cannot mutate it."""
+
+    lines: tuple[str, ...]
+    sha256: str
+
+
+def _prepare_dut(tb: Testbench) -> PreparedDut:
+    """Read and hash the DUT once and render its comment and include from
+    that digest.
+
+    ``run_grid`` (both backends) calls this once per nonempty grid, before
+    any point's worker starts, and shares the result across its points
+    (issue #710), the way it shares the option lines and the PDK version.
+    Nothing caches it beyond the grid, so a later grid reads the current
+    DUT again. ``sha256`` is the digest the simulators are expected to have
+    opened: they read the included file by path, so a publication compares
+    it with its own capture of the DUT (``report.dut_digest_drift``).
+    """
+    if tb.dut is None:
+        return PreparedDut((), "")
+    digest = tb.dut_sha256
+    return PreparedDut(
+        (
+            f"* provenance: {tb.dut_provenance_class}  sha256 {digest}",
+            f'.include "{tb.dut}"',
+        ),
+        digest,
+    )
+
+
 def _dut_lines(tb: Testbench) -> list[str]:
     """The DUT provenance comment and include -- empty when there is no DUT
     (a testbench that instantiates its devices inline).
+
+    The standalone rendering ``compose_deck`` and ``batch.compose_body``
+    fall back to when they are handed no preparation; a grid's points take
+    the lines ``_prepare_dut`` rendered once for them instead.
     """
-    if tb.dut is None:
-        return []
-    return [
-        f"* provenance: {tb.dut_provenance_class}  sha256 {tb.dut_sha256}",
-        f'.include "{tb.dut}"',
-    ]
+    return list(_prepare_dut(tb).lines)
 
 
 def _testbench_include_lines(tb: Testbench) -> list[str]:
@@ -418,20 +464,22 @@ def compose_deck(
     commands: ControlCommands | None = None,
     pdk_version: str | None = None,
     options: PreparedOptions | None = None,
+    dut: PreparedDut | None = None,
 ) -> str:
     """Build the complete, self-contained ngspice deck for one PVT point.
 
     The directives this shares with the batch backend's ``compose_body`` come
     from the helpers above, not from a second copy -- see their comment.
 
-    A standalone deck derives its control commands and options from the
-    testbench and reads the current PDK version for its annotation. Grid
-    callers supply all three values.
+    A standalone deck derives its control commands, options and DUT lines
+    from the testbench and reads the current PDK version for its annotation.
+    Grid callers supply all four values.
     """
     if commands is None:
         commands = _control_commands(tb)
     if options is None:
         options = _prepare_options(tb)
+    dut_lines = _dut_lines(tb) if dut is None else dut.lines
     if pdk_version is None:
         pdk_version = pdk.version
     lines: list[str] = [
@@ -457,7 +505,6 @@ def compose_deck(
     ]
     lines += options.lines
 
-    dut_lines = _dut_lines(tb)
     if dut_lines:
         lines += [
             "",
@@ -516,6 +563,15 @@ class PointResult:
     # ran the submitted model closure, False = it ran its own image PDK, None =
     # unknown (receipt omits it). Always None for a local run.
     models_staged: bool | None = None
+    # The DUT digest this point's deck (local) or body (batch) cited in its
+    # provenance comment -- "" for a testbench with no DUT. Both ``run_point``
+    # backends stamp it from the DUT preparation their grid shared (issue
+    # #710), and a publication compares it with its own capture of the DUT
+    # (``report.dut_digest_drift``): the simulators open the included file
+    # by path, so a digest that no longer matches names a run whose decks
+    # do not describe the bytes that were simulated. Not written into the
+    # record -- the testbench provenance carries the DUT digest once.
+    dut_sha256: str = ""
 
     def as_dict(self) -> dict:
         record = self.point.as_dict()
@@ -567,6 +623,7 @@ def run_point(
     commands: ControlCommands | None = None,
     pdk_version: str | None = None,
     options: PreparedOptions | None = None,
+    dut: PreparedDut | None = None,
 ) -> PointResult:
     """Simulate one PVT point. Never raises for simulation failure.
 
@@ -582,8 +639,9 @@ def run_point(
     ``"reftrace=1"`` keeps it) -- the deck's measurements, exit status and
     error extraction are all taken from the unfiltered text.
 
-    Grid callers supply the control commands, options and PDK version.
-    A standalone point prepares its own options for both the deck and the log.
+    Grid callers supply the control commands, options, PDK version and DUT
+    lines. A standalone point prepares its own. The result's ``dut_sha256``
+    is the digest the deck cited, whatever the point's outcome.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     log_dir = workdir if log_dir is None else log_dir
@@ -592,7 +650,11 @@ def run_point(
     log_path = log_dir / f"{point.corner_id}.log"
     if options is None:
         options = _prepare_options(tb)
-    deck_path.write_text(compose_deck(tb, pdk, point, commands, pdk_version, options=options))
+    if dut is None:
+        dut = _prepare_dut(tb)
+    deck_path.write_text(
+        compose_deck(tb, pdk, point, commands, pdk_version, options=options, dut=dut)
+    )
 
     started = time.monotonic()
     try:
@@ -618,6 +680,7 @@ def run_point(
             deck=deck_path.name,
             log=log_path.name,
             message=f"ngspice timed out after {timeout_s}s",
+            dut_sha256=dut.sha256,
         )
     elapsed = time.monotonic() - started
     log_path.write_text(filter_progress_trace(output, keep=options.keep_progress_trace))
@@ -641,6 +704,7 @@ def run_point(
         deck=deck_path.name,
         log=log_path.name,
         message=message,
+        dut_sha256=dut.sha256,
     )
 
 
@@ -707,18 +771,20 @@ def run_grid(
     Seeds the local work directory's ``.spiceinit`` before any point
     launches, then delegates ordered worker collection and per-worker
     ``on_result`` delivery to :func:`_run_grid_points`. Each point shares
-    the grid's prepared control commands, option lines, trace setting and
-    PDK version.
+    the grid's prepared control commands, option lines, trace setting, PDK
+    version and DUT lines -- the DUT is read and hashed once here, before
+    any worker starts (issue #710).
     """
     _ensure_local_startup(workdir)
     commands = _control_commands(tb) if points else None
     options = _prepare_options(tb) if points else None
+    dut = _prepare_dut(tb) if points else None
     pdk_version = pdk.version if points else None
     return _run_grid_points(
         points,
         lambda point: run_point(
             tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir,
-            commands=commands, pdk_version=pdk_version, options=options,
+            commands=commands, pdk_version=pdk_version, options=options, dut=dut,
         ),
         jobs=jobs,
         on_result=on_result,
