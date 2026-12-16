@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-16
 
+- **PR #711**: perf: prepare the DUT provenance lines once per PVT grid
+- **Issue #710** (closed): Prepare the DUT provenance lines once per PVT grid
 - **PR #548**: chore(loom): resync installed Loom to v0.20.136
 
 ### 2026-12-15
