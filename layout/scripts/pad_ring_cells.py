@@ -190,7 +190,9 @@ def _draw_ring_strap(
         x += STRAP_STITCH_PITCH_UM
 
 
-def _draw_substrate_tap(top, L, ox: float, oy: float, net_name: str, via_half: float = VIA_HALF) -> None:
+def _draw_substrate_tap(
+    top, L, ox: float, oy: float, net_name: str, via_half: float = VIA_HALF
+) -> dict[str, float]:
     """Draw an explicit substrate tap: Pplus-covered Comp *outside* every
     Nwell (these tiles draw no Nwell at the tap), contacted and strapped
     straight up through Metal1/Metal2 into the caller's already-drawn Metal3
@@ -202,6 +204,12 @@ def _draw_substrate_tap(top, L, ox: float, oy: float, net_name: str, via_half: f
     Metal2->Metal3 via2 landing below) -- DR-0011's "substrate tap ...
     required on a real net" requirement, not yet exercised by any
     previously-committed cell in this repo.
+
+    Returns the absolute (x, y) centre of the Via1/Via2 stack it drew, for a
+    caller routing into the tap to land on: a via drawn there coincides with
+    the tap's own cut, while one 0.25um away would merge with it into a 0.26
+    x 0.51um rectangle that via*.width.1's fixed square size rejects. The fit
+    study ignores it.
     """
 
     _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
@@ -235,6 +243,7 @@ def _draw_substrate_tap(top, L, ox: float, oy: float, net_name: str, via_half: f
     vcx, vcy = cx, (sy0 + sy1) / 2
     rect(VIA1, vcx - via_half, vcy - via_half, vcx + via_half, vcy + via_half)
     rect(VIA2, vcx - via_half, vcy - via_half, vcx + via_half, vcy + via_half)
+    return {"x": ox + vcx, "y": oy + vcy}
 
 
 def _draw_diode_clamp_array(

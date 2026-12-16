@@ -29,9 +29,11 @@ rather than copy (issues #242/#262/#350/#445).
 
 from __future__ import annotations
 
+import collections
 import json
 import re
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -40,6 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "layout" / "scripts"))
 
 import gen_pad_ring_assembly as gen  # noqa: E402
+import gf180_layers as layers  # noqa: E402
 import pad_pitch_fit_study as study  # noqa: E402
 import pad_ring_cells as cells  # noqa: E402
 
@@ -47,6 +50,57 @@ HBM_WINDOW_FINGERS = (111, 222, 334)
 
 LAYOUT = REPO_ROOT / "layout"
 CELL = "gf180_tmds_pad_ring_assembly"
+
+
+class _FakeDb:
+    """Just enough of `klayout.db` for `make_drawers`: a box keeps its corners
+    in database units and a text its position, as KLayout's own do. The
+    drawing helpers reach KLayout only through `gf180_layers.db`, so patching
+    that name runs them in CI's KLayout-free job."""
+
+    class DPoint:
+        def __init__(self, x, y):
+            self.x, self.y = x, y
+
+        def to_itype(self, dbu):
+            return _FakeDb.DPoint(round(self.x / dbu), round(self.y / dbu))
+
+    class Box:
+        def __init__(self, p0, p1):
+            self.left, self.bottom = p0.x, p0.y
+            self.right, self.top = p1.x, p1.y
+
+    class DTrans:
+        def __init__(self, point):
+            self.point = point
+
+    class DText:
+        def __init__(self, text, trans):
+            self.text, self.trans = text, trans
+
+
+class _StandInCell:
+    """The slice of a KLayout cell the drawers touch -- `layout()` and
+    `shapes(layer).insert(shape)` -- keeping every inserted shape per layer,
+    in insertion order."""
+
+    def __init__(self):
+        self.inserted = collections.defaultdict(list)
+        self._layout = types.SimpleNamespace(dbu=layers.DBU)
+
+    def layout(self):
+        return self._layout
+
+    def shapes(self, layer):
+        return types.SimpleNamespace(insert=self.inserted[layer].append)
+
+
+def _corners(box):
+    return box.left, box.bottom, box.right, box.top
+
+
+def _centre(box):
+    return (box.left + box.right) / 2 * layers.DBU, (box.bottom + box.top) / 2 * layers.DBU
 
 
 def _d_cards(path: Path) -> dict[str, tuple[str, str, str, dict[str, str]]]:
@@ -184,6 +238,44 @@ class SharedClampArrayTest(unittest.TestCase):
                     places=3,
                     msg=f"{n} fingers, {w} um bus",
                 )
+
+
+class SubstrateTapLandingTest(unittest.TestCase):
+    """Issue #732: `_draw_substrate_tap` returns the absolute centre of the
+    Via1/Via2 stack it drew, and the assembly lands the driver's VSS route on
+    that returned point instead of re-deriving it from a second copy of the
+    tap's offsets. The two must coincide exactly: two 0.26um cuts 0.25um
+    apart merge into one 0.26 x 0.51um via, which via1.width.1's fixed square
+    size rejects -- a tap-landing change that reached only one of two copies
+    would otherwise surface as a DRC failure at signoff, not here."""
+
+    def _draw_tap(self, ox, oy, via_half=cells.VIA_HALF):
+        cell = _StandInCell()
+        with mock.patch.object(layers, "db", _FakeDb):
+            landing = cells._draw_substrate_tap(cell, lambda spec: spec, ox, oy, "VSS", via_half)
+        return landing, cell
+
+    def test_returns_the_absolute_centre_of_the_via_stack_it_drew(self):
+        for ox, oy, via_half in ((349.5, 2.0, cells.VIA_HALF), (10.37, 7.91, 0.15)):
+            with self.subTest(origin=(ox, oy), via_half=via_half):
+                landing, cell = self._draw_tap(ox, oy, via_half)
+                self.assertIsInstance(landing, dict, "_draw_substrate_tap returned no landing point")
+                for spec in (cells.VIA1, cells.VIA2, cells.METAL2):
+                    cx, cy = _centre(cell.inserted[spec][-1])
+                    self.assertAlmostEqual(cx, landing["x"], msg=spec)
+                    self.assertAlmostEqual(cy, landing["y"], msg=spec)
+                (via1,) = cell.inserted[cells.VIA1]
+                self.assertAlmostEqual((via1.right - via1.left) * layers.DBU, 2 * via_half)
+
+    def test_via_stack_landed_on_the_returned_point_reproduces_the_tap_s_own_cut(self):
+        cell = _StandInCell()
+        with mock.patch.object(layers, "db", _FakeDb):
+            landing = cells._draw_substrate_tap(cell, lambda spec: spec, 349.5, 2.0, "VSS")
+            gen._land_via_stack(cell, lambda spec: spec, landing["x"], landing["y"])
+        # Identical database-unit boxes: KLayout merges the two into the one
+        # 0.26um square the tap drew, never into a 0.26 x 0.51um cut.
+        tap_cut, landed_cut = (_corners(s) for s in cell.inserted[cells.VIA1])
+        self.assertEqual(landed_cut, tap_cut)
 
 
 class HardErrorGuardTest(unittest.TestCase):
