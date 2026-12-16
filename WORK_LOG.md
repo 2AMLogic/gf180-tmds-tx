@@ -15,6 +15,15 @@ selected.
 
 ### 2026-12-16
 
+- **PR #728**: docs: add GDS reproducibility report with proven regeneration pins
+- **PR #727**: fix: claim encoder flow evidence records by exclusive create
+- **PR #726**: refactor: share one digest-and-text reader across the harness
+- **PR #715**: refactor: share origin offsets across pad-ring drawers
+- **Issue #720** (closed): layout: committed cml_driver_core GDS pair is not reproducible from its generator with the current klt
+- **Issue #724** (closed): Reuse exclusive creation for append-only encoder flow records
+- **Issue #723** (closed): Share the evidence file reader for manifest and SPICE digests
+- **Issue #712** (closed): Share origin-offset drawing across the pad-ring generators
+
 - **Issue #718** (closed): Reuse the parsed default analysis in batch grid preflight
 - **PR #722**: perf: reuse the parsed default analysis in batch grid preflight
 - **Issue #713** (closed): Classify encoder STA cell-type changes in one pass
