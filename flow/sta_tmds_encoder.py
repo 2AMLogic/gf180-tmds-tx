@@ -245,22 +245,24 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
             f"(e.g. {missing[:5]}) -- the DEF does not realize this netlist; "
             "re-run flow/pnr_tmds_encoder.py before running STA"
         )
-    retyped = sorted(
-        n
-        for n, cell in instances.items()
-        if cell_function(components[n][0]) != cell_function(cell)
-    )
+    retyped = []
+    resized = []
+    for name, cell in instances.items():
+        def_cell = components[name][0]
+        if def_cell == cell:
+            continue
+        if cell_function(def_cell) == cell_function(cell):
+            resized.append(f"{name}: {cell} -> {def_cell}")
+        else:
+            retyped.append(name)
+    retyped.sort()
+    resized.sort()
     if retyped:
         raise StaError(
             f"{len(retyped)} instance(s) have a different cell *function* in the DEF than "
             f"in the netlist (e.g. {[f'{n}: {instances[n]} -> {components[n][0]}' for n in retyped[:5]]}) "
             "-- netlist and layout are out of sync"
         )
-    resized = sorted(
-        f"{n}: {cell} -> {components[n][0]}"
-        for n, cell in instances.items()
-        if components[n][0] != cell
-    )
     extra = sorted(set(components) - set(instances))
     physical_only = 0
     timing_inserted = 0
