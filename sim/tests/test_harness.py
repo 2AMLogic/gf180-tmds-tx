@@ -46,6 +46,7 @@ from _harness_fixtures import (  # noqa: E402
     dut_testbench,
     fake_pdk,
     init_git_repo,
+    load_run_mc,
     load_testbench,
     make_point,
     make_temp_dir,
@@ -58,6 +59,7 @@ from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_lint as lint_mod  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
+from harness import pdk as pdk_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -1020,6 +1022,109 @@ class CliDutDriftTests(unittest.TestCase):
             ),
             [],
         )
+
+
+class PdkConfigRefusalTests(unittest.TestCase):
+    """Issue #745: a PDK config file that cannot be read or is not JSON is
+    the harness's environment refusal on every ``find_pdk`` path outside
+    the Spot campaign, never a traceback.
+
+    The resolver names that failure ``PdkConfigError`` (#738) and the Spot
+    campaign maps it to exit 3, but the corner CLI and the mismatch sweep
+    caught ``PdkNotFound`` alone -- so a typo in the hand-edited,
+    git-ignored ``sim/pdk.local.json`` escaped ``main()`` as exit 1 and a
+    traceback. The resolver's ``SIM_DIR`` is pointed at a temporary ``sim``
+    directory holding a malformed ``pdk.local.json``; ngspice is stubbed
+    healthy, so the config error alone must produce exit 3, name the file
+    and the parser error, and nothing else."""
+
+    PDK_ENV = ("GF180_PDK_PATH", "PDK_ROOT", "PDK")
+
+    def setUp(self):
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in self.PDK_ENV:
+            os.environ.pop(name, None)
+        self.sim_dir = make_temp_dir(self) / "sim"
+        self.sim_dir.mkdir()
+        self.bad_config = self.sim_dir / pdk_mod.LOCAL_CONFIG
+        self.bad_config.write_text("{")
+        sim_dir = mock.patch.object(pdk_mod, "SIM_DIR", self.sim_dir)
+        sim_dir.start()
+        self.addCleanup(sim_dir.stop)
+        #: What the resolver says: the file, then the parser's message.
+        self.diagnostic = f"{self.bad_config} is not valid JSON: "
+
+    def _main(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli_mod.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_print_env_refuses_a_malformed_local_config_by_name(self):
+        code, out, err = self._main(["--print-env"])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err)
+        self.assertTrue(err.startswith(f"# gf180mcu PDK not found\n# {self.diagnostic}"), err)
+        self.assertEqual(err.count("\n"), 2, err)
+        self.assertEqual(out, "")
+
+    def test_check_env_refuses_a_malformed_local_config_by_name(self):
+        with mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"):
+            code, out, err = self._main(["--check-env"])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, out)
+        self.assertIn(f"PDK     : MISSING\n{self.diagnostic}", out)
+        self.assertEqual(err, "")
+
+    def test_run_refuses_a_malformed_local_config_by_name(self):
+        """The lookup comes first: no ngspice probe, no grid, on either backend."""
+        exp, _bench, _manifest = _experiment(self, name="exp")
+        with (
+            mock.patch.object(runner_mod, "ngspice_version") as ngspice,
+            mock.patch.object(runner_mod, "run_grid") as grid,
+            mock.patch.object(batch_mod, "run_grid") as batch_grid,
+        ):
+            code, out, err = self._main([str(exp)])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err)
+        self.assertTrue(err.startswith(f"error: {self.diagnostic}"), err)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertEqual(out, "")
+        ngspice.assert_not_called()
+        grid.assert_not_called()
+        batch_grid.assert_not_called()
+
+    def test_run_mc_refuses_a_malformed_local_config_by_name(self):
+        run_mc = load_run_mc("cml_driver_mismatch_run_mc_pdk_config")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = run_mc.main(["--n-samples", "2", "--no-write"])
+        self.assertEqual(code, 3, err.getvalue())
+        self.assertTrue(err.getvalue().startswith(self.diagnostic), err.getvalue())
+        self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+
+    def test_print_env_run_as_a_script_emits_no_traceback(self):
+        """The way ``sim/run_corners.py`` runs it -- ``raise SystemExit(main())``
+        -- with the resolver's config directory redirected, the one hook a
+        real invocation has no flag for."""
+        script = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from harness import cli, pdk\n"
+            "pdk.SIM_DIR = Path(sys.argv[2])\n"
+            "sys.exit(cli.main(sys.argv[3:]))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(SIM_DIR), str(self.sim_dir), "--print-env"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, cli_mod.EXIT_ENVIRONMENT, proc.stderr)
+        self.assertIn(f"# {self.diagnostic}", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(proc.stdout, "")
 
 
 class GitProvenanceTests(unittest.TestCase):

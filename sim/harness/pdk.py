@@ -230,7 +230,8 @@ def find_pdk(variant: str | None = None) -> Pdk:
 
     ``variant`` wins over ``PDK``, then the config files' ``variant``, then
     :data:`DEFAULT_VARIANT`; the search roots come from ``sim/pdk.json``
-    with ``sim/pdk.local.json`` overlaid.
+    with ``sim/pdk.local.json`` overlaid. A config file that cannot be read
+    or is not JSON raises :class:`PdkConfigError`.
     """
     config = _merge_local(_read_config(SIM_DIR / COMMITTED_CONFIG), SIM_DIR)
     variant = variant or os.environ.get("PDK") or config.get("variant") or DEFAULT_VARIANT
