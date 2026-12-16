@@ -15,6 +15,12 @@ selected.
 
 ### 2026-12-16
 
+- **Issue #718** (closed): Reuse the parsed default analysis in batch grid preflight
+- **PR #722**: perf: reuse the parsed default analysis in batch grid preflight
+- **Issue #713** (closed): Classify encoder STA cell-type changes in one pass
+- **PR #719**: refactor: classify encoder STA resizes and retypes in one pass
+- **Issue #714** (closed): Route gen_cml_driver_core's gen-compose call through its own _run_klt helper
+- **PR #717**: refactor: route gen-compose through _run_klt in gen_cml_driver_core
 - **PR #711**: perf: prepare the DUT provenance lines once per PVT grid
 - **Issue #710** (closed): Prepare the DUT provenance lines once per PVT grid
 - **PR #548**: chore(loom): resync installed Loom to v0.20.136
