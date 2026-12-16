@@ -25,7 +25,10 @@ points differ in ``netlist`` alone while each still names its own
 supply-specific body and carries its rate's analysis. And the option block
 (issue #694): prepared once per bench -- the shared option builder's lines
 with the manifest's own ``reltol`` filtered out -- and handed to every
-point's body renderer, which reads no options itself.
+point's body renderer, which reads no options itself. And the DUT adapter
+block (issue #739): prepared once per generation, after the DUT header is
+validated, and handed to every point's body renderer, which renders no
+wrapper itself -- one shared-renderer call per ``generate_all``.
 
 Also pins the translator's dependency handling (issue #591): the round-based
 ``expr`` emission order, an unknown reference and a dependency cycle refused
@@ -84,6 +87,12 @@ _BAKED_POINT_RE = re.compile(
     r"^\* baked point  : vdd_val=([\d.]+) V  rate_val=([\d.]+) Mbps/lane",
     re.MULTILINE,
 )
+
+
+def _wrapper_lines() -> tuple[str, ...]:
+    """The DUT adapter block as ``generate_all`` prepares it, for renderer
+    callers that do not exercise the wrapper."""
+    return tuple(gen._wrapper_block())
 
 
 class EmissionOrderTests(unittest.TestCase):
@@ -654,6 +663,7 @@ class FragmentReadTests(unittest.TestCase):
             "unit-stem",
             "X1 in out 0 0 nch W=1 L=0.15\n\n\n",
             (".options noinit",),
+            _wrapper_lines(),
         )
         marker = (
             f"* ---- {tb.name} netlist fragment, inlined verbatim --------------"
@@ -773,6 +783,7 @@ class CornerResolutionTests(unittest.TestCase):
                 "unit-stem",
                 "X1 in out 0 0 nch W=1 L=0.15\n",
                 (".options noinit",),
+                _wrapper_lines(),
             )
         self.assertEqual(_header_corner_count(body), 2)
 
@@ -917,6 +928,7 @@ class OptionPreparationTests(unittest.TestCase):
                 "unit-stem",
                 "X1 in out 0 0 nch W=1 L=0.15\n",
                 given,
+                _wrapper_lines(),
             )
         self.assertEqual(
             _emitted_options(body), [*given, f".options reltol={gen.PEX_RELTOL}"]
@@ -950,6 +962,98 @@ class OptionPreparationTests(unittest.TestCase):
         for body, request in pairs:
             with self.subTest(body=request["netlist"]):
                 self.assertEqual(_emitted_options(body), expected)
+
+
+class WrapperPreparationTests(unittest.TestCase):
+    """Issue #739: the shared DUT adapter block is prepared once per
+    generation -- after the DUT header's pin order is validated -- and that
+    one tuple is handed to every supply/rate point's body renderer.
+
+    The renderer used to build the block at every point, handing the DUT's
+    relative path to a helper that never read it: 12 shared-renderer calls
+    across ``generate_all`` for one fixed block, each body repeating the
+    same comments and four cards. ``generate_all`` now prepares the block
+    once, beside the include spelling, and the renderer renders no wrapper
+    itself. The shared renderer, the block, the relative path on the body's
+    DUT include and the per-body structural checks are unchanged; the
+    standalone extracted DUT still renders its own block from its own pin
+    sequence.
+    """
+
+    EYE = "cml-driver-eye"
+
+    def test_shared_renderer_called_once_per_generation(self):
+        """One ``wrapper_cards`` call per ``generate_all``, on the fixed
+        seven-pin order, for all 24 files."""
+        with mock.patch.object(
+            gen, "wrapper_cards", wraps=gen.wrapper_cards
+        ) as spy:
+            files = gen.generate_all()
+        self.assertEqual(len(files), 24)
+        self.assertEqual(spy.call_count, 1)
+        self.assertEqual(list(spy.call_args.args[0]), gen.EXPECTED_PINS)
+
+    def test_block_prepared_after_the_dut_header_is_validated(self):
+        """A DUT header whose pin order is a same-count permutation fails
+        generation before the adapter is rendered."""
+        permuted = ["INN", "IBIAS", "INP", "OUTN", "OUTP", "VDD", "VSS"]
+        bad = make_temp_dir(self) / "bad_dut.spice"
+        bad.write_text(f".subckt {gen.DUT_SUBCKT} {' '.join(permuted)}\n.ends\n")
+        with mock.patch.object(
+            gen, "DUT_FILE", bad
+        ), mock.patch.object(
+            gen,
+            "wrapper_cards",
+            side_effect=AssertionError("adapter rendered for an invalid DUT header"),
+        ), self.assertRaises(SystemExit) as ctx:
+            gen.generate_all()
+        self.assertIn(
+            f".SUBCKT pins {permuted} != expected {gen.EXPECTED_PINS}",
+            str(ctx.exception),
+        )
+
+    def test_every_body_carries_the_prepared_block_once(self):
+        """All 12 bodies carry the one block -- the comments, then the shared
+        renderer's four cards -- exactly once, right after the DUT include,
+        and are the committed bodies byte for byte."""
+        block = gen._wrapper_block()
+        files = gen.generate_all()
+        bodies = {path: text for path, text in files.items() if path.suffix == ".spice"}
+        self.assertEqual(len(bodies), 12)
+        for path, text in bodies.items():
+            with self.subTest(body=path.name):
+                lines = text.splitlines()
+                starts = [i for i, line in enumerate(lines) if line == block[0]]
+                self.assertEqual(len(starts), 1)
+                self.assertTrue(lines[starts[0] - 1].startswith(".include"))
+                self.assertEqual(lines[starts[0] : starts[0] + len(block)], block)
+                self.assertEqual(path.read_text(), text)
+
+    def test_renderer_emits_the_wrapper_lines_it_is_given(self):
+        """The renderer renders no wrapper itself: the lines its caller
+        prepared follow the single DUT include, in that order."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        given = ("* wrapper sentinel", ".subckt sentinel a b", ".ends")
+        refused = AssertionError("renderer rendered the wrapper")
+        with mock.patch.object(
+            gen, "_wrapper_block", side_effect=refused
+        ), mock.patch.object(
+            gen, "wrapper_cards", side_effect=refused
+        ):
+            body = gen._compose_body(
+                tb,
+                tb.nominal_supply_v,
+                tb.rates_mbps[0],
+                gen.resolve_corners(list(tb.corners)),
+                "gf180_tmds_pad_ring_assembly.spice",
+                "unit-stem",
+                "X1 in out 0 0 nch W=1 L=0.15\n",
+                (".options noinit",),
+                given,
+            )
+        lines = body.splitlines()
+        include = lines.index('.include "gf180_tmds_pad_ring_assembly.spice"')
+        self.assertEqual(lines[include + 1 : include + 1 + len(given)], list(given))
 
 
 class FixedPathResolutionTests(unittest.TestCase):
@@ -991,30 +1095,19 @@ class FixedPathResolutionTests(unittest.TestCase):
         single DUT include is missing, wrong or duplicated."""
         real_compose = gen._compose_body
 
-        def without_include(
-            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
-        ):
-            body = real_compose(
-                tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
-            )
+        def without_include(*args):
+            body = real_compose(*args)
             kept = [
                 line for line in body.splitlines() if not gen._INCLUDE_RE.match(line)
             ]
             return "\n".join(kept) + "\n"
 
-        def wrong_include(
-            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
-        ):
-            return real_compose(
-                tb, vdd, rate, corners, "elsewhere.spice", stem, fragment, option_lines
-            )
+        def wrong_include(*args):
+            tb, vdd, rate, corners, _dut_rel, *rest = args
+            return real_compose(tb, vdd, rate, corners, "elsewhere.spice", *rest)
 
-        def extra_include(
-            tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
-        ):
-            return real_compose(
-                tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
-            ) + '.include "elsewhere.spice"\n'
+        def extra_include(*args):
+            return real_compose(*args) + '.include "elsewhere.spice"\n'
 
         faults = (
             ("missing", without_include, "0 .include/.inc lines"),
@@ -1088,7 +1181,7 @@ class VddRailSourceTests(unittest.TestCase):
         renderer's four cards in the fixed seven-pin order, under comments
         only -- so a wrapper change lands once, for this generator and the
         standalone DUT alike."""
-        block = gen._wrapper_block("gf180_tmds_pad_ring_assembly.spice")
+        block = gen._wrapper_block()
         cards = wrapper_cards(gen.EXPECTED_PINS)
         self.assertEqual(block[-len(cards):], cards)
         self.assertTrue(all(line.startswith("*") for line in block[: -len(cards)]))
