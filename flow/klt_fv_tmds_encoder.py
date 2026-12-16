@@ -45,7 +45,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 import gate_level_sim_tmds_encoder as gl  # noqa: E402
-from sim.harness.pdk import PdkNotFound, find_pdk  # noqa: E402
+from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 FLOW_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "klt"
@@ -109,7 +109,7 @@ def main() -> int:
     if args.only in (None, "sdf"):
         try:
             request = sdf_request()
-        except PdkNotFound as exc:
+        except (PdkConfigError, PdkNotFound) as exc:
             print(str(exc), file=sys.stderr)
             return 3
         env = dict(os.environ, TMDS_SIM_CLOCK_PERIOD_NS=str(gl.CLOCK_PERIOD_NS))

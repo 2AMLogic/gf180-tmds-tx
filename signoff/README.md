@@ -30,7 +30,7 @@ As of this commit the grade is **18/22 T1 items met** (per-partition rows,
 | #8 characterization report — analog + digital | the hand-rolled `kind: "generic"` wrapper over `measurements/characterization.md`, its `content_hash` pinned in both the manifest and the envelope |
 | #11 power delivery — analog | **`met`** (issue #210, after #207's `unmet` / `supply_not_continuous`). `11.analog` = `layout/erc_reports/gf180_tmds_pad_ring_assembly.erc.json` + the item-4 LVS report, both pinned to the assembly GDS hash. The DVDD ring strap now carries a `VDD` label at two Nwell taps and is tied to real devices (a `diode_pd2nw_06v0` VDD-side clamp per output pad); the ERC report has zero findings, `VDD` and `VSS` each one island, and both `nwell_vdd_tap` and `substrate_vss_tap` checked (none skipped); the LVS reference carries `VDD` and the report pairs it in `net_correspondence`. `VDD` stayed declared throughout — it was neither omitted nor relabelled to turn the row green; the row moved because the geometry and the reference now carry the supply. The ERC reports were produced by a newer `klt` than the pin (the pin cannot produce `well_layer: null` specs) and read by the pinned build; see `../layout/README.md`, "T1 item 11 (analog)" |
 | #11 power delivery — digital | **`met`** (issue #206). `klt erc` on `layout/erc-supply-spec.json` now declares both well ties: `erc_finding_count 0`, `erc.missing_tie` for `nwell_vdd_tap` and `lvpwell_vss_tap` both checked and none skipped, pinned to the committed GDS hash. Branch that graded it: **no place-and-route citation, so the PDN branch is not selected** (`power_delivery.pdn: false`; this block's P&R is `flow/pnr_tmds_encoder.py` driving OpenROAD directly and has no `klt place-and-route` response to cite, and none is fabricated). The grader instead takes the ERC + LVS pair: the cited LVS report is the SPICE-reference `layout/lvs_reports/tmds_encoder.lvs.json` (`power_connectivity: unchecked`, but its reference carries `VDD`/`VSS`, `supply_nets` `["VDD","VSS"]`), which suffices on that branch. The gate-level `tmds_encoder_gate.lvs.json` (`match`) is not the cited report |
-| #1 design sources — analog + digital | **`met`** via `klt signoff --attest 1` envelopes (`envelopes/item1-{analog,digital}.json`) pinning versioned inventories (`attest/item1-*.json`): each source is present and each derived netlist passes its freshness check. Analog: the xschem schematics/symbols and `design/netlist/*.spice`, stamped after `klt netlist --check` (xschem 3.4.4) matched. **Digital is weaker, and says so:** the encoder RTL and its `.synth.v`/`.pnr.v` netlists are hash-stamped, but Yosys/OpenROAD were *not* re-run (std-cell library absent on the stamping host); the pins rest on flow record `20260817-110611-37e197a`. `rtl/tmds_serializer.v`/`tmds_tx_lane.v` are listed sources with no synthesized netlist (DR-0014). See "Item 1 freshness" below |
+| #1 design sources — analog + digital | **`met`** via `klt signoff --attest 1` envelopes (`envelopes/item1-{analog,digital}.json`) pinning versioned inventories (`attest/item1-*.json`): each source is present and each derived netlist passes its freshness check. Analog: the xschem schematics/symbols and `design/netlist/*.spice`, stamped after `klt netlist --check` (xschem 3.4.4) matched. For the digital encoder, Yosys reproduced the committed synthesis netlist apart from its version header. OpenROAD reproduced the post-route netlist byte for byte from the committed routed DEF. `rtl/tmds_serializer.v`/`tmds_tx_lane.v` are listed sources with no synthesized netlist (DR-0014). See "Item 1 freshness" below |
 | #2 layout — analog + digital | **`met`** via artifact-anchored generic envelopes bound to the committed GDS (`envelopes/item2-{analog,digital}.json`); the row stays `met` only while the stream re-hashes to its pin. **No regeneration claim is made** for either: re-running `gen_pad_ring_assembly.py` gives a different file hash (the GDS header carries a write timestamp) but an empty per-layer XOR; the digital merge step was not re-run (provenance is `layout/README.md`'s documented P&R determinism). The envelopes disclose this |
 | #9 testbenches — analog + digital | **`met`** via `klt signoff --attest 9` (`envelopes/item9-{analog,digital}.json`): every `sim/*/testbench` fragment (resp. `verification/*` bench and negative control) is present, the cold-start command exits 0, and the PDK (`gf180mcuD` @ open_pdks `c6d73a35…`) and tool versions are pinned. The analog cold start is `sim/run_corners.py --list` (manifests load); the PVT sweeps need the PDK and ngspice and are **not** re-run — their results are the append-only `sim/*/records/` |
 | #10 repo hygiene — analog + digital | **`met`** via `klt signoff --attest 10` (`envelopes/item10.json`, cited for both partitions): README, spec, LICENSE and CI workflow present; `lint.sh` (shellcheck + append-only required) and the two unit-test suites exit 0 |
@@ -228,14 +228,15 @@ it is grader output or it is nothing.
 no xschem, no PDK and no std-cell library, so that command is
 `derived_stamps.py --check --only <row>`: a stdlib hash tripwire over
 `derived-stamps.json`, which pins every source and derived file. It fails when
-a source or netlist moves without a re-stamp. It does **not** prove the netlist
-equals what its generator emits today; that is established when the stamp is
-written, by each row's `check_argv` (`klt netlist --check` for the analog rows,
-run by `derived_stamps.py --refresh`). The two digital rows have
-`check_argv: null` (Yosys/OpenROAD could not be run on the stamping host), so
-`--refresh` refuses to re-pin them without `--include-unverified`, and each
-row's `basis` field says what its pin rests on. Re-stamp from a host that has
-the toolchain and re-run the real flow before relying on those rows.
+a source or netlist moves without a re-stamp. The regeneration evidence is recorded in each row's
+`basis`. For the analog rows, `derived_stamps.py --refresh` runs the
+`klt netlist --check` command in `check_argv`. The two digital rows have
+`check_argv: null`. Before refreshing them, run
+`python3 flow/synth_tmds_encoder.py --no-record` in a disposable checkout
+and `python3 flow/gen_pnr_netlist.py -o <temporary-output>` with the PDK
+and cell library installed. Compare each output with its committed netlist
+and record the tool versions and any differences in the row's `basis`.
+Use `--include-unverified` with `--refresh` for these manually checked rows.
 
 ## Why some genuinely-passed work grades unmet
 

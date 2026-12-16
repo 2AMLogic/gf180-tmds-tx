@@ -27,7 +27,7 @@ from . import (
     testbench as tb_mod,
 )
 from . import batch as batch_mod
-from .pdk import PdkNotFound, find_pdk
+from .pdk import PdkConfigError, PdkNotFound, find_pdk
 from .runner import NgspiceMissing
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -230,7 +230,7 @@ def cmd_check_env() -> int:
         print(f"PDK     : OK   {pdk.variant} ({pdk.path}, open_pdks {pdk.version}, via {pdk.source})")
         print(f"  models: {pdk.model_lib}")
         print(f"  xschem: {pdk.xschem_dir}")
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(f"PDK     : MISSING\n{exc}")
         status = EXIT_ENVIRONMENT
     return status
@@ -240,7 +240,7 @@ def cmd_print_env() -> int:
     """Emit shell exports so xschem/ngspice see the same PDK the harness picked."""
     try:
         pdk = find_pdk()
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(f"# gf180mcu PDK not found\n# {exc.args[0].splitlines()[0]}", file=sys.stderr)
         return EXIT_ENVIRONMENT
     library_path = ":".join(
@@ -271,7 +271,7 @@ def run(args: argparse.Namespace) -> int:
         pdk = find_pdk()
         # The batch runner reports its own ngspice version; none runs here.
         ngspice = "pending (batch runner)" if batch else runner.ngspice_version()
-    except (PdkNotFound, NgspiceMissing) as exc:
+    except (PdkConfigError, PdkNotFound, NgspiceMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
 
