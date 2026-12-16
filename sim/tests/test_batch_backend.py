@@ -753,6 +753,14 @@ class GridPreflightParseTests(unittest.TestCase):
     hand every point its rate's entry. The default is still parsed once, for
     validation; only a rate's own parse is handed out, and a rateless
     point's rate ``None`` is the rate that selects the default line.
+
+    Issue #718 keeps the default's parse for every rate that selects the
+    default lines -- a rateless point, an unmapped rate, an override whose
+    text is the default's own -- instead of handing the parser that same
+    list again (two such fallbacks needed three calls). The comparison is by
+    value, so identical text reuses the tuple the default validation already
+    produced; a window with different text is still parsed once, and the
+    default is still parsed first, for validation, whatever the grid holds.
     """
 
     SLOW_TRAN_LINE = "tran 2e-12 20e-9 0 40e-12"
@@ -783,9 +791,10 @@ class GridPreflightParseTests(unittest.TestCase):
             for temp in (-40.0, 27.0, 125.0)
             for rate in (742.5, None, 270.0)
         ]
+        # The rateless points select the default's own lines, so the default
+        # is parsed once and only the two overrides add a parse.
         self.assertEqual(
-            self.parsed(tb, grid),
-            [tb.analyses, (SHORT_TRAN_LINE,), tb.analyses, (self.SLOW_TRAN_LINE,)],
+            self.parsed(tb, grid), [tb.analyses, (SHORT_TRAN_LINE,), (self.SLOW_TRAN_LINE,)]
         )
 
     def test_each_rate_is_handed_the_analysis_its_own_line_parsed_to(self):
@@ -810,14 +819,18 @@ class GridPreflightParseTests(unittest.TestCase):
         )
         self.assertEqual(list(prepared.analyses), [742.5, None, 270.0])
 
-    def test_committed_eye_mask_grid_parses_the_default_and_each_rate(self):
+    def test_committed_eye_mask_grid_parses_the_default_and_the_one_distinct_window(self):
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
         grid = _bench_grid(tb)
         rates = dict.fromkeys(p.rate_mbps for p in grid)
+        self.assertEqual(list(rates), [742.5, 270.0])
         self.assertGreater(len(grid), len(rates))
-        self.assertEqual(
-            self.parsed(tb, grid), [tb.analyses] + [tb.analyses_for_rate(r) for r in rates]
-        )
+        # The 270.0 Mbps window is an explicit override whose text is the
+        # default's own, so it reuses the default's parse; only 742.5 Mbps,
+        # whose window differs, adds one.
+        self.assertEqual(tb.analyses_for_rate(270.0), tb.analyses)
+        self.assertNotEqual(tb.analyses_for_rate(742.5), tb.analyses)
+        self.assertEqual(self.parsed(tb, grid), [tb.analyses, tb.analyses_for_rate(742.5)])
         self.assertEqual(
             dict(batch_mod._preflight(tb, grid).analyses),
             {
@@ -825,6 +838,39 @@ class GridPreflightParseTests(unittest.TestCase):
                 270.0: ("tran", "20e-12 560e-9 0 40e-12"),
             },
         )
+
+    def test_override_with_the_default_text_takes_the_default_parse(self):
+        # Compared by value: the committed eye-mask 270.0 Mbps window is an
+        # explicit override equal to the default text, so its rate-keyed
+        # entry is the very tuple the default validation parsed -- the same
+        # object a rateless point's ``None`` rate is handed -- while the
+        # 742.5 Mbps window, which differs, keeps a parse of its own.
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        self.assertEqual(tb.analyses_for_rate(270.0), tb.analyses)
+        self.assertEqual(
+            self.parsed(
+                tb,
+                [
+                    make_point(rate_mbps=742.5),
+                    make_point(rate_mbps=270.0),
+                    make_point(),
+                ],
+            ),
+            [tb.analyses, tb.analyses_for_rate(742.5)],
+        )
+        prepared = batch_mod._preflight(
+            tb, [make_point(rate_mbps=742.5), make_point(rate_mbps=270.0), make_point()]
+        )
+        self.assertEqual(
+            dict(prepared.analyses),
+            {
+                742.5: ("tran", "20e-12 205e-9 0 40e-12"),
+                270.0: ("tran", "20e-12 560e-9 0 40e-12"),
+                None: ("tran", "20e-12 560e-9 0 40e-12"),
+            },
+        )
+        self.assertIs(prepared.analyses[270.0], prepared.analyses[None])
+        self.assertIsNot(prepared.analyses[742.5], prepared.analyses[None])
 
     def test_empty_grid_parses_the_default_once(self):
         tb = per_rate_testbench(self, measure={"x": "TRIG v(x) val=1 rise=1"})
@@ -855,13 +901,16 @@ class GridPreflightParseTests(unittest.TestCase):
         tb = self.mixed_kind_tb()
         grid = [make_point(temp_c=temp, rate_mbps=270.0) for temp in (-40.0, 27.0, 125.0)]
         grid.append(make_point())
-        self.assertEqual(self.parsed(tb, grid), [tb.analyses] * 3)
+        # One parse serves both default fallbacks -- the unmapped 270.0 and
+        # the rateless point -- which took one each before.
+        self.assertEqual(self.parsed(tb, grid), [tb.analyses])
         # The ``op`` override at 742.5 is never parsed, so it is not prepared.
         prepared = batch_mod._preflight(tb, grid)
         self.assertEqual(
             dict(prepared.analyses),
             {270.0: ("tran", "2e-12 20e-9"), None: ("tran", "2e-12 20e-9")},
         )
+        self.assertIs(prepared.analyses[270.0], prepared.analyses[None])
 
 
 class GridMeasurementReuseTests(unittest.TestCase):
@@ -880,6 +929,9 @@ class GridMeasurementReuseTests(unittest.TestCase):
     discard both and every point derived them again: 91 renders and 93
     parses for the 90-point eye-mask grid, in each path. A standalone point
     request, handed no prepared input, still renders and parses its own.
+    Issue #718 removes the last repeated parse: the eye-mask 270.0 Mbps
+    override repeats the default text, so its rate takes the default's
+    parse and the grid parses the default and one window (two, was three).
     """
 
     def setUp(self):
@@ -932,11 +984,11 @@ class GridMeasurementReuseTests(unittest.TestCase):
         compose.assert_not_called()
         write.assert_not_called()
         self.assertEqual(seen, ["tran"])
-        # The preflight's default and two rates; the 90 points parse nothing
-        # themselves (93 before), and each still prints its rate's window.
-        self.assertEqual(
-            parsed, [self.tb.analyses] + [self.tb.analyses_for_rate(r) for r in self.rates]
-        )
+        # The preflight's default and the one window that differs from it
+        # (the 270.0 Mbps override repeats the default text, issue #718); the
+        # 90 points parse nothing themselves (93 before), and each still
+        # prints its rate's window.
+        self.assertEqual(parsed, [self.tb.analyses, self.tb.analyses_for_rate(742.5)])
         self.assertEqual(
             text, "".join(f"# point {cid}\n{body}\n" for cid, body in expected.items())
         )
@@ -978,9 +1030,7 @@ class GridMeasurementReuseTests(unittest.TestCase):
                 jobs=2, klt="/fake/klt", stage_model_inputs=True,
             )
         self.assertEqual(seen, ["tran"])
-        self.assertEqual(
-            parsed, [self.tb.analyses] + [self.tb.analyses_for_rate(r) for r in self.rates]
-        )
+        self.assertEqual(parsed, [self.tb.analyses, self.tb.analyses_for_rate(742.5)])
         self.assertEqual([r.status for r in results], ["ok"] * len(self.grid))
         self.assertEqual(len(submitted), len(self.grid))
         on_disk = {
@@ -1055,7 +1105,9 @@ class GridMeasurementReuseTests(unittest.TestCase):
         ]
         with parsed_lists() as parsed:
             text = batch_mod.dry_run_text(tb, fake_pdk(), grid)
-        self.assertEqual(parsed, [tb.analyses] + [tb.analyses_for_rate(r) for r in rates])
+        # Only 742.5 Mbps, the one mapped rate, has a window of its own; the
+        # default is parsed once for the points of the other three rates.
+        self.assertEqual(parsed, [tb.analyses, tb.analyses_for_rate(742.5)])
         chunks = text.split("# point ")[1:]
         self.assertEqual(len(chunks), len(grid))
         for point, chunk in zip(grid, chunks):
