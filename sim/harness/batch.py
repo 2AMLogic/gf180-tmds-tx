@@ -137,19 +137,22 @@ def _preflight(tb: Testbench, points: list[PvtPoint]) -> GridPreflight:
     #665). A point's analysis is selected by its rate alone, so the rates
     come from the grid in first-seen order, rateless points included, and
     are parsed once each however many temperature, process and supply
-    points repeat a rate (issue #584); the default is parsed for
-    validation alone, since only a rate selects an analysis. An override
-    the grid does not select is never read.
+    points repeat a rate (issue #584); an override the grid does not
+    select is never read. The default is always parsed first, for
+    validation, and a rate that selects the default's own lines -- a
+    rateless point, an unmapped rate, an override with the same text --
+    takes that parse rather than repeating it (issue #718).
 
     Built once per grid and never cached across grids, and read-only
     throughout, so the workers that share it cannot mutate it.
     """
-    kinds = {_parse_analysis(tb, tb.analyses)[0]}
+    default = _parse_analysis(tb, tb.analyses)
     analyses: dict[float | None, tuple[str, str]] = {}
     for rate in dict.fromkeys(p.rate_mbps for p in points):
-        parsed = _parse_analysis(tb, tb.analyses_for_rate(rate))
-        analyses[rate] = parsed
-        kinds.add(parsed[0])
+        lines = tb.analyses_for_rate(rate)
+        analyses[rate] = default if lines == tb.analyses else _parse_analysis(tb, lines)
+    kinds = {default[0]}
+    kinds.update(parsed[0] for parsed in analyses.values())
     if len(kinds) > 1:
         raise BatchError(
             f"{tb.name}: a batch grid must run one analysis kind across all its "
