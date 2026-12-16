@@ -347,11 +347,12 @@ operator's; what follows is what the evidence supports.
   as violating gf180mcu signoff-DRC rules including DF.12 implant
   coverage. That is klayout-tools' finding, cited rather than re-run here,
   and it is a reason the CML evidence should not stay pinned forever.
-- A re-sign-off under the current tools is very likely to pass. A dry run
-  on the regenerated streams (scratch only, current deck) gave
-  `klt drc` `clean` for all six, `klt lvs` `match` for the three intact
-  cells and `mismatch` for the three shorted controls, with the same error
-  categories as the committed reports.
+- All six regenerated **standalone** streams were DRC-clean under the §1
+  deck. LVS matched the three intact cells and reported the expected
+  mismatch for each shorted control.
+- Both pad-ring assemblies built from the regenerated CML core failed DRC
+  under the same deck. Stage 2 must resolve the assembly violations before
+  refreshing the four T1 analog citations (§5.3).
 
 ### 5.2 Stage 1 — record the regeneration builds (no evidence changes)
 
@@ -379,13 +380,14 @@ klayout engine and the PDK revision, and should expect to cover:
   is not regenerated) and a new post-layout eye record, because
   `sim/cml-driver-eye/records/20260815-072956-34e5253.md` cites the
   current DUT.
-- The cascade: `gen_pad_ring_assembly.py` reads `cml_driver_core.gds` into
-  `layout/gds/gf180_tmds_pad_ring_assembly{,_shorted}.gds`, so the assembly
-  GDS, its DRC, LVS, extract, parasitics and ERC reports, its DUT fragment
-  and its post-layout records are regenerated too. That moves the assembly
-  GDS hash `136ec1a3…` that `signoff/manifest.json` pins for `2.analog`,
-  `3.analog`, `4.analog` and `11.analog`, so `signoff/signoff.json` must be
-  regraded under the pinned grading build in the same change.
+- Both `layout/gds/gf180_tmds_pad_ring_assembly{,_shorted}.gds` import
+  the intact CML core. Rebuild both assemblies and rerun DRC, LVS, extract,
+  parasitics and ERC as applicable, then regenerate the assembly DUT
+  fragment and its post-layout records. Once assembly DRC passes and LVS
+  reproduces the intact match and shorted mismatch, update the assembly
+  GDS hash `136ec1a3…` and evidence references for `2.analog`, `3.analog`,
+  `4.analog` and `11.analog` in `signoff/manifest.json`. Regrade
+  `signoff/signoff.json` with the pinned grading build in the same change.
 - Mux pair reports: `layout/drc_reports/tmds_final_mux*.{drc,extract}.{json,txt}`,
   `layout/gds/tmds_final_mux{,_shorted}.spice`,
   `layout/lvs_reports/tmds_final_mux*.lvs.{json,txt}` and
@@ -394,40 +396,58 @@ klayout engine and the PDK revision, and should expect to cover:
   and are never edited; records are append-only.
 - `python3 layout/scripts/check_lvs_signoff.py` (lint step 6) stays green.
 
-The expected LVS result of each shorted control, which the proposal must
-re-establish rather than assume. Committed reports first, then the dry run
-on the regenerated streams under the current tools:
+For the assembly dry run, `gen_pad_ring_assembly.py` read
+`--driver-gds "$TMP/regen/cml_driver_core.gds"` from §2.1 for both variants.
+Its own `--shorted` option adds the OUTP-to-VSS bridge. With the §1 build,
+`klt drc --deck gf180mcu` exited 3 on all four assembly inputs below.
+
+| Assembly input | `comp.tap_distance.nwell.mv.1` | `comp.tap_distance.psub.mv.1` | `comp.coverage.1` | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Committed GDS, each variant | 30 | 40 | 4 | 74 |
+| Rebuilt GDS, each variant | 30 | 40 | 0 | 70 |
+
+All 70 tap-distance markers have the same rules and polygons in the
+committed and rebuilt GDS for each variant. Scratch LVS matched the intact
+assembly. Each shorted control reproduced the errors in its committed LVS
+report when checked against its reference netlist.
 
 | control | status | errors (committed) | errors (dry run) |
 | --- | --- | --- | --- |
 | `cml_driver_core_shorted` | `mismatch` | 1 × `net.merged` (`OUTP` into `VSS`), 1 × `device.unmatched` (nfet) | same |
 | `tmds_final_mux_shorted` | `mismatch` | 1 × `net.merged` (`OUTP`), 3 × `device.unmatched` (`U0P`, `U1P`, `LP`) | same |
-| `gf180_tmds_pad_v2_shorted` | `mismatch` | 1 × `device.unmatched` (`diode_nd2ps_06v0`), 3 × `net.unmatched` (layout `PAD|VSS`; reference `PAD`, `VSS`) | same |
+| `gf180_tmds_pad_v2_shorted` | `mismatch` | 1 × `device.unmatched` (`diode_nd2ps_06v0`), 3 × `net.unmatched` (layout `PAD\|VSS`, reference `PAD`, `VSS`) | same |
+| `gf180_tmds_pad_ring_assembly_shorted` | `mismatch` | 3 × `device.unmatched`, 2 × `net.merged`, 1 × `net.split` | same |
 
 Warnings stay warnings-only: one `device.body_unverified` and two
 `topology` notes for the CML and mux cells (the dry run's mux adds one
-`device.geometry_not_compared`), three `topology` notes for the pad.
+`device.geometry_not_compared`), three `topology` notes for the pad and two
+`topology` notes for the assembly.
 
 ### 5.4 If a CI regeneration check is wanted
 
-A check that regenerates and compares would need, per pair:
+Each job regenerates its intact and shorted streams with the inputs below.
 
 | item | CML pair | final-mux pair | pad pair |
 | --- | --- | --- | --- |
-| tool build | `klayout-tools==0.4.0` | `klayout-tools==0.5.0` | none |
-| engine | `klayout==0.30.10` | `klayout==0.30.12` | `klayout==0.30.14` |
+| generator tool build | `klayout-tools==0.4.0` | `klayout-tools==0.5.0` | Python pad generator |
+| generator engine | `klayout==0.30.10` | `klayout==0.30.12` | `klayout==0.30.14` |
 | PDK revision | `gf180mcuD` @ open_pdks `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` | same | none |
 | reference pair | `6edcd0c3…1961b`, `070f60f3…bdbc2` | `8291810613…1c139`, `4221266f2…eb3c4` | `a21ae4f1…2df34`, `d0b058e7…1bd23` |
-| passing comparison | `klt diff <reference> <regenerated>` exit 0 for both variants | same | same |
 
-`klt diff` is the right gate because it ignores only stream timestamps,
-element order and library name; for the CML pair a sha256 equality is a
-stronger equivalent.
-Two things CI does not have today: no job installs a PDK (the `signoff` job
-only grades committed records), and the three pairs need three different
-toolchains, so this is three venvs or three steps. After a Stage-2
-re-sign-off the check would instead run under the re-sign-off release for
-all three.
+Use a separate comparator environment for all three jobs. Pin `klt` to
+`0.10.6.dev52+ge789374b42b8` (full git SHA in §1) and its engine to
+`klayout==0.30.14`. The 0.4.0 and 0.5.0 generator CLIs both reject
+`klt diff` with exit 2 (`invalid choice: 'diff'`), and the pad generator
+environment installs only the Python binding.
+
+Set `KLT_COMPARE` to the comparator's `bin/klt`. For each variant, require
+`"$KLT_COMPARE" diff "$reference" "$regenerated" --format json` to exit 0
+and report `equivalent`. All six §4.3 outputs passed against the tracked
+references. This comparison tolerates GDS header timestamps while checking
+hierarchy, shapes and texts. The CML job can also require byte equality.
+Provision the listed PDK revision for the CML and mux jobs. The existing
+`signoff` job grades committed records. If Stage 2 establishes new references,
+use the generation and comparison builds verified against those references.
 
 ## 6. Tooling gaps
 
@@ -439,11 +459,12 @@ all three.
    [klayout-tools#9949](https://github.com/2AMLogic/klayout-tools/issues/9949).
    This is why §3.2's XOR comes from
    `compare.py`.
-2. **KLayout's `LayoutDiff` Python delegates carry no payload** in klayout
-   0.30.14: the `on_*` callbacks assigned on an instance fire, but with no
-   arguments. Counts are available, per-item detail is not. A KLayout
-   binding matter, not klayout-tools; `klt diff --format json` supplied the
-   per-item lists here.
+2. **`LayoutDiff` callback arguments depend on the Python handler signature.**
+   With `klayout==0.30.14` and two unequal boxes, assigning
+   `def callback(box, prop_id)` to `on_box_in_a_only` delivered the
+   reference box and property ID 0. The same event called Appendix A's
+   `def fire(*_args)` with zero arguments. The collector counts events by
+   kind. `klt diff --format json` supplied the per-item lists in §3.
 3. **`klt deck resolve` only knows released decks.** The pad reports' deck
    hash (`sha256:778e9a4e…`) and the current one (`sha256:7c0dac60…`) come
    from unreleased builds and do not resolve.
@@ -455,7 +476,7 @@ all three.
 ## Appendix A — `compare.py`
 
 The comparison script of §2.2, verbatim (sha256
-`162f1e8105ab33ca9e3ea6317540a9c05644e1ca19757f95c11e34b02e5ca5f4`). It
+`d7e1f444400f9d7ce1fa58372beedcd70de5ff904d54211a0d2d5df4ba9b87d3`). It
 needs a Python with `klayout`.
 
 ```python
@@ -540,9 +561,9 @@ def to_common(ly, coord, common):
 class Collector:
     """`db.LayoutDiff` with every difference callback bucketed by kind.
 
-    klayout 0.30.14 invokes the `on_*` delegates assigned on the instance but
-    passes them no payload, so this collects counts only; the per-item content
-    comes from the structural comparisons below.
+    The variadic fire(*_args) handler counts events by kind. In klayout
+    0.30.14 it receives no arguments for on_box_in_a_only. A handler with
+    explicit (box, prop_id) parameters receives both values for that event.
     """
 
     def __init__(self):
