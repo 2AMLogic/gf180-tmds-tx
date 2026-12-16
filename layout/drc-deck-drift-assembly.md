@@ -118,8 +118,9 @@ marker is an axis-aligned box equal to its bounding box and exactly one COMP
 (22/0) polygon of the stream. `#` is the violation's index in the report.
 `dist.` is the box-to-box Euclidean distance to the nearest tap polygon:
 the Nwell tap of that pad's clamp for DF.13_MV, the substrate tap for
-DF.14_MV. The tables are generated from the intact variant's report; the
-shorted variant's 74 (rule, polygon) pairs are identical.
+DF.14_MV. Distances are rounded once to the nearest 0.01 µm. The tables
+use the intact variant's report. The shorted variant has the same 74
+(rule, polygon) pairs.
 
 #### DF.12 — `comp.coverage.1` (4 markers, both variants)
 
@@ -169,10 +170,10 @@ shorted variant's 74 (rule, polygon) pairs are identical.
 | 12 | 46 | (173.5, 30)–(175.5, 31) | 176.08 | 66 | (523.5, 30)–(525.5, 31) | 175.09 |
 | 13 | 47 | (176.1, 30)–(178.1, 31) | 173.51 | 67 | (526.1, 30)–(528.1, 31) | 177.66 |
 | 14 | 48 | (178.7, 30)–(180.7, 31) | 170.95 | 68 | (528.7, 30)–(530.7, 31) | 180.23 |
-| 15 | 49 | (181.3, 30)–(183.3, 31) | 168.38 | 69 | (531.3, 30)–(533.3, 31) | 182.81 |
+| 15 | 49 | (181.3, 30)–(183.3, 31) | 168.38 | 69 | (531.3, 30)–(533.3, 31) | 182.80 |
 | 16 | 50 | (183.9, 30)–(185.9, 31) | 165.81 | 70 | (533.9, 30)–(535.9, 31) | 185.38 |
 | 17 | 51 | (186.5, 30)–(188.5, 31) | 163.25 | 71 | (536.5, 30)–(538.5, 31) | 187.95 |
-| 18 | 52 | (189.1, 30)–(191.1, 31) | 160.69 | 72 | (539.1, 30)–(541.1, 31) | 190.52 |
+| 18 | 52 | (189.1, 30)–(191.1, 31) | 160.68 | 72 | (539.1, 30)–(541.1, 31) | 190.52 |
 | 19 | 53 | (191.7, 30)–(193.7, 31) | 158.12 | 73 | (541.7, 30)–(543.7, 31) | 193.10 |
 
 `finger` is the finger's index in its array, west to east from 0, at the
@@ -241,15 +242,19 @@ flat on merged regions, with no voltage split.
 
 The four markers are the driver's four MOS active areas: `mos_array`
 (184.42 × 2.0 µm), `mos_array$1` (9.62 × 2.0 µm), `mos_array$2` and
-`mos_array$3` (45.22 × 2.0 µm each). Each has 0 µm² of Nplus and 0 µm² of
-Pplus over it: the committed `cml_driver_core.gds` draws nothing on 31/0 or
-32/0, which is why the committed assembly report lists both layers as "in
-stream without rules". The PDK-native deck reports the same four polygons.
+`mos_array$3` (45.22 × 2.0 µm each). The standalone
+`cml_driver_core.gds` has 0 µm² of implant geometry on each of layers
+31/0 (Pplus) and 32/0 (Nplus). The assembly's clamps and taps draw on both
+layers. The committed assembly reports list them under
+`layers_in_stream_without_rules` because the historical deck lacked rules for
+those layers. The PDK-native deck reports the same four DF.12 polygons.
 
-So this is not an artifact of the curated deck, and not an effect of
-importing a hierarchy: the imported stream itself violates DF.12. Its own
-committed report, `layout/drc_reports/cml_driver_core.drc.json`, is `clean`,
-having been graded with `klt 0.2.0` against deck `sha256:79e71a1e…`.
+The committed standalone report, `layout/drc_reports/cml_driver_core.drc.json`,
+records a `clean` grade from `klt 0.2.0` against deck `sha256:79e71a1e…`.
+A fresh DRC run on that driver stream with `klayout-tools==0.6.0` (KLayout
+0.30.14) exits 0 with `status: clean` and zero violations. The pinned
+`klayout-tools==0.10.0` and KLayout 0.30.13 run exits 3 and reports the
+same four DF.12 markers seen in the assembly.
 
 The finding is inherited in the sense that the assembly's own COMP (80
 clamp fingers, two Nwell taps and one substrate tap, 163 µm²) is fully
@@ -309,10 +314,13 @@ geometry.
   approximation (LV and MV selections that are not complements) has no
   purchase here: every Dualgate-overlapping COMP polygon is evaluated by the
   MV column and nothing by the LV column.
-- The clamps are 6 V devices, and the MV column is the one the DRM
-  prescribes for them. The LV column would not clear them anyway: the
-  flagged fingers lie 15.4–51.8 µm (DF.13_MV) and 144–207 µm (DF.14_MV) from
-  a tap, against 20 µm.
+- The DRM prescribes the 15 µm MV limit for these 6 V clamps. For the
+  hypothetical 20 µm LV comparison, we cleared only Dualgate (55/0) in
+  scratch copies of both streams and ran the two LV tap-distance rules with
+  `klayout-tools==0.10.0` and KLayout 0.30.13. Four Nwell findings cleared on
+  each variant, corresponding to fingers 5 and 6 on each pad at 15.40 and
+  18.00 µm from their tap. The other 26 Nwell findings and all 40 substrate
+  findings persisted, for 66 tap-distance violations per variant.
 - The deck's D1 approximation selects whole polygons that do not touch the
   tap reach, so it under-reports: a flagged finger is wholly outside the
   reach. The distances above were measured independently of the deck and
@@ -411,6 +419,5 @@ before filing. All are already filed, so no new issue was opened.
   M5.4, MT.3 and PL.8 (one marker each), CUP.2 (6) and CO.11 (1).
 - Remediation, regenerating the GDS or any report, editing
   `signoff/manifest.json` and spec changes are out of scope for this issue.
-- The driver's own committed DRC report is `clean` only under `klt 0.2.0`;
-  under 0.10.0 the standalone driver reports the same four DF.12 markers.
-  That belongs to the CML re-sign-off of #720's Stage 2.
+- The standalone driver's DF.12 findings in §4.1 belong to the CML
+  re-sign-off in #720's Stage 2.
