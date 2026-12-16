@@ -271,10 +271,10 @@ swap in via `--dut`. No testbench in this repo uses it yet.
 Every generated deck and batch body carries a `* provenance:` comment naming
 the DUT's class and sha256 above the include. A local or batch grid reads and
 hashes the DUT once per run and stamps that one digest on every point; a
-standalone deck, body or point reads it itself. Because the simulators still
-open the included file by path, a recording run whose DUT no longer hashes to
-that stamp when the record is published is refused and records nothing
-(issue #710).
+standalone deck, body or point reads it itself. The simulators still open the
+included file by path, so the harness compares that stamp with a fresh capture
+of the DUT. On a mismatch, the corner CLI refuses to write a record and a Spot
+campaign refuses to write `results.json` (issue #710).
 
 `subset_reason` (optional) pre-declares why this experiment's grid is a
 deliberate subset of the mandated matrix — for a testbench that sweeps an

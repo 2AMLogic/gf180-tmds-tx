@@ -23,6 +23,7 @@ import stat
 import sys
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 SIM_DIR = Path(__file__).resolve().parents[1]
@@ -45,6 +46,7 @@ from harness import (  # noqa: E402
 )
 from harness.pdk import Pdk  # noqa: E402
 from harness.runner import PointResult  # noqa: E402
+from harness.runner import run_grid as real_run_grid  # noqa: E402
 from test_evidence_store import FAKE_KLT  # noqa: E402
 
 EXPERIMENT = "bench"
@@ -164,6 +166,7 @@ class CampaignCase(unittest.TestCase):
 
     def _fake_run_grid(self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None):
         self.grid_calls += 1
+        dut_sha256 = tb.dut_sha256
         results = []
         for point in points:
             log = (log_dir or workdir) / f"{point.corner_id}.log"
@@ -178,6 +181,7 @@ class CampaignCase(unittest.TestCase):
                     deck=deck,
                     log=log.name,
                     message="Error: fixture failure",
+                    dut_sha256=dut_sha256,
                 )
             else:
                 value = 3.0 if point.corner_id in self.out_of_spec else 1.0
@@ -189,6 +193,7 @@ class CampaignCase(unittest.TestCase):
                     seconds=0.01,
                     deck=deck,
                     log=log.name,
+                    dut_sha256=dut_sha256,
                 )
             results.append(result)
             if on_result is not None:
@@ -447,6 +452,36 @@ class RunTests(CampaignCase):
         code, _ = run_quietly(spot_campaign.main, ["run", "thin"], self.runner_env())
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assertEqual(self.grid_calls, 0)
+
+    def test_run_refuses_to_write_a_receipt_if_the_dut_changes(self):
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        (bench / "tb.json").write_text(json.dumps({**MANIFEST, "dut": "dut.spice"}))
+        dut = bench / "dut.spice"
+        original = b".subckt dut\n* original\n.ends\n"
+        edited = original.replace(b"original", b"edited")
+        dut.write_bytes(original)
+
+        def run_then_restore_dut(*args, **kwargs):
+            dut.write_bytes(edited)
+            simulated = CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+            try:
+                with patch.object(runner.subprocess, "run", return_value=simulated):
+                    return real_run_grid(*args, **kwargs)
+            finally:
+                dut.write_bytes(original)
+
+        with patch.object(runner, "run_grid", side_effect=run_then_restore_dut):
+            code, out = self.run_campaign(None, "-j", "2")
+
+        workdir = self.root / "sim" / ".work" / EXPERIMENT / spot_campaign.SCRATCH_DIRNAME
+        decks = sorted(workdir.glob("*.spice"))
+        self.assertEqual(len(decks), len(GRID))
+        edited_digest = hashlib.sha256(edited).hexdigest()
+        self.assertTrue(all(edited_digest in deck.read_text() for deck in decks))
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("DUT netlist", out)
+        self.assertIn("changed during the run", out)
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
 
     def test_run_exits_nonzero_and_keeps_the_results_when_a_point_fails(self):
         self.fail_points = {GRID[-1]}
