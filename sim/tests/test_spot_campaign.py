@@ -31,7 +31,14 @@ REPO_SIM_DIR = SIM_DIR
 sys.path.insert(0, str(SIM_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness_fixtures import fake_pdk, init_git_repo, load_testbench, make_point, run_cli  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    fake_pdk,
+    init_git_repo,
+    load_testbench,
+    make_point,
+    make_temp_dir,
+    run_cli,
+)
 from harness import (  # noqa: E402
     HARNESS_VERSION,
     batch as batch_mod,
@@ -39,6 +46,7 @@ from harness import (  # noqa: E402
     corners as corners_mod,
     evidence_lint,
     evidence_store,
+    pdk as pdk_mod,
     report,
     runner,
     spot_campaign,
@@ -89,13 +97,43 @@ def write_testbench(root: Path, slug: str, manifest: dict) -> None:
     (directory / "tb.json").write_text(json.dumps(manifest))
 
 
+def write_pdk_tree(root: Path, *variants: str) -> Path:
+    """A fake PDK install: one variant directory per name under ``root``,
+    each holding the model file the resolver probes for."""
+    for variant in variants:
+        models = root / variant / "libs.tech" / "ngspice"
+        models.mkdir(parents=True)
+        (models / "sm141064.ngspice").write_text(f"* {variant} models\n")
+    return root
+
+
+def write_config(path: Path, body) -> Path:
+    """Write one PDK config file: a mapping as JSON, or raw text as is."""
+    path.write_text(body if isinstance(body, str) else json.dumps(body))
+    return path
+
+
+@contextlib.contextmanager
+def counted_reads(path: Path):
+    """Count the ``read_text`` calls made on ``path`` inside the block."""
+    seen = []
+    read_text = Path.read_text
+
+    def spy(self, *args, **kwargs):
+        if self == path:
+            seen.append(self)
+        return read_text(self, *args, **kwargs)
+
+    with patch.object(Path, "read_text", spy):
+        yield seen
+
+
 class CampaignCase(unittest.TestCase):
     """A throwaway repo with one three-corner bench, a stub grid and a fake klt."""
 
     def setUp(self):
         self.env_backup = dict(os.environ)
         self.addCleanup(self._restore_env)
-        self.forced_variant = None
         self.root, self.git = init_git_repo(self)
         (self.root / ".gitignore").write_text("*.log\nsim/.work/\n")
         (self.root / "sim").mkdir()
@@ -123,13 +161,13 @@ class CampaignCase(unittest.TestCase):
         self.grid_calls = 0
         self.fail_points: set[str] = set()
         self.out_of_spec: set[str] = set()
-        self.requested_variants: list = []
+        self.pinned_calls: list = []
         self._swap(
             spot_campaign,
             REPO_ROOT=self.root,
             SIM_DIR=self.root / "sim",
             IMAGE_MANIFEST=self.image_manifest,
-            find_pdk=self._fake_find_pdk,
+            find_pinned_pdk=self._fake_pinned_pdk,
         )
         self._swap(
             runner,
@@ -156,11 +194,19 @@ class CampaignCase(unittest.TestCase):
         for name, value in attrs.items():
             setattr(obj, name, value)
 
-    def _fake_find_pdk(self, variant=None):
-        self.requested_variants.append(variant)
+    def _fake_pinned_pdk(self, sim_dir=None):
+        """The Spot pin, as the fixture repo's ``pdk.json`` states it."""
+        self.pinned_calls.append(sim_dir)
         return Pdk(
             path=self.root / "fake-pdk",
-            variant=self.forced_variant or variant,
+            variant=json.loads((self.root / "sim" / "pdk.json").read_text())["variant"],
+            source="test fixture",
+        )
+
+    def _fake_find_pdk(self, variant=None):
+        return Pdk(
+            path=self.root / "fake-pdk",
+            variant=variant or "gf180mcuD",
             source="test fixture",
         )
 
@@ -423,7 +469,7 @@ class RunTests(CampaignCase):
         payload = self.results()
         self.assertEqual(payload["schema_version"], spot_campaign.SCHEMA_VERSION)
         self.assertEqual(payload["kind"], spot_campaign.PAYLOAD_KIND)
-        self.assertEqual(self.requested_variants, ["gf180mcuD"])
+        self.assertEqual(self.pinned_calls, [self.root / "sim"])
         self.assertEqual([p["corner_id"] for p in payload["points"]], GRID)
         self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
         self.assertTrue(all(r["status"] == "ok" for r in payload["results"]))
@@ -491,11 +537,89 @@ class RunTests(CampaignCase):
         self.assertEqual(payload["results"][-1]["status"], "failed")
         self.assertEqual(len(payload["results"]), len(GRID))
 
+    def use_real_pdk_resolution(self, *variants: str) -> Path:
+        """Resolve through the real ``harness.pdk`` against a fake PDK tree
+        under the test root, with no host install and no exported PDK path
+        or variant in reach. Returns the tree's root."""
+        pdks = write_pdk_tree(self.root / "pdks", *variants)
+        for name in ("GF180_PDK_PATH", "PDK_ROOT", "PDK"):
+            os.environ.pop(name, None)
+        self._swap(spot_campaign, find_pinned_pdk=pdk_mod.find_pinned_pdk)
+        self._swap(pdk_mod, BUILTIN_SEARCH_ROOTS=())
+        return pdks
+
+    def test_run_resolves_the_committed_pin_from_the_local_search_root_with_one_read(self):
+        """The image's exported ``PDK`` and the machine-local ``variant`` do
+        not move the pin; the local ``search_roots`` still locate it, the
+        receipt says where it came from, and ``sim/pdk.json`` is read once
+        for the whole discovery."""
+        pdks = self.use_real_pdk_resolution("gf180mcuC", "gf180mcuD")
+        write_config(
+            self.root / "sim" / pdk_mod.LOCAL_CONFIG,
+            {"variant": "gf180mcuC", "search_roots": [str(pdks)]},
+        )
+        os.environ["PDK"] = "gf180mcuC"
+        committed = self.root / "sim" / "pdk.json"
+        with counted_reads(committed) as reads:
+            code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(reads, [committed])
+        self.assertEqual(self.pinned_calls, [])
+        self.assertEqual(
+            self.results()["pdk"],
+            {
+                "path": str(pdks / "gf180mcuD"),
+                "variant": "gf180mcuD",
+                "open_pdks_version": "unknown",
+                "discovered_via": f"search_root:{pdks}",
+            },
+        )
+
     def test_run_refuses_a_pdk_that_is_not_the_pinned_variant(self):
-        self.forced_variant = "gf180mcuC"
-        code, _ = self.run_campaign()
-        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        """A ``GF180_PDK_PATH`` naming another variant than the committed pin
+        is refused before the grid starts."""
+        pdks = self.use_real_pdk_resolution("gf180mcuC", "gf180mcuD")
+        os.environ["GF180_PDK_PATH"] = str(pdks / "gf180mcuC")
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("resolved PDK variant 'gf180mcuC', not the pinned 'gf180mcuD'", out)
         self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
+    def test_run_refuses_a_pinned_pdk_that_no_search_root_holds(self):
+        pdks = self.use_real_pdk_resolution("gf180mcuC")
+        write_config(self.root / "sim" / pdk_mod.LOCAL_CONFIG, {"search_roots": [str(pdks)]})
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(f"Looked for gf180mcu variant 'gf180mcuD' in:\n  {pdks / 'gf180mcuD'}", out)
+        self.assertEqual(self.grid_calls, 0)
+
+    def test_run_refuses_a_missing_committed_config(self):
+        self.use_real_pdk_resolution("gf180mcuD")
+        committed = self.root / "sim" / "pdk.json"
+        committed.unlink()
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(f"{committed} is missing: the committed config pins the PDK variant", out)
+        self.assertEqual(self.grid_calls, 0)
+
+    def test_run_refuses_a_malformed_config_file_by_name(self):
+        self.use_real_pdk_resolution("gf180mcuD")
+        sim = self.root / "sim"
+        valid = {"variant": "gf180mcuD", "search_roots": []}
+        for name, restore in (
+            (pdk_mod.COMMITTED_CONFIG, valid),
+            (pdk_mod.LOCAL_CONFIG, None),
+        ):
+            with self.subTest(file=name):
+                path = write_config(sim / name, '{"variant": "gf180mcuD",')
+                code, out = self.run_campaign()
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(f"{path} is not valid JSON: ", out)
+                self.assertEqual(self.grid_calls, 0)
+                path.unlink()
+                if restore is not None:
+                    write_config(path, restore)
 
     def test_run_refuses_an_output_outside_the_source_tree(self):
         for bad in ("/tmp/elsewhere", "sim/../../escape"):
@@ -503,6 +627,145 @@ class RunTests(CampaignCase):
                 code, _ = self.run_campaign(None, "--out", bad)
                 self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assertEqual(self.grid_calls, 0)
+
+
+class PdkResolutionTests(unittest.TestCase):
+    """Issue #738: ordinary discovery and the Spot pin share one resolver and
+    read each config file once; they differ only in where the variant comes
+    from. The configs are temporary files and the PDK a fake tree, with no
+    host install and no exported path or variant in reach."""
+
+    PINNED = "gf180mcuD"
+    OTHER = "gf180mcuC"
+
+    def setUp(self):
+        self.env_backup = dict(os.environ)
+        self.addCleanup(self._restore_env)
+        for name in ("GF180_PDK_PATH", "PDK_ROOT", "PDK"):
+            os.environ.pop(name, None)
+        self.sim_dir = make_temp_dir(self) / "sim"
+        self.sim_dir.mkdir()
+        self.committed = write_config(
+            self.sim_dir / pdk_mod.COMMITTED_CONFIG,
+            {"variant": self.PINNED, "search_roots": []},
+        )
+        self.local = self.sim_dir / pdk_mod.LOCAL_CONFIG
+        self.pdks = write_pdk_tree(make_temp_dir(self) / "pdks", self.OTHER, self.PINNED)
+        self.empty = make_temp_dir(self) / "no-pdks"
+        for name, value in (("SIM_DIR", self.sim_dir), ("BUILTIN_SEARCH_ROOTS", ())):
+            patcher = patch.object(pdk_mod, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self.env_backup)
+
+    def modes(self) -> dict:
+        """The two ways in, by name."""
+        return {
+            "spot": lambda: pdk_mod.find_pinned_pdk(self.sim_dir),
+            "ordinary": pdk_mod.find_pdk,
+        }
+
+    def local_config(self, body) -> None:
+        write_config(self.local, body)
+
+    def test_spot_takes_its_variant_from_one_read_of_the_committed_config(self):
+        """The image's exported ``PDK`` and the machine-local ``variant``
+        move ordinary discovery and leave the pin alone. Both modes read the
+        committed config once, and the local ``search_roots`` serve both."""
+        self.local_config({"variant": self.OTHER, "search_roots": [str(self.pdks)]})
+        os.environ["PDK"] = self.OTHER
+
+        with counted_reads(self.committed) as reads:
+            pinned = pdk_mod.find_pinned_pdk(self.sim_dir)
+        self.assertEqual(reads, [self.committed])
+        self.assertEqual(
+            (pinned.variant, pinned.path, pinned.source),
+            (self.PINNED, self.pdks / self.PINNED, f"search_root:{self.pdks}"),
+        )
+
+        with counted_reads(self.committed) as reads:
+            ordinary = pdk_mod.find_pdk()
+        self.assertEqual(reads, [self.committed])
+        self.assertEqual((ordinary.variant, ordinary.path), (self.OTHER, self.pdks / self.OTHER))
+        self.assertEqual(pdk_mod.find_pdk(variant=self.PINNED).variant, self.PINNED)
+
+        del os.environ["PDK"]
+        self.assertEqual(pdk_mod.find_pdk().variant, self.OTHER)
+
+    def test_a_committed_config_without_a_variant_pins_the_default(self):
+        write_config(self.committed, {"search_roots": [str(self.pdks)]})
+        pinned = pdk_mod.find_pinned_pdk(self.sim_dir)
+        self.assertEqual((pinned.variant, pinned.path), (self.PINNED, self.pdks / self.PINNED))
+
+    def test_both_modes_search_the_committed_roots(self):
+        write_config(self.committed, {"variant": self.PINNED, "search_roots": [str(self.pdks)]})
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode):
+                self.assertEqual(find().source, f"search_root:{self.pdks}")
+
+    def test_local_search_roots_replace_the_committed_ones_in_both_modes(self):
+        write_config(self.committed, {"variant": self.PINNED, "search_roots": [str(self.pdks)]})
+        self.local_config({"search_roots": [str(self.empty)]})
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode), self.assertRaises(pdk_mod.PdkNotFound) as caught:
+                find()
+            self.assertEqual(
+                str(caught.exception).split("\n\n")[0],
+                f"Looked for gf180mcu variant {self.PINNED!r} in:\n  {self.empty / self.PINNED}",
+            )
+
+    def test_environment_paths_serve_both_modes_and_a_foreign_direct_path_is_refused(self):
+        os.environ["GF180_PDK_PATH"] = str(self.pdks / self.PINNED)
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    (find().variant, find().source), (self.PINNED, "GF180_PDK_PATH")
+                )
+        os.environ["GF180_PDK_PATH"] = str(self.pdks / self.OTHER)
+        with self.assertRaises(pdk_mod.PdkNotFound) as caught:
+            pdk_mod.find_pinned_pdk(self.sim_dir)
+        self.assertEqual(
+            str(caught.exception),
+            f"resolved PDK variant {self.OTHER!r}, not the pinned {self.PINNED!r}",
+        )
+        self.assertEqual(pdk_mod.find_pdk().variant, self.OTHER)
+
+        del os.environ["GF180_PDK_PATH"]
+        os.environ["PDK_ROOT"] = str(self.pdks)
+        self.local_config({"search_roots": [str(self.empty)]})
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode, path="PDK_ROOT"):
+                self.assertEqual(find().source, "PDK_ROOT")
+
+    def test_the_spot_pin_needs_the_committed_config_and_ordinary_discovery_does_not(self):
+        self.committed.unlink()
+        self.local_config({"search_roots": [str(self.pdks)]})
+        with self.assertRaises(pdk_mod.PdkConfigError) as caught:
+            pdk_mod.find_pinned_pdk(self.sim_dir)
+        self.assertEqual(
+            str(caught.exception),
+            f"{self.committed} is missing: the committed config pins the PDK variant",
+        )
+        self.assertEqual(pdk_mod.find_pdk().variant, pdk_mod.DEFAULT_VARIANT)
+
+    def test_malformed_json_is_refused_by_file_name_in_both_modes(self):
+        self.local_config({"search_roots": [str(self.pdks)]})
+        for name in (pdk_mod.COMMITTED_CONFIG, pdk_mod.LOCAL_CONFIG):
+            path = write_config(self.sim_dir / name, '{"variant": "gf180mcuD",')
+            for mode, find in self.modes().items():
+                with self.subTest(file=name, mode=mode):
+                    with self.assertRaises(pdk_mod.PdkConfigError) as caught:
+                        find()
+                    self.assertTrue(
+                        str(caught.exception).startswith(f"{path} is not valid JSON: "),
+                        str(caught.exception),
+                    )
+            path.unlink()
+            if name == pdk_mod.COMMITTED_CONFIG:
+                write_config(self.committed, {"variant": self.PINNED, "search_roots": []})
 
 
 class RecordTests(CampaignCase):

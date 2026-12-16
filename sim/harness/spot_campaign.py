@@ -64,7 +64,7 @@ from pathlib import Path
 
 from . import HARNESS_VERSION, corners as corners_mod, evidence_store, report, runner
 from .evidence_lint import parse_fields
-from .pdk import DEFAULT_VARIANT, Pdk, PdkNotFound, find_pdk
+from .pdk import Pdk, PdkConfigError, PdkNotFound, find_pinned_pdk
 from .runner import NgspiceMissing, PointResult
 from .testbench import Testbench, load as load_testbench
 
@@ -154,24 +154,15 @@ def default_grid(tb: Testbench) -> list[corners_mod.PvtPoint]:
 def pinned_pdk() -> Pdk:
     """The PDK this repo pins (``sim/pdk.json``), whatever the host exports.
 
-    A fleet image bakes several variants and its runner may export any of
-    them as ``PDK``, which ``find_pdk`` honours; the pin is passed in
-    explicitly and the answer is checked against it.
+    The resolver owns the pin: it reads the committed config once, takes the
+    variant from it and overlays the local overrides for the search. A
+    missing or malformed config, a ``GF180_PDK_PATH`` naming another variant
+    and an unlocatable pin are all the campaign's environment failure.
     """
     try:
-        config = json.loads((SIM_DIR / "pdk.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise CampaignError(f"cannot read sim/pdk.json: {exc}") from exc
-    variant = config.get("variant") or DEFAULT_VARIANT
-    try:
-        pdk = find_pdk(variant=variant)
-    except PdkNotFound as exc:
+        return find_pinned_pdk(SIM_DIR)
+    except (PdkConfigError, PdkNotFound) as exc:
         raise CampaignError(str(exc)) from exc
-    if pdk.variant != variant:
-        raise CampaignError(
-            f"resolved PDK variant {pdk.variant!r}, not the pinned {variant!r}"
-        )
-    return pdk
 
 
 def image_identity() -> dict:
