@@ -192,14 +192,17 @@ def _dut_pins(dut_text: str) -> list[str]:
     raise SystemExit(f"{DUT_FILE.name}: no .SUBCKT {DUT_SUBCKT} header found")
 
 
-def _wrapper_block(dut_rel: str) -> list[str]:
+def _wrapper_block() -> list[str]:
     """The shared six-pin adapter, wiring the assembly in pin order.
 
     The four active cards are ``pad_ring_wrapper.wrapper_cards`` on the DUT's
     fixed seven-pin order -- the same cards the standalone DUT carries --
     under the comments that explain them here. Emitted into every body
     (``klt pex`` swaps only the DUT include, so the wrapper must live where
-    both legs share it byte-identically).
+    both legs share it byte-identically). The block depends on nothing but
+    that fixed pin order, so ``generate_all`` prepares it once per
+    generation, after validating the DUT header, and hands the same lines to
+    every body's renderer (issue #739).
     """
     return [
         "* ---- shared DUT adapter (identical on both pex legs) ---------------",
@@ -379,6 +382,7 @@ def _compose_body(
     stem: str,
     fragment: str,
     option_lines: tuple[str, ...],
+    wrapper_lines: tuple[str, ...],
 ) -> str:
     """One request body for (bench, supply, rate): harness param/options,
     the single DUT include, the shared wrapper, the inlined bench fragment.
@@ -394,7 +398,10 @@ def _compose_body(
     shared option builder's rendering of the manifest options and transient
     tolerances with the manifest's own ``reltol`` line filtered out
     (issue #694) -- so the renderer reads no options itself and every point
-    of a bench carries the same lines.
+    of a bench carries the same lines. ``wrapper_lines`` is the shared DUT
+    adapter block as the caller prepared it once per generation
+    (``_wrapper_block``), so the renderer renders no wrapper itself and
+    every body carries the same lines (issue #739).
     """
     point = PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=vdd, rate_mbps=rate)
     lines = [
@@ -424,7 +431,7 @@ def _compose_body(
         f".options reltol={PEX_RELTOL}",
     ]
     lines.append(f'.include "{dut_rel}"')
-    lines += _wrapper_block(dut_rel)
+    lines += wrapper_lines
     lines.append("")
     lines.append(f"* ---- {tb.name} netlist fragment, inlined verbatim --------------")
     lines.append(fragment.rstrip("\n"))
@@ -505,6 +512,11 @@ def generate_all() -> dict[Path, str]:
     transient tolerances, the manifest's own ``reltol`` line is filtered
     out, and that one tuple reaches every supply/rate point's body, which
     overrides it with ``PEX_RELTOL`` (issue #694).
+
+    The shared DUT adapter block is prepared once per generation as well,
+    after the DUT header's pin order is validated: it depends on that fixed
+    order alone, never on a supply/rate point or a bench, so that one tuple
+    (``_wrapper_block``) reaches every body's renderer (issue #739).
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -517,6 +529,7 @@ def generate_all() -> dict[Path, str]:
 
     dut_path = DUT_FILE.resolve()
     dut_rel = Path(os.path.relpath(dut_path, BODIES_DIR.resolve())).as_posix()
+    wrapper_lines = tuple(_wrapper_block())
 
     files: dict[Path, str] = {}
     for slug in BENCHES:
@@ -543,7 +556,15 @@ def generate_all() -> dict[Path, str]:
                 stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
                 body_rel = f"bodies/{stem}.spice"
                 body = _compose_body(
-                    tb, vdd, rate, corners, dut_rel, stem, fragment, option_lines
+                    tb,
+                    vdd,
+                    rate,
+                    corners,
+                    dut_rel,
+                    stem,
+                    fragment,
+                    option_lines,
+                    wrapper_lines,
                 )
                 files[REQUESTS_DIR / f"{stem}.json"] = (
                     json.dumps(_bind_netlist(envelopes[rate], body_rel), indent=2)
