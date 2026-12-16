@@ -15,6 +15,18 @@ selected.
 
 ### 2026-12-16
 
+- **PR #748**: refactor: split each PEX SPICE body once in structural checks
+- **PR #746**: perf(sim): try merge-base first in the append-only evidence check
+- **PR #741**: refactor: resolve the Spot PDK pin in the resolver from one read
+- **PR #742**: perf(sim): list the git index once per manifest checker run
+- **PR #744**: perf(sim): render the pex DUT adapter once per generation
+- **PR #684**: perf: skip the working-tree git scan for --no-write PVT runs
+- **Issue #747** (closed): Reuse one line split per body in PEX validation
+- **Issue #743** (closed): Skip preflight Git probes when the evidence lint finds a merge base
+- **Issue #738** (closed): Read the PDK config once per Spot discovery
+- **Issue #740** (closed): List tracked files once per artifact manifest lint run
+- **Issue #739** (closed): Render the pad-ring adapter once per PEX request generation
+- **Issue #679** (closed): Skip the Git status scan for PVT debug runs
 - **PR #735**: chore(loom): resync installed Loom to v0.20.144
 - **PR #733**: refactor: land pad-ring VSS route on the substrate tap's drawn via
 - **Issue #732** (closed): Use the drawn substrate-tap landing for pad-ring routing

@@ -124,7 +124,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from sim.harness import report as _report  # noqa: E402
-from sim.harness.pdk import Pdk, PdkNotFound, find_pdk  # noqa: E402
+from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 TOP = "tmds_encoder"
 RTL_SOURCE = REPO_ROOT / "rtl" / "tmds_encoder.v"
@@ -565,7 +565,7 @@ def main() -> int:
 
     try:
         pdk = find_pdk()
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(str(exc), file=sys.stderr)
         return 3
 

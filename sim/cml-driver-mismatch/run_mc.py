@@ -89,7 +89,7 @@ sys.path.insert(0, str(SIM_DIR))
 
 from harness import batch, evidence_store  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS, Corner  # noqa: E402
-from harness.pdk import Pdk, PdkNotFound, find_pdk  # noqa: E402
+from harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 from harness.report import (  # noqa: E402
     device_write_record,
     environment,
@@ -635,7 +635,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         pdk = find_pdk()
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(str(exc), file=sys.stderr)
         return 3
 

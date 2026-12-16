@@ -122,7 +122,7 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 VERIFICATION_DIR = REPO_ROOT / "verification" / "tmds_encoder"
 sys.path.insert(0, str(VERIFICATION_DIR))
 
-from sim.harness.pdk import Pdk, PdkNotFound, find_pdk  # noqa: E402
+from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id/_git/working_tree_dirty)
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses STD_CELL_LIB/CORNER)
 
@@ -343,7 +343,7 @@ def main() -> int:
 
     try:
         pdk = find_pdk()
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(str(exc), file=sys.stderr)
         return 3
 
