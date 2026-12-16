@@ -13,6 +13,10 @@ selected.
 
 ## Entries
 
+### 2026-12-16
+
+- **PR #548**: chore(loom): resync installed Loom to v0.20.136
+
 ### 2026-12-15
 
 - **PR #706**: fix(sim): hash the manifest from the bytes the loader parsed
