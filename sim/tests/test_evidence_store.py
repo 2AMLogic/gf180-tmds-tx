@@ -15,9 +15,7 @@ import json
 import os
 import re
 import shutil
-import stat
 import sys
-import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,7 +24,16 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness_fixtures import init_git_repo, load_run_mc, run_cli  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    FAKE_KLT,
+    FixtureError,
+    fake_klt,
+    init_git_repo,
+    install_fake_klt,
+    load_run_mc,
+    make_temp_dir,
+    run_cli,
+)
 from harness import evidence_lint, evidence_store, pdk as pdk_mod, report as report_mod  # noqa: E402
 from test_evidence_lint import (  # noqa: E402
     OLDER_ID,
@@ -37,47 +44,24 @@ from test_evidence_lint import (  # noqa: E402
     write_experiment,
 )
 
-FAKE_KLT = textwrap.dedent(
-    '''\
-    #!/usr/bin/env python3
-    import hashlib, json, os, sys
-    args = sys.argv[1:]
-    assert args[:2] == ["artifact", "put"], args
-    if "--help" in args:
-        sys.exit(int(os.environ.get("FAKE_KLT_HELP_RC", "0")))
-    if os.environ.get("FAKE_KLT_FAIL_ON") and os.environ["FAKE_KLT_FAIL_ON"] in args[-1]:
-        print("broker unreachable", file=sys.stderr)
-        sys.exit(1)
-    manifest = args[args.index("--manifest") + 1]
-    name = args[args.index("--name") + 1]
-    data = open(args[-1], "rb").read()
-    sha = hashlib.sha256(data).hexdigest()
-    doc = {"schema_version": 1, "entries": []}
-    if os.path.exists(manifest):
-        doc = json.load(open(manifest))
-    doc["entries"].append({
-        "sha256": sha, "size": len(data), "kind": "evidence",
-        "producer": {"tool": "klt", "version": "0", "loom.repo": "o/r", "commit": None},
-        "uri": "artifact:evidence/o__r/" + sha, "name": name, "media_type": "text/plain",
-    })
-    json.dump(doc, open(manifest, "w"))
-    '''
-)
-
 
 class StoreCase(unittest.TestCase):
     def setUp(self):
         self.root, self.git = init_git_repo(self)
         (self.root / ".gitignore").write_text("sim/.work/\n")
-        self.klt = self.root / "fake-klt"
-        self.klt.write_text(FAKE_KLT)
-        self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
+        self.klt = self.make_klt()
         self.stage = self.root / "sim" / ".work" / ".stage" / "bench" / RECORD_ID
         self.stage.mkdir(parents=True)
         (self.stage / "tt_27c_3.30v.log").write_text("log one\n")
         (self.stage / "ss_-40c_2.97v.log").write_text("log two\n")
         self.env_backup = dict(os.environ)
         self.addCleanup(self._restore_env)
+
+    def make_klt(self):
+        """The ``klt`` stub the case hands ``evidence_store`` by explicit path;
+        a suite that resolves plain ``klt`` on ``PATH`` overrides this to
+        install the one copy there instead."""
+        return fake_klt(self.root / "fake-klt")
 
     def _restore_env(self):
         os.environ.clear()
@@ -401,15 +385,18 @@ class RunMcEvidencePathTests(StoreCase):
         self.sweep_calls = 0
         self.format_logs_requested = []
         self._swap(self.run_mc, run_all=self._fake_run_all)
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir(exist_ok=True)
-        klt = bin_dir / "klt"
-        shutil.copy(self.klt, klt)  # run_mc resolves plain `klt` on PATH
-        klt.chmod(klt.stat().st_mode | stat.S_IEXEC)
-        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
         os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
 
     # -- stubs and helpers -------------------------------------------
+
+    def test_the_only_stub_is_the_one_on_path(self):
+        self.assertEqual(self.klt, self.root / "bin" / "klt")
+        self.assertEqual(Path(shutil.which("klt")), self.klt)
+        self.assertFalse((self.root / "fake-klt").exists())
+
+    def make_klt(self):
+        # run_mc resolves plain `klt` on PATH: the one stub lives at bin/klt.
+        return install_fake_klt(self, self.root / "bin")
 
     def _swap(self, obj, **attrs):
         saved = {name: getattr(obj, name) for name in attrs}
@@ -729,6 +716,56 @@ class RenderTests(unittest.TestCase):
         )
         text = "\n".join(lines)
         self.assertIn("| `sim/b/corners/r/x.log` | 7 | `" + "ab" * 32 + "` |", text)
+
+
+class FakeKltFixtureTests(unittest.TestCase):
+    """The shared ``klt`` artifact stub (``_harness_fixtures``) on PATH.
+
+    ``run_mc.py`` and the Spot campaign resolve a plain ``klt``. On a host
+    whose temp directory is mounted ``noexec`` the stub keeps its execute
+    bit but ``shutil.which`` skips it, so a PATH-based fixture used to hand
+    the tests the installed ``klt`` instead (issue #750). The fixture must
+    be the ``klt`` every lookup resolves to, or refuse before anything runs.
+    """
+
+    def test_installed_stub_is_the_klt_every_path_lookup_resolves_to(self):
+        probe = unittest.TestCase()
+        self.addCleanup(probe.doCleanups)
+        path_before = os.environ["PATH"]
+        stub = install_fake_klt(probe, make_temp_dir(probe))
+        self.assertEqual(Path(shutil.which("klt")), stub)
+        self.assertEqual(os.environ["PATH"].split(os.pathsep)[0], str(stub.parent))
+        self.assertEqual(stub.read_text(), FAKE_KLT)
+        probe.doCleanups()
+        self.assertEqual(os.environ["PATH"], path_before)
+        self.assertFalse(stub.exists())
+
+    def test_a_lookup_that_falls_through_to_another_klt_fails_the_fixture(self):
+        """What a ``noexec`` temp directory looks like from the fixture: the
+        lookup skips the stub and offers the next ``klt`` on PATH. Nothing
+        may run that one -- the sentinel records a start."""
+        marker = make_temp_dir(self) / "sentinel-started"
+        sentinel = make_temp_dir(self) / "klt"
+        sentinel.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+        sentinel.chmod(0o755)
+        probe = unittest.TestCase()
+        self.addCleanup(probe.doCleanups)
+        which = mock.Mock(return_value=str(sentinel))
+        with mock.patch.object(shutil, "which", which):
+            with self.assertRaisesRegex(FixtureError, "TMPDIR"):
+                install_fake_klt(probe, make_temp_dir(probe))
+        which.assert_called_once_with("klt")
+        self.assertFalse(marker.exists())
+
+    def test_a_direct_path_stub_the_directory_cannot_execute_fails_the_fixture(self):
+        """The explicit-path stub (``StoreCase``) fails the same way: the
+        execute bit is set, ``os.access`` says no."""
+        stub = make_temp_dir(self) / "fake-klt"
+        access = mock.Mock(return_value=False)
+        with mock.patch.object(os, "access", access):
+            with self.assertRaisesRegex(FixtureError, "TMPDIR"):
+                fake_klt(stub)
+        access.assert_called_once_with(stub, os.X_OK)
 
 
 if __name__ == "__main__":

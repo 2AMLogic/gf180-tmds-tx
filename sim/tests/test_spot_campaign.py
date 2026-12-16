@@ -19,7 +19,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import sys
 import unittest
 from pathlib import Path
@@ -34,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness_fixtures import (  # noqa: E402
     fake_pdk,
     init_git_repo,
+    install_fake_klt,
     load_testbench,
     make_point,
     make_temp_dir,
@@ -55,7 +55,6 @@ from harness import (  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
 from harness.runner import PointResult  # noqa: E402
 from harness.runner import run_grid as real_run_grid  # noqa: E402
-from test_evidence_store import FAKE_KLT  # noqa: E402
 
 EXPERIMENT = "bench"
 GROUP = "rs-20261207T000000Z-abc12345"
@@ -176,12 +175,7 @@ class CampaignCase(unittest.TestCase):
         )
         self._swap(evidence_store, STAGE_ROOT=self.root / "sim" / ".work" / ".stage")
 
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir(exist_ok=True)
-        klt = bin_dir / "klt"
-        klt.write_text(FAKE_KLT)
-        klt.chmod(klt.stat().st_mode | stat.S_IEXEC)
-        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        install_fake_klt(self, self.root / "bin")
         os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
 
     def _restore_env(self):
