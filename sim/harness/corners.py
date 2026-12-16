@@ -188,6 +188,21 @@ def supply_points(
     ]
 
 
+def format_corner_id(process: str, temp_c: float, vdd: float) -> str:
+    """The rateless ``<process>_<temp>c_<supply>v`` corner id from
+    ``sim/README.md``: ``("tt", 27.0, 3.3)`` -> ``tt_27c_3.30v``.
+
+    The one rule for these three fields: every writer of a corner id over a
+    numeric supply rail calls it, so the temperature and supply fields
+    cannot drift between writers. ``process`` is the id's whole process
+    field, underscore-separated tokens included. ``PvtPoint.corner_id``
+    builds on it and appends the optional ``<rate>`` field; the Monte Carlo
+    mapper (``sim/cml-driver-mismatch/run_mc.py``) calls it directly with
+    the sample label already inside ``process`` (``tt_mc001``).
+    """
+    return f"{process}_{temp_c:g}c_{vdd:.2f}v"
+
+
 def _format_rate_token(rate_mbps: float) -> str:
     """``742.5`` -> ``742p5mbps``, ``270.0`` -> ``270mbps``.
 
@@ -233,7 +248,7 @@ class PvtPoint:
         names, the report's checks and Markdown). A replacement point
         (:func:`dataclasses.replace`) is a new instance and formats its own.
         """
-        base = f"{self.corner.name}_{self.temp_c:g}c_{self.vdd:.2f}v"
+        base = format_corner_id(self.corner.name, self.temp_c, self.vdd)
         if self.rate_mbps is None:
             return base
         return f"{base}_{_format_rate_token(self.rate_mbps)}"

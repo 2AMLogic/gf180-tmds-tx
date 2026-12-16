@@ -91,6 +91,34 @@ class CornerIdRateAxisTests(unittest.TestCase):
         point = corners_mod.PvtPoint(corner=corner, temp_c=-40.0, vdd=2.97, rate_mbps=270.0)
         self.assertEqual(point.corner_id, "tt_-40c_2.97v_270mbps")
 
+    def test_shared_formatter_renders_the_rateless_id(self):
+        for process, temp_c, vdd, expected in (
+            ("tt", 27.0, 3.3, "tt_27c_3.30v"),
+            ("ss", -40.0, 2.97, "ss_-40c_2.97v"),
+            ("res_ff", 125.0, 3.63, "res_ff_125c_3.63v"),
+            ("tt_mc001", 27.0, 3.3, "tt_mc001_27c_3.30v"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    corners_mod.format_corner_id(process, temp_c, vdd), expected
+                )
+
+    def test_corner_id_takes_its_rateless_fields_from_the_shared_formatter(self):
+        rateless = make_point("ss", -40.0, 2.97)
+        rated = make_point("tt", 27.0, 3.3, rate_mbps=742.5)
+        formatter = corners_mod.format_corner_id
+
+        with mock.patch.object(
+            corners_mod, "format_corner_id", wraps=formatter
+        ) as formatted:
+            ids = [rateless.corner_id, rated.corner_id]
+
+        self.assertEqual(
+            formatted.call_args_list,
+            [mock.call("ss", -40.0, 2.97), mock.call("tt", 27.0, 3.3)],
+        )
+        self.assertEqual(ids, ["ss_-40c_2.97v", "tt_27c_3.30v_742p5mbps"])
+
     def test_corner_id_is_formatted_once_and_reused_per_point(self):
         rateless = make_point("tt", 27.0, 3.3)
         rated = make_point("tt", 27.0, 3.3, rate_mbps=742.5)
