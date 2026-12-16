@@ -225,14 +225,29 @@ def write_flow_record(rid: str, render: Callable[[str, bool], str]) -> int:
     Shared tail of every flow driver's ``main()``: refuses (returns 1, message
     on stderr) if the record already exists, otherwise writes it and prints
     where. Returns 0 on success.
+
+    The existence check comes first, so a record already on disk is refused
+    before ``render`` runs (STA's renderer reads provenance files). The
+    payload is then rendered before the destination is claimed, and claimed
+    through the simulation harness's exclusive-create writer (issue #575), so
+    of two same-ID writers that both pass the check exactly one gets the file
+    and the other is refused with the same diagnostic -- where the former
+    ``Path.write_text`` let both through and kept whichever payload landed
+    last (issue #724).
     """
     RECORDS_DIR.mkdir(parents=True, exist_ok=True)
     record_path = RECORDS_DIR / f"{rid}.md"
+    refusal = f"ERROR: record {record_path} already exists -- refusing to overwrite"
     if record_path.exists():
-        print(f"ERROR: record {record_path} already exists -- refusing to overwrite", file=sys.stderr)
+        print(refusal, file=sys.stderr)
         return 1
     sha = _git("rev-parse", "HEAD") or "unknown"
-    record_path.write_text(render(sha, working_tree_dirty()))
+    payload = render(sha, working_tree_dirty())
+    try:
+        _report._create_exclusive(record_path, payload, refusal)
+    except _report.RecordExists:
+        print(refusal, file=sys.stderr)
+        return 1
     print(f"Evidence record written to {record_path}")
     return 0
 
