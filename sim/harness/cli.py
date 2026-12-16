@@ -396,6 +396,21 @@ def run(args: argparse.Namespace) -> int:
         if batch:
             ngspice = batch_mod.engine_summary(results)
         inputs = report.capture_inputs(tb)
+        # Every netlist was composed from one read of the DUT, but ngspice
+        # and klt opened the file by path to simulate. A DUT that changed in
+        # between was simulated under bytes no netlist cites, so the record
+        # would describe a run that never happened (issue #710).
+        drift = report.dut_digest_drift(results, inputs)
+        if drift:
+            cited = ", ".join(sorted({r.dut_sha256 or "<none>" for r in drift}))
+            print(
+                f"error: the DUT netlist {tb.dut_path} changed during the run: the "
+                f"generated netlists of {len(drift)} of {len(results)} points cite "
+                f"sha256 {cited}, not the file's current digest; nothing recorded "
+                "-- re-run against a stable DUT",
+                file=sys.stderr,
+            )
+            return EXIT_ENVIRONMENT
         record = report.build_record(
             tb=tb,
             points=points,

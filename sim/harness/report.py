@@ -729,6 +729,26 @@ def capture_inputs(tb: Testbench) -> SpiceInputs:
     )
 
 
+def dut_digest_drift(results: list[PointResult], inputs: SpiceInputs) -> list[PointResult]:
+    """The ``results`` whose deck or body cited a DUT digest other than the
+    one ``inputs`` captured, in grid order; empty when every one agrees.
+
+    A grid reads and hashes its DUT once and every deck and body it writes
+    cites that read's digest (``runner._prepare_dut``, issue #710), but
+    ngspice and ``klt sim`` open the included file by path when they run,
+    so an edit landing between that read and the run is simulated without
+    being cited. Each result carries the digest its netlist cited
+    (``PointResult.dut_sha256``); a publication compares it with the capture
+    its record and snapshot are written from and records nothing on a
+    mismatch, rather than cite bytes the decks do not name. A result that
+    cites no digest on a testbench that has a DUT is a mismatch too:
+    nothing then vouches for the bytes its simulator read. A testbench with
+    no DUT captures none and cites none.
+    """
+    captured = inputs.dut.sha256 if inputs.dut is not None else ""
+    return [r for r in results if r.dut_sha256 != captured]
+
+
 def write_netlist_snapshot(
     tb: Testbench, experiment_dir: Path, record_id: str, *, inputs: SpiceInputs | None = None
 ) -> Path:

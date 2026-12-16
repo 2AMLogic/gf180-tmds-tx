@@ -122,6 +122,52 @@ def counted_sources_reads():
         yield seen
 
 
+@contextlib.contextmanager
+def counted_byte_reads(path: Path):
+    """Count the ``read_bytes`` calls made on ``path`` inside the block."""
+    seen = []
+    read_bytes = Path.read_bytes
+
+    def spy(self, *args, **kwargs):
+        if self == path:
+            seen.append(self)
+        return read_bytes(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "read_bytes", spy):
+        yield seen
+
+
+DUT_NAME = "dut_under_test.spice"
+
+
+def dut_testbench(
+    case: unittest.TestCase,
+    *,
+    dut_body: str = ".subckt dut_under_test\n* as prepared\n.ends\n",
+    **extra,
+) -> tuple[tb_mod.Testbench, Path]:
+    """``options_testbench``'s manifest naming a DUT, plus the DUT's path.
+
+    The DUT is a third file in the same temporary directory as the fragment,
+    so a test can rewrite it between two grids over the same ``Testbench``
+    and the loader's cleanup still removes it (issue #710). ``dut_body``
+    must hold subcircuit definitions only, like any DUT (``validate_dut``).
+    """
+    manifest = {
+        "netlist": "frag.spice",
+        "measure": {"vout": "v(out)"},
+        "analyses": ["op"],
+        "dut": DUT_NAME,
+    }
+    manifest.update(extra)
+    directory = make_temp_dir(case) / "exp" / "testbench"
+    directory.mkdir(parents=True)
+    (directory / "frag.spice").write_text("* fragment\n")
+    (directory / DUT_NAME).write_text(dut_body)
+    (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
+    return tb_mod.load(directory), directory / DUT_NAME
+
+
 def make_point(
     corner: str = "tt",
     temp_c: float = 27.0,
