@@ -13,6 +13,10 @@ selected.
 
 ## Entries
 
+### 2026-12-17
+
+- **PR #756**: Bump Repo Skills 0.27.3 -> 0.29.20
+
 ### 2026-12-16
 
 - **PR #757**: refactor(sim): share one corner-id formatter for PVT and Monte Carlo
@@ -520,8 +524,3 @@ selected.
 - **PR #240**: refactor: route flow git-provenance helpers through sim.harness.report
 - **Issue #239** (closed): Consolidate duplicate git-provenance helpers: flow/synth_tmds_encoder.py vs sim/harness/report.py
 
-### 2026-10-17
-
-- **PR #235**: docs(spec): correct transposed fd_io pad pitch/depth via DR-0019
-- **Issue #234** (closed): docs: pad pitch and depth transposed in pad-ring survey and DR-0011
-- **PR #232**: feat(signoff): grade T1 item 5 digital from a klt sta envelope
