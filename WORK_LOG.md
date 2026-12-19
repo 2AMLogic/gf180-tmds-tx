@@ -13,6 +13,11 @@ selected.
 
 ## Entries
 
+### 2026-12-19
+
+- **Issue #317** (closed): Filter ngspice's 'Reference value :' progress trace out of harness logs: 96% of what survives .options noinit
+- **Issue #614** (closed): Red main: main-red-fix #600 is still unclaimed
+
 ### 2026-12-17
 
 - **PR #756**: Bump Repo Skills 0.27.3 -> 0.29.20
