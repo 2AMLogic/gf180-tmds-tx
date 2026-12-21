@@ -101,7 +101,7 @@
         "role": "testbench",
         "path": "sim/esd-diode-clamp-cv/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:7e9ec38c0293635ce0d293da85c1e503c905d70679cd269289489d5f345635eb"
+        "content_hash": "sha256:4823a5e93621caf8239e7276934482652ef475a0bc4e33ddbbebbbb400b510e7"
       },
       {
         "check": "present",
