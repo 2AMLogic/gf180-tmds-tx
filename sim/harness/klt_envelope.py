@@ -34,6 +34,11 @@ the bench's records:
   binning the driver's ``w=128u nf=64`` devices need. The batch fleet's
   ngspice reads no ambient init, and without it every corner aborts with
   ``could not find a valid modelname`` (klayout-tools#5593).
+- **One request layout.** The request is ``batch.build_mc_request``'s
+  deterministic branch over the resolved grid -- the builder the per-point
+  and PEX requests come from too -- extended with the envelope's own swept
+  axis and collection fields, so a change to the common request schema
+  reaches the envelopes with every other caller.
 
 The body is composed for ``models.param_file`` (the PDK's design include as
 a request field) and repo-relative ``.include``s, so a committed body carries
@@ -50,8 +55,8 @@ from collections import Counter
 from pathlib import Path
 
 from .batch import (
-    CAPACITY_WAIT_S,
     BatchError,
+    build_mc_request,
     corner_coverage,
     diagnostic_summary,
     grid_coverage,
@@ -61,6 +66,7 @@ from .pdk import (
     GF180_NGSPICE_DESIGN_INCLUDE,
     GF180_NGSPICE_INIT as NGSPICE_INIT,
     GF180_NGSPICE_MODEL_LIB,
+    Pdk,
 )
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
@@ -74,6 +80,11 @@ MODELS_LIB = GF180_NGSPICE_MODEL_LIB
 #: as a request field rather than a body ``.include``, so the body names no
 #: absolute PDK path.
 MODELS_PARAM_FILE = GF180_NGSPICE_DESIGN_INCLUDE
+#: The offline ``Pdk`` stand-in the request's ``models`` block is built
+#: against -- the PEX generator's pattern (``sim/pex/gen_requests.py``): no
+#: install is looked up, so a committed request never depends on which PDK
+#: the editing host happened to have.
+PINNED_PDK = Pdk(path=Path("/nonexistent") / PDK_VARIANT, variant=PDK_VARIANT, source="pinned")
 
 #: Per-unit wall-clock budget. The fleet's whole-job ceiling is 3600 s and a
 #: job's conservative bound is ``options.timeout_s`` x units + 120 s, so 60 s
@@ -395,28 +406,18 @@ def grid_points(tb: Testbench, rate: float | None = None, *, slice_rate: bool = 
     return list(_resolve_grid(tb, rate, slice_rate).points)
 
 
-def corners_block(tb: Testbench, rate: float | None = None, *, slice_rate: bool = False) -> dict:
-    """The request's ``corners`` block: the resolved grid's process bundles
-    and temperatures in axis order, and its (supply, rate) points as one
-    zipped ``params`` axis -- supply outer, rate inner, the harness's own
-    grid order. With ``slice_rate`` the rows cover only ``rate``."""
-    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
-        if name in tb.params:
-            raise EnvelopeError(
-                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
-            )
-    grid = _resolve_grid(tb, rate, slice_rate)
+def _swept_axes(grid: ResolvedGrid) -> dict:
+    """The envelope's own ``corners`` fields, on top of the process and
+    temperature axes :func:`batch.build_mc_request` serializes from the same
+    grid: its (supply, rate) points as one zipped ``params`` axis -- supply
+    outer, rate inner, the harness's own grid order -- and the parameter
+    that axis's temperature binds to."""
     rates = _rates_of(grid)
     rows = list(itertools.product(grid.supplies, rates))
     params = {SUPPLY_PARAM: [row[0] for row in rows]}
     if grid.rates_mbps is not None:
         params[RATE_PARAM] = [row[1] for row in rows]
     return {
-        "process": [
-            {"name": corner.name, "sections": list(corner.sections)}
-            for corner in grid.corners
-        ],
-        "temperature_c": list(grid.temperatures_c),
         "params": params,
         # The harness hands every deck `.param temp_c=<T>`; bind it to the
         # grid's temperature so an envelope deck carries the same parameter.
@@ -491,7 +492,18 @@ def build_request(
 ) -> dict:
     """The ``klt sim`` request document for ``tb``'s grid (or its ``rate``
     slice) over the body file ``body_name`` (resolved by ``klt sim`` beside
-    the request)."""
+    the request).
+
+    Built through :func:`batch.build_mc_request`'s deterministic branch, like
+    the per-point PVT and the PEX requests (issue #536), so the engine,
+    model configuration, process-corner and temperature serialization,
+    options and batch capacity wait are the harness's one request layout
+    rather than a parallel one kept in step by hand (issues #771, #775).
+    The whole-grid envelope adds its own fields on top: the swept (supply,
+    rate) axis and its temperature binding, no kept artifacts, the
+    ``split`` job-ceiling check and the schematic netlist source -- in the
+    key order the committed envelopes were written with.
+    """
     per_rate = bool(tb.analyses_by_rate)
     if per_rate and not slice_rate:
         raise EnvelopeError(
@@ -501,32 +513,32 @@ def build_request(
     if slice_rate and not per_rate:
         raise EnvelopeError(f"{tb.name}: single-request bench; there is no rate slice to build")
     kind, args = analysis_for(tb, rate if slice_rate else None)
-    return {
-        "netlist": body_name,
-        "engine": "ngspice",
-        "backend": "batch",
-        "models": {
-            "pdk": PDK_VARIANT,
-            "lib": MODELS_LIB,
-            "param_file": MODELS_PARAM_FILE,
-        },
-        "corners": corners_block(tb, rate, slice_rate=slice_rate),
-        "analysis": {"kind": kind, "args": args},
-        "measurements": tag_measurements(translate_measurements(tb), tb, spec_rows),
-        "options": {
-            "timeout_s": timeout_s,
-            # Artifacts name the collecting host's scratch directory; the
-            # committed envelope stays free of it (debug a failing corner
-            # with a separate keep_artifacts run).
-            "keep_artifacts": False,
-            "ngspice_init": list(NGSPICE_INIT),
-        },
-        "batch": {
-            "capacity_wait_s": CAPACITY_WAIT_S,
-            "job_ceiling_check": "split",
-        },
-        "netlist_source": "schematic",
-    }
+    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
+        if name in tb.params:
+            raise EnvelopeError(
+                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
+            )
+    grid = _resolve_grid(tb, rate, slice_rate)
+    request = build_mc_request(
+        PINNED_PDK,
+        grid.corners,
+        body_name,
+        measurements=tag_measurements(translate_measurements(tb), tb, spec_rows),
+        temperatures_c=grid.temperatures_c,
+        analysis=(kind, args),
+        ngspice_init=NGSPICE_INIT,
+        backend="batch",
+        timeout_s=timeout_s,
+        param_file=MODELS_PARAM_FILE,
+    )
+    request["corners"].update(_swept_axes(grid))
+    # Artifacts name the collecting host's scratch directory; the committed
+    # envelope stays free of it (debug a failing corner with a separate
+    # keep_artifacts run).
+    request["options"]["keep_artifacts"] = False
+    request["batch"]["job_ceiling_check"] = "split"
+    request["netlist_source"] = "schematic"
+    return request
 
 
 def report_points(report: dict, tb: Testbench) -> list[PointResult]:

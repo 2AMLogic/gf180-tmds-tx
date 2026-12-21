@@ -4,10 +4,11 @@
 
 Pins ``harness.klt_envelope`` and ``sim/run_envelope.py`` (issue #229): how a
 bench manifest's ``measure``/``checks`` become ``klt sim`` measurements with
-limits and ``spec_row`` tags, the corners axis -- resolved through the shared
-``corners.resolve_grid``, so an envelope grades the grid the corner runner
-runs (issue #769) -- the per-rate transient window, and what
-``grid_problems`` accepts as a passing whole-grid report
+limits and ``spec_row`` tags, the request document -- built through the
+shared ``batch.build_mc_request`` (issue #780) over the corners axis
+resolved through the shared ``corners.resolve_grid``, so an envelope grades
+the grid the corner runner runs (issue #769) -- the per-rate transient
+window, and what ``grid_problems`` accepts as a passing whole-grid report
 (synthetic reports shaped like ``klt sim``'s). The last class turns the
 committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
@@ -23,6 +24,7 @@ import importlib.util
 import io
 import itertools
 import json
+import os
 import sys
 import unittest
 from collections import Counter
@@ -41,6 +43,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
+from harness import pdk as pdk_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
@@ -142,6 +145,13 @@ def _block_axes(block):
         list(block["temperature_c"]),
         list(zip(params["vdd_val"], rates)),
     )
+
+
+def _request_corners(tb, rate=None, *, slice_rate=False) -> dict:
+    """The ``corners`` block of the request ``klt.build_request`` emits for
+    ``tb``: the corner-axis tests read the axes off the request itself, not
+    a block built beside it (issue #780)."""
+    return klt.build_request(tb, "b.spice", rate=rate, slice_rate=slice_rate)["corners"]
 
 
 def _grid_variations(tb):
@@ -377,12 +387,77 @@ class RequestTests(unittest.TestCase):
 
     def test_swept_parameter_names_may_not_collide_with_manifest_params(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
-        tb.params["rate_val"] = 742.5
-        try:
-            with self.assertRaises(klt.EnvelopeError):
-                klt.corners_block(tb)
-        finally:
-            del tb.params["rate_val"]
+        for name in (klt.SUPPLY_PARAM, klt.RATE_PARAM, klt.TEMP_PARAM):
+            tb.params[name] = 1.0
+            try:
+                with self.subTest(param=name), self.assertRaisesRegex(
+                    klt.EnvelopeError, f"already defines the swept parameter {name!r}"
+                ):
+                    klt.build_request(tb, "b.spice")
+            finally:
+                del tb.params[name]
+
+
+class SharedBuilderTests(unittest.TestCase):
+    """Issue #780: the envelope request comes from ``batch.build_mc_request``'s
+    deterministic branch rather than a parallel dict literal, offline with a
+    pinned ``Pdk``, inheriting the harness's batch defaults and keeping the
+    JSON key order the committed envelopes were written with."""
+
+    def test_request_comes_from_the_shared_builder(self):
+        tb = _TB_BY_NAME["cml-driver-eye-mask"]
+        with mock.patch.object(batch_mod, "CAPACITY_WAIT_S", 900), mock.patch.object(
+            klt, "build_mc_request", wraps=batch_mod.build_mc_request
+        ) as spy:
+            fast = klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
+        spy.assert_called_once()
+        grid = resolve_grid(tb, rates_mbps=[742.5])
+        pdk, corners, netlist = spy.call_args.args
+        kwargs = spy.call_args.kwargs
+        self.assertEqual(pdk.variant, klt.PDK_VARIANT)
+        self.assertEqual(corners, grid.corners)
+        self.assertEqual(netlist, "b.spice")
+        self.assertEqual(kwargs["temperatures_c"], grid.temperatures_c)
+        self.assertEqual(kwargs["analysis"], ("tran", "20e-12 300e-9 0 40e-12"))
+        self.assertEqual(kwargs["ngspice_init"], klt.NGSPICE_INIT)
+        self.assertEqual(kwargs["backend"], "batch")
+        self.assertEqual(kwargs["timeout_s"], klt.TIMEOUT_S)
+        self.assertEqual(kwargs["param_file"], klt.MODELS_PARAM_FILE)
+        self.assertEqual(fast["measurements"], kwargs["measurements"])
+        # the deterministic branch: no Monte Carlo block, no single temperature
+        self.assertNotIn("n", kwargs)
+        self.assertNotIn("temp_c", kwargs)
+        self.assertNotIn("monte_carlo", fast)
+        # a harness-wide batch option reaches the envelope through the builder
+        self.assertEqual(fast["batch"]["capacity_wait_s"], 900)
+
+    def test_offline_request_pins_models_and_key_order(self):
+        misleading_env = {
+            "GF180_PDK_PATH": "/tmp/wrong-pdk/gf180mcuC",
+            "PDK_ROOT": "/tmp/wrong-pdk",
+            "PDK": "gf180mcuC",
+        }
+        with mock.patch.dict(os.environ, misleading_env), mock.patch.object(
+            pdk_mod, "find_pdk", side_effect=AssertionError("must stay offline")
+        ):
+            request = klt.build_request(_TB_BY_NAME["cml-driver-eye"], "b.spice")
+        self.assertEqual(
+            list(request),
+            ["netlist", "engine", "backend", "models", "corners", "analysis",
+             "measurements", "options", "batch", "netlist_source"],
+        )
+        self.assertEqual(list(request["models"]), ["pdk", "lib", "param_file"])
+        self.assertEqual(
+            request["models"],
+            {
+                "pdk": "gf180mcuD",
+                "lib": "libs.tech/ngspice/sm141064.ngspice",
+                "param_file": "libs.tech/ngspice/design.ngspice",
+            },
+        )
+        self.assertEqual(list(request["corners"]), ["process", "temperature_c", "params", "temperature_param"])
+        self.assertEqual(list(request["options"]), ["timeout_s", "keep_artifacts", "ngspice_init"])
+        self.assertEqual(list(request["batch"]), ["capacity_wait_s", "job_ceiling_check"])
 
 
 class BodyTests(unittest.TestCase):
@@ -423,14 +498,17 @@ class SharedGridTests(unittest.TestCase):
     def test_points_and_request_axes_match_the_shared_resolver(self):
         for slug, tb in _ALL_TB_BY_NAME.items():
             for label, bench in _grid_variations(tb):
-                for rate, slice_rate in [(None, False)] + [(r, True) for r in bench.rates_mbps]:
+                # the requests the writer emits: one rate slice per declared
+                # rate for a per-rate bench, otherwise the whole grid
+                slices = [(r, True) for r in bench.rates_mbps] if bench.analyses_by_rate else [(None, False)]
+                for rate, slice_rate in slices:
                     with self.subTest(slug=slug, variation=label, rate=rate):
                         grid = resolve_grid(bench, rates_mbps=[rate] if slice_rate else None)
                         self.assertEqual(
                             klt.grid_points(bench, rate, slice_rate=slice_rate),
                             list(grid.points),
                         )
-                        block = klt.corners_block(bench, rate, slice_rate=slice_rate)
+                        block = _request_corners(bench, rate, slice_rate=slice_rate)
                         self.assertEqual(_block_axes(block), _grid_axes(grid))
                         # the axes the request declares, crossed, are exactly
                         # the resolved points
@@ -454,27 +532,26 @@ class SharedGridTests(unittest.TestCase):
         directory = (SIM_DIR / tb.experiment / "envelopes").resolve()
         with mock.patch.object(klt, "resolve_grid", wraps=klt.resolve_grid) as resolve:
             klt.grid_points(tb, 742.5, slice_rate=True)
-            klt.corners_block(tb)
+            klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
             klt.compose_body(tb, directory, 270.0, slice_rate=True)
         self.assertEqual(
             [(call.args[0], call.kwargs) for call in resolve.call_args_list],
             [
                 (tb, {"rates_mbps": [742.5]}),
-                (tb, {"rates_mbps": None}),
+                (tb, {"rates_mbps": [742.5]}),
                 (tb, {"rates_mbps": [270.0]}),
             ],
         )
 
     def test_slice_rate_must_be_a_declared_rate(self):
-        tb = _TB_BY_NAME["cml-driver-eye"]
-        for build in (klt.grid_points, klt.corners_block):
+        for tb in (_TB_BY_NAME["cml-driver-eye"], _ALL_TB_BY_NAME["esd-clamp-cv"]):
             with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
-                build(tb, 600.0, slice_rate=True)
+                klt.grid_points(tb, 600.0, slice_rate=True)
+        # a per-rate bench's request slice is validated the same way
+        with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
+            _request_corners(_TB_BY_NAME["cml-driver-eye-mask"], 600.0, slice_rate=True)
         rateless = _ALL_TB_BY_NAME["esd-clamp-cv"]
-        self.assertEqual(_block_axes(klt.corners_block(rateless)), _grid_axes(resolve_grid(rateless)))
-        for build in (klt.grid_points, klt.corners_block):
-            with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
-                build(rateless, 742.5, slice_rate=True)
+        self.assertEqual(_block_axes(_request_corners(rateless)), _grid_axes(resolve_grid(rateless)))
 
     def test_body_defaults_and_grid_header_come_from_the_resolved_grid(self):
         rateless = replace(_ALL_TB_BY_NAME["esd-clamp-cv"], dut=_ALL_TB_BY_NAME["esd-clamp-cv"].netlist)

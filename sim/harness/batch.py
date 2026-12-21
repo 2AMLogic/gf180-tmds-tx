@@ -131,8 +131,8 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
     the ``BatchError`` its ``EnvelopeError`` is. ``kind`` is the one the
     caller selected for this request, so the cards and the request's
     ``analysis`` agree; the translator itself is imported here rather than
-    at module level because it imports ``CAPACITY_WAIT_S`` and
-    ``BatchError`` from this module.
+    at module level because it imports ``BatchError`` and
+    ``build_mc_request`` from this module.
     """
     from .klt_envelope import tag_measurements, translate_measurements
 
@@ -303,9 +303,11 @@ def build_mc_request(
     multi-corner deterministic) run of an already-written circuit body.
 
     The one request builder for all ``klt sim`` request callers: ``run_mc.py``
-    and ``sim/pex/gen_requests.py`` call it directly, and ``build_request``
-    calls it for one PVT point, so a change to the engine, common options,
-    process-corner serialization or batch capacity wait reaches every caller.
+    and ``sim/pex/gen_requests.py`` call it directly, ``build_request`` calls
+    it for one PVT point, and the whole-grid envelope writer
+    (``klt_envelope.build_request``) calls it for a bench's resolved grid,
+    so a change to the engine, common options, process-corner serialization
+    or batch capacity wait reaches every caller.
     Pass either ``temp_c`` (one temperature) or ``temperatures_c`` (a
     non-empty sequence of temperatures for a multi-temperature sweep).
     ``param_file`` adds ``models.param_file`` (relativized against ``pdk.path``
