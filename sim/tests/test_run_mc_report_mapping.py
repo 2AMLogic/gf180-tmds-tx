@@ -28,10 +28,11 @@ from unittest import mock
 SIM_DIR = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TESTS_DIR = Path(__file__).resolve().parent
-for _dir in (SIM_DIR, TESTS_DIR):
+for _dir in (SIM_DIR, TESTS_DIR, SIM_DIR / "cml-driver-mismatch"):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
+import campaign  # noqa: E402
 from _harness_fixtures import fake_pdk, load_run_mc, make_temp_dir, run_cli  # noqa: E402
 from harness import batch, evidence_store  # noqa: E402
 from harness import evidence_lint  # noqa: E402
@@ -370,6 +371,28 @@ class RunAllGuardTests(_StubbedSweep, unittest.TestCase):
         expected.add("tt_mcneg_27c_3.30v")
         self.assertEqual({s.corner_id for s in samples}, expected)
         self.assertEqual(len(samples), len(expected))  # no duplicate ids collapsed
+
+    def test_run_all_numbers_seeds_through_the_campaign_schedule(self):
+        """Each corner's first seed is the schedule ``run_yield.py`` numbers
+        its nominal draws from too (``campaign.first_sample_seed``), taken
+        at ``run_all``'s own ``base_seed`` argument; the local negative
+        control runs at that base seed itself."""
+        self.assertIs(run_mc.first_sample_seed, campaign.first_sample_seed)
+        self._stub()
+        self.BASE_SEED = 4242
+
+        def schedule(base_seed, corner_index):
+            return base_seed + 7 * corner_index + 1
+
+        with mock.patch.object(run_mc, "first_sample_seed", schedule):
+            self._run_all()
+        names = ("tt", "ff", "ss", "fs", "sf")
+        self.assertEqual(
+            {n: self.run_seeds[f"mc_{n}"] for n in names},
+            {n: 4242 + 7 * k + 1 for k, n in enumerate(names)},
+        )
+        self.assertEqual(self.run_seeds["mcneg"], 4242)
+        self.assertIsNone(self.run_seeds["nominal"])
 
     def test_engine_summary_includes_the_local_control_version(self):
         """``ngspice`` is rendered from every report's ``environment.engine_version``

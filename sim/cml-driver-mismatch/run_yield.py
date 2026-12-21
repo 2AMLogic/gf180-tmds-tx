@@ -12,8 +12,9 @@
 ``sample_size.verdict`` is ``insufficient`` or whose declared negative
 control did not show the seeded degradation. This driver turns the
 ``sim/cml-driver-mismatch`` campaign (``run_mc.py``'s DUT, fragment, switch
-and seeds -- unchanged; the deck constants are ``campaign.py``'s, which
-``run_mc.py`` builds from too) into that evidence:
+and seeds -- unchanged; the deck constants, seed schedule and probe
+expressions are ``campaign.py``'s, which ``run_mc.py`` builds from too)
+into that evidence:
 
 - **Per process corner, never pooled.** Each corner gets its own Monte
   Carlo request, its own negative-control request and therefore its own
@@ -67,12 +68,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from campaign import (  # noqa: E402
     BASE_SEED,
+    DC_PROBES,
     NEG_CTRL_PAR_TAIL,
     NGSPICE_INIT,
     PAR_MIRROR_NOMINAL,
     PAR_PAIR_NOMINAL,
     PAR_TAIL_NOMINAL,
     TEMP_C,
+    first_sample_seed,
     param_lines,
     switch_param,
 )
@@ -96,11 +99,19 @@ CONTROL_SEED_OFFSET = 500_000
 #: inside the fleet's whole-job ceiling as one job (200 x 15 s + 120 s).
 TIMEOUT_S = 15
 
-MEASUREMENTS = [
-    {"name": "swing_dc", "expr": "v(outn)-v(outp)", "spec_row": "1",
-     "limits": {"min": 0.4, "max": 0.6}},
-    {"name": "vcm_dc", "expr": "(v(outn)+v(outp))/2", "spec_row": "2",
-     "limits": {"min": 2.8, "max": 3.3}},
+#: The spec row and the limits each DC probe is graded against (DR-0013 rows
+#: 1 and 2).
+_DC_ROWS = {"swing_dc": ("1", 0.4, 0.6), "vcm_dc": ("2", 2.8, 3.3)}
+
+
+def _graded_probe(name: str, expr: str) -> dict:
+    """One DC probe as ``klt yield`` grades it: the campaign's expression
+    under its own measurement name, with its spec row and limits."""
+    spec_row, low, high = _DC_ROWS[name]
+    return {"name": name, "expr": expr, "spec_row": spec_row, "limits": {"min": low, "max": high}}
+
+
+MEASUREMENTS = [_graded_probe(name, expr) for name, expr in DC_PROBES] + [
     {"name": "itail_dc", "expr": "((v(avcc)-v(outp))+(v(avcc)-v(outn)))/50", "spec_row": "9",
      "limits": {"min": 8e-3, "max": 12e-3}},
 ]
@@ -123,10 +134,11 @@ def _mint_record_id(directory: Path) -> str:
 
 
 def _seed(index: int, control: bool) -> int:
-    """First sample's seed of corner ``index``: ``base + k*1000 + 1`` as
-    ``run_mc.py`` numbers its samples (``seed_mode: sequential`` then gives
-    sample i the seed ``base + k*1000 + i``), offset for the control."""
-    return BASE_SEED + (CONTROL_SEED_OFFSET if control else 0) + index * 1000 + 1
+    """First sample's seed of corner ``index``: the campaign's seed schedule
+    (``campaign.first_sample_seed``, the one ``run_mc.py`` submits; with
+    ``seed_mode: sequential`` sample i then runs ``first + i - 1``), taken
+    at ``BASE_SEED`` shifted by ``CONTROL_SEED_OFFSET`` for the control."""
+    return first_sample_seed(BASE_SEED + (CONTROL_SEED_OFFSET if control else 0), index)
 
 
 def compose_body(*, sw_stat_mismatch: int, par_tail: float, dut_rel: str, fragment_rel: str) -> str:
