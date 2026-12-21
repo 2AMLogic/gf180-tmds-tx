@@ -1624,7 +1624,7 @@ class DefaultGridTests(unittest.TestCase):
 
     def test_cli_dry_run_and_spot_default_grid_agree_for_all_checked_in_manifests(self):
         manifests = sorted(REPO_SIM_DIR.glob("*/testbench/tb.json"))
-        self.assertEqual(len(manifests), 8)
+        self.assertEqual(len(manifests), 9)
         with_rates = 0
         without_rates = 0
         for manifest in manifests:
@@ -1660,11 +1660,11 @@ class DefaultGridTests(unittest.TestCase):
                 self.assertTrue(report.matrix_conformance(tb, spot_points)["full"])
                 if tb.rates_mbps:
                     with_rates += 1
-                    self.assertEqual(len(spot_points), 90)
+                    self.assertEqual(len(spot_points), 45 * len(tb.rates_mbps))
                 else:
                     without_rates += 1
                     self.assertEqual(len(spot_points), 45)
-        self.assertEqual(with_rates, 5)
+        self.assertEqual(with_rates, 6)
         self.assertEqual(without_rates, 3)
 
     def _record(self) -> dict:

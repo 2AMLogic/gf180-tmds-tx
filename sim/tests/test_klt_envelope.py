@@ -229,6 +229,34 @@ class TagAndLimitTests(unittest.TestCase):
             klt.tag_measurements(entries, tb, {"no_such_measure": "1"})
 
 
+class DutySweepTests(unittest.TestCase):
+    def test_each_duty_has_every_supply_at_270_mbps(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        corners = _request_corners(tb)
+        params = corners["params"]
+        expected = itertools.product((2.97, 3.3, 3.63), (270,), (50, 45, 55, 44.375))
+        self.assertEqual(list(zip(params["vdd_val"], params["rate_val"], params["duty_pct"])),
+                         list(expected))
+        self.assertEqual(len(corners["process"]) * len(corners["temperature_c"])
+                         * len(params["duty_pct"]), 180)
+
+    def test_duplicate_duty_cannot_stand_in_for_a_missing_one(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        tb = replace(tb, corners=("tt",), temperatures_c=(27,), supply_tolerance=0)
+        report = _synthetic_report(tb)
+        entries = []
+        for duty in tb.envelope_sweeps["duty_pct"]:
+            corner = report["corners"][0].copy()
+            corner["params"] = dict(corner["params"], duty_pct=duty)
+            entries.append(corner)
+        report["corners"] = entries
+        self.assertEqual(klt.grid_problems([(None, report)], tb), [])
+        entries[-1]["params"]["duty_pct"] = 45
+        errors = klt.grid_problems([(None, report)], tb)
+        self.assertTrue(any("duty_pct=45:" in e and "2 report entries" in e for e in errors))
+        self.assertTrue(any("duty_pct=44.375:" in e and "0 report entries" in e for e in errors))
+
+
 class TranslationFormTests(unittest.TestCase):
     """The shared translator's three forms on a real bench (the pex
     generator's own tests pin the semantics on synthetic benches)."""
