@@ -611,7 +611,11 @@ record's author, not the harness:
   record was wrong). `sim/compare_records.py <experiment> <baseline-id>
   <candidate-id>` computes the worst absolute and relative per-corner delta
   for every shared measurement, plus any verdict change, so the comparison
-  is machine-computed rather than transcribed by eye. The explanation of
+  is machine-computed rather than transcribed by eye. Each row also carries
+  a `pairs` count — shared corners with a finite number in both records, over all
+  shared corners (`25/45`) — and a measurement with no such pair stays in
+  the table as `0/N` with its delta `n/a`: a worst delta speaks only for the
+  corners it was computed from, so cite the count with it. The explanation of
   those deltas is human-authored prose and belongs in
   `measurements/characterization.md`.
 - **Match the integration method.** The transient integration method is a
