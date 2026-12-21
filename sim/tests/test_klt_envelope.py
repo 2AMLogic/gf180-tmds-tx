@@ -39,6 +39,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
+from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
@@ -502,19 +503,57 @@ class SharedGridTests(unittest.TestCase):
 class ReportPointTests(unittest.TestCase):
     """``report_points`` -- the report mapper ``grid_problems`` grades."""
 
-    def test_measurements_are_decoded_by_the_shared_corner_values(self):
+    #: Shaped like ``klt sim``'s diagnostics: at most three are summarized,
+    #: and a diagnostic whose message is empty speaks through its code.
+    DIAGNOSTICS = [
+        {"code": "E1", "message": "first"},
+        {"code": "E2", "message": ""},
+        {"code": "E3", "message": "third"},
+        {"code": "E4", "message": "fourth"},
+    ]
+    SUMMARY = "first; E2; third"
+
+    def test_measurements_and_diagnostics_come_from_the_shared_batch_readers(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(tb)
         entry = report["corners"][0]
         null, boolean = entry["measurements"][:2]
         null["value"] = None
         boolean["value"] = True
-        with mock.patch.object(klt, "corner_values", wraps=klt.corner_values) as decode:
+        with mock.patch.object(klt, "corner_coverage", wraps=klt.corner_coverage) as cover, \
+                mock.patch.object(klt, "diagnostic_summary", wraps=klt.diagnostic_summary) as summarize:
             results = klt.report_points(report, tb)
-        self.assertEqual([c.args[0] for c in decode.call_args_list], report["corners"])
-        self.assertEqual(results[0].measurements, klt.corner_values(entry))
+        self.assertEqual([c.args for c in cover.call_args_list], [(c, tb.measure) for c in report["corners"]])
+        self.assertEqual([c.args[0] for c in summarize.call_args_list], report["corners"])
+        self.assertIs(klt.corner_coverage, batch_mod.corner_coverage)
+        self.assertIs(klt.diagnostic_summary, batch_mod.diagnostic_summary)
+        self.assertEqual(results[0].measurements, batch_mod.corner_values(entry))
         self.assertEqual(results[0].missing, [null["name"], boolean["name"]])
         self.assertEqual(results[0].status, "error")
+
+    def test_diagnostic_text_is_retained_on_every_point(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        report = _synthetic_report(tb)
+        failed = report["corners"][3]
+        failed["status"] = "fail"
+        for corner in report["corners"]:
+            corner["diagnostics"] = self.DIAGNOSTICS
+        results = klt.report_points(report, tb)
+        self.assertEqual([r.status for r in results], ["ok"] * 3 + ["error"] + ["ok"] * 86)
+        self.assertEqual({r.message for r in results}, {self.SUMMARY})
+        failed_id = failed["corner_id"].split("/", 1)[1]
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"corner {failed_id}: klt sim status not 'pass' ({self.SUMMARY})"],
+        )
+
+    def test_a_passed_corner_with_every_measurement_is_ok_without_diagnostics(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        report = _synthetic_report(tb)
+        results = klt.report_points(report, tb)
+        self.assertEqual({r.status for r in results}, {"ok"})
+        self.assertEqual({r.message for r in results}, {""})
+        self.assertTrue(all(not r.missing for r in results))
 
 
 class GridProblemTests(unittest.TestCase):
