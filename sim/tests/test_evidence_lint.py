@@ -530,6 +530,25 @@ class RecordCheckTests(unittest.TestCase):
             problems[0],
         )
 
+    def test_transient_settings_naming_the_integration_method_pass(self):
+        """Issue #796: a record whose **Transient settings** name the run's
+        ``--solver-method`` (``method=gear``) is well-formed -- the field is
+        free text the lint holds only to non-empty, so recording the method
+        there needs no schema change and no existing record changes."""
+        paths = write_experiment(
+            self.root,
+            text=valid_record(
+                **{
+                    "Operating point": "742.5 Mbps/lane (target (720p60))",
+                    "Transient settings": (
+                        "tstep=2e-12s tstop=2e-08s reltol=1e-06 method=gear"
+                    ),
+                }
+            ),
+            logs=("tt_27c_3.30v_742p5mbps.log",),
+        )
+        self.assertEqual(self.check(paths), [])
+
     def test_supersedes_must_name_an_existing_record(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes=OLDER_ID))
         problems = self.check(paths)

@@ -1,7 +1,7 @@
 {
   "name": "esd-diode-clamp-cv",
-  "description": "Issues #87 and #312: small-signal AC capacitance at the PAD node of DR-0011's ratified diode ESD clamps, across the full PVT matrix. VSS-side leg (#87): diode_nd2ps_06v0 from layout/gds/gf180_tmds_pad_v2.gds, as a function of device size, at 0 V and at the TMDS operating bias -- cap_{base,w222,w444}_{0v,opv}, whose _0v/_opv suffixes name the JUNCTION state. VDD-side leg (#312): diode_pd2nw_06v0 from layout/gds/gf180_tmds_pad_ring_assembly.gds (issue #210) at its one drawn size (area=40p pj=120u) -- cap_pd2nw_base_{pad0v,padopv}, whose suffixes name the PAD voltage, because that clamp's anode is the pad and its cathode is VDD, so its junction bias is inverted relative to nd2ps and it peaks at the OPPOSITE end of the pad-voltage axis (padopv = 0 V junction = max C = the budget-binding point). The pd2nw branches are measured by sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md (issue #222): cap_pd2nw_base_padopv = 64.759 fF at the binding corner ss_125c_2.97v, and design/esd-capacitance-budget.md Sec.10.5a carries the measured value rather than a bound. That record's coverage is 25 of 45 PVT points, overall status ERROR (fleet provisioning faults, issue #800), so the full-grid pd2nw C-V stays open under #222. Diode counterpart of sim/esd-clamp-cv (issue #12's GGNMOS study); feeds the redesigned verdict in design/esd-capacitance-budget.md. Not itself an ESD qualification (no tester, no parts).",
-  "claim": "spec/decisions/0011-pad-esd-strategy.md -- the <=2 pF/pad budget (ESD clamp + pad parasitic combined, carried forward unrelaxed from DR-0005), specifically each diode clamp leg's own junction-capacitance contribution -- the VSS-side nd2ps leg as a function of clamp size, and the VDD-side pd2nw leg at the size issue #210 drew -- at both ends of the pad-voltage axis (0 V and the DR-0002/DR-0006 2.8-3.3 V operating bias).",
+  "description": "Issues #87, #312 and #850: small-signal AC capacitance at the PAD node of DR-0011's ratified diode ESD clamps, across the full PVT matrix. VSS-side leg (#87): diode_nd2ps_06v0 from layout/gds/gf180_tmds_pad_v2.gds, as a function of device size, at 0 V and at the TMDS operating bias -- cap_{base,w222,w444}_{0v,opv}, whose _0v/_opv suffixes name the JUNCTION state. VDD-side leg (#312): diode_pd2nw_06v0 from layout/gds/gf180_tmds_pad_ring_assembly.gds (issue #210) at its one drawn size (area=40p pj=120u) -- cap_pd2nw_base_{pad0v,padopv}, whose suffixes name the PAD voltage, because that clamp's anode is the pad and its cathode is VDD, so its junction bias is inverted relative to nd2ps and it peaks at the OPPOSITE end of the pad-voltage axis (padopv = 0 V junction = the operating-bias grading point). Both legs together across the HBM-sizing window (#850): folded arrays of N as-drawn fingers (A=N*2um^2 P=N*6um), N=111/222/334 = 222/444/668 um of clamp width per leg -- cap_f{111,222,334}_{0v,opv} for nd2ps and cap_pd2nw_f{111,222,334}_{pad0v,padopv,padnom} for pd2nw. padnom puts the pad at the receiver termination rail's nominal 3.3 V (the eye benches' avcc) while the cathode sits at vdd_val, the bias the pad actually sees at the 2.97 V corner, where it forward-biases this junction by 0.33 V and raises the leg above padopv. The base-geometry pd2nw branches were first measured by sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md (issue #222): cap_pd2nw_base_padopv = 64.759 fF at the binding corner ss_125c_2.97v, and design/esd-capacitance-budget.md Sec.10.5a carries the measured value rather than a bound. That record's coverage is 25 of 45 PVT points, overall status ERROR (fleet provisioning faults, issue #800). Diode counterpart of sim/esd-clamp-cv (issue #12's GGNMOS study); feeds the verdicts in design/esd-capacitance-budget.md. Not itself an ESD qualification (no tester, no parts).",
+  "claim": "spec/decisions/0011-pad-esd-strategy.md -- the <=2 pF/pad budget (ESD clamp + pad parasitic combined, carried forward unrelaxed from DR-0005), specifically each diode clamp leg's own junction-capacitance contribution -- the VSS-side nd2ps leg as a function of clamp size, the VDD-side pd2nw leg at the size issue #210 drew, and both legs as folded finger arrays across the HBM-sizing window -- at both ends of the pad-voltage axis (0 V and the DR-0002/DR-0006 2.8-3.3 V operating bias), and for the pd2nw leg at the receiver rail's nominal 3.3 V.",
   "netlist": "esd_diode_clamp_cv.spice",
   "corners": ["mos"],
   "analyses": [
@@ -14,14 +14,51 @@
     "cap_w222_opv": "abs(imag(i(vpad_w222_opv)))/(2*3.14159265358979*100meg)",
     "cap_w444_0v": "abs(imag(i(vpad_w444_0v)))/(2*3.14159265358979*100meg)",
     "cap_w444_opv": "abs(imag(i(vpad_w444_opv)))/(2*3.14159265358979*100meg)",
+    "cap_f111_0v": "abs(imag(i(vpad_f111_0v)))/(2*3.14159265358979*100meg)",
+    "cap_f111_opv": "abs(imag(i(vpad_f111_opv)))/(2*3.14159265358979*100meg)",
+    "cap_f222_0v": "abs(imag(i(vpad_f222_0v)))/(2*3.14159265358979*100meg)",
+    "cap_f222_opv": "abs(imag(i(vpad_f222_opv)))/(2*3.14159265358979*100meg)",
+    "cap_f334_0v": "abs(imag(i(vpad_f334_0v)))/(2*3.14159265358979*100meg)",
+    "cap_f334_opv": "abs(imag(i(vpad_f334_opv)))/(2*3.14159265358979*100meg)",
     "cap_pd2nw_base_pad0v": "abs(imag(i(vpad_pd2nw_base_pad0v)))/(2*3.14159265358979*100meg)",
-    "cap_pd2nw_base_padopv": "abs(imag(i(vpad_pd2nw_base_padopv)))/(2*3.14159265358979*100meg)"
+    "cap_pd2nw_base_padopv": "abs(imag(i(vpad_pd2nw_base_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f111_pad0v": "abs(imag(i(vpad_pd2nw_f111_pad0v)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f111_padopv": "abs(imag(i(vpad_pd2nw_f111_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f111_padnom": "abs(imag(i(vpad_pd2nw_f111_padnom)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f222_pad0v": "abs(imag(i(vpad_pd2nw_f222_pad0v)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f222_padopv": "abs(imag(i(vpad_pd2nw_f222_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f222_padnom": "abs(imag(i(vpad_pd2nw_f222_padnom)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f334_pad0v": "abs(imag(i(vpad_pd2nw_f334_pad0v)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f334_padopv": "abs(imag(i(vpad_pd2nw_f334_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_pd2nw_f334_padnom": "abs(imag(i(vpad_pd2nw_f334_padnom)))/(2*3.14159265358979*100meg)"
   },
   "checks": {
+    "cap_base_0v": {"min": 5e-324},
+    "cap_base_opv": {"min": 5e-324},
+    "cap_w222_0v": {"min": 5e-324},
+    "cap_w222_opv": {"min": 5e-324},
+    "cap_w444_0v": {"min": 5e-324},
     "cap_w444_opv": {
-      "min": 0,
+      "min": 5e-324,
       "max": 5e-11,
-      "description": "sanity ceiling only (50 pF) -- catches a broken AC probe (open circuit / zero current), not a DR-0005/DR-0011 compliance gate. The 2 pF budget comparison is a design-doc computation across every corner's measured value, not a per-corner pass/fail on this record."
-    }
+      "description": "Every probe uses the smallest positive binary64 value as its inclusive minimum to catch zero current from an open branch. cap_w444_opv also has a 50 pF sanity ceiling. The 2 pF pad-budget calculation is in design/esd-capacitance-budget.md."
+    },
+    "cap_f111_0v": {"min": 5e-324},
+    "cap_f111_opv": {"min": 5e-324},
+    "cap_f222_0v": {"min": 5e-324},
+    "cap_f222_opv": {"min": 5e-324},
+    "cap_f334_0v": {"min": 5e-324},
+    "cap_f334_opv": {"min": 5e-324},
+    "cap_pd2nw_base_pad0v": {"min": 5e-324},
+    "cap_pd2nw_base_padopv": {"min": 5e-324},
+    "cap_pd2nw_f111_pad0v": {"min": 5e-324},
+    "cap_pd2nw_f111_padopv": {"min": 5e-324},
+    "cap_pd2nw_f111_padnom": {"min": 5e-324},
+    "cap_pd2nw_f222_pad0v": {"min": 5e-324},
+    "cap_pd2nw_f222_padopv": {"min": 5e-324},
+    "cap_pd2nw_f222_padnom": {"min": 5e-324},
+    "cap_pd2nw_f334_pad0v": {"min": 5e-324},
+    "cap_pd2nw_f334_padopv": {"min": 5e-324},
+    "cap_pd2nw_f334_padnom": {"min": 5e-324}
   }
 }

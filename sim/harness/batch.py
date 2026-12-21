@@ -225,6 +225,7 @@ def compose_body(
     lines += options.lines
     lines += dut_lines
     lines += _testbench_include_lines(tb)
+    lines += options.after_includes
     return "\n".join(lines) + "\n"
 
 

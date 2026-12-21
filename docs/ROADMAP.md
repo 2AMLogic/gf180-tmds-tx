@@ -1,134 +1,181 @@
 # Roadmap
 
 gf180-tmds-tx is a DVI-mode TMDS transmitter (encoder, serializer, CML line
-driver and custom pad ring with ESD) on the gf180mcu open PDK.
+driver and custom pad ring with ESD) on the gf180mcu open PDK. It is the first
+block in its program to need custom pad-ring work, and that is its central
+risk ([`README.md`](../README.md), "Why this block, on this node"). The
+deliverable it is driving toward is a T1 verdict in
+[`signoff/signoff.json`](../signoff/signoff.json) with every item met or
+dispositioned on both partitions, then the "shuttle seat" and "measured
+silicon" rungs of the README's maturity ladder. 720p60 is the target and 480p
+the fallback; 480p is the only rate with a clock path today (DR-0017,
+Proposed).
 
-Status as of 2026-11-13, `main` @ `d848ee2`.
-
-The graded verdict lives in [`signoff/signoff.json`](../signoff/signoff.json)
-and the per-row evidence in
+Status as of 2026-12-21, `main` @ `88341ebe`. This file orders the work. The
+graded verdict lives in [`signoff/signoff.json`](../signoff/signoff.json), the
+reasons behind each grade in [`signoff/README.md`](../signoff/README.md), and
+the per-row evidence in
 [`measurements/characterization.md`](../measurements/characterization.md);
 this file points at them and does not restate their numbers.
 
 ## Where it stands
 
-Verdict of record: **17 of 22 T1 items met, 1 not applicable, 4 unmet**
-(`klt signoff`, pinned to `klayout-tools==0.8.0`; see
-[`signoff/README.md`](../signoff/README.md)).
+Verdict of record: **18 of 22 T1 items met, 1 not applicable, 3 unmet**
+(`klt signoff`, pinned to `klayout-tools==0.10.0`; see
+[`signoff/README.md`](../signoff/README.md)). All three unmet items are on the
+analog partition.
 
 | T1 item | Analog (driver + pad ring) | Digital (`tmds_encoder`) |
 | --- | --- | --- |
 | 1 to 4 (sources, layout, DRC, LVS) | met | met |
-| 5 Corner verification | **unmet**, `no_evidence` (#229) | met (#228, `flow/tmds_encoder/klt_sta.json`) |
-| 6 Monte Carlo evidence | **unmet**, `no_evidence` (#229) | not applicable (#296) |
-| 7 Post-layout verification | **unmet**, `no_evidence` (#222, #230) | **unmet**, `no_evidence` (#228) |
+| 5 Corner verification | **unmet**, `partial_coverage` | met (#228) |
+| 6 Monte Carlo evidence | **unmet**, `partial_coverage` | not applicable (#296) |
+| 7 Post-layout verification | **unmet**, `no_evidence` (#222, #230) | met (#228) |
 | 8 to 10 (characterization, testbenches, hygiene) | met | met |
 | 11 Power delivery | met (#210) | met (#206) |
 
-The three analog rows are mostly a grading gap: the corner, mismatch and
-post-layout results exist as append-only Markdown records under
-`sim/*/records/`, and the grader accepts only `klt sim`, `klt yield` and
-`klt pex` envelopes. One part is an engineering gap: the post-layout eye
-records predate the VDD-side clamp of #210 and have not been re-run (#222).
+What changed since the 2026-11-13 pass: the batch backend's live proof passed
+(#299), the analog `klt sim` envelopes and `klt yield` reports landed (#229),
+digital item 7 was met with an SDF-annotated run (#228), the extracted
+final-mux netlist was generated (#311), and the grading pin moved from 0.8.0
+to 0.10.0.
+
+Why the three analog items are still unmet, per `signoff/README.md`:
+
+- **Item 5.** Every DR-0013 row that is not a declared gap has a passing
+  `klt sim` envelope. The item stays unmet because rows 3, 7, 10 and 11 are
+  declared gaps and rows 5 and 6 are Proposed (`ratified: false` in
+  [`signoff/analog-spec.json`](../signoff/analog-spec.json)). Only row 10
+  names an open issue, #222, and that issue supplies the measurements, not
+  the graded check that retires the gap (see Next). Row 5 is graded on the
+  10–90 % time between each edge's own measured levels (#827), and both
+  driver eye benches' envelopes are cited: the ideal-source bench's worst
+  point is 0.171 UI and the real-mux bench's 0.197 UI against the 0.20 UI
+  bound.
+- **Item 6.** Five per-corner `klt yield` reports cover rows 1, 2 and 9 and
+  each grades `met`, but DR-0013 ratifies no yield target, so under the pinned
+  grader they do not cover a ratified row (klayout-tools#5490).
+- **Item 7.** No `klt pex` report with a schematic-versus-extracted
+  comparison exists. #371 committed the `klt pex`-shaped requests in
+  [`sim/pex/`](../sim/pex/README.md) and an extract-only report on the
+  post-#210 assembly
+  (`layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`:
+  `status` `not_checked`, no corners, no delta rows). What is outstanding is
+  the per-corner comparison on both legs, which is #230's deliverable. The
+  post-layout eye records predate the VDD-side clamp of #210 and have not
+  been re-run on the current assembly (#222).
 
 On the README's maturity ladder the block sits at "assembly PVT-verified" for
 the pre-#210 assembly only; later rungs are open. Other state that matters:
 
-- The custom final 2:1 multiplexer is laid out and DRC/LVS-matched
-  (`layout/gds/tmds_final_mux.gds`), but all of its simulation evidence is
-  schematic-level. No simulatable extracted DUT exists for it: `layout/sim/`
-  holds DUTs for `cml_driver_core` and the pad-ring assembly only.
-- The PVT harness has a batch backend (`sim/harness/batch.py`, PR #300) with
-  stubbed tests. Its one-point live proof has not passed, so #299 stays open.
+- The custom final 2:1 multiplexer is laid out and DRC/LVS-matched, and its
+  extracted netlist now exists (`layout/sim/tmds_final_mux_dut.spice`, #311).
+  That file defines the mux only. `sim/tmds-final-mux-eye` and
+  `sim/cml-driver-eye-realmux` also instantiate `cml_driver`, so neither can
+  take it as its DUT until #820 combines it with the schematic driver. No
+  record under either bench is taken against the extracted mux yet: the
+  mux's simulation evidence is still schematic-level.
+- `sim/esd-diode-clamp-cv` measures both clamp legs (#312). The pd2nw leg has
+  one record, `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`,
+  carried into `design/esd-capacitance-budget.md` §10.5a. That record is a
+  partial grid (overall `ERROR`, #800), so the full-grid pd2nw C-V is still
+  open under #222.
 - DR-0017 (PLL sourcing, 135 MHz half-rate clock, 480p first), DR-0018 (lane
-  external character interface) and DR-0019 (pad pitch/depth correction) are
-  **Proposed**, not Accepted. `rtl/tmds_tx_lane.v` is functionally verified;
-  its timing closure is open.
-- `sim/esd-diode-clamp-cv` measures both clamp legs. The
-  `diode_pd2nw_06v0` leg added by #210 is recorded at the binding corner
-  (`ss_125c_2.97v`, 64.759 fF) in
-  `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` and carried
-  as a measured value in `design/esd-capacitance-budget.md` §10.5a. That
-  record covers 25 of 45 PVT points (overall `ERROR`, #800), so the
-  full-grid pd2nw C-V is still open under #222.
+  external character interface), DR-0019 (pad pitch/depth correction) and
+  DR-0020 (encoder I/O setup-margin wording) are **Proposed**, not Accepted.
+  `rtl/tmds_tx_lane.v` is functionally verified; its timing closure is open.
 
 ## Now
 
-Each of these now has an issue, filed alongside this pass; none needs a
-multi-corner run.
-
-1. **Extracted DUT for the final mux (#311).** Add a generator that turns
-   `layout/gds/tmds_final_mux.spice` into a simulatable fragment, following
-   `layout/scripts/gen_cml_driver_core_dut.py`.
-   Done when `layout/sim/tmds_final_mux_dut.spice` is committed, the generator
-   has a `--check` mode run by the lint job, and a unit test covers it.
-2. **pd2nw branches in the clamp C-V testbench (#312).** Extend
-   `sim/esd-diode-clamp-cv/testbench/` with `diode_pd2nw_06v0` probes at the
-   drawn geometry. This is the testbench half of #222; the measurement stays
-   there. Done when `sim/run_corners.py esd-diode-clamp-cv --backend batch
-   --dry-run` prints requests carrying the new measures and CI is green.
-3. **Point stale references at their live targets (#313).** `signoff/README.md`
-   still names klayout-tools#3740 (closed, not fixed) as the item 7 digital
-   blocker; the live one is klayout-tools#5002. The README repo-layout tree
-   omits `signoff/`, `docs/` and `manifests/`.
-   Done when both are corrected and the `signoff` CI job still passes.
+1. **Eye bench convergence on the post-#210 assembly (#796).**
+   `cml-driver-eye` aborts at the first switching edge on the current DUT. The
+   selected remedy is an opt-in solver-method setting in the harness, applied
+   to both the pre-clamp and post-clamp DUTs and recorded in each record. It
+   is the only declared blocker left on #222.
+2. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
+   38-of-90 failure was the measure pairing crossings from different
+   transitions. PR #817 corrected it on a windowed probe and re-ran the grid,
+   leaving two corners over the bound between fixed ±0.4 V thresholds. #827
+   measures the same edges between 10 % and 90 % of their own levels: all 90
+   corners pass, the worst (`ss`, 125 °C, 2.97 V, 742.5 Mbps, 2 pF) with
+   0.0026 UI (3.5 ps) to spare. That margin is what #816 now has to weigh.
+3. **Docs churn against the item 10 attestation (#306, PR #368).** Ruled
+   2026-11-18: the Builder re-attests item 10 inside the PR and the operator
+   approves it. PR #368 is approved and waits on the operator.
+4. **Point stale references at their live targets (#313).** `signoff/README.md`
+   and the README repo-layout tree (which omits `signoff/`, `docs/` and
+   `manifests/`).
 
 ## Next
 
-- **Batch backend live proof (#299).** Done when one `esd-clamp-cv` point at
-  `tt_27c_3.30v` run through `--backend batch` agrees with record
-  `sim/esd-clamp-cv/records/20260814-193222-dd48630.md`. Blocked: the batch
-  run aborts with `could not find a valid modelname` while the same request
-  passes locally (`sim/README.md`, "Known gap"). klayout-tools#5474 (report
-  the batch PDK revision in the receipt) closed on 2026-11-13, after the
-  0.8.0 pin was taken.
-- **Post-clamp eye re-run and pd2nw C-V record (#222).** Done when new
-  append-only records exist for the 5-corner eye matrix on the current
-  assembly and for the pd2nw clamp, and §10.5a carries the measured value.
-  Unblocked by #299 and Now item 2.
+- **Post-clamp eye re-run and full-grid pd2nw C-V record (#222).** Done when
+  new append-only records exist for the 5-corner eye matrix on the current
+  assembly and for the pd2nw clamp on the full grid, and §10.5a carries the
+  measured value. Unblocked by #796; the batch path was re-verified on
+  2026-12-21 (#800). Closing it does not by itself remove the row 10 gap in
+  item 5: it delivers the measured C-V and the updated capacitance budget,
+  and the C-V bench's only check is a 50 pF probe sanity ceiling
+  (`sim/esd-diode-clamp-cv/testbench/tb.json`), not the 2 pF pad budget,
+  which is a separate design-document computation. `signoff/manifest.json`
+  declares row 10 as "No graded bench check" and also names the assembly's
+  pad geometry as open, which #222's acceptance criteria do not cover.
+  Retiring the declaration takes a cited envelope whose `spec_row` 10 check
+  grades the 2 pF budget (the grader reads row coverage from the cited
+  envelopes' `spec_row` tags), then removal of the row 10 `gap` from
+  `signoff/manifest.json` and `signoff/analog-spec.json` and a regenerated
+  `signoff/signoff.json`. No issue owns that step yet.
 - **Analog item 7 (#230).** Done when a `klt pex` report on the post-#210
-  assembly is committed and `7.analog` is cited. Blocked on #222.
-- **Analog items 5 and 6 (#229).** Done when every analog spec row has a
-  passing `klt sim` envelope or is a declared gap, and a `klt yield` report
-  backs each statistical row. Blocked on the same batch failure as #299.
-- **Digital item 7 (#228).** Done when `flow/tmds_encoder/klt_fv_sdf.json` is
-  committed and cited as `7.digital`. Blocked on klayout-tools#5002 (SDF
-  annotation aborts `vvp`) and a pin bump to a release that fixes it.
+  assembly carries a per-corner schematic-versus-extracted delta for every
+  row it covers, its `body_bias` status is stated beside the claim, and
+  `7.analog` is cited. The requests and the extract-only report are in
+  place (#371). Blocked on #222.
 - **Final-mux post-layout re-simulation.** Done when `sim/tmds-final-mux-eye`
-  and `sim/cml-driver-eye-realmux` have records against the extracted DUT.
-  Unblocked by Now item 1 and #299. No issue yet.
-- **First artifact-store evidence run (#254).** Done when a real
-  `esd-clamp-cv` grid is stored and `klt artifact verify` exits 0. Unblocked
-  by #299 or by the ruling the issue asks for.
+  and `sim/cml-driver-eye-realmux` have records against a composite DUT: the
+  extracted mux of `layout/sim/tmds_final_mux_dut.spice` together with the
+  schematic `cml_driver` both benches instantiate. #820 builds that
+  composite and is the prerequisite; it delivers the circuit input only. The
+  two measurement campaigns are separate work with no issue yet, and they
+  should follow #404 and #827 so the row-5 measure is the corrected,
+  level-relative one. The README
+  lists the re-simulation as open.
 
 ## Later
 
-- **Lane timing closure.** Which rate is the target? DR-0017 makes 480p at
-  135 MHz the only live operating point and defers 720p60; until it is
-  Accepted there is no clock constraint to close `tmds_tx_lane` against.
+- **Lane timing closure.** DR-0017 makes 480p at 135 MHz the only live
+  operating point and defers 720p60; until it is Accepted there is no clock
+  constraint to close `tmds_tx_lane` against.
 - **A 720p60 clock path.** DR-0017 leaves 720p60 with no clock source. A
   successor record must name one before any 720p60 integration work.
 - **Reduction stage in the custom domain.** DR-0014 moves the 10:1→2:1
-  reduction out of the synthesized domain at 720p60. Is it built at all while
-  720p60 is deferred?
-- **Full pad ring (three data lanes plus clock).** What must be re-derived
-  from DR-0019's corrected pad dimensions before a ring floorplan is drawn?
-- **Shuttle seat.** Which open items in §8 of the
-  [Chipalooza proposal](chipalooza/challenge-5-proposal.md) must close first?
+  reduction out of the synthesized domain at 720p60; that finding is dormant
+  while 720p60 is deferred.
+- **Full pad ring (three data lanes plus clock).** Depends on DR-0019's
+  corrected pad dimensions being ratified.
+- **Shuttle seat.** The open items are in §8 of the
+  [Chipalooza proposal](chipalooza/challenge-5-proposal.md).
 
 ## Blocked and waiting
 
-**Of the seven issues open at `d848ee2` (2026-11-13), none was
-dispatchable.** All seven were blocked or waiting:
-
-- #299 and #229: batch runs abort on model selection, and no numbered issue
-  tracks the cause yet. #222 waits on #299, and #230 on #222.
-- #228: klayout-tools#5002. #254: a ruling on where the first real run executes.
+- #222: blocked on #796. #230: blocked on #222.
+- Final-mux post-layout records: wait on #820 for the composite DUT.
+- #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
+  waits on an operator decision, below. Its baseline is in: between fixed
+  ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
+  between 10 % and 90 % of their own levels they read 0.1974 and 0.1913 UI
+  (#827).
+- #608 (transcript allocation in the harness): deferred by operator ruling,
+  2026-12-19.
+- PR #368: waits on operator approval (#306).
+- Item 6 analog: waits on a ratified yield target or a grader change
+  (klayout-tools#5490). No issue in this repository closes it.
+- Item 5 analog rows 3, 7 and 11: declared gaps with no issue in this
+  repository that closes them (`signoff/signoff.json`, `spec_rows`).
+- Item 5 analog row 10: waits on #222 for the measurements. The graded
+  check and the signoff update that retire the declared gap have no issue.
+- DR-0017, DR-0018, DR-0019, DR-0020: ratification. A Status line is not
+  flipped by hand.
 - #158: a maintainer digest issue, not design work.
-- DR-0017, DR-0018, DR-0019: ratification. A Status line is not flipped by hand.
 
-Issues filed after that snapshot are not covered by the list above, and some of
-them are startable — the three `## Now` items (#311, #312, #313) among them.
 For what is dispatchable right now, read the live queue, not this section.
 
 ## Not planned
@@ -136,6 +183,26 @@ For what is dispatchable right now, read the live queue, not this section.
 - A PLL. It comes from [`gf180-pll`](https://github.com/2AMLogic/gf180-pll)
   (DR-0017, `reuse.lock.json`); this repo specifies the interface and stops.
 - HDMI. This is a DVI-mode block (DR-0016); data islands sit outside it.
-- 1080p60 as an architecture driver; it is a stretch until 720p closes.
+- 1080p60 as an architecture driver; it is a stretch until 720p closes
+  ([`CLAUDE.md`](../CLAUDE.md)).
 - Pre-silicon HBM/CDM ESD qualification (DR-0015), or relaxing a ratified
   spec row to make a result pass.
+
+## Open direction questions
+
+1. Should the 742.5 Mbps row-5 edge-rate gap (#816) be closed now, or deferred
+   until a 720p60 clock path is selected? #816 recommends deferring. Measured
+   level-relative (#827) the schematic real-mux bench passes row 5 at every
+   corner, but by 0.0026 UI at the worst one, before any layout parasitics.
+2. What closes T1 item 5 on the analog partition? Rows 3, 7 and 11 are
+   declared gaps that no issue in this repository closes, and
+   `signoff/analog-spec.json` records row 7's disposition as undecided. Is
+   T1 reachable for this block before silicon, or is a declared-gap verdict
+   the intended end state?
+3. Will DR-0013 gain a ratified yield target so the committed `klt yield`
+   reports can close item 6, and will rows 5 and 6 be ratified as written?
+4. Which rate is the lane timing-closure target while DR-0017 is Proposed:
+   480p at 135 MHz only, or 720p60 as well once a clock source is named?
+5. Which of the open items in §8 of the Chipalooza proposal must close before
+   a shuttle seat is pursued? (§8 item 2 still says the final multiplexer does
+   not exist, which the README contradicts.)

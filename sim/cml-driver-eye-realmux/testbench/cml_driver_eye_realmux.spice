@@ -80,6 +80,12 @@
 .param twin_a = '10.2*tbit_s'
 .param twin_b = '15.8*tbit_s'
 
+* Row-5 edge-rate window: opens at the centre of bit 10 and closes at the
+* centre of bit 14. Both are `1` bits of the pattern, settled above +0.4 V, so
+* the offset edges below cross neither 10-90 % threshold whatever the corner.
+.param ttr_a = '10.5*tbit_s'
+.param ttr_b = '14.5*tbit_s'
+
 * ---- rails ---------------------------------------------------------------
 vvdd    vdd    0 dc {vdd_val}
 vavcc   avcc   0 dc {avcc_nom}
@@ -125,6 +131,51 @@ vwinc winc 0 PWL(0 0
 * caused by that copy's load, not by the corner.
 * ---------------------------------------------------------------------------
 
+* Row-5 edge-rate window offset, +10 V outside [ttr_a, ttr_b] and 0 V inside.
+* While D0 and D1 both carry 1 (bits 0..8) the clock still commutates the tail
+* current between the data pairs every bit, and at slow corners that steering
+* glitch dips vd_c* below the +0.4 V 90 % threshold -- 16 such crossings at
+* ss/125 C/2.97 V, none at ff/-40 C/3.63 V -- so no fixed TRIG/TARG index
+* (ngspice counts each clause from t = 0) selects the same edge at every
+* corner, and a `TD=` window cannot be rate-scaled from inside a control-block
+* `meas`. Each pad-load copy therefore gets a second probe, vdtr_c*, that is
+* vd_c* inside the window and 10 V above it outside: the `edtr_c*` below is the
+* `ediff_c*` form with its output referenced to this node instead of ground.
+vwoff woff 0 PWL(0 10 '{ttr_a}' 10 '{ttr_a+1p}' 0 '{ttr_b}' 0 '{ttr_b+1p}' 10)
+
+* ---------------------------------------------------------------------------
+* Row-5 level and edge windows (issue #827)
+* ---------------------------------------------------------------------------
+* DR-0013 row 5 bounds the 10-90 % rise/fall time, and 10 % and 90 % are
+* fractions of the swing the edge actually makes: fixed -0.4/+0.4 V thresholds
+* are those points only for an edge between -0.5 V and +0.5 V, and vd_c*
+* settles between +/-0.47 V and +/-0.52 V depending on the corner. tb.json's
+* `transitions` block therefore measures each graded edge against its own two
+* settled levels (sim/harness/transitions.py), and these gates -- 0 outside a
+* window, 1 inside, the same device as `win`/`winc` above -- tell it where:
+*
+*   glv10/glv11/glv12 -- 0.72..0.85 UI into bits 10, 11 and 12. The level of
+*       a bit is the mean of vd_c* over this window: late enough that the
+*       edge into the bit has settled and closed 0.15 UI before the next
+*       edge starts. How far each copy still moves inside its windows is
+*       itself reported (m_lvspan_c*) and bounded at 1 mV in tb.json, so
+*       a level taken on an unsettled output fails instead of shortening
+*       the swing the thresholds are fractions of.
+*   gfall -- bit 10.5 .. 11.5: holds the bit-11 fall and no other edge.
+*   grise -- bit 11.5 .. 12.5: holds the bit-12 rise and no other edge.
+*
+* Both graded edges are in the maximum-transition-density section and share
+* bit 11: the fall runs from bit 10's level to bit 11's, the rise from bit
+* 11's to bit 12's, so each is a single-bit-history edge and the two
+* directions are measured the same way.
+.param tlv_a = 0.72
+.param tlv_b = 0.85
+vglv10 glv10 0 PWL(0 0 '{(10+tlv_a)*tbit_s}' 0 '{(10+tlv_a)*tbit_s+1p}' 1 '{(10+tlv_b)*tbit_s}' 1 '{(10+tlv_b)*tbit_s+1p}' 0)
+vglv11 glv11 0 PWL(0 0 '{(11+tlv_a)*tbit_s}' 0 '{(11+tlv_a)*tbit_s+1p}' 1 '{(11+tlv_b)*tbit_s}' 1 '{(11+tlv_b)*tbit_s+1p}' 0)
+vglv12 glv12 0 PWL(0 0 '{(12+tlv_a)*tbit_s}' 0 '{(12+tlv_a)*tbit_s+1p}' 1 '{(12+tlv_b)*tbit_s}' 1 '{(12+tlv_b)*tbit_s+1p}' 0)
+vgfall gfall 0 PWL(0 0 '{10.5*tbit_s}' 0 '{10.5*tbit_s+1p}' 1 '{11.5*tbit_s}' 1 '{11.5*tbit_s+1p}' 0)
+vgrise grise 0 PWL(0 0 '{11.5*tbit_s}' 0 '{11.5*tbit_s+1p}' 1 '{12.5*tbit_s}' 1 '{12.5*tbit_s+1p}' 0)
+
 * ---- 0 pF pad ------------------------------------------------------------
 xmux_c0 mp_c0 mn_c0 d0p d0n d1p d1n clkp clkn vdd 0 tmds_final_mux
 xc0 outp_c0 outn_c0 mn_c0 mp_c0 ib_c0 0 cml_driver
@@ -132,6 +183,7 @@ ib_c0src 0 ib_c0 dc {iref}
 rp_c0 avcc outp_c0 {rterm}
 rn_c0 avcc outn_c0 {rterm}
 ediff_c0 vd_c0 0 outn_c0 outp_c0 1
+edtr_c0 vdtr_c0 woff outn_c0 outp_c0 1
 
 * ---- 1 pF pad ------------------------------------------------------------
 xmux_c1 mp_c1 mn_c1 d0p d0n d1p d1n clkp clkn vdd 0 tmds_final_mux
@@ -142,6 +194,7 @@ rn_c1 avcc outn_c1 {rterm}
 cp_c1 outp_c1 0 1p
 cn_c1 outn_c1 0 1p
 ediff_c1 vd_c1 0 outn_c1 outp_c1 1
+edtr_c1 vdtr_c1 woff outn_c1 outp_c1 1
 * The 1 pF copy's own mux output, so the DRIVER's own jitter share stays
 * measurable and directly comparable with sim/cml-driver-eye's dj_ui_c1.
 emuxref muxref 0 mn_c1 mp_c1 1
@@ -155,6 +208,7 @@ rn_c2 avcc outn_c2 {rterm}
 cp_c2 outp_c2 0 2p
 cn_c2 outn_c2 0 2p
 ediff_c2 vd_c2 0 outn_c2 outp_c2 1
+edtr_c2 vdtr_c2 woff outn_c2 outp_c2 1
 
 * ---- leg-to-leg pad mismatch: 2 pF on OUTP, 1 pF on OUTN -----------------
 xmux_cmis mp_cm mn_cm d0p d0n d1p d1n clkp clkn vdd 0 tmds_final_mux

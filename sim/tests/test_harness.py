@@ -24,6 +24,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -63,6 +64,7 @@ from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_lint as lint_mod  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
+from harness import klt_envelope as envelope_mod  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
@@ -731,6 +733,78 @@ class MatrixConformanceSupplyRailTests(unittest.TestCase):
         self.assertTrue(conformance["full"], conformance["missing"])
 
 
+class MatrixConformanceProcessCornerTests(unittest.TestCase):
+    """Issue #832: the process axis is full only when the selection holds
+    every corner of the ``mos`` set, the minimum DR-0013 ratifies for a
+    recorded result. Which corners ran decides it, not how many: three
+    distinct names used to read as the full matrix."""
+
+    FS_SF = "process: missing MOS corners fs, sf"
+    ALL_BUT_TT = "process: missing MOS corners ff, ss, fs, sf"
+
+    def _conformance(self, tb: tb_mod.Testbench, corners: list[str]) -> dict:
+        grid = corners_mod.resolve_grid(tb, corners=corners)
+        return report_mod.matrix_conformance(tb, list(grid.points))
+
+    def _tb(self) -> tb_mod.Testbench:
+        return load_testbench(self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}})
+
+    def test_the_required_corners_are_the_ratified_mos_set(self):
+        self.assertEqual(report_mod.REQUIRED_PROCESS_CORNERS, corners_mod.CORNER_SETS["mos"])
+        # spec/decisions/0013-operating-conditions.md, "The PVT matrix".
+        self.assertEqual(report_mod.REQUIRED_PROCESS_CORNERS, ("tt", "ff", "ss", "fs", "sf"))
+
+    def test_the_mos_set_and_its_supersets_with_passive_skews_are_full(self):
+        tb = self._tb()
+        for corners in (
+            ["mos"],
+            ["full"],
+            ["mos", "res_ff", "res_ss"],
+            ["sf", "fs", "ss", "ff", "tt"],
+        ):
+            with self.subTest(corners=corners):
+                self.assertEqual(self._conformance(tb, corners), {"full": True, "missing": []})
+
+    def test_a_selection_short_of_the_mos_set_names_each_missing_corner(self):
+        tb = self._tb()
+        for corners, gap in (
+            (["tt", "ff", "ss"], self.FS_SF),
+            (["tt", "res_ff", "res_ss"], self.ALL_BUT_TT),
+            (["tt", "ff", "ss", "fs"], "process: missing MOS corner sf"),
+            (["tt"], self.ALL_BUT_TT),
+            (
+                ["ff", "res_ff", "res_ss", "bjt_ff", "bjt_ss"],
+                "process: missing MOS corners tt, ss, fs, sf",
+            ),
+        ):
+            with self.subTest(corners=corners):
+                self.assertEqual(self._conformance(tb, corners), {"full": False, "missing": [gap]})
+
+    def test_a_missing_corner_is_reported_beside_the_other_axes_gaps(self):
+        tb = self._tb()
+        grid = corners_mod.resolve_grid(tb, corners=["tt", "ff", "ss"], temperatures_c=[27.0])
+        conformance = report_mod.matrix_conformance(tb, list(grid.points))
+        self.assertEqual(conformance["missing"], ["temperature: missing -40 C, 125 C", self.FS_SF])
+
+    def test_the_checked_in_clamp_and_eye_benches_classify_by_corner_names(self):
+        """The two grids #222 re-runs, every other axis as the bench declares
+        it: 45 clamp C-V points and 90 eye points over the ``mos`` set."""
+        for slug, per_corner in (("esd-diode-clamp-cv", 9), ("cml-driver-eye", 18)):
+            tb = tb_mod.load(SIM_DIR / slug / "testbench")
+            for corners, missing in (
+                (["tt", "ff", "ss", "fs", "sf"], []),
+                (["tt", "ff", "ss"], [self.FS_SF]),
+                (["tt", "res_ff", "res_ss"], [self.ALL_BUT_TT]),
+            ):
+                with self.subTest(experiment=slug, corners=corners):
+                    grid = corners_mod.resolve_grid(tb, corners=corners)
+                    self.assertEqual(len(grid.points), per_corner * len(corners))
+                    self.assertEqual(
+                        report_mod.matrix_conformance(tb, list(grid.points)),
+                        {"full": not missing, "missing": missing},
+                    )
+
+
 class CliCoverageCheckTests(unittest.TestCase):
     """The corner CLI checks matrix coverage once, before a recording run's
     grid runs, and that one result is the record's ``matrix`` field (issue
@@ -829,7 +903,7 @@ class CliCoverageCheckTests(unittest.TestCase):
             conformance["missing"],
             [
                 "temperature: missing -40 C, 125 C",
-                "process: only 1 corner(s) (tt); at least 3 expected",
+                "process: missing MOS corners ff, ss, fs, sf",
             ],
         )
         self.assertIs(run["record"]["matrix"], conformance)
@@ -837,6 +911,60 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertEqual(run["record"]["grid"]["points"], 6)
         self.assertTrue(run["dispatched"])
         self.assertTrue(run["stored"])
+
+    def test_a_selection_short_of_the_mos_corners_is_refused_without_a_reason(self):
+        """Issue #832: three distinct corner names are not the full matrix.
+        Every temperature, supply and declared rate is kept, so the process
+        axis is the only gap."""
+        tb = self._transient_tb()
+        for corners, gap in (
+            (("tt", "ff", "ss"), "process: missing MOS corners fs, sf"),
+            (("tt", "res_ff", "res_ss"), "process: missing MOS corners ff, ss, fs, sf"),
+        ):
+            with self.subTest(corners=corners):
+                run = self._cli(tb, "--corners", *corners)
+                self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn(
+                    "this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - " + gap,
+                    run["err"],
+                )
+                self.assertIn("--subset-reason", run["err"])
+                self.assertEqual(run["conformance"], [{"full": False, "missing": [gap]}])
+                self.assertFalse(run["dispatched"])
+                self.assertFalse(run["preflighted"])
+                self.assertFalse(run["stored"])
+                self.assertIsNone(run["record"])
+
+    def test_a_justified_process_subset_records_its_missing_mos_corners(self):
+        tb = self._transient_tb()
+        gap = "process: missing MOS corners fs, sf"
+        run = self._cli(tb, "--corners", "tt", "ff", "ss", "--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [conformance] = run["conformance"]
+        self.assertEqual(conformance, {"full": False, "missing": [gap]})
+        record = run["record"]
+        self.assertIs(record["matrix"], conformance)
+        self.assertEqual(record["subset_reason"], self.REASON)
+        self.assertEqual(record["grid"]["points"], 54)
+        lines = report_mod._corner_matrix_lines(record)
+        self.assertIn("  - Process: tt, ff, ss", lines)
+        self.assertIn(f"  - **Subset of the mandated PVT matrix.** Gaps: {gap}.", lines)
+        self.assertIn("  - Justification: " + self.REASON, lines)
+        self.assertFalse([line for line in lines if "Full PVT matrix" in line])
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_the_mos_set_with_passive_skews_records_as_the_full_matrix(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corner-set", "full")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [{"full": True, "missing": []}])
+        record = run["record"]
+        self.assertEqual(record["subset_reason"], "")
+        self.assertEqual(record["grid"]["points"], 162)
+        lines = report_mod._corner_matrix_lines(record)
+        self.assertTrue([line for line in lines if "Full PVT matrix" in line])
+        self.assertFalse([line for line in lines if "Subset of the mandated" in line])
 
     def test_an_unjustified_subset_is_refused_before_the_grid_runs(self):
         tb = self._transient_tb()
@@ -2106,6 +2234,450 @@ class ProgressTraceOptionTests(unittest.TestCase):
                     deck = runner_mod.compose_deck(tb, pdk, result.point)
                     self.assertEqual((workdir / result.deck).read_bytes(), deck.encode())
                     self.assertEqual((workdir / result.log).read_bytes(), log)
+
+
+def _options_lines(text: str) -> list[str]:
+    """The ``.options`` lines of a composer's output."""
+    return [ln.strip() for ln in text.splitlines() if ln.strip().startswith(".options")]
+
+
+def _method_lines(text: str) -> list[str]:
+    """The ``.options method=`` lines of a composer's output."""
+    return [ln for ln in _options_lines(text) if ln.startswith(".options method=")]
+
+
+#: A one-rate transient manifest whose options name no integration method:
+#: the shape ``--solver-method`` is for.
+SOLVER_METHOD_TRANSIENT = {
+    "rates_mbps": [742.5],
+    "transient": {"tstep_s": 2e-12, "tstop_s": 5e-9, "reltol": 1e-6},
+    "analyses": [SHORT_TRAN_LINE],
+}
+
+
+class SolverMethodOptionTests(unittest.TestCase):
+    """Issue #796: ``--solver-method`` opts a run into ngspice's ``trap`` or
+    ``gear`` transient integration through the one shared
+    ``_prepare_options``, so the local deck, the batch body and the envelope
+    body cannot disagree on the method a deck asks for. Absent, nothing
+    renders differently -- every bench's decks and the cited schematic
+    envelopes stay byte-identical -- which is what lets a pre-/post-layout
+    pair run matched without re-qualifying the signoff baseline (the issue's
+    option (a)). The simulator probe uses a small PDK-free circuit.
+    """
+
+    def _bench(self, *, solver_method: str | None = None, **extra) -> tb_mod.Testbench:
+        """A transient bench with a DUT, loaded through the real loader with
+        ``--solver-method``'s value when one is given."""
+        plain = dut_testbench(self, **{**SOLVER_METHOD_TRANSIENT, **extra})[0]
+        if solver_method is None:
+            return plain
+        return tb_mod.load(plain.directory, solver_method=solver_method)
+
+    def _all_paths(self, tb: tb_mod.Testbench) -> tuple[list[str], list[str], list[str]]:
+        """``.options`` lines of the local deck, the batch body and the
+        envelope body for the same testbench."""
+        pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
+        return (
+            _options_lines(runner_mod.compose_deck(tb, pdk, point)),
+            _options_lines(batch_mod.compose_body(tb, pdk, point)),
+            _options_lines(envelope_mod.compose_body(tb, tb.directory)),
+        )
+
+    def test_absent_flag_renders_no_method_line_on_any_path(self):
+        deck, body, envelope = self._all_paths(self._bench(options=["gmin=1e-13"]))
+        expected = [".options gmin=1e-13", ".options reltol=1e-06", ".options noinit"]
+        self.assertEqual((deck, body, envelope), (expected, expected, expected))
+
+    def test_gear_is_emitted_exactly_once_on_all_three_paths(self):
+        deck, body, envelope = self._all_paths(self._bench(solver_method="gear"))
+        for path, opts in zip(("deck", "batch body", "envelope body"), (deck, body, envelope)):
+            self.assertEqual(_method_lines("\n".join(opts)), [".options method=gear"], path)
+            self.assertEqual(opts.count(".options method=gear"), 1, path)
+
+    def test_trap_is_emitted_exactly_once_on_all_three_paths(self):
+        for opts in self._all_paths(self._bench(solver_method="trap")):
+            self.assertEqual(_method_lines("\n".join(opts)), [".options method=trap"])
+
+    def test_the_method_line_follows_the_other_options(self):
+        deck, body, envelope = self._all_paths(
+            self._bench(solver_method="gear", options=["gmin=1e-13"])
+        )
+        expected = [
+            ".options gmin=1e-13",
+            ".options reltol=1e-06",
+            ".options noinit",
+            ".options method=gear",
+        ]
+        self.assertEqual((deck, body, envelope), (expected, expected, expected))
+
+    def test_a_bench_wording_noinit_itself_keeps_its_wording_beside_the_method(self):
+        deck, body, _ = self._all_paths(
+            self._bench(solver_method="gear", options=["NoInit"])
+        )
+        for opts in (deck, body):
+            self.assertEqual(opts, [".options NoInit", ".options reltol=1e-06", ".options method=gear"])
+
+    def test_the_method_line_follows_both_includes_on_every_path(self):
+        tb = self._bench(solver_method="gear")
+        point, pdk = make_point(rate_mbps=742.5), fake_pdk()
+        for text in (
+            runner_mod.compose_deck(tb, pdk, point),
+            batch_mod.compose_body(tb, pdk, point),
+            envelope_mod.compose_body(tb, tb.directory),
+        ):
+            self.assertGreater(text.index(".options method=gear"), text.rindex(".include"))
+
+    @unittest.skipUnless(shutil.which("ngspice"), "ngspice is needed to query the integrator")
+    def test_ngspice_reports_the_recorded_method_on_every_path(self):
+        point = make_point(rate_mbps=742.5)
+        pdk = metadata_pdk(self)
+        pdk.design_include.parent.mkdir(parents=True)
+        pdk.design_include.write_text("* empty design include\n")
+        pdk.model_lib.write_text("".join(
+            f".lib {section}\n.endl {section}\n" for section in point.corner.sections
+        ))
+        analysis = "tran 1e-9 4e-9"
+        for selected, options, dut_option, bench_option, expected in (
+            ("gear", [], ".options method=trap", "", "gear"),
+            ("trap", [], "", ".option method=gear", "trap"),
+            (None, ["reltol=1e-5 method=trap", "method=gear method=trap"], "", "", "gear"),
+            (None, ["method=gear", "method=trap reltol=1e-5"], "", "", "trap"),
+        ):
+            tb = self._bench(
+                analyses=[analysis], transient={"tstep_s": 1e-9, "tstop_s": 4e-9},
+                options=options, dut_body=dut_option + "\n",
+            )
+            tb.netlist.write_text(f"V1 in 0 1\nR1 in out 1k\nC1 out 0 1p\n{bench_option}\n")
+            tb = tb_mod.load(tb.directory, solver_method=selected)
+            self.assertEqual(tb.provenance()["solver_method"], expected)
+            local = runner_mod.compose_deck(tb, pdk, point)
+            control = f".control\n{analysis}\noption\nquit\n.endc\n.end\n"
+            for path, deck in (
+                ("local", local.replace(".endc", "option\nquit\n.endc")),
+                ("batch", batch_mod.compose_body(tb, pdk, point) + control),
+                ("envelope", envelope_mod.compose_body(tb, tb.directory) + control),
+            ):
+                with self.subTest(path=path, selected=selected, options=options):
+                    run = subprocess.run(
+                        ["ngspice", "-n", "-b"], input=deck, text=True,
+                        capture_output=True, cwd=tb.directory, timeout=10,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    label = "GEAR" if expected == "gear" else "TRAPEZOIDAL"
+                    self.assertRegex(run.stdout, rf"(?im)^\s*Integration Method\s*=\s*{label}\s*$")
+
+    def test_the_method_line_precedes_the_control_block(self):
+        deck = runner_mod.compose_deck(self._bench(solver_method="gear"), fake_pdk(), make_point(rate_mbps=742.5))
+        lines = deck.splitlines()
+        self.assertLess(lines.index(".options method=gear"), lines.index(".control"))
+
+    def test_the_method_line_changes_nothing_else_in_the_deck_or_body(self):
+        plain = self._bench()
+        geared = dataclasses.replace(plain, solver_method="gear")
+        pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
+        for compose in (runner_mod.compose_deck, batch_mod.compose_body):
+            with self.subTest(composer=compose.__module__):
+                without = compose(plain, pdk, point).splitlines()
+                with_method = compose(geared, pdk, point).splitlines()
+                self.assertEqual(
+                    [ln for ln in with_method if ln != ".options method=gear"], without
+                )
+
+    def test_an_unknown_method_is_refused_at_load(self):
+        plain = self._bench()
+        with self.assertRaises(ValueError) as refused:
+            tb_mod.load(plain.directory, solver_method="euler")
+        message = str(refused.exception)
+        self.assertIn("--solver-method 'euler'", message)
+        for accepted in ("trap", "gear"):
+            self.assertIn(accepted, message)
+        self.assertIn(str(plain.directory / tb_mod.MANIFEST_NAME), message)
+
+    def test_the_cli_rejects_an_unknown_method(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit:
+            cli_mod.build_parser().parse_args(["x", "--solver-method", "euler"])
+        self.assertEqual(exit.exception.code, 2)
+        self.assertIn("invalid choice", err.getvalue())
+
+    def test_the_cli_hands_the_flag_to_the_loader(self):
+        parser = cli_mod.build_parser()
+        self.assertIsNone(parser.parse_args(["x"]).solver_method)
+        self.assertEqual(
+            parser.parse_args(["x", "--solver-method", "gear"]).solver_method, "gear"
+        )
+        seen = []
+        load = tb_mod.load
+
+        def spy(directory, dut=None, solver_method=None):
+            seen.append((dut, solver_method))
+            # Stop the run at the loader: nothing past it is under test here,
+            # and ``main`` turns this into a clean exit.
+            raise report_mod.RecordExists("loader spy")
+
+        directory = str(self._bench().directory)
+        with (
+            mock.patch.object(tb_mod, "load", side_effect=spy),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            cli_mod.main([directory, "--solver-method", "gear"])
+            cli_mod.main([directory, "--dut", "other.spice", "--solver-method", "trap"])
+            cli_mod.main([directory])
+        self.assertEqual(seen, [(None, "gear"), ("other.spice", "trap"), (None, None)])
+
+    def test_a_manifest_method_entry_conflicts_with_the_flag(self):
+        # Strict: a bench that selects its method at the manifest layer, where
+        # the whole-grid envelope sees it, is never overridden or duplicated
+        # from the command line -- whatever value the flag carries.
+        for options in (
+            ["method=trap"], ["method=gear"], [" Method = Gear "],
+            ["gmin=1e-13", "method trap"], ["reltol=1e-5 METHOD=trap abstol=1e-12"],
+        ):
+            with self.subTest(options=options):
+                plain = self._bench(options=options)
+                with self.assertRaises(ValueError) as refused:
+                    tb_mod.load(plain.directory, solver_method="gear")
+                message = str(refused.exception)
+                self.assertIn("--solver-method 'gear'", message)
+                self.assertIn(repr(options[-1]), message)
+                self.assertIn("two .options method=", message)
+                self.assertIn(str(plain.directory / tb_mod.MANIFEST_NAME), message)
+
+    def test_a_conflict_on_a_directly_built_testbench_is_refused_before_any_point_runs(self):
+        # ``load`` is the early gate; ``_prepare_options`` is the authoritative
+        # one for a Testbench built directly, and both grids and all three
+        # composers pass through it before a worker or a byte is produced.
+        tb = dataclasses.replace(self._bench(options=["method=trap"]), solver_method="gear")
+        pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
+        workdir = make_temp_dir(self)
+        with mock.patch.object(runner_mod, "_run_grid_points") as run_points:
+            for grid in (runner_mod.run_grid, batch_mod.run_grid):
+                with self.subTest(grid=grid.__module__), self.assertRaises(ValueError):
+                    grid(tb, pdk, [point], workdir)
+            run_points.assert_not_called()
+        # ``run_grid`` seeds the scratch ``.spiceinit`` before it prepares the
+        # options (``_ensure_local_startup``); no deck or log is ever written.
+        self.assertEqual(sorted(workdir.glob("*.spice")), [])
+        self.assertEqual(sorted(workdir.glob("*.log")), [])
+        for compose in (
+            runner_mod.compose_deck,
+            batch_mod.compose_body,
+            lambda t, *_: envelope_mod.compose_body(t, t.directory),
+        ):
+            with self.subTest(composer=compose.__module__), self.assertRaises(ValueError):
+                compose(tb, pdk, point)
+        with mock.patch.object(runner_mod.subprocess, "run") as ngspice:
+            with self.assertRaises(ValueError):
+                runner_mod.run_point(tb, pdk, point, workdir / "point")
+            ngspice.assert_not_called()
+
+    def test_an_unknown_method_on_a_directly_built_testbench_is_refused_too(self):
+        tb = dataclasses.replace(self._bench(), solver_method="euler")
+        with self.assertRaises(ValueError):
+            runner_mod.compose_deck(tb, fake_pdk(), make_point(rate_mbps=742.5))
+
+    def test_the_flag_on_a_bench_that_runs_no_tran_analysis_is_refused(self):
+        # The method selects a transient integrator; on an op/ac bench the
+        # deck directive would do nothing and the record would never show it.
+        plain = options_testbench(self)
+        with self.assertRaises(ValueError) as refused:
+            tb_mod.load(plain.directory, solver_method="gear")
+        self.assertIn("no 'tran' analysis", str(refused.exception))
+        dc_bench = dataclasses.replace(
+            tb_mod.load(SIM_DIR / "esd-clamp-cv"), solver_method="gear"
+        )
+        with self.assertRaises(ValueError):
+            runner_mod._prepare_options(dc_bench)
+
+    def test_a_per_rate_tran_window_accepts_the_flag(self):
+        plain = per_rate_testbench(self)
+        tb = tb_mod.load(plain.directory, solver_method="gear")
+        for rate in tb.rates_mbps:
+            deck = runner_mod.compose_deck(tb, fake_pdk(), make_point(rate_mbps=rate))
+            self.assertEqual(_method_lines(deck), [".options method=gear"])
+
+    def test_the_effective_method_comes_from_the_flag_or_the_manifest(self):
+        self.assertEqual(self._bench(solver_method="gear").effective_solver_method, "gear")
+        self.assertEqual(self._bench(options=["Method = Gear "]).effective_solver_method, "gear")
+        self.assertEqual(self._bench().effective_solver_method, "")
+
+    def test_manifest_method_follows_ngspice_option_precedence(self):
+        for options, expected in (
+            (["reltol=1e-5 method=gear"], "gear"),
+            (["method=gear reltol=1e-5"], "gear"),
+            (["method=trap", "method=gear"], "gear"),
+            (["method=gear method=trap"], "gear"),
+            (['reltol=1e-5, Method = "GEAR"'], "gear"),
+            (["reltol=1e-5 ; method=gear", "xmethod=trap"], ""),
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self._bench(options=options).effective_solver_method, expected)
+
+    def test_provenance_names_the_effective_method_only_when_one_is_in_effect(self):
+        self.assertEqual(self._bench(solver_method="gear").provenance()["solver_method"], "gear")
+        self.assertEqual(self._bench(options=["method=trap"]).provenance()["solver_method"], "trap")
+        self.assertNotIn("solver_method", self._bench().provenance())
+        # The flag adds one key and touches nothing else.
+        plain = self._bench()
+        geared = dataclasses.replace(plain, solver_method="gear")
+        self.assertEqual(
+            {k: v for k, v in geared.provenance().items() if k != "solver_method"},
+            plain.provenance(),
+        )
+
+    def test_transient_settings_name_the_method_only_when_one_is_in_effect(self):
+        transient = {"tstep_s": 2e-12, "tstop_s": 5e-9}
+
+        def settings(testbench: dict) -> str:
+            record = {"grid": {"rates_mbps": [742.5]}, "testbench": testbench}
+            lines = report_mod._operating_point_lines(record)
+            return [ln for ln in lines if ln.startswith("- **Transient settings**")][0]
+
+        self.assertIn("method=gear", settings({"transient": transient, "solver_method": "gear"}))
+        self.assertNotIn("method=", settings({"transient": transient}))
+        # A solver setting, so it follows the tolerances -- before any
+        # per-rate window or stimulus pattern, which are not solver settings.
+        self.assertTrue(
+            settings({"transient": transient, "solver_method": "gear"}).endswith(
+                "vntol=n/a method=gear"
+            )
+        )
+        self.assertIn(
+            "vntol=n/a method=gear tstop-per-rate=",
+            settings(
+                {
+                    "transient": {
+                        **transient,
+                        "tstop_s_by_rate": {"742.5": 5e-9},
+                        "pattern": "prbs7",
+                    },
+                    "solver_method": "gear",
+                }
+            ),
+        )
+
+
+class SolverMethodCliTests(unittest.TestCase):
+    """Issue #796: the corner CLI threads ``--solver-method`` into the
+    loaded testbench, names the effective method in its startup report and
+    the record, and refuses a conflicting flag before any grid point runs."""
+
+    def _bench(self, **extra) -> tb_mod.Testbench:
+        return dut_testbench(self, **{**SOLVER_METHOD_TRANSIENT, **extra})[0]
+
+    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+        """The real CLI on ``tb``'s directory with every backend stubbed (the
+        ``CliCoverageCheckTests`` recipe). Returns the exit code, captured
+        output, the record ``build_record`` returned, and whether the grid
+        was dispatched."""
+        seen = {"record": None, "dispatched": False}
+        build_record = report_mod.build_record
+
+        def build(*args, **kwargs):
+            seen["record"] = build_record(*args, **kwargs)
+            return seen["record"]
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            seen["dispatched"] = True
+            return [
+                runner_mod.PointResult(
+                    point=p, status="ok", measurements={"vout": 1.0}, dut_sha256=tb_.dut_sha256
+                )
+                for p in points_
+            ]
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(report_mod, "build_record", side_effect=build),
+            mock.patch.object(evidence_store_mod, "preflight"),
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m", "entries": []}
+            ),
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), *extra])
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "record": seen["record"],
+            "dispatched": seen["dispatched"],
+        }
+
+    @staticmethod
+    def _settings_line(record: dict) -> str:
+        lines = report_mod._operating_point_lines(record)
+        return [ln for ln in lines if ln.startswith("- **Transient settings**")][0]
+
+    def test_the_startup_report_and_the_record_name_the_selected_method(self):
+        run = self._cli(self._bench(), "--solver-method", "gear")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertTrue(run["dispatched"])
+        self.assertIn("solver    : method=gear  (--solver-method, every point)", run["out"])
+        self.assertEqual(run["record"]["testbench"]["solver_method"], "gear")
+        self.assertIn("method=gear", self._settings_line(run["record"]))
+
+    def test_rateless_transient_method_survives_markdown_rendering(self):
+        tb = options_testbench(self, analyses=["tran 1n 4n"])
+        for args in (("--solver-method", "gear"), ()):
+            with self.subTest(args=args):
+                run = self._cli(tb, *args)
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                markdown = report_mod.render_record(run["record"], tb.experiment)
+                self.assertNotIn("**Operating point**", markdown)
+                if args:
+                    self.assertIn("- **Transient settings**: method=gear\n", markdown)
+                else:
+                    self.assertNotIn("**Transient settings**", markdown)
+
+    def test_a_manifest_named_method_is_reported_as_such(self):
+        run = self._cli(self._bench(options=["method=gear"]))
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("solver    : method=gear  (manifest options)", run["out"])
+        self.assertEqual(run["record"]["testbench"]["solver_method"], "gear")
+        self.assertIn("method=gear (manifest options)", self._settings_line(run["record"]))
+
+    def test_a_flag_free_run_reports_and_records_no_method(self):
+        run = self._cli(self._bench())
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertNotIn("solver    :", run["out"])
+        self.assertNotIn("solver_method", run["record"]["testbench"])
+        self.assertNotIn("method=", self._settings_line(run["record"]))
+
+    def test_a_conflicting_flag_is_refused_before_the_grid_runs(self):
+        run = self._cli(self._bench(options=["method=trap"]), "--solver-method", "gear")
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn("--solver-method 'gear'", run["err"])
+        self.assertIn("'method=trap'", run["err"])
+        self.assertFalse(run["dispatched"])
+        self.assertIsNone(run["record"])
+
+    def test_a_flag_on_an_op_bench_is_refused_before_the_grid_runs(self):
+        run = self._cli(options_testbench(self), "--solver-method", "gear")
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn("no 'tran' analysis", run["err"])
+        self.assertFalse(run["dispatched"])
+
+    def test_a_dry_run_names_the_method_on_stderr_and_prints_the_same_requests(self):
+        # The method rides in each point's circuit body, which a preview does
+        # not compose; the request JSON is the flag's neither way.
+        plain = self._bench()
+        geared = tb_mod.load(plain.directory, solver_method="gear")
+        run = self._cli(geared, "--backend", "batch", "--dry-run", "--solver-method", "gear")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("method=gear", run["err"])
+        self.assertIn(".options method=", run["err"])
+        points = list(corners_mod.resolve_grid(plain).points)
+        self.assertEqual(run["out"], batch_mod.dry_run_text(plain, fake_pdk(), points))
+        self.assertNotIn("method=", run["out"])
 
 
 class DeviceCornerLogTraceFilterTests(unittest.TestCase):
@@ -4385,7 +4957,7 @@ class EvaluateResultsTests(unittest.TestCase):
         Spot ``record`` command assembles a record in a process that never
         saw the run's check."""
         tb = self._tb()
-        for corners, full in ((["tt"], False), (["tt", "ff", "ss"], True)):
+        for corners, full in ((["tt"], False), (["tt", "ff", "ss"], False), (["mos"], True)):
             with self.subTest(corners=corners):
                 grid = corners_mod.resolve_grid(tb, corners=corners)
                 results = [

@@ -148,13 +148,18 @@ check_generated layout/scripts/gen_cml_driver_core_dut.py \
 # extracted netlist layout/gds/gf180_tmds_pad_ring_assembly.spice.
 check_generated layout/scripts/gen_pad_ring_assembly_dut.py \
   "layout/sim/gf180_tmds_pad_ring_assembly_dut.spice is stale"
-# Same check for layout/sim/tmds_final_mux_dut.spice (issue #311), mechanically
-# derived from the schematic-equivalent extraction layout/gds/tmds_final_mux.spice.
-# This one also renames the inner extracted subcircuit: the extracted cell and
-# the schematic cell share the name tmds_final_mux, and two same-named .subckt
-# definitions in one deck are resolved silently by ngspice rather than reported.
+# Same check for layout/sim/tmds_final_mux_dut.spice (issues #311, #842),
+# mechanically derived from the PDK-bound extraction
+# layout/gds/tmds_final_mux_pdk.spice. This one also renames the inner
+# extracted subcircuit: the extracted cell and the schematic cell share the
+# name tmds_final_mux, and two same-named .subckt definitions in one deck are
+# resolved silently by ngspice rather than reported.
 check_generated layout/scripts/gen_tmds_final_mux_dut.py \
   "layout/sim/tmds_final_mux_dut.spice is stale"
+# The composite both output-stage eye benches take through --dut: the mux DUT
+# above inlined beside the schematic cml_driver. Stale when either moves.
+check_generated layout/scripts/gen_tmds_output_stage_dut.py \
+  "layout/sim/tmds_output_stage_dut.spice is stale"
 # Same check for the klt pex request set under sim/pex/ (issue #371):
 # requests/bodies are generated from the eye-bench definitions by
 # sim/pex/gen_requests.py, so a bench edit must flow into the pex requests
