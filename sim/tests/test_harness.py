@@ -731,6 +731,78 @@ class MatrixConformanceSupplyRailTests(unittest.TestCase):
         self.assertTrue(conformance["full"], conformance["missing"])
 
 
+class MatrixConformanceProcessCornerTests(unittest.TestCase):
+    """Issue #832: the process axis is full only when the selection holds
+    every corner of the ``mos`` set, the minimum DR-0013 ratifies for a
+    recorded result. Which corners ran decides it, not how many: three
+    distinct names used to read as the full matrix."""
+
+    FS_SF = "process: missing MOS corners fs, sf"
+    ALL_BUT_TT = "process: missing MOS corners ff, ss, fs, sf"
+
+    def _conformance(self, tb: tb_mod.Testbench, corners: list[str]) -> dict:
+        grid = corners_mod.resolve_grid(tb, corners=corners)
+        return report_mod.matrix_conformance(tb, list(grid.points))
+
+    def _tb(self) -> tb_mod.Testbench:
+        return load_testbench(self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}})
+
+    def test_the_required_corners_are_the_ratified_mos_set(self):
+        self.assertEqual(report_mod.REQUIRED_PROCESS_CORNERS, corners_mod.CORNER_SETS["mos"])
+        # spec/decisions/0013-operating-conditions.md, "The PVT matrix".
+        self.assertEqual(report_mod.REQUIRED_PROCESS_CORNERS, ("tt", "ff", "ss", "fs", "sf"))
+
+    def test_the_mos_set_and_its_supersets_with_passive_skews_are_full(self):
+        tb = self._tb()
+        for corners in (
+            ["mos"],
+            ["full"],
+            ["mos", "res_ff", "res_ss"],
+            ["sf", "fs", "ss", "ff", "tt"],
+        ):
+            with self.subTest(corners=corners):
+                self.assertEqual(self._conformance(tb, corners), {"full": True, "missing": []})
+
+    def test_a_selection_short_of_the_mos_set_names_each_missing_corner(self):
+        tb = self._tb()
+        for corners, gap in (
+            (["tt", "ff", "ss"], self.FS_SF),
+            (["tt", "res_ff", "res_ss"], self.ALL_BUT_TT),
+            (["tt", "ff", "ss", "fs"], "process: missing MOS corner sf"),
+            (["tt"], self.ALL_BUT_TT),
+            (
+                ["ff", "res_ff", "res_ss", "bjt_ff", "bjt_ss"],
+                "process: missing MOS corners tt, ss, fs, sf",
+            ),
+        ):
+            with self.subTest(corners=corners):
+                self.assertEqual(self._conformance(tb, corners), {"full": False, "missing": [gap]})
+
+    def test_a_missing_corner_is_reported_beside_the_other_axes_gaps(self):
+        tb = self._tb()
+        grid = corners_mod.resolve_grid(tb, corners=["tt", "ff", "ss"], temperatures_c=[27.0])
+        conformance = report_mod.matrix_conformance(tb, list(grid.points))
+        self.assertEqual(conformance["missing"], ["temperature: missing -40 C, 125 C", self.FS_SF])
+
+    def test_the_checked_in_clamp_and_eye_benches_classify_by_corner_names(self):
+        """The two grids #222 re-runs, every other axis as the bench declares
+        it: 45 clamp C-V points and 90 eye points over the ``mos`` set."""
+        for slug, per_corner in (("esd-diode-clamp-cv", 9), ("cml-driver-eye", 18)):
+            tb = tb_mod.load(SIM_DIR / slug / "testbench")
+            for corners, missing in (
+                (["tt", "ff", "ss", "fs", "sf"], []),
+                (["tt", "ff", "ss"], [self.FS_SF]),
+                (["tt", "res_ff", "res_ss"], [self.ALL_BUT_TT]),
+            ):
+                with self.subTest(experiment=slug, corners=corners):
+                    grid = corners_mod.resolve_grid(tb, corners=corners)
+                    self.assertEqual(len(grid.points), per_corner * len(corners))
+                    self.assertEqual(
+                        report_mod.matrix_conformance(tb, list(grid.points)),
+                        {"full": not missing, "missing": missing},
+                    )
+
+
 class CliCoverageCheckTests(unittest.TestCase):
     """The corner CLI checks matrix coverage once, before a recording run's
     grid runs, and that one result is the record's ``matrix`` field (issue
@@ -829,7 +901,7 @@ class CliCoverageCheckTests(unittest.TestCase):
             conformance["missing"],
             [
                 "temperature: missing -40 C, 125 C",
-                "process: only 1 corner(s) (tt); at least 3 expected",
+                "process: missing MOS corners ff, ss, fs, sf",
             ],
         )
         self.assertIs(run["record"]["matrix"], conformance)
@@ -837,6 +909,60 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertEqual(run["record"]["grid"]["points"], 6)
         self.assertTrue(run["dispatched"])
         self.assertTrue(run["stored"])
+
+    def test_a_selection_short_of_the_mos_corners_is_refused_without_a_reason(self):
+        """Issue #832: three distinct corner names are not the full matrix.
+        Every temperature, supply and declared rate is kept, so the process
+        axis is the only gap."""
+        tb = self._transient_tb()
+        for corners, gap in (
+            (("tt", "ff", "ss"), "process: missing MOS corners fs, sf"),
+            (("tt", "res_ff", "res_ss"), "process: missing MOS corners ff, ss, fs, sf"),
+        ):
+            with self.subTest(corners=corners):
+                run = self._cli(tb, "--corners", *corners)
+                self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn(
+                    "this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - " + gap,
+                    run["err"],
+                )
+                self.assertIn("--subset-reason", run["err"])
+                self.assertEqual(run["conformance"], [{"full": False, "missing": [gap]}])
+                self.assertFalse(run["dispatched"])
+                self.assertFalse(run["preflighted"])
+                self.assertFalse(run["stored"])
+                self.assertIsNone(run["record"])
+
+    def test_a_justified_process_subset_records_its_missing_mos_corners(self):
+        tb = self._transient_tb()
+        gap = "process: missing MOS corners fs, sf"
+        run = self._cli(tb, "--corners", "tt", "ff", "ss", "--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [conformance] = run["conformance"]
+        self.assertEqual(conformance, {"full": False, "missing": [gap]})
+        record = run["record"]
+        self.assertIs(record["matrix"], conformance)
+        self.assertEqual(record["subset_reason"], self.REASON)
+        self.assertEqual(record["grid"]["points"], 54)
+        lines = report_mod._corner_matrix_lines(record)
+        self.assertIn("  - Process: tt, ff, ss", lines)
+        self.assertIn(f"  - **Subset of the mandated PVT matrix.** Gaps: {gap}.", lines)
+        self.assertIn("  - Justification: " + self.REASON, lines)
+        self.assertFalse([line for line in lines if "Full PVT matrix" in line])
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_the_mos_set_with_passive_skews_records_as_the_full_matrix(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corner-set", "full")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [{"full": True, "missing": []}])
+        record = run["record"]
+        self.assertEqual(record["subset_reason"], "")
+        self.assertEqual(record["grid"]["points"], 162)
+        lines = report_mod._corner_matrix_lines(record)
+        self.assertTrue([line for line in lines if "Full PVT matrix" in line])
+        self.assertFalse([line for line in lines if "Subset of the mandated" in line])
 
     def test_an_unjustified_subset_is_refused_before_the_grid_runs(self):
         tb = self._transient_tb()
@@ -4385,7 +4511,7 @@ class EvaluateResultsTests(unittest.TestCase):
         Spot ``record`` command assembles a record in a process that never
         saw the run's check."""
         tb = self._tb()
-        for corners, full in ((["tt"], False), (["tt", "ff", "ss"], True)):
+        for corners, full in ((["tt"], False), (["tt", "ff", "ss"], False), (["mos"], True)):
             with self.subTest(corners=corners):
                 grid = corners_mod.resolve_grid(tb, corners=corners)
                 results = [

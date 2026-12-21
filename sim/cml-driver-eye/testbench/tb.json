@@ -1,6 +1,6 @@
 {
   "name": "cml-driver-eye",
-  "description": "One lane of the CML output driver (design/cml_driver.sch) against the DR-0002 load -- 50 ohm/leg to the receiver's 3.3 V termination rail -- swept over pad capacitance 0/1/2 pF in-deck, at both spec/tmds-tx.md #1 operating points, across the full PVT matrix. Measures DR-0002's swing and common-mode rows, this stage's contribution to #2's <= 0.15 UI p-p jitter allocation, worst-case device stress against the 3.3 V devices' rated limit, and (unbounded by the ratified spec, reported for #9) 10-90 % rise/fall, tail-current draw and single-ended output resistance.",
+  "description": "One lane of the CML output driver (design/cml_driver.sch) against the DR-0002 load -- 50 ohm/leg to the receiver's 3.3 V termination rail -- swept over pad capacitance 0/1/2 pF in-deck, at both spec/tmds-tx.md #1 operating points, across the full PVT matrix. Measures DR-0002's swing and common-mode rows, this stage's contribution to #2's <= 0.15 UI p-p jitter allocation, worst-case device stress against the 3.3 V devices' rated limit, and (unbounded by the ratified spec, reported for #9) 10-90 % rise/fall measured against each edge's own settled levels, tail-current draw and single-ended output resistance.",
   "claim": "spec/tmds-tx.md#dr-0002 -- single-ended swing 400-600 mV and common mode 2.8-3.3 V into 50 ohm/leg with a ~10 mA tail, plus the Vgs/Vgd/Vds margin against the 3.3 V core devices' rated limit that DR-0002 explicitly deferred to the driver design work -- and spec/tmds-tx.md #2's remaining-jitter row, this stage's <= 0.15 UI peak-to-peak allocation, at both #1 operating points (742.5 Mbps/lane target, 270 Mbps/lane fallback).",
   "netlist": "cml_driver_eye.spice",
   "dut": "sim/cml-driver-eye/testbench/cml_driver_dut.spice",
@@ -18,17 +18,27 @@
   "analyses": [
     "tran 10e-12 61e-9 0 20e-12"
   ],
+  "transitions": {
+    "levels": {"b10": "v(glv10)", "b11": "v(glv11)", "b12": "v(glv12)"},
+    "edges": {
+      "fall": {"window": "v(gfall)", "from": "b10", "to": "b11"},
+      "rise": {"window": "v(grise)", "from": "b11", "to": "b12"}
+    },
+    "reference": "v(inref)",
+    "signals": {"c0": "v(vd_c0)", "c1": "v(vd_c1)", "c2": "v(vd_c2)"}
+  },
   "measure": {
     "ui_ref": "TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 RISE=1",
     "spa_in": "TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 FALL=3",
     "spb_in": "TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 RISE=2",
+    "ui_tr": "m_tref_rise-m_tref_fall",
 
     "spa_c0": "TRIG v(vd_c0) VAL=0 FALL=1 TARG v(vd_c0) VAL=0 FALL=3",
     "spb_c0": "TRIG v(vd_c0) VAL=0 FALL=1 TARG v(vd_c0) VAL=0 RISE=2",
-    "trise_c0": "TRIG v(vd_c0) VAL=-0.4 RISE=1 TARG v(vd_c0) VAL=0.4 RISE=1",
-    "tfall_c0": "TRIG v(vd_c0) VAL=0.4 FALL=2 TARG v(vd_c0) VAL=-0.4 FALL=2",
-    "trise_ui_c0": "m_trise_c0/m_ui_ref",
-    "tfall_ui_c0": "m_tfall_c0/m_ui_ref",
+    "trise_fix_c0": "TRIG v(vd_c0) VAL=-0.4 RISE=2 TARG v(vd_c0) VAL=0.4 RISE=2",
+    "tfall_fix_c0": "TRIG v(vd_c0) VAL=0.4 FALL=2 TARG v(vd_c0) VAL=-0.4 FALL=2",
+    "trise_ui_c0": "m_trise_c0/m_ui_tr",
+    "tfall_ui_c0": "m_tfall_c0/m_ui_tr",
     "dj_ui_c0": "(max(max(m_spa_c0-m_spa_in,m_spb_c0-m_spb_in),0)-min(min(m_spa_c0-m_spa_in,m_spb_c0-m_spb_in),0))/m_ui_ref",
     "swing_c0": "vecmax(v(outp_c0)*v(winc))-vecmin(v(outp_c0)+10*(1-v(winc)))",
     "vpp_c0": "vecmax(v(outp_c0)*v(win))-vecmin(v(outp_c0)+10*(1-v(win)))",
@@ -36,10 +46,10 @@
 
     "spa_c1": "TRIG v(vd_c1) VAL=0 FALL=1 TARG v(vd_c1) VAL=0 FALL=3",
     "spb_c1": "TRIG v(vd_c1) VAL=0 FALL=1 TARG v(vd_c1) VAL=0 RISE=2",
-    "trise_c1": "TRIG v(vd_c1) VAL=-0.4 RISE=1 TARG v(vd_c1) VAL=0.4 RISE=1",
-    "tfall_c1": "TRIG v(vd_c1) VAL=0.4 FALL=2 TARG v(vd_c1) VAL=-0.4 FALL=2",
-    "trise_ui_c1": "m_trise_c1/m_ui_ref",
-    "tfall_ui_c1": "m_tfall_c1/m_ui_ref",
+    "trise_fix_c1": "TRIG v(vd_c1) VAL=-0.4 RISE=2 TARG v(vd_c1) VAL=0.4 RISE=2",
+    "tfall_fix_c1": "TRIG v(vd_c1) VAL=0.4 FALL=2 TARG v(vd_c1) VAL=-0.4 FALL=2",
+    "trise_ui_c1": "m_trise_c1/m_ui_tr",
+    "tfall_ui_c1": "m_tfall_c1/m_ui_tr",
     "dj_ui_c1": "(max(max(m_spa_c1-m_spa_in,m_spb_c1-m_spb_in),0)-min(min(m_spa_c1-m_spa_in,m_spb_c1-m_spb_in),0))/m_ui_ref",
     "swing_c1": "vecmax(v(outp_c1)*v(winc))-vecmin(v(outp_c1)+10*(1-v(winc)))",
     "vpp_c1": "vecmax(v(outp_c1)*v(win))-vecmin(v(outp_c1)+10*(1-v(win)))",
@@ -47,10 +57,10 @@
 
     "spa_c2": "TRIG v(vd_c2) VAL=0 FALL=1 TARG v(vd_c2) VAL=0 FALL=3",
     "spb_c2": "TRIG v(vd_c2) VAL=0 FALL=1 TARG v(vd_c2) VAL=0 RISE=2",
-    "trise_c2": "TRIG v(vd_c2) VAL=-0.4 RISE=1 TARG v(vd_c2) VAL=0.4 RISE=1",
-    "tfall_c2": "TRIG v(vd_c2) VAL=0.4 FALL=2 TARG v(vd_c2) VAL=-0.4 FALL=2",
-    "trise_ui_c2": "m_trise_c2/m_ui_ref",
-    "tfall_ui_c2": "m_tfall_c2/m_ui_ref",
+    "trise_fix_c2": "TRIG v(vd_c2) VAL=-0.4 RISE=2 TARG v(vd_c2) VAL=0.4 RISE=2",
+    "tfall_fix_c2": "TRIG v(vd_c2) VAL=0.4 FALL=2 TARG v(vd_c2) VAL=-0.4 FALL=2",
+    "trise_ui_c2": "m_trise_c2/m_ui_tr",
+    "tfall_ui_c2": "m_tfall_c2/m_ui_tr",
     "dj_ui_c2": "(max(max(m_spa_c2-m_spa_in,m_spb_c2-m_spb_in),0)-min(min(m_spa_c2-m_spa_in,m_spb_c2-m_spb_in),0))/m_ui_ref",
     "swing_c2": "vecmax(v(outp_c2)*v(winc))-vecmin(v(outp_c2)+10*(1-v(winc)))",
     "vpp_c2": "vecmax(v(outp_c2)*v(win))-vecmin(v(outp_c2)+10*(1-v(win)))",
@@ -157,28 +167,70 @@
       "description": "Tail current from the ideal 500 uA reference through the cell's 1:20 mirror. The 8-12 mA window is the tail-current tolerance this cell requires of the follow-on bias network, derived in design/cml-driver-sizing.md from DR-0002's 400-600 mV swing window; checking it here makes that derived requirement a graded row rather than a note."
     },
     "trise_ui_c0": {
+      "min": 0.0,
       "max": 0.2,
-      "description": "DR-0013 section 3 row 5 (Proposed): 10-90 % rise time <= 20 % of the operating UI, 0 pF pad. Graded as the ratio m_trise_c0/m_ui_ref because the bound is rate-dependent (~269 ps at 742.5 Mbps, ~741 ps at 270 Mbps) -- a fixed absolute max on m_trise_c0 would be wrong at the other rate; the absolute measures stay reported alongside. The 20 % figure is Proposed (engineering judgement, no DVI 1.0 rise/fall citation exists in this repository) and is tracked with ratified: false in signoff/analog-spec.json; grading it here does not promote it."
+      "description": "DR-0013 section 3 row 5 (Proposed): 10-90 % rise time <= 20 % of the operating UI, 0 pF pad. 10 % and 90 % are fractions of the swing the edge makes: m_trise_c0 is the bit-12 rise of vd_c0, timed between m_v10_rise_c0 and m_v90_rise_c0, the points 10 % and 90 % of the way from bit 11's settled level (m_lv_b11_c0) to bit 12's (m_lv_b12_c0). Each level is the time-weighted mean of vd_c0 over 0.72-0.85 UI of its bit, and each crossing is interpolated between the two solver samples that bracket it (the `transitions` block above; sim/harness/transitions.py). Fixed -0.4/+0.4 V thresholds are those points only for an edge between -0.5 V and +0.5 V; the same edge between them stays reported, ungraded, as m_trise_fix_c0. Graded as the ratio m_trise_c0/m_ui_tr -- m_ui_tr is the interval between the ideal input's two zero crossings that launch the graded fall and rise -- because the bound is rate-dependent (~269 ps at 742.5 Mbps, ~741 ps at 270 Mbps) and a fixed absolute max would be wrong at the other rate. The min bound keeps a mis-paired (negative) interval from passing, and m_xbrk_c0 checks the crossings themselves. The 20 % figure is Proposed (engineering judgement, no DVI 1.0 rise/fall citation exists in this repository) and is tracked with ratified: false in signoff/analog-spec.json; grading it here does not promote it."
     },
     "tfall_ui_c0": {
+      "min": 0.0,
       "max": 0.2,
-      "description": "DR-0013 section 3 row 5 (Proposed), falling edge, 0 pF pad: m_tfall_c0/m_ui_ref <= 20 % of the operating UI, same rate-normalisation rationale as trise_ui_c0."
+      "description": "DR-0013 section 3 row 5 (Proposed), falling edge, 0 pF pad: m_tfall_c0/m_ui_tr <= 20 % of the operating UI. m_tfall_c0 is the bit-11 fall of vd_c0 between m_v10_fall_c0 and m_v90_fall_c0, 10 % and 90 % of the way from bit 10's settled level (m_lv_b10_c0) to bit 11's (m_lv_b11_c0), measured and normalised as trise_ui_c0 describes; the fixed -0.4/+0.4 V interval on the same edge stays reported as m_tfall_fix_c0. The min bound keeps a mis-paired interval from passing."
     },
     "trise_ui_c1": {
+      "min": 0.0,
       "max": 0.2,
-      "description": "DR-0013 section 3 row 5 (Proposed), rising edge, 1 pF pad: m_trise_c1/m_ui_ref <= 20 % of the operating UI."
+      "description": "DR-0013 section 3 row 5 (Proposed), rising edge, 1 pF pad: m_trise_c1/m_ui_tr <= 20 % of the operating UI. m_trise_c1 is the bit-12 rise of vd_c1 between m_v10_rise_c1 and m_v90_rise_c1, 10 % and 90 % of the way from bit 11's settled level (m_lv_b11_c1) to bit 12's (m_lv_b12_c1), measured and normalised as trise_ui_c0 describes; the fixed -0.4/+0.4 V interval on the same edge stays reported as m_trise_fix_c1. The min bound keeps a mis-paired interval from passing."
     },
     "tfall_ui_c1": {
+      "min": 0.0,
       "max": 0.2,
-      "description": "DR-0013 section 3 row 5 (Proposed), falling edge, 1 pF pad: m_tfall_c1/m_ui_ref <= 20 % of the operating UI."
+      "description": "DR-0013 section 3 row 5 (Proposed), falling edge, 1 pF pad: m_tfall_c1/m_ui_tr <= 20 % of the operating UI. m_tfall_c1 is the bit-11 fall of vd_c1 between m_v10_fall_c1 and m_v90_fall_c1, 10 % and 90 % of the way from bit 10's settled level (m_lv_b10_c1) to bit 11's (m_lv_b11_c1), measured and normalised as trise_ui_c0 describes; the fixed -0.4/+0.4 V interval on the same edge stays reported as m_tfall_fix_c1. The min bound keeps a mis-paired interval from passing."
     },
     "trise_ui_c2": {
+      "min": 0.0,
       "max": 0.2,
-      "description": "DR-0013 section 3 row 5 (Proposed), rising edge at DR-0005's full 2 pF pad-capacitance budget: m_trise_c2/m_ui_ref <= 20 % of the operating UI. This is the tightest measured point -- design/cml-driver-sizing.md section 5/8 measures up to 251.6 ps absolute here at 742.5 Mbps, 93 % of the ~269 ps bound."
+      "description": "DR-0013 section 3 row 5 (Proposed), rising edge, at DR-0005's full 2 pF pad-capacitance budget: m_trise_c2/m_ui_tr <= 20 % of the operating UI. m_trise_c2 is the bit-12 rise of vd_c2 between m_v10_rise_c2 and m_v90_rise_c2, 10 % and 90 % of the way from bit 11's settled level (m_lv_b11_c2) to bit 12's (m_lv_b12_c2), measured and normalised as trise_ui_c0 describes; the fixed -0.4/+0.4 V interval on the same edge stays reported as m_trise_fix_c2. The min bound keeps a mis-paired interval from passing. The tightest load: design/cml-driver-sizing.md section 5/8's 251.6 ps at 742.5 Mbps is the ideal-source bench's rise at this load between fixed -0.4/+0.4 V thresholds."
     },
     "tfall_ui_c2": {
+      "min": 0.0,
       "max": 0.2,
-      "description": "DR-0013 section 3 row 5 (Proposed), falling edge at DR-0005's full 2 pF pad-capacitance budget: m_tfall_c2/m_ui_ref <= 20 % of the operating UI."
+      "description": "DR-0013 section 3 row 5 (Proposed), falling edge, at DR-0005's full 2 pF pad-capacitance budget: m_tfall_c2/m_ui_tr <= 20 % of the operating UI. m_tfall_c2 is the bit-11 fall of vd_c2 between m_v10_fall_c2 and m_v90_fall_c2, 10 % and 90 % of the way from bit 10's settled level (m_lv_b10_c2) to bit 11's (m_lv_b11_c2), measured and normalised as trise_ui_c0 describes; the fixed -0.4/+0.4 V interval on the same edge stays reported as m_tfall_fix_c2. The min bound keeps a mis-paired interval from passing."
+    },
+    "xbrk_c0": {
+      "min": 0.0,
+      "max": 2.100e-11,
+      "description": "Measurement-integrity check, not a design claim: the widest gap between the two samples that bracket any of vd_c0's four threshold crossings (10 % and 90 %, fall and rise). Each crossing is interpolated between the last sample before its threshold and the first at or after it inside the edge window, and those are adjacent solver samples exactly when the gap is positive and no wider than the transient's 20 ps maximum step (the bound carries 5 % for rounding). A threshold the window never reaches, or one the signal re-crosses, puts the value above the bound (a non-positive gap is reported with one second added), so a crossing that was not a single clean edge fails here instead of producing a plausible time."
+    },
+    "xbrk_c1": {
+      "min": 0.0,
+      "max": 2.100e-11,
+      "description": "Measurement-integrity check, not a design claim: the widest gap between the two samples that bracket any of vd_c1's four threshold crossings (10 % and 90 %, fall and rise). Each crossing is interpolated between the last sample before its threshold and the first at or after it inside the edge window, and those are adjacent solver samples exactly when the gap is positive and no wider than the transient's 20 ps maximum step (the bound carries 5 % for rounding). A threshold the window never reaches, or one the signal re-crosses, puts the value above the bound (a non-positive gap is reported with one second added), so a crossing that was not a single clean edge fails here instead of producing a plausible time."
+    },
+    "xbrk_c2": {
+      "min": 0.0,
+      "max": 2.100e-11,
+      "description": "Measurement-integrity check, not a design claim: the widest gap between the two samples that bracket any of vd_c2's four threshold crossings (10 % and 90 %, fall and rise). Each crossing is interpolated between the last sample before its threshold and the first at or after it inside the edge window, and those are adjacent solver samples exactly when the gap is positive and no wider than the transient's 20 ps maximum step (the bound carries 5 % for rounding). A threshold the window never reaches, or one the signal re-crosses, puts the value above the bound (a non-positive gap is reported with one second added), so a crossing that was not a single clean edge fails here instead of producing a plausible time."
+    },
+    "xbrk_ref": {
+      "min": 0.0,
+      "max": 2.100e-11,
+      "description": "Measurement-integrity check, not a design claim: the widest gap between the two samples that bracket any of the reference's two zero crossings. Each crossing is interpolated between the last sample before its threshold and the first at or after it inside the edge window, and those are adjacent solver samples exactly when the gap is positive and no wider than the transient's 20 ps maximum step (the bound carries 5 % for rounding). A threshold the window never reaches, or one the signal re-crosses, puts the value above the bound (a non-positive gap is reported with one second added), so a crossing that was not a single clean edge fails here instead of producing a plausible time."
+    },
+    "lvspan_c0": {
+      "max": 1.000e-03,
+      "description": "Measurement-integrity check, not a design claim: the widest range vd_c0 covers inside any one of its three level windows (0.72-0.85 UI of bits 10, 11 and 12), maximum minus minimum. The row-5 thresholds are fractions of the swing between those levels, so a level read while the output is still moving would sit short of the level the edge is heading for, pull both thresholds in and make a slow edge read faster than it is. 1 mV is about 0.1 % of the swing a graded edge makes (0.96-1.03 V across this grid); an output that has not settled by 0.72 UI fails here instead of passing row 5 on a shortened swing."
+    },
+    "lvspan_c1": {
+      "max": 1.000e-03,
+      "description": "Measurement-integrity check, not a design claim: the widest range vd_c1 covers inside any one of its three level windows (0.72-0.85 UI of bits 10, 11 and 12), maximum minus minimum. The row-5 thresholds are fractions of the swing between those levels, so a level read while the output is still moving would sit short of the level the edge is heading for, pull both thresholds in and make a slow edge read faster than it is. 1 mV is about 0.1 % of the swing a graded edge makes (0.96-1.03 V across this grid); an output that has not settled by 0.72 UI fails here instead of passing row 5 on a shortened swing."
+    },
+    "lvspan_c2": {
+      "max": 1.000e-03,
+      "description": "Measurement-integrity check, not a design claim: the widest range vd_c2 covers inside any one of its three level windows (0.72-0.85 UI of bits 10, 11 and 12), maximum minus minimum. The row-5 thresholds are fractions of the swing between those levels, so a level read while the output is still moving would sit short of the level the edge is heading for, pull both thresholds in and make a slow edge read faster than it is. 1 mV is about 0.1 % of the swing a graded edge makes (0.96-1.03 V across this grid); an output that has not settled by 0.72 UI fails here instead of passing row 5 on a shortened swing."
+    },
+    "ui_tr": {
+      "min_spread_pct": 50.0,
+      "description": "Harness-integrity check, not a design claim: the UI the row-5 ratios are normalised by -- the interval between the reference's zero crossings inside the fall and rise windows -- must differ by more than 50 % across the grid, which it can only do if rate_val reached the stimulus and the window gates alike."
     },
     "ui_ref": {
       "min_spread_pct": 50.0,
