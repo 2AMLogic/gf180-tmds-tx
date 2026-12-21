@@ -59,6 +59,15 @@ settings actually used are evidence, not incidental detail, and
 ``sim/harness/report.py``/``sim/harness/evidence_lint.py`` require them on
 every record whose corner-ids carry a rate token.
 
+## Level-relative transition times (issue #827)
+
+A manifest may declare a ``transitions`` block: the graded edges of one or
+more signals, each measured between the 10 % and 90 % points of the swing
+that edge actually makes. ``load`` expands the block into ordinary
+expression measurements ahead of the manifest's own ``measure`` entries
+(``harness/transitions.py`` documents the block and every name it expands
+to), so every backend, record and envelope sees plain ``measure`` entries.
+
 ## Per-rate transient windows (issue #405)
 
 A transient bench whose operating points need different ``.tran`` windows
@@ -94,6 +103,7 @@ from .corners import (
     DEFAULT_SUPPLY_TOLERANCE,
     DEFAULT_TEMPERATURES_C,
 )
+from .transitions import expand as expand_transitions
 
 MANIFEST_NAME = "tb.json"
 
@@ -380,9 +390,22 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
     if not netlist.is_file():
         raise FileNotFoundError(f"{manifest_path}: netlist {netlist} does not exist")
 
-    measure = dict(_require(manifest, "measure", manifest_path))
-    if not measure:
+    declared = dict(_require(manifest, "measure", manifest_path))
+    if not declared:
         raise ValueError(f"{manifest_path}: 'measure' must define at least one measurement")
+    # A 'transitions' block expands to ordinary expression measurements
+    # (harness/transitions.py). They come first: the control block evaluates
+    # 'measure' in order, and the manifest's own entries may read them.
+    measure: dict[str, str] = {}
+    if "transitions" in manifest:
+        measure = expand_transitions(manifest["transitions"], str(manifest_path))
+        clash = sorted(set(measure) & set(declared))
+        if clash:
+            raise ValueError(
+                f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
+                "that the 'transitions' block expands to"
+            )
+    measure.update(declared)
     for key in measure:
         if not key.replace("_", "").isalnum():
             raise ValueError(
