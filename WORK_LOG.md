@@ -15,6 +15,22 @@ selected.
 
 ### 2026-12-21
 
+- **PR #823**: feat(sim): report usable corner pairs beside each record delta
+- **PR #855**: fix: grade the pex requests against the source benches' limits
+- **PR #837**: feat: add opt-in --solver-method to the sim harness
+- **PR #853**: fix: measure row-5 rise/fall against each edge's own levels
+- **PR #852**: feat(sim): add pad-clamp-sink-powered DC bench for the pad clamps
+- **PR #844**: fix: require the five named MOS corners for a full PVT grid
+- **PR #845**: fix: reject zero capacitance on every pad-clamp probe
+- **PR #821**: docs: refresh the roadmap to 2026-12-21
+- **Issue #822** (closed): Show how many corner pairs contributed to each reported measurement delta
+- **Issue #847** (closed): Carry eye-bench limits into the post-layout PEX verdict
+- **Issue #857** (closed): DR-0013 row 5's evidence column still quotes the fixed-threshold rise/fall numbers
+- **Issue #796** (closed): cml-driver-eye does not converge on the post-#210 assembly DUT: trapezoidal abort at the first switching edge, method=gear needed
+- **Issue #827** (closed): Measure row 5 transition times between 10% and 90% of each observed output swing
+- **Issue #848** (closed): Measure the output pads' clamp current when the sink is powered and this block is not
+- **Issue #832** (closed): Require the five named MOS corners before labeling a PVT grid complete
+- **Issue #826** (closed): Reject zero readings from the pad-clamp capacitance probes
 - **Issue #820** (closed): Make the extracted final mux usable by both output-stage eye benches
 - **PR #824**: feat: assemble the extracted final mux and schematic driver for eye benches
 - **Issue #404** (closed): cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform

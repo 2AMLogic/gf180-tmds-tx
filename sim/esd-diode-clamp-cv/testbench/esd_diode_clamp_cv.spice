@@ -9,14 +9,17 @@
 * layout/scripts/gen_pad_ring_assembly.py) instead of the GGNMOS
 * gf180_tmds_pad_min.gds used.
 *
-* Eight independent branches: the nd2ps leg's three device sizes x two DC
-* bias states (issue #87), plus the pd2nw leg at its one drawn size x two
-* DC bias states (issue #312). Each branch is its own AC voltage source
-* driving its own D-device instance, so all eight are electrically
-* independent within one ngspice invocation -- no crosstalk, one PVT grid
-* point measures the whole curve. The nd2ps branches put the anode at
-* VSS=0 and probe the cathode; the pd2nw branches probe the anode and tie
-* the cathode to the shared `vdd` rail, which is an AC ground (see
+* Twenty-three independent branches: the nd2ps leg's three device sizes x
+* two DC bias states (issue #87), the pd2nw leg at its one drawn size x two
+* DC bias states (issue #312), and -- issue #850 -- both legs as folded
+* finger arrays at the three HBM-sizing-window widths: the nd2ps arrays at
+* the same two bias states, the pd2nw arrays at those two plus the
+* receiver-rail bias. Each branch is its own AC voltage source driving its
+* own D-device instance, so all twenty-three are electrically independent
+* within one ngspice invocation -- no crosstalk, one PVT grid point
+* measures the whole curve. The nd2ps branches put the anode at VSS=0 and
+* probe the cathode; the pd2nw branches probe the anode and tie the
+* cathode to the shared `vdd` rail, which is an AC ground (see
 * "VDD-side pd2nw leg" below).
 *
 * Device / sizing convention (see design/esd-capacitance-budget.md Sec.1-3
@@ -34,6 +37,20 @@
 *    sim/esd-clamp-cv made, and justified the same way (Sec.3c: the curve
 *    is linear in width since junction area/perimeter both scale linearly
 *    with a fixed per-finger geometry).
+* -- "f111"/"f222"/"f334" (issue #850): the window as the block-level ring
+*    draws it -- N fingers of the as-drawn 2.0/1.0um geometry in parallel,
+*    A=2um^2 P=6um each, so A=N*2um^2 and P=N*6um. Each finger is 2.0um of
+*    clamp width, so 111 / 222 / 334 fingers are the 222 / 444 / 668 um
+*    sizing points of Sec.2b and of
+*    layout/scripts/pad_pitch_fit_study.py's `--clamp-fingers` (334 is the
+*    nearest whole finger count above 667um, marginally conservative), and
+*    `N_FINGERS` in layout/scripts/gen_pad_ring_assembly.py sizes the
+*    drawn pad the same way. Unlike the w-stripes these are simulated at
+*    every size, 668um included, and they are the geometry an HBM-sized
+*    pad would carry. Per unit of clamp width a folded finger carries
+*    P/A=3/um against the stripe convention's 2/um, so an f-branch reads
+*    above the w-branch of the same width; the record
+*    design/esd-capacitance-budget.md Sec.10.5b cites states by how much.
 *
 * Bias (nd2ps branches): DC=0 is the "easy to quote" reference point.
 * DC='vdd_val' reuses the harness's own supply-tolerance axis
@@ -55,7 +72,8 @@
 *    layout/gds/gf180_tmds_pad_ring_assembly_shorted.spice: 20
 *    `diode_pd2nw_06v0 A=2P P=6U` cards per output pad net. That is the
 *    same total area/periphery as the nd2ps "base" branches above, so the
-*    two legs of one pad are read on the same geometry.
+*    two legs of one pad are read on the same geometry. The f-branches
+*    keep that pairing: both legs are sized alike at every window width.
 * -- Terminal orientation, and why the bias axis is INVERTED relative to
 *    the nd2ps branches: in the layout the pd2nw anode is the pad net and
 *    its cathode is the Nwell, tapped out to VDD (`D$379 OUTP|VSS VDD
@@ -79,16 +97,28 @@
 *      cap_pd2nw_base_pad0v   pad at 0 V;       junction at vdd_val reverse
 *      cap_pd2nw_base_padopv  pad at 'vdd_val'; junction at 0 V
 *
-*    `cap_pd2nw_base_padopv` is thus both the operating-bias grading point
-*    (Sec.9.4's convention, per DR-0005's "preserve eye margin while
-*    driving data") and this leg's own worst case -- unlike the nd2ps leg,
-*    where those two are different points.
+*    `cap_pd2nw_base_padopv` is the operating-bias grading point (Sec.9.4's
+*    convention, per DR-0005's "preserve eye margin while driving data").
+*    It is this leg's maximum only for as long as the pad never rises
+*    above 'vdd_val' (issue #850): the eye benches terminate the pad to the
+*    receiver's `AVCC`, held at its nominal 3.3 V while this block's supply
+*    runs the 2.97/3.30/3.63 V axis
+*    (sim/cml-driver-eye/testbench/cml_driver_eye.spice), so at the 2.97 V
+*    corner the pad sits 0.33 V ABOVE the cathode and this junction is
+*    forward-biased. The `padnom` branches measure that point:
+*
+*      cap_pd2nw_f*_padnom    pad at 'avcc_nom' (3.3 V, the receiver rail's
+*                             nominal); junction at vdd_val - 3.3 V, i.e.
+*                             0.33 V forward at the 2.97 V corner, 0 V at
+*                             3.30 V, 0.33 V reverse at 3.63 V
+*
 * -- Record: ../records/20261221-071332-d655221.md (issue #222) measured
-*    these two branches. cap_pd2nw_base_padopv = 64.759 fF at the binding
-*    corner ss_125c_2.97v, and Sec.10.5a now carries the measured value
-*    rather than a bound. Coverage is 25 of 45 PVT points, overall status
-*    ERROR (fleet provisioning faults, issue #800), so the full-grid pd2nw
-*    C-V stays open under #222.
+*    the two base-geometry pd2nw branches. cap_pd2nw_base_padopv = 64.759
+*    fF at the binding corner ss_125c_2.97v, and Sec.10.5a carries the
+*    measured value rather than a bound. Coverage is 25 of 45 PVT points,
+*    overall status ERROR (fleet provisioning faults, issue #800). The
+*    f-branches and the padnom bias (issue #850) are measured by the
+*    complete-grid record design/esd-capacitance-budget.md Sec.10.5b cites.
 *
 
 * -- "base" (20 x 2.0/1.0um fingers, A=40um^2 P=120um total) --
@@ -109,11 +139,37 @@ Dclamp_w444_0v 0 pad_w444_0v diode_nd2ps_06v0 area=444p pj=890u
 Vpad_w444_opv pad_w444_opv 0 DC='vdd_val' AC=1
 Dclamp_w444_opv 0 pad_w444_opv diode_nd2ps_06v0 area=444p pj=890u
 
+* -- f111 / f222 / f334 (issue #850): the nd2ps leg as a folded array of N
+*    as-drawn fingers, A=N*2um^2 P=N*6um -- 222, 444 and 668 um of clamp
+*    width, the HBM-sizing window as the ring draws it. Same two bias
+*    states and suffixes as the nd2ps branches above. --
+Vpad_f111_0v pad_f111_0v 0 DC=0 AC=1
+Dclamp_f111_0v 0 pad_f111_0v diode_nd2ps_06v0 area=222p pj=666u
+Vpad_f111_opv pad_f111_opv 0 DC='vdd_val' AC=1
+Dclamp_f111_opv 0 pad_f111_opv diode_nd2ps_06v0 area=222p pj=666u
+
+Vpad_f222_0v pad_f222_0v 0 DC=0 AC=1
+Dclamp_f222_0v 0 pad_f222_0v diode_nd2ps_06v0 area=444p pj=1332u
+Vpad_f222_opv pad_f222_opv 0 DC='vdd_val' AC=1
+Dclamp_f222_opv 0 pad_f222_opv diode_nd2ps_06v0 area=444p pj=1332u
+
+Vpad_f334_0v pad_f334_0v 0 DC=0 AC=1
+Dclamp_f334_0v 0 pad_f334_0v diode_nd2ps_06v0 area=668p pj=2004u
+Vpad_f334_opv pad_f334_opv 0 DC='vdd_val' AC=1
+Dclamp_f334_opv 0 pad_f334_opv diode_nd2ps_06v0 area=668p pj=2004u
+
 * -- VDD rail for the pd2nw cathodes (issue #312) --
 * DC only: AC defaults to 0, so `vdd` is an AC ground and each pd2nw
 * branch's probe still reads only its own source's current. One shared
 * node is correct and sufficient; a per-branch supply would add nothing.
 Vsup vdd 0 DC='vdd_val'
+
+* -- Receiver termination rail level for the pd2nw `padnom` branches
+* (issue #850). The pad's high level is the receiver's `AVCC`, nominally
+* 3.3 V in the sink whatever this block's own supply is -- the value
+* sim/cml-driver-eye/testbench/cml_driver_eye.spice gives `avcc_nom`
+* (DR-0013: the receiver rail is the same 3.3 V flavor as VDD). --
+.param avcc_nom = 3.3
 
 * -- pd2nw "base" (20 x 2.0/1.0um fingers, A=40um^2 P=120um total -- the
 *    issue #210 VDD-side clamp exactly as drawn). Suffixes name the PAD
@@ -122,3 +178,29 @@ Vpad_pd2nw_base_pad0v pad_pd2nw_base_pad0v 0 DC=0 AC=1
 Dclamp_pd2nw_base_pad0v pad_pd2nw_base_pad0v vdd diode_pd2nw_06v0 area=40p pj=120u
 Vpad_pd2nw_base_padopv pad_pd2nw_base_padopv 0 DC='vdd_val' AC=1
 Dclamp_pd2nw_base_padopv pad_pd2nw_base_padopv vdd diode_pd2nw_06v0 area=40p pj=120u
+
+* -- pd2nw f111 / f222 / f334 (issue #850): the VDD-side leg as a folded
+*    array of N as-drawn fingers, the same geometry as the nd2ps f-branches
+*    above, cathode on `vdd`. Three pad voltages: pad0v and padopv as the
+*    base branch has them, plus padnom -- the pad at the receiver rail's
+*    nominal 3.3 V while the cathode sits at 'vdd_val'. --
+Vpad_pd2nw_f111_pad0v pad_pd2nw_f111_pad0v 0 DC=0 AC=1
+Dclamp_pd2nw_f111_pad0v pad_pd2nw_f111_pad0v vdd diode_pd2nw_06v0 area=222p pj=666u
+Vpad_pd2nw_f111_padopv pad_pd2nw_f111_padopv 0 DC='vdd_val' AC=1
+Dclamp_pd2nw_f111_padopv pad_pd2nw_f111_padopv vdd diode_pd2nw_06v0 area=222p pj=666u
+Vpad_pd2nw_f111_padnom pad_pd2nw_f111_padnom 0 DC='avcc_nom' AC=1
+Dclamp_pd2nw_f111_padnom pad_pd2nw_f111_padnom vdd diode_pd2nw_06v0 area=222p pj=666u
+
+Vpad_pd2nw_f222_pad0v pad_pd2nw_f222_pad0v 0 DC=0 AC=1
+Dclamp_pd2nw_f222_pad0v pad_pd2nw_f222_pad0v vdd diode_pd2nw_06v0 area=444p pj=1332u
+Vpad_pd2nw_f222_padopv pad_pd2nw_f222_padopv 0 DC='vdd_val' AC=1
+Dclamp_pd2nw_f222_padopv pad_pd2nw_f222_padopv vdd diode_pd2nw_06v0 area=444p pj=1332u
+Vpad_pd2nw_f222_padnom pad_pd2nw_f222_padnom 0 DC='avcc_nom' AC=1
+Dclamp_pd2nw_f222_padnom pad_pd2nw_f222_padnom vdd diode_pd2nw_06v0 area=444p pj=1332u
+
+Vpad_pd2nw_f334_pad0v pad_pd2nw_f334_pad0v 0 DC=0 AC=1
+Dclamp_pd2nw_f334_pad0v pad_pd2nw_f334_pad0v vdd diode_pd2nw_06v0 area=668p pj=2004u
+Vpad_pd2nw_f334_padopv pad_pd2nw_f334_padopv 0 DC='vdd_val' AC=1
+Dclamp_pd2nw_f334_padopv pad_pd2nw_f334_padopv vdd diode_pd2nw_06v0 area=668p pj=2004u
+Vpad_pd2nw_f334_padnom pad_pd2nw_f334_padnom 0 DC='avcc_nom' AC=1
+Dclamp_pd2nw_f334_padnom pad_pd2nw_f334_padnom vdd diode_pd2nw_06v0 area=668p pj=2004u
