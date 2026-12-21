@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-21
 
+- **PR #407**: feat(signoff): grade T1 items 5 and 6 (analog) from klt sim envelopes and klt yield reports
+- **Issue #229** (closed): T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
 - **PR #763**: Bump Repo Skills 0.29.20 -> 0.29.29
 - **Issue #408** (closed): Collect the corrected row-9 Monte Carlo evidence for PR #407 on a batch submit worker
 - **Issue #370** (closed): sim/harness batch: opt in to options.stage_model_inputs and re-run the one-point fleet probe with the client's own model closure
