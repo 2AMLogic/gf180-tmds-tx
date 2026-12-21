@@ -184,6 +184,29 @@ class TranslationFormTests(unittest.TestCase):
             klt.translate_measurements(tb)
         self.assertIn("bad", str(ctx.exception))
 
+    def test_kind_defaults_to_the_bench_analysis(self):
+        """An explicit ``kind`` replaces the bench's own analysis on every
+        card form; omitted, the envelope and PEX callers get what they
+        always did, and a bench without ``analyses`` still renders ``tran``."""
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        default = klt.translate_measurements(eye)
+        self.assertEqual(klt.translate_measurements(eye, kind="tran"), default)
+        raw_ui = "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1"
+        bare = SimpleNamespace(name="b", measure={"ui_ref": raw_ui, "m": "m_ui_ref*v(x)"})
+        self.assertEqual(
+            [e["spice"] for e in klt.translate_measurements(bare)],
+            [".meas tran ui_ref " + raw_ui, ".meas tran m PARAM='ui_ref*v(x)'"],
+        )
+        self.assertEqual(
+            [e["spice"] for e in klt.translate_measurements(bare, kind="ac")],
+            [".meas ac ui_ref " + raw_ui, ".meas ac m PARAM='ui_ref*v(x)'"],
+        )
+        op = klt.translate_measurements(eye, kind="op")
+        self.assertEqual(len([e for e in op if "spice" in e]), 27)
+        self.assertTrue(all(e["spice"].startswith(".meas op ") for e in op if "spice" in e))
+        self.assertEqual([e["name"] for e in op], [e["name"] for e in default])
+        self.assertEqual([e for e in op if "expr" in e], [e for e in default if "expr" in e])
+
 
 class RequestTests(unittest.TestCase):
     def test_eye_request_covers_the_whole_grid_in_one_request(self):

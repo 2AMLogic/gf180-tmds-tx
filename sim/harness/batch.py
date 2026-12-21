@@ -45,7 +45,6 @@ from .runner import (
     PreparedDut,
     PreparedOptions,
     _dut_lines,
-    _is_raw_meas_expr,
     _param_lines,
     _pdk_include_lines,
     _prepare_dut,
@@ -63,6 +62,9 @@ CAPACITY_WAIT_S = 600
 #: Submits are cheap (they wait on the fleet, they do not simulate here); keep
 #: the in-flight count modest anyway so a burst does not trip the vCPU budget.
 MAX_IN_FLIGHT = 2
+#: ``klt sim``'s verdict exit for a corner or measurement that failed its
+#: limits with nothing errored; exit 4 is its errored / inconclusive verdict.
+LIMIT_FAILED_EXIT = 3
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -107,17 +109,39 @@ class GridPreflight:
 
 
 def _measurements(tb: Testbench, kind: str) -> list[dict]:
-    out = []
+    """``tb``'s ``measure`` map as the ``klt sim`` measurements of a request
+    whose analysis is of ``kind`` (issue #406).
+
+    The bench's measurements in the three forms ``klt sim`` can evaluate,
+    from the translator the whole-grid envelopes and the PEX generator share
+    (:func:`klt_envelope.translate_measurements`): raw ``.meas`` cards, then
+    ``.meas ... PARAM='...'`` cards over raw-card results -- the
+    UI-normalised ``trise_ui_*``/``tfall_ui_*``/``dj_ui_*`` formulas, which
+    a control-block ``expr`` cannot read a ``.meas`` result to evaluate --
+    then dependency-ordered ``expr`` entries. Each entry then takes the
+    ``limits`` of its ``checks`` entry (:func:`klt_envelope.tag_measurements`,
+    no ``spec_row`` tags: those grade an envelope), so ``klt sim`` reports a
+    completed limit failure as exit 3 beside a ``fail`` report, which
+    :func:`run_point` keeps as a graded point. The grid-level spread checks
+    are not per-corner limits and stay with the harness.
+
+    The batch-only shape guards run first -- a ``klt sim`` measurement
+    name, a one-line expression -- then the translator's own refusals
+    (unknown, cyclic or unreadable dependencies) fail request generation as
+    the ``BatchError`` its ``EnvelopeError`` is. ``kind`` is the one the
+    caller selected for this request, so the cards and the request's
+    ``analysis`` agree; the translator itself is imported here rather than
+    at module level because it imports ``CAPACITY_WAIT_S`` and
+    ``BatchError`` from this module.
+    """
+    from .klt_envelope import tag_measurements, translate_measurements
+
     for name, expr in tb.measure.items():
         if not _NAME_RE.match(name):
             raise BatchError(f"measurement name {name!r} is not a valid klt sim name")
         if "\n" in expr:
             raise BatchError(f"measurement {name!r}: expression must be one line")
-        if _is_raw_meas_expr(expr):
-            out.append({"name": name, "spice": f".meas {kind} {name} {expr}"})
-        else:
-            out.append({"name": name, "expr": expr})
-    return out
+    return tag_measurements(translate_measurements(tb, kind=kind), tb)
 
 
 def _preflight(tb: Testbench, points: list[PvtPoint]) -> GridPreflight:
@@ -614,6 +638,14 @@ def run_point(
     grid's preparation of its DUT comment and include (issues #675, #710);
     ``None`` derives each here. The result's ``dut_sha256`` is the digest
     the body cited, whatever the point's outcome.
+
+    A nonzero exit beside a complete report is an error, with one exception
+    (issue #406): exit :data:`LIMIT_FAILED_EXIT` beside a ``fail`` report is
+    ``klt sim``'s completed limit verdict -- every measurement answered and
+    one violated its ``limits`` -- so the point stays ``ok`` and
+    ``report.build_record`` grades the harness's own checks over its values
+    into a ``fail`` record. A report that is incomplete or errored keeps
+    the non-``ok`` status :func:`_parse_report` gave it under that exit too.
     """
     if dut is None:
         dut = _prepare_dut(tb)
@@ -643,7 +675,8 @@ def run_point(
             result = _failed(point, "error", _no_json_message(proc), log=log_name)
         else:
             result = _parse_report(point, tb, report, log_name)
-            if proc.returncode != 0 and result.status == "ok":
+            limit_verdict = proc.returncode == LIMIT_FAILED_EXIT and report.get("status") == "fail"
+            if proc.returncode != 0 and result.status == "ok" and not limit_verdict:
                 result.status = "error"
                 result.message = f"klt sim exit {proc.returncode} despite a complete report"
     result.dut_sha256 = dut.sha256

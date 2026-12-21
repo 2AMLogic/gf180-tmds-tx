@@ -182,7 +182,12 @@ def rewrite_expr(expr: str, node_rewrites: tuple[tuple[str, str], ...] = ()) -> 
     return _M_REF_RE.sub(r"\1", expr)
 
 
-def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = ()) -> list[dict]:
+def translate_measurements(
+    tb,
+    *,
+    node_rewrites: tuple[tuple[str, str], ...] = (),
+    kind: str | None = None,
+) -> list[dict]:
     """The bench's ``measure`` map as an ordered ``klt sim`` measurements list.
 
     Three forms, in emission order (order is load-bearing):
@@ -215,8 +220,16 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
     manifest; nothing is renamed except the ``m_`` prefix removal. Shared
     with ``sim/pex/gen_requests.py``, which passes its wrapper node
     rewrites.
+
+    ``kind`` is the analysis kind every ``.meas`` card is emitted for.
+    Omitted, it is the bench's own analysis (:func:`analysis_of`), as the
+    envelope and PEX callers want. The per-point batch path
+    (``batch._measurements``) has already selected the kind its point
+    runs -- a per-rate override may differ from the default -- and passes
+    that, so the cards and the request's ``analysis`` cannot disagree.
     """
-    kind, _args = analysis_of(tb)
+    if kind is None:
+        kind, _args = analysis_of(tb)
     patterns = tuple((_node_re(old), old, new) for old, new in node_rewrites)
 
     raw: dict[str, str] = {}

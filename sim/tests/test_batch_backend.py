@@ -15,6 +15,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import re
 import stat
 import subprocess
 import sys
@@ -48,6 +49,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
+from harness import klt_envelope as envelope_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -155,6 +157,47 @@ def stubbed_submit():
         yield seen
 
 
+def verdict_exec(
+    code: int,
+    status: str,
+    *,
+    corner_status: str | None = None,
+    corners: int = 1,
+    drop: tuple[str, ...] = (),
+    job_id: str | None = "job-x",
+    value: float = 1.0e-13,
+):
+    """An ``_exec_klt`` stand-in: a report of aggregate ``status`` holding
+    ``corners`` copies of one corner that grades ``corner_status`` (the
+    aggregate by default) and answers every request measurement at ``value``
+    except ``drop``, with process exit ``code``. Shapes ``klt sim``'s
+    completed verdicts -- exit 3, a corner or measurement failed; exit 4,
+    errored or inconclusive -- beside exits that disagree with the report
+    they accompany."""
+    def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+        request = json.loads(Path(request_path).read_text())
+        names = [m["name"] for m in request["measurements"]]
+        corner = {
+            "corner_id": Path(request_path).name[: -len(".request.json")],
+            "status": corner_status or status,
+            "runtime_s": 1.5,
+            "diagnostics": [],
+            "measurements": [
+                {"name": n, "value": value, "status": status}
+                for n in names if n not in drop
+            ],
+        }
+        remote = {} if job_id is None else {"job_id": job_id}
+        report = {
+            "status": status,
+            "corners": [corner] * corners,
+            "environment": {"engine_version": "46", "remote": remote},
+        }
+        return subprocess.CompletedProcess([], code, json.dumps(report), ""), ""
+
+    return fake_exec
+
+
 class BatchBackendTests(unittest.TestCase):
     def setUp(self):
         self.tmp = make_temp_dir(self)
@@ -259,6 +302,72 @@ class BatchBackendTests(unittest.TestCase):
         self.assertNotEqual(results[2].status, "ok")
         self.assertTrue(results[2].missing)
         self.assertEqual(self.status(results)["status"], "error")
+
+    def test_completed_limit_failure_is_graded_into_a_fail_record(self):
+        """Exit 3 beside a ``fail`` report is ``klt sim``'s completed limit
+        verdict (a corner or measurement failed, nothing errored): the point
+        stays ``ok`` so ``report.build_record`` grades the harness's own
+        ``checks`` over its values -- a ``fail`` record, never ``error``
+        (issue #406). ``cap_w444_opv`` is this bench's one limited
+        measurement, ``max`` 5e-11; every point reads 1e-9."""
+        with mock.patch.object(
+            batch_mod, "_exec_klt", side_effect=verdict_exec(3, "fail", value=1.0e-9)
+        ):
+            results = self.grid()
+        self.assertEqual([r.status for r in results], ["ok"] * 3)
+        self.assertEqual([r.message for r in results], [""] * 3)
+        self.assertTrue(all("cap_w444_opv" in r.measurements for r in results))
+        record = self.status(results)
+        self.assertEqual(record["status"], "fail")
+        self.assertEqual(record["grid"]["points_ok"], 3)
+        self.assertFalse(record["checks"]["passed"])
+        self.assertEqual(
+            [(f["measurement"], f["kind"], f["at"]) for f in record["checks"]["failures"]],
+            [("cap_w444_opv", "max", p.corner_id) for p in self.points],
+        )
+
+    def test_other_nonzero_exits_on_a_complete_report_stay_errors(self):
+        """Only exit 3 beside a ``fail`` report is a verdict. Exit 3 beside
+        any other status, and any other exit beside a ``fail`` report, is a
+        run that cannot be trusted however complete its report looks."""
+        for code, status in ((3, "pass"), (3, "not_checked"), (2, "fail"), (4, "fail")):
+            with self.subTest(code=code, status=status):
+                with mock.patch.object(
+                    batch_mod, "_exec_klt", side_effect=verdict_exec(code, status)
+                ):
+                    results = self.grid()
+                self.assertEqual([r.status for r in results], ["error"] * 3)
+                for result in results:
+                    self.assertEqual(
+                        result.message,
+                        f"klt sim exit {code} despite a complete report",
+                    )
+                record = self.status(results)
+                self.assertEqual(record["status"], "error")
+                self.assertEqual(record["grid"]["points_ok"], 0)
+
+    def test_an_incomplete_or_errored_exit3_report_cannot_become_ok(self):
+        """The verdict keeps a point ``ok`` only when ``_parse_report`` had
+        already graded it ``ok``: a missing measurement, an errored corner,
+        a report without the point or without a job id keeps its own
+        non-``ok`` status under the same exit 3 and ``fail`` status."""
+        cases = (
+            ("missing measurement", verdict_exec(3, "fail", drop=("cap_w444_opv",)), "failed",
+             "klt sim corner status 'fail'"),
+            ("errored corner", verdict_exec(3, "fail", corner_status="error"), "error",
+             "klt sim corner status 'error'"),
+            ("missing point", verdict_exec(3, "fail", corners=0), "error", "missing point"),
+            ("no job id", verdict_exec(3, "fail", job_id=None), "error",
+             "report names no batch job_id"),
+        )
+        for case, exec_klt, status, message in cases:
+            with self.subTest(case=case):
+                with mock.patch.object(batch_mod, "_exec_klt", side_effect=exec_klt):
+                    results = self.grid()
+                self.assertEqual([r.status for r in results], [status] * 3)
+                for result in results:
+                    self.assertIn(message, result.message)
+                self.assertEqual(self.status(results)["status"], "error")
 
     def test_missing_job_id_is_an_error_not_an_unattributed_pass(self):
         """A receipt that names no fleet job cannot be attributed, so its
@@ -1220,6 +1329,281 @@ class GridMeasurementReuseTests(unittest.TestCase):
                     with self.assertRaisesRegex(batch_mod.BatchError, message):
                         batch_mod.run_grid(tb, fake_pdk(), grid, make_temp_dir(self))
                 submit.assert_not_called()
+
+
+EYE_DERIVED = frozenset({
+    "trise_ui_c0", "tfall_ui_c0", "dj_ui_c0",
+    "trise_ui_c1", "tfall_ui_c1", "dj_ui_c1",
+    "trise_ui_c2", "tfall_ui_c2", "dj_ui_c2",
+    "dj_ui_cmis",
+})
+"""The eye bench's derived measurements: formulas whose ``m_`` references
+are all raw ``TRIG``/``TARG`` card results, so each is a ``.meas ... PARAM``
+card rather than a control-block expression (which cannot read a card)."""
+
+#: The eye bench's ``dj_ui_<pad>`` formula over the raw ``spa_*``/``spb_*``
+#: card results, with its ``m_`` prefixes stripped as a ``PARAM`` card reads
+#: them; ``{0}`` is the pad suffix (``c0``, ``c1``, ``c2``, ``cmis``).
+DJ_FORMULA = (
+    "(max(max(spa_{0}-spa_in,spb_{0}-spb_in),0)"
+    "-min(min(spa_{0}-spa_in,spb_{0}-spb_in),0))/ui_ref"
+)
+
+
+def _card(entry: dict) -> tuple[str, str]:
+    """``(name, text)`` of one measurement entry -- its card or expression
+    -- without the ``limits`` tagged onto it."""
+    return entry["name"], entry.get("spice") if "spice" in entry else entry["expr"]
+
+
+def _forms(measurements: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    """``(raw cards, PARAM cards, exprs)`` of a measurements list, in order."""
+    spice = [m for m in measurements if "spice" in m]
+    return (
+        [m for m in spice if " PARAM='" not in m["spice"]],
+        [m for m in spice if " PARAM='" in m["spice"]],
+        [m for m in measurements if "expr" in m],
+    )
+
+
+class MeasurementTranslationTests(unittest.TestCase):
+    """Issue #406: a per-point request's measurements come from the shared
+    translator -- ``harness.klt_envelope.translate_measurements`` then
+    ``tag_measurements`` -- so they take the three forms ``klt sim`` can
+    evaluate (raw ``.meas`` cards, ``PARAM`` cards over raw-card results,
+    dependency-ordered ``expr`` entries) and each carries the ``limits`` of
+    its ``checks`` entry.
+
+    ``batch._measurements`` used to emit every non-``TRIG`` entry as an
+    ``expr``. A control-block expression cannot read a ``.meas`` card's
+    result, so the eye bench's UI-normalised ``trise_ui_*``/``tfall_ui_*``/
+    ``dj_ui_*`` formulas (``EYE_DERIVED``) produced no value at any point
+    (10 of 52 errors), and with no ``limits`` a completed spec failure came
+    back ungraded.
+    """
+
+    def setUp(self):
+        self.eye = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        self.point = make_point(rate_mbps=742.5)
+
+    def measurements(self, tb=None, point=None) -> list[dict]:
+        return batch_mod.build_request(
+            tb or self.eye, fake_pdk(), point or self.point, "b.spice"
+        )["measurements"]
+
+    def test_eye_request_carries_raw_then_param_then_expr_forms(self):
+        measurements = self.measurements()
+        raw, params, exprs = _forms(measurements)
+        names = [m["name"] for m in measurements]
+        self.assertCountEqual(names, list(self.eye.measure))
+        self.assertEqual(len(names), len(set(names)), "no name renamed or duplicated")
+        self.assertEqual(measurements, raw + params + exprs)
+        self.assertEqual((len(raw), len(params), len(exprs)), (17, 10, 25))
+        self.assertEqual(
+            _card(raw[0]),
+            ("ui_ref", ".meas tran ui_ref TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 RISE=1"),
+        )
+        self.assertNotIn("limits", raw[0])
+        self.assertEqual({p["name"] for p in params}, set(EYE_DERIVED))
+        self.assertEqual(
+            sorted(_card(p) for p in params),
+            sorted(
+                (name, f".meas tran {name} PARAM='{formula}'")
+                for name, formula in (
+                    ("trise_ui_c0", "trise_c0/ui_ref"), ("tfall_ui_c0", "tfall_c0/ui_ref"),
+                    ("trise_ui_c1", "trise_c1/ui_ref"), ("tfall_ui_c1", "tfall_c1/ui_ref"),
+                    ("trise_ui_c2", "trise_c2/ui_ref"), ("tfall_ui_c2", "tfall_c2/ui_ref"),
+                    ("dj_ui_c0", DJ_FORMULA.format("c0")), ("dj_ui_c1", DJ_FORMULA.format("c1")),
+                    ("dj_ui_c2", DJ_FORMULA.format("c2")), ("dj_ui_cmis", DJ_FORMULA.format("cmis")),
+                )
+            ),
+        )
+        self.assertEqual({e["name"] for e in exprs},
+                         set(self.eye.measure) - {m["name"] for m in raw} - EYE_DERIVED)
+        self.assertIn(
+            ("swing_c0", "vecmax(v(outp_c0)*v(winc))-vecmin(v(outp_c0)+10*(1-v(winc)))"),
+            [(_card(e)) for e in exprs],
+        )
+        for entry in measurements:
+            text = entry.get("spice") or entry["expr"]
+            self.assertIsNone(re.search(r"\bm_[A-Za-z_]", text), entry["name"])
+
+    def test_eye_mask_expressions_reference_bare_names_after_dependencies(self):
+        """The eye-mask chain ``height_*`` -> ``eyeh_max_*``/``eyemask_margin_*``
+        is ``expr`` over ``expr``: bare names, every input emitted first."""
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        measurements = self.measurements(tb)
+        self.assertCountEqual([m["name"] for m in measurements], list(tb.measure))
+        position = {m["name"]: i for i, m in enumerate(measurements)}
+        exprs = {m["name"]: m["expr"] for m in measurements if "expr" in m}
+        self.assertEqual(_forms(measurements)[1], [], "no PARAM cards on this bench")
+        self.assertEqual(len(exprs), 30)
+        self.assertEqual({e["name"] for e in _forms(measurements)[0]}, {"ui_ref"})
+        chains = {n for n in exprs if n.startswith(("eyeh_max_", "eyemask_margin_"))}
+        self.assertEqual(len(chains), 6)
+        for name, expr in exprs.items():
+            self.assertIsNone(re.search(r"\bm_", expr), name)
+            refs = set(re.findall(r"\bheight_c[0-2]_\d\b", expr))
+            self.assertEqual(len(refs), 8 if name in chains else 0, name)
+            for ref in refs:
+                self.assertLess(position[ref], position[name], f"{name} before its input {ref}")
+        self.assertEqual(
+            exprs["eyemask_margin_c0"],
+            "max(max(min(min(min(min(min(height_c0_0,height_c0_1),height_c0_2),height_c0_3),height_c0_4),"
+            "height_c0_5),min(min(min(min(min(height_c0_1,height_c0_2),height_c0_3),height_c0_4),"
+            "height_c0_5),height_c0_6)),min(min(min(min(min(height_c0_2,height_c0_3),height_c0_4),"
+            "height_c0_5),height_c0_6),height_c0_7))",
+        )
+
+    def test_limits_come_from_min_max_checks_only(self):
+        measurements = self.measurements()
+        by_name = {m["name"]: m for m in measurements}
+        self.assertEqual(by_name["swing_c0"]["limits"], {"min": 0.4, "max": 0.6})
+        self.assertEqual(by_name["dj_ui_c0"]["limits"], {"max": 0.15})
+        self.assertEqual(by_name["trise_ui_c0"]["limits"], {"max": 0.2})
+        self.assertEqual(by_name["itail_dc"]["limits"], {"min": 8e-3, "max": 12e-3})
+        self.assertNotIn("limits", by_name["ui_ref"])
+        self.assertNotIn("limits", by_name["vpp_c0"])
+        limited = {n for n, m in by_name.items() if "limits" in m}
+        self.assertEqual(
+            limited,
+            {n for n, c in self.eye.checks.items() if c.get("min") is not None or c.get("max") is not None},
+        )
+        self.assertEqual(len(limited), 23)
+        self.assertEqual({n for n in self.eye.checks} - limited, {"ui_ref"})
+        for entry in measurements:
+            self.assertTrue(set(entry) <= {"name", "spice", "expr", "limits"}, entry)
+            self.assertNotIn("spec_row", entry)
+
+    def test_measurements_delegate_to_the_shared_translator_and_tagger(self):
+        expected = envelope_mod.translate_measurements(self.eye, kind="tran")
+        with (
+            mock.patch.object(
+                envelope_mod, "translate_measurements", wraps=envelope_mod.translate_measurements
+            ) as translate,
+            mock.patch.object(
+                envelope_mod, "tag_measurements", wraps=envelope_mod.tag_measurements
+            ) as tag,
+        ):
+            measurements = batch_mod._measurements(self.eye, "tran")
+        translate.assert_called_once_with(self.eye, kind="tran")
+        tag.assert_called_once_with(expected, self.eye)
+        self.assertEqual(measurements, envelope_mod.tag_measurements(expected, self.eye))
+
+    def test_grid_prepares_the_translation_once_and_shares_it(self):
+        """Once per grid path, and the same rendering the standalone request
+        builds: the submission and the preview agree with it point for point."""
+        grid = _bench_grid(self.eye)
+        workdir = make_temp_dir(self) / "work"
+        with (
+            stubbed_submit() as submitted,
+            mock.patch.object(
+                envelope_mod, "translate_measurements", wraps=envelope_mod.translate_measurements
+            ) as translate,
+        ):
+            results = batch_mod.run_grid(self.eye, fake_pdk(), grid, workdir, jobs=2, klt="/fake/klt")
+            text = batch_mod.dry_run_text(self.eye, fake_pdk(), grid)
+        self.assertEqual([r.status for r in results], ["ok"] * len(grid))
+        self.assertEqual(translate.call_count, 2)
+        self.assertEqual([c.kwargs for c in translate.call_args_list], [{"kind": "tran"}] * 2)
+        standalone = self.measurements()
+        self.assertEqual(len(standalone), len(self.eye.measure))
+        for request in submitted:
+            self.assertEqual(request["measurements"], standalone)
+        for chunk in text.split("# point ")[1:]:
+            self.assertEqual(json.loads(chunk.split("\n", 1)[1])["measurements"], standalone)
+
+    def test_standalone_request_cards_use_the_selected_kind(self):
+        """A standalone request renders for the kind its own point selected:
+        the default's for a rateless point, the override's for a mapped rate
+        -- here an ``op`` override, which a grid would refuse as mixed-kind
+        (``GridPreflightParseTests``)."""
+        tb = dataclasses.replace(
+            per_rate_testbench(
+                self, measure={"x": "TRIG v(x) val=1 rise=1", "y": "m_x*2"}, checks={"y": {"max": 5.0}}
+            ),
+            analyses_by_rate={742.5: "op"},
+        )
+        rateless, fast = make_point(), make_point(rate_mbps=742.5)
+        self.assertEqual(
+            batch_mod.build_request(tb, fake_pdk(), rateless, "b.spice")["measurements"],
+            [
+                {"name": "x", "spice": ".meas tran x TRIG v(x) val=1 rise=1"},
+                {"name": "y", "spice": ".meas tran y PARAM='x*2'", "limits": {"max": 5.0}},
+            ],
+        )
+        self.assertEqual(
+            batch_mod.build_request(tb, fake_pdk(), fast, "b.spice")["measurements"],
+            [
+                {"name": "x", "spice": ".meas op x TRIG v(x) val=1 rise=1"},
+                {"name": "y", "spice": ".meas op y PARAM='x*2'", "limits": {"max": 5.0}},
+            ],
+        )
+        self.assertEqual(
+            batch_mod.build_request(tb, fake_pdk(), fast, "b.spice")["analysis"],
+            {"kind": "op", "args": ""},
+        )
+
+    def test_untranslatable_dependencies_fail_request_generation(self):
+        """The translator's own refusals -- an unknown ``m_`` reference, a
+        dependency cycle, an expression left in ``expr`` form that depends on
+        a ``.meas`` card result, a check naming no measurement -- are
+        ``BatchError``s here too: a standalone request, the preview and the
+        submission all raise before anything is submitted."""
+        grid = [make_point(rate_mbps=742.5), make_point(rate_mbps=270.0)]
+        for case, measure, checks, message in (
+            ("unknown reference", {"x": "v(x)", "y": "m_nothing*x"}, {}, "references unknown"),
+            ("cycle", {"x": "m_y+1", "y": "m_x+1"}, {}, "cyclic measurement dependencies"),
+            ("unreadable mixed", {"x": "TRIG v(x) val=1 rise=1", "h": "vecmin(v(x))", "bad": "m_x*m_h"}, {},
+             "a control-block expression cannot read"),
+            ("check names no measurement", {"x": "v(x)"}, {"nope": {"max": 1.0}}, "names no measurement"),
+        ):
+            with self.subTest(case=case):
+                tb = dataclasses.replace(per_rate_testbench(self), measure=measure, checks=checks)
+                with self.assertRaisesRegex(batch_mod.BatchError, message):
+                    batch_mod.build_request(tb, fake_pdk(), grid[0], "b.spice")
+                with self.assertRaisesRegex(batch_mod.BatchError, message):
+                    batch_mod.dry_run_text(tb, fake_pdk(), grid)
+                with (
+                    mock.patch.object(batch_mod, "run_point") as submit,
+                    self.assertRaisesRegex(batch_mod.BatchError, message),
+                ):
+                    batch_mod.run_grid(tb, fake_pdk(), grid, make_temp_dir(self))
+                submit.assert_not_called()
+
+    def test_batch_shape_guards_still_precede_translation(self):
+        """The batch-only shape checks -- a valid ``klt sim`` name, a
+        one-line expression, raw entries included -- run before the
+        translator is consulted."""
+        for measure, message in (
+            ({"9bad": "v(x)"}, "not a valid klt sim name"),
+            ({"x": "TRIG v(x) val=1 rise=1\nTARG v(x) val=0"}, "must be one line"),
+            ({"x": "v(x)\n+v(y)"}, "must be one line"),
+        ):
+            with self.subTest(measure=measure):
+                tb = dataclasses.replace(per_rate_testbench(self), measure=measure)
+                with (
+                    mock.patch.object(envelope_mod, "translate_measurements") as translate,
+                    self.assertRaisesRegex(batch_mod.BatchError, message),
+                ):
+                    batch_mod._measurements(tb, "tran")
+                translate.assert_not_called()
+
+    def test_both_modules_import_in_either_order(self):
+        """``klt_envelope`` imports from ``batch`` at module level and
+        ``batch`` reaches the translator through ``_measurements``, so
+        whichever a caller imports first must work."""
+        for order in (
+            "harness.batch, harness.klt_envelope",
+            "harness.klt_envelope, harness.batch",
+        ):
+            with self.subTest(order=order):
+                script = f"import sys; sys.path.insert(0, {str(SIM_DIR)!r}); import {order}"
+                proc = subprocess.run(
+                    [sys.executable, "-c", script],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 class GridPdkVersionTests(unittest.TestCase):
