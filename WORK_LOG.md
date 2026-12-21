@@ -15,6 +15,9 @@ selected.
 
 ### 2026-12-21
 
+- **PR #813**: docs: cite the landed pd2nw clamp C-V record on four stale surfaces
+- **Issue #800** (closed): Batch fleet cannot provision: unresolved subnets, missing launch template, and credential/S3 denials lost 20 of 45 C-V points
+- **Issue #810** (closed): Four surfaces still say the pd2nw clamp C-V is unmeasured after PR #797 committed its record
 - **PR #811**: feat: record klt's error code for a failed batch sim submit
 - **PR #797**: feat(sim): measure the VDD-side clamp junction on the batch fleet
 - **Issue #807** (closed): Record klt's error.code beside error.message for a failed batch sim submit
