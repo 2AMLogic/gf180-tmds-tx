@@ -1161,14 +1161,14 @@ the pad and its cathode is VDD: its junction bias is inverted relative to
 nd2ps, so this leg is at its *maximum* at the operating end of the axis, where
 the nd2ps leg is at its minimum.
 
-**Status of that record, stated rather than hidden.** 25 of its 45 PVT points
-returned; the other 20 were refused by the fleet's shared vCPU budget
-(`batch_no_capacity`, the 600 s capacity wait exhausted) and stand as `ERROR`
-rows with no value — the harness has no local fallback, so the record's overall
-status is `ERROR`, not `PASS`. What the 25 returned points do fix is the
-budget-binding figure. The maximum of both pd2nw measurements over every
-returned point sits at `ss_125c_2.97v`, §9.4's own binding corner, and that
-corner was measured. `cap_pd2nw_base_padopv` is supply-independent by
+**PVT coverage.** 25 of 45 points returned measurements. The other 20 failed
+before the capacity wait began. Their logs show subnet resolution failures,
+a missing launch template, and failures to resolve AWS credentials or read
+S3 and EC2 job data ([#800](https://github.com/2AMLogic/gf180-tmds-tx/issues/800)).
+The harness has no local fallback, so those rows have no measured value and
+the record's overall status is `ERROR`. Both pd2nw measurements reach their
+maximum over the returned points at `ss_125c_2.97v`, §9.4's binding corner.
+`cap_pd2nw_base_padopv` is supply-independent by
 construction (pad and cathode both at `vdd_val`, so the junction is at 0 V
 whatever the supply), and the record confirms it: every process × temperature
 pair returned at more than one supply gave bit-identical values.
@@ -1206,11 +1206,10 @@ junction equalled the nd2ps one" — is retired: at 0 V junction bias the pd2nw
 junction is 64.76 fF, 1.44× the reverse-biased nd2ps leg at the same geometry
 and corner, so the totals are 164.3 fF / 146.1 fF, 14 % above that bound and
 still ~92 % inside DR-0005's budget. The budget is met with the second leg in
-circuit, not relaxed. A 45/45 re-run supersedes this record when the fleet has
-capacity; until then the 20 unreturned points are the open part of this
-measurement, and none of them can raise the binding figure, which is already
-the maximum over temperature of the slowest diode section at zero junction
-bias.
+circuit, not relaxed. Once the fleet repairs in #800 pass a single-point probe,
+a complete 45/45 re-run can supersede this record. The 20 missing measurements
+cannot raise the binding figure, which is already the maximum over temperature
+of the slowest diode section at zero junction bias.
 
 **Not re-measured: the post-clamp eye.** The companion `sim/cml-driver-eye`
 re-run against this DUT (issue #222's first half) has no record yet, and the
