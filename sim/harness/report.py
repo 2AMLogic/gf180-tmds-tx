@@ -37,6 +37,7 @@ import platform
 import re
 import socket
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from . import HARNESS_VERSION
@@ -167,23 +168,43 @@ def format_record_id(short_sha: str, when: _dt.datetime) -> str:
     return f"{when.strftime('%Y%m%d-%H%M%S')}-{short_sha}"
 
 
+def _markdown_record_exists(records_dir: Path, record_id: str) -> bool:
+    """The harness's own occupancy rule: ``records_dir`` holds the Markdown
+    record of that id."""
+    return (records_dir / f"{record_id}.md").exists()
+
+
 def allocate_record_id(
     repo_root: Path,
     records_dir: Path,
     when: _dt.datetime | None = None,
     git: dict | None = None,
+    occupied: Callable[[Path, str], bool] = _markdown_record_exists,
 ) -> str:
     """Mint a fresh, unused ``<record-id>``.
 
     Append-only: if a record with this id already exists (same second, same
     commit) we advance the timestamp until the id is free rather than
     overwriting or inventing a non-conforming suffix.
+
+    ``occupied(records_dir, record_id)`` is that "already exists" test over
+    the directory the caller writes into -- the harness's Markdown record
+    by default. The ``klt`` envelope and yield writers
+    (``sim/run_envelope.py``, ``sim/cml-driver-mismatch/run_yield.py``)
+    pass the rule for the artifacts they write, so each keeps the
+    append-only check its own files need while sharing this one loop.
+
+    ``git`` defaults to :func:`git_identity`, not :func:`git_provenance`:
+    the id carries the sha alone, so an allocation that only mints never
+    pays for the working-tree scan. A caller that records the run -- and so
+    needs ``dirty`` for the record body -- samples the full provenance
+    itself and hands it in.
     """
     when = when or _dt.datetime.now(_dt.timezone.utc)
-    short_sha = (git or git_provenance(repo_root))["short"]
+    short_sha = (git or git_identity(repo_root))["short"]
     while True:
         record_id = format_record_id(short_sha, when)
-        if not (records_dir / f"{record_id}.md").exists():
+        if not occupied(records_dir, record_id):
             return record_id
         when += _dt.timedelta(seconds=1)
 

@@ -31,7 +31,6 @@ binding corner. An envelope that fails ``verify`` is not cited.
 from __future__ import annotations
 
 import argparse
-import datetime as _dt
 import json
 import sys
 from pathlib import Path
@@ -42,7 +41,7 @@ sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope  # noqa: E402
 from harness.batch import CAPACITY_WAIT_S  # noqa: E402
-from harness.report import format_record_id, git_provenance  # noqa: E402
+from harness.report import allocate_record_id  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
 ENVELOPES_DIRNAME = "envelopes"
@@ -79,16 +78,16 @@ def _envelopes_dir(tb) -> Path:
     return tb.experiment_dir / ENVELOPES_DIRNAME
 
 
+def _envelope_occupied(directory: Path, record_id: str) -> bool:
+    """An id is taken once any envelope file under it exists -- its body,
+    request or collected report."""
+    return any(directory.glob(f"{record_id}.*"))
+
+
 def _mint_record_id(directory: Path) -> str:
     """A fresh ``<record-id>`` (sim/README.md's shape) with no envelope
     files under it yet; a same-second collision advances the timestamp."""
-    short = git_provenance(REPO_ROOT)["short"]
-    when = _dt.datetime.now(_dt.timezone.utc)
-    while True:
-        record_id = format_record_id(short, when)
-        if not any(directory.glob(f"{record_id}.*")):
-            return record_id
-        when += _dt.timedelta(seconds=1)
+    return allocate_record_id(REPO_ROOT, directory, occupied=_envelope_occupied)
 
 
 def _write_new(path: Path, text: str) -> None:

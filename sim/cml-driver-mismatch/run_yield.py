@@ -52,7 +52,6 @@ undetected control, an errored draw or a measurement outside its limits.
 from __future__ import annotations
 
 import argparse
-import datetime as _dt
 import json
 import os
 import subprocess
@@ -68,7 +67,7 @@ from harness import batch  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 from harness.klt_envelope import MODELS_PARAM_FILE  # noqa: E402
 from harness.pdk import find_pdk  # noqa: E402
-from harness.report import format_record_id, git_provenance  # noqa: E402
+from harness.report import allocate_record_id  # noqa: E402
 
 YIELD_DIRNAME = "yield"
 WORK_DIR = SIM_DIR / ".work" / YIELD_DIRNAME
@@ -109,14 +108,15 @@ CONTROL_DESCRIPTION = (
 )
 
 
+def _campaign_occupied(directory: Path, record_id: str) -> bool:
+    """An id is taken once its campaign directory exists."""
+    return (directory / record_id).exists()
+
+
 def _mint_record_id(directory: Path) -> str:
-    short = git_provenance(REPO_ROOT)["short"]
-    when = _dt.datetime.now(_dt.timezone.utc)
-    while True:
-        record_id = format_record_id(short, when)
-        if not (directory / record_id).exists():
-            return record_id
-        when += _dt.timedelta(seconds=1)
+    """A fresh ``<record-id>`` with no campaign directory under it yet; a
+    same-second collision advances the timestamp."""
+    return allocate_record_id(REPO_ROOT, directory, occupied=_campaign_occupied)
 
 
 def _seed(index: int, control: bool) -> int:

@@ -56,7 +56,12 @@ from pathlib import Path
 
 from .batch import BatchError, build_mc_request, corner_values
 from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
-from .pdk import GF180_NGSPICE_INIT as NGSPICE_INIT, Pdk
+from .pdk import (
+    GF180_NGSPICE_DESIGN_INCLUDE,
+    GF180_NGSPICE_INIT as NGSPICE_INIT,
+    GF180_NGSPICE_MODEL_LIB,
+    Pdk,
+)
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
 from .testbench import Testbench
@@ -64,11 +69,11 @@ from .testbench import Testbench
 #: DR-0010 pins the PDK variant for this block; a committed request must not
 #: depend on which PDK install happened to generate it.
 PDK_VARIANT = "gf180mcuD"
-MODELS_LIB = "libs.tech/ngspice/sm141064.ngspice"
+MODELS_LIB = GF180_NGSPICE_MODEL_LIB
 #: The PDK's design include (the globals its model sections reference) rides
 #: as a request field rather than a body ``.include``, so the body names no
 #: absolute PDK path.
-MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
+MODELS_PARAM_FILE = GF180_NGSPICE_DESIGN_INCLUDE
 #: The offline ``Pdk`` stand-in the request's ``models`` block is built
 #: against -- the PEX generator's pattern (``sim/pex/gen_requests.py``): no
 #: install is looked up, so a committed request never depends on which PDK
@@ -158,32 +163,6 @@ def measurement_refs(expr: str) -> set[str]:
     return {m["name"] for m in _REF_OR_PROBE_RE.finditer(expr) if m["name"]}
 
 
-def _node_re(node: str) -> re.Pattern[str]:
-    """Match ``node`` as a complete SPICE node name: case-insensitive (SPICE
-    node names are), and not embedded in a longer hierarchical name -- so
-    ``xvhi.tail`` matches ``XVHI.TAIL`` but not ``xxvhi.tail`` (a separate
-    instance's probe) or ``xvhi.tail2``."""
-    return re.compile(rf"(?<![\w.]){re.escape(node)}(?![\w.])", re.IGNORECASE)
-
-
-def rewrite_expr(expr: str, node_rewrites: tuple[tuple[str, str], ...] = ()) -> str:
-    """One harness ``measure`` expression -> a ``klt sim`` expression.
-
-    Two mechanical translations, both dictated by how ``klt sim`` evaluates
-    measurements (the fixture results recorded on klayout-tools#371):
-
-    - ``m_<name>`` -> ``<name>``: the harness prefixes every measurement
-      vector with ``m_``; a ``klt sim`` measurement is declared under its
-      bare name, and both a later ``.meas ... PARAM`` card and a later
-      ``expr`` reference results by that bare name (``m_<name>`` errors as
-      an unknown vector);
-    - the caller's node rewrites, e.g. through a DUT wrapper hierarchy.
-    """
-    for old, new in node_rewrites:
-        expr = _node_re(old).sub(new, expr)
-    return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
-
-
 def translate_measurements(
     tb,
     *,
@@ -232,7 +211,31 @@ def translate_measurements(
     """
     if kind is None:
         kind, _args = analysis_of(tb)
-    patterns = tuple((_node_re(old), old, new) for old, new in node_rewrites)
+
+    # The caller's node rewrites, compiled once per translation: the one
+    # ordered set both substitution (rewrite) and the residual
+    # assertion at the end read. Each pattern matches ``old`` as a complete
+    # SPICE node name -- case-insensitive (SPICE node names are), and not
+    # embedded in a longer hierarchical name -- so ``xvhi.tail`` matches
+    # ``XVHI.TAIL`` but not ``xxvhi.tail`` (a separate instance's probe) or
+    # ``xvhi.tail2``.
+    patterns = tuple(
+        (re.compile(rf"(?<![\w.]){re.escape(old)}(?![\w.])", re.IGNORECASE), old, new)
+        for old, new in node_rewrites
+    )
+
+    def rewrite(expr: str) -> str:
+        """One harness ``measure`` expression -> a ``klt sim`` expression:
+        the node rewrites in table order, then ``m_<name>`` -> ``<name>``.
+        The harness prefixes every measurement vector with ``m_``; a ``klt
+        sim`` measurement is declared under its bare name, and both a later
+        ``.meas ... PARAM`` card and a later ``expr`` reference results by
+        that bare name (``m_<name>`` errors as an unknown vector) -- the
+        fixture results recorded on klayout-tools#371. Probe arguments
+        remain literal node or source names."""
+        for pattern, _old, new in patterns:
+            expr = pattern.sub(new, expr)
+        return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
 
     raw: dict[str, str] = {}
     exprs: dict[str, str] = {}
@@ -259,7 +262,7 @@ def translate_measurements(
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw.keys():
-            param_form[name] = rewrite_expr(exprs[name], node_rewrites)
+            param_form[name] = rewrite(exprs[name])
     for name, rewritten in param_form.items():
         entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
         del exprs[name]
@@ -303,7 +306,7 @@ def translate_measurements(
             )
         deferred = waiting
     for name in ordered:
-        entries.append({"name": name, "expr": rewrite_expr(exprs[name], node_rewrites)})
+        entries.append({"name": name, "expr": rewrite(exprs[name])})
 
     # A node rewrite must hold for every emitted form that can carry a node
     # reference, not only expr entries: raw cards are emitted verbatim, so a

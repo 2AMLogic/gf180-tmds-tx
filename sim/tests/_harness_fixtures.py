@@ -15,6 +15,7 @@ register cleanup on the calling case's own ``addCleanup``.
 from __future__ import annotations
 
 import contextlib
+import datetime as _dt
 import importlib.util
 import io
 import json
@@ -225,6 +226,32 @@ def init_git_repo(
     git("config", "user.email", "test@example.invalid")
     git("config", "user.name", "test")
     return root, git
+
+
+#: The instant ``frozen_clock`` holds ``datetime.now()`` at: 2026-12-21
+#: 06:00:00 UTC, so an id minted under it reads ``20261221-060000-<sha>``.
+FROZEN_UTC = _dt.datetime(2026, 12, 21, 6, 0, 0, tzinfo=_dt.timezone.utc)
+
+
+@contextlib.contextmanager
+def frozen_clock(when: _dt.datetime = FROZEN_UTC):
+    """Hold ``datetime.now()`` at ``when`` for the duration.
+
+    Every ``import datetime`` binds the one shared module, so replacing
+    ``datetime.datetime`` with a subclass reaches each writer's own
+    ``_dt.datetime.now`` at once, and ``isinstance`` checks against the
+    real class keep holding. ``now(tz)`` answers in ``tz`` and ``now()``
+    naive, like the real clock; the clock never advances by itself, so a
+    record-id loop that advances one second per collision is the only
+    thing moving the timestamp.
+    """
+    class _Frozen(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return when.astimezone(tz) if tz is not None else when.astimezone().replace(tzinfo=None)
+
+    with mock.patch.object(_dt, "datetime", _Frozen):
+        yield when
 
 
 def run_cli(
