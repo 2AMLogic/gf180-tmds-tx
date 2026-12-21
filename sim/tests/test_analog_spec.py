@@ -20,10 +20,16 @@ from __future__ import annotations
 import copy
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO / "sim") not in sys.path:
+    sys.path.insert(0, str(REPO / "sim"))
+
+from harness.transitions import expand as expand_transitions  # noqa: E402
+
 SPEC_PATH = REPO / "signoff" / "analog-spec.json"
 DR_PATH = REPO / "spec" / "decisions" / "0013-operating-conditions.md"
 
@@ -64,9 +70,16 @@ def load_spec() -> dict:
 
 
 def load_tb(bench: str) -> dict:
-    return json.loads(
-        (REPO / bench / "testbench" / "tb.json").read_text(encoding="utf-8")
-    )
+    """The bench's manifest, with the measurements its ``transitions`` block
+    expands to (``sim/harness/transitions.py``) merged into ``measure``:
+    they are measurements of the bench like any it spells out, and row 5's
+    level-relative rise/fall times are among them (issue #827)."""
+    path = REPO / bench / "testbench" / "tb.json"
+    tb = json.loads(path.read_text(encoding="utf-8"))
+    if "transitions" in tb:
+        expanded = expand_transitions(tb["transitions"], str(path))
+        tb["measure"] = {**expanded, **tb.get("measure", {})}
+    return tb
 
 
 def problems(spec: dict) -> list[str]:

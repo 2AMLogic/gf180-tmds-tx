@@ -17,6 +17,8 @@
     "sim/esd-clamp-cv/testbench/tb.json",
     "sim/esd-diode-clamp-cv/testbench/esd_diode_clamp_cv.spice",
     "sim/esd-diode-clamp-cv/testbench/tb.json",
+    "sim/pad-clamp-sink-powered/testbench/pad_clamp_sink_powered.spice",
+    "sim/pad-clamp-sink-powered/testbench/tb.json",
     "sim/smoke-cml-pair/testbench/smoke_cml_pair.spice",
     "sim/smoke-cml-pair/testbench/tb.json",
     "sim/tmds-final-mux-eye/testbench/tb.json",
