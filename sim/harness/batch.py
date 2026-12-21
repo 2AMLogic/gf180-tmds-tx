@@ -603,12 +603,45 @@ def _exec_klt(
     return proc, transcript
 
 
+def _stderr_error_message(stderr: str) -> str | None:
+    """Read ``error.message`` if stderr ends with a standalone klt error envelope."""
+    stderr = stderr.rstrip()
+    if not stderr.endswith("}"):
+        return None
+    decoder = json.JSONDecoder()
+    parsed_to = 0
+    for line in re.finditer(r"^[ \t]*(\{|\[)", stderr, re.MULTILINE):
+        start = line.start(1)
+        if start < parsed_to:
+            continue
+        try:
+            obj, parsed_to = decoder.raw_decode(stderr, start)
+        except json.JSONDecodeError as exc:
+            # A value inside a truncated document is still part of that document.
+            parsed_to = exc.pos
+            continue
+        except (ValueError, RecursionError):
+            # The document exceeded the decoder's integer or nesting limit.
+            continue
+        if parsed_to != len(stderr) or not isinstance(obj, dict):
+            continue
+        error = obj.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+    return None
+
+
 def _no_json_message(proc: subprocess.CompletedProcess) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
-    exit status and the last stderr line (where a ``batch_no_capacity``
-    refusal lands), or ``no output`` when klt said nothing."""
-    err = (proc.stderr.strip().splitlines() or ["no output"])[-1]
-    return f"klt sim exit {proc.returncode}, no JSON report: {err}"
+    exit status and the reason klt gave on stderr -- a JSON error envelope's
+    ``error.message`` (where a ``batch backend failed: ...`` fault lands),
+    else the last stderr line (where a ``batch_no_capacity`` refusal lands),
+    else ``no output`` when klt said nothing."""
+    reason = _stderr_error_message(proc.stderr) or (
+        proc.stderr.strip().splitlines() or ["no output"]
+    )[-1]
+    return f"klt sim exit {proc.returncode}, no JSON report: {reason}"
 
 
 def run_point(
