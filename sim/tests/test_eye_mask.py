@@ -6,7 +6,6 @@ import subprocess
 import unittest
 from pathlib import Path
 
-
 TB = Path(__file__).resolve().parents[1] / "cml-driver-eye-mask/testbench/tb.json"
 
 

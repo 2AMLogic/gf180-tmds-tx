@@ -59,11 +59,8 @@ reason, not a rigor one: each phase bin needs a real PWL "comb" gating
 element per measured-bit occurrence (see the per-phase construction below),
 and doubling N_PHASES from 8 to 16 did not double runtime -- it took a
 single PVT point from ~4 s to over 180 s (many, closely-spaced forced solver
-breakpoints slow LTE step-size recovery far worse than linearly). Given
-every recorded eyemask_margin below clears the DR-0013 0.2 V floor by
-4-5x at 8 phase bins, a finer grid is very unlikely to change the verdict;
-if a future corner comes back closer to the floor, re-run at a finer
-N_PHASES for that corner specifically rather than paying the cost everywhere.
+breakpoints slow LTE step-size recovery far worse than linearly). The
+reported margin covers the three window positions on this grid.
 """
 
 from __future__ import annotations
