@@ -721,6 +721,45 @@ def corner_values(corner: dict) -> dict[str, float]:
     return out
 
 
+@dataclass(frozen=True)
+class GridCoverage:
+    """What :func:`grid_coverage` found in one returned grid. Each caller
+    renders ``mismatches`` and ``unexpected`` into its own diagnostics;
+    ``ordered`` is empty unless both are.
+    """
+
+    mismatches: tuple[tuple[str, int], ...]
+    """``(corner id, entries)`` per expected point that came back other than
+    exactly once, in grid order."""
+
+    unexpected: tuple[str, ...]
+    """The corner id of each returned entry the grid never declared, one per
+    entry, in arrival order."""
+
+    ordered: tuple[PointResult, ...]
+    """The results in grid order."""
+
+
+def grid_coverage(expected: list[str], results: list[PointResult]) -> GridCoverage:
+    """Check ``results`` covers ``expected`` exactly once and restore grid order.
+
+    The one exact-once rule for every returned PVT grid (issue #786): batch
+    PVT's :func:`assemble` and the signoff envelope's ``_report_grid`` both
+    count returned corner ids here, so a coverage defect cannot pass one
+    evidence path and fail the other. Each keeps its own diagnostics and
+    status handling over :class:`GridCoverage`.
+    """
+    got = [r.point.corner_id for r in results]
+    counts = Counter(got)
+    known = set(expected)
+    mismatches = tuple((cid, counts[cid]) for cid in expected if counts[cid] != 1)
+    unexpected = tuple(cid for cid in got if cid not in known)
+    if mismatches or unexpected:
+        return GridCoverage(mismatches, unexpected, ())
+    by_id = dict(zip(got, results))
+    return GridCoverage((), (), tuple(by_id[cid] for cid in expected))
+
+
 def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, float], list[str]]:
     """``corner``'s numeric measurements and the ``expected`` names it did not
     answer: ``(values, missing)``.
@@ -763,22 +802,15 @@ def assemble(points: list[PvtPoint], results: list[PointResult]) -> list[PointRe
     Raises ``BatchError`` on a missing, duplicate or unexpected point -- a
     grid that is not fully accounted for must never become a record.
     """
-    expected = [p.corner_id for p in points]
-    got = [r.point.corner_id for r in results]
-    counts = Counter(got)
-    known = set(expected)
-    problems = []
-    for cid in expected:
-        n = counts[cid]
-        if n == 0:
-            problems.append(f"missing point {cid}")
-        elif n > 1:
-            problems.append(f"duplicate point {cid} (x{n})")
-    problems += [f"unexpected point {cid}" for cid in got if cid not in known]
+    coverage = grid_coverage([p.corner_id for p in points], results)
+    problems = [
+        f"missing point {cid}" if n == 0 else f"duplicate point {cid} (x{n})"
+        for cid, n in coverage.mismatches
+    ]
+    problems += [f"unexpected point {cid}" for cid in coverage.unexpected]
     if problems:
         raise BatchError("batch grid not fully accounted for: " + "; ".join(problems))
-    by_id = dict(zip(got, results))
-    return [by_id[cid] for cid in expected]
+    return list(coverage.ordered)
 
 
 def run_grid(
