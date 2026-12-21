@@ -32,18 +32,16 @@ electrical specification. DR-0002 dates the block's electrical definition
 **How it was read (2026-12-21).** A 76-page copy of the DDWG release whose
 title page reads "Digital Visual Interface (DVI) Specification Version 1.0",
 "Revision 1.0", "02 April 1999", author "Digital Display Working Group
-(DDWG)". Chapter 4 is pages 33 to 42 and §2.4 is page 19. Every section,
-table and figure number below comes from that reading. Three limits on it:
+(DDWG)". Chapter 4 is pages 33 to 42 and §2.4 is page 19. On the rendered
+page 37, Figure 4-6 shows the two tips of the hexagon at (0.15, 0) and
+(0.85, 0) and its four shoulders at x = 0.32 and 0.68, y = ±0.25.
+The outer limits are at ±0.65. §4.7.6 gives the sampling procedure.
+[DVI 1.0, Figure 4-6](https://glenwing.github.io/docs/DVI-1.0.pdf#page=37)
 
-1. The figures extract as axis labels only. The eye mask's shape is read
-   from Figure 4-6's axis labels together with the eight measurement
-   locations §4.7.6 names.
-2. §4.6 says Table 4-9's normative values are in bold face. In this copy's
-   text layer every value is regular weight, so this record does not say
-   which rows are normative from the typeface. Bold in the summary table
-   below marks this record's own emphasis.
-3. The standard is copyrighted and is not committed. It is cited by section
-   and table number.
+§4.6 says Table 4-9 marks normative values in bold. The numerical entries
+in this copy do not clearly show that distinction. The transmitter clock
+limit is also explicit in Table 4-4. Bold in the summary below marks this
+record's own emphasis.
 
 **What moved while #843 was queued.** The issue quotes the row 5 evidence as
 it stood under #816's measure. Two changes have landed since, and this
@@ -165,7 +163,8 @@ accepts this record.
 | DR-0013 | In the repo today | DVI 1.0 chapter 4 | Proposal |
 |---|---|---|---|
 | §2, receiver rail `AVCC` | 3.3 V ± 10 %, `Proposed`: "no external receiver specification is cited" | Table 4-2: `AVcc` 3.3 V ± 5 %, termination 50 Ω ± 10 %, 0 to 70 °C | Cite Table 4-2, keep ± 10 % (below) |
-| Row 1, single-ended swing | 400–600 mV, DR-0002 | Table 4-3: `V_swing` 400–600 mV, `V_L` between AVcc − 600 mV and AVcc − 400 mV | No change; DR-0002 gains the clause |
+| Row 1, single-ended swing | 400–600 mV, DR-0002 | Table 4-3: `V_swing` 400–600 mV | Cite Table 4-3 for swing at TP2. Pad evidence uses nominal 50 Ω per leg |
+| none, absolute low level | No graded check relative to the sink rail | Table 4-3: AVcc − 600 mV ≤ `V_L` ≤ AVcc − 400 mV | A separate check is owed on each line (§8) |
 | Row 2, common mode | 2.8–3.3 V at nominal `AVCC`, DR-0002 and DR-0006 | No transmitter row. Table 4-5 bounds the receiver's input common mode at TP3, 3.000–3.263 V at AVcc = 3.3 V, which contains the 3.041–3.054 V on record | No change |
 | Row 3, total jitter | ≤ 0.25 UI p-p, informative, "at the pad", no bandwidth | Table 4-4: clock jitter ≤ 0.25 `T_bit`, a "shall"; Table 4-9: 0.25 UI at TP2; §4.7.3 and §4.7.7 fix the measure | §4 below |
 | Row 4, this block's own jitter | ≤ 0.15 UI p-p, DR-0004 | No counterpart: the standard allocates nothing per block | No change to the row; it no longer sums into proposed row 3 (§4) |
@@ -173,7 +172,7 @@ accepts this record.
 | Row 6, passing eye | ≥ 200 mV and ≥ 0.75 UI, differential, absolute | Figure 4-6: normalized hexagon, 15 % overshoot, 25 % undershoot; §4.7.6 | §3 below |
 | Row 7, output impedance / return loss | "N/A by design"; disposition recorded as undecided (`signoff/analog-spec.json`) | No transmitter requirement. Table 4-7 is the receiver's, at TP3 | §5 below |
 | Row 8, device stress | ≤ 3.63 V rated, DR-0002 | No counterpart. Table 4-1 bounds the interface, not the devices | No change |
-| Row 9, tail current | 8–12 mA | No counterpart: the standard sets swing, not current | No change |
+| Row 9, tail current | 8–12 mA | Internal design target | Retain the current range. Its correspondence to row 1 assumes nominal termination |
 | Row 10, pad capacitance | ≤ 2 pF per pad, DR-0005/0011 | No counterpart: the load is resistive, and pad and package parasitics are inside the transmitter network that TP2 includes | No change |
 | Row 11, ESD | HBM ≥ 2 kV, CDM ≥ 500 V | No counterpart | No change |
 | none | — | Table 4-3: `V_H` = AVcc ± 10 mV | New row 12, §6 below |
@@ -181,16 +180,24 @@ accepts this record.
 | none | — | Table 4-4: intra-pair skew ≤ 0.15 `T_bit` | New row 14, §6 below |
 | none | — | Table 4-4: inter-pair skew ≤ 0.20 `T_pixel` | New row 15, §6 below |
 
+**Termination and DC levels.** With ideal current steering, 8–12 mA into
+50 Ω gives 400–600 mV. Across Table 4-2's 45–55 Ω operating range, the
+same current endpoints give 360–660 mV. The driver benches fix `rterm`
+at 50 Ω. A row 9 pass alone therefore cannot establish row 1 across the
+termination tolerance. For a TP2 measurement use Figure 4-5's 50 Ω ± 1 %
+fixture. The `swing_c0/c1/c2` measures in
+`sim/cml-driver-eye/testbench/tb.json` subtract the pad minimum from its
+maximum. A high level of AVcc − 10 mV and a swing of 600 mV satisfy rows
+12 and 1 while putting the low level at AVcc − 610 mV, outside Table 4-3.
+
 **The receiver rail.** DR-0013 §2's `AVCC` row is `Proposed` for want of a
 receiver specification; Table 4-2 is one. Proposed: the row cites Table 4-2
-and keeps ± 10 %. The wider window contains the standard's, every
-`AVCC`-sensitivity measurement in this repository was taken at ± 10 % (the
-`avcclo` and `avcchi` copies; DR-0006's derating), and narrowing the row
-would orphan them. The same holds for temperature: the standard states its
-limits for 0 to 70 °C and DR-0013 §1's matrix is −40 to 125 °C, so the
-matrix is wider than the conditions the limits are stated for and no corner
-is dropped. The sibling sky130 transmitter diverges here: its proposed
-target sets `AVCC` 3.3 V ± 5 %, Table 4-2's window.
+and keeps ± 10 %. The eye bench's `avcclo` and `avcchi` copies exercise
+the wider endpoints used in DR-0006's derating. The #848 active-drive bench
+also fixes the sink at 3.30 V, 3.465 V (+5 %) and 3.63 V (+10 %) while
+varying the block supply. Keep DR-0013 §1's −40 to 125 °C matrix as well.
+Table 4-2 specifies 0 to 70 °C. The sibling sky130 transmitter's proposed
+target uses Table 4-2's `AVCC` window of 3.3 V ± 5 %.
 [sky130 target spec, E1](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L159)
 Keeping ± 10 % is what exposes the 24.93 mV row 12 miss; at a sink rail
 inside ± 5 % the largest sampled drop is 5.24 mV (§6). The sibling's rows are
@@ -209,11 +216,11 @@ swing (§4.7.4), 75 ps ≤ t_r, t_f ≤ 0.4 UI.** Source: DVI 1.0 Table 4-4 and
 §4.7.4. The ceiling is 1.481 ns at 270 Mbps and 538.7 ps at 742.5 Mbps; the
 floor is 75 ps at both.
 
-The present figure, 10–90 % ≤ 0.20 UI, stays in
-`design/cml-driver-sizing.md` §5 as a design margin and stops being a spec
-row. Its number is half the standard's ceiling and is taken on wider
-thresholds, which read longer for the same edge, so it is about a third of
-that ceiling in edge-time terms (§7).
+Keep the present 10–90 % ≤ 0.20 UI die-pad check graded as a design margin
+in the eye benches and documented in `design/cml-driver-sizing.md` §5,
+including after the operator adopts a TP2 row. Its number is half the
+standard's ceiling and uses wider thresholds, which read longer for the
+same edge. In edge-time terms it is about a third of that ceiling (§7).
 
 What is on record, both benches, envelope `20261221-172854-912c5fd`
 (90 corners each; 10–90 % of each edge's own settled levels on the
@@ -235,19 +242,21 @@ differential output at the die pad, into 50 Ω per leg to `AVCC`):
   before the thresholds narrow. At 1 pF the fastest 10–90 % edges are
   114.1929 ps (real mux) and 112.9376 ps (ideal source). A single-time-constant
   edge gives 20–80 % times of 72.05 and 71.26 ps (ratio ln 4 / ln 9).
-  A Gaussian edge gives 74.99 and 74.17 ps (ratio 0.6567). Both models
-  put these edges at or below the 75 ps floor to the precision of the
-  record. The real-mux Gaussian estimate rounds to 75.0 ps. At 2 pF,
-  220 ps and more, a single-time-constant edge gives 139 to 141 ps.
+  At 1 pF the 50 Ω termination gives a 10–90 % RC time of ln(9) × 50 Ω
+  × 1 pF = 109.9 ps, close to both measurements. This makes a single pole
+  a plausible estimate at that load and puts both fast edges below 75 ps.
+  At 2 pF the same estimate gives 139 to 141 ps.
 
 No bench measures 20–80 %, so the floor is unmeasured. The 0 pF point is
 one end of this repo's own capacitance sweep, not a load the standard
 defines: at TP2 the pad, package and connector are always present. Whether
-the present driver meets the floor at TP2 is a question for the measurement
-that follows ratification, not a finding here. One precedent for a die-pad
-check is to grade both polarities at light load for the floor and at the
-declared maximum load for the ceiling. The sky130 transmitter uses 1.5 pF
-for its maximum. [sky130 target spec, E4](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L162)
+the present driver meets the floor at TP2 depends on that network. Before
+ratifying the replacement, measure the settled differential 20–80 % rise
+and fall times across PVT and both rates. Grade both limits on both edges,
+including the 75 ps floor at 0 and 1 pF and the 0.4 UI ceiling at 2 pF.
+Keep those pad results distinct from TP2 compliance (§8). The sky130
+transmitter's E4 uses the same light-load check with a 1.5 pF maximum.
+[sky130 target spec, E4](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L162)
 
 ### 3. Row 6 becomes the Figure 4-6 mask
 
@@ -285,9 +294,8 @@ differential output, wherever it fits in the eye
 amplitude, ± 0.25 of the swing where a 1 V differential swing puts the
 present 200 mV at ± 0.10, over a narrower time, 0.36 UI against 0.75 UI.
 Adopting the mask tightens the height and loosens the width; which one binds
-is for the measurement to say. Whether the rectangle is kept beside the mask
-as a bench-side margin, as the 10–90 % figure is for row 5, is not decided
-here.
+is for the measurement to say. Keep the rectangle graded at the die pad as
+an internal design margin while the TP2 mask awaits its own evidence.
 
 On record: the eye-mask envelopes `20261124-052138-d358846` at 742.5 Mbps
 and `20261124-052139-d358846` at 270 Mbps put the smallest per-window
@@ -329,10 +337,16 @@ different quantity from the one that levy divides:
   random jitter at the standard's filter and confidence, the 0.10 UI
   share would correspond to 0.0083 UI RMS (31 ps at 270 Mbps), against
   DR-0017's informative 26 ps RMS.
-- **Variable.** The standard bounds the clock edge's time error against a
-  recovered clock. `gf180-pll` ratifies period jitter, ≤ 1.0 % RMS, the
-  difference between adjacent periods, which is 74 ps RMS at 135 MHz and is
-  not the same variable.
+- **Variable.** For the locked PLL, period jitter is the RMS deviation
+  of each measured period from the sequence mean. The producer reports
+  differences between successive periods separately as cycle-to-cycle
+  jitter. Its 1.0 % RMS ceiling (74 ps at 135 MHz) assumes `vdd_vco`
+  ripple ≤ 20 mV peak to peak over 100 kHz–100 MHz. The DVI measure uses
+  edge time error against the recovered clock. TI's TFP410 quotes jitter
+  relative to its input clock, so its figure cannot validate the TP2
+  budget either. [Pinned PLL row 5](https://github.com/2AMLogic/gf180-pll/blob/db7a0455bdfcf546f0501ee1e0606eca36d1e7fb/spec/pll.md#period-jitter)
+  · [PLL measurement](https://github.com/2AMLogic/gf180-pll/blob/db7a0455bdfcf546f0501ee1e0606eca36d1e7fb/sim/period-jitter/testbench/derive.py#L19)
+  · [TFP410, §5.5 footnote 6](https://www.ti.com/lit/ds/symlink/tfp410.pdf#page=7)
 
 The standard therefore neither sets the 0.10 UI number nor acquits or
 convicts `gf180-pll` of it. The number is DR-0004's 40 % share of a 0.25 UI
@@ -393,8 +407,9 @@ all five are within 10 mV at 0.33 V skew and with tracking rails. At the
 two sampled sink voltages inside the standard's window, 3.465 V and
 3.30 V, the largest drops are 5.24 and 5.02 mV respectively (both `ss`,
 125 °C, block rail 2.97 V). The grid omits the 3.135 V endpoint and
-measures at the die pad. It gives the operator evidence for deciding
-whether to qualify row 12 against a bounded `AVcc − VDD` (§1).
+measures at the die pad. Before claiming row 12, the operator must specify
+the supported rail combinations and verify them. The sampled 0.33 V pass
+and 0.66 V miss do not establish a maximum allowable skew between them.
 
 **Row 13 — single-ended standby (off) output voltage at TP2: AVcc ± 10 mV**
 (Table 4-3). The standard names the state and does not define it. This
@@ -402,7 +417,7 @@ block has three candidate readings, and the same record separates them:
 
 | Reading of "off" | Measure | Pad below the sink rail | Against AVcc ± 10 mV |
 |---|---|---|---|
-| Bias off, block powered | `vdrop_biasoff_p`, `vdrop_biasoff_n` | 12.5 nV to 0.41 µV | Met |
+| Bias off, block powered, `VDD = AVcc` | `vdrop_biasoff_p`, `vdrop_biasoff_n` | 12.5 nV to 0.41 µV | Met at the pad with tracking rails. Standby with positive rail skew is unverified |
 | Block rail open, nothing connected | `vdrop_railopen_p`, `vdrop_railopen_n` | 12.5 nV to 0.41 µV; the ring floats to within 0.62 mV of the sink rail | Met as a voltage; the ring is back-powered to the sink rail |
 | Block rail held at 0 V | `vdrop_rail0_p`, `vdrop_rail0_n` | 1.803 V to 2.560 V; 72 to 102 mA into the rail | Not met |
 
@@ -411,8 +426,8 @@ power states with the receiver remaining powered while the transmitter
 "should be powered down", and §2.4.3 makes Active-Off one of the two states
 every DVI sink must support. Table 4-5 expects AVcc ± 10 mV at the receiver
 when the transmitter is disabled or disconnected. A sink will therefore be
-powered while this block is off. If "off" includes the block's rail being
-removed, the present ring fails the row by two volts: each output pad's
+powered while this block is off. When the block rail is held at 0 V,
+the present ring misses the voltage limit by roughly two volts. Each pad's
 `diode_pd2nw_06v0` clamp has its anode on the pad and its cathode on this
 block's own `VDD` ring
 (`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice:1146`), so with the rail
@@ -425,24 +440,36 @@ share equally. If all four lanes behave alike, the transmitter total is
 about 290 to 410 mA; that is scaling, not a simulated result. A powered
 receiver with the transmitter down is a state §2.4.3 requires of sinks, so
 where the block's rail is at 0 V this is normal operation and not a fault
-transient. **Nothing here bounds it.** No DC forward-current rating for
-`diode_pd2nw_06v0` was found in the PDK's SPICE model or in this repository,
-the drawn contacts and metal have not been checked against current-density
-limits, and DR-0015's HBM sizing is a pulse estimate, not a continuous
-rating. Ruling the rail-off reading out of row 13 would remove the voltage
-requirement, not this current. Whether the clamp survives it is open.
+transient.
+
+In `layout/gds/gf180_tmds_pad_ring_assembly.gds`, the intersection of
+CONTACT, COMP, PPLUS, NWELL and DIODE_MK gives 20 anode contacts per pad.
+At 125 °C the GF180 electromigration rule allows 0.18 mA of unidirectional
+current per COMP contact. Even with equal sharing, the 40 contacts allow
+**7.2 mA per lane**. At `ff`, 125 °C, #848 records 90.5843 mA at a
+3.30 V sink (12.6× the allowance) and 102.348 mA at 3.63 V (14.2×).
+**Continuous operation with a powered sink and the block rail held at 0 V
+violates the contact limit on this layout.** This operating condition
+must be excluded by system power sequencing or addressed by a pad-ring
+change before it can be supported. The diode junction's continuous rating
+is still unknown. DR-0015 sizes the clamp for an HBM pulse.
+[GF180 design manual, Table 14.4](https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14_2.html#id2)
+· [Recorded lane currents](../../sim/pad-clamp-sink-powered/records/20261221-171645-098b891.md)
 
 This record does not choose. It asks the operator to rule which reading or
 readings row 13 covers, and records what each choice costs:
 
-- **Bias off with the block powered only.** Met on the evidence above. A
-  possible companion check is disabled-pad leakage. The sky130 transmitter's
+- **Bias off with the block powered only.** The #848 `biasoff` deck drives
+  both rails from `vdd_val`. Its pad voltage meets the limit there. Only
+  active-drive cases vary the two supplies independently, so standby with
+  positive `AVcc − VDD` still needs a measurement. A possible companion
+  check is disabled-pad leakage. The sky130 transmitter's
   proposed E9 limits its magnitude to 10 µA per pad at 27 °C and 100 µA
-  across its corner grid. This powered-block check leaves the rail-off
-  question open. [sky130 target spec, E9](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L167)
-- **The rail removed as well.** Not met, and the clamp current above is
-  unrated. The remedy is a pad-ring decision
-  under DR-0011 and is outside this record.
+  across its corner grid. [sky130 target spec, E9](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L167)
+- **The rail removed as well.** An open rail back-powers the ring. Holding
+  it at 0 V fails the pad voltage check and exceeds the continuous contact
+  allowance above. The current limit applies whatever definition the
+  operator chooses for row 13.
 
 The Architect's comment on #843 reported one unrecorded probe of the same
 effect. The #848 record is the recorded evidence; it postdates the comment
@@ -450,13 +477,22 @@ and agrees with it in sign and order of magnitude.
 
 **Row 14 — intra-pair skew at the transmitter connector: ≤ 0.15 UI**
 (Table 4-4; §4.7.5). 555.6 ps at 270 Mbps, 202.0 ps at 742.5 Mbps.
-Unmeasured: no bench reports it.
+No bench reports it. TI lists 50 ps in the **typical** column for
+`tsk(D)` on the TFP410, measured at the 50 % crossing. At a 165 MHz
+pixel clock this is 0.0825 UI, about 55 % of the proposed ceiling.
+The datasheet leaves the maximum blank. Row 14 retains Table 4-4's
+limit. [TFP410, §5.5](https://www.ti.com/lit/ds/symlink/tfp410.pdf#page=7)
 
 **Row 15 — inter-pair skew at the transmitter connector: ≤ 0.20 `T_pixel`**
 (Table 4-4: between any two single-ended data signals that are not a pair).
 7.407 ns at 270 Mbps, 2.694 ns at 742.5 Mbps. Unmeasured, and not a
 driver-cell measurement: it needs every lane driven from the block's own
-clock and serializer.
+clock and serializer. The sky130 transmitter's E6 proposes 0.20 **bit**
+periods (269 ps at 742.5 Mbps) and also compares data to clock. It calls
+this an internal engineering target. Row 15 uses Table 4-4's 0.20 **pixel**
+periods for unpaired data signals. Ten bits per pixel make that interval
+ten times E6's.
+[sky130 target spec, E6 and its rationale](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L164)
 
 ### 7. Operator decisions on rows 3, 5 and 7
 
@@ -485,12 +521,11 @@ For proposed row 5, ratification would change both bounds and the measure.
   to this repository's own figure.
 - **The floor is new, and nothing measures it.** The present row has no
   lower bound. At 0 pF even the wider 10–90 % interval falls below 75 ps.
-  At 1 pF both edge models put the fastest edges at or below the floor
-  (§2). A 20–80 % measurement is needed to grade the actual edges.
+  At 1 pF the RC estimate puts both benches' fastest edges below the floor
+  (§2). Directly grade both polarities at light load before ratification.
 - **The measure changes.** 20–80 % of the settled levels, differential, per
-  §4.7.4. The benches report 10–90 % today, so every row 5 check must be
-  rewritten after ratification. The present 90-corner passes are evidence
-  about the present row, not about the proposed one.
+  §4.7.4. Retain the existing 90-corner 10–90 % grades as driver evidence
+  alongside the new measure. A TP2 verdict requires its own measurements.
 
 This record does not take the #816 decision and does not resize the driver
 or the mux.
@@ -498,28 +533,43 @@ or the mux.
 ### 8. The reference plane
 
 The standard tests at TP2: the connector, after the network of package and
-board between it and the die, into 50 Ω ± 1 % per line. The benches drive
+board between it and the die, into 50 Ω ± 1 % per line. The §2 records use
 the schematic `cml_driver` (the real-mux bench adds `tmds_final_mux`) at the
 die pad, into 50 Ω per leg to `AVCC` and a lumped 0, 1 or 2 pF. The 0 to 2 pF
 sweep is this block's own pad-and-ESD allowance (DR-0005/0011), not the
-standard's load. No bench in `sim/` contains a package or board model. Of
-the benches with a record, only `sim/pad-clamp-sink-powered` includes the
-pad ring; the `klt pex` requests in `sim/pex/` that would run the eye
-benches on the assembly are prepared and not run (#230).
+standard's load. No bench in `sim/` contains a package or board model.
+Five `cml-driver-eye` records (one per process corner) and one
+`cml-driver-eye-mask` record used the **pre-#210** extracted assembly on
+2026-09-05. Their netlist provenance identifies the assembly before the
+VDD-side clamp. The #848 DC record uses the **post-#210** assembly. The
+updated assembly eye runs (#222) and the per-corner comparison between
+schematic and extracted circuits requested in `sim/pex/` (#230) are still owed.
+[Five-corner eye record sequence](../../sim/cml-driver-eye/records/20260905-232931-a2b1051.md)
+· [Assembly eye-mask record](../../sim/cml-driver-eye-mask/records/20260905-222646-a2b1051.md)
 
 | Row | Can the die-pad benches grade it? | What a conforming measurement needs |
 |---|---|---|
-| 1, swing and low level | As a design check. DC; the pad clamp's leakage is the one term the driver benches leave out | The assembly, to bound leakage; `AVcc` at the standard's ± 5 % points rather than ± 10 % |
-| 12, high level | Partly: the #848 record reads it at the pad, on the assembly | Same, plus the 3.135 V point |
-| 13, standby | Partly, same record | The operator's definition of "off" (§6) |
+| 1, swing | The driver bench grades the pad maximum minus minimum into nominal 50 Ω | Measure swing at TP2 with the Figure 4-5 fixture and Table 4-2 supplies. Qualify operation across the termination tolerance (§1) |
+| Absolute low level | Owed. Row 1's swing is insufficient to infer either line's low level relative to AVcc | Check each low level against AVcc − 600 to AVcc − 400 mV at TP2 |
+| 12, high level | #848 reads the active high pad on the post-#210 assembly | Measure at TP2 across the declared rail combinations, including the missing 3.135 V sink point |
+| 13, standby | #848 measures tracking supplies in powered standby, and open and grounded block rails separately | Define the supported standby state and rail skew (§6), then measure at TP2 |
 | 5, rise/fall | No. The die-pad time bounds the driver's own contribution; package and board reshape the edge, and the 75 ps floor depends on how | A package and board model between the pad and the 50 Ω load, then the §4.7.4 measure at TP2 |
 | 6, eye mask | No: same reason, and the bench has neither a recovered clock nor noise | A package and board model, a §4.7.3 clock-recovery filter, and a noise model or silicon for the sigma |
 | 3, clock jitter | No. It needs the PLL, which is outside this repository (DR-0017) | The PLL, the package and board model, the §4.7.7 measure at TP2 |
 | 14, intra-pair skew | In principle, on one pair, once a bench reports it; the package's pair mismatch is unmodelled | The §4.7.5 measure at the 50 % crossover, every pair, at TP2 |
 | 15, inter-pair skew | No. The benches drive one lane from an ideal source | Every lane driven from the block's own clock and serializer, at TP2 |
 
-Until a package and board model exists, a die-pad result against a TP2 row
-bounds one term of the row. It is not the row.
+**Proposed verification sequence.** Keep grading the 10–90 % edge limit
+and the 200 mV × 0.75 UI eye at the die pad. Add the light-load and
+full-load 20–80 % checks before replacing row 5. Record TP2 rows 3, 5
+and 6 as gaps wherever the connector measurement is unavailable. For
+T1 item 5, each needs the package/board path and its specified stimulus
+and reference. Rows 3 and 6 also need recovered-clock statistics at the
+specified confidence. The existing item 6 Monte Carlo reports cover DC
+rows 1, 2 and 9. They provide no distribution for clock jitter or eye
+closure. Closing those statistical gaps needs noise-aware measurements
+or silicon data. Retain each die-pad grade under its original measure
+when the TP2 results are added.
 
 ## Alternatives considered
 
@@ -535,15 +585,15 @@ bounds one term of the row. It is not the row.
   keeps an unsourced ceiling at half the standard's on wider thresholds, and
   a row assembled from two sources has no single definition of its measure.
 - **Narrow the receiver rail to the standard's ± 5 %.** Rejected here. This
-  block's ± 10 % window contains the standard's and every `AVCC`-sensitivity
-  measurement was taken at ± 10 %. Narrowing the sink window reduces the
+  block's eye benches use both ± 10 % endpoints and #848 also samples
+  +5 % during active drive. Narrowing the sink window reduces the
   largest possible skew for a given block-rail range. Qualifying row 12
   requires stating which combinations of the two rails it must cover (§6).
 - **Define "off" in row 13 as the bias-off, block-powered state only.**
-  Rejected. It is the reading the design meets, chosen for that reason. §2.4
-  has the sink powered while the transmitter is powered down, and the
-  evidence differs by two volts between the readings. The choice is put to
-  the operator with both results stated.
+  Left to the operator. With tracking supplies the pad meets the standby
+  voltage. Positive rail skew in powered standby is unmeasured. With the
+  sink powered and the block rail held at 0 V the layout exceeds both the
+  pad voltage-drop and continuous contact-current limits (§6).
 - **Keep row 7 and note that the standard has no counterpart.** Rejected. A
   row with no requirement and no tool to evidence it keeps a declared gap
   that blocks item 5 for a reason that is not missing evidence.
@@ -571,8 +621,10 @@ bounds one term of the row. It is not the row.
     text, drops row 7, and adds rows 12 to 15; `signoff/manifest.json` and
     `signoff/signoff.json` are regenerated with it. The new rows are
     declared gaps until a bench grades them.
-  - The benches gain the measures the rows then name: 20–80 % with both
-    bounds, the mask, both skews, the high level and the standby state.
+  - Retain the graded die-pad checks and the pre-ratification 20–80 %
+    measurements under their stated loads. Grade the TP2 mask, clock
+    jitter, edge times, both skews, high and absolute low levels, and
+    standby state when the §8 evidence exists.
   - #816's decision is then taken against 0.4 UI and the 75 ps floor. The
     floor may open work at light load that the present row does not show.
 - For the PLL, a later record decides whether `spec/tmds-tx.md` §2's levy is
