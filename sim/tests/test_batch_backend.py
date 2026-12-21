@@ -67,6 +67,7 @@ mode = json.load(open({modes!r})).get(cid, "ok")
 if mode == "nojson":
     sys.stderr.write("batch_no_capacity: fleet is full\\n"); sys.exit(4)
 if mode == "jsonerr":
+    sys.stderr.write(json.dumps({{"error": {{"message": "retrying subnet lookup"}}}}) + "\\n")
     envelope = {{"schema_version": 1, "error": {{"command": "sim", "message": "{fault}"}}}}
     sys.stderr.write(json.dumps(envelope, indent=2) + "\\n"); sys.exit(1)
 names = [m["name"] for m in json.load(open(req_path))["measurements"]]
@@ -2382,6 +2383,26 @@ class SubmitRequestTests(unittest.TestCase):
                 self.assertEqual(
                     str(caught.exception), f"klt sim exit 1, no JSON report: {expected}"
                 )
+
+    def test_only_the_final_top_level_stderr_diagnostic_supplies_the_reason(self):
+        retry = '{"error": {"message": "retrying subnet lookup"}}'
+        capacity = "batch_no_capacity: fleet is full"
+        malformed = '{"error": {"message": "cut off"'
+        nested = json.dumps({"attempt": json.loads(retry)}, indent=2)
+        terminal = json.dumps({"error": {"message": BATCH_FAULT}}, indent=2)
+        for stderr, expected in (
+            (f"{retry}\n{capacity}", capacity),
+            (f"{retry}\n{terminal}", BATCH_FAULT),
+            (f"{retry}\n{malformed}", malformed),
+            (nested, "}"),
+            (f'{{"attempt":\n{retry}', retry),
+            (f"INFO last retry: {retry}", f"INFO last retry: {retry}"),
+        ):
+            with self.subTest(stderr=stderr):
+                proc = subprocess.CompletedProcess(self.cmd, 1, stdout="", stderr=stderr + "\n")
+                with self.assertRaises(batch_mod.BatchError) as caught:
+                    self.submit(proc)
+                self.assertEqual(str(caught.exception), f"klt sim exit 1, no JSON report: {expected}")
 
 
 class BatchGridWorkerCollectionTests(unittest.TestCase):

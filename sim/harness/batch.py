@@ -602,24 +602,28 @@ def _exec_klt(
 
 
 def _stderr_error_message(stderr: str) -> str | None:
-    """The ``error.message`` of the JSON error envelope in a ``klt sim``
-    stderr, or ``None`` when there is none.
-
-    ``klt`` reports a batch-backend failure as a JSON object -- its error
-    envelope, an ``error`` holding a ``message`` -- printed indented, so its
-    last line is ``}``, and possibly after log lines that hold a brace of
-    their own. So every ``{`` is tried as the envelope's start until one
-    decodes to an object whose ``error.message`` is a nonempty string.
-    Malformed JSON or any other shape answers ``None``, and the caller
-    keeps its plain-text reading.
-    """
+    """Read ``error.message`` if stderr ends with a standalone klt error envelope."""
+    stderr = stderr.rstrip()
+    if not stderr.endswith("}"):
+        return None
     decoder = json.JSONDecoder()
-    for brace in re.finditer(r"{", stderr):
-        try:
-            obj, _ = decoder.raw_decode(stderr, brace.start())
-        except ValueError:
+    parsed_to = 0
+    for line in re.finditer(r"^[ \t]*(\{|\[)", stderr, re.MULTILINE):
+        start = line.start(1)
+        if start < parsed_to:
             continue
-        error = obj.get("error") if isinstance(obj, dict) else None
+        try:
+            obj, parsed_to = decoder.raw_decode(stderr, start)
+        except json.JSONDecodeError as exc:
+            # A value inside a truncated document is still part of that document.
+            parsed_to = exc.pos
+            continue
+        except (ValueError, RecursionError):
+            # The document exceeded the decoder's integer or nesting limit.
+            continue
+        if parsed_to != len(stderr) or not isinstance(obj, dict):
+            continue
+        error = obj.get("error")
         message = error.get("message") if isinstance(error, dict) else None
         if isinstance(message, str) and message.strip():
             return message.strip()
