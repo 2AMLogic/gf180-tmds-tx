@@ -208,6 +208,8 @@ def run_case(case_dir: Path, style: str, levels: str, pdk: Pdk) -> Path:
         text = text.replace(f"@@{key}@@", str(value))
     assert "@@" not in text, "unfilled placeholder in the deck template"
     deck.write_text(text)
+    # A trace left by an earlier run must not stand in for this one.
+    out_data.unlink(missing_ok=True)
 
     log = case_dir / "ngspice.log"
     with log.open("w") as handle:
@@ -250,6 +252,12 @@ def analyse_pad(wrdata: Path) -> PadResult:
 
     t_a = SKIP_BITS * TBIT_S
     t_b = len(PATTERN) * TBIT_S
+    # An interrupted transient still exits 0 and writes what it reached.
+    if not times or times[0] > t_a or times[-1] < t_b:
+        span = f"{times[0] * 1e9:.3f} to {times[-1] * 1e9:.3f} ns" if times else "empty"
+        raise RuntimeError(
+            f"incomplete trace {wrdata}: {span}, need {t_a * 1e9:.3f} to {t_b * 1e9:.3f} ns"
+        )
     lo = min(v for v, t in zip(vd, times) if t_a <= t < t_b)
     hi = max(v for v, t in zip(vd, times) if t_a <= t < t_b)
     threshold = 0.5 * (lo + hi)

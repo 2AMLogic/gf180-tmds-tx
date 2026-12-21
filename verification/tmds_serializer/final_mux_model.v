@@ -20,8 +20,8 @@
 //     on `clk_half`'s edges and the bench can state the requirement
 //     without a tolerance: `wire_bit` may change only AT a `clk_half` edge.
 //
-// `SER_DELAY_NS` = 337 ps is one quarter of the 720p60 UI (1348 ps), the
-// tightest half-period the bench runs (674 ps): large enough that a bit
+// `SER_DELAY_NS` = 337 ps is one quarter of the 720p60 UI (1348 ps), which
+// is also the tightest `clk_half` selection window the bench runs: large enough that a bit
 // launched on the edge that selects it changes squarely inside its own
 // window, small enough that a bit launched on the other edge settles
 // halfway through the half-period it is NOT selected in. It is a

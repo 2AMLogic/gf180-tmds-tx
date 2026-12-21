@@ -147,8 +147,9 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   operating point and defers 720p60; until it is Accepted there is no clock
   constraint to close `tmds_tx_lane` against. The serializer → final-mux
   boundary now has its phase contract (DR-0022, Proposed): the half-period
-  `sh[0]` → `ser_q0` transfer closes from library arcs with +0.21 ns at 45 %
-  duty, a number for that closure to carry once it starts.
+  `sh[0]` → `ser_q0` transfer closes at 45 % duty with +0.21 ns against the
+  post-route floor taken from the routed encoder (+0.70 ns from its own cells'
+  library arcs), a number for that closure to carry once it starts.
 - **A 720p60 clock path.** DR-0017 leaves 720p60 with no clock source. A
   successor record must name one before any 720p60 integration work.
 - **Reduction stage in the custom domain.** DR-0014 moves the 10:1→2:1

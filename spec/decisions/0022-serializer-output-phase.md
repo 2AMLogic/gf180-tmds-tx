@@ -33,9 +33,10 @@ together and the two selection windows cover the whole period, so the only
 alignment that keeps both clear is the clock landing exactly on the data
 change, with no margin on either side; inverting it moves the problem to
 `ser[1]`. That data change also moves with corner: in the vendored timing
-libraries `dffq_1`'s clock-to-output delay at a 15 fF load and the fastest
-input slew is 0.48 to 0.51 ns at `ff_n40C_3v60` and 1.61 to 1.68 ns at
-`ss_125C_3v00`, a spread of about 0.3 UI at 270 Mbps before any buffering.
+libraries the clock-to-output delay of `dffrnq_1`, the cell a `ser` register
+on the rising edge maps to, at a 15 fF load and the fastest input slew is
+0.54 to 0.55 ns at `ff_n40C_3v60` and 1.78 to 1.89 ns at `ss_125C_3v00`, a
+spread of about 0.35 UI at 270 Mbps before any buffering.
 
 Issue #849's single-corner diagnostic made the consequence concrete at the
 pad (see "Evidence").
@@ -91,13 +92,16 @@ Icarus Verilog 13.0, all three `SEL_MODE` values.
 with no logic between: `sh[0]` launches on the rising edge and is captured
 in `ser_q0` on the falling edge, so it has only the HIGH half of the period
 to close in. `flow/serializer_rate_feasibility.py` now checks it the way it
-checks DR-0014's full-period path, at `ss_125C_3v00`, reading the `dffq_1`
-arcs from the same vendored liberty file:
+checks DR-0014's full-period path, at `ss_125C_3v00`, reading from the same
+vendored liberty file the arcs of the cells the path maps to (Yosys
+`synth -top tmds_serializer -noabc`, then `dfflibmap`): `sh[0]` and `ser_q1`
+are `dffrnq_1`, and `ser_q0` is the falling-edge `dffnrnq_1` with
+`clk_half` on `CLKN`. All arcs are at the 15 fF, 0.111 ns slew grid point.
 
 | bound on the transfer | ns |
 | --- | ---: |
-| library arcs: clock-to-Q 1.7090 (worst of rise/fall, 15 fF, 0.111 ns slew) + setup 0.6390 + skew 0.0040 | 2.3520 |
-| post-route sequential floor (DR-0014's 3.1199: a routed instance's clock-to-Q and setup) | 3.1199 |
+| library arcs: `dffrnq_1` clock-to-Q 1.9100 (worst of rise/fall) + `dffnrnq_1` falling-edge setup 0.7210 + skew 0.0040 | 2.6350 |
+| post-route sequential floor (DR-0014's 3.1199: a routed `dffq_1` instance's clock-to-Q and setup, from the encoder) | 3.1199 |
 
 The floor is the tighter and is what the verdict follows. At 480p
 (`clk_half` 135 MHz, period 7.4074 ns), against the clock's 45–55 % duty
@@ -105,9 +109,9 @@ band (DR-0012 Decision 3; DR-0017, `gf180-pll` row 13):
 
 | duty | high half | margin against the floor | margin against the library arcs |
 | ---: | ---: | ---: | ---: |
-| 45 % | 3.3333 ns | **+0.2134 ns** (+6.4 %) | +0.9813 ns |
-| 50 % | 3.7037 ns | +0.5838 ns (+15.8 %) | +1.3517 ns |
-| 55 % | 4.0741 ns | +0.9542 ns (+23.4 %) | +1.7221 ns |
+| 45 % | 3.3333 ns | **+0.2134 ns** (+6.4 %) | +0.6983 ns |
+| 50 % | 3.7037 ns | +0.5838 ns (+15.8 %) | +1.0687 ns |
+| 55 % | 4.0741 ns | +0.9542 ns (+23.4 %) | +1.4391 ns |
 
 The check passes across the band. The 45 % end is thin: 0.21 ns against a
 floor taken from a routed encoder path, not from this transfer's own light
@@ -119,8 +123,9 @@ Decision 1); the 45 % and 55 % rows apply if DR-0017's 135 MHz clock becomes
 The other side of the contract: each `ser` bit has the half-period it is NOT
 selected in to settle, which is the opposite half less the launch flop's
 clock-to-Q. At 480p the shortest such half is 3.3333 ns, leaving +0.9881 ns
-against the post-route clock-to-Q (2.3452 ns) and +1.6243 ns against the
-library's 1.7090 ns.
+against the post-route clock-to-Q (2.3452 ns). Against the library arcs it
+leaves +1.0983 ns for `ser_q0` (`dffnrnq_1`, falling edge, 2.2350 ns) and
++1.4233 ns for `ser_q1` (`dffrnq_1`, 1.9100 ns).
 
 At 720p60 the half-period transfer fails (−1.7731 ns at 50 % duty) for the
 same reason its full-period path does, and that point has no clock path

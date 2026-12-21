@@ -52,7 +52,7 @@ timing question, not a simulation one -- `flow/serializer_rate_feasibility.py`
 and DR-0014 answer that one with measured library arcs, and their answer is
 the reason DR-0014 exists. The one absolute number in this bench is the
 mux model's 337 ps delay on `ser` (DR-0022), picked to sit inside the
-tightest half-period it runs, 674 ps at 720p60: what it checks is the ORDER
+tightest half-period it runs, 1348 ps at 720p60: what it checks is the ORDER
 of events -- a bit settles before the half-period that selects it opens --
 and the real clock-to-Q budget is that script's half-period check.
 """
