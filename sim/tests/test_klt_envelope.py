@@ -17,7 +17,10 @@ breaks the build until a fresh envelope is minted and cited.
 
 from __future__ import annotations
 
+import contextlib
+import datetime as _dt
 import importlib.util
+import io
 import itertools
 import json
 import sys
@@ -30,10 +33,14 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO / "sim"
-if str(SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
+from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
+from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
@@ -582,6 +589,114 @@ class GridProblemTests(unittest.TestCase):
         problems = klt.grid_problems([(None, report)], tb)
         self.assertEqual(len(problems), 90)
         self.assertTrue(all(p.startswith("check swing_c0 min: observed 0.39") for p in problems))
+
+
+class RecordIdAllocationTests(unittest.TestCase):
+    """``run_envelope.py`` mints ids through ``report.allocate_record_id``
+    (issue #779) under its own occupancy rule -- any ``<id>.*`` envelope
+    file -- and never the working-tree scan: the envelope writer records no
+    dirty flag, so ``git status`` had nothing to feed, and a per-rate bench
+    used to repeat it for every slice.
+    """
+
+    SLUG = "cml-driver-eye-mask"
+
+    def setUp(self):
+        self.root, self.git = init_git_repo(self)
+        (self.root / "README.md").write_text("seed\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "seed")
+        # Dirty on purpose: a scan would have an answer, and must not run.
+        (self.root / "README.md").write_text("changed\n")
+        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
+        self.directory = self.root / "sim" / self.SLUG / "envelopes"
+        self.directory.mkdir(parents=True)
+        for patched in (
+            mock.patch.object(run_envelope, "REPO_ROOT", self.root),
+            mock.patch.object(run_envelope, "WORK_DIR", self.root / "sim" / ".work" / "envelopes"),
+        ):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def id_at(self, seconds: int = 0) -> str:
+        """The id an allocation mints ``seconds`` after the frozen clock."""
+        return report_mod.format_record_id(self.short, FROZEN_UTC + _dt.timedelta(seconds=seconds))
+
+    @contextlib.contextmanager
+    def allocating(self):
+        """The frozen clock, yielding a trace of every ``git`` subcommand
+        run inside -- the record of whether an allocation scanned the tree."""
+        with (
+            frozen_clock(),
+            mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git,
+        ):
+            yield git
+
+    def bench_in(self, root: Path):
+        """The per-rate bench with its ``experiment_dir`` under ``root``, so
+        ``cmd_write`` writes there; the manifest's absolute DUT / netlist
+        paths still resolve to the real checkout."""
+        return replace(_TB_BY_NAME[self.SLUG], directory=root / "sim" / self.SLUG / "testbench")
+
+    def test_an_empty_directory_takes_the_clock_second_without_a_scan(self):
+        with self.allocating() as git:
+            record_id = run_envelope._mint_record_id(self.directory)
+        self.assertEqual(record_id, self.id_at(0))
+        # git_identity's two lookups, and nothing else: no ``status``.
+        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+
+    def test_a_yield_campaign_directory_is_not_an_envelope(self):
+        # The other klt writer names its campaigns ``<id>/``; the envelope
+        # rule looks for ``<id>.*`` files only, so the id stays free here.
+        (self.directory / self.id_at(0)).mkdir()
+        with self.allocating():
+            record_id = run_envelope._mint_record_id(self.directory)
+        self.assertEqual(record_id, self.id_at(0))
+
+    def test_any_envelope_file_under_the_id_occupies_it(self):
+        for suffix in ("body.spice", "request.json", "json"):
+            with self.subTest(file=suffix):
+                (self.directory / f"{self.id_at(0)}.{suffix}").write_text("taken\n")
+                with self.allocating():
+                    record_id = run_envelope._mint_record_id(self.directory)
+                self.assertEqual(record_id, self.id_at(1))
+                (self.directory / f"{self.id_at(0)}.{suffix}").unlink()
+
+    def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
+        # A per-rate bench writes one record per declared rate; the second
+        # mint must see the first slice's files and advance a second.
+        tb = self.bench_in(self.root)
+        self.assertEqual(len(tb.rates_mbps), 2)
+        with (
+            mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+            self.allocating() as git,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = run_envelope.cmd_write(self.SLUG, None, None)
+        self.assertEqual(code, 0)
+        written = sorted(path.name.split(".")[0] for path in self.directory.iterdir())
+        self.assertEqual(written, [self.id_at(0), self.id_at(0), self.id_at(1), self.id_at(1)])
+        for record_id, rate in zip((self.id_at(0), self.id_at(1)), tb.rates_mbps):
+            request = json.loads((self.directory / f"{record_id}.request.json").read_text())
+            self.assertEqual(set(request["corners"]["params"]["rate_val"]), {rate})
+        # git_identity's two lookups per slice, for both slices: still no
+        # ``status``.
+        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse"] * 4)
+
+    def test_an_explicit_record_id_is_used_verbatim_and_never_reused(self):
+        record_id = "20990101-000000-abcdef0"
+        with (
+            mock.patch.object(run_envelope, "load_testbench", return_value=self.bench_in(self.root)),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(run_envelope.cmd_write(self.SLUG, record_id, 742.5), 0)
+            with self.assertRaisesRegex(SystemExit, "already exists; envelopes are append-only"):
+                run_envelope.cmd_write(self.SLUG, record_id, 742.5)
+        self.assertEqual(
+            sorted(path.name for path in self.directory.iterdir()),
+            [f"{record_id}.body.spice", f"{record_id}.request.json"],
+        )
+        self.assertIn(f"verify {self.SLUG} with the record IDs for all declared rates", out.getvalue())
 
 
 class CitedEnvelopeTests(unittest.TestCase):

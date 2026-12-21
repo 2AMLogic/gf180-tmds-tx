@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
+import datetime as _dt
 import hashlib
 import io
 import json
@@ -38,6 +39,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     DEFAULT_TRAN_LINE,
+    FROZEN_UTC,
     LEGACY_SOURCES,
     NAMED_SOURCES,
     SHORT_TRAN_LINE,
@@ -46,6 +48,7 @@ from _harness_fixtures import (  # noqa: E402
     counted_sources_reads,
     dut_testbench,
     fake_pdk,
+    frozen_clock,
     init_git_repo,
     load_run_mc,
     load_testbench,
@@ -1364,6 +1367,96 @@ class GitProvenanceTests(unittest.TestCase):
             report_mod.git_identity(outside),
             {"commit": "unknown", "short": "unknown", "branch": "unknown"},
         )
+
+
+class AllocateRecordIdTests(unittest.TestCase):
+    """``report.allocate_record_id`` is the one record-id loop every
+    writer shares (issue #779): the clock advances a second per occupied
+    id, the caller's occupancy rule decides what "occupied" means, and an
+    allocation that only mints an id never pays for the working-tree scan
+    -- ``git status`` had nothing to feed, since the id carries the sha
+    alone and the dirty flag lives in the record body a *recording* caller
+    serializes.
+    """
+
+    def setUp(self):
+        self.root, self.git = init_git_repo(self)
+        (self.root / "README.md").write_text("seed\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "seed")
+        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
+        self.records = self.root / "sim" / "x" / "records"
+        self.records.mkdir(parents=True)
+
+    def id_at(self, seconds: int = 0) -> str:
+        """The id an allocation mints ``seconds`` after the frozen clock."""
+        return report_mod.format_record_id(self.short, FROZEN_UTC + _dt.timedelta(seconds=seconds))
+
+    def test_default_allocation_skips_the_working_tree_scan(self):
+        # Control: the tree *is* dirty, so a scan would have had an answer.
+        (self.root / "README.md").write_text("changed\n")
+        self.assertTrue(report_mod.working_tree_dirty(self.root))
+        with (
+            frozen_clock(),
+            mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git,
+            mock.patch.object(report_mod, "working_tree_dirty") as scan,
+        ):
+            record_id = report_mod.allocate_record_id(self.root, self.records)
+        self.assertEqual(record_id, self.id_at(0))
+        scan.assert_not_called()
+        # git_identity's two lookups, and nothing else: no ``status``.
+        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+
+    def test_default_allocation_advances_past_occupied_markdown_records(self):
+        for seconds in (0, 1):
+            (self.records / f"{self.id_at(seconds)}.md").write_text("# taken\n")
+        with frozen_clock():
+            record_id = report_mod.allocate_record_id(self.root, self.records)
+        self.assertEqual(record_id, self.id_at(2))
+
+    def test_default_rule_ignores_artifacts_that_are_not_markdown_records(self):
+        # A ``klt`` envelope (``<id>.*`` files) or yield campaign (``<id>/``)
+        # of the same id is not a Markdown record: the harness's default
+        # rule leaves that id to whichever writer owns those files.
+        (self.records / f"{self.id_at(0)}.request.json").write_text("{}\n")
+        (self.records / self.id_at(0)).mkdir()
+        with frozen_clock():
+            record_id = report_mod.allocate_record_id(self.root, self.records)
+        self.assertEqual(record_id, self.id_at(0))
+
+    def test_the_callers_occupied_rule_decides_the_collision(self):
+        (self.records / self.id_at(0)).mkdir()
+        (self.records / f"{self.id_at(1)}.md").write_text("# taken\n")
+
+        def campaign_exists(directory, record_id):
+            return (directory / record_id).exists()
+
+        with frozen_clock():
+            own_rule = report_mod.allocate_record_id(self.root, self.records, occupied=campaign_exists)
+            default_rule = report_mod.allocate_record_id(self.root, self.records)
+        # The directory at +0s is occupied for the caller's rule alone; the
+        # Markdown record at +1s for the default rule alone.
+        self.assertEqual(own_rule, self.id_at(1))
+        self.assertEqual(default_rule, self.id_at(0))
+
+    def test_explicit_inputs_allocate_without_touching_git_or_the_clock(self):
+        git = {"commit": "c" * 40, "short": "abc1234", "branch": "main", "dirty": True}
+        with (
+            mock.patch.object(report_mod, "_git") as git_calls,
+            mock.patch.object(report_mod._dt, "datetime") as clock,
+        ):
+            record_id = report_mod.allocate_record_id(
+                self.root, self.records, when=FROZEN_UTC, git=git
+            )
+        git_calls.assert_not_called()
+        clock.now.assert_not_called()
+        self.assertEqual(record_id, "20261221-060000-abc1234")
+
+    def test_allocation_falls_back_to_unknown_outside_a_git_checkout(self):
+        outside = make_temp_dir(self)
+        with frozen_clock():
+            record_id = report_mod.allocate_record_id(outside, outside)
+        self.assertEqual(record_id, "20261221-060000-unknown")
 
 
 class EvidenceLayoutContractTests(unittest.TestCase):
