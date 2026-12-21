@@ -104,7 +104,15 @@ TRANSIENT_WINDOWS = {
     },
 }
 
-_M_REF_RE = re.compile(r"\bm_([A-Za-z_][A-Za-z0-9_]*)\b")
+#: A SPICE probe call -- ``v(node)``, ``i(src)``, ``vdb(a,b)`` ... -- whose
+#: arguments are circuit node / source names, never measurement references:
+#: a node that happens to be called ``m_sense`` is not the ``sense``
+#: measurement. Matched first so its arguments are consumed untouched.
+_PROBE_RE = re.compile(r"(?<![\w.])(?:v|i)(?:m|p|r|i|db|ph)?\s*\([^()]*\)", re.IGNORECASE)
+_REF_OR_PROBE_RE = re.compile(
+    rf"(?P<probe>{_PROBE_RE.pattern})|(?-i:\bm_(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b)",
+    re.IGNORECASE,
+)
 
 
 class EnvelopeError(BatchError):
@@ -148,7 +156,7 @@ def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
 
 def measurement_refs(expr: str) -> set[str]:
     """Harness measurement names an expression references via ``m_<name>``."""
-    return set(_M_REF_RE.findall(expr))
+    return {m["name"] for m in _REF_OR_PROBE_RE.finditer(expr) if m["name"]}
 
 
 def _node_re(node: str) -> re.Pattern[str]:
@@ -174,7 +182,7 @@ def rewrite_expr(expr: str, node_rewrites: tuple[tuple[str, str], ...] = ()) -> 
     """
     for old, new in node_rewrites:
         expr = _node_re(old).sub(new, expr)
-    return _M_REF_RE.sub(r"\1", expr)
+    return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
 
 
 def translate_measurements(
