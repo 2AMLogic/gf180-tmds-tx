@@ -698,6 +698,62 @@ class RecordIdAllocationTests(unittest.TestCase):
         )
         self.assertIn(f"verify {self.SLUG} with the record IDs for all declared rates", out.getvalue())
 
+    def test_a_same_id_write_finishing_inside_the_first_ones_body_write_leaves_one_pair(self):
+        """Two ``cmd_write`` calls share an explicit id (issue #788). The
+        first is held inside its body write -- past any existence check,
+        before the name is claimed -- while the second runs to completion.
+        The first is then refused at the body, and the second's body and
+        request stay on disk byte for byte: a check-then-write let the first
+        replace the body before refusing the request, pairing a
+        742.5 Mbps/lane body with a 270 Mbps/lane request."""
+        record_id = "20990101-000000-abcdef0"
+        tb = self.bench_in(self.root)
+        first, second = tb.rates_mbps
+        body = self.directory / f"{record_id}.body.spice"
+        request = self.directory / f"{record_id}.request.json"
+        real_open = Path.open
+        held: list[str] = []
+        pair: dict[str, bytes] = {}
+        second_out = io.StringIO()
+
+        def racing_open(path, mode="r", *args, **kwargs):
+            if path == body and mode != "r" and not held:
+                held.append(mode)
+                with contextlib.redirect_stdout(second_out):
+                    self.assertEqual(run_envelope.cmd_write(self.SLUG, record_id, second), 0)
+                pair.update({body.name: body.read_bytes(), request.name: request.read_bytes()})
+            return real_open(path, mode, *args, **kwargs)
+
+        with (
+            mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+            mock.patch.object(Path, "open", racing_open),
+            contextlib.redirect_stdout(io.StringIO()) as first_out,
+            self.assertRaisesRegex(
+                SystemExit, rf"{record_id}\.body\.spice already exists; envelopes are append-only"
+            ),
+        ):
+            run_envelope.cmd_write(self.SLUG, record_id, first)
+
+        self.assertEqual(held, ["x"])
+        self.assertEqual(first_out.getvalue(), "")
+        self.assertEqual({path.name: path.read_bytes() for path in self.directory.iterdir()}, pair)
+        self.assertEqual(body.read_text(), klt.compose_body(tb, self.directory, second, slice_rate=True))
+        self.assertEqual(
+            request.read_text(),
+            json.dumps(
+                klt.build_request(
+                    tb, body.name, spec_rows=run_envelope.spec_row_tags(tb), rate=second, slice_rate=True
+                ),
+                indent=2,
+            )
+            + "\n",
+        )
+        relative = f"sim/{self.SLUG}/envelopes/{record_id}"
+        self.assertEqual(
+            second_out.getvalue().splitlines()[:2],
+            [f"wrote {relative}.body.spice", f"wrote {relative}.request.json"],
+        )
+
 
 class CitedEnvelopeTests(unittest.TestCase):
     """The committed contract: every item-5 (analog) citation in
