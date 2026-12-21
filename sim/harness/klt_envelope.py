@@ -51,6 +51,7 @@ from pathlib import Path
 
 from .batch import CAPACITY_WAIT_S, BatchError, corner_values
 from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
+from .pdk import GF180_NGSPICE_INIT as NGSPICE_INIT
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
 from .testbench import Testbench
@@ -63,18 +64,6 @@ MODELS_LIB = "libs.tech/ngspice/sm141064.ngspice"
 #: as a request field rather than a body ``.include``, so the body names no
 #: absolute PDK path.
 MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
-
-#: The PDK's ngspice models bin on per-finger width (W/NF): the driver's
-#: W=128u nf=64 devices (2 u/finger) only resolve a model bin when ngspice's
-#: ``wnflag`` is 1. A distro build sets it via ``ngbehavior=hsa``; the batch
-#: fleet's ngspice reads no ambient init, and a request without it aborts
-#: every corner with ``could not find a valid modelname`` (measured
-#: 2026-11-24 on the fleet: the same two-unit request fails without
-#: ``options.ngspice_init`` and passes with it). ``options.ngspice_init``
-#: REPLACES any ``$HOME/.spiceinit``, so the lines must be complete;
-#: ``num_threads=1`` pins the single-threaded determinism this repo's host
-#: init files pin. The same lines ``sim/pex/gen_requests.py`` declares.
-NGSPICE_INIT = ("set wnflag=1", "set num_threads=1")
 
 #: Per-unit wall-clock budget. The fleet's whole-job ceiling is 3600 s and a
 #: job's conservative bound is ``options.timeout_s`` x units + 120 s, so 60 s
@@ -104,7 +93,15 @@ TRANSIENT_WINDOWS = {
     },
 }
 
-_M_REF_RE = re.compile(r"\bm_([A-Za-z_][A-Za-z0-9_]*)\b")
+#: A SPICE probe call -- ``v(node)``, ``i(src)``, ``vdb(a,b)`` ... -- whose
+#: arguments are circuit node / source names, never measurement references:
+#: a node that happens to be called ``m_sense`` is not the ``sense``
+#: measurement. Matched first so its arguments are consumed untouched.
+_PROBE_RE = re.compile(r"(?<![\w.])(?:v|i)(?:m|p|r|i|db|ph)?\s*\([^()]*\)", re.IGNORECASE)
+_REF_OR_PROBE_RE = re.compile(
+    rf"(?P<probe>{_PROBE_RE.pattern})|(?-i:\bm_(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b)",
+    re.IGNORECASE,
+)
 
 
 class EnvelopeError(BatchError):
@@ -148,10 +145,15 @@ def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
 
 def measurement_refs(expr: str) -> set[str]:
     """Harness measurement names an expression references via ``m_<name>``."""
-    return set(_M_REF_RE.findall(expr))
+    return {m["name"] for m in _REF_OR_PROBE_RE.finditer(expr) if m["name"]}
 
 
-def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = ()) -> list[dict]:
+def translate_measurements(
+    tb,
+    *,
+    node_rewrites: tuple[tuple[str, str], ...] = (),
+    kind: str | None = None,
+) -> list[dict]:
     """The bench's ``measure`` map as an ordered ``klt sim`` measurements list.
 
     Three forms, in emission order (order is load-bearing):
@@ -184,11 +186,19 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
     manifest; nothing is renamed except the ``m_`` prefix removal. Shared
     with ``sim/pex/gen_requests.py``, which passes its wrapper node
     rewrites.
+
+    ``kind`` is the analysis kind every ``.meas`` card is emitted for.
+    Omitted, it is the bench's own analysis (:func:`analysis_of`), as the
+    envelope and PEX callers want. The per-point batch path
+    (``batch._measurements``) has already selected the kind its point
+    runs -- a per-rate override may differ from the default -- and passes
+    that, so the cards and the request's ``analysis`` cannot disagree.
     """
-    kind, _args = analysis_of(tb)
+    if kind is None:
+        kind, _args = analysis_of(tb)
 
     # The caller's node rewrites, compiled once per translation: the one
-    # ordered set both substitution (:func:`rewrite`) and the residual
+    # ordered set both substitution (rewrite) and the residual
     # assertion at the end read. Each pattern matches ``old`` as a complete
     # SPICE node name -- case-insensitive (SPICE node names are), and not
     # embedded in a longer hierarchical name -- so ``xvhi.tail`` matches
@@ -206,10 +216,11 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
         sim`` measurement is declared under its bare name, and both a later
         ``.meas ... PARAM`` card and a later ``expr`` reference results by
         that bare name (``m_<name>`` errors as an unknown vector) -- the
-        fixture results recorded on klayout-tools#371."""
+        fixture results recorded on klayout-tools#371. Probe arguments
+        remain literal node or source names."""
         for pattern, _old, new in patterns:
             expr = pattern.sub(new, expr)
-        return _M_REF_RE.sub(r"\1", expr)
+        return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
 
     raw: dict[str, str] = {}
     exprs: dict[str, str] = {}
