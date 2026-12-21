@@ -38,7 +38,7 @@ As of this commit the grade is **18/22 T1 items met** (per-partition rows,
 | #7 post-layout — digital | **`met`** (issue #228). `flow/tmds_encoder/klt_fv_sdf.json` is one `klt functional-verification` response (`klt` 0.10.0) of the unmodified `verification/tmds_encoder/` bench against the routed gate-level netlist `flow/tmds_encoder/netlist/tmds_encoder.pnr.v` with the committed post-route SDF back-annotated through `options.sdf` (corner `typ`): 3/3 pass, `environment.sdf.annotated: true`. Regenerate with `flow/klt_fv_tmds_encoder.py --only sdf`. It reads the routed netlist, not `tmds_encoder.synth.v`, because the SDF's INTERCONNECT entries name the instances place-and-route inserted (CTS and hold buffers, fillers, taps); on the synthesized netlist `klt` 0.10.0 refuses before compiling with a named diagnostic (132 unresolvable endpoints across 27 instances), and the builds this repo tried before it aborted `vvp` (`NULL handle passed to vpi_scan`; klayout-tools#3740, #5002). Three disclosed limits: (1) the annotation is **partial** (`environment.sdf.partial: true`) — `klt` dropped, and counted under `environment.sdf.dropped`, 357 conditional IOPATH entries whose `COND` is an operator expression Icarus rejects (the state-dependent arcs of the `aoi*`/`oai*`/`xor3_1` cells; their state-dependent delay detail is not represented in the run), all 77 TIMINGCHECK sections (Icarus does not implement SDF timing checks), and 187 INTERCONNECT entries Icarus cannot bind that model no delay at any corner (26 on bit-selected top-level ports, 161 on internal bus nets); (2) the bench clock is 50 ns, a functional-equivalence convenience and not a timing claim (`flow/gate_level_sim_tmds_encoder.py`, "Test clock period") — timing closure is item 5's STA; (3) the grader does not re-verify this envelope's inputs (`input_verified: null`): it records the filtered vendor library under `flow/build/`, a gitignored build product, and the PDK `primitives.v` only as an external content hash. The repo's own `$sdf_annotate` run (`flow/gate_level_sim_tmds_encoder.py`) stays a separate, non-`klt` record |
 | #6 statistical claims — digital | **`not_applicable`** (issue #296), not `met`: the digital partition has no statistical spec row. `klt` 0.8.0's recorded `not_applicable` form cites `signoff/digital-spec.json` (ratified rows from `spec/tmds-tx.md` §1, DR-0003, DR-0008/DR-0009 and DR-0016) and the statement `signoff/item6-digital-na.json` (one `{id, class, reason}` entry per row), both content-hash pinned in the manifest's `6.digital` entry. The grader's statistical scan passed without any row being reworded. Corner-bounded rows point at item 5.digital; functional rows at `verification/tmds_encoder`. Counted as `t1_not_applicable_count: 1`; `t1_met_count` unchanged |
 | #5 corner verification — analog | `unmet` / `partial_coverage` (issue #229), no longer `no_evidence`. Four `klt sim` envelopes are cited and every one grades `met` with `input_verified: true`; the grader derives their row coverage from the envelopes' own `spec_row` tags, so every DR-0013 row that is not a declared gap is covered: rows 1, 2, 4, 5, 8, 9 by `sim/cml-driver-eye/envelopes/20261124-052134-d358846.json` (90 corners), row 6 by the two `sim/cml-driver-eye-mask/envelopes/20261124-0521{38,39}-d358846.json` rate slices (45 + 45), row 8 again by `sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json`. The item stays unmet because `spec_rows."5.analog"` declares the four gaps — row 3 (total jitter needs the PLL, DR-0017), row 7 (N/A by design, DR-0013), row 10 (pad capacitance, open under #222), row 11 (ESD, DR-0015) — and because rows 5 and 6 are Proposed (`ratified: false`). `sim/cml-driver-eye-realmux`'s envelope is committed but **not cited**: it fails its row-5 fall-time checks at 38 of 90 corners (#404). See "T1 items 5 and 6 (analog)" below |
-| #6 statistical claims — analog | `unmet` / `partial_coverage` (#229). The five per-corner reports in `sim/cml-driver-mismatch/yield/20261124-052148-d358846/` support rows 1 and 2. Their ground-current measurement includes the 500 µA bias reference. Row 9 awaits a fleet campaign measuring the sum of the two output termination currents. |
+| #6 statistical claims — analog | `unmet` / `partial_coverage` (#229). Five fresh per-corner `klt yield` reports in `sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/` are cited for rows 1, 2 and 9 and every one grades `met` with `input_verified: true` (n = 200, `sample_size` `sufficient`, negative control `detected`; fleet jobs `klt-sim-a16ce0b73ef3`, `klt-sim-8bc488956d76`, `klt-sim-5e47b27fa7cb`, `klt-sim-79807ee6d607`, `klt-sim-5dcda28316fd`). Row 9 now measures the sum of the two 50 Ω load currents, not the shared ground return the superseded, no-longer-cited `20261124-052148-d358846` reports read. The item stays unmet under the pinned 0.10.0 grader because of its derived-coverage rule for `klt yield` envelopes (klayout-tools#5490): a `spec_row`-tagged measurement whose status is `reported` — the token for a campaign that declares no `target_yield`, as here, because DR-0013 states none — does not cover a ratified row. The superseded reports would still grade `met` only because they carry no tags, so the manifest's word is all the grader has. A ratified yield target is a spec decision, not something this evidence supplies. See "T1 items 5 and 6 (analog)" below |
 | #7 post-layout — analog | `no_evidence`. No `klt pex` report exists yet: the post-layout eye records under `sim/` are Markdown evidence the grader does not read, and the `klt pex`-shaped requests `sim/pex/` prepares for the pad-ring assembly (#371) have not been run on both legs (#230). Nothing fabricated to fill the row |
 
 ## Partition boundary (the `kind: "mixed-signal"` declaration)
@@ -163,13 +163,15 @@ If a regenerated envelope's recorded input hash moved, sync the manifest's
 change (a stale pin renders `stale_evidence`, never a false pass).
 
 The item-5 and item-6 evidence is produced with a different install from the
-grading build. The grading pin (0.8.0) reads these envelopes, but the *runs*
-need what the fleet runs: `klt sim` is the host's `klt` (a 0.9-line client,
-matching the batch runner's 0.9.0), and `klt yield` / `klt yield-samples`
-need the `yield` extra the plain grading install does not carry, so the
-yield reports are derived with the pinned release plus that extra
-(`pip install 'klayout-tools[yield]==0.8.0'`). Grading a committed report
-needs no extra: `klt signoff` reads the JSON. The commands:
+grading build. The grading pin (0.10.0) reads these envelopes, but the *runs*
+need what the fleet runs: `klt sim` is the submitting host's own `klt` (a
+0.9-line client against the batch runner's 0.9.0 for the item-5 envelopes and
+the superseded `20261124-052148-d358846` campaign; 0.10.10 against the
+runner's 0.10.0 for the cited `20261124-101656-6f1607b` reports), and `klt
+yield` / `klt yield-samples` need the `yield` extra the plain grading install
+does not carry, so the yield reports are derived with the pinned release plus
+that extra (`pip install 'klayout-tools[yield]==0.10.0'`). Grading a
+committed report needs no extra: `klt signoff` reads the JSON. The commands:
 
 ```bash
 # item 5: one request per bench (one per rate for a bench with per-rate windows)
@@ -375,22 +377,31 @@ mismatch mechanism), drawn from an independent seed offset — plus one
 five-corner mismatch-off reference. `derive` then runs `klt yield-samples`
 and `klt yield` per corner and refuses any report that would not grade.
 
-The reports from `20261124-052148-d358846` support swing and common mode at
-each corner (n = 200, 95% confidence, required n = 183). For row 9 they
-measured the shared ground return, which includes the 500 µA bias reference.
-The row-9 column below is a diagnostic recalculation from the archived draws
-using `2 * (3.3 - vcm_dc) / 50`. Its last column counts negative-control
-draws within 8–12 mA. Row 9 remains uncovered pending the fleet run of
-`sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/`, whose requests
-measure the current through both 50-ohm loads directly.
+The cited reports are from `20261124-101656-6f1607b`, collected on the batch
+fleet on 2026-12-21: nominal `klt-sim-a16ce0b73ef3` (`tt`),
+`klt-sim-8bc488956d76` (`ff`), `klt-sim-5e47b27fa7cb` (`ss`),
+`klt-sim-79807ee6d607` (`fs`), `klt-sim-5dcda28316fd` (`sf`); negative
+controls `klt-sim-dc69752d2a5f`, `klt-sim-f012ba1d17dc`,
+`klt-sim-c1aad6e4756f`, `klt-sim-a62884e436a1`, `klt-sim-3acece2b216b`
+(same corner order); mismatch-off reference `klt-sim-f4cb2ff922f4`, which
+reads 9.403431 mA through the loads at tt, 27 °C, 3.3 V. Every request ran
+200/200 draws with no errored or inconclusive point and zero diagnostics,
+and `derive` under the `klayout-tools[yield]==0.10.0` pin reports zero
+verifier problems on all five reports. Each corner supports rows 1, 2 and 9
+at n = 200, 95% confidence, required n = 183; the row-9 column is the
+measured `itail_dc`, the sum of the two 50 Ω load currents. The earlier
+campaign `20261124-052148-d358846` is kept, append-only, and is no longer
+cited: its row-9 expression read the shared ground return, which includes the
+500 µA bias reference, 0.500 mA high at every corner. Its control column
+below counts negative-control draws within 8–12 mA.
 
-| Corner | Swing (row 1) | Common mode (row 2) | Recalculated load current, mean ± SD | Control yield, swing / vcm | Load current controls in limits |
+| Corner | Swing (row 1) | Common mode (row 2) | Load current (row 9), mean ± SD, Cpk | Control yield, swing / vcm | Load current controls in limits |
 | --- | --- | --- | --- | --- | --- |
-| `tt` | 0.470144 V, σ 1.18 mV, Cpk 19.9 | 3.06493 V, σ 0.59 mV, Cpk 133 | 9.403 mA ± 23.5 µA | 0.220 / 0.875 | 44/200 |
-| `ff` | 0.482753 V, σ 1.26 mV, Cpk 21.8 | 3.05862 V, σ 0.63 mV, Cpk 127 | 9.655 mA ± 25.3 µA | 0.180 / 0.895 | 36/200 |
-| `ss` | 0.459196 V, σ 0.92 mV, Cpk 21.5 | 3.07040 V, σ 0.46 mV, Cpk 167 | 9.184 mA ± 18.3 µA | 0.255 / 0.920 | 51/200 |
-| `fs` | 0.479723 V, σ 1.37 mV, Cpk 19.5 | 3.06014 V, σ 0.68 mV, Cpk 117 | 9.594 mA ± 27.3 µA | 0.200 / 0.850 | 40/200 |
-| `sf` | 0.461531 V, σ 1.09 mV, Cpk 18.8 | 3.06923 V, σ 0.55 mV, Cpk 141 | 9.231 mA ± 21.8 µA | 0.240 / 0.940 | 48/200 |
+| `tt` | 0.470144 V, σ 1.18 mV, Cpk 19.9 | 3.06493 V, σ 0.59 mV, Cpk 133 | 9.403 mA ± 23.5 µA, Cpk 19.9 | 0.220 / 0.875 | 44/200 |
+| `ff` | 0.482753 V, σ 1.26 mV, Cpk 21.8 | 3.05862 V, σ 0.63 mV, Cpk 127 | 9.655 mA ± 25.3 µA, Cpk 21.8 | 0.180 / 0.895 | 36/200 |
+| `ss` | 0.459196 V, σ 0.92 mV, Cpk 21.5 | 3.07040 V, σ 0.46 mV, Cpk 167 | 9.184 mA ± 18.3 µA, Cpk 21.5 | 0.255 / 0.920 | 51/200 |
+| `fs` | 0.479723 V, σ 1.37 mV, Cpk 19.5 | 3.06014 V, σ 0.68 mV, Cpk 117 | 9.594 mA ± 27.3 µA, Cpk 19.5 | 0.200 / 0.850 | 40/200 |
+| `sf` | 0.461531 V, σ 1.09 mV, Cpk 18.8 | 3.06923 V, σ 0.55 mV, Cpk 141 | 9.231 mA ± 21.8 µA, Cpk 18.8 | 0.240 / 0.940 | 48/200 |
 
 Each nominal draw is 200/200 inside its limits (Clopper-Pearson lower bound
 98.2 %), and each control's interval lies entirely below it — the closest
@@ -400,7 +411,12 @@ matrix of item 5 rather than instead of it; temperature and supply are held
 at nominal for the reason `run_mc.py`'s records state (the full PVT × rate
 matrix is `cml-driver-eye`'s deterministic evidence). Disclosed limits: no
 `target_yield` is declared, because the ratified spec states none — so the
-reports read `reported`, and nothing in them could fail on yield; rows 4, 5,
+reports read `reported`, and nothing in them could fail on yield. That is
+also why the item stays `partial_coverage` under the pinned 0.10.0 grader:
+a `spec_row`-tagged measurement graded `reported` does not cover a ratified
+row (klayout-tools#5490), and these reports carry the tags their requests
+give them — closing the item needs a yield target the spec ratifies, not
+more draws; rows 4, 5,
 6 and 8 are transient or stress rows for which this block makes no Monte
 Carlo claim and which item 5 grades at the corners; and the mismatch model
 is the PDK's own Pelgrom injection on the four driver devices, which says

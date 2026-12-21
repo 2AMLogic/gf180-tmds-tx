@@ -2,13 +2,484 @@
   "schema_version": 1,
   "block": "gf180-tmds-tx",
   "kind": "mixed-signal",
+  "spec_rows": [
+    {
+      "id": "1",
+      "item": 5,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "min": 0.4,
+        "max": 0.6
+      },
+      "unit": null,
+      "worst": {
+        "corner_id": "ff/novdd/-40C/params:rate_val=742.5,temp_c=-40,vdd_val=3.63",
+        "value": 0.5189154,
+        "margin": 0.08108459999999995,
+        "relative_margin": 0.13514099999999993
+      },
+      "verdict": "pass",
+      "yield": null,
+      "sources": [
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "swing_c0"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "swing_c1"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "swing_c2"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "swing_cmis"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "2",
+      "item": 5,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "min": 2.8,
+        "max": 3.3
+      },
+      "unit": null,
+      "worst": {
+        "corner_id": "ff/novdd/-40C/params:rate_val=742.5,temp_c=-40,vdd_val=3.63",
+        "value": 3.040542,
+        "margin": 0.24054200000000003,
+        "relative_margin": 0.08590785714285716
+      },
+      "verdict": "pass",
+      "yield": null,
+      "sources": [
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "vcm_c0"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "vcm_c1"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "vcm_c2"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "3",
+      "item": 5,
+      "state": "gap",
+      "gap": "No end-to-end measurement route: total TMDS output jitter includes the PLL's contribution and the PLL is outside this repository (DR-0017); this block's own contribution is row 4. No open issue in this repository closes this row.",
+      "limits": null,
+      "unit": null,
+      "worst": null,
+      "verdict": null,
+      "yield": null,
+      "sources": [],
+      "partition": "analog"
+    },
+    {
+      "id": "4",
+      "item": 5,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "max": 0.15
+      },
+      "unit": null,
+      "worst": {
+        "corner_id": "ff/novdd/-40C/params:rate_val=742.5,temp_c=-40,vdd_val=3.63",
+        "value": 0.00133674,
+        "margin": 0.14866326,
+        "relative_margin": 0.9910884
+      },
+      "verdict": "pass",
+      "yield": null,
+      "sources": [
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "dj_ui_c0"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "dj_ui_c1"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "dj_ui_c2"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "dj_ui_cmis"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "5",
+      "item": 5,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "max": 0.2
+      },
+      "unit": null,
+      "worst": {
+        "corner_id": "ss/novdd/125C/params:rate_val=742.5,temp_c=125,vdd_val=2.97",
+        "value": 0.186804,
+        "margin": 0.013196000000000013,
+        "relative_margin": 0.06598000000000007
+      },
+      "verdict": "pass",
+      "yield": null,
+      "sources": [
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "trise_ui_c0"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "tfall_ui_c0"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "trise_ui_c1"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "tfall_ui_c1"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "trise_ui_c2"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "tfall_ui_c2"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "6",
+      "item": 5,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "min": 0.2
+      },
+      "unit": null,
+      "worst": {
+        "corner_id": "ss/novdd/125C/params:rate_val=742.5,temp_c=125,vdd_val=2.97",
+        "value": 0.8714948,
+        "margin": 0.6714948000000001,
+        "relative_margin": 3.3574740000000003
+      },
+      "verdict": "pass",
+      "yield": null,
+      "sources": [
+        {
+          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+          "measurement": "eyemask_margin_c0"
+        },
+        {
+          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+          "measurement": "eyemask_margin_c1"
+        },
+        {
+          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+          "measurement": "eyemask_margin_c2"
+        },
+        {
+          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+          "measurement": "eyemask_margin_c0"
+        },
+        {
+          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+          "measurement": "eyemask_margin_c1"
+        },
+        {
+          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+          "measurement": "eyemask_margin_c2"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "7",
+      "item": 5,
+      "state": "gap",
+      "gap": "N/A by design, not a missing number (DR-0013 section 3 row 7): the output is current-mode open-drain, intentionally not source-matched, so a transmitter-reference-plane return-loss row grades the wrong physics; no klt sim check exists or is wanted for it. Whether a row no tool can evidence is a gap or a third disposition is an operator question signoff/analog-spec.json records as undecided.",
+      "limits": null,
+      "unit": null,
+      "worst": null,
+      "verdict": null,
+      "yield": null,
+      "sources": [],
+      "partition": "analog"
+    },
+    {
+      "id": "8",
+      "item": 5,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "max": 3.63
+      },
+      "unit": null,
+      "worst": {
+        "corner_id": "ss/novdd/-40C/params:rate_val=742.5,temp_c=-40,vdd_val=2.97",
+        "value": 2.76096,
+        "margin": 0.86904,
+        "relative_margin": 0.23940495867768596
+      },
+      "verdict": "pass",
+      "yield": null,
+      "sources": [
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "vgs_sw_max"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "vgd_sw_max"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "vds_sw_max"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "vgs_tail_max"
+        },
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "vds_tail_max"
+        },
+        {
+          "file": "sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json",
+          "measurement": "vgs_mu_max"
+        },
+        {
+          "file": "sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json",
+          "measurement": "vds_mu_max"
+        },
+        {
+          "file": "sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json",
+          "measurement": "vds_mt_max"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "9",
+      "item": 5,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "min": 0.008,
+        "max": 0.012
+      },
+      "unit": null,
+      "worst": {
+        "corner_id": "ff/novdd/-40C/params:rate_val=742.5,temp_c=-40,vdd_val=3.63",
+        "value": 0.01032671,
+        "margin": 0.0016732900000000009,
+        "relative_margin": 0.1394408333333334
+      },
+      "verdict": "pass",
+      "yield": null,
+      "sources": [
+        {
+          "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+          "measurement": "itail_dc"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "10",
+      "item": 5,
+      "state": "gap",
+      "gap": "No graded bench check: the <= 2 pF pad-capacitance budget is a design-document computation (design/esd-capacitance-budget.md) over measured clamp C-V; the VDD-side pd2nw clamp C-V and the assembly's pad geometry are open under #222.",
+      "limits": null,
+      "unit": null,
+      "worst": null,
+      "verdict": null,
+      "yield": null,
+      "sources": [],
+      "partition": "analog"
+    },
+    {
+      "id": "11",
+      "item": 5,
+      "state": "gap",
+      "gap": "Accepted pre-silicon limitation (DR-0015): the gf180mcu PDK characterizes no ESD failure or breakdown behaviour, so HBM/CDM qualification cannot happen before silicon or a PDK-sourced ESD dataset exists. No open issue in this repository closes this row.",
+      "limits": null,
+      "unit": null,
+      "worst": null,
+      "verdict": null,
+      "yield": null,
+      "sources": [],
+      "partition": "analog"
+    },
+    {
+      "id": "1",
+      "item": 6,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "min": 0.4,
+        "max": 0.6
+      },
+      "unit": null,
+      "worst": null,
+      "verdict": "reported",
+      "yield": {
+        "method": "clopper-pearson",
+        "estimate": 1.0,
+        "confidence": 0.95,
+        "confidence_interval": {
+          "low": 0.9817246596448637,
+          "high": 1.0
+        },
+        "n": 200
+      },
+      "sources": [
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_tt.json",
+          "measurement": "swing_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ff.json",
+          "measurement": "swing_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ss.json",
+          "measurement": "swing_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_fs.json",
+          "measurement": "swing_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_sf.json",
+          "measurement": "swing_dc"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "2",
+      "item": 6,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "min": 2.8,
+        "max": 3.3
+      },
+      "unit": null,
+      "worst": null,
+      "verdict": "reported",
+      "yield": {
+        "method": "clopper-pearson",
+        "estimate": 1.0,
+        "confidence": 0.95,
+        "confidence_interval": {
+          "low": 0.9817246596448637,
+          "high": 1.0
+        },
+        "n": 200
+      },
+      "sources": [
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_tt.json",
+          "measurement": "vcm_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ff.json",
+          "measurement": "vcm_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ss.json",
+          "measurement": "vcm_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_fs.json",
+          "measurement": "vcm_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_sf.json",
+          "measurement": "vcm_dc"
+        }
+      ],
+      "partition": "analog"
+    },
+    {
+      "id": "9",
+      "item": 6,
+      "state": "graded",
+      "gap": null,
+      "limits": {
+        "min": 0.008,
+        "max": 0.012
+      },
+      "unit": null,
+      "worst": null,
+      "verdict": "reported",
+      "yield": {
+        "method": "clopper-pearson",
+        "estimate": 1.0,
+        "confidence": 0.95,
+        "confidence_interval": {
+          "low": 0.9817246596448637,
+          "high": 1.0
+        },
+        "n": 200
+      },
+      "sources": [
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_tt.json",
+          "measurement": "itail_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ff.json",
+          "measurement": "itail_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ss.json",
+          "measurement": "itail_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_fs.json",
+          "measurement": "itail_dc"
+        },
+        {
+          "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_sf.json",
+          "measurement": "itail_dc"
+        }
+      ],
+      "partition": "analog"
+    }
+  ],
   "tier": null,
   "t1_item_count": 22,
   "build_t1_item_count": 22,
   "t1_met_count": 18,
   "t1_not_applicable_count": 1,
   "unmet_reason_counts": {
-    "no_evidence": 3
+    "no_evidence": 1,
+    "partial_coverage": 2
   },
   "source_doc": "docs/design-evidence-tiers.md",
   "source_doc_content_hash": "sha256:6df22f04827861ce3f33e4a8753e1bcee7c78c79fdd806e2d04802efab2f05ca",
@@ -456,7 +927,9 @@
             "9"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:7db6a2d64d0ebd4fe917e0ba9d87ba3b4d8c4b55f15477c6bff104f566627521",
+          "input_verified": true
         },
         {
           "citation": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
@@ -464,7 +937,9 @@
             "6"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:e4f00199e8f623236d7f4f43e9b61b634e6554ed58efaa77e587fa2c359e7f01",
+          "input_verified": true
         },
         {
           "citation": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
@@ -472,7 +947,9 @@
             "6"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:da580b6b5f4199b7c0cb7284d103a00a70e80b1cd7abcfa618787ec1d8e03999",
+          "input_verified": true
         },
         {
           "citation": "sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json",
@@ -480,7 +957,9 @@
             "8"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:e35bf4c7290eedfd48e1ffb4741467384b178bb249ed18842ca405fbf430d9ee",
+          "input_verified": true
         }
       ],
       "detail": {
@@ -599,62 +1078,116 @@
       "citation": null,
       "citations_graded": [
         {
-          "citation": "sim/cml-driver-mismatch/yield/20261124-052148-d358846/yield_tt.json",
+          "citation": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_tt.json",
           "rows": [
             "1",
-            "2"
+            "2",
+            "9"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:f228aaee60137184edbc954d35760c33803f2f396d38dbd7d5b5500ded020da2",
+          "input_verified": true,
+          "yield_campaign": {
+            "sample_size": "sufficient",
+            "undersized_measurements": [],
+            "negative_control": "detected",
+            "measurements_without_negative_control": [],
+            "undetected_negative_controls": [],
+            "not_applicable_negative_controls": []
+          }
         },
         {
-          "citation": "sim/cml-driver-mismatch/yield/20261124-052148-d358846/yield_ff.json",
+          "citation": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ff.json",
           "rows": [
             "1",
-            "2"
+            "2",
+            "9"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:1851bcf1ede7d4c3cd7b5550b1a0bea814f3029661840e74b6384595361f4556",
+          "input_verified": true,
+          "yield_campaign": {
+            "sample_size": "sufficient",
+            "undersized_measurements": [],
+            "negative_control": "detected",
+            "measurements_without_negative_control": [],
+            "undetected_negative_controls": [],
+            "not_applicable_negative_controls": []
+          }
         },
         {
-          "citation": "sim/cml-driver-mismatch/yield/20261124-052148-d358846/yield_ss.json",
+          "citation": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ss.json",
           "rows": [
             "1",
-            "2"
+            "2",
+            "9"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:886cfe35b85f566cf4296d79b42267f700669da03fbdc0572bf48aac84929f67",
+          "input_verified": true,
+          "yield_campaign": {
+            "sample_size": "sufficient",
+            "undersized_measurements": [],
+            "negative_control": "detected",
+            "measurements_without_negative_control": [],
+            "undetected_negative_controls": [],
+            "not_applicable_negative_controls": []
+          }
         },
         {
-          "citation": "sim/cml-driver-mismatch/yield/20261124-052148-d358846/yield_fs.json",
+          "citation": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_fs.json",
           "rows": [
             "1",
-            "2"
+            "2",
+            "9"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:8855b94c15be32e91ed3335582a896e31124a670c738e9b3ed627bfbe16e8c99",
+          "input_verified": true,
+          "yield_campaign": {
+            "sample_size": "sufficient",
+            "undersized_measurements": [],
+            "negative_control": "detected",
+            "measurements_without_negative_control": [],
+            "undetected_negative_controls": [],
+            "not_applicable_negative_controls": []
+          }
         },
         {
-          "citation": "sim/cml-driver-mismatch/yield/20261124-052148-d358846/yield_sf.json",
+          "citation": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_sf.json",
           "rows": [
             "1",
-            "2"
+            "2",
+            "9"
           ],
           "status": "met",
-          "reason": null
+          "reason": null,
+          "content_hash": "sha256:3277352f9009dfc0b930879fd38607a6daa4ab8cc662709e5dbf6df15a275d3e",
+          "input_verified": true,
+          "yield_campaign": {
+            "sample_size": "sufficient",
+            "undersized_measurements": [],
+            "negative_control": "detected",
+            "measurements_without_negative_control": [],
+            "undetected_negative_controls": [],
+            "not_applicable_negative_controls": []
+          }
         }
       ],
       "detail": {
         "failed_rows": [],
         "uncovered_rows": [
+          "1",
+          "2",
           "9"
         ],
         "declared_gaps": [],
         "unratified_rows": [],
-        "row_sources": {
-          "1": "asserted",
-          "2": "asserted"
-        }
+        "row_sources": {}
       }
     },
     {
