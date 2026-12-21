@@ -15,6 +15,10 @@ selected.
 
 ### 2026-12-21
 
+- **Issue #820** (closed): Make the extracted final mux usable by both output-stage eye benches
+- **PR #824**: feat: assemble the extracted final mux and schematic driver for eye benches
+- **Issue #404** (closed): cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform
+- **PR #817**: fix: measure realmux row-5 rise/fall on a windowed probe
 - **PR #813**: docs: cite the landed pd2nw clamp C-V record on four stale surfaces
 - **Issue #800** (closed): Batch fleet cannot provision: unresolved subnets, missing launch template, and credential/S3 denials lost 20 of 45 C-V points
 - **Issue #810** (closed): Four surfaces still say the pd2nw clamp C-V is unmeasured after PR #797 committed its record

@@ -70,9 +70,13 @@
         {
           "testbench": "sim/cml-driver-eye-realmux",
           "checks": ["dj_ui_c0", "dj_ui_c1", "dj_ui_c2", "dj_ui_cmis"]
+        },
+        {
+          "testbench": "sim/cml-driver-duty-eye",
+          "checks": ["grid_dj_ui_c0", "grid_dj_ui_c1", "grid_dj_ui_c2", "grid_dj_ui_cmis"]
         }
       ],
-      "note": "Deterministic jitter only (ISI + rise/fall asymmetry); the realmux bench grades the harder mux-plus-driver contribution referenced to the ideal clock."
+      "note": "Deterministic jitter only. The realmux bench references the driven clock. The 270 Mbps duty sweep references the ideal bit grid for the provisional DR-0017 clock interface."
     },
     {
       "id": "5",
@@ -161,7 +165,7 @@
       "row": "Pad capacitance budget",
       "target": "<= 2 pF per data/clock pad",
       "ratified": true,
-      "gap": "Both clamp C-V benches apply a 50 pF sanity ceiling to cap_w444_opv. sim/esd-diode-clamp-cv also requires positive readings on all eight probes. The <= 2 pF DR-0005/0011 pad budget is evaluated in the design document using the measured values (design/esd-capacitance-budget.md section 9: a drawn 25x25 um pad plus the ratified diode_nd2ps_06v0 clamp at 0.225-0.652 pF, cell-level PASS with 67-89 % headroom). The pd2nw (VDD-side) clamp C-V added by #210 is measured at the binding corner ss_125c_2.97v (cap_pd2nw_base_padopv 64.759 fF) by sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md, carried into design/esd-capacitance-budget.md section 10.5a; that record's coverage is 25 of 45 PVT points with overall status ERROR (fleet provisioning faults, #800), so it is not a full-matrix measurement. Open legs: the complete 45/45 pd2nw C-V grid, and the block-level gf180_tmds_pad_ring_assembly does not yet use that pad geometry -- both under #222's re-run scope.",
+      "gap": "Both clamp C-V benches apply a 50 pF sanity ceiling to cap_w444_opv. sim/esd-diode-clamp-cv also requires positive readings on every probe. The <= 2 pF DR-0005/0011 pad budget is evaluated in the design document using the measured values (design/esd-capacitance-budget.md section 9: a drawn 25x25 um pad plus the ratified diode_nd2ps_06v0 clamp at 0.225-0.652 pF, cell-level PASS with 67-89 % headroom -- the VSS-side leg alone, on the stripe geometry). The pd2nw (VDD-side) clamp C-V added by #210 is measured at the binding corner ss_125c_2.97v (cap_pd2nw_base_padopv 64.759 fF) by sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md, carried into design/esd-capacitance-budget.md section 10.5a; that record's coverage is 25 of 45 PVT points (fleet provisioning faults, #800). sim/esd-diode-clamp-cv/records/20261221-183056-1363542.md (#850) supersedes it: the 45-point grid, 36 points returned and 9 refused by the fleet for capacity (batch_no_capacity), completed by the subset re-runs sim/esd-diode-clamp-cv/records/20261221-194457-1363542.md and sim/esd-diode-clamp-cv/records/20261221-195609-d1d3a61.md of exactly those points, so every probe is measured on the full grid; the same records carry both legs as folded finger arrays across the HBM-sizing window, the VDD-side leg also at the receiver rail's nominal 3.3 V (design/esd-capacitance-budget.md section 10.5b). With both legs the pad fits to 444 um of clamp per leg and does not fit at 668 um: 1.971 pF on a metal lower bound with the pad at vdd_val, 2.223 pF with the pad at 3.3 V -- filed as design finding #859. Open legs: the metal of a window-sized two-leg pad, and the block-level gf180_tmds_pad_ring_assembly does not yet use that pad geometry -- the latter under #222's re-run scope.",
       "closes_with": 222
     },
     {
