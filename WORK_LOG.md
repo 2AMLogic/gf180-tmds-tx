@@ -15,6 +15,12 @@ selected.
 
 ### 2026-12-21
 
+- **PR #793**: fix: create signoff envelope files exclusively, not check-then-write
+- **PR #790**: refactor: share one exact-once check for returned PVT grids
+- **PR #794**: docs: correct the report_points docstring on batch point grading
+- **Issue #788** (closed): Reuse exclusive creation for signoff envelope files
+- **Issue #786** (closed): Use one exact-once check for returned PVT grids
+- **Issue #791** (closed): docs: report_points docstring says a batch point marked failed can still be graded
 - **PR #792**: refactor: share cml-driver-mismatch campaign constants between drivers
 - **PR #785**: refactor: share klt corner coverage and diagnostic decoding
 - **PR #784**: refactor: share one record-id allocator across the signoff writers
