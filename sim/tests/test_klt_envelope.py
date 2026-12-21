@@ -398,6 +398,87 @@ class RequestTests(unittest.TestCase):
                 del tb.params[name]
 
 
+class AnalysisSelectionTests(unittest.TestCase):
+    """Issue #805: the envelope validates and splits its one analysis line
+    through the batch backend's parser (``batch._parse_analysis``) -- the
+    one the per-point requests and the PEX generator already use -- so the
+    accepted analysis syntax is kept in one place. Every selection is read
+    on both request paths and must agree; the selection itself, the rate-less
+    ``tran`` fallback and the ``EnvelopeError`` wording stay the envelope's
+    own."""
+
+    def test_selections_agree_with_the_batch_parser_on_both_paths(self):
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        per_rate = replace(eye, analyses_by_rate={742.5: "tran 10e-12 65e-9 0 20e-12"})
+        cases = (
+            ("default", eye, None),
+            ("no-argument analysis", replace(eye, analyses=("op",)), None),
+            ("per-rate override", per_rate, 742.5),
+            ("unmapped rate uses the default", per_rate, 270.0),
+        )
+        for label, tb, rate in cases:
+            with self.subTest(selection=label):
+                selected = tb.analyses_for_rate(rate) if rate is not None else tb.analyses
+                expected = batch_mod._parse_analysis(tb, selected)
+                self.assertEqual(klt.analysis_of(tb, rate), expected)
+        self.assertEqual(klt.analysis_of(per_rate, 742.5), ("tran", "10e-12 65e-9 0 20e-12"))
+        self.assertEqual(klt.analysis_of(per_rate, 270.0), ("tran", "10e-12 61e-9 0 20e-12"))
+        self.assertEqual(klt.analysis_of(replace(eye, analyses=("op",))), ("op", ""))
+
+    def test_multiple_analyses_are_refused_on_both_paths(self):
+        two = replace(_TB_BY_NAME["cml-driver-eye"], analyses=("op", "tran 10e-12 61e-9 0 20e-12"))
+        with self.assertRaisesRegex(batch_mod.BatchError, "supports exactly one analysis"):
+            batch_mod._parse_analysis(two, two.analyses)
+        with self.assertRaisesRegex(klt.EnvelopeError, "carries exactly one analysis") as ctx:
+            klt.analysis_of(two)
+        self.assertIn("declares 2", str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, batch_mod.BatchError)
+        self.assertNotIsInstance(ctx.exception.__cause__, klt.EnvelopeError)
+        directory = SIM_DIR / two.experiment / "envelopes"
+        for build in (
+            lambda: klt.build_request(two, "b.spice"),
+            lambda: klt.compose_body(two, directory),
+        ):
+            with self.assertRaisesRegex(klt.EnvelopeError, "carries exactly one analysis"):
+                build()
+
+    def test_rateless_fallback_supplies_a_bare_tran(self):
+        raw = "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1"
+        lone = SimpleNamespace(name="b", measure={"ui_ref": raw})
+        empty = replace(_TB_BY_NAME["cml-driver-eye"], analyses=())
+        for label, tb in (("no analyses attribute", lone), ("empty analyses tuple", empty)):
+            with self.subTest(fixture=label):
+                self.assertEqual(klt.analysis_of(tb), ("tran", ""))
+        self.assertEqual(
+            [e["spice"] for e in klt.translate_measurements(lone)],
+            [".meas tran ui_ref " + raw],
+        )
+        # the fallback is the envelope's own and rate-less only: the batch
+        # parser refuses the empty list, and so does a rate's selection
+        with self.assertRaisesRegex(batch_mod.BatchError, "supports exactly one analysis"):
+            batch_mod._parse_analysis(empty, ())
+        with self.assertRaisesRegex(klt.EnvelopeError, "declares 0"):
+            klt.analysis_of(empty, 270.0)
+
+    def test_every_line_is_read_through_the_batch_parser(self):
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        mask = _TB_BY_NAME["cml-driver-eye-mask"]
+        with mock.patch.object(klt, "_parse_analysis", wraps=batch_mod._parse_analysis) as spy:
+            self.assertEqual(klt.analysis_of(eye, 742.5), ("tran", "10e-12 61e-9 0 20e-12"))
+        spy.assert_called_once_with(eye, eye.analyses)
+        # the window exception's fixed expected / collected lines as well
+        with mock.patch.object(klt, "_parse_analysis", wraps=batch_mod._parse_analysis) as spy:
+            self.assertEqual(klt.analysis_for(mask, 742.5), ("tran", "20e-12 300e-9 0 40e-12"))
+        self.assertEqual(
+            [c.args for c in spy.call_args_list],
+            [
+                (mask, ("tran 20e-12 205e-9 0 40e-12",)),
+                (mask, ("tran 20e-12 205e-9 0 40e-12",)),
+                (mask, ("tran 20e-12 300e-9 0 40e-12",)),
+            ],
+        )
+
+
 class SharedBuilderTests(unittest.TestCase):
     """Issue #780: the envelope request comes from ``batch.build_mc_request``'s
     deterministic branch rather than a parallel dict literal, offline with a
