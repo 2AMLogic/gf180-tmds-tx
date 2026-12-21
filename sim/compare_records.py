@@ -13,7 +13,7 @@ reader cannot check, so the comparison is computed here instead: this reads
 the per-corner result tables out of two records in the same experiment
 directory and reports, per measurement, the worst absolute and relative
 delta and the corner it occurs at -- together with how many of the shared
-corners carried a number in both records, because a worst delta taken over
+corners carried a finite number in both records, because a worst delta taken over
 25 of 45 corners is a weaker statement than one taken over all 45.
 
 Records are append-only evidence -- this script only ever *reads* them, and
@@ -27,6 +27,7 @@ stdlib only (`sim/harness/README.md`: python3 >= 3.9, no venv, no packages).
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 from dataclasses import dataclass
@@ -156,7 +157,7 @@ def compare(
         for corner in common_corners:
             a = values_a[corner].get(name, nan)
             b = values_b[corner].get(name, nan)
-            if a != a or b != b:
+            if not (math.isfinite(a) and math.isfinite(b)):
                 continue
             pairs += 1
             delta = b - a
@@ -205,9 +206,9 @@ def render(
         f"- candidate `{candidate_id}` — netlist provenance: {candidate_provenance}",
         "",
         "Worst per-corner delta (candidate − baseline) over the corners both",
-        "records share. `pairs` is how many of those shared corners hold a number",
-        "for the measurement in both records, out of all shared corners; only",
-        "those pairs enter the delta.",
+        "records share. `pairs` is how many of those shared corners hold a finite",
+        "number for the measurement in both records, out of all shared corners;",
+        "only those pairs enter the delta.",
         "",
         (
             "| measurement | pairs | baseline @ worst | candidate @ worst | Δ | Δ % "

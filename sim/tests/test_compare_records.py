@@ -344,6 +344,48 @@ class CompareTests(unittest.TestCase):
             text,
         )
 
+    def test_non_finite_corner_is_not_a_pair_and_cannot_hide_a_finite_delta(self):
+        a, b = _pair(
+            self.dir,
+            "inf",
+            [
+                ("ff_-40c_3.63v", "inf", "inf", "3.05", "-inf"),
+                ("tt_27c_3.30v", "1", "2", "3.00", "3.10"),
+            ],
+        )
+        rows, unmatched, verdicts = cmp_mod.compare(a, b)
+        for name in ("swing", "vcm"):
+            row = _row(rows, name)
+            self.assertEqual((row["pairs"], row["shared"]), (1, 2), name)
+            self.assertEqual(row["abs"]["corner"], "tt_27c_3.30v", name)
+            self.assertEqual(row["rel"]["corner"], "tt_27c_3.30v", name)
+        text = cmp_mod.render(
+            rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
+        )
+        self.assertIn(
+            "| `swing` | 1/2 | 1 | 2 | 1 | 100 | `tt_27c_3.30v` | 100 @ `tt_27c_3.30v` |",
+            text,
+        )
+
+    def test_measurement_without_a_finite_pair_reports_unavailable_extrema(self):
+        a, b = _pair(
+            self.dir,
+            "nofinite",
+            [
+                ("ff_-40c_3.63v", "-inf", "0.510", "3.05", "3.05"),
+                ("ss_125c_2.97v", "1e999", "0.380", "3.06", "3.07"),
+            ],
+        )
+        rows, unmatched, verdicts = cmp_mod.compare(a, b)
+        swing = _row(rows, "swing")
+        self.assertEqual((swing["pairs"], swing["shared"]), (0, 2))
+        self.assertIsNone(swing["abs"])
+        self.assertIsNone(swing["rel"])
+        text = cmp_mod.render(
+            rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
+        )
+        self.assertIn("| `swing` | 0/2 | n/a | n/a | n/a | n/a | n/a | n/a |", text)
+
     def test_all_zero_baseline_renders_an_unavailable_relative_delta(self):
         a, b = _pair(self.dir, "flat", [("tt_27c_3.30v", "0.000", "0.050", "3.05", "3.05")])
         rows, unmatched, verdicts = cmp_mod.compare(a, b)
