@@ -443,6 +443,26 @@ class BatchBackendTests(unittest.TestCase):
                     str(caught.exception), "batch grid not fully accounted for: " + problems
                 )
 
+    def test_grid_coverage_is_the_one_exact_once_rule_for_returned_grids(self):
+        # Batch PVT and the signoff envelope both count returned ids through
+        # this helper (issue #786): mismatches come back in grid order with
+        # their entry counts, unexpected ids in arrival order keeping their
+        # repeats, and the grid-ordered results only once the grid is whole.
+        a, b, c = (p.corner_id for p in self.points)
+        ra, rb, rc = (batch_mod._failed(p, "error", "x") for p in self.points)
+        rx = batch_mod._failed(make_point(corner="ff"), "error", "x")
+        x = rx.point.corner_id
+
+        whole = batch_mod.grid_coverage([a, b, c], [rc, ra, rb])
+        self.assertEqual((whole.mismatches, whole.unexpected), ((), ()))
+        self.assertEqual([r.point.corner_id for r in whole.ordered], [a, b, c])
+        self.assertIs(whole.ordered[1], rb)
+
+        part = batch_mod.grid_coverage([a, b, c], [rb, rx, rc, rb, rx])
+        self.assertEqual(part.mismatches, ((a, 0), (b, 2)))
+        self.assertEqual(part.unexpected, (x, x))
+        self.assertEqual(part.ordered, ())
+
     def test_dry_run_prints_every_request_and_submits_nothing(self):
         text = self._dry_run_output([])
         self.assertEqual(text.count("# point "), len(_bench_grid(self.tb)))

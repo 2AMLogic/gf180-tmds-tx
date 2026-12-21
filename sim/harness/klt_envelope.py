@@ -49,7 +49,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .batch import CAPACITY_WAIT_S, BatchError, corner_values
+from .batch import CAPACITY_WAIT_S, BatchError, corner_values, grid_coverage
 from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
 from .pdk import (
     GF180_NGSPICE_DESIGN_INCLUDE,
@@ -573,16 +573,13 @@ def _report_grid(report: dict, tb: Testbench, rate: float | None) -> tuple[list[
     except (EnvelopeError, KeyError, TypeError, ValueError) as exc:
         return problems + [f"a corner entry does not map onto the bench grid: {exc}"], []
     expected = [p.corner_id for p in grid_points(tb, rate, slice_rate=rate is not None)]
-    counts = Counter(r.point.corner_id for r in results)
+    coverage = grid_coverage(expected, results)
     grid = [
-        f"point {cid}: {counts[cid]} report entries, expected exactly 1"
-        for cid in expected
-        if counts[cid] != 1
-    ] + [f"unexpected point {cid}" for cid in sorted(set(counts) - set(expected))]
+        f"point {cid}: {n} report entries, expected exactly 1" for cid, n in coverage.mismatches
+    ] + [f"unexpected point {cid}" for cid in sorted(set(coverage.unexpected))]
     if grid:
         return problems + grid, []
-    by_id = {r.point.corner_id: r for r in results}
-    ordered = [by_id[cid] for cid in expected]
+    ordered = list(coverage.ordered)
     problems += [
         f"corner {r.point.corner_id}: klt sim status not 'pass'"
         + (f" ({r.message})" if r.message else "")
