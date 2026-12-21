@@ -83,11 +83,12 @@
 *    (Sec.9.4's convention, per DR-0005's "preserve eye margin while
 *    driving data") and this leg's own worst case -- unlike the nd2ps leg,
 *    where those two are different points.
-* -- NO RECORD YET. These two branches have never been run: no
-*    diode_pd2nw_06v0 PVT record exists under ../records/, and Sec.10.5a's
-*    pd2nw junction figure is still a bound rather than a measurement.
-*    Running the grid and committing that record is issue #222; this file
-*    only adds the probes it will measure.
+* -- Record: ../records/20261221-071332-d655221.md (issue #222) measured
+*    these two branches. cap_pd2nw_base_padopv = 64.759 fF at the binding
+*    corner ss_125c_2.97v, and Sec.10.5a now carries the measured value
+*    rather than a bound. Coverage is 25 of 45 PVT points, overall status
+*    ERROR (fleet provisioning faults, issue #800), so the full-grid pd2nw
+*    C-V stays open under #222.
 *
 
 * -- "base" (20 x 2.0/1.0um fingers, A=40um^2 P=120um total) --
