@@ -89,7 +89,7 @@ committed extract-only report's netlist.
 | 2 — common mode | `cml-driver-eye_*` | `vcm_c0/c1/c2`, `vcm_avcclo/avcchi` |
 | 3 — total TMDS jitter | out of scope here | system-level (needs the PLL side); this block's contribution is row 4 |
 | 4 — this block's jitter contribution | `cml-driver-eye_*` | `dj_ui_c0/c1/c2/cmis` — raw `ui_ref`/`spa_*`/`spb_*` TRIG/TARG cards emitted first, then one `.meas … PARAM='…'` per load reading those named results (the fixture-verified dependency pattern) |
-| 5 — 10–90 % rise/fall | `cml-driver-eye_*` | `trise_c0…cmis`, `tfall_c0…cmis` (grading: #372) |
+| 5 — 10–90 % rise/fall | `cml-driver-eye_*` | `trise_c0…c2`, `tfall_c0…c2` — level-relative (#827): ordered `expr` results from the bench's `transitions` block (levels `lv_*`, thresholds `v10_*`/`v90_*`, crossings `t10_*`/`t90_*`), graded as `trise_ui_*`/`tfall_ui_*` = time / `ui_tr`. The fixed ±0.4 V interval on the same edges is carried as raw cards `trise_fix_*`/`tfall_fix_*` (grading: #372) |
 | 6 — passing-eye criterion | `cml-driver-eye-mask_*` | per load: 8 `height_<load>_<bin>` expressions, then `eyeh_max_<load>`, then `eyemask_margin_<load>` — ordered `expr` results resolved by name, dependencies preserved from the bench manifest |
 | 7 — output impedance / return loss | N/A by design | DR-0013 records the row N/A (current-mode open-drain); `ro_leg` is still carried by the eye requests as an informative measurement |
 | 8 — device voltage stress | `cml-driver-eye_*` | `vgs_sw_max`, `vgd_sw_max`, `vds_sw_max`, `vgs_tail_max`, `vds_tail_max`; the three tail-node probes rewritten through the wrapper (see above), all five resolve on both legs |
