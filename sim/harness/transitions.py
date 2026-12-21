@@ -27,6 +27,13 @@ For every signal tag ``X`` the block expands, in this order, to:
 ``lv_<level>_X``
     The settled level: the signal's time-weighted mean while that level's
     gate is high.
+``lvspan_X``
+    Level integrity: the widest range the signal covers inside any one of
+    its level windows (its maximum minus its minimum there). A level read
+    while the signal is still moving is short of the level the edge is
+    heading for, which pulls both thresholds in and makes a slow edge read
+    faster than it is; this is the amount it was still moving by. Bound it
+    in ``checks``.
 ``v10_<edge>_X`` / ``v90_<edge>_X``
     The thresholds, ``from + 0.1*(to - from)`` and ``from + 0.9*(to - from)``
     over the edge's two levels.
@@ -103,6 +110,15 @@ def _level(signal: str, gate: str) -> str:
     mask = _mask(gate)
     last = "[length(time)-1]"
     return f"integ({signal}*{mask}){last}/integ({mask}){last}"
+
+
+def _span(signal: str, gate: str, level: str) -> str:
+    """How far the signal ranges while the gate is high: its largest
+    excursion above ``level`` minus its largest below. ``level`` is the mean
+    over the same window, so it lies between the two and a sample outside
+    the mask, which contributes ``0`` to both, is never the one selected."""
+    deviation = f"({signal}-{level})*{_mask(gate)}"
+    return f"(vecmax({deviation})-vecmin({deviation}))"
 
 
 def _bracket(signal: str, gate: str, threshold: str, edge: str) -> tuple[str, str]:
@@ -230,6 +246,12 @@ def expand(block: object, where: str) -> dict[str, str]:
     for tag, signal in signals.items():
         for level, gate in levels.items():
             emit(f"lv_{level}_{tag}", _level(signal, gate))
+        emit(
+            f"lvspan_{tag}",
+            _fold_max(
+                [_span(signal, gate, f"m_lv_{level}_{tag}") for level, gate in levels.items()]
+            ),
+        )
         gaps: list[str] = []
         for edge in declared:
             spec = edges[edge]

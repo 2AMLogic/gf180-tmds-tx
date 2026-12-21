@@ -181,9 +181,11 @@ vwinc winc 0 PWL(0 0
 *
 *   glv10/glv11/glv12 -- 0.72..0.85 UI into bits 10, 11 and 12. The level of
 *       a bit is the mean of vd_c* over this window: late enough that the
-*       edge into the bit has settled (the slowest copy, 2 pF at
-*       ss/125 C/2.97 V and 742.5 Mbps, moves under 0.5 mV across it) and
-*       closed 0.15 UI before the next edge starts.
+*       edge into the bit has settled and closed 0.15 UI before the next
+*       edge starts. How far each copy still moves inside its windows is
+*       itself reported (m_lvspan_c*) and bounded at 1 mV in tb.json, so
+*       a level taken on an unsettled output fails instead of shortening
+*       the swing the thresholds are fractions of.
 *   gfall -- bit 10.5 .. 11.5: holds the bit-11 fall and no other edge.
 *   grise -- bit 11.5 .. 12.5: holds the bit-12 rise and no other edge.
 *

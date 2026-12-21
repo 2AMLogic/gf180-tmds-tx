@@ -221,6 +221,18 @@
       "max": 2.100e-11,
       "description": "Measurement-integrity check, not a design claim: the widest gap between the two samples that bracket any of the reference's two zero crossings. Each crossing is interpolated between the last sample before its threshold and the first at or after it inside the edge window, and those are adjacent solver samples exactly when the gap is positive and no wider than the transient's 20 ps maximum step (the bound carries 5 % for rounding). A threshold the window never reaches, or one the signal re-crosses, puts the value above the bound (a non-positive gap is reported with one second added), so a crossing that was not a single clean edge fails here instead of producing a plausible time."
     },
+    "lvspan_c0": {
+      "max": 1.000e-03,
+      "description": "Measurement-integrity check, not a design claim: the widest range vd_c0 covers inside any one of its three level windows (0.72-0.85 UI of bits 10, 11 and 12), maximum minus minimum. The row-5 thresholds are fractions of the swing between those levels, so a level read while the output is still moving would sit short of the level the edge is heading for, pull both thresholds in and make a slow edge read faster than it is. 1 mV is about 0.1 % of the swing a graded edge makes (0.94-1.03 V across this grid); an output that has not settled by 0.72 UI fails here instead of passing row 5 on a shortened swing."
+    },
+    "lvspan_c1": {
+      "max": 1.000e-03,
+      "description": "Measurement-integrity check, not a design claim: the widest range vd_c1 covers inside any one of its three level windows (0.72-0.85 UI of bits 10, 11 and 12), maximum minus minimum. The row-5 thresholds are fractions of the swing between those levels, so a level read while the output is still moving would sit short of the level the edge is heading for, pull both thresholds in and make a slow edge read faster than it is. 1 mV is about 0.1 % of the swing a graded edge makes (0.94-1.03 V across this grid); an output that has not settled by 0.72 UI fails here instead of passing row 5 on a shortened swing."
+    },
+    "lvspan_c2": {
+      "max": 1.000e-03,
+      "description": "Measurement-integrity check, not a design claim: the widest range vd_c2 covers inside any one of its three level windows (0.72-0.85 UI of bits 10, 11 and 12), maximum minus minimum. The row-5 thresholds are fractions of the swing between those levels, so a level read while the output is still moving would sit short of the level the edge is heading for, pull both thresholds in and make a slow edge read faster than it is. 1 mV is about 0.1 % of the swing a graded edge makes (0.94-1.03 V across this grid); an output that has not settled by 0.72 UI fails here instead of passing row 5 on a shortened swing."
+    },
     "ui_tr": {
       "min_spread_pct": 50.0,
       "description": "Harness-integrity check, not a design claim: the UI the row-5 ratios are normalised by -- the interval between the reference's zero crossings inside the fall and rise windows -- must differ by more than 50 % across the grid, which it can only do if rate_val reached the stimulus and the window gates alike."
