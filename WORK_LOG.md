@@ -15,6 +15,16 @@ selected.
 
 ### 2026-12-21
 
+- **PR #808**: refactor: pin yield signoff requests to one shared offline Pdk
+- **PR #806**: refactor: parse envelope analyses through the batch parser
+- **PR #803**: fix: record klt's JSON error message for a failed batch sim submit
+- **PR #801**: refactor: share cml-driver-mismatch seed schedule and DC probes
+- **PR #783**: refactor: build signoff envelopes through the shared klt sim builder
+- **Issue #805** (closed): Reuse single-analysis parser in whole-grid envelopes
+- **Issue #804** (closed): Generate yield signoff requests without discovering a local PDK
+- **Issue #799** (closed): sim/harness: a failed klt sim records `no JSON report: }` instead of the real error
+- **Issue #798** (closed): Share mismatch sweep seed and DC probe definitions
+- **Issue #780** (closed): Reuse the deterministic request builder in whole-grid signoff envelopes
 - **PR #793**: fix: create signoff envelope files exclusively, not check-then-write
 - **PR #790**: refactor: share one exact-once check for returned PVT grids
 - **PR #794**: docs: correct the report_points docstring on batch point grading
