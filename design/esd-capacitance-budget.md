@@ -1204,36 +1204,33 @@ fleet run and the two added branches perturb nothing already measured. The
 earlier bound — "about 144.6 fF (`OUTP`) / 126.3 fF (`OUTN`) *if* the pd2nw
 junction equalled the nd2ps one" — is retired: at 0 V junction bias the pd2nw
 junction is 64.76 fF, 1.44× the reverse-biased nd2ps leg at the same geometry
-and corner, so the totals are 164.3 fF / 146.1 fF, 14 % above that bound and
-still ~92 % inside DR-0005's budget. The budget is met with the second leg in
-circuit, not relaxed. Once the fleet repairs in #800 pass a single-point probe,
+and corner. The measured totals exceed those estimates by 13.6 % for `OUTP`
+and 15.6 % for `OUTN`, with 92–93 % headroom against DR-0005's budget.
+Once the fleet repairs in #800 pass a single-point probe,
 a complete 45/45 re-run can supersede this record. The 20 missing measurements
 cannot raise the binding figure, which is already the maximum over temperature
 of the slowest diode section at zero junction bias.
 
-**Not re-measured: the post-clamp eye.** The companion `sim/cml-driver-eye`
-re-run against this DUT (issue #222's first half) has no record yet, and the
-reason is a property of the netlist rather than of the fleet. With the
-regenerated DUT the transient aborts at the first switching edge after the
-nine-bit run (9.0 UI: 12.16 ns at 742.5 Mbps, 33.37 ns at 270 Mbps) with
-`timestep too small … trouble with node "v.xzb.vvdd_rail#branch"` — on four
-fleet points across two rates and three supplies, and on a local single-corner
-probe. Two controlled single-point probes isolate it: removing the extractor's
-`.GLOBAL vsubs` line changes neither the abort time nor the reported node, so
-the shared substrate return is **not** the cause (its effect on eye metrics
-stays unmeasured until a converged pair exists); adding `.options method=gear`
-converges (job `klt-sim-07b8b3fa5115`, 66 s, 52 of 52 measurements, `swing_c0`
-0.5059 V, `vcm_c0` 3.0467 V). The wrapper's ideal `vvdd_rail` source — the one
-ideal element #210 added inside the instance, feeding `CVDD` and the pd2nw
-cathode star — is the seat: trapezoidal integration rings on an ideal-source /
-capacitor loop, and gear damps it. The fix is not landed here because its
-placement is a scope decision: `method=gear` in the testbench manifest also
-stales the T1 signoff envelope cited from it, and makes any new post-layout
-record non-like-for-like with the five trapezoidal pre-#210 records. Until it
-is landed, every eye record against this assembly
-(`sim/cml-driver-eye/records/20260905-*`) describes the VDD-less DUT, and
-the interconnect-only delta above is the whole of what this section can say
-about the eye.
+**Post-clamp eye probes.** Four trapezoidal `sim/cml-driver-eye` fleet probes
+aborted near the first switching edge after the nine-bit run, across two rates
+(270 and 742.5 Mbps) and two supplies (2.97 and 3.30 V). All four reported
+`timestep too small … trouble with node "v.xzb.vvdd_rail#branch"`. Three used
+the committed DUT. The fourth ran at `tt_27c_3.30v_742p5mbps` with
+`.GLOBAL vsubs` removed. Separately, the local probe at that nominal point
+reached its 300 s timeout. Comparing abort times requires a matched nominal
+trapezoidal fleet run with `.GLOBAL vsubs` present.
+The declaration's effect on convergence and eye metrics remains open.
+
+At the nominal point, the committed DUT with `.options method=gear` completed
+all 52 measurements with the ideal rail still present (job
+`klt-sim-07b8b3fa5115`, 66 s). Ringing involving the ideal `vvdd_rail` source
+and `CVDD` under trapezoidal integration remains a hypothesis. The committed
+eye records for this assembly (`sim/cml-driver-eye/records/20260905-*`) use
+the pre-#210 VDD-less DUT and trapezoidal integration. Setting `method=gear`
+in the testbench manifest would stale its cited T1 envelope and change the
+solver for the comparison.
+The convergence remedy and matched post-clamp comparison are tracked in
+[#796](https://github.com/2AMLogic/gf180-tmds-tx/issues/796).
 
 Artifacts: `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json`;
 junction capacitance `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`
