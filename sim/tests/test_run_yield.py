@@ -24,6 +24,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -35,7 +36,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
+from _harness_fixtures import FROZEN_UTC, fake_pdk, frozen_clock, init_git_repo  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 
@@ -83,26 +84,63 @@ def _yield_report(**overrides) -> dict:
 
 
 class RunMcParityTests(unittest.TestCase):
-    """The campaign re-expresses ``run_mc.py``'s deck; its constants must
-    not drift from the record-producing driver's."""
+    """The campaign re-expresses ``run_mc.py``'s deck. Both drivers build
+    from the one ``campaign.py`` definition (issue #789); these checks
+    catch a driver that shadows a shared constant with a local copy."""
 
-    def test_deck_constants_match_run_mc(self):
+    def _run_mc(self):
         path = SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
         spec = importlib.util.spec_from_file_location("run_mc_for_run_yield", path)
         run_mc = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = run_mc
         spec.loader.exec_module(run_mc)
+        return run_mc
+
+    def test_deck_constants_match_run_mc(self):
+        run_mc = self._run_mc()
         self.assertEqual(run_yield.TEMP_C, run_mc.TEMP_C)
-        self.assertEqual(run_yield.VDD_V, run_mc.VDD_V)
-        self.assertEqual((run_yield.PAR_PAIR, run_yield.PAR_TAIL, run_yield.PAR_MIRROR), (run_mc.PAR_PAIR_NOMINAL, run_mc.PAR_TAIL_NOMINAL, run_mc.PAR_MIRROR_NOMINAL))
+        self.assertEqual(
+            (run_yield.PAR_PAIR_NOMINAL, run_yield.PAR_TAIL_NOMINAL, run_yield.PAR_MIRROR_NOMINAL),
+            (run_mc.PAR_PAIR_NOMINAL, run_mc.PAR_TAIL_NOMINAL, run_mc.PAR_MIRROR_NOMINAL),
+        )
         self.assertEqual(run_yield.NEG_CTRL_PAR_TAIL, run_mc.NEG_CTRL_PAR_TAIL)
         self.assertEqual(run_yield.NGSPICE_INIT, run_mc.NGSPICE_INIT)
+        self.assertEqual(run_yield.BASE_SEED, run_mc.BASE_SEED)
         self.assertEqual(run_yield.PROCESS_CORNERS, [CORNERS[name] for name in CORNER_SETS["mos"]])
         self.assertEqual(run_yield.MEASUREMENTS[0]["expr"], run_mc.MEASUREMENTS[0]["expr"])
         self.assertEqual(run_yield.MEASUREMENTS[1]["expr"], run_mc.MEASUREMENTS[1]["expr"])
         # run_mc.py numbers corner k's first sample base_seed + k*1000 + 1
         # (its default base seed is 20260814, the seed its records cite)
         self.assertEqual(run_yield._seed(2, False), 20260814 + 2 * 1000 + 1)
+
+    def test_both_decks_carry_the_same_param_block(self):
+        """``write_body`` and ``compose_body`` render the same ``.param``
+        lines, and ``run_mc.py`` keeps the switch after the PDK design
+        include it overrides (``design.ngspice`` defaults
+        ``sw_stat_mismatch`` to 0)."""
+        run_mc = self._run_mc()
+        pdk = fake_pdk()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mc.body.spice"
+            run_mc.write_body(
+                pdk, path, sw_stat_mismatch=1, par_pair=run_mc.PAR_PAIR_NOMINAL,
+                par_tail=run_mc.PAR_TAIL_NOMINAL, par_mirror=run_mc.PAR_MIRROR_NOMINAL,
+            )
+            written = path.read_text()
+        composed = run_yield.compose_body(
+            sw_stat_mismatch=1, par_tail=run_yield.PAR_TAIL_NOMINAL,
+            dut_rel="dut.spice", fragment_rel="fragment.spice",
+        )
+        params = [
+            ".param vdd_val=3.3", ".param par_pair_val=64", ".param par_tail_val=200",
+            ".param par_mirror_val=10", ".param sw_stat_mismatch=1",
+        ]
+        self.assertEqual([line for line in written.splitlines() if line.startswith(".param")], params)
+        self.assertEqual([line for line in composed.splitlines() if line.startswith(".param")], params)
+        lines = written.splitlines()
+        self.assertLess(
+            lines.index(f'.include "{pdk.design_include}"'), lines.index(".param sw_stat_mismatch=1")
+        )
 
 
 class SeedTests(unittest.TestCase):
@@ -173,7 +211,7 @@ class CampaignFileTests(unittest.TestCase):
         def sans(body, *prefixes):
             return [line for line in body.splitlines() if not line.startswith(prefixes)]
 
-        self.assertIn(f".param par_tail_val={run_yield.PAR_TAIL}\n", mc)
+        self.assertIn(f".param par_tail_val={run_yield.PAR_TAIL_NOMINAL}\n", mc)
         self.assertIn(f".param par_tail_val={run_yield.NEG_CTRL_PAR_TAIL}\n", control)
         self.assertIn(".param sw_stat_mismatch=1\n", mc)
         self.assertIn(".param sw_stat_mismatch=0\n", nominal)

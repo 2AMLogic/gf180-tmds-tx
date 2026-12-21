@@ -12,7 +12,8 @@
 ``sample_size.verdict`` is ``insufficient`` or whose declared negative
 control did not show the seeded degradation. This driver turns the
 ``sim/cml-driver-mismatch`` campaign (``run_mc.py``'s DUT, fragment, switch
-and seeds -- unchanged) into that evidence:
+and seeds -- unchanged; the deck constants are ``campaign.py``'s, which
+``run_mc.py`` builds from too) into that evidence:
 
 - **Per process corner, never pooled.** Each corner gets its own Monte
   Carlo request, its own negative-control request and therefore its own
@@ -62,7 +63,19 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from campaign import (  # noqa: E402
+    BASE_SEED,
+    NEG_CTRL_PAR_TAIL,
+    NGSPICE_INIT,
+    PAR_MIRROR_NOMINAL,
+    PAR_PAIR_NOMINAL,
+    PAR_TAIL_NOMINAL,
+    TEMP_C,
+    param_lines,
+    switch_param,
+)
 from harness import batch  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 from harness.klt_envelope import MODELS_PARAM_FILE  # noqa: E402
@@ -76,19 +89,9 @@ PROCESS_CORNERS = [CORNERS[name] for name in CORNER_SETS["mos"]]
 #: Samples per corner, nominal and control alike. 183 is the zero-failure
 #: 95 % Clopper-Pearson requirement for a +/-1 % half-width; 200 clears it.
 DEFAULT_N = 200
-BASE_SEED = 20260814
 #: The control's seeds sit a fixed offset from the nominal campaign's so the
 #: two draws are independent (klt yield.md, "Negative control").
 CONTROL_SEED_OFFSET = 500_000
-NEG_CTRL_PAR_TAIL = 1e-4
-TEMP_C = 27.0
-VDD_V = 3.30
-PAR_PAIR, PAR_TAIL, PAR_MIRROR = 64, 200, 10
-
-#: gf180mcu's vendor deck is HSPICE-style; run_mc.py requests the same
-#: compatibility mode, so this campaign's decks differ from its by content
-#: only where this driver says so.
-NGSPICE_INIT = ("set ngbehavior=hsa",)
 #: An ``.op`` unit takes well under a second; 15 s keeps a 200-sample request
 #: inside the fleet's whole-job ceiling as one job (200 x 15 s + 120 s).
 TIMEOUT_S = 15
@@ -127,20 +130,18 @@ def _seed(index: int, control: bool) -> int:
 
 
 def compose_body(*, sw_stat_mismatch: int, par_tail: float, dut_rel: str, fragment_rel: str) -> str:
-    """One circuit body: the mismatch switch and Pelgrom-area parameters, then
-    the mismatch DUT and the static-steering fragment. The model sections,
-    the PDK design include (``models.param_file``), ``.temp``, ``.options
-    seed`` and the ``.op`` analysis are request fields ``klt sim`` writes."""
+    """One circuit body: the campaign's ``.param`` block (``campaign.py``,
+    shared with ``run_mc.py``) and the mismatch switch, then the mismatch
+    DUT and the static-steering fragment. The model sections, the PDK
+    design include (``models.param_file``), ``.temp``, ``.options seed``
+    and the ``.op`` analysis are request fields ``klt sim`` writes."""
     return "\n".join(
         [
             "* cml-driver-mismatch -- klt yield campaign body (T1 item 6, run_yield.py)",
             f"* sw_stat_mismatch={sw_stat_mismatch} par_tail_val={par_tail!r}"
-            f" par_pair_val={PAR_PAIR!r} par_mirror_val={PAR_MIRROR!r}",
-            f".param vdd_val={VDD_V!r}",
-            f".param par_pair_val={PAR_PAIR!r}",
-            f".param par_tail_val={par_tail!r}",
-            f".param par_mirror_val={PAR_MIRROR!r}",
-            f".param sw_stat_mismatch={sw_stat_mismatch}",
+            f" par_pair_val={PAR_PAIR_NOMINAL!r} par_mirror_val={PAR_MIRROR_NOMINAL!r}",
+            *param_lines(par_pair=PAR_PAIR_NOMINAL, par_tail=par_tail, par_mirror=PAR_MIRROR_NOMINAL),
+            switch_param(sw_stat_mismatch),
             f'.include "{dut_rel}"',
             f'.include "{fragment_rel}"',
             "",
@@ -169,9 +170,9 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
     dut_rel = os.path.relpath(root / "testbench" / "cml_driver_dut_mismatch.spice", directory).replace(os.sep, "/")
     fragment_rel = os.path.relpath(root / "testbench" / "cml_driver_mismatch.spice", directory).replace(os.sep, "/")
     bodies = {
-        "mc": compose_body(sw_stat_mismatch=1, par_tail=PAR_TAIL, dut_rel=dut_rel, fragment_rel=fragment_rel),
+        "mc": compose_body(sw_stat_mismatch=1, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel),
         "negctl": compose_body(sw_stat_mismatch=1, par_tail=NEG_CTRL_PAR_TAIL, dut_rel=dut_rel, fragment_rel=fragment_rel),
-        "nominal": compose_body(sw_stat_mismatch=0, par_tail=PAR_TAIL, dut_rel=dut_rel, fragment_rel=fragment_rel),
+        "nominal": compose_body(sw_stat_mismatch=0, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel),
     }
     requests = [
         (f"mc_{corner.name}", "mc", [corner], n, _seed(k, control=False), 1)
