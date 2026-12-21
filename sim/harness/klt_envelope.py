@@ -151,32 +151,6 @@ def measurement_refs(expr: str) -> set[str]:
     return set(_M_REF_RE.findall(expr))
 
 
-def _node_re(node: str) -> re.Pattern[str]:
-    """Match ``node`` as a complete SPICE node name: case-insensitive (SPICE
-    node names are), and not embedded in a longer hierarchical name -- so
-    ``xvhi.tail`` matches ``XVHI.TAIL`` but not ``xxvhi.tail`` (a separate
-    instance's probe) or ``xvhi.tail2``."""
-    return re.compile(rf"(?<![\w.]){re.escape(node)}(?![\w.])", re.IGNORECASE)
-
-
-def rewrite_expr(expr: str, node_rewrites: tuple[tuple[str, str], ...] = ()) -> str:
-    """One harness ``measure`` expression -> a ``klt sim`` expression.
-
-    Two mechanical translations, both dictated by how ``klt sim`` evaluates
-    measurements (the fixture results recorded on klayout-tools#371):
-
-    - ``m_<name>`` -> ``<name>``: the harness prefixes every measurement
-      vector with ``m_``; a ``klt sim`` measurement is declared under its
-      bare name, and both a later ``.meas ... PARAM`` card and a later
-      ``expr`` reference results by that bare name (``m_<name>`` errors as
-      an unknown vector);
-    - the caller's node rewrites, e.g. through a DUT wrapper hierarchy.
-    """
-    for old, new in node_rewrites:
-        expr = _node_re(old).sub(new, expr)
-    return _M_REF_RE.sub(r"\1", expr)
-
-
 def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = ()) -> list[dict]:
     """The bench's ``measure`` map as an ordered ``klt sim`` measurements list.
 
@@ -212,7 +186,30 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
     rewrites.
     """
     kind, _args = analysis_of(tb)
-    patterns = tuple((_node_re(old), old, new) for old, new in node_rewrites)
+
+    # The caller's node rewrites, compiled once per translation: the one
+    # ordered set both substitution (:func:`rewrite`) and the residual
+    # assertion at the end read. Each pattern matches ``old`` as a complete
+    # SPICE node name -- case-insensitive (SPICE node names are), and not
+    # embedded in a longer hierarchical name -- so ``xvhi.tail`` matches
+    # ``XVHI.TAIL`` but not ``xxvhi.tail`` (a separate instance's probe) or
+    # ``xvhi.tail2``.
+    patterns = tuple(
+        (re.compile(rf"(?<![\w.]){re.escape(old)}(?![\w.])", re.IGNORECASE), old, new)
+        for old, new in node_rewrites
+    )
+
+    def rewrite(expr: str) -> str:
+        """One harness ``measure`` expression -> a ``klt sim`` expression:
+        the node rewrites in table order, then ``m_<name>`` -> ``<name>``.
+        The harness prefixes every measurement vector with ``m_``; a ``klt
+        sim`` measurement is declared under its bare name, and both a later
+        ``.meas ... PARAM`` card and a later ``expr`` reference results by
+        that bare name (``m_<name>`` errors as an unknown vector) -- the
+        fixture results recorded on klayout-tools#371."""
+        for pattern, _old, new in patterns:
+            expr = pattern.sub(new, expr)
+        return _M_REF_RE.sub(r"\1", expr)
 
     raw: dict[str, str] = {}
     exprs: dict[str, str] = {}
@@ -239,7 +236,7 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw.keys():
-            param_form[name] = rewrite_expr(exprs[name], node_rewrites)
+            param_form[name] = rewrite(exprs[name])
     for name, rewritten in param_form.items():
         entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
         del exprs[name]
@@ -283,7 +280,7 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
             )
         deferred = waiting
     for name in ordered:
-        entries.append({"name": name, "expr": rewrite_expr(exprs[name], node_rewrites)})
+        entries.append({"name": name, "expr": rewrite(exprs[name])})
 
     # A node rewrite must hold for every emitted form that can carry a node
     # reference, not only expr entries: raw cards are emitted verbatim, so a

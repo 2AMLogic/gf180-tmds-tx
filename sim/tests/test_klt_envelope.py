@@ -225,6 +225,25 @@ class TranslationFormTests(unittest.TestCase):
             ".meas tran m PARAM='ui_ref*v(x.y.tail)'",
         )
 
+    def test_node_rewrites_apply_in_table_order(self):
+        # Sequential substitution: each rule sees the previous rule's
+        # output, so a rule whose replacement a later rule matches is
+        # chained. The one prepared pattern set keeps the table's order for
+        # substitution and the residual assertion alike: reversed, the
+        # later rule's leftover is caught here.
+        tb = SimpleNamespace(name="b", measure={"m": "vecmax(v(tail))"})
+        self.assertEqual(
+            klt.translate_measurements(
+                tb, node_rewrites=(("tail", "x.tail"), ("x.tail", "y.tail"))
+            )[0]["expr"],
+            "vecmax(v(y.tail))",
+        )
+        with self.assertRaises(klt.EnvelopeError) as ctx:
+            klt.translate_measurements(
+                tb, node_rewrites=(("x.tail", "y.tail"), ("tail", "x.tail"))
+            )
+        self.assertIn("node rewrite for 'x.tail' incomplete", str(ctx.exception))
+
     def test_mixed_dependency_refused(self):
         tb = SimpleNamespace(name="b", measure={"ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1", "h": "vecmin(v(o))", "bad": "m_ui_ref*m_h"})
         with self.assertRaises(klt.EnvelopeError) as ctx:
