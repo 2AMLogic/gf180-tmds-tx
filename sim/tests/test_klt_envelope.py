@@ -4,8 +4,10 @@
 
 Pins ``harness.klt_envelope`` and ``sim/run_envelope.py`` (issue #229): how a
 bench manifest's ``measure``/``checks`` become ``klt sim`` measurements with
-limits and ``spec_row`` tags, the corners axis, the per-rate transient
-window, and what ``grid_problems`` accepts as a passing whole-grid report
+limits and ``spec_row`` tags, the corners axis -- resolved through the shared
+``corners.resolve_grid``, so an envelope grades the grid the corner runner
+runs (issue #769) -- the per-rate transient window, and what
+``grid_problems`` accepts as a passing whole-grid report
 (synthetic reports shaped like ``klt sim``'s). The last class turns the
 committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
@@ -16,9 +18,11 @@ breaks the build until a fresh envelope is minted and cited.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import sys
 import unittest
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,7 +34,7 @@ if str(SIM_DIR) not in sys.path:
     sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope as klt  # noqa: E402
-from harness.corners import CORNERS  # noqa: E402
+from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
 BENCHES = (
@@ -39,6 +43,9 @@ BENCHES = (
     "cml-driver-eye-realmux",
     "tmds-final-mux-eye",
 )
+#: Every checked-in manifest; the shared-grid tests compare the envelope
+#: against ``resolve_grid`` over all of them, the rateless ones included.
+ALL_BENCHES = BENCHES + ("esd-clamp-cv", "esd-diode-clamp-cv", "smoke-cml-pair")
 
 
 def _load_run_envelope():
@@ -106,7 +113,46 @@ def _synthetic_report(tb, rate=None, *, slice_rate=False, status="pass", value_o
     }
 
 
-_TB_BY_NAME = {slug: load_tb(SIM_DIR / slug) for slug in BENCHES}
+def _grid_axes(grid):
+    """A resolved grid as the request's ``corners`` block serializes it:
+    process bundles and temperatures in axis order, and the (supply, rate)
+    points zipped supply-outer, rate-inner."""
+    rates = grid.rates_mbps if grid.rates_mbps is not None else [None]
+    return (
+        [{"name": c.name, "sections": list(c.sections)} for c in grid.corners],
+        list(grid.temperatures_c),
+        list(itertools.product(grid.supplies, rates)),
+    )
+
+
+def _block_axes(block):
+    """``_grid_axes``'s triple, read back off a request's ``corners`` block."""
+    params = block["params"]
+    rates = params.get("rate_val", [None] * len(params["vdd_val"]))
+    return (
+        block["process"],
+        list(block["temperature_c"]),
+        list(zip(params["vdd_val"], rates)),
+    )
+
+
+def _grid_variations(tb):
+    """``(label, bench)`` pairs spanning the resolver's axis handling: the
+    manifest as declared, every axis reordered, a zero supply tolerance (one
+    rail), and rails that coincide after rounding."""
+    yield "declared", tb
+    yield "reordered", replace(
+        tb,
+        corners=("sf", "tt", "mos"),
+        temperatures_c=tuple(reversed(tb.temperatures_c)),
+        rates_mbps=tuple(reversed(tb.rates_mbps)),
+    )
+    yield "zero tolerance", replace(tb, supply_tolerance=0.0)
+    yield "coinciding rails", replace(tb, supply_tolerance=1e-7)
+
+
+_ALL_TB_BY_NAME = {slug: load_tb(SIM_DIR / slug) for slug in ALL_BENCHES}
+_TB_BY_NAME = {slug: _ALL_TB_BY_NAME[slug] for slug in BENCHES}
 
 
 class TagAndLimitTests(unittest.TestCase):
@@ -295,6 +341,92 @@ class BodyTests(unittest.TestCase):
         slow = klt.compose_body(_TB_BY_NAME["cml-driver-eye-mask"], (SIM_DIR / "cml-driver-eye-mask" / "envelopes").resolve(), 270.0, slice_rate=True)
         self.assertIn(".param rate_val=270.0", slow)
         self.assertNotIn("TRANSIENT_WINDOWS override", slow)
+
+
+class SharedGridTests(unittest.TestCase):
+    """The envelope resolves its grid through ``corners.resolve_grid`` -- the
+    one resolver the corner runner and the Spot campaigns use -- so a
+    request, its body and the report coverage check cannot agree on a grid
+    the corner run does not."""
+
+    def test_points_and_request_axes_match_the_shared_resolver(self):
+        for slug, tb in _ALL_TB_BY_NAME.items():
+            for label, bench in _grid_variations(tb):
+                for rate, slice_rate in [(None, False)] + [(r, True) for r in bench.rates_mbps]:
+                    with self.subTest(slug=slug, variation=label, rate=rate):
+                        grid = resolve_grid(bench, rates_mbps=[rate] if slice_rate else None)
+                        self.assertEqual(
+                            klt.grid_points(bench, rate, slice_rate=slice_rate),
+                            list(grid.points),
+                        )
+                        block = klt.corners_block(bench, rate, slice_rate=slice_rate)
+                        self.assertEqual(_block_axes(block), _grid_axes(grid))
+                        # the axes the request declares, crossed, are exactly
+                        # the resolved points
+                        process, temperatures, rows = _block_axes(block)
+                        described = Counter(
+                            (corner["name"], temp, vdd, mbps)
+                            for corner in process
+                            for temp in temperatures
+                            for vdd, mbps in rows
+                        )
+                        self.assertEqual(
+                            described,
+                            Counter(
+                                (p.corner.name, p.temp_c, p.vdd, p.rate_mbps)
+                                for p in grid.points
+                            ),
+                        )
+
+    def test_every_envelope_path_resolves_through_the_shared_resolver(self):
+        tb = _TB_BY_NAME["cml-driver-eye-mask"]
+        directory = (SIM_DIR / tb.experiment / "envelopes").resolve()
+        with mock.patch.object(klt, "resolve_grid", wraps=klt.resolve_grid) as resolve:
+            klt.grid_points(tb, 742.5, slice_rate=True)
+            klt.corners_block(tb)
+            klt.compose_body(tb, directory, 270.0, slice_rate=True)
+        self.assertEqual(
+            [(call.args[0], call.kwargs) for call in resolve.call_args_list],
+            [
+                (tb, {"rates_mbps": [742.5]}),
+                (tb, {"rates_mbps": None}),
+                (tb, {"rates_mbps": [270.0]}),
+            ],
+        )
+
+    def test_slice_rate_must_be_a_declared_rate(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        for build in (klt.grid_points, klt.corners_block):
+            with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
+                build(tb, 600.0, slice_rate=True)
+        rateless = _ALL_TB_BY_NAME["esd-clamp-cv"]
+        self.assertEqual(_block_axes(klt.corners_block(rateless)), _grid_axes(resolve_grid(rateless)))
+        for build in (klt.grid_points, klt.corners_block):
+            with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
+                build(rateless, 742.5, slice_rate=True)
+
+    def test_body_defaults_and_grid_header_come_from_the_resolved_grid(self):
+        rateless = replace(_ALL_TB_BY_NAME["esd-clamp-cv"], dut=_ALL_TB_BY_NAME["esd-clamp-cv"].netlist)
+        benches = [(slug, tb) for slug, tb in _TB_BY_NAME.items()] + [("esd-clamp-cv", rateless)]
+        for slug, tb in benches:
+            directory = (SIM_DIR / slug / "envelopes").resolve()
+            slices = [(r, True) for r in tb.rates_mbps] if tb.analyses_by_rate else [(None, False)]
+            for rate, slice_rate in slices:
+                with self.subTest(slug=slug, rate=rate):
+                    grid = resolve_grid(tb, rates_mbps=[rate] if slice_rate else None)
+                    body = klt.compose_body(tb, directory, rate, slice_rate=slice_rate)
+                    self.assertIn(
+                        f"* grid: {len(grid.corners)} process corners x"
+                        f" {len(grid.temperatures_c)} temperatures x {len(grid.supplies)} supplies",
+                        body,
+                    )
+                    self.assertIn(f"{len(grid.points)} corners", body)
+                    self.assertIn(f".param vdd_val={grid.nominal_supply_v!r}", body)
+                    self.assertIn(f".param temp_c={grid.temperatures_c[0]!r}", body)
+                    if grid.rates_mbps is None:
+                        self.assertNotIn(".param rate_val=", body)
+                    else:
+                        self.assertIn(f".param rate_val={grid.rates_mbps[0]!r}", body)
 
 
 class ReportPointTests(unittest.TestCase):
