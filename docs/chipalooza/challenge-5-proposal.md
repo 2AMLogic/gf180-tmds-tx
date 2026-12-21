@@ -353,6 +353,9 @@ reader has to infer the scope from silence.
 
 ## 7. Proposed 480p clock hookup
 
+The PLL comes from the sibling canary `2AMLogic/gf180-pll`, with its internal
+architecture outside this repository's scope per `CLAUDE.md`.
+
 The 480p amendment to the [transmitter specification (§2)](../../spec/tmds-tx.md)
 awaits two-key ratification. Both transmitter-side dividers below still
 require implementation. [DR-0017, decisions 5–6](../../spec/decisions/0017-pll-sourcing-and-135mhz-half-rate-retarget.md)
@@ -375,9 +378,14 @@ allocated ≤ 0.10 UI (≈ 370 ps) of peak-to-peak time interval error on
 each edge of its 135 MHz output. Supplier row 5 specifies RMS period
 jitter. A closed-loop measurement of peak-to-peak edge error at 135 MHz
 is outstanding. The serializer, driver and board share the remaining
-≤ 0.15 UI (≈ 556 ps). Duty-cycle error changes alternate bit widths in
-the DDR mux, and its contribution still requires measurement. The §5
-driver simulations use an ideal source with zero input jitter.
+≤ 0.15 UI (≈ 556 ps). Supplier row 13's measured duty cycle spans
+44.375–50.696%, missing the 45% lower bound at 7 of 90 points. At 135 MHz,
+each percentage point of duty-cycle error changes alternate bit widths in
+the DDR mux by 74 ps (0.02 UI), so ±5 percentage points give ±0.10 UI.
+DR-0017 decision 6 identifies this additional deterministic jitter term
+as unbudgeted in the existing 0.25/0.10/0.15 UI split and requires measured
+follow-up before the 0.15 UI allocation can be claimed met. The §5 driver
+simulations use an ideal source with zero input jitter.
 
 ---
 
