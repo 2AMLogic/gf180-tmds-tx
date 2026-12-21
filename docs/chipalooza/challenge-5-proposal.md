@@ -23,33 +23,45 @@ is unencumbered, and nothing here is described as HDMI-branded, HDMI-
 certified, or implies HDMI compliance.
 
 **Maturity note, stated up front rather than left for a reader to
-discover.** This repository has **two separately mature partitions that are
-not yet joined**: the digital TMDS encoder is RTL-verified, synthesized,
-placed-and-routed, and timing-closed at 720p60; the analog current-mode
-(CML) output driver with its integrated diode-clamped ESD/pad-ring is
-schematic-captured, PVT-swept, laid out, DRC/LVS-clean, and — as of this
-proposal — has its first post-layout electrical/PVT record as an assembled
-block (§5, §6). **The 10:1→2:1 serializer/final-multiplexer stage that
-would join them does not exist yet** (DR-0003, DR-0012) — it is modelled in
-every analog testbench as an ideal differential source, a stated,
-conditional assumption, not a measured interface. This document reports
-both partitions honestly at their real, current maturity and does not
-imply the join has happened.
+discover.** This repository has **two separately mature partitions whose
+join is designed but has not been verified end-to-end**: the digital TMDS
+encoder is RTL-verified, synthesized, placed-and-routed, and timing-closed
+at 720p60; the analog current-mode (CML) output driver with its integrated
+diode-clamped ESD/pad-ring is schematic-captured, PVT-swept, laid out,
+DRC/LVS-clean, and — as of this proposal — has its first post-layout
+electrical/PVT record as an assembled block (§5, §6; taken on the assembly
+revision that preceded issue #210's VDD-side clamp, and not yet re-run on
+the current one). Between them sit the two stages that join them, both in
+this repository: the 10:1→2:1 serializer (DR-0003, DR-0012, DR-0014; RTL
+only — functionally verified, with no synthesis or timing analysis
+recorded) and the custom final 2:1 multiplexer (DR-0003; sized, simulated
+at schematic level across all five process corners, laid out and
+DRC/LVS-clean, with no post-layout electrical record). **The three stages
+have never been simulated as one chain**: every driver eye, jitter and
+swing number in §5 was taken with an ideal differential source standing in
+for the serializer and the multiplexer, a stated, conditional assumption,
+not a measured interface. This document reports both partitions, and the
+stages between them, honestly at their real, current maturity and does not
+imply the join has been verified.
 
 ---
 
 ## 1. Type of IP block
 
 A DVI-mode TMDS transmitter: a synthesized 8b/10b-style TMDS encoder
-(transition-minimized, DC-balanced, `rtl/tmds_encoder.v`) feeding — once the
-not-yet-designed 10:1→2:1 serializer closes that gap (§3, §7) — a custom
-current-mode (CML), open-drain differential line driver
-(`design/cml_driver.sch`) integrated with a drawn diode-clamped ESD/pad-ring
-structure (`layout/gds/gf180_tmds_pad_ring_assembly.gds`, DR-0011). Target
+(transition-minimized, DC-balanced, `rtl/tmds_encoder.v`) feeding, through a
+10:1→2:1 serializer (`rtl/tmds_serializer.v`, DR-0003/DR-0012/DR-0014) and a
+custom final 2:1 multiplexer (`design/tmds_final_mux.sch`, DR-0003) — both
+present in this repository, neither yet verified as part of the complete
+chain (§3, §7) — a custom current-mode (CML), open-drain differential line
+driver (`design/cml_driver.sch`) integrated with a drawn diode-clamped
+ESD/pad-ring structure
+(`layout/gds/gf180_tmds_pad_ring_assembly.gds`, DR-0011). Target
 spec: [`spec/tmds-tx.md`](../../spec/tmds-tx.md) (**RATIFIED**, unlike the
 draft specs some sibling proposals cite). Architecture and sizing derivation
-in [`design/cml-driver-sizing.md`](../../design/cml-driver-sizing.md) and
-[`design/esd-capacitance-budget.md`](../../design/esd-capacitance-budget.md).
+in [`design/cml-driver-sizing.md`](../../design/cml-driver-sizing.md),
+[`design/esd-capacitance-budget.md`](../../design/esd-capacitance-budget.md)
+and [`design/tmds-final-mux-sizing.md`](../../design/tmds-final-mux-sizing.md).
 
 **480p is the first proposed integrated operating point.** DR-0017 uses
 a 135 MHz clock from the sibling `2AMLogic/gf180-pll` for 270 Mbps per lane.
@@ -98,10 +110,10 @@ up to 4 dedicated pads, SPI control documented in the harness) as follows.
 | `data[7:0]` | in | digital control input | 8 of 24 | 8-bit active-video pixel data |
 | `ctrl[1:0]` | in | digital control input | 2 of 24 | `{C1, C0}` control pair, sampled during blanking |
 | `de` | in | digital control input | 1 of 24 | Data-enable: 1 = active video, 0 = blanking |
-| `INP`, `INN` | in, **proposed as test pins** | shared analog line (budget ≤ 4) | 2 of 4 | Differential full-rate data input to the CML driver. In the finished chip these are internal nets from the not-yet-built serializer (§1, §3, §7) — mapped here as bring-up/DC-level test pins standing in for that stage, per the note below |
+| `INP`, `INN` | in, **proposed as test pins** | shared analog line (budget ≤ 4) | 2 of 4 | Differential full-rate data input to the CML driver. In the finished chip these are internal nets driven by the final 2:1 multiplexer that follows the serializer (§1, §3, §7) — mapped here as bring-up/DC-level test pins so the driver can be characterized on its own, with a bench source in place of that chain, per the note below |
 | `IBIAS` | in | bandgap-referenced current source (budget ≤ 2) | 1 of 2 | 500 µA nominal, mirrored 1:20 onto the driver's tail device (`design/cml-driver-sizing.md` §0/§2) — a fixed DC bias current is exactly the kind of resource this slot category describes, not a generic control input; whether the harness's own supplied magnitude matches 500 µA exactly, or needs an on-die mirror/scale stage, is a harness-integration detail this proposal does not resolve |
 | `OUTP`, `OUTN` | out, **dedicated** | dedicated pad (budget ≤ 4) | 2 of 4 | The block's actual TMDS lane output. **Needs a low-resistance, low-capacitance dedicated path, not a shared mux line** — DR-0005's ≤ 2 pF/pad capacitance budget exists specifically to preserve the 742.5 Mbps eye (§5), and any added mux-line series R/C directly narrows that eye; a shared line is not electrically compatible with this signal at rate |
-| `tmds[9:0]` | out, **proposed as test outputs** | digital test output (budget ≤ 12) | 10 of 12 | Encoder's registered 10-bit TMDS character, exposed as diagnostic taps so encoder-only correctness can be bench-verified independently of the not-yet-built serializer/driver chain (§3, §4) — proposed, not load-bearing; a minimal test plan could omit these and rely on the cited RTL-level verification evidence instead |
+| `tmds[9:0]` | out, **proposed as test outputs** | digital test output (budget ≤ 12) | 10 of 12 | Encoder's registered 10-bit TMDS character, exposed as diagnostic taps so encoder-only correctness can be bench-verified independently of the serializer/multiplexer/driver chain downstream of it (§3, §4) — proposed, not load-bearing; a minimal test plan could omit these and rely on the cited RTL-level verification evidence instead |
 | `VSS` | supply | ground (rail, not a slot) | — (rail) | Driver/pad-ring ground; also the substrate-tap net (DR-0011) |
 | digital 3.3 V rail (`vdd_val` in `sim/`) | supply | 3.3 V digital rail | — (rail) | Encoder + driver's core-device supply |
 | `AVCC` | — | **not a pin of this block** | — | The receiver's own termination rail, off-block by design (DR-0002) — listed here only to disambiguate it from the digital rail above; see §2.1 and §5 |
@@ -124,12 +136,13 @@ supply.
   (`tmds_encoder`) or the signed-off analog assembly exposes
   (`gf180_tmds_pad_ring_assembly`) is mapped to a slot above.
 - **`INP`/`INN` are proposed, not committed, as Challenge test pins.** In
-  the finished, integrated chip they are internal nets between the
-  not-yet-built serializer and the driver (§1, §3) — this proposal exposes
-  them at the block boundary specifically so the driver can be
-  bench-characterized and brought up on the shared test chip *before* the
-  serializer exists, using the harness's shared analog mux (§2.1's
-  low-speed/DC framing: `sim/`'s own eye/jitter evidence, not a
+  the finished, integrated chip they are internal nets between the final
+  2:1 multiplexer and the driver (§1, §3) — this proposal exposes them at
+  the block boundary specifically so the driver can be
+  bench-characterized and brought up on the shared test chip on its own,
+  with a bench source in place of the serializer/multiplexer chain that
+  drives it in the integrated lane, using the harness's shared analog mux
+  (§2.1's low-speed/DC framing: `sim/`'s own eye/jitter evidence, not a
   repeat bench measurement at rate through the mux, is what substantiates
   the 742.5 Mbps claims in §5).
 - **`tmds[9:0]` are proposed, not committed, digital test outputs**, for the
@@ -168,16 +181,37 @@ driver core with two 25×25 µm Metal5 bond pads, each with a 20-finger
 into the DVSS ring strap, at the 350 µm pad pitch / 75 µm ring depth
 `gf180mcu_fd_io`'s own library establishes (DR-0011).
 
-**The join between the two partitions — a 10:1→2:1 serializer / final
-multiplexer stage — is not yet designed** (DR-0003, DR-0012). Every analog
-testbench in `sim/` models it as an ideal differential source (single-ended
-levels `0.85·vdd_val`/`0.55·vdd_val`, an 80 ps linear edge, zero source
-impedance, zero jitter — `sim/cml-driver-eye/testbench/cml_driver_eye.spice`'s
-own module header), a stated requirement levied on that future stage
-(`design/cml-driver-sizing.md` §4.1), not a measured interface. This is
-disclosed here exactly as it is disclosed in this repository's own
-`README.md` and `spec/tmds-tx.md` — it is a known, tracked gap, not an
-oversight discovered while writing this proposal.
+**The join between the two partitions exists as two stages, verified
+separately but never together as one chain.** The 10:1→2:1
+serializer (DR-0003, DR-0012, DR-0014) is RTL only: `rtl/tmds_serializer.v`
+reduces each 10-bit character to 2-bit words at the half rate, and its
+function is verified in simulation against the encoder's own output at both
+operating points, with a negative control (`verification/tmds_serializer/`).
+No synthesis, place-and-route or timing analysis of it is recorded:
+DR-0014 found that it cannot close timing in the synthesized domain at
+720p60 on this standard-cell library, so at that rate it is the reference
+model for a custom stage. The custom final 2:1 multiplexer (DR-0003) is one
+step further along. `design/tmds_final_mux.sch` is sized
+(`design/tmds-final-mux-sizing.md`); it passes its own output checks, and
+the driver's rows with the real cell substituted for the ideal source, at
+18 temperature/supply/rate points in each of the five process corners — at
+schematic level (`sim/tmds-final-mux-eye/`, `sim/cml-driver-eye-realmux/`,
+records dated 2026-09-06) — and it is laid out DRC-clean and LVS-matched
+(`layout/gds/tmds_final_mux.gds`), with no post-layout electrical record.
+**What has not been measured is the chain as a whole.** The multiplexer's
+benches drive its data and clock inputs from ideal sources, and every driver
+eye, jitter and swing record in §5 models the driver's input as an ideal
+differential source (single-ended levels `0.85·vdd_val`/`0.55·vdd_val`, an
+80 ps linear edge, zero source impedance, zero jitter —
+`sim/cml-driver-eye/testbench/cml_driver_eye.spice`'s own module header), a
+stated requirement levied on the upstream stages
+(`design/cml-driver-sizing.md` §4.1), not a measured interface. No testbench
+co-simulates the serializer, the multiplexer and the driver, and the
+serializer's output has never been measured against the multiplexer's input
+assumption. This is disclosed here exactly as it is in this repository's own
+`README.md` and `measurements/characterization.md` — it is a known, tracked
+gap (§8 items 2 and 8–10), not an oversight discovered while writing this
+proposal.
 
 ---
 
@@ -215,7 +249,7 @@ All measurements below use only the pads/lines in §2.2 — `clk`, `rst`,
    `sim/esd-diode-clamp-cv`'s simulated capacitance-vs-bias curve; full
    HBM/CDM qualification (JEDEC JS-001/JS-002 pulse testing) is a
    dedicated-fixture measurement this document does not plan in detail —
-   see §7's open item.
+   see §8 item 3.
 6. **Repeat steps 2–4 across the daughterboard's available supply/
    temperature range** and record any deviation from §5's simulated PVT
    grid as a genuine silicon finding requiring a new, dated `sim/` record —
@@ -234,6 +268,27 @@ repository, or `spec/tmds-tx.md`'s own ratified decision records (DR-NNNN).
 is proposed. Min/typ/max are re-derived directly from the underlying
 evidence, per `measurements/characterization.md`'s own rollup, which this
 table summarizes rather than duplicates independently.
+
+**Stimulus and provenance of the analog rows.** Every driver eye, jitter,
+swing and eye-mask figure below was taken with the driver's `INP`/`INN`
+driven by an ideal differential source (`sim/cml-driver-eye/` and
+`sim/cml-driver-eye-mask/`: single-ended levels `0.85·vdd_val`/
+`0.55·vdd_val`, an 80 ps linear edge, zero source impedance, zero jitter),
+not by the serializer and final multiplexer that drive it in the integrated
+lane (§3). Those rows therefore characterize the driver alone, conditional
+on the input `design/cml-driver-sizing.md` §4.1 levies on the upstream
+stages. The real-multiplexer records (`sim/cml-driver-eye-realmux/`,
+2026-09-06) exist and are summarized in §3 and §8 item 9; they are
+schematic-level and are not the basis of any row here. The
+assembly-extracted rows — the five `sim/cml-driver-eye/records/20260905-*`
+records and the eye-mask record — were taken on 2026-09-05 against the
+assembly as it stood before issue #210 (2026-10-15) added the VDD-side
+clamp, and have not been re-run on the current assembly (issue #222); they
+are reported here as the measurement of that earlier revision. The DRC and
+LVS rows' own 2026-09-05 re-run predates the same revision; the reports
+committed for the current assembly read `clean` and `match`
+(`layout/drc_reports/gf180_tmds_pad_ring_assembly.drc.json`,
+`layout/lvs_reports/gf180_tmds_pad_ring_assembly.lvs.json`).
 
 | Parameter | Spec target (DR) | Measured (3.3 V, full PVT unless noted) | Verdict | Source (dated) |
 |---|---|---|---|---|
@@ -349,6 +404,18 @@ scope. This is stated here, in §5's table, and in
 `measurements/characterization.md`'s own coverage-honesty section, so no
 reader has to infer the scope from silence.
 
+**Provenance of the post-layout records, stated rather than left to the
+reader**: the five assembly records above and the post-layout eye-mask
+record (§5) were taken on 2026-09-05 against the assembly as it stood
+before issue #210 (2026-10-15) drew the VDD-side `diode_pd2nw_06v0` clamp
+and Nwell tap on the DVDD ring strap. They have not been re-run on the
+current assembly; that re-run is tracked as issue #222. The numbers above
+are the measurement of that earlier revision, reported unchanged. The
+post-layout gap is wider still for the final multiplexer (§3): its layout
+is DRC/LVS-signed-off, but `sim/tmds-final-mux-eye/` and
+`sim/cml-driver-eye-realmux/` hold no record against the extracted cell, so
+every electrical figure for it is schematic-level.
+
 ---
 
 ## 7. Proposed 480p clock hookup
@@ -397,10 +464,14 @@ simulations use an ideal source with zero input jitter.
    devices with a capacitance/bandwidth re-analysis, or a harness
    accommodation to draw the analog rail from the 3.3 V digital supply).
    Nothing here should be read as implying that redesign has started.
-2. **The 10:1→2:1 serializer / final multiplexer does not exist** (§1, §3).
-   Every analog eye/jitter/swing measurement in §5 is conditional on the
-   ideal-source input model `design/cml-driver-sizing.md` §4.1 states as a
-   requirement levied on that future stage, not a verified interface.
+2. **The serializer, the final multiplexer and the driver have not been
+   verified as one chain** (§1, §3). Every analog eye/jitter/swing
+   measurement in §5 is conditional on the ideal-source input model
+   `design/cml-driver-sizing.md` §4.1 states as a requirement levied on
+   the upstream stages, not a verified interface. Those stages exist and
+   are verified piecewise — items 8 to 10 state at what level — but no
+   testbench drives the driver from the serializer's own output, and the
+   digital and analog partitions have not been verified joined.
 3. **ESD HBM ≥ 2 kV / CDM ≥ 500 V qualification is not evidenced** and, per
    `design/esd-capacitance-budget.md` §2, cannot be evidenced from PDK data
    alone pre-silicon — tracked as an open decision at issue #145 (is this
@@ -423,6 +494,38 @@ simulations use an ideal source with zero input jitter.
    rate has not been characterized against this block's own eye budget;
    §5's rate-accurate claims rest on `sim/` evidence taken with an ideal
    source, not a measurement through the Challenge harness's shared line.
+8. **The 10:1→2:1 serializer is verified as RTL only.** Its function is
+   checked in simulation against the encoder's own output at both
+   operating points, with a negative control (`verification/tmds_serializer/`,
+   CI job `tmds-serializer-verification`), and so is `rtl/tmds_tx_lane.v`,
+   the per-lane wrapper around encoder and serializer (DR-0018, proposed).
+   No synthesis, place-and-route or static timing analysis of either is
+   recorded, and the lane's timing closure is open. DR-0014 found the
+   serializer cannot close timing in the synthesized domain at 720p60 on
+   this standard-cell library; at 480p it is a synthesizable
+   implementation of DR-0003, but no synthesis of it has been run.
+9. **The final multiplexer is verified at schematic level only.** Its sized
+   schematic passes its own output checks (`sim/tmds-final-mux-eye/`) and
+   the driver's swing, common-mode, jitter and device-stress rows with the
+   real cell substituted for the ideal source
+   (`sim/cml-driver-eye-realmux/`) — 18 temperature/supply/rate points in
+   each of the five process corners, all PASS, records dated 2026-09-06
+   (e.g. `sim/tmds-final-mux-eye/records/20260906-084639-fdb10c5.md`,
+   `sim/cml-driver-eye-realmux/records/20260906-084909-fdb10c5.md`) — with
+   the multiplexer's own data and clock inputs driven by ideal sources. Its
+   layout is DRC-clean and LVS-matched
+   (`layout/drc_reports/tmds_final_mux.drc.json`,
+   `layout/lvs_reports/tmds_final_mux.lvs.json`), but no record is taken
+   against the extracted cell; that campaign is issue #846. The row-5
+   edge-rate margin at 742.5 Mbps with the 2 pF pad load is a separate
+   open question awaiting an operator decision (issue #816).
+10. **The serializer-to-multiplexer interface is unmeasured.** The
+    serializer's `ser[1:0]` and `clk_half` are single-ended standard-cell
+    outputs; the multiplexer's verification assumes differential data and
+    clock inputs at stated levels, edge rates and phase. Nothing measures
+    one against the other, and issue #849 tracks a bit-phase mismatch
+    between the serializer as written and the stimulus the multiplexer's
+    verification assumes.
 
 None of the above items block *submitting* this proposal — consistent with
 this program's stated goal for Chipalooza proposals, the aim is to state the

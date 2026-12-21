@@ -15,6 +15,11 @@ selected.
 
 ### 2026-12-21
 
+- **PR #833**: docs: correct the proposed 480p clock hookup in the Chipalooza brief
+- **Issue #829** (closed): Correct the PLL hookup in the Chipalooza submission brief
+- **PR #861**: feat(sim): measure both clamp legs across the HBM sizing window
+- **Issue #850** (closed): Re-measure the 2 pF pad budget across the HBM sizing window with both clamp legs
+- **PR #835**: feat: measure clock-duty jitter at the TMDS pads
 - **PR #823**: feat(sim): report usable corner pairs beside each record delta
 - **PR #855**: fix: grade the pex requests against the source benches' limits
 - **PR #837**: feat: add opt-in --solver-method to the sim harness
