@@ -235,6 +235,33 @@ class TranslationFormTests(unittest.TestCase):
         self.assertIn(".meas tran trise_ui_c0 PARAM='trise_c0/ui_ref'", [e["spice"] for e in params])
         self.assertTrue(all("m_" not in e["expr"] for e in exprs))
 
+    def test_realmux_row5_counts_crossings_on_the_windowed_probes(self):
+        """The real-mux bench counts its 10-90 % crossings on ``vdtr_c*`` --
+        ``vd_c*`` inside the edge window, 10 V above it outside -- from
+        RISE=1 / FALL=1, never on the raw ``vd_c*`` with the ideal bench's
+        indices: the mux's same-data steering glitch crosses +0.4 V a
+        corner-dependent number of times during the nine-bit run, so a raw
+        index pairs a different edge at each corner (a negative ``trise``
+        that a one-sided ``max`` check passes). The windowed probes and the
+        shared offset source must exist in the fragment the cards read."""
+        tb = _TB_BY_NAME["cml-driver-eye-realmux"]
+        for copy in ("c0", "c1", "c2"):
+            self.assertEqual(
+                tb.measure[f"trise_{copy}"],
+                f"TRIG v(vdtr_{copy}) VAL=-0.4 RISE=1 TARG v(vdtr_{copy}) VAL=0.4 RISE=1",
+            )
+            self.assertEqual(
+                tb.measure[f"tfall_{copy}"],
+                f"TRIG v(vdtr_{copy}) VAL=0.4 FALL=1 TARG v(vdtr_{copy}) VAL=-0.4 FALL=1",
+            )
+            for name in (f"trise_ui_{copy}", f"tfall_ui_{copy}"):
+                self.assertEqual(klt.limits_of(tb.checks[name]), {"min": 0.0, "max": 0.2})
+            self.assertEqual(tb.measure[f"trise_ui_{copy}"], f"m_trise_{copy}/m_ui_ref")
+        netlist = tb.netlist.read_text()
+        self.assertRegex(netlist, r"(?m)^vwoff woff 0 PWL\(0 10 '\{ttr_a\}' 10 ")
+        for copy in ("c0", "c1", "c2"):
+            self.assertRegex(netlist, rf"(?m)^e\w+ vdtr_{copy} woff outn_{copy} outp_{copy} 1$")
+
     def test_node_rewrites_are_opt_in(self):
         tb = SimpleNamespace(name="b", measure={"ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1", "m": "m_ui_ref*v(x.tail)"})
         self.assertEqual(klt.translate_measurements(tb)[1]["spice"], ".meas tran m PARAM='ui_ref*v(x.tail)'")
