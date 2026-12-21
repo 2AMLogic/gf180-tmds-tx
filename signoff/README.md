@@ -354,16 +354,17 @@ know:
   the exception is re-evaluated. Other rate slices use the analysis
   selected by the bench.
 - **`cml-driver-eye-realmux` is not cited.** Its whole-grid envelope
-  (`sim/cml-driver-eye-realmux/envelopes/20261124-052136-d358846.json`) is
-  committed and fails: the row-5 fall-time checks that #379 added to this
-  bench fail at 38 of 90 corners (worst `tfall_ui_c0` = 9.10 UI), while
-  every other graded check passes. The raw values equal the committed
-  records', where `trise_c0` is *negative* at the same corners — the
-  TRIG/TARG edge indices were written for the ideal-source bench and never
-  validated on the real-mux waveform. Rows 1, 2, 4, 5, 8, 9 are therefore
-  covered by the primary `cml-driver-eye` envelope only; #404 tracks fixing
-  the measure and re-running, and says whether a design finding hides
-  behind it.
+  (`sim/cml-driver-eye-realmux/envelopes/20261221-153526-f5a64ab.json`) is
+  committed and fails: with the row-5 measure corrected to count its 10-90 %
+  crossings on a windowed probe (#404 -- the previous envelope
+  `20261124-052136-d358846` had paired the mux's same-data steering glitch
+  with a data edge and failed 38 of 90 corners), 88 of 90 corners pass and
+  the two slow-NMOS, hot, low-supply points fail row 5 at the 2 pF pad load
+  (worst `trise_ui_c2` = 0.2276 UI at `ss_125c_2.97v_742p5mbps` against
+  the 0.2 UI bound), while every other graded check passes. Rows 1, 2, 4,
+  5, 8, 9 are therefore covered by the primary `cml-driver-eye` envelope
+  only; #816 tracks the design finding, and the row-5 realmux evidence
+  entry in `signoff/analog-spec.json` does not hold until it closes.
 
 **Item 6 — the mismatch campaign as a sized, self-checked Monte Carlo.**
 `python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses
