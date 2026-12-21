@@ -191,13 +191,19 @@ rails, and bench test plan.
 
 ```
 spec/          ratified spec + decision records
+ratification/  spec-ratification review keys + rubrics (ee-key, market-key)
 rtl/           encoder and serializer sources
 verification/  cocotb testbenches
 flow/          synthesis and place-and-route recipes (Yosys, OpenROAD), via klt
 design/        analog schematics (driver, CML stages)
 sim/           testbenches + PVT corner results (ngspice)
+manifests/     manifests for evidence whose bytes live in the artifact store, not git
 layout/        GDS + DRC/LVS reports, including the pad cell
 measurements/  silicon characterization (empty until tape-out)
+signoff/       machine-graded T1 verdict of record (klt signoff) + attestation envelopes
+docs/          program-level notes (roadmap, Chipalooza proposal)
+scripts/       repo-level checks (artifact-manifest validation) + their tests
+work_log/      archived WORK_LOG.md sections, moved byte-for-byte by loom-daemon
 ```
 
 ## License
