@@ -1300,7 +1300,8 @@ flow/pnr_tmds_encoder.py                driver (OpenROAD P&R + in-process GDS me
 flow/tmds_encoder/pnr/tmds_encoder.def  routed DEF
 flow/gen_pnr_netlist.py                 routed DEF -> post-P&R gate-level netlist
 flow/tmds_encoder/netlist/tmds_encoder.synth.v  pre-P&R synthesized netlist (P&R's input)
-flow/tmds_encoder/netlist/tmds_encoder.pnr.v    post-P&R netlist (the LVS reference's input)
+flow/tmds_encoder/netlist/tmds_encoder.pnr.v    post-P&R netlist (the SPICE reference's input, and itself the
+                                         gate-level-verilog compare's reference, issue #869)
 layout/gds/tmds_encoder.gds             the merged block-level GDS
 layout/gds/tmds_encoder.spice           klt extract's plain (transistor-level) netlist
 layout/gds/tmds_encoder.lvs_extracted.spice   klt extract --abstract-cells netlist (LVS side)
@@ -1315,12 +1316,10 @@ layout/lvs/tmds_encoder_negctl.ref.spice      the same reference with one delibe
 layout/lvs/tmds_encoder.lvs_request.json      klt lvs request document
 layout/lvs/tmds_encoder.lvs_request_negctl.json  reference-side negative-control request document
 layout/lvs/tmds_encoder.lvs_request_shorted.json layout-side negative-control request document
-layout/lvs/tmds_encoder.pnr_signal_only.v   signal-only view of the committed post-P&R netlist --
-                                         the gate-level-verilog compare's reference (issue #190)
-layout/lvs/tmds_encoder.lvs_request_gate.json  gate-level-verilog LVS request document (issue #190)
+layout/lvs/tmds_encoder.lvs_request_gate.json  gate-level-verilog LVS request document -- reads
+                                         tmds_encoder.pnr.v directly (issues #190, #869)
 layout/scripts/gen_tmds_encoder_ref.py  reference-netlist generator (+ --negative-control)
 layout/scripts/gen_tmds_encoder_shorted.py  layout-side negative-control GDS generator (issue #146)
-layout/scripts/filter_pnr_utility_cells.py    utility-cell filter for the gate-level recipe below (issue #190)
 drc_reports/tmds_encoder.drc.{json,txt}       klt drc reports
 lvs_reports/tmds_encoder.lvs.{json,txt}       klt lvs reports
 lvs_reports/tmds_encoder_negctl.lvs.{json,txt}   reference-side negative-control reports
@@ -1423,11 +1422,9 @@ klt erc layout/gds/tmds_encoder.gds layout/erc-tie-spec.known-gap.json \
 # T1 item 11 digital column (issue #190): the gate-level-verilog LVS read --
 # see the "gate-level-verilog LVS read" section at the end of this
 # tmds_encoder writeup for what each verdict means and for the tool-build
-# note (a klt from source at or after e8ca621a; PyPI's 0.5.0 predates the
-# power_connectivity check entirely).
-python3 layout/scripts/filter_pnr_utility_cells.py \
-  flow/tmds_encoder/netlist/tmds_encoder.pnr.v \
-  -o layout/lvs/tmds_encoder.pnr_signal_only.v
+# note (a klt carrying klayout-tools#10160, merge cb299d592 -- no PyPI
+# release has it. The reference is the unfiltered post-P&R netlist, read
+# directly: the interim utility-cell pre-filter is gone, issue #869).
 klt lvs layout/lvs/tmds_encoder.lvs_request_gate.json --format json > layout/lvs_reports/tmds_encoder_gate.lvs.json
 klt lvs layout/lvs/tmds_encoder.lvs_request_gate.json --format text > layout/lvs_reports/tmds_encoder_gate.lvs.txt
 ```
@@ -1551,8 +1548,9 @@ All are now matched, since the post-P&R reference contains them:
     `gf180mcu_fd_sc_mcu9t5v0__fill_{1,2,4,8,16,32,64}`, `__filltie`,
     `__endcap`, `__clkbuf_12` and `__clkbuf_16` from clock-tree synthesis,
     `__dlyc_1` and `__clkinv_2` from hold repair. Same root cause as the
-    DR-0008 GDS's 12 (see `layout/scripts/filter_pnr_utility_cells.py`'s
-    docstring); the specific CTS/hold-repair cells differ because issue
+    DR-0008 GDS's 12 (see `flow/gen_pnr_netlist.py`'s docstring,
+    "Relationship to `tmds_encoder.synth.v`"); the specific CTS/hold-repair
+    cells differ because issue
     #115 names an explicit CTS root/tree buffer instead of taking
     TritonCTS's default.
   - **2 hold-repair inverter types** (`__inv_3`, `__inv_4`) — the same
@@ -1771,15 +1769,23 @@ other.
 (`lvs_reports/tmds_encoder_gate.lvs.{json,txt}`, request
 `layout/lvs/tmds_encoder.lvs_request_gate.json`):
 
-- `status: "match"`, 0 errors. The single `severity: "warning"` finding is
-  the disclosed, in-report `topology.power_only_pruned` entry naming the 9
-  fill/tap/endcap master types the compare removed from the layout side (see
-  below) — an auditable marker, not an error.
+- `status: "match"`, 0 errors. Both `severity: "warning"` findings are
+  disclosed, in-report markers, not errors: the `topology.power_only_pruned`
+  entry (`side: "both"`) naming the 9 fill/tap/endcap master types the
+  compare removed from *each* side — 18 circuits in all (see below) — and
+  the `topology.top_level_pins_anchored` entry recording that the 23
+  top-level pin names declared on both sides were anchored by name before
+  comparing, so two boundary nets of identical topology are not
+  interchangeable.
 - `power_connectivity.status: "match"` — zero findings — across **all 1339
   instances** (every webbed `klt extract --abstract-cells` instance in the
   committed extraction, fill/tap cells included: `klt lvs` runs the check
   *before* the power-only prune, by design), `power_pins: ["VDD", "VSS"]`,
-  `unchecked_expected_pins: []`.
+  `unchecked_expected_pins: []`. That power-pin set is *derived* per run
+  (`power_pins_derivation`: rule `declared-by-every-instantiated-master`,
+  46 masters — the 37 logic masters plus the 9 fill/tap/endcap ones —
+  `corroborated: true`) and comes out as `VDD` and `VSS` only: no signal
+  pin was admitted as a supply.
 
 The check is declared in the **absolute** form the upstream docs recommend
 for signoff — `options.power_connectivity.expected_nets: {VDD: "VDD", VSS:
@@ -1793,33 +1799,37 @@ additionally proves both declared expectations were exercised (a declared
 pin no instance actually carried reads identically to "checked and found
 correct" without that field).
 
-**The reference side, and why it is a filtered view of the committed
-post-P&R netlist.** The compare's reference is
-`layout/lvs/tmds_encoder.pnr_signal_only.v` — the committed
-`flow/tmds_encoder/netlist/tmds_encoder.pnr.v` minus exactly its 970
-power-only *instance* lines (72 `endcap`, 19 `filltie`, 879 `fill_*`),
-produced by `layout/scripts/filter_pnr_utility_cells.py` (its own
-docstring records the guard: any utility-master line that is not
-verbatim an empty-connection instantiation aborts the filter rather than
-being dropped — a fill/tap cell carrying a real connection is
-signal-bearing content). Each dropped line connects nothing, so the
-retained instance set (1339 − 970) plus every wire/port declaration is
-byte-identical to the source netlist's — the artifact differs from
-`gen_pnr_netlist.py`'s own output by zero signal content.
+**The reference side: the committed post-P&R netlist, unfiltered.** The
+compare's reference is `flow/tmds_encoder/netlist/tmds_encoder.pnr.v`
+itself — the same netlist `gen_tmds_encoder_ref.py --from-pnr` derives the
+SPICE reference from — read directly as `reference.form:
+"gate-level-verilog"`. It carries all 1339 instances, the 970 P&R-inserted
+power-only ones included (72 `endcap`, 19 `filltie`, 879 `fill_*`), each as
+an empty-connection line (`<master> <inst> ();`). No derived copy of it is
+committed.
 
-Why the filter exists: OpenROAD's `write_verilog`, as run against a routed
-DEF, *emits* the physical-only fillers (each as an empty
-`<master> <inst> ();` line), unlike `klt place-and-route`'s own
-`verilog_path` writer, which skips them. `klt lvs`'s #1622 handling prunes
-the *layout-side* power-only circuits before a signal-only compare (that is
-the disclosure warning above) but has no symmetric handling for a reference
-that itself instantiates the pruned masters — each of the 970 reference
-instances then reports "circuit could not be matched to a counterpart" and
-the signal verdict flips to `mismatch` on a design whose two sides are
-equivalent. Filed upstream as
-[klayout-tools#2244](https://github.com/2AMLogic/klayout-tools/issues/2244);
-the filter is the documented interim shape until the symmetric prune lands
-(upstream's own suggested workaround, filed generically there).
+Why no pre-filter is needed. OpenROAD's `write_verilog`, as run against a
+routed DEF, *emits* the physical-only fillers, unlike `klt
+place-and-route`'s own `verilog_path` writer, which skips them. `klt lvs`
+prunes a power-only circuit — one whose *library-declared* pins are all
+power/ground, decided from the library's own pin order, never by cell name
+or by what one instance happens to connect — from **every side that
+instantiates it** before the compare, and discloses it as the single
+`topology.power_only_pruned` warning above
+([klayout-tools#2244](https://github.com/2AMLogic/klayout-tools/issues/2244),
+completed by
+[#10160](https://github.com/2AMLogic/klayout-tools/issues/10160), PR
+#10164, merge `cb299d592`). Before the #10160 half landed the reference
+side kept its `fill_*` and `endcap` masters — the 951 instances plus their
+8 master types are the 959 errors a `klt` without it reports on this
+request (re-measured at the signoff pin `0.10.0` and at the newest PyPI
+release `0.10.9`): each reported "circuit could not be matched to a
+counterpart", and the signal verdict flipped to `mismatch` on a design
+whose two sides are equivalent. The interim workaround — a utility-cell
+pre-filter script dropping exactly those 970 lines into a committed
+derived copy of the netlist — was removed once the prune covered both sides
+(issue #869): every change to the routed netlist needed the copy
+regenerated, and a unit test existed only to catch a stale one.
 
 **The layout side is the existing committed extraction** —
 `layout/gds/tmds_encoder.lvs_extracted.spice`, the same netlist the
@@ -1832,9 +1842,10 @@ twin must agree; negative controls stay their own entries).
 
 **The check is live, not vacuous.** Serving the same
 role a `_shorted` twin serves for the signal compare, the
-`power_connectivity` verdict was probed once with a deliberately wrong
+`power_connectivity` verdict was probed with a deliberately wrong
 expectation (swap the two expected_nets in a throwaway copy of the request,
-run, discard): the power half flips to
+run, discard — repeated when the unfiltered reference became the committed
+one): the power half flips to
 `power_connectivity.status: "mismatch"` with two `power.unexpected_pin_net`
 findings — one per pin — each confirming the pin reaches its actual (and
 deliberately-not-expected) net **on all 1339 instances**, while the signal
@@ -1845,17 +1856,51 @@ expected_nets values — which ties the two results together: the `match`
 comes from having checked 1339 instances against declared expectations,
 not from a check that compared nothing.
 
-**Re-verification.** `klt lvs --check` (cheap mode) on the committed gate
-report passes and reproduces both content hashes (the request's paths
-resolve from `layout/lvs/`, the directory the committed reports' own
-`../gds` / `../lvs` echoes are relative to — same convention as the
-existing SPICE reports). `--check --rerun` is **documented-unsupported**
-for non-default `reference.form` values (the report does not echo the form,
-so full mode reconstructs the default SPICE read and fails loudly on the
-`.v` path — `docs/cli/lvs.md`, "`--check`" known limitations: use cheap
-mode); the report's own `options.power_connectivity` echo preserves the
-declared expectations for any future reconstruction that does carry the
-form.
+**So is the signal half — and the removed filter's guard has a successor.**
+Each of the following ran once on a throwaway copy — the committed request
+with only its reference path pointed at a seeded copy of the netlist — and
+was then discarded (issue #869); none is a committed report:
+
+- *Seeded signal defect.* Swapping one input net between two `nand2_1`
+  instances reports `mismatch` (2 `topology` errors, exit 3); deleting one
+  `nand2_1` instance reports `mismatch` (4 errors, exit 3).
+  `power_connectivity` stays `"match"` in both — the halves are independent
+  verdicts in this direction too.
+- *A utility-cell line that carries a connection*, which the removed filter
+  aborted on rather than drop, is not silently pruned either. Connected to
+  a pin the library declares (`fill_2 FILLER_0_145 (.VDD(qm8_s3));`): the
+  reference now carries the pin name `VDD`, which drops it from the derived
+  power-pin set (`power_pins: ["VSS"]`), so no fill/tap/endcap master is
+  pruned and the compare reports `mismatch` (559 errors, exit 3) — while
+  the power half discloses the same fact as
+  `unchecked_expected_pins: ["VDD"]`. Connected to a pin the library does
+  not declare (`.ZN`): refused at conversion, exit 1 ("instantiated with
+  connection(s) to pin(s) ['ZN'] that are not in its resolved PDK pin
+  list").
+
+The limit that remains is the derivation's own, documented upstream and
+closed as not planned
+([klayout-tools#10190](https://github.com/2AMLogic/klayout-tools/issues/10190)):
+a connectionless *logic* cell whose only non-supply pin dangles on every
+signal-bearing master is indistinguishable from a supply-only one, so a
+missing cell on that shape would be pruned and report `match`. It does not
+reach this netlist — the derived set is `VDD` and `VSS` only — and the
+committed report's `power_pins` / `power_pins_derivation` show that
+directly: were the limit ever to bite here, the admitted signal pin would
+appear in `power_pins`.
+
+**Re-verification.** `klt lvs --check` on the committed gate report passes
+in **both** modes under the producing build, run from the repository root
+(the reports echo their inputs as repo-root-relative paths,
+`scope: "repo"`): cheap mode re-hashes the layout netlist, the reference
+netlist and the pin-order source — `environment.layout_sha256`,
+`environment.reference_sha256` and
+`provenance.pin_order_sources[0].sha256`, all `match` — and full mode
+(`--check --rerun`) replays the compare and reports `status: "match"`. Full
+mode works because the report carries the `reference_conversion` echo
+(`form`, `library`, `pdk`) that `--rerun` reconstructs a
+`gate-level-verilog` read from; the pre-#869 report predated that echo and
+was verifiable in cheap mode only.
 
 **What this read does not prove.** Exactly what upstream scopes out:
 `power_connectivity` is per-instance *pin-to-net*, not rail/grid
@@ -1871,15 +1916,23 @@ reference derives from *unfiltered* `tmds_encoder.pnr.v`, unchanged in
 this pass).
 
 **Tool-version note.** The committed reports record
-`provenance.klt_version: "0.5.0+ge8ca621a6961"` — a klayout-tools source
-build at `e8ca621a` (`v0.5.0-224`, current `origin/main` when this section
-was written). That is the first mainline tag-descendant that carries the
-whole `power_connectivity` contract cited here (#1952/#1964, the #2009
-first-tester follow-ups, and the pre-#2105/#2140 supply-semantic side
-fixes); PyPI's published `0.5.0` does not carry the check at all. A klt
-from source at or after `e8ca621a` reproduces both committed reports;
-`reference.pdk: "gf180mcuD"` in the request pins the same PDK variant every
-other flow in this repo resolves (`sim/harness/pdk.py`'s convention).
+`provenance.klt_version: "0.10.11.dev23+gcb299d592246"` with
+`klt_git_commit: cb299d592246bc8ea71cb64f503c05ea88eb7642` — the merge of
+klayout-tools PR #10164 (issue #10160) — and KLayout 0.30.14. Reproduce
+with the `klt_reinstall_spec` the report carries:
+`uvx --from git+https://github.com/2AMLogic/klayout-tools@cb299d592246bc8ea71cb64f503c05ea88eb7642 klt`.
+Neither the signoff pin `klayout-tools==0.10.0` nor the newest PyPI
+release, `0.10.9`, carries #10160: both report `mismatch` on the unfiltered
+reference, so neither can produce the committed reports — and the pin is
+deliberately not moved for this read (issue #869), in `signoff/` or in CI.
+The `power_connectivity` contract itself dates from `e8ca621a`
+(`v0.5.0-224`; PyPI's `0.5.0` does not carry the check at all), which the
+pre-#869 reports were produced with. `reference.pdk: "gf180mcuD"` in the
+request pins the same PDK variant every other flow in this repo resolves
+(`sim/harness/pdk.py`'s convention); the report's `provenance.pdk` records
+the install it resolved (open_pdks `f6eeac7d`, via search root `~/.ciel`)
+and `provenance.pin_order_sources` the hashed 229-cell
+`gf180mcu_fd_sc_mcu9t5v0.spice` the power-pin derivation read.
 
 ### T1 item 11 (analog): `klt erc` supply read of the pad-ring assembly (issues #207, #210)
 
