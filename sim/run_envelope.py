@@ -13,7 +13,7 @@ measures, limits and corner grid its Markdown records were taken against --
 and commits them under ``sim/<experiment>/envelopes/<ID>.`` (``ID`` is a
 fresh ``<record-id>``; nothing already written is ever overwritten). One
 request covers the whole grid; a bench with per-rate transient windows
-(``harness.klt_envelope.TRANSIENT_WINDOWS``) gets one request per rate,
+(``analyses_by_rate``) gets one request per rate,
 each its own record. Every graded check is tagged with the DR-0013 row it
 grades, read from ``signoff/analog-spec.json``, so ``klt signoff`` derives
 the envelope's row coverage from the report itself.
@@ -124,7 +124,7 @@ def _write_one(tb, record_id: str, rate: float | None, slice_rate: bool) -> None
 def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     tb = load_testbench(SIM_DIR / slug)
     directory = _envelopes_dir(tb)
-    if tb.experiment in klt_envelope.TRANSIENT_WINDOWS:
+    if tb.analyses_by_rate:
         rates = [rate] if rate is not None else list(tb.rates_mbps)
         if rate is not None and rate not in tb.rates_mbps:
             raise SystemExit(f"{slug}: {rate:g} Mbps is not one of its declared rates")
@@ -153,7 +153,7 @@ def _slice_of(tb, record_id: str) -> tuple[float | None, bool]:
     read off its ``corners.params`` axis."""
     request = json.loads((_envelopes_dir(tb) / f"{record_id}.request.json").read_text())
     rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
-    if tb.experiment not in klt_envelope.TRANSIENT_WINDOWS:
+    if not tb.analyses_by_rate:
         return None, False
     if len(rates) != 1:
         raise SystemExit(f"{record_id}: expected one rate in a per-rate request, found {sorted(rates)}")

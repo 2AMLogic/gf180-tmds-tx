@@ -147,7 +147,7 @@ minting a record:
 
 - `python3 sim/run_envelope.py write <experiment>` builds one whole-grid
   `klt sim` request per bench with `harness.klt_envelope` (one per rate for
-  a bench in `klt_envelope.TRANSIENT_WINDOWS`): the body is composed once
+  a bench declaring `analyses_by_rate`): the body is composed once
   with nominal `.param` defaults and the request sweeps process ×
   temperature × a zipped (supply, rate) `corners.params` axis over it, so
   `alterparam` + `reset` re-times the PWL stimuli per corner (the

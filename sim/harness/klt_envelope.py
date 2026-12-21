@@ -22,8 +22,8 @@ the bench's records:
   run: :func:`grid_problems` re-applies the harness's own
   ``min_spread_pct`` check, which exists to prove the rate axis reached the
   stimulus). One report therefore covers the full mandated matrix and pins
-  one netlist hash -- except for a bench in :data:`TRANSIENT_WINDOWS`, whose
-  rates need different transient windows and get one request per rate.
+  one netlist hash -- except for a bench declaring ``analyses_by_rate``,
+  which gets one request per rate.
 - **Limits.** Every ``checks`` entry's ``min``/``max`` becomes its
   measurement's ``limits``. The grid-level spread checks have no per-corner
   meaning, so ``klt sim`` cannot grade them; :func:`grid_problems` re-applies
@@ -89,22 +89,19 @@ SUPPLY_PARAM = "vdd_val"
 RATE_PARAM = "rate_val"
 TEMP_PARAM = "temp_c"
 
-#: Transient windows that differ from the manifest's single ``analyses``
-#: line, per bench and rate. ``cml-driver-eye-mask`` declares one 560 ns
-#: window for both rates -- 150 bits at 270 Mbps. At 742.5 Mbps the pattern
-#: ends at 202 ns and every measurement window with it, and in the dead time
-#: after it ngspice-47 as built for Linux (this repo's dispatch hosts and the
-#: batch fleet; the macOS builds that took the bench's records complete the
-#: window) fails to converge at exactly 300 x tbit = 404.04 ns ("timestep too
-#: small", node ``vinn#branch``) at every corner, with reltol from 1e-6 to
-#: 1e-3 and with every solver option tried. A window that stops before that
-#: event measures exactly the same thing: all 150 bits are driven and all
-#: windows closed 100 ns earlier (measured: identical eyemask values at
-#: tstop 300 ns, 403 ns and in the aborted 560 ns run). The envelope request
-#: for that rate therefore carries this window instead; the bench's own
-#: manifest is unchanged, and its Linux runs still abort (filed separately).
+#: Documented envelope window exceptions, as (declared analysis, collected
+#: analysis) pairs. Issue #405 was closed by #412, which gave the mask bench
+#: a 205 ns window at 742.5 Mbps and retained 560 ns at 270 Mbps. The cited
+#: fast slice ran for 300 ns before that fix. Its longer window contains
+#: the entire 205 ns bench window (all driven bits and measurement windows
+#: end at 202 ns) and stops before the Linux ngspice-47 convergence failure
+#: at 404.04 ns. The eye-mask values were identical at 300 ns, 403 ns and
+#: in the aborted 560 ns run. Keep the 300 ns envelope reproducible only
+#: against the exact declared analysis for which this exception is justified.
 TRANSIENT_WINDOWS = {
-    "cml-driver-eye-mask": {742.5: "tran 20e-12 300e-9 0 40e-12"},
+    "cml-driver-eye-mask": {
+        742.5: ("tran 20e-12 205e-9 0 40e-12", "tran 20e-12 300e-9 0 40e-12"),
+    },
 }
 
 _M_REF_RE = re.compile(r"\bm_([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -114,16 +111,18 @@ class EnvelopeError(BatchError):
     """The bench cannot be expressed as a whole-grid ``klt sim`` request."""
 
 
-def analysis_of(tb) -> tuple[str, str]:
-    """``(kind, args)`` of the bench's single analysis line."""
-    analyses = getattr(tb, "analyses", ()) or ("tran",)
+def analysis_of(tb, rate: float | None = None) -> tuple[str, str]:
+    """``(kind, args)`` of the bench's single analysis line for the rate."""
+    analyses = (
+        tb.analyses_for_rate(rate) if rate is not None
+        else getattr(tb, "analyses", ()) or ("tran",)
+    )
     if len(analyses) != 1:
         raise EnvelopeError(
             f"{tb.name}: an envelope request carries exactly one analysis; this "
             f"testbench declares {len(analyses)}"
         )
-    parts = analyses[0].split(None, 1)
-    return parts[0].lower(), parts[1] if len(parts) > 1 else ""
+    return _split_analysis(analyses[0])
 
 
 def _split_analysis(line: str) -> tuple[str, str]:
@@ -131,11 +130,20 @@ def _split_analysis(line: str) -> tuple[str, str]:
     return parts[0].lower(), parts[1] if len(parts) > 1 else ""
 
 
-def analysis_for(tb, rate: float | None) -> tuple[str, str]:
-    """``(kind, args)`` of the transient run at ``rate``: the manifest's own
-    analysis, unless :data:`TRANSIENT_WINDOWS` names this bench and rate."""
-    override = TRANSIENT_WINDOWS.get(tb.experiment, {}).get(rate)
-    return _split_analysis(override) if override else analysis_of(tb)
+def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
+    """Resolve the bench analysis, validating any documented exception."""
+    declared = analysis_of(tb, rate)
+    exception = TRANSIENT_WINDOWS.get(tb.experiment, {}).get(rate)
+    if exception is None:
+        return declared
+    expected, collected = exception
+    if declared != _split_analysis(expected):
+        raise EnvelopeError(
+            f"{tb.name}: {rate:g} Mbps declared analysis changed; "
+            f"the {collected!r} envelope window requires {expected!r}, "
+            f"found {' '.join(declared)!r}. Re-evaluate the window exception."
+        )
+    return _split_analysis(collected)
 
 
 def rates_of(tb) -> list[float | None]:
@@ -428,7 +436,8 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
     )
     dut_rel = _relative_to(tb.dut, body_dir)
     netlist_rel = _relative_to(tb.netlist, body_dir)
-    analysis = analysis_for(tb, rates[0] if slice_rate else None)
+    analysis_rate = rates[0] if slice_rate else None
+    analysis = analysis_for(tb, analysis_rate)
     grid_note = (
         f" = {len(grid)} corners at {rate:g} Mbps/lane (one rate slice),"
         if slice_rate
@@ -444,7 +453,7 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
         "* body; the .param lines below are the defaults each corner overrides with",
         f"* alterparam (nominal supply, {default_note}, first declared temperature).",
         f"* analysis  : {analysis[0]} {analysis[1]}"
-        + ("" if analysis == analysis_of(tb) else " (TRANSIENT_WINDOWS override of the manifest's window)"),
+        + ("" if analysis == analysis_of(tb, analysis_rate) else " (TRANSIENT_WINDOWS override of the manifest's window)"),
         f"* DUT       : {dut_rel} ({tb.dut_provenance_class}, sha256 {tb.dut_sha256})",
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
@@ -467,7 +476,7 @@ def build_request(
     """The ``klt sim`` request document for ``tb``'s grid (or its ``rate``
     slice) over the body file ``body_name`` (resolved by ``klt sim`` beside
     the request)."""
-    per_rate = tb.experiment in TRANSIENT_WINDOWS
+    per_rate = bool(tb.analyses_by_rate)
     if per_rate and not slice_rate:
         raise EnvelopeError(
             f"{tb.name}: this bench has per-rate transient windows; build one"
@@ -584,7 +593,7 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
     its collected report. Check each report against its own grid before
     applying the bench checks to the union of the measured points.
     """
-    expected = list(tb.rates_mbps) if tb.experiment in TRANSIENT_WINDOWS else [None]
+    expected = list(tb.rates_mbps) if tb.analyses_by_rate else [None]
     counts = Counter(rate for rate, _ in reports)
     problems = [
         f"rate {rate}: {counts[rate]} reports, expected exactly 1"

@@ -340,18 +340,19 @@ know:
   does not report the init it applied, so each envelope carries a
   `batch_ngspice_init_unverified` warning; the paired probe above is the
   evidence that it took effect.
-- **The mask bench's 742.5 Mbps slice runs a 300 ns window, not the
-  manifest's 560 ns** (`harness.klt_envelope.TRANSIENT_WINDOWS`). The
-  manifest's single window is sized for 270 Mbps; at 742.5 Mbps the pattern
-  and every measurement window end at 202 ns, and in the dead time after it
-  Linux ngspice-47 fails to converge at exactly 300 × tbit = 404.04 ns at
-  every corner (`timestep too small`, node `vinn#branch`; not the cause:
-  reltol 1e-6…1e-3 and every solver option tried). A window that stops
-  before that event measures the same thing — `eyemask_margin_*` are
-  identical at 300 ns, 403 ns and in the aborted 560 ns run — so the
-  request for that rate carries it. The bench's records came from macOS
-  builds that complete the full window; the bench itself is unchanged and
-  still aborts on Linux (#405).
+- **The cited mask bench's 742.5 Mbps slice covers a 300 ns window.**
+  #412 closed #405 by declaring a 205 ns transient window at 742.5 Mbps
+  in `analyses_by_rate`, with 560 ns retained at 270 Mbps. The collected
+  300 ns envelope covers the entire declared 205 ns window: the pattern
+  and every measurement window end at 202 ns, and Linux ngspice-47's
+  convergence failure in the original 560 ns run occurred at 404.04 ns
+  (300 × tbit, node `vinn#branch`). The measured `eyemask_margin_*`
+  values were identical at 300 ns, 403 ns and in the aborted 560 ns run.
+  `harness.klt_envelope.TRANSIENT_WINDOWS` records this justified longer
+  window, guarded by the exact 205 ns analysis line it covers. Request
+  and body regeneration reject a change to that declared analysis until
+  the exception is re-evaluated. Other rate slices use the analysis
+  selected by the bench.
 - **`cml-driver-eye-realmux` is not cited.** Its whole-grid envelope
   (`sim/cml-driver-eye-realmux/envelopes/20261124-052136-d358846.json`) is
   committed and fails: the row-5 fall-time checks that #379 added to this

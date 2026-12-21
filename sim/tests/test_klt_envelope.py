@@ -19,6 +19,7 @@ import importlib.util
 import json
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -206,12 +207,13 @@ class RequestTests(unittest.TestCase):
         self.assertIn("set wnflag=1", klt.NGSPICE_INIT)
         self.assertIn("set num_threads=1", klt.NGSPICE_INIT)
 
-    def test_mask_bench_is_per_rate_with_the_declared_window_override(self):
+    def test_mask_bench_is_per_rate_with_the_documented_window_exception(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
         with self.assertRaises(klt.EnvelopeError):
             klt.build_request(tb, "b.spice")
         fast = klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
         slow = klt.build_request(tb, "b.spice", rate=270.0, slice_rate=True)
+        self.assertEqual(tb.analyses_for_rate(742.5), ("tran 20e-12 205e-9 0 40e-12",))
         self.assertEqual(fast["analysis"], {"kind": "tran", "args": "20e-12 300e-9 0 40e-12"})
         self.assertEqual(slow["analysis"], {"kind": "tran", "args": "20e-12 560e-9 0 40e-12"})
         for request in (fast, slow):
@@ -223,8 +225,37 @@ class RequestTests(unittest.TestCase):
         # the window still covers every driven bit (150 UI) and stops
         # before the non-convergence event (300 UI)
         tstop_ui = float(fast["analysis"]["args"].split()[1]) * 742.5e6
+        self.assertGreater(float(fast["analysis"]["args"].split()[1]), 205e-9)
         self.assertGreater(tstop_ui, 150)
         self.assertLess(tstop_ui, 300)
+
+    def test_mask_window_exception_rejects_a_changed_bench_analysis(self):
+        tb = _TB_BY_NAME["cml-driver-eye-mask"]
+        directory = SIM_DIR / tb.experiment / "envelopes"
+        for changed in ("tran 20e-12 100e-9 0 40e-12",
+                        "tran 20e-12 350e-9 0 40e-12",
+                        "tran 10e-12 205e-9 0 40e-12"):
+            with self.subTest(analysis=changed):
+                edited = replace(tb, analyses_by_rate={**tb.analyses_by_rate, 742.5: changed})
+                with self.assertRaisesRegex(klt.EnvelopeError, "declared analysis changed"):
+                    klt.build_request(edited, "b.spice", rate=742.5, slice_rate=True)
+                with self.assertRaisesRegex(klt.EnvelopeError, "declared analysis changed"):
+                    klt.compose_body(edited, directory, 742.5, slice_rate=True)
+
+    def test_other_bench_uses_its_declared_per_rate_analysis(self):
+        tb = replace(_TB_BY_NAME["cml-driver-eye"],
+                     analyses_by_rate={742.5: "tran 10e-12 65e-9 0 20e-12"})
+        with self.assertRaises(klt.EnvelopeError):
+            klt.build_request(tb, "b.spice")
+        fast = klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
+        slow = klt.build_request(tb, "b.spice", rate=270.0, slice_rate=True)
+        self.assertEqual(fast["analysis"], {"kind": "tran", "args": "10e-12 65e-9 0 20e-12"})
+        self.assertEqual(slow["analysis"], {"kind": "tran", "args": "10e-12 61e-9 0 20e-12"})
+        body = klt.compose_body(tb, SIM_DIR / tb.experiment / "envelopes", 742.5, slice_rate=True)
+        self.assertIn("* analysis  : tran 10e-12 65e-9 0 20e-12\n", body)
+        reports = [(rate, _synthetic_report(tb, rate, slice_rate=True)) for rate in tb.rates_mbps]
+        self.assertEqual(klt.grid_problems(reports, tb), [])
+        self.assertIn("rate 270.0: 0 reports, expected exactly 1", klt.grid_problems(reports[:1], tb))
 
     def test_swept_parameter_names_may_not_collide_with_manifest_params(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
@@ -241,7 +272,7 @@ class BodyTests(unittest.TestCase):
         for slug in BENCHES:
             tb = _TB_BY_NAME[slug]
             directory = (SIM_DIR / slug / "envelopes").resolve()
-            body = klt.compose_body(tb, directory, 742.5, slice_rate=True) if slug in klt.TRANSIENT_WINDOWS else klt.compose_body(tb, directory)
+            body = klt.compose_body(tb, directory, 742.5, slice_rate=True) if tb.analyses_by_rate else klt.compose_body(tb, directory)
             self.assertNotIn("/home/", body, slug)
             self.assertNotIn(str(REPO), body, slug)
             self.assertNotIn(".lib", body, slug)
@@ -269,7 +300,7 @@ class GridProblemTests(unittest.TestCase):
     def test_passing_report_has_no_problems(self):
         for slug in BENCHES:
             tb = _TB_BY_NAME[slug]
-            if slug in klt.TRANSIENT_WINDOWS:
+            if tb.analyses_by_rate:
                 reports = [(r, _synthetic_report(tb, r, slice_rate=True)) for r in tb.rates_mbps]
             else:
                 reports = [(None, _synthetic_report(tb))]
@@ -388,7 +419,7 @@ class CitedEnvelopeTests(unittest.TestCase):
             )
 
     def test_cited_reports_cover_the_bench_and_pass_its_grid_checks(self):
-        slugs = {slug for slug, _, _ in self._cited()} | set(klt.TRANSIENT_WINDOWS)
+        slugs = {slug for slug, _, _ in self._cited()} | {slug for slug, tb in _TB_BY_NAME.items() if tb.analyses_by_rate}
         for slug in sorted(slugs):
             tb = load_tb(SIM_DIR / slug)
             reports = []
