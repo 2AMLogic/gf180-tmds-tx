@@ -12,7 +12,9 @@ that is what the **Supersedes** field is for. Doing that by eye across a
 reader cannot check, so the comparison is computed here instead: this reads
 the per-corner result tables out of two records in the same experiment
 directory and reports, per measurement, the worst absolute and relative
-delta and the corner it occurs at.
+delta and the corner it occurs at -- together with how many of the shared
+corners carried a number in both records, because a worst delta taken over
+25 of 45 corners is a weaker statement than one taken over all 45.
 
 Records are append-only evidence -- this script only ever *reads* them, and
 writes its table to stdout for a human-authored analysis document
@@ -145,24 +147,35 @@ def compare(
         names = [n for n in names if n in wanted]
 
     nan = float("nan")
+    shared = len(common_corners)
     rows: list[dict] = []
     for name in names:
         worst_abs = None
         worst_rel = None
+        pairs = 0
         for corner in common_corners:
             a = values_a[corner].get(name, nan)
             b = values_b[corner].get(name, nan)
             if a != a or b != b:
                 continue
+            pairs += 1
             delta = b - a
             rel = (delta / a * 100.0) if a else float("nan")
             if worst_abs is None or abs(delta) > abs(worst_abs["delta"]):
                 worst_abs = {"corner": corner, "a": a, "b": b, "delta": delta, "rel": rel}
             if a and (worst_rel is None or abs(rel) > abs(worst_rel["rel"])):
                 worst_rel = {"corner": corner, "rel": rel}
-        if worst_abs is None:
-            continue
-        rows.append({"measurement": name, "abs": worst_abs, "rel": worst_rel})
+        # A measurement with no usable pair keeps its row (``abs`` is None):
+        # dropping it would hide exactly the coverage gap the count reports.
+        rows.append(
+            {
+                "measurement": name,
+                "pairs": pairs,
+                "shared": shared,
+                "abs": worst_abs,
+                "rel": worst_rel,
+            }
+        )
 
     only_a = sorted(corners_a - corners_b)
     only_b = sorted(corners_b - corners_a)
@@ -192,18 +205,28 @@ def render(
         f"- candidate `{candidate_id}` — netlist provenance: {candidate_provenance}",
         "",
         "Worst per-corner delta (candidate − baseline) over the corners both",
-        "records share.",
+        "records share. `pairs` is how many of those shared corners hold a number",
+        "for the measurement in both records, out of all shared corners; only",
+        "those pairs enter the delta.",
         "",
-        "| measurement | baseline @ worst | candidate @ worst | Δ | Δ % | at corner | worst Δ % |",
-        "|---|---|---|---|---|---|---|",
+        (
+            "| measurement | pairs | baseline @ worst | candidate @ worst | Δ | Δ % "
+            "| at corner | worst Δ % |"
+        ),
+        "|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
-        worst = row["abs"]
+        # ``abs`` is None with no usable pair; ``rel`` is also None when every
+        # usable baseline value is zero. Either renders as unavailable.
+        worst = row["abs"] or {}
         rel = row["rel"]
+        at_corner = f"`{worst['corner']}`" if worst else "n/a"
+        worst_rel = f"{_fmt(rel['rel'])} @ `{rel['corner']}`" if rel else "n/a"
         out.append(
-            f"| `{row['measurement']}` | {_fmt(worst['a'])} | {_fmt(worst['b'])} | "
-            f"{_fmt(worst['delta'])} | {_fmt(worst['rel'])} | `{worst['corner']}` | "
-            f"{_fmt(rel['rel'])} @ `{rel['corner']}` |"
+            f"| `{row['measurement']}` | {row['pairs']}/{row['shared']} | "
+            f"{_fmt(worst.get('a'))} | {_fmt(worst.get('b'))} | "
+            f"{_fmt(worst.get('delta'))} | {_fmt(worst.get('rel'))} | {at_corner} | "
+            f"{worst_rel} |"
         )
     if unmatched:
         out += ["", "Corners present in only one record: " + ", ".join(unmatched)]
