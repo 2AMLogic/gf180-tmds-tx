@@ -3,14 +3,14 @@
   "kind": "generic",
   "status": "pass",
   "t1_item": 9,
-  "summary": "T1 item 9 (Testbenches shipped): 25/25 attestation checks passed (klt signoff --attest)",
+  "summary": "T1 item 9 (Testbenches shipped): 27/27 attestation checks passed (klt signoff --attest)",
   "source": "signoff/attest/item9-digital.json",
   "attestation": {
     "producer": "klt signoff --attest",
     "inventory_schema_version": 1,
     "hash_algorithm": "sha256-raw-bytes",
-    "check_count": 25,
-    "passed_count": 25,
+    "check_count": 27,
+    "passed_count": 27,
     "checks": [
       {
         "check": "present",
@@ -57,16 +57,23 @@
       {
         "check": "present",
         "role": "testbench",
+        "path": "verification/tmds_serializer/final_mux_model.v",
+        "passed": true,
+        "content_hash": "sha256:046c043f98aa3c3c2100c1747186537f2f22f924347cf05e01051a5d7d5deb7a"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
         "path": "verification/tmds_serializer/negative_control/tmds_serializer_broken.v",
         "passed": true,
-        "content_hash": "sha256:d6fd298944595d1a0b0d219440d98f6ea615172d416e7f3ae2e3ff933098bc69"
+        "content_hash": "sha256:1dfe1170c5d36a9b10639fa3b1e8ef2c26423b35b5c86976c64ec795fd5e2a98"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "verification/tmds_serializer/runner.py",
         "passed": true,
-        "content_hash": "sha256:823194ed0d05bbb718d18d5f8dcddb3669f68f21f363ae07712ad4d819ba84de"
+        "content_hash": "sha256:8787e044028fa03b4d6123c6faf7e04719d2620b186a7342105617bba2a5b8c2"
       },
       {
         "check": "present",
@@ -80,14 +87,14 @@
         "role": "testbench",
         "path": "verification/tmds_serializer/test_tmds_serializer.py",
         "passed": true,
-        "content_hash": "sha256:dd9a88e80bda7797aa42f14880c9bd4d1dcc05c88af5202e5a9c697b19795e4b"
+        "content_hash": "sha256:c8360aaef219cd3768eee7441ee406b2f7ceab8f34803e0b44f5400f3f3d66d2"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "verification/tmds_serializer/tmds_tx_chain.v",
         "passed": true,
-        "content_hash": "sha256:ea936e198220292f1cd7d068ae9700fe32c3b8d996fd99be73b4b48fc57b2d05"
+        "content_hash": "sha256:6e0b838d4d53ccdbb8bae051711941da146e7d6a3f4b6f6b8f42d56faa67a18f"
       },
       {
         "check": "command",
@@ -140,6 +147,13 @@
         "check": "dependency_binding",
         "role": "testbench",
         "testbench": "verification/tmds_encoder/tmds_model.py",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "verification/tmds_serializer/final_mux_model.v",
         "declared": 0,
         "passed": true
       },
@@ -211,7 +225,7 @@
         "path": "signoff/attest/item9-digital.json",
         "scope": "repo"
       },
-      "content_hash": "sha256:982315ab82bc1c0d8fe1b9bfce4f807ffd43d42325a53c2823ee9e3abdbc9f28"
+      "content_hash": "sha256:dceb480e6c22cf5dad952a469ba6f4c2ca43e04ef2452e90c67c596acd3d7616"
     }
   }
 }

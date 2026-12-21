@@ -78,8 +78,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   partial grid (overall `ERROR`, #800), so the full-grid pd2nw C-V is still
   open under #222.
 - DR-0017 (PLL sourcing, 135 MHz half-rate clock, 480p first), DR-0018 (lane
-  external character interface), DR-0019 (pad pitch/depth correction) and
-  DR-0020 (encoder I/O setup-margin wording) are **Proposed**, not Accepted.
+  external character interface), DR-0019 (pad pitch/depth correction),
+  DR-0020 (encoder I/O setup-margin wording) and DR-0022 (serializer output
+  phase: the two `ser` bits launch half a `clk_half` period apart, as the
+  final mux's benches assume) are **Proposed**, not Accepted.
   `rtl/tmds_tx_lane.v` is functionally verified; its timing closure is open.
 
 ## Now
@@ -136,7 +138,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 - **Lane timing closure.** DR-0017 makes 480p at 135 MHz the only live
   operating point and defers 720p60; until it is Accepted there is no clock
-  constraint to close `tmds_tx_lane` against.
+  constraint to close `tmds_tx_lane` against. The serializer → final-mux
+  boundary now has its phase contract (DR-0022, Proposed): the half-period
+  `sh[0]` → `ser_q0` transfer closes from library arcs with +0.21 ns at 45 %
+  duty, a number for that closure to carry once it starts.
 - **A 720p60 clock path.** DR-0017 leaves 720p60 with no clock source. A
   successor record must name one before any 720p60 integration work.
 - **Reduction stage in the custom domain.** DR-0014 moves the 10:1→2:1

@@ -112,12 +112,55 @@
 // simulation, X).
 //
 // So the datapath uses the standard asynchronous-assert / synchronous-
-// deassert form (`always @(posedge clk_half or posedge rst)`): assertion
+// deassert form (`always @(posedge clk_half or posedge rst)`, and the same
+// with `negedge` for DR-0022's falling-edge output register, which lives
+// in the same stopped domain): assertion
 // does not need a clock edge, deassertion is sampled by `clk_half` like any
 // other synchronous release. The divider itself keeps the synchronous form,
 // because `clk_bit` is free-running and never stops. This asymmetry is not
 // stylistic drift from the encoder -- it is forced by the fact that this
 // module gates the clock of one of its own domains.
+//
+// Output phase (DR-0022): the two bits launch half a period apart
+// -----------------------------------------------------------------------
+// The custom 2:1 multiplexer passes `ser[0]` while `clk_half` is high and
+// `ser[1]` while it is low, and both analog benches that verify it drive
+// each word so that it "is stable throughout the half-UI in which it is
+// selected" (sim/tmds-final-mux-eye/testbench/
+// tmds_final_mux_eye.spice, sim/cml-driver-eye-realmux/testbench/
+// cml_driver_eye_realmux.spice). This module delivers that timing:
+//
+//   - `ser[1]` is registered on the RISING edge of `clk_half`, together
+//     with the shift register, and is passed on the LOW half that follows;
+//   - `ser[0]` is registered on the FALLING edge of `clk_half` and is
+//     passed on the HIGH half that follows.
+//
+// So each bit changes only while the multiplexer is passing the other one,
+// and each has the whole opposite half-period to settle before it is
+// selected. Registering both on the rising edge -- which is what this
+// module did before DR-0022 -- put `ser[0]`'s transition inside its own
+// selection window, a clock-to-Q after the edge that starts it: a late
+// edge at every `ser[0]` transition and a runt pulse where the wire should
+// have held its level, neither of which the serializer bench could see
+// while it read `ser` once per period. `verification/tmds_serializer/`'s
+// mux-model tests now hold this phase: through a behavioural 2:1 mux with
+// a non-zero delay on `ser`, the wire bit may change only at a `clk_half`
+// edge.
+//
+// The phase costs one half-period register-to-register path: `sh[0]` is
+// launched on the rising edge and captured in `ser_q0` on the falling edge.
+// `flow/serializer_rate_feasibility.py` checks that transfer against the
+// library arcs at 480p, the only operating point with a clock path.
+//
+// Interface and behavior
+// -----------------------------------------------------------------------
+//   - `clk_bit`: the PLL's bit-rate clock (DR-0012 section 2). Clocks the
+//     divide-by-two flip-flop and nothing else.
+//   - `clk_pix`: the PLL's pixel-rate clock; also the encoder's clock. Used
+//     here only as a character-boundary reference, sampled in the
+//     `clk_half` domain.
+//   - `rst`: active-high, applied in both domains, but NOT with the same
+//     flavour in each -- see "Reset" below.
 //   - `tmds[9:0]`: the encoder's registered character.
 //   - `clk_half`: the divide-by-two output. DR-0012 Decision 1's half-rate
 //     DDR clock AND this module's own clock-tree root.
@@ -125,9 +168,12 @@
 //     `clk_half` period -- `ser[0]` on the high half, `ser[1]` on the low
 //     half. TMDS transmits LSB first, so `ser[0]` carries the lower-indexed
 //     bit of the pair.
-//   - Latency from a `clk_pix` rising edge to the first bit of that
-//     character appearing on `ser` is three `clk_half` cycles (two for the
-//     edge detector, one for the output register).
+//   - Latency from a `clk_pix` rising edge: `ser[1]` changes three
+//     `clk_half` cycles later (two for the edge detector, one for the
+//     output register), `ser[0]` half a cycle earlier, on the falling edge
+//     between the second and third. DR-0022 moved `ser[0]`'s launch from
+//     that third rising edge to the falling edge before it; which bit is
+//     on the wire, and in which half-period, did not change.
 //
 // Verilog dialect
 // -----------------------------------------------------------------------
@@ -174,24 +220,38 @@ module tmds_serializer (
   // character or shifts right by two. Zeros are shifted in; they are never
   // observed, because the load happens every fifth cycle, exactly when the
   // fifth pair has been consumed.
+  //
+  // The output register is split across the two edges of `clk_half`
+  // (DR-0022). On the rising edge, with the shift, `ser_q1` takes the bit
+  // the multiplexer passes on the low half that follows. On the falling
+  // edge `ser_q0` takes the bit it passes on the high half that follows,
+  // so that bit is already settled when its half-period opens. Both read
+  // the pair `sh[1:0]` held over that period: `sh` does not move between
+  // the two edges.
   // -----------------------------------------------------------------
   reg [9:0] sh;
-  reg [1:0] ser_q;
+  reg ser_q1;
+  reg ser_q0;
 
   always @(posedge clk_half or posedge rst) begin
     if (rst) begin
       pix_d  <= 1'b0;
       pix_dd <= 1'b0;
       sh     <= 10'd0;
-      ser_q  <= 2'd0;
+      ser_q1 <= 1'b0;
     end else begin
       pix_d  <= clk_pix;
       pix_dd <= pix_d;
       sh     <= pix_edge ? tmds : {2'b00, sh[9:2]};
-      ser_q  <= sh[1:0];
+      ser_q1 <= sh[1];
     end
   end
 
-  assign ser = ser_q;
+  always @(negedge clk_half or posedge rst) begin
+    if (rst) ser_q0 <= 1'b0;
+    else ser_q0 <= sh[0];
+  end
+
+  assign ser = {ser_q1, ser_q0};
 
 endmodule
