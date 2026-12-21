@@ -941,6 +941,58 @@ class DryRunPreflightTests(unittest.TestCase):
         submit.assert_not_called()
 
 
+class SolverMethodGridTests(unittest.TestCase):
+    """Issue #796: ``--solver-method`` reaches every point's batch body
+    through the grid's one ``_prepare_options``; the ``klt sim`` request
+    carries no method, because it rides in the body."""
+
+    TRANSIENT = {
+        "rates_mbps": [742.5],
+        "transient": {"tstep_s": 2e-12, "tstop_s": 5e-9},
+        "analyses": [SHORT_TRAN_LINE],
+    }
+
+    def _bench(self, solver_method: str | None = None) -> tb_mod.Testbench:
+        plain = dut_testbench(self, **self.TRANSIENT)[0]
+        if solver_method is None:
+            return plain
+        return tb_mod.load(plain.directory, solver_method=solver_method)
+
+    def _grid(self, tb: tb_mod.Testbench, workdir: Path) -> tuple[list, list[dict]]:
+        points = [make_point(temp_c=t, rate_mbps=742.5) for t in (-40.0, 125.0)]
+        with stubbed_submit() as requests:
+            results = batch_mod.run_grid(tb, fake_pdk(), points, workdir, jobs=2)
+        return results, requests
+
+    def test_every_point_body_carries_the_method_once_and_no_request_does(self):
+        tb = self._bench("gear")
+        workdir = make_temp_dir(self)
+        results, requests = self._grid(tb, workdir)
+        self.assertEqual([r.status for r in results], ["ok", "ok"])
+        for result in results:
+            with self.subTest(corner=result.point.corner_id):
+                body = (workdir / f"{result.point.corner_id}.body.spice").read_text()
+                self.assertEqual(
+                    [ln for ln in body.splitlines() if ln.startswith(".options method=")],
+                    [".options method=gear"],
+                )
+                # The grid's bodies are what the standalone composer renders.
+                self.assertEqual(
+                    body, batch_mod.compose_body(tb, fake_pdk(), result.point)
+                )
+        self.assertEqual(len(requests), len(results))
+        for request in requests:
+            self.assertNotIn("method", json.dumps(request))
+
+    def test_a_flag_free_grid_writes_no_method_line(self):
+        workdir = make_temp_dir(self)
+        results, _ = self._grid(self._bench(), workdir)
+        for result in results:
+            body = (workdir / f"{result.point.corner_id}.body.spice").read_text()
+            self.assertNotIn(".options method=", body)
+            self.assertIn(".options noinit", body)
+
+
 class GridPreflightParseTests(unittest.TestCase):
     """Issue #584: the grid preflight parses the default analysis and each
     distinct rate's analysis once, not once per point.
