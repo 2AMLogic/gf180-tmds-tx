@@ -63,10 +63,13 @@ design include, the bench's full ``temperatures_c`` list, and
 ``batch.max_units_per_job``), plus its
 transient analysis and ``measure`` map translated into ``klt sim``
 measurement entries -- see ``_translate_measurements`` for the dependency
-rules. The envelope is built once per bench and rate (issue #642): every
-field is fixed by the bench, the rate's analysis and the batch defaults, so
-within a rate the three supply points differ in ``netlist`` alone -- the
-path of the supply's own body, bound when that point is serialized.
+rules -- each carrying its ``checks`` entry's per-point ``min``/``max`` as
+``limits`` (``_graded_measurements``, issue #847), so a pex leg grades the
+same bounds the bench's records do. The envelope is built once per bench
+and rate (issue #642): every field is fixed by the bench, the rate's
+analysis and the batch defaults, so within a rate the three supply points
+differ in ``netlist`` alone -- the path of the supply's own body, bound
+when that point is serialized.
 
 The analysis a request sends is the one line its rate selects
 (``Testbench.analyses_for_rate``), split by the batch backend's parser
@@ -98,7 +101,11 @@ from harness.corners import (  # noqa: E402
     resolve_corners,
     supply_points,
 )
-from harness.klt_envelope import EnvelopeError, translate_measurements as _translate  # noqa: E402
+from harness.klt_envelope import (  # noqa: E402
+    EnvelopeError,
+    tag_measurements,
+    translate_measurements as _translate,
+)
 from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED_PDK  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
@@ -213,6 +220,29 @@ def _translate_measurements(tb) -> list[dict]:
     ``SystemExit``, like every other generation failure here."""
     try:
         return _translate(tb, node_rewrites=NODE_REWRITES)
+    except EnvelopeError as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+def _graded_measurements(tb) -> list[dict]:
+    """The bench's measurements for a request: ``_translate_measurements``
+    with each entry carrying the ``limits`` of its ``checks`` entry (issue
+    #847) -- ``harness.klt_envelope.tag_measurements``, the same per-point
+    ``min``/``max`` the item 5 envelopes and the per-point batch path attach,
+    so ``klt sim`` grades a completed measurement outside its window as a
+    failed limit on every unit of each pex leg instead of reporting it as a
+    pass. A 65 ohm termination drove ``swing_c0`` to 658 mV, above DR-0002's
+    600 mV ceiling, and the ungraded request returned exit 0.
+
+    Only ``min``/``max`` are carried: a grid-level ``*_spread_pct`` check
+    and a diagnostic measurement (no check) take no ``limits`` and keep
+    their reported-only meaning. No ``spec_row`` tags -- those grade an item
+    5 envelope. A check naming no translated measurement would silently
+    drop a bound from every request, so the shared tagger's refusal is a
+    ``SystemExit`` like every other generation failure here.
+    """
+    try:
+        return tag_measurements(_translate_measurements(tb), tb)
     except EnvelopeError as exc:
         raise SystemExit(str(exc)) from exc
 
@@ -346,6 +376,11 @@ def generate_all() -> dict[Path, str]:
     lands after the loader's read -- an appended ``.end`` the loader would
     have rejected -- must not be able to reach a body (issue #689).
 
+    Each bench's measurements are translated and graded once per loaded
+    bench (``_graded_measurements``): that one limited list reaches every
+    rate's request envelope, so all six of a bench's requests carry the
+    same ``limits`` beside the same node-rewritten entries.
+
     Each bench's option lines are prepared the same way, once per loaded
     bench: the shared option builder renders its manifest options and
     transient tolerances, the manifest's own ``reltol`` line is filtered
@@ -375,7 +410,7 @@ def generate_all() -> dict[Path, str]:
         tb = load_testbench(SIM_DIR / slug)
         if not tb.rates_mbps:
             raise SystemExit(f"{slug}: pex requests require a rate axis")
-        measurements = _translate_measurements(tb)
+        measurements = _graded_measurements(tb)
         fragment = tb.netlist_text
         corners = resolve_corners(list(tb.corners))
         # The bench's own reltol line is dropped and overridden in the body
