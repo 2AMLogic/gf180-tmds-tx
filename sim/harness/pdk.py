@@ -66,6 +66,13 @@ LOCAL_CONFIG = "pdk.local.json"
 #: work directory as ``.spiceinit``.
 GF180_NGSPICE_INIT = ("set wnflag=1", "set num_threads=1")
 
+#: The device model library and the design include that precedes it, each
+#: PDK-relative (under the variant directory) so a ``klt sim`` request field
+#: carries it verbatim. The ``Pdk`` properties, the install probe and its
+#: diagnostic, and the PEX and signoff request writers all name these two.
+GF180_NGSPICE_MODEL_LIB = "libs.tech/ngspice/sm141064.ngspice"
+GF180_NGSPICE_DESIGN_INCLUDE = "libs.tech/ngspice/design.ngspice"
+
 # Search roots used when nothing else pins the PDK down. Each is a directory
 # that is expected to *contain* variant directories (gf180mcuA..D).
 BUILTIN_SEARCH_ROOTS = (
@@ -126,12 +133,12 @@ class Pdk:
     @property
     def design_include(self) -> Path:
         """Global switches / corner params. Must be included before models."""
-        return self.ngspice_dir / "design.ngspice"
+        return self.path / GF180_NGSPICE_DESIGN_INCLUDE
 
     @property
     def model_lib(self) -> Path:
         """Main device model library (``.lib <section>`` sections)."""
-        return self.ngspice_dir / "sm141064.ngspice"
+        return self.path / GF180_NGSPICE_MODEL_LIB
 
     @property
     def version(self) -> str:
@@ -162,7 +169,7 @@ class Pdk:
 
 
 def _is_valid_variant_dir(path: Path) -> bool:
-    return (path / "libs.tech" / "ngspice" / "sm141064.ngspice").is_file()
+    return (path / GF180_NGSPICE_MODEL_LIB).is_file()
 
 
 def _read_config(path: Path) -> dict:
@@ -198,7 +205,7 @@ def _resolve(variant: str, config: dict) -> Pdk:
         if not _is_valid_variant_dir(path):
             raise PdkNotFound(
                 f"GF180_PDK_PATH={direct} does not look like a gf180mcu variant "
-                f"directory (expected {path}/libs.tech/ngspice/sm141064.ngspice).\n\n"
+                f"directory (expected {path}/{GF180_NGSPICE_MODEL_LIB}).\n\n"
                 + INSTALL_HINT
             )
         return Pdk(path=path, variant=path.name, source="GF180_PDK_PATH")

@@ -17,7 +17,10 @@ breaks the build until a fresh envelope is minted and cited.
 
 from __future__ import annotations
 
+import contextlib
+import datetime as _dt
 import importlib.util
+import io
 import itertools
 import json
 import sys
@@ -30,11 +33,15 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO / "sim"
-if str(SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
+from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
+from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
@@ -226,6 +233,25 @@ class TranslationFormTests(unittest.TestCase):
             ".meas tran m PARAM='ui_ref*v(x.y.tail)'",
         )
 
+    def test_node_rewrites_apply_in_table_order(self):
+        # Sequential substitution: each rule sees the previous rule's
+        # output, so a rule whose replacement a later rule matches is
+        # chained. The one prepared pattern set keeps the table's order for
+        # substitution and the residual assertion alike: reversed, the
+        # later rule's leftover is caught here.
+        tb = SimpleNamespace(name="b", measure={"m": "vecmax(v(tail))"})
+        self.assertEqual(
+            klt.translate_measurements(
+                tb, node_rewrites=(("tail", "x.tail"), ("x.tail", "y.tail"))
+            )[0]["expr"],
+            "vecmax(v(y.tail))",
+        )
+        with self.assertRaises(klt.EnvelopeError) as ctx:
+            klt.translate_measurements(
+                tb, node_rewrites=(("x.tail", "y.tail"), ("tail", "x.tail"))
+            )
+        self.assertIn("node rewrite for 'x.tail' incomplete", str(ctx.exception))
+
     def test_mixed_dependency_refused(self):
         tb = SimpleNamespace(name="b", measure={"ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1", "h": "vecmin(v(o))", "bad": "m_ui_ref*m_h"})
         with self.assertRaises(klt.EnvelopeError) as ctx:
@@ -238,13 +264,18 @@ class TranslationFormTests(unittest.TestCase):
         whether or not a measurement of that name exists; a bare ``m_<name>``
         beside it is still a genuine dependency."""
         self.assertEqual(klt.measurement_refs("v(m_sense)"), set())
-        self.assertEqual(klt.rewrite_expr("v(m_sense)"), "v(m_sense)")
         self.assertEqual(klt.measurement_refs("m_a - v(m_a) + vdb(m_b,m_c)"), {"a"})
-        self.assertEqual(klt.rewrite_expr("m_a - v(m_a) + vdb(m_b,m_c)"), "a - v(m_a) + vdb(m_b,m_c)")
-        tb = SimpleNamespace(name="b", measure={"sense": "v(ref)", "reading": "v(m_sense)", "dup": "m_sense*2"})
+        tb = SimpleNamespace(name="b", measure={
+            "sense": "v(ref)",
+            "reading": "v(m_sense)",
+            "dup": "m_sense*2",
+            "a": "v(ref)",
+            "combined": "m_a - v(m_a) + vdb(m_b,m_c)",
+        })
         by_name = {e["name"]: e for e in klt.translate_measurements(tb)}
         self.assertEqual(by_name["reading"]["expr"], "v(m_sense)")
         self.assertEqual(by_name["dup"]["expr"], "sense*2")
+        self.assertEqual(by_name["combined"]["expr"], "a - v(m_a) + vdb(m_b,m_c)")
         lone = SimpleNamespace(name="b", measure={"swing": "v(m_outp)-v(m_outn)"})
         self.assertEqual(klt.translate_measurements(lone)[0]["expr"], "v(m_outp)-v(m_outn)")
 
@@ -597,6 +628,114 @@ class GridProblemTests(unittest.TestCase):
         problems = klt.grid_problems([(None, report)], tb)
         self.assertEqual(len(problems), 90)
         self.assertTrue(all(p.startswith("check swing_c0 min: observed 0.39") for p in problems))
+
+
+class RecordIdAllocationTests(unittest.TestCase):
+    """``run_envelope.py`` mints ids through ``report.allocate_record_id``
+    (issue #779) under its own occupancy rule -- any ``<id>.*`` envelope
+    file -- and never the working-tree scan: the envelope writer records no
+    dirty flag, so ``git status`` had nothing to feed, and a per-rate bench
+    used to repeat it for every slice.
+    """
+
+    SLUG = "cml-driver-eye-mask"
+
+    def setUp(self):
+        self.root, self.git = init_git_repo(self)
+        (self.root / "README.md").write_text("seed\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "seed")
+        # Dirty on purpose: a scan would have an answer, and must not run.
+        (self.root / "README.md").write_text("changed\n")
+        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
+        self.directory = self.root / "sim" / self.SLUG / "envelopes"
+        self.directory.mkdir(parents=True)
+        for patched in (
+            mock.patch.object(run_envelope, "REPO_ROOT", self.root),
+            mock.patch.object(run_envelope, "WORK_DIR", self.root / "sim" / ".work" / "envelopes"),
+        ):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def id_at(self, seconds: int = 0) -> str:
+        """The id an allocation mints ``seconds`` after the frozen clock."""
+        return report_mod.format_record_id(self.short, FROZEN_UTC + _dt.timedelta(seconds=seconds))
+
+    @contextlib.contextmanager
+    def allocating(self):
+        """The frozen clock, yielding a trace of every ``git`` subcommand
+        run inside -- the record of whether an allocation scanned the tree."""
+        with (
+            frozen_clock(),
+            mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git,
+        ):
+            yield git
+
+    def bench_in(self, root: Path):
+        """The per-rate bench with its ``experiment_dir`` under ``root``, so
+        ``cmd_write`` writes there; the manifest's absolute DUT / netlist
+        paths still resolve to the real checkout."""
+        return replace(_TB_BY_NAME[self.SLUG], directory=root / "sim" / self.SLUG / "testbench")
+
+    def test_an_empty_directory_takes_the_clock_second_without_a_scan(self):
+        with self.allocating() as git:
+            record_id = run_envelope._mint_record_id(self.directory)
+        self.assertEqual(record_id, self.id_at(0))
+        # git_identity's two lookups, and nothing else: no ``status``.
+        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+
+    def test_a_yield_campaign_directory_is_not_an_envelope(self):
+        # The other klt writer names its campaigns ``<id>/``; the envelope
+        # rule looks for ``<id>.*`` files only, so the id stays free here.
+        (self.directory / self.id_at(0)).mkdir()
+        with self.allocating():
+            record_id = run_envelope._mint_record_id(self.directory)
+        self.assertEqual(record_id, self.id_at(0))
+
+    def test_any_envelope_file_under_the_id_occupies_it(self):
+        for suffix in ("body.spice", "request.json", "json"):
+            with self.subTest(file=suffix):
+                (self.directory / f"{self.id_at(0)}.{suffix}").write_text("taken\n")
+                with self.allocating():
+                    record_id = run_envelope._mint_record_id(self.directory)
+                self.assertEqual(record_id, self.id_at(1))
+                (self.directory / f"{self.id_at(0)}.{suffix}").unlink()
+
+    def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
+        # A per-rate bench writes one record per declared rate; the second
+        # mint must see the first slice's files and advance a second.
+        tb = self.bench_in(self.root)
+        self.assertEqual(len(tb.rates_mbps), 2)
+        with (
+            mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+            self.allocating() as git,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = run_envelope.cmd_write(self.SLUG, None, None)
+        self.assertEqual(code, 0)
+        written = sorted(path.name.split(".")[0] for path in self.directory.iterdir())
+        self.assertEqual(written, [self.id_at(0), self.id_at(0), self.id_at(1), self.id_at(1)])
+        for record_id, rate in zip((self.id_at(0), self.id_at(1)), tb.rates_mbps):
+            request = json.loads((self.directory / f"{record_id}.request.json").read_text())
+            self.assertEqual(set(request["corners"]["params"]["rate_val"]), {rate})
+        # git_identity's two lookups per slice, for both slices: still no
+        # ``status``.
+        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse"] * 4)
+
+    def test_an_explicit_record_id_is_used_verbatim_and_never_reused(self):
+        record_id = "20990101-000000-abcdef0"
+        with (
+            mock.patch.object(run_envelope, "load_testbench", return_value=self.bench_in(self.root)),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(run_envelope.cmd_write(self.SLUG, record_id, 742.5), 0)
+            with self.assertRaisesRegex(SystemExit, "already exists; envelopes are append-only"):
+                run_envelope.cmd_write(self.SLUG, record_id, 742.5)
+        self.assertEqual(
+            sorted(path.name for path in self.directory.iterdir()),
+            [f"{record_id}.body.spice", f"{record_id}.request.json"],
+        )
+        self.assertIn(f"verify {self.SLUG} with the record IDs for all declared rates", out.getvalue())
 
 
 class CitedEnvelopeTests(unittest.TestCase):
