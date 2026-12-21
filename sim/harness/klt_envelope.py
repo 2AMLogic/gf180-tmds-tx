@@ -51,7 +51,11 @@ from pathlib import Path
 
 from .batch import CAPACITY_WAIT_S, BatchError, corner_values
 from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
-from .pdk import GF180_NGSPICE_INIT as NGSPICE_INIT
+from .pdk import (
+    GF180_NGSPICE_DESIGN_INCLUDE,
+    GF180_NGSPICE_INIT as NGSPICE_INIT,
+    GF180_NGSPICE_MODEL_LIB,
+)
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
 from .testbench import Testbench
@@ -59,11 +63,11 @@ from .testbench import Testbench
 #: DR-0010 pins the PDK variant for this block; a committed request must not
 #: depend on which PDK install happened to generate it.
 PDK_VARIANT = "gf180mcuD"
-MODELS_LIB = "libs.tech/ngspice/sm141064.ngspice"
+MODELS_LIB = GF180_NGSPICE_MODEL_LIB
 #: The PDK's design include (the globals its model sections reference) rides
 #: as a request field rather than a body ``.include``, so the body names no
 #: absolute PDK path.
-MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
+MODELS_PARAM_FILE = GF180_NGSPICE_DESIGN_INCLUDE
 
 #: Per-unit wall-clock budget. The fleet's whole-job ceiling is 3600 s and a
 #: job's conservative bound is ``options.timeout_s`` x units + 120 s, so 60 s
