@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T07:58:33Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T11:43:29Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,7 +18,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210)
+- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(held)*
 
 ## Important
 
@@ -26,6 +26,8 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#230**: T1 item 7 (analog): klt pex report on the post-clamp pad-ring assembly *(held)*
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
+- **#796**: cml-driver-eye does not converge on the post-#210 assembly DUT: trapezoidal abort at the first switching edge, method=gear needed *(held)*
+- **#800**: Batch fleet cannot provision: unresolved subnets, missing launch template, and credential/S3 denials lost 20 of 45 C-V points *(held)*
 
 ## Ready
 
@@ -43,37 +45,29 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210)
-- **#780**: Reuse the deterministic request builder in whole-grid signoff envelopes
-- **#786**: Use one exact-once check for returned PVT grids
-- **#788**: Reuse exclusive creation for signoff envelope files
-- **#791**: docs: report_points docstring says a batch point marked failed can still be graded
+- **#807**: Record klt's error.code beside error.message for a failed batch sim submit
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#811**: feat: record klt's error code for a failed batch sim submit
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest — closes #306 *(held)*
-- **#783**: refactor: build signoff envelopes through the shared klt sim builder — closes #780
-- **#790**: refactor: share one exact-once check for returned PVT grids — closes #786
-- **#793**: fix: create signoff envelope files exclusively, not check-then-write — closes #788
-- **#794**: docs: correct the report_points docstring on batch point grading — closes #791
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
-- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(curated)*
+- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(curated)* *(held)*
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI *(curated)*
 - **#313**: docs: point the item 7 digital blocker at klayout-tools#5002 and complete the README repo-layout tree *(curated)*
 - **#404**: cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform *(curated)*
-- **#791**: docs: report_points docstring says a batch point marked failed can still be graded *(curated)*
+- **#807**: Record klt's error.code beside error.message for a failed batch sim submit *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -89,12 +83,12 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 5 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 1 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 5 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 5 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 0 |
