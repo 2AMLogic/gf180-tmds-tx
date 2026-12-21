@@ -41,10 +41,13 @@ into that evidence:
   the honest verdict for a campaign nothing could fail.
 
 ``write`` derives the bodies and requests and commits them under
-``sim/cml-driver-mismatch/yield/<ID>/``; the ``klt sim`` runs go to the
-batch fleet (``--wait-for-capacity`` per the host rule) and land in their
-committed paths with ``--report-out``. ``derive`` then runs ``klt
-yield-samples`` and ``klt yield`` per corner with the pinned grading build
+``sim/cml-driver-mismatch/yield/<ID>/``. They are built against
+``harness.pdk``'s offline pinned ``Pdk``, like the item 5 envelopes and the
+PEX requests: no local PDK install is looked up, and every request names
+DR-0010's variant. The ``klt sim`` runs go to the batch fleet
+(``--wait-for-capacity`` per the host rule) and land in their committed
+paths with ``--report-out``. ``derive`` then runs ``klt yield-samples`` and
+``klt yield`` per corner with the pinned grading build
 (``klayout-tools[yield]==<pin>``, the extra ``klt yield`` needs), writes
 ``samples_<corner>.json`` / ``yield_<corner>.json`` beside the reports, and
 refuses any report that would not grade: an insufficient sample, an
@@ -82,7 +85,7 @@ from campaign import (  # noqa: E402
 from harness import batch  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 from harness.klt_envelope import MODELS_PARAM_FILE  # noqa: E402
-from harness.pdk import find_pdk  # noqa: E402
+from harness.pdk import PINNED_PDK  # noqa: E402
 from harness.report import allocate_record_id  # noqa: E402
 
 YIELD_DIRNAME = "yield"
@@ -165,8 +168,8 @@ def _request(pdk, body_name: str, corners, *, n, seed, sw_stat_mismatch) -> dict
     request = batch.build_mc_request(
         pdk, corners, body_name, measurements=MEASUREMENTS, temp_c=TEMP_C,
         n=n, seed=seed, backend="batch", ngspice_init=NGSPICE_INIT, timeout_s=TIMEOUT_S,
+        param_file=MODELS_PARAM_FILE,
     )
-    request["models"]["param_file"] = MODELS_PARAM_FILE
     request["options"]["keep_artifacts"] = False
     request["batch"]["job_ceiling_check"] = "split"
     request["netlist_source"] = "schematic"
@@ -177,7 +180,9 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
     """Every file of the campaign under ``directory``: the three bodies
     (nominal, control, mismatch-off reference) and one request per
     process corner for the nominal and the control campaign, plus the
-    five-corner mismatch-off reference request."""
+    five-corner mismatch-off reference request. ``pdk`` is what the
+    requests' ``models`` block names; ``write`` passes ``PINNED_PDK``, so a
+    committed campaign never depends on the writing host's PDK install."""
     root = SIM_DIR / "cml-driver-mismatch"
     dut_rel = os.path.relpath(root / "testbench" / "cml_driver_dut_mismatch.spice", directory).replace(os.sep, "/")
     fragment_rel = os.path.relpath(root / "testbench" / "cml_driver_mismatch.spice", directory).replace(os.sep, "/")
@@ -207,7 +212,7 @@ def cmd_write(record_id: str | None, n: int) -> int:
     record_id = record_id or _mint_record_id(root)
     directory = root / record_id
     rel = os.path.relpath(directory, REPO_ROOT)
-    files = campaign_files(directory, n, find_pdk())
+    files = campaign_files(directory, n, PINNED_PDK)
     if directory.exists():
         raise SystemExit(f"{rel} already exists; yield campaigns are append-only")
     directory.mkdir(parents=True)

@@ -6,10 +6,12 @@ Pins ``sim/cml-driver-mismatch/run_yield.py`` (issue #229): the campaign's
 seeds (the nominal draw numbered by the schedule ``run_mc.py`` submits
 too, the control drawn from an independent offset), the probes (the
 expressions ``run_mc.py`` measures, each with its row's limits), the
-requests' shape, and what ``report_problems`` accepts as a report that
-would grade ``met`` for T1 item 6 (synthetic reports shaped like ``klt
-yield``'s). The last class turns the committed evidence into a contract:
-every ``klt yield`` report ``signoff/manifest.json`` cites for item 6
+requests' shape -- written offline against ``harness.pdk``'s pinned
+``Pdk``, whatever the host has installed (issue #804) -- and what
+``report_problems`` accepts as a report that would grade ``met`` for T1
+item 6 (synthetic reports shaped like ``klt yield``'s). The last class
+turns the committed evidence into a contract: every ``klt yield`` report
+``signoff/manifest.json`` cites for item 6
 (analog) must still pass ``report_problems``, must pin the samples
 document the manifest hashes, and that document's two source campaigns
 must be the committed Monte Carlo reports.
@@ -40,12 +42,21 @@ for _dir in (SIM_DIR, TESTS_DIR, MISMATCH_DIR):
 
 import campaign  # noqa: E402
 from _harness_fixtures import FROZEN_UTC, fake_pdk, frozen_clock, init_git_repo  # noqa: E402
+from harness import pdk as pdk_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 
 YIELD_DIR = SIM_DIR / "cml-driver-mismatch" / "yield"
 # Immutable fleet record in which the ground sensor includes the bias reference.
 GROUND_SENSOR_CAMPAIGN = "20261124-052148-d358846"
+# A host with no usable gf180mcu install that exports another variant: the
+# environment the signoff ``write`` must still generate the ratified campaign
+# in (issue #804).
+HOSTILE_PDK_ENV = {
+    "GF180_PDK_PATH": "/tmp/missing-pdk/gf180mcuD",
+    "PDK_ROOT": "/tmp/missing-pdk",
+    "PDK": "gf180mcuC",
+}
 
 
 def _load_run_yield():
@@ -296,11 +307,16 @@ class RecordIdAllocationTests(unittest.TestCase):
         self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
         self.yield_root = self.root / "sim" / "cml-driver-mismatch" / run_yield.YIELD_DIRNAME
         self.yield_root.mkdir(parents=True)
+        # The host this class writes under has no usable gf180mcu install and
+        # exports another variant (issue #804): ``write`` generates the
+        # ratified campaign regardless, and looks no install up.
         for patched in (
             mock.patch.object(run_yield, "REPO_ROOT", self.root),
             mock.patch.object(run_yield, "SIM_DIR", self.root / "sim"),
             mock.patch.object(run_yield, "WORK_DIR", self.root / "sim" / ".work" / run_yield.YIELD_DIRNAME),
-            mock.patch.object(run_yield, "find_pdk", return_value=_Pdk()),
+            mock.patch.dict(os.environ, HOSTILE_PDK_ENV),
+            mock.patch.object(pdk_mod, "find_pdk", side_effect=AssertionError("must stay offline")),
+            mock.patch.object(pdk_mod, "find_pinned_pdk", side_effect=AssertionError("must stay offline")),
         ):
             patched.start()
             self.addCleanup(patched.stop)
@@ -350,6 +366,35 @@ class RecordIdAllocationTests(unittest.TestCase):
             sorted(run_yield.campaign_files(campaign, 200, _Pdk())),
         )
         self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+
+    def test_write_looks_up_no_install_and_pins_the_ratified_variant(self):
+        """Issue #804: ``write`` builds every request against ``harness.pdk``'s
+        offline ``PINNED_PDK``, the design include through the builder's own
+        ``param_file`` -- so on this class's host, whose ``GF180_PDK_PATH``
+        names no variant, it still writes the eleven requests, each naming
+        DR-0010's variant and both PDK-relative model paths."""
+        record_id = "20990101-000000-abcdef0"
+        with (
+            mock.patch.object(run_yield.batch, "build_mc_request", wraps=run_yield.batch.build_mc_request) as spy,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(run_yield.cmd_write(record_id, 200), 0)
+        self.assertEqual(spy.call_count, 11)
+        for call in spy.call_args_list:
+            self.assertIs(call.args[0], pdk_mod.PINNED_PDK)
+            self.assertEqual(call.kwargs["param_file"], pdk_mod.GF180_NGSPICE_DESIGN_INCLUDE)
+        requests = sorted((self.yield_root / record_id).glob("*.request.json"))
+        self.assertEqual(len(requests), 11)
+        for path in requests:
+            self.assertEqual(
+                json.loads(path.read_text())["models"],
+                {
+                    "pdk": "gf180mcuD",
+                    "lib": "libs.tech/ngspice/sm141064.ngspice",
+                    "param_file": "libs.tech/ngspice/design.ngspice",
+                },
+                path.name,
+            )
 
     def test_an_explicit_record_id_is_used_verbatim_and_never_reused(self):
         record_id = "20990101-000000-abcdef0"
@@ -473,10 +518,13 @@ class CitedYieldReportTests(unittest.TestCase):
                 self.assertEqual(measurement["negative_control"]["description"], run_yield.CONTROL_DESCRIPTION)
 
     def test_campaign_inputs_regenerate_byte_for_byte(self):
+        """Regenerated with the ``Pdk`` ``write`` itself builds against
+        (issue #804): the committed campaigns are what the offline pinned
+        configuration produces, not what some host's install once did."""
         for request_path in sorted(YIELD_DIR.glob("*/mc_tt.request.json")):
             directory = request_path.parent
             n = json.loads(request_path.read_text())["monte_carlo"]["n"]
-            files = run_yield.campaign_files(directory, n, _Pdk())
+            files = run_yield.campaign_files(directory, n, pdk_mod.PINNED_PDK)
             committed = sorted(p.name for p in directory.iterdir() if p.name.endswith((".request.json", ".body.spice")))
             self.assertEqual(sorted(files), committed, str(directory))
             for name, text in files.items():

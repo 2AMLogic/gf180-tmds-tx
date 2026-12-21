@@ -57,9 +57,10 @@ Each body carries:
 And each request is built through ``harness.batch.build_mc_request`` --
 sharing engine, common options, process-corner serialization and batch
 capacity wait with the per-point PVT and Monte Carlo paths (issue #536) --
-with a pinned offline ``Pdk`` stand-in and PEX's three fields
-(``models.param_file`` for the PDK design include, the bench's full
-``temperatures_c`` list, and ``batch.max_units_per_job``), plus its
+with ``harness.pdk``'s offline pinned ``Pdk`` stand-in (``PINNED_PDK``, no
+install looked up) and PEX's three fields (``models.param_file`` for the PDK
+design include, the bench's full ``temperatures_c`` list, and
+``batch.max_units_per_job``), plus its
 transient analysis and ``measure`` map translated into ``klt sim``
 measurement entries -- see ``_translate_measurements`` for the dependency
 rules. The envelope is built once per bench and rate (issue #642): every
@@ -98,7 +99,7 @@ from harness.corners import (  # noqa: E402
     supply_points,
 )
 from harness.klt_envelope import EnvelopeError, translate_measurements as _translate  # noqa: E402
-from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, Pdk  # noqa: E402
+from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED_PDK  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
@@ -127,10 +128,6 @@ DUT_SUBCKT = "gf180_tmds_pad_ring_assembly"
 #: The benches whose rows the pex requests cover (DR-0013 rows 1, 2, 4, 5,
 #: 6, 8, 9 -- see sim/pex/README.md's coverage table).
 BENCHES = ("cml-driver-eye", "cml-driver-eye-mask")
-
-#: DR-0010 pins the PDK variant for this block; committed requests must not
-#: depend on which PDK install happened to generate them.
-PDK_VARIANT = "gf180mcuD"
 
 #: The bench manifests declare ``reltol=1e-06`` for the harness's own
 #: records. The pex bodies deliberately override it with ngspice's own
@@ -308,13 +305,8 @@ def _build_request(
             f"{exc} -- pex requests are batch-backend klt sim requests too:"
             " every rate must select exactly one analysis line"
         ) from exc
-    pdk = Pdk(
-        path=Path("/nonexistent") / PDK_VARIANT,
-        variant=PDK_VARIANT,
-        source="pinned",
-    )
     request = build_mc_request(
-        pdk,
+        PINNED_PDK,
         corners,
         "",
         measurements=measurements,

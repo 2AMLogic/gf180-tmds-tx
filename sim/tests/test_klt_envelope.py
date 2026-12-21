@@ -414,6 +414,7 @@ class SharedBuilderTests(unittest.TestCase):
         grid = resolve_grid(tb, rates_mbps=[742.5])
         pdk, corners, netlist = spy.call_args.args
         kwargs = spy.call_args.kwargs
+        self.assertIs(pdk, pdk_mod.PINNED_PDK)
         self.assertEqual(pdk.variant, klt.PDK_VARIANT)
         self.assertEqual(corners, grid.corners)
         self.assertEqual(netlist, "b.spice")
@@ -458,6 +459,13 @@ class SharedBuilderTests(unittest.TestCase):
         self.assertEqual(list(request["corners"]), ["process", "temperature_c", "params", "temperature_param"])
         self.assertEqual(list(request["options"]), ["timeout_s", "keep_artifacts", "ngspice_init"])
         self.assertEqual(list(request["batch"]), ["capacity_wait_s", "job_ceiling_check"])
+        # issue #804: the stand-in is ``harness.pdk``'s, shared with the PEX
+        # and yield writers; this module's own names remain aliases of it
+        self.assertIs(klt.PINNED_PDK, pdk_mod.PINNED_PDK)
+        self.assertEqual(
+            (klt.PDK_VARIANT, klt.MODELS_LIB, klt.MODELS_PARAM_FILE),
+            (pdk_mod.DEFAULT_VARIANT, pdk_mod.GF180_NGSPICE_MODEL_LIB, pdk_mod.GF180_NGSPICE_DESIGN_INCLUDE),
+        )
 
 
 class BodyTests(unittest.TestCase):

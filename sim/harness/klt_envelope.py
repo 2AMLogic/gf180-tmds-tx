@@ -63,28 +63,28 @@ from .batch import (
 )
 from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
 from .pdk import (
+    DEFAULT_VARIANT,
     GF180_NGSPICE_DESIGN_INCLUDE,
     GF180_NGSPICE_INIT as NGSPICE_INIT,
     GF180_NGSPICE_MODEL_LIB,
-    Pdk,
+    PINNED_PDK,
 )
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
 from .testbench import Testbench
 
 #: DR-0010 pins the PDK variant for this block; a committed request must not
-#: depend on which PDK install happened to generate it.
-PDK_VARIANT = "gf180mcuD"
+#: depend on which PDK install happened to generate it. The request's
+#: ``models`` block is therefore built against ``harness.pdk``'s offline
+#: ``PINNED_PDK`` -- the PEX generator's and the item 6 yield writer's too, so
+#: no writer looks an install up. The three names below stay as aliases for
+#: this module's callers.
+PDK_VARIANT = DEFAULT_VARIANT
 MODELS_LIB = GF180_NGSPICE_MODEL_LIB
 #: The PDK's design include (the globals its model sections reference) rides
 #: as a request field rather than a body ``.include``, so the body names no
 #: absolute PDK path.
 MODELS_PARAM_FILE = GF180_NGSPICE_DESIGN_INCLUDE
-#: The offline ``Pdk`` stand-in the request's ``models`` block is built
-#: against -- the PEX generator's pattern (``sim/pex/gen_requests.py``): no
-#: install is looked up, so a committed request never depends on which PDK
-#: the editing host happened to have.
-PINNED_PDK = Pdk(path=Path("/nonexistent") / PDK_VARIANT, variant=PDK_VARIANT, source="pinned")
 
 #: Per-unit wall-clock budget. The fleet's whole-job ceiling is 3600 s and a
 #: job's conservative bound is ``options.timeout_s`` x units + 120 s, so 60 s
