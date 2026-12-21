@@ -37,32 +37,41 @@ analog partition.
 What changed since the 2026-11-13 pass: the batch backend's live proof passed
 (#299), the analog `klt sim` envelopes and `klt yield` reports landed (#229),
 digital item 7 was met with an SDF-annotated run (#228), the extracted
-final-mux DUT was generated (#311), and the grading pin moved from 0.8.0 to
-0.10.0.
+final-mux netlist was generated (#311), and the grading pin moved from 0.8.0
+to 0.10.0.
 
 Why the three analog items are still unmet, per `signoff/README.md`:
 
 - **Item 5.** Every DR-0013 row that is not a declared gap has a passing
   `klt sim` envelope. The item stays unmet because rows 3, 7, 10 and 11 are
   declared gaps and rows 5 and 6 are Proposed (`ratified: false` in
-  [`signoff/analog-spec.json`](../signoff/analog-spec.json)). Only row 10 has
-  an issue that closes it (#222). The `sim/cml-driver-eye-realmux` envelope is
-  committed but not cited (#404).
+  [`signoff/analog-spec.json`](../signoff/analog-spec.json)). Only row 10
+  names an open issue, #222, and that issue supplies the measurements, not
+  the graded check that retires the gap (see Next). The
+  `sim/cml-driver-eye-realmux` envelope is committed but not cited (#404).
 - **Item 6.** Five per-corner `klt yield` reports cover rows 1, 2 and 9 and
   each grades `met`, but DR-0013 ratifies no yield target, so under the pinned
   grader they do not cover a ratified row (klayout-tools#5490).
-- **Item 7.** No `klt pex` report exists. The `klt pex`-shaped requests are
-  prepared in [`sim/pex/`](../sim/pex/README.md) (#371) and not yet run
-  (#230). The post-layout eye records predate the VDD-side clamp of #210 and
-  have not been re-run on the current assembly (#222).
+- **Item 7.** No `klt pex` report with a schematic-versus-extracted
+  comparison exists. #371 committed the `klt pex`-shaped requests in
+  [`sim/pex/`](../sim/pex/README.md) and an extract-only report on the
+  post-#210 assembly
+  (`layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`:
+  `status` `not_checked`, no corners, no delta rows). What is outstanding is
+  the per-corner comparison on both legs, which is #230's deliverable. The
+  post-layout eye records predate the VDD-side clamp of #210 and have not
+  been re-run on the current assembly (#222).
 
 On the README's maturity ladder the block sits at "assembly PVT-verified" for
 the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 - The custom final 2:1 multiplexer is laid out and DRC/LVS-matched, and its
-  extracted DUT now exists (`layout/sim/tmds_final_mux_dut.spice`, #311). No
-  record under `sim/tmds-final-mux-eye` or `sim/cml-driver-eye-realmux` is
-  taken against it yet: the mux's simulation evidence is still schematic-level.
+  extracted netlist now exists (`layout/sim/tmds_final_mux_dut.spice`, #311).
+  That file defines the mux only. `sim/tmds-final-mux-eye` and
+  `sim/cml-driver-eye-realmux` also instantiate `cml_driver`, so neither can
+  take it as its DUT until #820 combines it with the schematic driver. No
+  record under either bench is taken against the extracted mux yet: the
+  mux's simulation evidence is still schematic-level.
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312). The pd2nw leg has
   one record, `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`,
   carried into `design/esd-capacitance-budget.md` §10.5a. That record is a
@@ -97,14 +106,31 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   new append-only records exist for the 5-corner eye matrix on the current
   assembly and for the pd2nw clamp on the full grid, and §10.5a carries the
   measured value. Unblocked by #796; the batch path was re-verified on
-  2026-12-21 (#800). Closing it also removes the row 10 gap in item 5.
+  2026-12-21 (#800). Closing it does not by itself remove the row 10 gap in
+  item 5: it delivers the measured C-V and the updated capacitance budget,
+  and the C-V bench's only check is a 50 pF probe sanity ceiling
+  (`sim/esd-diode-clamp-cv/testbench/tb.json`), not the 2 pF pad budget,
+  which is a separate design-document computation. `signoff/manifest.json`
+  declares row 10 as "No graded bench check" and also names the assembly's
+  pad geometry as open, which #222's acceptance criteria do not cover.
+  Retiring the declaration takes a cited envelope whose `spec_row` 10 check
+  grades the 2 pF budget (the grader reads row coverage from the cited
+  envelopes' `spec_row` tags), then removal of the row 10 `gap` from
+  `signoff/manifest.json` and `signoff/analog-spec.json` and a regenerated
+  `signoff/signoff.json`. No issue owns that step yet.
 - **Analog item 7 (#230).** Done when a `klt pex` report on the post-#210
-  assembly is committed, its `body_bias` status is stated beside the claim,
-  and `7.analog` is cited. Requests are ready in `sim/pex/`. Blocked on #222.
+  assembly carries a per-corner schematic-versus-extracted delta for every
+  row it covers, its `body_bias` status is stated beside the claim, and
+  `7.analog` is cited. The requests and the extract-only report are in
+  place (#371). Blocked on #222.
 - **Final-mux post-layout re-simulation.** Done when `sim/tmds-final-mux-eye`
-  and `sim/cml-driver-eye-realmux` have records against
-  `layout/sim/tmds_final_mux_dut.spice`. The README lists this as open. No
-  issue yet; it should follow #404 so the row-5 measure is the corrected one.
+  and `sim/cml-driver-eye-realmux` have records against a composite DUT: the
+  extracted mux of `layout/sim/tmds_final_mux_dut.spice` together with the
+  schematic `cml_driver` both benches instantiate. #820 builds that
+  composite and is the prerequisite; it delivers the circuit input only. The
+  two measurement campaigns are separate work with no issue yet, and they
+  should follow #404 so the row-5 measure is the corrected one. The README
+  lists the re-simulation as open.
 
 ## Later
 
@@ -124,6 +150,7 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 ## Blocked and waiting
 
 - #222: blocked on #796. #230: blocked on #222.
+- Final-mux post-layout records: wait on #820 for the composite DUT.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   waits on #404 for a baseline and on an operator decision, below.
 - #608 (transcript allocation in the harness): deferred by operator ruling,
@@ -133,6 +160,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   (klayout-tools#5490). No issue in this repository closes it.
 - Item 5 analog rows 3, 7 and 11: declared gaps with no issue in this
   repository that closes them (`signoff/signoff.json`, `spec_rows`).
+- Item 5 analog row 10: waits on #222 for the measurements. The graded
+  check and the signoff update that retire the declared gap have no issue.
 - DR-0017, DR-0018, DR-0019, DR-0020: ratification. A Status line is not
   flipped by hand.
 - #158: a maintainer digest issue, not design work.
