@@ -1344,9 +1344,9 @@ class GradedLimitsTests(unittest.TestCase):
     EYE = "cml-driver-eye"
     MASK = "cml-driver-eye-mask"
 
-    #: How many measurements each bench bounds: the eye bench's 23 ``min``/
+    #: How many measurements each bench bounds: the eye bench's 30 ``min``/
     #: ``max`` checks and the mask bench's three ``eyemask_margin_*``.
-    LIMITED = {EYE: 23, MASK: 3}
+    LIMITED = {EYE: 30, MASK: 3}
 
     def test_every_bench_bound_is_a_limit_in_every_committed_request(self):
         """Each bench's six requests, as committed: every ``checks`` entry

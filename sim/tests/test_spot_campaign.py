@@ -68,14 +68,14 @@ OUT_REL = spot_campaign.default_out(EXPERIMENT)
 MANIFEST = {
     "name": "bench",
     "netlist": "frag.spice",
-    "corners": ["tt", "ff", "ss"],
+    "corners": ["tt", "ff", "ss", "fs", "sf"],
     "analyses": ["op"],
     "measure": {"vout": "v(out)"},
     "checks": {"vout": {"min": 0, "max": 2}},
 }
 GRID = [
     f"{corner}_{temp:g}c_{vdd:.2f}v"
-    for corner in ("tt", "ff", "ss")
+    for corner in MANIFEST["corners"]
     for temp in (-40.0, 27.0, 125.0)
     for vdd in (2.97, 3.3, 3.63)
 ]
@@ -493,6 +493,16 @@ class RunTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assertEqual(self.grid_calls, 0)
 
+    def test_run_refuses_a_grid_short_of_the_mos_corners(self):
+        """Issue #832: three distinct corners on every other mandated axis is
+        still a subset, and a campaign has no route to justify one."""
+        manifest = {**MANIFEST, "name": "threecorner", "corners": ["tt", "ff", "ss"]}
+        write_testbench(self.root, "threecorner", manifest)
+        code, out = run_quietly(spot_campaign.main, ["run", "threecorner"], self.runner_env())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn("process: missing MOS corners fs, sf", out)
+        self.assertEqual(self.grid_calls, 0)
+
     def test_run_refuses_to_write_a_receipt_if_the_dut_changes(self):
         bench = self.root / "sim" / EXPERIMENT / "testbench"
         (bench / "tb.json").write_text(json.dumps({**MANIFEST, "dut": "dut.spice"}))
@@ -831,7 +841,7 @@ class RecordTests(CampaignCase):
         self.assertIn(f"- git: `{self.head}` on `{self.branch}` (clean)", text)
         self.assertIn("- ngspice: ngspice-47-test", text)
         self.assertIn(
-            "27 point full-factorial grid (process × temperature × supply), 27 completed",
+            "45 point full-factorial grid (process × temperature × supply), 45 completed",
             text,
         )
         self.assertTrue(
@@ -1614,7 +1624,7 @@ class DefaultGridTests(unittest.TestCase):
 
     def test_cli_dry_run_and_spot_default_grid_agree_for_all_checked_in_manifests(self):
         manifests = sorted(REPO_SIM_DIR.glob("*/testbench/tb.json"))
-        self.assertEqual(len(manifests), 7)
+        self.assertEqual(len(manifests), 8)
         with_rates = 0
         without_rates = 0
         for manifest in manifests:
@@ -1655,7 +1665,7 @@ class DefaultGridTests(unittest.TestCase):
                     without_rates += 1
                     self.assertEqual(len(spot_points), 45)
         self.assertEqual(with_rates, 5)
-        self.assertEqual(without_rates, 2)
+        self.assertEqual(without_rates, 3)
 
     def _record(self) -> dict:
         tb = load_testbench(
@@ -1880,19 +1890,19 @@ class ConsoleSummaryParityTests(CampaignCase):
         run_heading, run_body = self._summary_block(run_out)
         rec_heading, rec_body = self._summary_block(rec_out)
 
-        timed = re.compile(r"^summary \(27/27 points ok, \d+\.\ds\):$")
+        timed = re.compile(r"^summary \(45/45 points ok, \d+\.\ds\):$")
         self.assertRegex(cli_heading, timed)
         self.assertRegex(quiet_heading, timed)
         self.assertRegex(run_heading, timed)
-        self.assertEqual(rec_heading, "summary (27/27 points ok):")
+        self.assertEqual(rec_heading, "summary (45/45 points ok):")
 
         self.assertEqual(cli_body, [self.HEADER, *expected_rows])
         self.assertEqual(quiet_body, cli_body)
         self.assertEqual(run_body, cli_body)
         self.assertEqual(rec_body, expected_rows)
 
-        self.assertIn("[  1/27]", cli_out)
-        self.assertNotIn("[  1/27]", quiet_out)
+        self.assertIn("[  1/45]", cli_out)
+        self.assertNotIn("[  1/45]", quiet_out)
         self.assertIn("evidence  : not recorded (--no-write)", quiet_out)
         self.assertIn("status    : PASS", quiet_out)
         self.assertIn(f"results   : {self.root / OUT_REL / spot_campaign.RESULTS_NAME}", run_out)
@@ -1950,7 +1960,7 @@ class ConsoleSummaryParityTests(CampaignCase):
         _, run_body = self._summary_block(run_out)
         rec_heading, rec_body = self._summary_block(rec_out)
 
-        self.assertEqual(rec_heading, "summary (27/27 points ok):")
+        self.assertEqual(rec_heading, "summary (45/45 points ok):")
         self.assertEqual(cli_body, [self.HEADER, *expected_rows])
         self.assertEqual(quiet_body, cli_body)
         self.assertEqual(run_body, cli_body)
@@ -2050,7 +2060,7 @@ class ConsoleSummaryParityTests(CampaignCase):
                 status="FAIL",
                 body=[
                     self.HEADER,
-                    f"  {'vout':<16}{'1':>16}{'3':>16}{'1.07407':>16}{'186.207':>12}",
+                    f"  {'vout':<16}{'1':>16}{'3':>16}{'1.04444':>16}{'191.489':>12}",
                     f"  CHECK FAIL vout max=2 got 3 at {GRID[1]}",
                 ],
             ),
@@ -2207,7 +2217,7 @@ class ConsoleSummaryParityTests(CampaignCase):
             cli_heading, cli_body = self._summary_block(cli_out)
             _, quiet_body = self._summary_block(quiet_out)
             run_heading, run_body = self._summary_block(run_out)
-            timed = re.compile(r"^summary \(0/27 points ok, \d+\.\ds\):$")
+            timed = re.compile(r"^summary \(0/45 points ok, \d+\.\ds\):$")
             self.assertRegex(cli_heading, timed)
             self.assertRegex(run_heading, timed)
             self.assertEqual(cli_body, expected)
@@ -2311,7 +2321,7 @@ class ConsoleSummaryParityTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
         self.assertEqual(stderr, "")
         run_heading, _ = self._summary_block(stdout)
-        self.assertRegex(run_heading, r"^summary \(26/27 points ok, \d+\.\ds\):$")
+        self.assertRegex(run_heading, r"^summary \(44/45 points ok, \d+\.\ds\):$")
         payload = json.loads((self.root / out / spot_campaign.RESULTS_NAME).read_text())
         self.assertEqual(len(payload["results"]), len(GRID) - 1)
 
@@ -2404,10 +2414,10 @@ class ConsoleSummaryParityTests(CampaignCase):
         cli_before, cli_block, cli_after = self._around_grid_block(cli_out)
         run_before, run_block, run_after = self._around_grid_block(run_out)
         self.assertEqual(
-            cli_block, ["corners   : tt, ff, ss", *shared, "points    : 27  (jobs=2)"]
+            cli_block, ["corners   : tt, ff, ss, fs, sf", *shared, "points    : 45  (jobs=2)"]
         )
         self.assertEqual(
-            run_block, ["corners   : ff, ss, tt", *shared, "points    : 27  (jobs=3)"]
+            run_block, ["corners   : ff, fs, sf, ss, tt", *shared, "points    : 45  (jobs=3)"]
         )
         self.assertNotIn("corners   :", quiet_out)
 
@@ -2419,14 +2429,14 @@ class ConsoleSummaryParityTests(CampaignCase):
         self.assertRegex(
             run_after, r"^source    : commit [0-9a-f]{40}; tarball sha256 [0-9a-f]{64}$"
         )
-        self.assertLess(cli_out.index("points    :"), cli_out.index("[  1/27]"))
-        self.assertLess(run_out.index("points    :"), run_out.index("[  1/27]"))
+        self.assertLess(cli_out.index("points    :"), cli_out.index("[  1/45]"))
+        self.assertLess(run_out.index("points    :"), run_out.index("[  1/45]"))
 
     def test_startup_grid_block_keeps_each_commands_corner_order_and_the_rate_row(self):
         self._set_manifest(
             {
                 **MANIFEST,
-                "corners": ["ss", "tt", "ff"],
+                "corners": ["ss", "sf", "tt", "fs", "ff"],
                 "temperatures_c": [27, -40, 125],
                 "rates_mbps": [742.5, 270.0],
                 "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
@@ -2446,11 +2456,11 @@ class ConsoleSummaryParityTests(CampaignCase):
         ]
         self.assertEqual(
             self._around_grid_block(cli_out)[1],
-            ["corners   : ss, tt, ff", *shared, "points    : 54  (jobs=2)"],
+            ["corners   : ss, sf, tt, fs, ff", *shared, "points    : 90  (jobs=2)"],
         )
         self.assertEqual(
             self._around_grid_block(run_out)[1],
-            ["corners   : ff, ss, tt", *shared, "points    : 54  (jobs=4)"],
+            ["corners   : ff, fs, sf, ss, tt", *shared, "points    : 90  (jobs=4)"],
         )
 
 

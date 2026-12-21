@@ -205,6 +205,39 @@ vwinc winc 0 PWL(0 0
 + '{15.3*tbit_s}' 0 '{15.3*tbit_s+1p}' 1 '{15.7*tbit_s}' 1 '{15.7*tbit_s+1p}' 0)
 
 * ---------------------------------------------------------------------------
+* Row-5 level and edge windows (issue #827)
+* ---------------------------------------------------------------------------
+* DR-0013 row 5 bounds the 10-90 % rise/fall time, and 10 % and 90 % are
+* fractions of the swing the edge actually makes: fixed -0.4/+0.4 V thresholds
+* are those points only for an edge between -0.5 V and +0.5 V, and vd_c*
+* settles between +/-0.47 V and +/-0.52 V depending on the corner. tb.json's
+* `transitions` block therefore measures each graded edge against its own two
+* settled levels (sim/harness/transitions.py), and these gates -- 0 outside a
+* window, 1 inside, the same device as `win`/`winc` above -- tell it where:
+*
+*   glv10/glv11/glv12 -- 0.72..0.85 UI into bits 10, 11 and 12. The level of
+*       a bit is the mean of vd_c* over this window: late enough that the
+*       edge into the bit has settled and closed 0.15 UI before the next
+*       edge starts. How far each copy still moves inside its windows is
+*       itself reported (m_lvspan_c*) and bounded at 1 mV in tb.json, so
+*       a level taken on an unsettled output fails instead of shortening
+*       the swing the thresholds are fractions of.
+*   gfall -- bit 10.5 .. 11.5: holds the bit-11 fall and no other edge.
+*   grise -- bit 11.5 .. 12.5: holds the bit-12 rise and no other edge.
+*
+* Both graded edges are in the maximum-transition-density section and share
+* bit 11: the fall runs from bit 10's level to bit 11's, the rise from bit
+* 11's to bit 12's, so each is a single-bit-history edge and the two
+* directions are measured the same way.
+.param tlv_a = 0.72
+.param tlv_b = 0.85
+vglv10 glv10 0 PWL(0 0 '{(10+tlv_a)*tbit_s}' 0 '{(10+tlv_a)*tbit_s+1p}' 1 '{(10+tlv_b)*tbit_s}' 1 '{(10+tlv_b)*tbit_s+1p}' 0)
+vglv11 glv11 0 PWL(0 0 '{(11+tlv_a)*tbit_s}' 0 '{(11+tlv_a)*tbit_s+1p}' 1 '{(11+tlv_b)*tbit_s}' 1 '{(11+tlv_b)*tbit_s+1p}' 0)
+vglv12 glv12 0 PWL(0 0 '{(12+tlv_a)*tbit_s}' 0 '{(12+tlv_a)*tbit_s+1p}' 1 '{(12+tlv_b)*tbit_s}' 1 '{(12+tlv_b)*tbit_s+1p}' 0)
+vgfall gfall 0 PWL(0 0 '{10.5*tbit_s}' 0 '{10.5*tbit_s+1p}' 1 '{11.5*tbit_s}' 1 '{11.5*tbit_s+1p}' 0)
+vgrise grise 0 PWL(0 0 '{11.5*tbit_s}' 0 '{11.5*tbit_s+1p}' 1 '{12.5*tbit_s}' 1 '{12.5*tbit_s+1p}' 0)
+
+* ---------------------------------------------------------------------------
 * Driver copies. Every copy is the SAME cml_driver cell
 * (design/netlist/cml_driver.spice) with the same ideal 500 uA bias
 * reference; they differ only in pad capacitance and termination rail, so a

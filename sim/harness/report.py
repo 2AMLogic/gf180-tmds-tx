@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import HARNESS_VERSION
 from .corners import (
+    CORNER_SETS,
     DEFAULT_SUPPLY_TOLERANCE,
     DEFAULT_TEMPERATURES_C,
     RATE_FALLBACK_MBPS,
@@ -70,9 +71,13 @@ from .testbench import SpiceInput, SpiceInputs, Testbench, digest_and_text
 #: is the writer's alone (the checker does not look inside it).
 TESTBENCH_DIR = "testbench"
 
-#: Minimum number of distinct process corners for the matrix to count as
-#: "full" without a written justification.
-MIN_PROCESS_CORNERS = 3
+#: The process corners a matrix must hold to count as "full" without a
+#: written justification: the five MOS corners DR-0013
+#: (``spec/decisions/0013-operating-conditions.md``) ratifies as the minimum
+#: for every recorded result. They are named, not counted -- ``tt res_ff
+#: res_ss`` is three distinct corners and none of the four skewed MOS ones.
+#: A selection may add to them (the ``full`` set's resistor/BJT skews).
+REQUIRED_PROCESS_CORNERS: tuple[str, ...] = CORNER_SETS["mos"]
 
 
 def _run_git(*args: str, cwd: Path) -> str:
@@ -434,11 +439,16 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     mandates, or a subset?
 
     ``sim/README.md`` requires every record's *Corner matrix run* field to be
-    the full matrix (−40/27/125 °C, ±10 % supply, process corners) unless the
-    record states why a subset was used, plus -- for a testbench that
-    declares a ``rates_mbps`` axis -- every declared rate. This returns what
-    is missing so the CLI can insist on a written justification instead of
-    quietly recording a thinner run.
+    the full matrix (−40/27/125 °C, ±10 % supply, the five MOS process
+    corners) unless the record states why a subset was used, plus -- for a
+    testbench that declares a ``rates_mbps`` axis -- every declared rate.
+    This returns what is missing so the CLI can insist on a written
+    justification instead of quietly recording a thinner run.
+
+    The process axis is checked by name against
+    :data:`REQUIRED_PROCESS_CORNERS`: a selection missing any of them is a
+    subset however many other corners it holds, and one that holds them all
+    is full whatever it adds.
     """
     temps = {round(p.temp_c, 6) for p in points}
     supplies = {round(p.vdd, 6) for p in points}
@@ -460,10 +470,12 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
             "supply: missing "
             + ", ".join(f"{v:.2f} V" for v in sorted(required_supplies - supplies))
         )
-    if len(process) < MIN_PROCESS_CORNERS:
+    missing_corners = [name for name in REQUIRED_PROCESS_CORNERS if name not in process]
+    if missing_corners:
         missing.append(
-            f"process: only {len(process)} corner(s) "
-            f"({', '.join(sorted(process))}); at least {MIN_PROCESS_CORNERS} expected"
+            "process: missing MOS corner"
+            + ("s " if len(missing_corners) > 1 else " ")
+            + ", ".join(missing_corners)
         )
     if not required_rates <= rates:
         missing.append(
