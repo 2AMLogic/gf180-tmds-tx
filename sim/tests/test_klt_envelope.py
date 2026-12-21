@@ -225,6 +225,25 @@ class TranslationFormTests(unittest.TestCase):
             ".meas tran m PARAM='ui_ref*v(x.y.tail)'",
         )
 
+    def test_node_rewrites_apply_in_table_order(self):
+        # Sequential substitution: each rule sees the previous rule's
+        # output, so a rule whose replacement a later rule matches is
+        # chained. The one prepared pattern set keeps the table's order for
+        # substitution and the residual assertion alike: reversed, the
+        # later rule's leftover is caught here.
+        tb = SimpleNamespace(name="b", measure={"m": "vecmax(v(tail))"})
+        self.assertEqual(
+            klt.translate_measurements(
+                tb, node_rewrites=(("tail", "x.tail"), ("x.tail", "y.tail"))
+            )[0]["expr"],
+            "vecmax(v(y.tail))",
+        )
+        with self.assertRaises(klt.EnvelopeError) as ctx:
+            klt.translate_measurements(
+                tb, node_rewrites=(("x.tail", "y.tail"), ("tail", "x.tail"))
+            )
+        self.assertIn("node rewrite for 'x.tail' incomplete", str(ctx.exception))
+
     def test_mixed_dependency_refused(self):
         tb = SimpleNamespace(name="b", measure={"ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1", "h": "vecmin(v(o))", "bad": "m_ui_ref*m_h"})
         with self.assertRaises(klt.EnvelopeError) as ctx:
@@ -237,13 +256,18 @@ class TranslationFormTests(unittest.TestCase):
         whether or not a measurement of that name exists; a bare ``m_<name>``
         beside it is still a genuine dependency."""
         self.assertEqual(klt.measurement_refs("v(m_sense)"), set())
-        self.assertEqual(klt.rewrite_expr("v(m_sense)"), "v(m_sense)")
         self.assertEqual(klt.measurement_refs("m_a - v(m_a) + vdb(m_b,m_c)"), {"a"})
-        self.assertEqual(klt.rewrite_expr("m_a - v(m_a) + vdb(m_b,m_c)"), "a - v(m_a) + vdb(m_b,m_c)")
-        tb = SimpleNamespace(name="b", measure={"sense": "v(ref)", "reading": "v(m_sense)", "dup": "m_sense*2"})
+        tb = SimpleNamespace(name="b", measure={
+            "sense": "v(ref)",
+            "reading": "v(m_sense)",
+            "dup": "m_sense*2",
+            "a": "v(ref)",
+            "combined": "m_a - v(m_a) + vdb(m_b,m_c)",
+        })
         by_name = {e["name"]: e for e in klt.translate_measurements(tb)}
         self.assertEqual(by_name["reading"]["expr"], "v(m_sense)")
         self.assertEqual(by_name["dup"]["expr"], "sense*2")
+        self.assertEqual(by_name["combined"]["expr"], "a - v(m_a) + vdb(m_b,m_c)")
         lone = SimpleNamespace(name="b", measure={"swing": "v(m_outp)-v(m_outn)"})
         self.assertEqual(klt.translate_measurements(lone)[0]["expr"], "v(m_outp)-v(m_outn)")
 
