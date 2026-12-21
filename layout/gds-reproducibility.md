@@ -391,7 +391,11 @@ klayout engine and the PDK revision, and should expect to cover:
 - Mux pair reports: `layout/drc_reports/tmds_final_mux*.{drc,extract}.{json,txt}`,
   `layout/gds/tmds_final_mux{,_shorted}.spice`,
   `layout/lvs_reports/tmds_final_mux*.lvs.{json,txt}` and
-  `layout/sim/tmds_final_mux_dut.spice`.
+  `layout/sim/tmds_final_mux_dut.spice`. The simulation input
+  `layout/gds/tmds_final_mux_pdk.spice` and its report
+  `layout/drc_reports/tmds_final_mux_pdk.extract.json` (issue #842) are a
+  PDK-bound extraction of the same GDS and go with them, as does the
+  composite `layout/sim/tmds_output_stage_dut.spice` that inlines the DUT.
 - Preserving the superseded evidence: the old reports stay in git history
   and are never edited; records are append-only.
 - `python3 layout/scripts/check_lvs_signoff.py` (lint step 6) stays green.
