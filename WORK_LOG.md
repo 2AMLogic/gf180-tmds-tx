@@ -15,6 +15,9 @@ selected.
 
 ### 2026-12-21
 
+- **PR #811**: feat: record klt's error code for a failed batch sim submit
+- **PR #797**: feat(sim): measure the VDD-side clamp junction on the batch fleet
+- **Issue #807** (closed): Record klt's error.code beside error.message for a failed batch sim submit
 - **PR #808**: refactor: pin yield signoff requests to one shared offline Pdk
 - **PR #806**: refactor: parse envelope analyses through the batch parser
 - **PR #803**: fix: record klt's JSON error message for a failed batch sim submit
