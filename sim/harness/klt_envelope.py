@@ -533,7 +533,8 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
     the batch module's corner readers -- the ones batch PVT's
     ``_parse_report`` uses (issue #782) -- while the grading stays here: an
     envelope point is ``error`` unless ``klt sim`` passed the corner
-    outright, where a batch point may be ``failed`` and still be graded.
+    outright, whereas a batch point with ``ok`` status can still be graded
+    into a ``fail`` record.
     The diagnostic text is kept on every point, for :func:`grid_problems`
     to quote.
     """
