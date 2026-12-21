@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T02:29:02Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T04:12:58Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,7 +18,7 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#408**: Collect the corrected row-9 Monte Carlo evidence for PR #407 on a batch submit worker *(held)*
+- **#408**: Collect the corrected row-9 Monte Carlo evidence for PR #407 on a batch submit worker
 
 ## Important
 
@@ -46,6 +46,7 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#229**: T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
+- **#408**: Collect the corrected row-9 Monte Carlo evidence for PR #407 on a batch submit worker
 
 ## PRs Awaiting Review
 
@@ -68,6 +69,7 @@ Issues carrying `loom:curated`.
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI *(curated)*
 - **#313**: docs: point the item 7 digital blocker at klayout-tools#5002 and complete the README repo-layout tree *(curated)* *(held)*
 - **#404**: cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform *(curated)* *(held)*
+- **#408**: Collect the corrected row-9 Monte Carlo evidence for PR #407 on a batch submit worker *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -85,11 +87,11 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 1 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 5 |
+| Curated | 6 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
