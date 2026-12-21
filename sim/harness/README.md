@@ -68,10 +68,10 @@ interactive ngspice or xschem session uses the identical PDK.
 
 ## The PVT grid
 
-`sim/README.md` requires PVT corners on every recorded result (the working
-default matrix, pending issue #9's ratification — see `sim/README.md`). The
-defaults are baked into `corners.py` and are what a testbench gets unless its
-manifest says otherwise:
+`sim/README.md` requires PVT corners on every recorded result (the matrix
+DR-0013 ratifies — see `sim/README.md`, "The PVT matrix"). The defaults are
+baked into `corners.py` and are what a testbench gets unless its manifest says
+otherwise:
 
 - **Temperature**: −40, 27, 125 °C
 - **Voltage**: nominal ±10 % (3.3 V flavor → 2.97 / 3.3 / 3.63 V)
@@ -93,6 +93,14 @@ Corner sets: `tt` (1), `mos` (5, the default), `full` (9). `mos` × 3
 temperatures × 3 supplies = 45 operating points for a DC/op-point testbench;
 a transient testbench with two `rates_mbps` doubles that to 90.
 
+The `mos` set — `tt`, `ff`, `ss`, `fs`, `sf` — is also the minimum DR-0013
+ratifies for every recorded result, and the runner checks it **by name**. A
+selection that holds all five is the full process axis, whatever it adds
+(`full`, or `mos` plus `res_ff`/`res_ss`). A selection missing any of them is
+a subset, however many corners it holds: `tt ff ss` leaves out `fs` and `sf`,
+and `tt res_ff res_ss` leaves out all four skewed MOS corners, since a
+passive skew does not stand in for a MOS one.
+
 Each point becomes one `<corner-id>` — `<process>_<temp>c_<supply>v[_<rate>]`,
 the naming `sim/README.md` ratifies — and one raw `<corner-id>.log`, stored
 via the artifact broker for manifest-forward runs (see "Stored evidence"
@@ -102,18 +110,27 @@ Override any axis from the command line:
 
 ```bash
 python3 sim/run_corners.py smoke-cml-pair --corner-set full -j 8
-python3 sim/run_corners.py smoke-cml-pair --corners tt --temps -40 125
+python3 sim/run_corners.py smoke-cml-pair --corners tt --temps -40 125   # a subset (needs --subset-reason or --no-write)
 python3 sim/run_corners.py smoke-cml-pair --rates 742.5   # target rate only (needs --subset-reason or --no-write)
 ```
 
 **Subsets need a reason.** `sim/README.md` requires every record's *Corner
 matrix run* field to be the full mandated matrix "unless the record states why
 a subset was used". The runner enforces that: if the grid you asked for is
-missing a mandated temperature, a mandated supply, has fewer than three
-process corners, or (for a testbench with a declared rate axis) is missing a
-mandated rate, it refuses to write a record unless you supply
+missing a mandated temperature, a mandated supply, any of the five MOS
+corners (`tt`/`ff`/`ss`/`fs`/`sf`), or (for a testbench with a declared rate
+axis) a mandated rate, it refuses to write a record unless you supply
 `--subset-reason '<why>'` (which is copied verbatim into the record), or pass
-`--no-write` because you are only debugging.
+`--no-write` because you are only debugging. The refusal and the record both
+name what is missing — for the process axis, each absent corner:
+
+```
+error: this run is a subset of the PVT matrix CLAUDE.md mandates:
+  - process: missing MOS corners fs, sf
+```
+
+A Spot campaign (`sim/run_spot_campaign.py run`) has no subset route: it
+refuses such a grid outright.
 
 ```bash
 # debugging: runs, records nothing
@@ -164,6 +181,11 @@ minting a record:
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
   `verify <experiment> <ID>`. For the eye mask, pass both record IDs together
   to check UI spread across rates, or omit the IDs to check the cited pair.
+  A bench can declare additional envelope axes, for example
+  `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
+  parameter's deck default in `params`. The envelope writer includes every
+  combination at every PVT and rate. Verification requires complete PVT
+  coverage for each combination. Ordinary corner runs use the defaults.
 - `python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses
   `run_mc.py`'s deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
@@ -301,6 +323,48 @@ Local and batch grids prepare the option lines and the trace setting once
 per testbench run. Standalone decks and batch bodies use the same option
 rules. A batch dry run prints request JSON and skips body preparation.
 
+### Selecting the integration method: `--solver-method`
+
+Use `--solver-method` to select ngspice's transient integration method for
+every point of a run. For example, to select Gear for the eye bench, run
+
+```bash
+python3 sim/run_corners.py cml-driver-eye --solver-method gear
+```
+
+The flag accepts `trap` and `gear`. The local deck, batch body and envelope
+body each place the selected `.options method=<m>` after the DUT and
+testbench includes. That final card takes precedence even when an included
+netlist sets a different method. A batch dry run reports the selection on
+stderr because the request JSON references the body that carries it.
+
+The need is issue #796: `cml-driver-eye` against the post-clamp assembly
+DUT aborts under the default rule (`timestep too small` at the first
+switching edge), and the one nominal point probed with gear completed. That
+is a workaround for a DUT whose transient aborts, not a settled account of
+why it aborts — the fleet re-run of the grid is what establishes how far the
+workaround carries.
+
+Two selections are refused at manifest load, before any point runs (exit 3):
+
+- **The manifest already names `method`** anywhere in an `options` entry.
+  Choose one source for the selection. When using manifest options, ngspice
+  uses the first valid method assignment on a single card. A later card
+  with a valid assignment supersedes it. Each manifest entry is a separate
+  card, and the included netlists follow those cards.
+- **The bench runs no `tran` analysis.** The flag selects the integrator
+  used for a transient analysis.
+
+The record's **Transient settings** field includes the selected `method=<m>`,
+even on a transient with no bit-rate axis. A method taken from the manifest
+is marked `(manifest options)` in the record. For a matched pre-/post-layout
+comparison, pass the same flag to both runs so the setting takes precedence
+over both DUTs (see “Post-layout re-runs” in `sim/README.md`).
+
+Without the flag nothing renders differently: every deck, batch body and
+envelope body is byte for byte what it was, so a cited schematic envelope
+stays cited while a post-layout run opts in.
+
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
 
@@ -360,6 +424,67 @@ expression (confirmed against the installed ngspice-46 while developing
 `sim/smoke-cml-pair`); the documented workaround is a 1× VCVS onto a real
 node (`sim/smoke-cml-pair/testbench/smoke_cml_pair.spice`'s `edif`) so
 `meas` has an actual differential vector to trigger on.
+
+### Rise/fall times: the `transitions` block
+
+A 10–90 % rise or fall time is measured between the points 10 % and 90 % of
+the way between the two levels *that edge* settles to. A raw `TRIG`/`TARG`
+pair cannot express that — its `VAL=` takes a literal or a `.param`, never a
+measured level — and fixed thresholds are the 10 %/90 % points only for an
+edge whose levels happen to sit where they assume (`VAL=-0.4`/`VAL=0.4` is
+10–90 % of an edge between −0.5 V and +0.5 V; a driver's levels move with
+process, supply, temperature and load). A manifest therefore declares its
+graded edges, and `harness/transitions.py` expands the block into ordinary
+`measure` expressions at load time, ahead of the manifest's own:
+
+```json
+"transitions": {
+  "levels":    {"b10": "v(glv10)", "b11": "v(glv11)", "b12": "v(glv12)"},
+  "edges":     {"fall": {"window": "v(gfall)", "from": "b10", "to": "b11"},
+                "rise": {"window": "v(grise)", "from": "b11", "to": "b12"}},
+  "reference": "v(inref)",
+  "signals":   {"c0": "v(vd_c0)", "c1": "v(vd_c1)", "c2": "v(vd_c2)"}
+},
+"measure": {
+  "ui_tr": "m_tref_rise-m_tref_fall",
+  "trise_ui_c0": "m_trise_c0/m_ui_tr"
+}
+```
+
+`levels` and each edge's `window` name **gate** vectors — 0 outside a time
+window, 1 inside — driven by PWL sources in the netlist fragment, where the
+rate-dependent `.param`s a window bound is written in are visible (a control
+block cannot read them). For each signal tag `X` the block yields, all as
+reported measurements of the same run:
+
+| Name | What it is |
+|---|---|
+| `lv_<level>_X` | the settled level: the signal's time-weighted mean while that level's gate is high |
+| `lvspan_X` | the widest range the signal covers inside any one level window — how far it was still moving where its levels were read |
+| `v10_<edge>_X`, `v90_<edge>_X` | the thresholds: `from + 0.1·(to − from)` and `from + 0.9·(to − from)` over the edge's two levels |
+| `t10_<edge>_X`, `t90_<edge>_X` | when the signal crosses each threshold inside the edge's window, linearly interpolated between the two solver samples that bracket it |
+| `tfall_X`, `trise_X` | the transition time, `t90 − t10` |
+| `xbrk_X` | the widest gap between a crossing's two bracketing samples, plus one second if a gap is not positive |
+
+`reference` (optional) adds `tref_<edge>` — the reference signal's zero
+crossing inside each edge window — and `xbrk_ref`.
+
+Two of these exist to be bounded in `checks`, because a level-relative
+measurement has two ways to return a plausible wrong number:
+
+- **`xbrk_X`**: a valid bracket is two adjacent samples, so the value is
+  positive and at most the transient's `tmax_s`. A threshold the window never
+  reaches, or one the signal re-crosses, lands far outside that range.
+- **`lvspan_X`**: a level read while the signal is still moving sits short of
+  the level the edge is heading for, pulls both thresholds in, and makes a
+  slow edge read *faster* than it is. Bound the span at a small fraction of
+  the swing.
+
+Every expression is valid both in the harness's control block and as a
+`klt sim` `expr`, so the two backends evaluate the same arithmetic.
+`sim/tests/test_transitions.py` runs it on a synthetic edge (no PDK) against
+crossings interpolated independently from the same samples, and checks that
+an amplitude-scaled copy of a waveform reports the same times.
 
 `checks` are evaluated after the sweep:
 

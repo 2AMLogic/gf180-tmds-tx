@@ -70,9 +70,13 @@
         {
           "testbench": "sim/cml-driver-eye-realmux",
           "checks": ["dj_ui_c0", "dj_ui_c1", "dj_ui_c2", "dj_ui_cmis"]
+        },
+        {
+          "testbench": "sim/cml-driver-duty-eye",
+          "checks": ["grid_dj_ui_c0", "grid_dj_ui_c1", "grid_dj_ui_c2", "grid_dj_ui_cmis"]
         }
       ],
-      "note": "Deterministic jitter only (ISI + rise/fall asymmetry); the realmux bench grades the harder mux-plus-driver contribution referenced to the ideal clock."
+      "note": "Deterministic jitter only. The realmux bench references the driven clock. The 270 Mbps duty sweep references the ideal bit grid for the provisional DR-0017 clock interface."
     },
     {
       "id": "5",
@@ -83,16 +87,16 @@
         {
           "testbench": "sim/cml-driver-eye",
           "primary": true,
-          "measures": ["trise_c0", "tfall_c0", "trise_c1", "tfall_c1", "trise_c2", "tfall_c2", "ui_ref"],
+          "measures": ["trise_c0", "tfall_c0", "trise_c1", "tfall_c1", "trise_c2", "tfall_c2", "ui_tr"],
           "checks": ["trise_ui_c0", "tfall_ui_c0", "trise_ui_c1", "tfall_ui_c1", "trise_ui_c2", "tfall_ui_c2"]
         },
         {
           "testbench": "sim/cml-driver-eye-realmux",
-          "measures": ["trise_c0", "tfall_c0", "trise_c1", "tfall_c1", "trise_c2", "tfall_c2", "ui_ref"],
+          "measures": ["trise_c0", "tfall_c0", "trise_c1", "tfall_c1", "trise_c2", "tfall_c2", "ui_tr"],
           "checks": ["trise_ui_c0", "tfall_ui_c0", "trise_ui_c1", "tfall_ui_c1", "trise_ui_c2", "tfall_ui_c2"]
         }
       ],
-      "note": "The bound is rate-dependent, so the graded checks normalise the absolute trise_c*/tfall_c* measures by the measured UI (trise_c*/m_ui_ref etc.) and bound the ratio at 0.20 -- one bound correct at both rates, where a fixed absolute max would be wrong at the other. Proposed target (engineering judgement, no DVI 1.0 rise/fall citation anywhere in this repository), hence ratified: false -- grading it does not promote it. sim/tmds-final-mux-eye measures trise_m/trise_n on the mux output, not the driver pad, so it is not a row-5 bench."
+      "note": "The bound is rate-dependent, so the graded checks normalise the absolute trise_c*/tfall_c* measures by the measured UI (trise_c*/m_ui_tr etc., ui_tr being the interval between the reference crossings that launch the two graded edges) and bound the ratio at 0.20 -- one bound correct at both rates, where a fixed absolute max would be wrong at the other. trise_c*/tfall_c* are level-relative (#827): the bit-12 rise and the bit-11 fall of the differential output in both benches, each timed between the points 10 % and 90 % of the way between that edge's own two settled levels (lv_b10/b11/b12_c*, reported with the thresholds v10_*/v90_* and the crossing times t10_*/t90_* they give); both come from the bench's `transitions` block (sim/harness/transitions.py), with xbrk_* and lvspan_c* bounding the validity of the crossings and of the levels. The interval between fixed -0.4/+0.4 V thresholds on the same edges stays reported, ungraded, as trise_fix_c*/tfall_fix_c*. Proposed target (engineering judgement, no DVI 1.0 rise/fall citation anywhere in this repository), hence ratified: false -- grading it does not promote it. sim/tmds-final-mux-eye measures trise_m/trise_n on the mux output, not the driver pad, so it is not a row-5 bench."
     },
     {
       "id": "6",
@@ -161,7 +165,7 @@
       "row": "Pad capacitance budget",
       "target": "<= 2 pF per data/clock pad",
       "ratified": true,
-      "gap": "No graded bench check: sim/esd-clamp-cv and sim/esd-diode-clamp-cv measure the clamp C-V per width, but their only check (cap_w444_opv) is a 50 pF broken-probe sanity ceiling, explicitly not a DR-0005/0011 compliance gate -- the <= 2 pF comparison is a design-doc computation over every corner's measured value (design/esd-capacitance-budget.md section 9: a drawn 25x25 um pad plus the ratified diode_nd2ps_06v0 clamp at 0.225-0.652 pF, cell-level PASS with 67-89 % headroom). The pd2nw (VDD-side) clamp C-V added by #210 is measured at the binding corner ss_125c_2.97v (cap_pd2nw_base_padopv 64.759 fF) by sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md, carried into design/esd-capacitance-budget.md section 10.5a; that record's coverage is 25 of 45 PVT points with overall status ERROR (fleet provisioning faults, #800), so it is not a full-matrix measurement. Open legs: the complete 45/45 pd2nw C-V grid, and the block-level gf180_tmds_pad_ring_assembly does not yet use that pad geometry -- both under #222's re-run scope.",
+      "gap": "Both clamp C-V benches apply a 50 pF sanity ceiling to cap_w444_opv. sim/esd-diode-clamp-cv also requires positive readings on all eight probes. The <= 2 pF DR-0005/0011 pad budget is evaluated in the design document using the measured values (design/esd-capacitance-budget.md section 9: a drawn 25x25 um pad plus the ratified diode_nd2ps_06v0 clamp at 0.225-0.652 pF, cell-level PASS with 67-89 % headroom). The pd2nw (VDD-side) clamp C-V added by #210 is measured at the binding corner ss_125c_2.97v (cap_pd2nw_base_padopv 64.759 fF) by sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md, carried into design/esd-capacitance-budget.md section 10.5a; that record's coverage is 25 of 45 PVT points with overall status ERROR (fleet provisioning faults, #800), so it is not a full-matrix measurement. Open legs: the complete 45/45 pd2nw C-V grid, and the block-level gf180_tmds_pad_ring_assembly does not yet use that pad geometry -- both under #222's re-run scope.",
       "closes_with": 222
     },
     {
