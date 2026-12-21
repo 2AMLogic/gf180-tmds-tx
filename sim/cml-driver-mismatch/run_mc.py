@@ -90,6 +90,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from campaign import (  # noqa: E402
     BASE_SEED,
+    DC_PROBES,
     NEG_CTRL_PAR_TAIL,
     NGSPICE_INIT,
     PAR_MIRROR_NOMINAL,
@@ -97,6 +98,7 @@ from campaign import (  # noqa: E402
     PAR_TAIL_NOMINAL,
     TEMP_C,
     VDD_V,
+    first_sample_seed,
     param_lines,
     switch_param,
 )
@@ -149,11 +151,9 @@ class Sample:
     log: str = ""
 
 
-#: The two DC measures, as `klt sim` request measurements over the `.op` result.
-MEASUREMENTS = [
-    {"name": "swing_dc", "expr": "v(outn)-v(outp)"},
-    {"name": "vcm_dc", "expr": "(v(outn)+v(outp))/2"},
-]
+#: The two DC measures, as `klt sim` request measurements over the `.op`
+#: result: the campaign's probes (``campaign.DC_PROBES``).
+MEASUREMENTS = [{"name": name, "expr": expr} for name, expr in DC_PROBES]
 
 
 def write_body(
@@ -298,9 +298,8 @@ def run_all(pdk: Pdk, workdir: Path, n_samples: int, base_seed: int,
 
     for k, corner in enumerate(corners):
         # seed_mode "sequential": sample j (0-based) runs `.options seed=` seed+j,
-        # so this corner's sample i (1..N) keeps the pre-migration
-        # base_seed + k*1000 + i seed.
-        first = base_seed + k * 1000 + 1
+        # the fallback seed of a report entry that states none.
+        first = first_sample_seed(base_seed, k)
         report, _transcript = _run(
             pdk, workdir, f"mc_{corner.name}", [corner], sw_stat_mismatch=1,
             par_tail=PAR_TAIL_NOMINAL, n=n_samples, seed=first, backend="batch",

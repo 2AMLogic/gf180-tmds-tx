@@ -41,7 +41,7 @@ sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope  # noqa: E402
 from harness.batch import CAPACITY_WAIT_S  # noqa: E402
-from harness.report import allocate_record_id  # noqa: E402
+from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
 ENVELOPES_DIRNAME = "envelopes"
@@ -91,10 +91,12 @@ def _mint_record_id(directory: Path) -> str:
 
 
 def _write_new(path: Path, text: str) -> None:
-    if path.exists():
-        raise SystemExit(f"{path.relative_to(REPO_ROOT)} already exists; envelopes are append-only")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    refusal = f"{path.relative_to(REPO_ROOT)} already exists; envelopes are append-only"
+    try:
+        _create_exclusive(path, text, refusal)
+    except RecordExists:
+        raise SystemExit(refusal) from None
     print(f"wrote {path.relative_to(REPO_ROOT)}")
 
 

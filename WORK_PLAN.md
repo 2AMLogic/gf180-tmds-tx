@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T06:43:09Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T07:58:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -44,10 +44,10 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210)
-- **#775**: Share GF180 ngspice model paths across PDK validation and request generation
-- **#776**: Reuse prepared node rewrite patterns in measurement translation
-- **#779**: Share record ID allocation across the analog signoff writers
 - **#780**: Reuse the deterministic request builder in whole-grid signoff envelopes
+- **#786**: Use one exact-once check for returned PVT grids
+- **#788**: Reuse exclusive creation for signoff envelope files
+- **#791**: docs: report_points docstring says a batch point marked failed can still be graded
 
 ## PRs Awaiting Review
 
@@ -60,8 +60,10 @@ _None._
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest — closes #306 *(held)*
-- **#777**: refactor: reuse prepared node rewrite patterns in measurement translation — closes #776
-- **#778**: refactor: define GF180 ngspice model paths once in the PDK resolver — closes #775
+- **#783**: refactor: build signoff envelopes through the shared klt sim builder — closes #780
+- **#790**: refactor: share one exact-once check for returned PVT grids — closes #786
+- **#793**: fix: create signoff envelope files exclusively, not check-then-write — closes #788
+- **#794**: docs: correct the report_points docstring on batch point grading — closes #791
 
 ## Proposed
 
@@ -71,11 +73,11 @@ Issues carrying `loom:curated`.
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI *(curated)*
 - **#313**: docs: point the item 7 digital blocker at klayout-tools#5002 and complete the README repo-layout tree *(curated)*
 - **#404**: cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform *(curated)*
+- **#791**: docs: report_points docstring says a batch point marked failed can still be graded *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#608**: Build klt transcripts only when writing PVT logs *(hermit)* *(held)*
-- **#779**: Share record ID allocation across the analog signoff writers *(hermit)*
 
 ## Epics
 
@@ -92,8 +94,8 @@ _None._
 | In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 1 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 3 |
-| Curated | 4 |
-| Architect / Hermit proposals | 2 |
+| Approved PRs awaiting merge | 5 |
+| Curated | 5 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
