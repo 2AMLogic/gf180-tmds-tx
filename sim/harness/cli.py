@@ -165,10 +165,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=tb_mod.SOLVER_METHODS,
         default=None,
         help="ngspice transient integration method for every point of the run "
-        "(.options method=...); absent, the deck keeps ngspice's built-in default "
-        "(trapezoidal). 'gear' is the workaround for a DUT whose transient aborts "
-        "under that default (issue #796). Pass the same value to a pre- and a "
-        "post-layout run to make them a matched comparison. Refused for a bench "
+        "(.options method=... after the DUT and testbench includes). Pass the "
+        "same value to pre- and post-layout runs for a matched comparison. "
+        "Refused for a bench "
         "whose manifest 'options' already name method=, or that runs no 'tran' "
         "analysis; the method is recorded in the record's Transient settings",
     )

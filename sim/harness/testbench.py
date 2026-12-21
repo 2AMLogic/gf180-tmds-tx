@@ -85,6 +85,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -128,10 +129,6 @@ REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
 #: instead name the method in its manifest ``options`` -- the flag is for
 #: one that does not (``validate_solver_method``).
 SOLVER_METHODS = ("trap", "gear")
-
-#: The ``.options`` key that selects it, in the spelling ``_split_option``
-#: reads a manifest ``options`` entry's name.
-METHOD_OPTION_KEY = "method"
 
 #: Repository root -- ``sim/harness/testbench.py`` -> ``<repo>``. DUT paths in
 #: a manifest are written repo-relative so they read the same from anywhere.
@@ -229,18 +226,11 @@ class Testbench:
 
     @property
     def effective_solver_method(self) -> str:
-        """The integration method this testbench's decks name, normalized:
-        the ``--solver-method`` selection, else the method a manifest
-        ``options`` entry names, else ``""`` -- the deck names none, and
-        ngspice's built-in default applies. What the record's provenance
-        carries (issue #796), so a reader laying a pre-layout record beside
-        a post-layout one reads the method off both: equal is a matched
-        pair, and anything else is a comparison with an integration-method
-        confound in it."""
+        """The explicit run selection, or the method selected by the manifest options."""
         if self.solver_method:
             return self.solver_method
-        named = named_method_option(self.options)
-        return _split_option(named)[1] if named is not None else ""
+        _, method = _manifest_method(self.options)
+        return method
 
     @property
     def experiment_dir(self) -> Path:
@@ -315,12 +305,13 @@ class Testbench:
             "nominal_supply_v": self.nominal_supply_v,
             "supply_tolerance": self.supply_tolerance,
         }
-        # The method the decks name, from either source -- absent when they
-        # name none, like every record taken before the flag existed, so a
-        # flag-free run's provenance is byte for byte what it was.
+        # A manifest option precedes the DUT and testbench includes. Preserve
+        # that distinction from the final option emitted for a CLI selection.
         method = self.effective_solver_method
-        if method:
+        if method and _runs_tran(self):
             record["solver_method"] = method
+            if not self.solver_method:
+                record["solver_method_source"] = "manifest options"
         if self.rates_mbps:
             record["rates_mbps"] = list(self.rates_mbps)
             record["transient"] = dict(self.transient)
@@ -403,31 +394,34 @@ def digest_and_text(source: Path) -> tuple[str, str]:
         return hashlib.sha256(data).hexdigest(), stream.read()
 
 
-def _split_option(option: str) -> tuple[str, str]:
-    """``(name, value)`` of one manifest ``options`` entry, each lowercased
-    and stripped of the whitespace around it: ``" Method = Gear "`` and
-    ``"method gear"`` both read ``("method", "gear")``. Deliberately not
-    ``runner._normalized_option``: that compares a whole entry against one
-    known spelling, this reads an entry's two halves, and the option
-    preparation tests count that function's calls exactly."""
-    text = option.strip()
-    if not text:
-        return "", ""
-    name, separator, value = text.partition("=")
-    if not separator:
-        parts = text.split(None, 1)
-        name, value = parts[0], parts[1] if len(parts) > 1 else ""
-    return name.strip().lower(), value.strip().lower()
+# Read raw .options as separate flags or name=value pairs. Quoted values can
+# contain spaces, commas and comment markers.
+_OPTION_WORD = r'(?:"[^"]*"|(?:(?!//)[^\s,=;$"])+)'
+_OPTION = re.compile(
+    rf"(?P<comment>//|[;$])|(?P<name>{_OPTION_WORD})(?:\s*=\s*(?P<value>{_OPTION_WORD}))?"
+)
 
 
-def named_method_option(options: Iterable[str]) -> str | None:
-    """The first manifest ``options`` entry that names the integration
-    method (``METHOD_OPTION_KEY``, whatever its spelling), verbatim; ``None``
-    when none does."""
-    for option in options:
-        if _split_option(option)[0] == METHOD_OPTION_KEY:
-            return option
-    return None
+def _manifest_method(options: Iterable[str]) -> tuple[str | None, str]:
+    """Return the raw entry naming method (for diagnostics) and its selection.
+
+    ngspice applies successive .options cards in deck order. Within a single
+    card the first valid assignment to a repeated option wins.
+    """
+    entry = None
+    method = ""
+    for line in options:
+        for token in _OPTION.finditer(line):
+            if token["comment"]:
+                break
+            if token["name"].lower() != "method":
+                continue
+            entry = line
+            value = (token["value"] or "").strip('"').lower()
+            if value == "gear" or value.startswith("trap"):
+                method = "gear" if value == "gear" else "trap"
+                break
+    return entry, method
 
 
 def _runs_tran(tb: Testbench) -> bool:
@@ -447,17 +441,8 @@ def validate_solver_method(tb: Testbench) -> None:
     point runs or any byte is written. Three rules:
 
     * the value is one of ``SOLVER_METHODS``;
-    * no manifest ``options`` entry names ``method``. A bench that selects
-      its integration method does so at the manifest layer, where the
-      whole-grid envelope and the signoff citation see it; the flag is for a
-      bench that has not, and never overrides or duplicates that choice --
-      the deck would otherwise carry two ``.options method=`` lines, and
-      which one ngspice honoured would be the only thing the record could
-      not say;
-    * the testbench runs a ``tran`` analysis. On an ``op``/``dc``/``ac``
-      bench the directive integrates nothing, and **Transient settings** --
-      the record field that carries the method as provenance -- is not
-      rendered for one.
+    * the flag and the manifest never both select the method;
+    * the testbench runs a ``tran`` analysis to which the selection applies.
 
     Nothing selected -- the default -- is always valid.
     """
@@ -470,12 +455,12 @@ def validate_solver_method(tb: Testbench) -> None:
             f"{manifest_path}: --solver-method {method!r} is not an ngspice integration "
             f"method; expected one of {', '.join(SOLVER_METHODS)}"
         )
-    named = named_method_option(tb.options)
+    named, _ = _manifest_method(tb.options)
     if named is not None:
         raise ValueError(
             f"{manifest_path}: --solver-method {method!r} conflicts with the manifest's own "
             f"'options' entry {named!r}: the deck would carry two .options method= lines. "
-            "Omit the flag (the manifest's entry is what runs) or remove the manifest entry"
+            "Omit the flag or remove the method from the manifest options"
         )
     if not _runs_tran(tb):
         raise ValueError(

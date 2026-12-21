@@ -79,7 +79,7 @@ and a publication refuses to record when the DUT no longer hashes to it
 
 An eighth adaptation, added for issue #796: ``_prepare_options`` renders the
 run's ``--solver-method`` selection (``Testbench.solver_method``) as one
-``.options method=<m>`` line after the declared tolerances. The reported
+``.options method=<m>`` line after the DUT and testbench includes. The reported
 need is the post-clamp assembly DUT, whose ``cml-driver-eye`` transient
 aborts under ngspice's default trapezoidal rule; gear completed the one
 nominal point probed. Because it is the shared preparation, the local deck,
@@ -246,6 +246,7 @@ class PreparedOptions:
 
     lines: tuple[str, ...]
     keep_progress_trace: bool
+    after_includes: tuple[str, ...]
 
 
 def _prepare_options(tb: Testbench) -> PreparedOptions:
@@ -283,8 +284,8 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
       word. See ``KEEP_PROGRESS_TRACE_OPTION``.
 
     ``.options method=<m>`` (issue #796) is the run's ``--solver-method``
-    selection (``Testbench.solver_method``): one line, emitted after the
-    declared tolerances and naming that method for every point of the grid.
+    selection (``Testbench.solver_method``). Its line belongs after both
+    includes: ngspice applies a later options card over an earlier one.
     It exists for a DUT whose transient aborts under the default trapezoidal
     rule, and a pre-/post-layout pair that passes the same flag is a matched
     comparison -- same integration method either side -- with the schematic
@@ -314,11 +315,10 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
     for key in ("reltol", "abstol", "vntol"):
         if key in tb.transient:
             lines.append(f".options {key}={tb.transient[key]!r}")
-    if tb.solver_method:
-        lines.append(f".options method={tb.solver_method}")
     if not keep_op_point_table and not already_worded:
         lines.append(f".options {NOINIT_OPTION}")
-    return PreparedOptions(tuple(lines), keep_progress_trace)
+    after_includes = (f".options method={tb.solver_method}",) if tb.solver_method else ()
+    return PreparedOptions(tuple(lines), keep_progress_trace, after_includes)
 
 
 @dataclass(frozen=True)
@@ -544,6 +544,7 @@ def compose_deck(
         "* ---- testbench ------------------------------------------------------",
     ]
     lines += _testbench_include_lines(tb)
+    lines += options.after_includes
     lines += [
         "",
         "* ---- measurement ----------------------------------------------------",

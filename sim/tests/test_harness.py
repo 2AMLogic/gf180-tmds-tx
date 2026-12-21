@@ -24,6 +24,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -2136,7 +2137,7 @@ class SolverMethodOptionTests(unittest.TestCase):
     renders differently -- every bench's decks and the cited schematic
     envelopes stay byte-identical -- which is what lets a pre-/post-layout
     pair run matched without re-qualifying the signoff baseline (the issue's
-    option (a)). Text-only: no PDK, no ngspice.
+    option (a)). The simulator probe uses a small PDK-free circuit.
     """
 
     def _bench(self, *, solver_method: str | None = None, **extra) -> tb_mod.Testbench:
@@ -2172,15 +2173,15 @@ class SolverMethodOptionTests(unittest.TestCase):
         for opts in self._all_paths(self._bench(solver_method="trap")):
             self.assertEqual(_method_lines("\n".join(opts)), [".options method=trap"])
 
-    def test_the_method_line_sits_between_the_tolerances_and_noinit(self):
+    def test_the_method_line_follows_the_other_options(self):
         deck, body, envelope = self._all_paths(
             self._bench(solver_method="gear", options=["gmin=1e-13"])
         )
         expected = [
             ".options gmin=1e-13",
             ".options reltol=1e-06",
-            ".options method=gear",
             ".options noinit",
+            ".options method=gear",
         ]
         self.assertEqual((deck, body, envelope), (expected, expected, expected))
 
@@ -2190,6 +2191,55 @@ class SolverMethodOptionTests(unittest.TestCase):
         )
         for opts in (deck, body):
             self.assertEqual(opts, [".options NoInit", ".options reltol=1e-06", ".options method=gear"])
+
+    def test_the_method_line_follows_both_includes_on_every_path(self):
+        tb = self._bench(solver_method="gear")
+        point, pdk = make_point(rate_mbps=742.5), fake_pdk()
+        for text in (
+            runner_mod.compose_deck(tb, pdk, point),
+            batch_mod.compose_body(tb, pdk, point),
+            envelope_mod.compose_body(tb, tb.directory),
+        ):
+            self.assertGreater(text.index(".options method=gear"), text.rindex(".include"))
+
+    @unittest.skipUnless(shutil.which("ngspice"), "ngspice is needed to query the integrator")
+    def test_ngspice_reports_the_recorded_method_on_every_path(self):
+        point = make_point(rate_mbps=742.5)
+        pdk = metadata_pdk(self)
+        pdk.design_include.parent.mkdir(parents=True)
+        pdk.design_include.write_text("* empty design include\n")
+        pdk.model_lib.write_text("".join(
+            f".lib {section}\n.endl {section}\n" for section in point.corner.sections
+        ))
+        analysis = "tran 1e-9 4e-9"
+        for selected, options, dut_option, bench_option, expected in (
+            ("gear", [], ".options method=trap", "", "gear"),
+            ("trap", [], "", ".option method=gear", "trap"),
+            (None, ["reltol=1e-5 method=trap", "method=gear method=trap"], "", "", "gear"),
+            (None, ["method=gear", "method=trap reltol=1e-5"], "", "", "trap"),
+        ):
+            tb = self._bench(
+                analyses=[analysis], transient={"tstep_s": 1e-9, "tstop_s": 4e-9},
+                options=options, dut_body=dut_option + "\n",
+            )
+            tb.netlist.write_text(f"V1 in 0 1\nR1 in out 1k\nC1 out 0 1p\n{bench_option}\n")
+            tb = tb_mod.load(tb.directory, solver_method=selected)
+            self.assertEqual(tb.provenance()["solver_method"], expected)
+            local = runner_mod.compose_deck(tb, pdk, point)
+            control = f".control\n{analysis}\noption\nquit\n.endc\n.end\n"
+            for path, deck in (
+                ("local", local.replace(".endc", "option\nquit\n.endc")),
+                ("batch", batch_mod.compose_body(tb, pdk, point) + control),
+                ("envelope", envelope_mod.compose_body(tb, tb.directory) + control),
+            ):
+                with self.subTest(path=path, selected=selected, options=options):
+                    run = subprocess.run(
+                        ["ngspice", "-n", "-b"], input=deck, text=True,
+                        capture_output=True, cwd=tb.directory, timeout=10,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    label = "GEAR" if expected == "gear" else "TRAPEZOIDAL"
+                    self.assertRegex(run.stdout, rf"(?im)^\s*Integration Method\s*=\s*{label}\s*$")
 
     def test_the_method_line_precedes_the_control_block(self):
         deck = runner_mod.compose_deck(self._bench(solver_method="gear"), fake_pdk(), make_point(rate_mbps=742.5))
@@ -2254,7 +2304,10 @@ class SolverMethodOptionTests(unittest.TestCase):
         # Strict: a bench that selects its method at the manifest layer, where
         # the whole-grid envelope sees it, is never overridden or duplicated
         # from the command line -- whatever value the flag carries.
-        for options in (["method=trap"], ["method=gear"], [" Method = Gear "], ["gmin=1e-13", "method trap"]):
+        for options in (
+            ["method=trap"], ["method=gear"], [" Method = Gear "],
+            ["gmin=1e-13", "method trap"], ["reltol=1e-5 METHOD=trap abstol=1e-12"],
+        ):
             with self.subTest(options=options):
                 plain = self._bench(options=options)
                 with self.assertRaises(ValueError) as refused:
@@ -2322,6 +2375,18 @@ class SolverMethodOptionTests(unittest.TestCase):
         self.assertEqual(self._bench(solver_method="gear").effective_solver_method, "gear")
         self.assertEqual(self._bench(options=["Method = Gear "]).effective_solver_method, "gear")
         self.assertEqual(self._bench().effective_solver_method, "")
+
+    def test_manifest_method_follows_ngspice_option_precedence(self):
+        for options, expected in (
+            (["reltol=1e-5 method=gear"], "gear"),
+            (["method=gear reltol=1e-5"], "gear"),
+            (["method=trap", "method=gear"], "gear"),
+            (["method=gear method=trap"], "gear"),
+            (['reltol=1e-5, Method = "GEAR"'], "gear"),
+            (["reltol=1e-5 ; method=gear", "xmethod=trap"], ""),
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self._bench(options=options).effective_solver_method, expected)
 
     def test_provenance_names_the_effective_method_only_when_one_is_in_effect(self):
         self.assertEqual(self._bench(solver_method="gear").provenance()["solver_method"], "gear")
@@ -2404,7 +2469,9 @@ class SolverMethodCliTests(unittest.TestCase):
             mock.patch.object(batch_mod, "run_grid", side_effect=grid),
             mock.patch.object(report_mod, "build_record", side_effect=build),
             mock.patch.object(evidence_store_mod, "preflight"),
-            mock.patch.object(evidence_store_mod, "store_run", return_value={"manifest": "m"}),
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m", "entries": []}
+            ),
             mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
             mock.patch.object(report_mod, "write_record", return_value=Path("r")),
             contextlib.redirect_stdout(out),
@@ -2432,11 +2499,25 @@ class SolverMethodCliTests(unittest.TestCase):
         self.assertEqual(run["record"]["testbench"]["solver_method"], "gear")
         self.assertIn("method=gear", self._settings_line(run["record"]))
 
+    def test_rateless_transient_method_survives_markdown_rendering(self):
+        tb = options_testbench(self, analyses=["tran 1n 4n"])
+        for args in (("--solver-method", "gear"), ()):
+            with self.subTest(args=args):
+                run = self._cli(tb, *args)
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                markdown = report_mod.render_record(run["record"], tb.experiment)
+                self.assertNotIn("**Operating point**", markdown)
+                if args:
+                    self.assertIn("- **Transient settings**: method=gear\n", markdown)
+                else:
+                    self.assertNotIn("**Transient settings**", markdown)
+
     def test_a_manifest_named_method_is_reported_as_such(self):
         run = self._cli(self._bench(options=["method=gear"]))
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
         self.assertIn("solver    : method=gear  (manifest options)", run["out"])
         self.assertEqual(run["record"]["testbench"]["solver_method"], "gear")
+        self.assertIn("method=gear (manifest options)", self._settings_line(run["record"]))
 
     def test_a_flag_free_run_reports_and_records_no_method(self):
         run = self._cli(self._bench())

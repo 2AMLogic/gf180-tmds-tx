@@ -274,7 +274,7 @@ un-adapted gf180-bandgap record.
   mechanically (see "Enforcement" below), which is the concrete mechanism
   that makes a record covering only the 480p fallback unable to pass lint
   while claiming the 720p60 target row.
-- **Transient settings** *(rate-bearing records only)* — the transient
+- **Transient settings** — for a rate-bearing record, the transient
   solver settings actually used for this run: `.tran` print/plot step,
   `.tran` stop time, the internal max-timestep ceiling (`tmax`), and the
   `reltol`/`abstol`/`vntol` tolerances (ngspice `.options`). An
@@ -283,10 +283,12 @@ un-adapted gf180-bandgap record.
   is fast" is a claim about the circuit only if the timestep controller was
   actually tight enough to resolve it, and this field is where that claim's
   own precondition is recorded. `sim/check_records.py` fails a rate-bearing
-  record with this field missing or empty. A run that named its integration
-  method ends the field with `method=trap` or `method=gear`
-  (`sim/harness/README.md`, "Selecting the integration method"); a field
-  with no `method=` token was taken on ngspice's built-in default, the
+  record with this field missing or empty. A transient run with an explicit
+  method includes `method=trap` or `method=gear` in the field, even without
+  a bit-rate axis. The suffix `(manifest options)` identifies a method read
+  from manifest options, which an included netlist can override. An absent
+  token means the method was unrecorded. For an older record, consult the
+  deck, its includes and the simulator settings before assuming the default
   trapezoidal rule.
 - **Statistical convention** (when applicable, e.g. Monte Carlo mismatch
   analysis) — N samples and sigma level reported. Used for distribution
@@ -614,7 +616,8 @@ record's author, not the harness:
   against a trapezoidal baseline as a DUT effect. Both records state their
   method in **Transient settings** (`method=<m>`); a pair whose records
   disagree, or name it on one side only, carries an integration-method
-  confound and must be described that way.
+  confound and must be described that way. For a value marked
+  `(manifest options)`, verify that both included netlists preserve it.
 
 The worked example is `sim/cml-driver-eye`'s record
 `20260815-072956-34e5253` (issue #34) against its schematic-level
