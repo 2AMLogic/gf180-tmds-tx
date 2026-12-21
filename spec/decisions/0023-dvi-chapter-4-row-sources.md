@@ -168,7 +168,7 @@ accepts this record.
 | Row 1, single-ended swing | 400–600 mV, DR-0002 | Table 4-3: `V_swing` 400–600 mV, `V_L` between AVcc − 600 mV and AVcc − 400 mV | No change; DR-0002 gains the clause |
 | Row 2, common mode | 2.8–3.3 V at nominal `AVCC`, DR-0002 and DR-0006 | No transmitter row. Table 4-5 bounds the receiver's input common mode at TP3, 3.000–3.263 V at AVcc = 3.3 V, which contains the 3.041–3.054 V on record | No change |
 | Row 3, total jitter | ≤ 0.25 UI p-p, informative, "at the pad", no bandwidth | Table 4-4: clock jitter ≤ 0.25 `T_bit`, a "shall"; Table 4-9: 0.25 UI at TP2; §4.7.3 and §4.7.7 fix the measure | §4 below |
-| Row 4, this block's own jitter | ≤ 0.15 UI p-p, DR-0004 | No counterpart: the standard allocates nothing per block | No change |
+| Row 4, this block's own jitter | ≤ 0.15 UI p-p, DR-0004 | No counterpart: the standard allocates nothing per block | No change to the row; it no longer sums into proposed row 3 (§4) |
 | Row 5, rise/fall | 10–90 %, ≤ 0.20 UI, no floor | Table 4-4: 20–80 %, 75 ps ≤ t ≤ 0.4 `T_bit`; §4.7.4 | §2 below |
 | Row 6, passing eye | ≥ 200 mV and ≥ 0.75 UI, differential, absolute | Figure 4-6: normalized hexagon, 15 % overshoot, 25 % undershoot; §4.7.6 | §3 below |
 | Row 7, output impedance / return loss | "N/A by design"; disposition recorded as undecided (`signoff/analog-spec.json`) | No transmitter requirement. Table 4-7 is the receiver's, at TP3 | §5 below |
@@ -189,7 +189,14 @@ and keeps ± 10 %. The wider window contains the standard's, every
 would orphan them. The same holds for temperature: the standard states its
 limits for 0 to 70 °C and DR-0013 §1's matrix is −40 to 125 °C, so the
 matrix is wider than the conditions the limits are stated for and no corner
-is dropped. For row 12 the pad-to-`VDD` clamp responds to the rail skew
+is dropped. The sibling sky130 transmitter diverges here: its proposed
+target sets `AVCC` 3.3 V ± 5 %, Table 4-2's window.
+[sky130 target spec, E1](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L159)
+Keeping ± 10 % is what exposes the 24.93 mV row 12 miss; at a sink rail
+inside ± 5 % the largest sampled drop is 5.24 mV (§6). The sibling's rows are
+not ratified, and it states that its electrical values are README targets,
+not transcriptions of the DVI text, so agreement with them is not
+corroboration. For row 12 the pad-to-`VDD` clamp responds to the rail skew
 `AVcc − VDD`. Even with the sink fixed at +10 %, the pad high level falls
 within 10 mV of the sink rail when the rails track and misses that limit
 when the block rail is at −10 % at 125 °C (§6). Should row 12 cover
@@ -204,8 +211,9 @@ floor is 75 ps at both.
 
 The present figure, 10–90 % ≤ 0.20 UI, stays in
 `design/cml-driver-sizing.md` §5 as a design margin and stops being a spec
-row. It is half the standard's ceiling, taken on wider thresholds, which
-read longer for the same edge.
+row. Its number is half the standard's ceiling and is taken on wider
+thresholds, which read longer for the same edge, so it is about a third of
+that ceiling in edge-time terms (§7).
 
 What is on record, both benches, envelope `20261221-172854-912c5fd`
 (90 corners each; 10–90 % of each edge's own settled levels on the
@@ -245,8 +253,9 @@ for its maximum. [sky130 target spec, E4](https://github.com/2AMLogic/sky130-tmd
 
 Proposed text: **Transmitter eye — at TP2, with the Figure 4-5 load, the
 differential signal shall stay outside the Figure 4-6 hexagon, degraded by
-±6 sigma for a 10⁻⁹ pixel error rate, with overshoot ≤ 15 % and undershoot
-≤ 25 % of the average differential swing.** Source: DVI 1.0 §4.3, Figure
+±6 sigma for a 10⁻⁹ pixel error rate, with overshoot (away from the centre)
+≤ 15 % and undershoot (back toward the centre) ≤ 25 % of the average
+differential swing.** Source: DVI 1.0 §4.3, Figure
 4-6, §4.7.2, §4.7.3 and §4.7.6.
 
 What that means, in the standard's own terms:
@@ -259,8 +268,13 @@ What that means, in the standard's own terms:
   x = 0.68, tapering to the axis at x = 0.15 and x = 0.85. The flat part is
   0.36 UI wide and its opening is half the average differential swing, 400 mV
   differential at the minimum swing by the standard's arithmetic.
-- **Overshoot and undershoot.** The signal may not rise above +0.65 nor
-  fall below −0.65.
+- **Overshoot and undershoot.** Both are measured from the average levels,
+  ± 0.5. Overshoot is an excursion away from the centre: 15 % puts the outer
+  limits at +0.65 and −0.65. Undershoot is a dip from a level back toward the
+  centre: 25 % puts the inner limits at +0.25 and −0.25, which are the flat
+  top and bottom of the hexagon. A bench must not read the 25 % as an outer
+  limit at ± 0.75. In the standard's arithmetic, `V_high` min 200 mV is
+  400 mV less 25 % of an 800 mV swing.
 - **Statistics and trigger.** 100,000 acquisitions, a recovered-clock
   trigger through the §4.7.3 filter, pseudo-random data, and ±6 sigma of
   every measured distribution taken off the opening.
@@ -327,6 +341,21 @@ and nothing in DR-0017 or `gf180-pll`. If the PLL is to be judged against
 the standard rather than against the levy, a later record has to say which
 bandwidth and which error rate the levy is stated in.
 
+**What that breaks in the budget chain.** DR-0004 splits one unfiltered
+0.25 UI peak-to-peak total into 0.10 UI for the PLL and 0.15 UI for this
+block (ratified row 4). §4's row 3 is filtered at 4 MHz, taken at ±6 sigma
+and measured at TP2. Row 4 and the levy stay unfiltered peak-to-peak
+figures. **Under this proposal 0.10 + 0.15 = 0.25 no longer holds as a
+budget for row 3**: meeting both shares would not show that row 3 is met, and
+missing either would not show that it is failed. Both shares would stand as
+this repository's internal allocations. This record proposes no restated
+numbers; a later record has to state them in the new measure.
+
+Present row 6 depends on the same total: its 0.75 UI width is DR-0013's
+1 − row 3's 0.25 UI. Adopting §4 without §3 would leave that width with no
+derivation, so the operator should take the two together or restate the
+width.
+
 ### 5. Row 7 is withdrawn
 
 Chapter 4 has no transmitter impedance or return-loss requirement. Its only
@@ -389,6 +418,20 @@ block's own `VDD` ring
 (`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice:1146`), so with the rail
 down the clamp is forward biased by the sink's termination.
 
+**The rail-off case is also a current stress.** The 72 to 102 mA in the
+table is what one lane's two pads drive continuously through their clamps:
+about 36 to 51 mA per pad, or 1.8 to 2.6 mA per finger if the 20 fingers
+share equally. If all four lanes behave alike, the transmitter total is
+about 290 to 410 mA; that is scaling, not a simulated result. A powered
+receiver with the transmitter down is a state §2.4.3 requires of sinks, so
+where the block's rail is at 0 V this is normal operation and not a fault
+transient. **Nothing here bounds it.** No DC forward-current rating for
+`diode_pd2nw_06v0` was found in the PDK's SPICE model or in this repository,
+the drawn contacts and metal have not been checked against current-density
+limits, and DR-0015's HBM sizing is a pulse estimate, not a continuous
+rating. Ruling the rail-off reading out of row 13 would remove the voltage
+requirement, not this current. Whether the clamp survives it is open.
+
 This record does not choose. It asks the operator to rule which reading or
 readings row 13 covers, and records what each choice costs:
 
@@ -397,7 +440,8 @@ readings row 13 covers, and records what each choice costs:
   proposed E9 limits its magnitude to 10 µA per pad at 27 °C and 100 µA
   across its corner grid. This powered-block check leaves the rail-off
   question open. [sky130 target spec, E9](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L167)
-- **The rail removed as well.** Not met. The remedy is a pad-ring decision
+- **The rail removed as well.** Not met, and the clamp current above is
+  unrated. The remedy is a pad-ring decision
   under DR-0011 and is outside this record.
 
 The Architect's comment on #843 reported one unrecorded probe of the same
@@ -420,13 +464,19 @@ The operator rules on all three proposals. Two would change rows already
 marked `ratified: true` in `signoff/analog-spec.json`. For row 3, adopting
 §4 would make the informative 0.25 UI figure a TP2 clock-jitter requirement
 with a 4 MHz recovered-clock reference and a 10⁻⁹ pixel error rate. Its
-end-to-end measurement gap would remain. For row 7, adopting §5 would
+end-to-end measurement gap would remain. The 40/60 split behind row 4 and
+the PLL levy would no longer add up to row 3, and present row 6's width would
+lose its derivation unless §3 is adopted too (§4). For row 7, adopting §5 would
 withdraw the impedance row and remove its declared item 5 gap from the
 manifest. The citation alone authorizes neither change.
 
 For proposed row 5, ratification would change both bounds and the measure.
 
-- **The ceiling rises from 0.20 UI to 0.4 UI, on narrower thresholds.** At
+- **The ceiling rises from 0.20 UI to 0.4 UI, on narrower thresholds.** The
+  two changes compound. In the present row's 10–90 % terms, 0.4 UI at
+  20–80 % is about 0.63 UI for a single-time-constant edge (×ln 9 / ln 4)
+  and 0.61 UI for a Gaussian edge (×1.523): a relaxation of about 3.1×, not
+  2×. At
   742.5 Mbps the real-mux bench's worst point has 3.5 ps to spare against
   the present bound. The two corners #816 reports, 0.2276 and 0.2147 UI on
   the superseded fixed-threshold measure, sit at 57 % and 54 % of the
