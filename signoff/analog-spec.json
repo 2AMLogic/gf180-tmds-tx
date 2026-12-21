@@ -70,9 +70,13 @@
         {
           "testbench": "sim/cml-driver-eye-realmux",
           "checks": ["dj_ui_c0", "dj_ui_c1", "dj_ui_c2", "dj_ui_cmis"]
+        },
+        {
+          "testbench": "sim/cml-driver-duty-eye",
+          "checks": ["grid_dj_ui_c0", "grid_dj_ui_c1", "grid_dj_ui_c2", "grid_dj_ui_cmis"]
         }
       ],
-      "note": "Deterministic jitter only (ISI + rise/fall asymmetry); the realmux bench grades the harder mux-plus-driver contribution referenced to the ideal clock."
+      "note": "Deterministic jitter only. The realmux bench references the driven clock. The 270 Mbps duty sweep references the ideal bit grid for the provisional DR-0017 clock interface."
     },
     {
       "id": "5",

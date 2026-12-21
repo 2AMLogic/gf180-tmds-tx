@@ -1,0 +1,70 @@
+* DR-0017: clock duty at the differential pad crossing, 270 Mbps.
+* Same data, clock levels/edges, bias, mux, driver and four jitter loads as
+* cml-driver-eye-realmux. duty_pct is the CLKP-high fraction of a full period.
+.param tbit_s   = '1e-6/rate_val'
+.param avcc_nom = 3.3
+.param rterm    = 50
+.param iref     = 500u
+.param vih_d    = '0.85*vdd_val'
+.param vil_d    = '0.55*vdd_val'
+.param vih_c    = '0.60*vdd_val'
+.param vil_c    = '0.30*vdd_val'
+.param tedge_d  = 200p
+.param tedge_c  = 150p
+
+.param tclk_s   = '2*tbit_s'
+.param tpw_c    = 'tclk_s*(1-duty_pct/100)-tedge_c'
+
+* PULSE width is the flat part of CLKP's LOW interval. The two half-edges
+* add tedge_c between differential zero crossings.
+vvdd vdd 0 dc {vdd_val}
+vavcc avcc 0 dc {avcc_nom}
+vclkp clkp 0 PULSE({vih_c} {vil_c} {tbit_s} {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclkn clkn 0 PULSE({vil_c} {vih_c} {tbit_s} {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vd0p d0p 0 dc {vih_d}
+vd0n d0n 0 dc {vil_d}
+vd1p d1p 0 PWL(0 '{vih_d}' '{8*tbit_s}' '{vih_d}' '{8*tbit_s+tedge_d}' '{vil_d}' '{20*tbit_s}' '{vil_d}' r=0 td=0)
+vd1n d1n 0 PWL(0 '{vil_d}' '{8*tbit_s}' '{vil_d}' '{8*tbit_s+tedge_d}' '{vih_d}' '{20*tbit_s}' '{vih_d}' r=0 td=0)
+eckref ckref 0 clkp clkn 1
+
+* Independent ideal grid. Its adjacent crossings are exactly tbit_s apart
+* at every duty. This source has no electrical connection to the DUT.
+vgrid grid 0 PULSE(0 1 0 {tedge_c} {tedge_c} {tbit_s-tedge_c} {tclk_s})
+
+* ---- 0 pF pad ------------------------------------------------------------
+xmux_c0 mp_c0 mn_c0 d0p d0n d1p d1n clkp clkn vdd 0 tmds_final_mux
+xc0 outp_c0 outn_c0 mn_c0 mp_c0 ib_c0 0 cml_driver
+ib_c0src 0 ib_c0 dc {iref}
+rp_c0 avcc outp_c0 {rterm}
+rn_c0 avcc outn_c0 {rterm}
+ediff_c0 vd_c0 0 outn_c0 outp_c0 1
+
+* ---- 1 pF pad ------------------------------------------------------------
+xmux_c1 mp_c1 mn_c1 d0p d0n d1p d1n clkp clkn vdd 0 tmds_final_mux
+xc1 outp_c1 outn_c1 mn_c1 mp_c1 ib_c1 0 cml_driver
+ib_c1src 0 ib_c1 dc {iref}
+rp_c1 avcc outp_c1 {rterm}
+rn_c1 avcc outn_c1 {rterm}
+cp_c1 outp_c1 0 1p
+cn_c1 outn_c1 0 1p
+ediff_c1 vd_c1 0 outn_c1 outp_c1 1
+
+* ---- 2 pF pad (DR-0005's full budget) ------------------------------------
+xmux_c2 mp_c2 mn_c2 d0p d0n d1p d1n clkp clkn vdd 0 tmds_final_mux
+xc2 outp_c2 outn_c2 mn_c2 mp_c2 ib_c2 0 cml_driver
+ib_c2src 0 ib_c2 dc {iref}
+rp_c2 avcc outp_c2 {rterm}
+rn_c2 avcc outn_c2 {rterm}
+cp_c2 outp_c2 0 2p
+cn_c2 outn_c2 0 2p
+ediff_c2 vd_c2 0 outn_c2 outp_c2 1
+
+* ---- leg-to-leg pad mismatch: 2 pF on OUTP, 1 pF on OUTN -----------------
+xmux_cmis mp_cm mn_cm d0p d0n d1p d1n clkp clkn vdd 0 tmds_final_mux
+xcmis outp_cmis outn_cmis mn_cm mp_cm ib_cmis 0 cml_driver
+ib_cmissrc 0 ib_cmis dc {iref}
+rp_cmis avcc outp_cmis {rterm}
+rn_cmis avcc outn_cmis {rterm}
+cp_cmis outp_cmis 0 2p
+cn_cmis outn_cmis 0 1p
+ediff_cmis vd_cmis 0 outn_cmis outp_cmis 1

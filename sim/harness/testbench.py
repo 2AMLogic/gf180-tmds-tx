@@ -85,6 +85,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -175,6 +176,10 @@ class Testbench:
     #: replaced in the meantime (issue #704). Empty on a ``Testbench`` that
     #: did not come from ``load``; ``provenance`` then hashes the live file.
     manifest_digest: str = ""
+
+    #: Additional envelope-only axes over numeric deck parameters. Single-point
+    #: corner runs use the defaults in params.
+    envelope_sweeps: dict[str, tuple[float, ...]] = field(default_factory=dict)
 
     @property
     def experiment(self) -> str:
@@ -425,6 +430,14 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
         transient=dict(manifest.get("transient", {})),
         manifest_digest=manifest_digest,
     )
+    for name, values in manifest.get("envelope_sweeps", {}).items():
+        if name not in tb.params:
+            raise ValueError(f"{manifest_path}: swept parameter {name!r} needs a default in params")
+        if not isinstance(values, list) or not values or not all(
+            type(v) in (int, float) and math.isfinite(v) for v in values
+        ) or len(set(values)) != len(values):
+            raise ValueError(f"{manifest_path}: {name!r} sweep needs distinct finite numeric values")
+        tb.envelope_sweeps[name] = tuple(values)
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
     validate_transient(tb)

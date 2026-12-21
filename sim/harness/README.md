@@ -164,6 +164,11 @@ minting a record:
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
   `verify <experiment> <ID>`. For the eye mask, pass both record IDs together
   to check UI spread across rates, or omit the IDs to check the cited pair.
+  A bench can declare additional envelope axes, for example
+  `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
+  parameter's deck default in `params`. The envelope writer includes every
+  combination at every PVT and rate. Verification requires complete PVT
+  coverage for each combination. Ordinary corner runs use the defaults.
 - `python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses
   `run_mc.py`'s deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
