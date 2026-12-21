@@ -584,6 +584,21 @@ class GridProblemTests(unittest.TestCase):
         problems = klt.grid_problems([(None, report)], tb)
         self.assertTrue(any("does not map onto the bench grid" in p for p in problems), problems)
 
+    def test_report_grid_checks_coverage_through_the_shared_helper(self):
+        # The envelope's exact-once check is batch PVT's (issue #786): one
+        # helper counts returned ids for both evidence paths, so a coverage
+        # defect cannot pass one and fail the other.
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        report = _synthetic_report(tb)
+        with mock.patch.object(klt, "grid_coverage", wraps=klt.grid_coverage) as coverage:
+            problems, ordered = klt._report_grid(report, tb, None)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(ordered), len(report["corners"]))
+        coverage.assert_called_once()
+        expected_ids, results = coverage.call_args.args
+        self.assertEqual(expected_ids, [p.corner_id for p in klt.grid_points(tb, None)])
+        self.assertEqual([r.point.corner_id for r in results], expected_ids)
+
     def test_flat_rate_axis_fails_the_spread_check_klt_sim_cannot_grade(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(
