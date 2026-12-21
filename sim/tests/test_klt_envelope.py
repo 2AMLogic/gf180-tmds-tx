@@ -634,6 +634,37 @@ class BodyTests(unittest.TestCase):
         self.assertIn(".param rate_val=270.0", slow)
         self.assertNotIn("TRANSIENT_WINDOWS override", slow)
 
+    def test_a_flag_free_body_names_no_method_and_the_flag_names_it_once(self):
+        """Issue #796: the envelope body takes ``--solver-method`` through the
+        same ``_prepare_options`` as the local deck and the batch body, while
+        the request document -- what a signoff citation pins -- is untouched:
+        the method rides in the body alone."""
+        for slug in BENCHES:
+            tb = _TB_BY_NAME[slug]
+            directory = (SIM_DIR / slug / "envelopes").resolve()
+            args = (742.5,) if tb.analyses_by_rate else ()
+
+            def body_of(bench):
+                return klt.compose_body(bench, directory, *args, slice_rate=bool(args))
+
+            plain = body_of(tb)
+            self.assertNotIn(".options method=", plain, slug)
+            geared = replace(tb, solver_method="gear")
+            body = body_of(geared)
+            self.assertEqual(
+                [ln for ln in body.splitlines() if ln.startswith(".options method=")],
+                [".options method=gear"],
+                slug,
+            )
+            # The one line is the whole difference, body and request alike.
+            self.assertEqual(body.replace(".options method=gear\n", ""), plain, slug)
+            request_kw = {"slice_rate": bool(args), "rate": args[0] if args else None}
+            self.assertEqual(
+                klt.build_request(geared, "b.spice", **request_kw),
+                klt.build_request(tb, "b.spice", **request_kw),
+                slug,
+            )
+
 
 class SharedGridTests(unittest.TestCase):
     """The envelope resolves its grid through ``corners.resolve_grid`` -- the
