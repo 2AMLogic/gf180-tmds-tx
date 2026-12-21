@@ -694,10 +694,19 @@ change to this translator. The committed input is the `--deck` form because
 that is the LVS signoff artifact and it carries per-device AS/AD/PS/PD;
 anyone switching should re-verify what the `--pdk` form carries on the MOS
 side at the klt build in use. (No klayout-tools friction issue was filed for
-this: the capability exists.) The fragment is also **not** a drop-in
-`--dut` for `sim/tmds-final-mux-eye`, whose `tb.json` consumes the composite
-`sim/dut/tmds_output_stage.spice` (mux plus a real `cml_driver`); building
-that composite and running it are tracked separately.
+this: the capability exists.)
+
+For either `tmds-final-mux-eye` or `cml-driver-eye-realmux`, pass
+`--dut layout/sim/tmds_output_stage_dut.spice` to `sim/run_corners.py`.
+This file embeds the extracted mux above and the `cml_driver` definition
+from the benches' shared schematic baseline, `sim/dut/tmds_output_stage.spice`.
+The harness snapshot therefore contains both cells. The extraction limits
+above apply to the mux.
+
+```bash
+python3 layout/scripts/gen_tmds_output_stage_dut.py
+python3 layout/scripts/gen_tmds_output_stage_dut.py --check
+```
 
 **Friction filed (CLAUDE.md's friction protocol)**: this cell's net graph
 (`OUTP`/`OUTN`/`TAIL` on one side, `SA`/`SB`/`TOP` on the other, joined
