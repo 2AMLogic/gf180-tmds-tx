@@ -1,13 +1,15 @@
-"""The cml-driver-mismatch campaign's deck constants, defined once (issue #789).
+"""The cml-driver-mismatch campaign's deck constants, seed schedule and DC
+probes, defined once (issues #789, #798).
 
 ``run_mc.py`` (the record-producing Monte Carlo sweep) and ``run_yield.py``
 (the ``klt yield`` evidence for T1 item 6) must describe the same DUT,
-operating point and seeded defect: ``run_yield.py`` turns ``run_mc.py``'s
-campaign into ``klt yield`` evidence unchanged. Both drivers build their
-decks and ``klt sim`` requests from this module, so a retuned Pelgrom
-scale, control defect, supply or seed base cannot land in one driver
-without the other. Each driver keeps its own header comment, include paths
-and request fields. The directory name carries a hyphen, so the drivers put
+operating point, seeded defect, nominal draws and measured quantities:
+``run_yield.py`` turns ``run_mc.py``'s campaign into ``klt yield`` evidence
+unchanged. Both drivers build their decks and ``klt sim`` requests from this
+module, so a retuned Pelgrom scale, control defect, supply, seed base or
+schedule, or a corrected probe expression cannot land in one driver without
+the other. Each driver keeps its own header comment, include paths and
+request fields. The directory name carries a hyphen, so the drivers put
 it on ``sys.path`` and ``from campaign import ...``.
 """
 
@@ -40,6 +42,15 @@ BASE_SEED = 20260814
 #: explicitly so the run does not depend on any host's init file.
 NGSPICE_INIT = ("set ngbehavior=hsa",)
 
+#: The campaign's two DC probes over the ``.op`` result, each as its `klt sim`
+#: measurement name and SPICE expression: the statically steered driver's
+#: single-ended swing and common mode. ``run_mc.py`` submits them as they
+#: are; ``run_yield.py`` attaches each row's spec-row metadata and limits.
+DC_PROBES = (
+    ("swing_dc", "v(outn)-v(outp)"),
+    ("vcm_dc", "(v(outn)+v(outp))/2"),
+)
+
 
 def param_lines(*, par_pair: float, par_tail: float, par_mirror: float) -> list[str]:
     """The deck's supply and Pelgrom-area ``.param`` lines -- the campaign's
@@ -60,3 +71,14 @@ def switch_param(sw_stat_mismatch: int) -> str:
     one that leaves it to the request's ``models.param_file``
     (``run_yield.py``) sets it after the parameter lines."""
     return f".param sw_stat_mismatch={sw_stat_mismatch}"
+
+
+def first_sample_seed(base_seed: int, corner_index: int) -> int:
+    """The seed of process corner ``corner_index``'s first Monte Carlo sample:
+    ``base_seed + k*1000 + 1``. With ``seed_mode: sequential`` sample ``j``
+    (0-based) runs ``.options seed=`` that seed + j, so sample ``i`` (1..N)
+    keeps the ``base_seed + k*1000 + i`` seed the 20260815 record states.
+    Both drivers number their nominal draws with it: the sweep at its
+    ``--base-seed``, the yield writer at ``BASE_SEED`` (its control at the
+    offset from it), so neither can draw nominal samples the other did not."""
+    return base_seed + corner_index * 1000 + 1
