@@ -582,14 +582,16 @@ and
 scripts/gen_tmds_final_mux.py           generator (klt gen + klt gen-compose, subprocess-driven, two-pass merge)
 gds/tmds_final_mux.gds                  the composed cell
 gds/tmds_final_mux_shorted.gds          LVS negative control (OUTP shorted to VSS via a Metal2 jumper)
-gds/tmds_final_mux.spice                klt extract's schematic-equivalent netlist
+gds/tmds_final_mux.spice                klt extract's schematic-equivalent netlist (deck-only: the LVS reference)
+gds/tmds_final_mux_pdk.spice            klt extract's PDK-bound netlist of the same GDS (the simulation input, #842)
 gds/tmds_final_mux_shorted.spice        klt extract's schematic-equivalent netlist (shorted variant)
 drc_reports/tmds_final_mux*.{drc,extract}.{json,txt}  klt drc / klt extract reports, both cells
+drc_reports/tmds_final_mux_pdk.extract.json          klt extract report of the PDK-bound netlist
 lvs_reports/tmds_final_mux*.lvs.{json,txt}            klt lvs reports, both cells
 lvs/tmds_final_mux.ref.spice            hand-written reference netlist for LVS (see that file's own header)
 lvs/tmds_final_mux.lvs_request*.json    klt lvs request documents
 tests/test_gen_tmds_final_mux.py        port list + device/resistor inventory vs. design/netlist/tmds_final_mux.spice
-scripts/gen_tmds_final_mux_dut.py       extracted netlist -> simulatable DUT fragment (issue #311)
+scripts/gen_tmds_final_mux_dut.py       PDK-bound netlist -> simulatable DUT fragment (issues #311, #842)
 sim/tmds_final_mux_dut.spice            the DUT fragment post-layout re-simulation of this cell uses
 ```
 
@@ -612,6 +614,12 @@ klt lvs lvs/tmds_final_mux.lvs_request.json --format text > lvs_reports/tmds_fin
 klt lvs lvs/tmds_final_mux.lvs_request_shorted.json --format json > lvs_reports/tmds_final_mux_shorted.lvs.json   # expect status: mismatch
 klt lvs lvs/tmds_final_mux.lvs_request_shorted.json --format text > lvs_reports/tmds_final_mux_shorted.lvs.txt    # expect status: mismatch
 python3 scripts/check_lvs_signoff.py --list
+# The simulation input, separate from the LVS artifacts above (#842): the
+# same GDS, extracted PDK-bound, then translated into the simulatable DUT.
+klt extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux --pdk gf180mcuD \
+  -o gds/tmds_final_mux_pdk.spice --format json > drc_reports/tmds_final_mux_pdk.extract.json
+python3 scripts/gen_tmds_final_mux_dut.py
+python3 scripts/gen_tmds_output_stage_dut.py
 ```
 
 **Toolchain**: regenerated and signed off against `klt 0.4.0+g916a843903ff`
@@ -647,17 +655,20 @@ distinguishes connected from disconnected for this cell too. Both cells
 are enrolled in `check_lvs_signoff.py --list`'s consistency check (step
 6/6 of `.github/scripts/lint.sh`).
 
-**Simulatable DUT fragment**: as with `cml_driver_core`, the extracted
-netlist is an LVS signoff artifact and is not directly simulatable — the
+**Simulatable DUT fragment**: as with `cml_driver_core`, the deck-only
+extraction is an LVS signoff artifact and is not directly simulatable — the
 device cards name klt's extraction-deck classes (`nfet`, `ppolyf_u`) rather
 than models the PDK ships, and the extracted boundary carries an extra
 deck-synthesized body pin (`vsubs`) plus the promoted internal nodes
-`IBIAS`/`SA`/`SB`/`TAIL`/`TOP`. `scripts/gen_tmds_final_mux_dut.py`
-mechanically derives the simulatable form — MOS binding to `nfet_03v3`
-(carrying AS/AD/PS/PD through), the four `ppolyf_u` bodies as plain ngspice
-`R` elements on the extraction's own ohms (the same convention
-`lvs/tmds_final_mux.ref.spice` uses), the `vsubs`→`VSS` body tie, and a
-wrapper presenting the schematic's own 10-pin boundary:
+`IBIAS`/`SA`/`SB`/`TAIL`/`TOP`. `gds/tmds_final_mux_pdk.spice` is the same
+GDS extracted with `--pdk gf180mcuD`, which binds every device to the PDK
+subcircuit it simulates as: 658 `nfet_03v3` `X`-cards carrying their drawn
+`L`/`W`/`AS`/`AD`/`PS`/`PD`, and the four `ppolyf_u` bodies as `X`-cards
+carrying their drawn `r_length`/`r_width`. `scripts/gen_tmds_final_mux_dut.py`
+mechanically derives the simulatable form from that file — the device cards
+pass through unchanged (line-wrapped cards folded), each checked for the
+geometry it must state; the `vsubs`→`VSS` body tie; and a wrapper presenting
+the schematic's own 10-pin boundary:
 
 ```bash
 python3 layout/scripts/gen_tmds_final_mux_dut.py   # writes layout/sim/tmds_final_mux_dut.spice
@@ -673,28 +684,74 @@ reported. Nothing in the fragment is hand-written:
 asserts the wrapper boundary against `design/netlist/tmds_final_mux.spice`'s
 `**.subckt` line, the resistor network against
 `lvs/tmds_final_mux.ref.spice`, and that `sim/tmds-final-mux-eye`'s
-`v(xmux_m.sa)` / `v(xmux_m.tail)` probes still resolve.
+`v(xmux_m.sa)` / `v(xmux_m.tail)` probes still resolve. It also binds the
+PDK-bound input to the files it must agree with: its 658 MOS cards are the
+deck-only extraction's devices, terminal for terminal and parameter for
+parameter (the LVS signoff was taken on that file under an earlier deck, so
+this is the check that deck drift moved nothing); its four resistor bodies
+are the LVS reference's and the schematic's node pairs at the schematic's
+drawn geometry; and its `klt extract` report names the committed netlist and
+hashes to the committed GDS. The generator refuses the deck-only extraction,
+a MOS card without `AS`/`AD`/`PS`/`PD`, and a resistor without
+`r_length`/`r_width` outright.
 
-**What that fragment does not model**: no interconnect parasitics
+**Why the simulation input is not the LVS artifact (#842).** The deck-only
+extraction reports each `ppolyf_u` body as ohms at the deck's own sheet
+resistance (`rsh = 350 Ω/sq`) with no `r_width`/`r_length`, and until #842
+the DUT built from it placed the four bodies as plain ngspice `R` elements on
+those ohms — the convention `lvs/tmds_final_mux.ref.spice` uses, which is
+right for LVS and wrong for a multi-corner run. A fixed-ohm resistor does not
+move with `rsh_ppolyf_u` (`res_typical`/`res_ss`/`res_ff` = 350/420/280
+Ω/sq) the way the sized schematic's `ppolyf_u` does, so `RC`/`RLP`/`RLN`/
+`RREF` stop cancelling as `design/tmds-final-mux-sizing.md` §3 argues they
+do. That moved a verdict, not a digit. The PDK model is not the deck's
+`rsh·L/W` either — with its width delta and two end resistances a body reads
+4–13 % above the deck's ohms at `res_typical`, 25 °C, and 24–31 % above at
+`res_ss`, 125 °C — and the sized schematic's `ppolyf_u` calls read exactly
+the same, which is why the PDK-bound DUT lands on the schematic's number
+and the fixed-resistor one does not. Same bench, stimulus and schematic
+driver load, ngspice-47, gf180mcuD, 270 Mbps, `ss`, 125 °C, 2.97 V (volts,
+one leg, `main` at `ff3e7a8d`):
+
+| Mux in `sim/tmds-final-mux-eye` | `vswing_m` | `vswing_s` | 0.8 V floor |
+| --- | ---: | ---: | --- |
+| Schematic (`sim/dut/tmds_output_stage.spice`) | 0.830797 | 0.834727 | pass |
+| Fixed-resistor DUT as #311 wrote it | 0.775182 | 0.779338 | **fail** |
+| PDK-bound DUT (this file) | 0.831007 | 0.836135 | pass |
+
+Reproduce the last row with `python3 sim/run_corners.py tmds-final-mux-eye
+--corners ss --temps 125 --supply 2.97 --supply-tol 0 --rates 270 --dut
+layout/sim/tmds_output_stage_dut.spice --no-write`, without `--dut` for the
+schematic row. These are diagnostic measurements at one operating point, not
+records: the full PVT campaigns remain the roadmap deliverable, and they are
+to be taken against this DUT, not the fixed-resistor one.
+
+**What that fragment does and does not model**: no interconnect parasitics
 (`klt extract --parasitics` was not used), no NRD/NRS diffusion sheet
-counts, and — specific to this cell — **no poly sheet-rho corner
-dependence**. The extraction reports each `ppolyf_u` body as ohms with no
-`r_width`/`r_length`, and `R = rsh·(r_length/r_width)` fixes only the ratio,
-so the committed `R` elements are corner-invariant. A multi-corner run
-against this fragment therefore does *not* exercise
-`design/tmds-final-mux-sizing.md` §3's process-invariance argument (that
-`RC`/`RLP`/`RLN`/`RREF` cancel because they share one `rsh_ppolyf_u`) — that
-axis is absent, not swept. The generator's header states this so a later
-re-simulation does not misread the resulting schematic-vs-extracted
-difference as a layout effect. That is a property of the *input*, not a klt
-limitation — klt's `--pdk` binding is geometry-parameterized for gf180mcu
-`ppolyf_u` (`r_length`/`r_width`, read off the extracted device), so
-recovering the corner dependence means a `--pdk`-bound re-extraction, not a
-change to this translator. The committed input is the `--deck` form because
-that is the LVS signoff artifact and it carries per-device AS/AD/PS/PD;
-anyone switching should re-verify what the `--pdk` form carries on the MOS
-side at the klt build in use. (No klayout-tools friction issue was filed for
-this: the capability exists.)
+counts, and no drawn body-tap geometry (`vsubs` is the deck's synthesized
+global net, not a net read off the taps; `klt lvs` reports this as
+`device.body_unverified`). Poly sheet-rho corner dependence **is** modelled:
+the bodies are the PDK's `ppolyf_u`, so a multi-corner run against this
+fragment sweeps the `rsh_ppolyf_u` axis rather than omitting it, and
+`design/tmds-final-mux-sizing.md` §3's process-invariance argument is
+exercised, not assumed. The generator's header states all of this so a later
+re-simulation does not misread the remaining schematic-vs-extracted
+difference as a layout effect.
+
+**Toolchain of the PDK-bound extraction**: `klt
+0.10.10.dev246+gee6e74a21e78` on the KLayout `0.30.14` engine, deck
+`gf180mcu` `content_hash
+sha256:7c0dac6079468624089ff27ed55de0b45b9718653d7798c26fff1833df1f848c`
+(unreleased, and not the `v0.4.0` deck `79e71a1e…` the LVS signoff above was
+taken under — `layout/gds-reproducibility.md`), PDK `gf180mcuD` at open_pdks
+`f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`, install sha256
+`307fa030469edc6d1f7b3b8fa42d10dc41d19525bad49cb26a8572bf45fa4918`. Both
+extract reports' input hash is the committed GDS's (`829181061300…1c139`),
+and `klt extract --check drc_reports/tmds_final_mux_pdk.extract.json` (from
+the repo root) re-hashes `match`. The driver-core caveat above — that
+`--pdk` binding drops `AS`/`AD`/`PS`/`PD` (klayout-tools#695) — does not
+apply at this build: every MOS card carries its junction geometry, and the
+generator refuses a card that does not.
 
 For either `tmds-final-mux-eye` or `cml-driver-eye-realmux`, pass
 `--dut layout/sim/tmds_output_stage_dut.spice` to `sim/run_corners.py`.
