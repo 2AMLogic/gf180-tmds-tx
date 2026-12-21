@@ -15,6 +15,7 @@ still behaves identically to the source harness.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import dataclasses
 import hashlib
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import threading
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
@@ -1153,6 +1154,57 @@ class PdkConfigRefusalTests(unittest.TestCase):
         self.assertIn(f"# {self.diagnostic}", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
         self.assertEqual(proc.stdout, "")
+
+
+class PdkNgspicePathTests(unittest.TestCase):
+    """Issue #775: the model library and the design include are spelled
+    once, in ``harness.pdk``, and the install probe, its diagnostic, the
+    ``Pdk`` properties and every ``klt sim`` request writer name those two
+    definitions.
+
+    The probe, the item 5 signoff writer and the PEX generator each carried
+    their own copy of one or both paths, so a correction to ``Pdk.model_lib``
+    would have reached batch PVT and PEX while leaving install validation
+    and the signoff writer on the previous library."""
+
+    PDK_ENV = ("GF180_PDK_PATH", "PDK_ROOT", "PDK")
+
+    def setUp(self):
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in self.PDK_ENV:
+            os.environ.pop(name, None)
+        sim_dir = mock.patch.object(pdk_mod, "SIM_DIR", make_temp_dir(self))
+        sim_dir.start()
+        self.addCleanup(sim_dir.stop)
+
+    def test_install_probe_diagnostic_and_properties_name_the_same_files(self):
+        root = make_temp_dir(self)
+        os.environ["GF180_PDK_PATH"] = str(root)
+        with self.assertRaises(pdk_mod.PdkNotFound) as ctx:
+            pdk_mod.find_pdk()
+        self.assertIn(f"expected {root}/{pdk_mod.GF180_NGSPICE_MODEL_LIB}", str(ctx.exception))
+        model_lib = root / pdk_mod.GF180_NGSPICE_MODEL_LIB
+        model_lib.parent.mkdir(parents=True)
+        model_lib.write_text("* models\n")
+        pdk = pdk_mod.find_pdk()
+        self.assertEqual(
+            (pdk.model_lib, pdk.design_include),
+            (root / pdk_mod.GF180_NGSPICE_MODEL_LIB, root / pdk_mod.GF180_NGSPICE_DESIGN_INCLUDE),
+        )
+
+    def test_only_the_resolver_spells_either_path(self):
+        paths = (pdk_mod.GF180_NGSPICE_MODEL_LIB, pdk_mod.GF180_NGSPICE_DESIGN_INCLUDE)
+        spellings = set(paths) | {PurePosixPath(path).name for path in paths}
+        spelled = []
+        for path in sorted(SIM_DIR.rglob("*.py")):
+            if path == SIM_DIR / "harness" / "pdk.py" or TESTS_DIR in path.parents:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in spellings:
+                    spelled.append(f"{path.relative_to(SIM_DIR).as_posix()}:{node.lineno}")
+        self.assertEqual(spelled, [])
 
 
 class GitProvenanceTests(unittest.TestCase):

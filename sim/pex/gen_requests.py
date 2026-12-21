@@ -98,7 +98,7 @@ from harness.corners import (  # noqa: E402
     supply_points,
 )
 from harness.klt_envelope import EnvelopeError, translate_measurements as _translate  # noqa: E402
-from harness.pdk import GF180_NGSPICE_INIT, Pdk  # noqa: E402
+from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, Pdk  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
@@ -131,7 +131,6 @@ BENCHES = ("cml-driver-eye", "cml-driver-eye-mask")
 #: DR-0010 pins the PDK variant for this block; committed requests must not
 #: depend on which PDK install happened to generate them.
 PDK_VARIANT = "gf180mcuD"
-MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
 
 #: The bench manifests declare ``reltol=1e-06`` for the harness's own
 #: records. The pex bodies deliberately override it with ngspice's own
@@ -323,7 +322,7 @@ def _build_request(
         analysis=(kind, args),
         ngspice_init=GF180_NGSPICE_INIT,
         backend="batch",
-        param_file=MODELS_PARAM_FILE,
+        param_file=GF180_NGSPICE_DESIGN_INCLUDE,
         max_units_per_job=MAX_UNITS_PER_JOB,
     )
     del request["netlist"]
