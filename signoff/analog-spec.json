@@ -83,16 +83,16 @@
         {
           "testbench": "sim/cml-driver-eye",
           "primary": true,
-          "measures": ["trise_c0", "tfall_c0", "trise_c1", "tfall_c1", "trise_c2", "tfall_c2", "ui_ref"],
+          "measures": ["trise_c0", "tfall_c0", "trise_c1", "tfall_c1", "trise_c2", "tfall_c2", "ui_tr"],
           "checks": ["trise_ui_c0", "tfall_ui_c0", "trise_ui_c1", "tfall_ui_c1", "trise_ui_c2", "tfall_ui_c2"]
         },
         {
           "testbench": "sim/cml-driver-eye-realmux",
-          "measures": ["trise_c0", "tfall_c0", "trise_c1", "tfall_c1", "trise_c2", "tfall_c2", "ui_ref"],
+          "measures": ["trise_c0", "tfall_c0", "trise_c1", "tfall_c1", "trise_c2", "tfall_c2", "ui_tr"],
           "checks": ["trise_ui_c0", "tfall_ui_c0", "trise_ui_c1", "tfall_ui_c1", "trise_ui_c2", "tfall_ui_c2"]
         }
       ],
-      "note": "The bound is rate-dependent, so the graded checks normalise the absolute trise_c*/tfall_c* measures by the measured UI (trise_c*/m_ui_ref etc.) and bound the ratio at 0.20 -- one bound correct at both rates, where a fixed absolute max would be wrong at the other. Proposed target (engineering judgement, no DVI 1.0 rise/fall citation anywhere in this repository), hence ratified: false -- grading it does not promote it. sim/tmds-final-mux-eye measures trise_m/trise_n on the mux output, not the driver pad, so it is not a row-5 bench."
+      "note": "The bound is rate-dependent, so the graded checks normalise the absolute trise_c*/tfall_c* measures by the measured UI (trise_c*/m_ui_tr etc., ui_tr being the interval between the reference crossings that launch the two graded edges) and bound the ratio at 0.20 -- one bound correct at both rates, where a fixed absolute max would be wrong at the other. trise_c*/tfall_c* are level-relative (#827): the bit-12 rise and the bit-11 fall of the differential output in both benches, each timed between the points 10 % and 90 % of the way between that edge's own two settled levels (lv_b10/b11/b12_c*, reported with the thresholds v10_*/v90_* and the crossing times t10_*/t90_* they give); both come from the bench's `transitions` block (sim/harness/transitions.py), with xbrk_* and lvspan_c* bounding the validity of the crossings and of the levels. The interval between fixed -0.4/+0.4 V thresholds on the same edges stays reported, ungraded, as trise_fix_c*/tfall_fix_c*. Proposed target (engineering judgement, no DVI 1.0 rise/fall citation anywhere in this repository), hence ratified: false -- grading it does not promote it. sim/tmds-final-mux-eye measures trise_m/trise_n on the mux output, not the driver pad, so it is not a row-5 bench."
     },
     {
       "id": "6",

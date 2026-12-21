@@ -378,6 +378,67 @@ expression (confirmed against the installed ngspice-46 while developing
 node (`sim/smoke-cml-pair/testbench/smoke_cml_pair.spice`'s `edif`) so
 `meas` has an actual differential vector to trigger on.
 
+### Rise/fall times: the `transitions` block
+
+A 10–90 % rise or fall time is measured between the points 10 % and 90 % of
+the way between the two levels *that edge* settles to. A raw `TRIG`/`TARG`
+pair cannot express that — its `VAL=` takes a literal or a `.param`, never a
+measured level — and fixed thresholds are the 10 %/90 % points only for an
+edge whose levels happen to sit where they assume (`VAL=-0.4`/`VAL=0.4` is
+10–90 % of an edge between −0.5 V and +0.5 V; a driver's levels move with
+process, supply, temperature and load). A manifest therefore declares its
+graded edges, and `harness/transitions.py` expands the block into ordinary
+`measure` expressions at load time, ahead of the manifest's own:
+
+```json
+"transitions": {
+  "levels":    {"b10": "v(glv10)", "b11": "v(glv11)", "b12": "v(glv12)"},
+  "edges":     {"fall": {"window": "v(gfall)", "from": "b10", "to": "b11"},
+                "rise": {"window": "v(grise)", "from": "b11", "to": "b12"}},
+  "reference": "v(inref)",
+  "signals":   {"c0": "v(vd_c0)", "c1": "v(vd_c1)", "c2": "v(vd_c2)"}
+},
+"measure": {
+  "ui_tr": "m_tref_rise-m_tref_fall",
+  "trise_ui_c0": "m_trise_c0/m_ui_tr"
+}
+```
+
+`levels` and each edge's `window` name **gate** vectors — 0 outside a time
+window, 1 inside — driven by PWL sources in the netlist fragment, where the
+rate-dependent `.param`s a window bound is written in are visible (a control
+block cannot read them). For each signal tag `X` the block yields, all as
+reported measurements of the same run:
+
+| Name | What it is |
+|---|---|
+| `lv_<level>_X` | the settled level: the signal's time-weighted mean while that level's gate is high |
+| `lvspan_X` | the widest range the signal covers inside any one level window — how far it was still moving where its levels were read |
+| `v10_<edge>_X`, `v90_<edge>_X` | the thresholds: `from + 0.1·(to − from)` and `from + 0.9·(to − from)` over the edge's two levels |
+| `t10_<edge>_X`, `t90_<edge>_X` | when the signal crosses each threshold inside the edge's window, linearly interpolated between the two solver samples that bracket it |
+| `tfall_X`, `trise_X` | the transition time, `t90 − t10` |
+| `xbrk_X` | the widest gap between a crossing's two bracketing samples, plus one second if a gap is not positive |
+
+`reference` (optional) adds `tref_<edge>` — the reference signal's zero
+crossing inside each edge window — and `xbrk_ref`.
+
+Two of these exist to be bounded in `checks`, because a level-relative
+measurement has two ways to return a plausible wrong number:
+
+- **`xbrk_X`**: a valid bracket is two adjacent samples, so the value is
+  positive and at most the transient's `tmax_s`. A threshold the window never
+  reaches, or one the signal re-crosses, lands far outside that range.
+- **`lvspan_X`**: a level read while the signal is still moving sits short of
+  the level the edge is heading for, pulls both thresholds in, and makes a
+  slow edge read *faster* than it is. Bound the span at a small fraction of
+  the swing.
+
+Every expression is valid both in the harness's control block and as a
+`klt sim` `expr`, so the two backends evaluate the same arithmetic.
+`sim/tests/test_transitions.py` runs it on a synthetic edge (no PDK) against
+crossings interpolated independently from the same samples, and checks that
+an amplitude-scaled copy of a waveform reports the same times.
+
 `checks` are evaluated after the sweep:
 
 | Key | Applies to | Meaning |
