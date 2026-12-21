@@ -85,6 +85,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -115,6 +116,22 @@ FORBIDDEN_DUT_DIRECTIVES = (".control", ".endc", ".end", ".lib", ".temp")
 #: match the testbench's own ``.tran`` analysis line -- see
 #: ``validate_transient``).
 REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
+
+#: The ngspice transient integration methods ``--solver-method`` may select,
+#: each rendered as one ``.options method=<m>`` line: the trapezoidal rule
+#: (ngspice's built-in default) and Gear's method. Issue #796: the
+#: post-clamp assembly DUT's ``cml-driver-eye`` transient aborts under the
+#: trapezoidal rule, and the one nominal point probed under gear completed
+#: -- a workaround that far, not an established root cause. A matched
+#: pre-/post-layout pair passes the same flag, so their comparison isolates
+#: the DUT and leaves the schematic signoff envelope untouched. A bench may
+#: instead name the method in its manifest ``options`` -- the flag is for
+#: one that does not (``validate_solver_method``).
+SOLVER_METHODS = ("trap", "gear")
+
+#: The ``.options`` key that selects it, in the spelling ``_split_option``
+#: reads a manifest ``options`` entry's name.
+METHOD_OPTION_KEY = "method"
 
 #: Repository root -- ``sim/harness/testbench.py`` -> ``<repo>``. DUT paths in
 #: a manifest are written repo-relative so they read the same from anywhere.
@@ -161,6 +178,15 @@ class Testbench:
     params: dict[str, str | float] = field(default_factory=dict)
     checks: dict[str, dict] = field(default_factory=dict)
     options: tuple[str, ...] = ()
+    #: The ngspice integration method ``--solver-method`` selected for this
+    #: run -- one of ``SOLVER_METHODS``, rendered by
+    #: ``runner._prepare_options`` as the deck's one ``.options method=<m>``
+    #: line on every point. ``""`` when nothing was selected, and then every
+    #: deck, batch body and envelope body renders exactly as it did before
+    #: the flag existed (issue #796). Set by ``load`` and held to
+    #: ``validate_solver_method`` there and again where the options are
+    #: prepared, so a ``Testbench`` built directly meets the same rules.
+    solver_method: str = ""
     rates_mbps: tuple[float, ...] = ()
     transient: dict[str, object] = field(default_factory=dict)
     #: The netlist fragment as ``load`` read it -- the very text
@@ -200,6 +226,21 @@ class Testbench:
             if mapped is not None:
                 return (mapped,)
         return self.analyses
+
+    @property
+    def effective_solver_method(self) -> str:
+        """The integration method this testbench's decks name, normalized:
+        the ``--solver-method`` selection, else the method a manifest
+        ``options`` entry names, else ``""`` -- the deck names none, and
+        ngspice's built-in default applies. What the record's provenance
+        carries (issue #796), so a reader laying a pre-layout record beside
+        a post-layout one reads the method off both: equal is a matched
+        pair, and anything else is a comparison with an integration-method
+        confound in it."""
+        if self.solver_method:
+            return self.solver_method
+        named = named_method_option(self.options)
+        return _split_option(named)[1] if named is not None else ""
 
     @property
     def experiment_dir(self) -> Path:
@@ -274,6 +315,12 @@ class Testbench:
             "nominal_supply_v": self.nominal_supply_v,
             "supply_tolerance": self.supply_tolerance,
         }
+        # The method the decks name, from either source -- absent when they
+        # name none, like every record taken before the flag existed, so a
+        # flag-free run's provenance is byte for byte what it was.
+        method = self.effective_solver_method
+        if method:
+            record["solver_method"] = method
         if self.rates_mbps:
             record["rates_mbps"] = list(self.rates_mbps)
             record["transient"] = dict(self.transient)
@@ -356,14 +403,101 @@ def digest_and_text(source: Path) -> tuple[str, str]:
         return hashlib.sha256(data).hexdigest(), stream.read()
 
 
-def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
+def _split_option(option: str) -> tuple[str, str]:
+    """``(name, value)`` of one manifest ``options`` entry, each lowercased
+    and stripped of the whitespace around it: ``" Method = Gear "`` and
+    ``"method gear"`` both read ``("method", "gear")``. Deliberately not
+    ``runner._normalized_option``: that compares a whole entry against one
+    known spelling, this reads an entry's two halves, and the option
+    preparation tests count that function's calls exactly."""
+    text = option.strip()
+    if not text:
+        return "", ""
+    name, separator, value = text.partition("=")
+    if not separator:
+        parts = text.split(None, 1)
+        name, value = parts[0], parts[1] if len(parts) > 1 else ""
+    return name.strip().lower(), value.strip().lower()
+
+
+def named_method_option(options: Iterable[str]) -> str | None:
+    """The first manifest ``options`` entry that names the integration
+    method (``METHOD_OPTION_KEY``, whatever its spelling), verbatim; ``None``
+    when none does."""
+    for option in options:
+        if _split_option(option)[0] == METHOD_OPTION_KEY:
+            return option
+    return None
+
+
+def _runs_tran(tb: Testbench) -> bool:
+    """Does any analysis line this testbench declares run ``tran`` -- the
+    default list or a per-rate window? Only a transient deck has an
+    integration method for ``--solver-method`` to select."""
+    lines = (*tb.analyses, *tb.analyses_by_rate.values())
+    return any(line.split() and line.split()[0].lower() == "tran" for line in lines)
+
+
+def validate_solver_method(tb: Testbench) -> None:
+    """Refuse a ``--solver-method`` selection this testbench cannot honour.
+
+    ``load`` calls this, and so does ``runner._prepare_options`` -- the one
+    place every deck, batch body and envelope body's option lines come from
+    -- so a ``Testbench`` built directly meets the same refusals, before any
+    point runs or any byte is written. Three rules:
+
+    * the value is one of ``SOLVER_METHODS``;
+    * no manifest ``options`` entry names ``method``. A bench that selects
+      its integration method does so at the manifest layer, where the
+      whole-grid envelope and the signoff citation see it; the flag is for a
+      bench that has not, and never overrides or duplicates that choice --
+      the deck would otherwise carry two ``.options method=`` lines, and
+      which one ngspice honoured would be the only thing the record could
+      not say;
+    * the testbench runs a ``tran`` analysis. On an ``op``/``dc``/``ac``
+      bench the directive integrates nothing, and **Transient settings** --
+      the record field that carries the method as provenance -- is not
+      rendered for one.
+
+    Nothing selected -- the default -- is always valid.
+    """
+    if not tb.solver_method:
+        return
+    manifest_path = tb.directory / MANIFEST_NAME
+    method = tb.solver_method
+    if method not in SOLVER_METHODS:
+        raise ValueError(
+            f"{manifest_path}: --solver-method {method!r} is not an ngspice integration "
+            f"method; expected one of {', '.join(SOLVER_METHODS)}"
+        )
+    named = named_method_option(tb.options)
+    if named is not None:
+        raise ValueError(
+            f"{manifest_path}: --solver-method {method!r} conflicts with the manifest's own "
+            f"'options' entry {named!r}: the deck would carry two .options method= lines. "
+            "Omit the flag (the manifest's entry is what runs) or remove the manifest entry"
+        )
+    if not _runs_tran(tb):
+        raise ValueError(
+            f"{manifest_path}: --solver-method {method!r} selects a transient integration "
+            "method, but this testbench has no 'tran' analysis to apply it to"
+        )
+
+
+def load(
+    directory: str | Path, dut: str | Path | None = None, solver_method: str | None = None
+) -> Testbench:
     """Load a testbench manifest into a :class:`Testbench`.
 
     Accepts the experiment directory (``sim/<slug>/``), its ``testbench/``
     subdirectory, or the ``tb.json`` path itself (see ``locate_manifest``).
     ``dut`` overrides the manifest's own ``dut`` key -- the swap point that
     lets one testbench run unedited against a frozen or post-layout
-    extracted netlist.
+    extracted netlist. ``solver_method`` is ``--solver-method``'s value: the
+    ngspice integration method (``SOLVER_METHODS``) every deck of the run
+    names (issue #796); ``None`` selects none, and every deck renders as it
+    did before the flag existed. A selection the bench cannot honour is a
+    load error (``validate_solver_method``).
     """
     directory = Path(directory).resolve()
     manifest_path = locate_manifest(directory)
@@ -421,6 +555,7 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
         params={k: v for k, v in manifest.get("params", {}).items()},
         checks=dict(manifest.get("checks", {})),
         options=tuple(manifest.get("options", ())),
+        solver_method=solver_method or "",
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
         transient=dict(manifest.get("transient", {})),
         manifest_digest=manifest_digest,
@@ -428,6 +563,7 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
     validate_transient(tb)
+    validate_solver_method(tb)
     return tb
 
 

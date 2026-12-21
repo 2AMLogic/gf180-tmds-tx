@@ -851,6 +851,13 @@ def _operating_point_lines(record: dict) -> list[str]:
     docstrings and sim/README.md's corner-id grammar). Both fields are
     required, and cross-checked against the per-corner logs' rate tokens, by
     ``sim/harness/evidence_lint.py`` whenever they apply.
+
+    **Transient settings** ends with ``method=<m>`` when the decks named an
+    integration method (issue #796: the run's ``--solver-method``, or a
+    manifest ``options`` entry) -- a solver setting beside the tolerances,
+    and the provenance that lets a reader tell a matched pre-/post-layout
+    pair from a comparison with an integration-method confound in it. A run
+    that selected none reads exactly as before the flag existed.
     """
     rates = record["grid"]["rates_mbps"]
     if not rates:
@@ -866,6 +873,9 @@ def _operating_point_lines(record: dict) -> list[str]:
         f"abstol={_fmt(t.get('abstol'))}",
         f"vntol={_fmt(t.get('vntol'))}",
     ]
+    method = record["testbench"].get("solver_method")
+    if method:
+        settings.append(f"method={method}")
     # Per-rate windows (issue #405): when a rate maps to its own tstop, the
     # default tstop above no longer describes every point's deck, so each
     # mapped rate's actual window is spelled out beside it.

@@ -301,6 +301,52 @@ Local and batch grids prepare the option lines and the trace setting once
 per testbench run. Standalone decks and batch bodies use the same option
 rules. A batch dry run prints request JSON and skips body preparation.
 
+### Selecting the integration method: `--solver-method`
+
+A run may name ngspice's transient integration method for every point of
+the grid instead of leaving each deck on ngspice's built-in default, the
+trapezoidal rule:
+
+```bash
+python3 sim/run_corners.py cml-driver-eye --solver-method gear
+```
+
+`trap` and `gear` are the accepted values; anything else is a usage error.
+The method is rendered by the same option preparation as the rest of the
+`.options` block — one `.options method=<m>` line, after the tolerances
+`transient` declares — so the local deck, the batch body and the envelope
+body cannot disagree on it. It rides in each point's circuit body: a `klt
+sim` request never carries it, so a batch dry run says so on stderr instead
+of showing it in the request JSON.
+
+The need is issue #796: `cml-driver-eye` against the post-clamp assembly
+DUT aborts under the default rule (`timestep too small` at the first
+switching edge), and the one nominal point probed with gear completed. That
+is a workaround for a DUT whose transient aborts, not a settled account of
+why it aborts — the fleet re-run of the grid is what establishes how far the
+workaround carries.
+
+Two selections are refused at manifest load, before any point runs (exit 3):
+
+- **The manifest already names `method`** in its `options` (any spelling).
+  A bench that selects its method at the manifest layer keeps that choice:
+  the flag never overrides or duplicates it, because the deck would then
+  carry two `.options method=` lines and the record could not say which one
+  ngspice honoured. Omit the flag, or move the selection to the flag.
+- **The bench runs no `tran` analysis.** The method selects a transient
+  integrator; on an `op`/`dc`/`ac` bench there is nothing for it to
+  integrate, and the record field that carries it is not rendered.
+
+The method is recorded: the record's **Transient settings** field ends with
+`method=<m>` whenever the decks name one, so a reader can tell a matched
+pre-/post-layout pair — the same method on both records — from a comparison
+with an integration-method confound in it. Pass the same flag to both runs
+(`sim/README.md`, "Post-layout re-runs").
+
+Without the flag nothing renders differently: every deck, batch body and
+envelope body is byte for byte what it was, so a cited schematic envelope
+stays cited while a post-layout run opts in.
+
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
 

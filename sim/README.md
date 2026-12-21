@@ -283,7 +283,11 @@ un-adapted gf180-bandgap record.
   is fast" is a claim about the circuit only if the timestep controller was
   actually tight enough to resolve it, and this field is where that claim's
   own precondition is recorded. `sim/check_records.py` fails a rate-bearing
-  record with this field missing or empty.
+  record with this field missing or empty. A run that named its integration
+  method ends the field with `method=trap` or `method=gear`
+  (`sim/harness/README.md`, "Selecting the integration method"); a field
+  with no `method=` token was taken on ngspice's built-in default, the
+  trapezoidal rule.
 - **Statistical convention** (when applicable, e.g. Monte Carlo mismatch
   analysis) — N samples and sigma level reported. Used for distribution
   claims that are not a per-corner pass/fail (e.g. reporting a spread against
@@ -585,7 +589,7 @@ python3 sim/run_corners.py cml-driver-eye \
 The harness classifies provenance from the DUT's own path — anything under
 `layout/` records itself as `extracted`, with no flag to forget — and folds
 the DUT into the record's `netlist-snapshots/` copy, so the record freezes
-the exact circuit it measured. Two obligations follow, and both are on the
+the exact circuit it measured. Three obligations follow, and all are on the
 record's author, not the harness:
 
 - **State the extraction's coverage explicitly.** `extracted` is not one
@@ -602,6 +606,15 @@ record's author, not the harness:
   is machine-computed rather than transcribed by eye. The explanation of
   those deltas is human-authored prose and belongs in
   `measurements/characterization.md`.
+- **Match the integration method.** The transient integration method is a
+  solver setting, not part of the testbench, so `--dut` alone does not make
+  two runs like-for-like. A post-layout run that needs `--solver-method
+  gear` to converge must be compared against a schematic run taken with the
+  same flag: re-run the schematic side with it, and do not read a delta
+  against a trapezoidal baseline as a DUT effect. Both records state their
+  method in **Transient settings** (`method=<m>`); a pair whose records
+  disagree, or name it on one side only, carries an integration-method
+  confound and must be described that way.
 
 The worked example is `sim/cml-driver-eye`'s record
 `20260815-072956-34e5253` (issue #34) against its schematic-level
