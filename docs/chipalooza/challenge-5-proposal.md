@@ -51,10 +51,11 @@ draft specs some sibling proposals cite). Architecture and sizing derivation
 in [`design/cml-driver-sizing.md`](../../design/cml-driver-sizing.md) and
 [`design/esd-capacitance-budget.md`](../../design/esd-capacitance-budget.md).
 
-**Per this repository's own scope discipline (`CLAUDE.md`), the PLL is not
-part of this block.** It is sourced from a sibling canary
-(`2AMLogic/gf180-pll`, itself a Challenge #5 proposal); §7 states this
-block's numeric interface requirement of it and stops there.
+**480p is the first proposed integrated operating point.** DR-0017 uses
+a 135 MHz clock from the sibling `2AMLogic/gf180-pll` for 270 Mbps per lane.
+The amendment awaits two-key ratification. The 74.25 MHz timing result
+applies to the encoder, and the 742.5 Mbps eye simulations characterize
+the driver. Integrated 720p60 operation awaits a clock source (§7).
 
 ---
 
@@ -92,7 +93,7 @@ up to 4 dedicated pads, SPI control documented in the harness) as follows.
 
 | Signal(s) | Dir | Challenge slot | Count used | Notes |
 |---|---|---|---|---|
-| `clk` | in | digital control input (budget ≤ 24) | 1 of 24 | Pixel-rate clock, 74.25 MHz (720p60) / 27.000 MHz (480p) — the PLL's pixel-rate output per §7, DR-0004/DR-0012 |
+| `clk` (encoder test) | in | digital control input (budget ≤ 24) | 1 of 24 | The bench drives this pixel clock for the encoder-only test (§4). In the proposed integrated 480p lane, the transmitter's local ÷5 drives the encoder at 27 MHz from the PLL's single 135 MHz output. [Clock hookup (§7)](#7-proposed-480p-clock-hookup) |
 | `rst` | in | digital control input | 1 of 24 | Synchronous, active-high |
 | `data[7:0]` | in | digital control input | 8 of 24 | 8-bit active-video pixel data |
 | `ctrl[1:0]` | in | digital control input | 2 of 24 | `{C1, C0}` control pair, sampled during blanking |
@@ -186,10 +187,10 @@ All measurements below use only the pads/lines in §2.2 — `clk`, `rst`,
 `data[7:0]`, `ctrl[1:0]`, `de`, `INP`/`INN`, `IBIAS`, `OUTP`/`OUTN`, and
 (optionally) `tmds[9:0]`.
 
-1. **Digital bring-up / encoder-only functional check.** Drive `clk`/`rst`/
-   `data`/`ctrl`/`de` per `verification/tmds_encoder/`'s own test vectors
-   and compare `tmds[9:0]` against the golden model — independently of the
-   analog stage, since the serializer does not yet exist (§3).
+1. **Digital bring-up / encoder-only functional check.** Supply a 27 MHz
+   pixel clock on the §2.2 test input. Drive `rst`/`data`/`ctrl`/`de` per
+   `verification/tmds_encoder/`'s test vectors and compare `tmds[9:0]`
+   against the golden model. This check can run independently of the PLL.
 2. **Analog DC bring-up.** Power the digital 3.3 V rail and apply a static
    differential level on `INP`/`INN` through the shared analog mux; confirm
    `OUTP`/`OUTN`'s DC swing and common mode against §5's `swing_dc`/`vcm_dc`
@@ -229,20 +230,19 @@ All measurements below use only the pads/lines in §2.2 — `clk`, `rst`,
 
 Every row cites a specific, dated `sim/` record or `flow/` record from this
 repository, or `spec/tmds-tx.md`'s own ratified decision records (DR-NNNN).
-`spec/tmds-tx.md` is **RATIFIED** (2026-08-05) — unlike a draft spec, no row
-below is graded against a target still subject to change through an open
-ratification issue. Min/typ/max are re-derived directly from the underlying
+`spec/tmds-tx.md` was ratified on 2026-08-05. The clock amendment in §7
+is proposed. Min/typ/max are re-derived directly from the underlying
 evidence, per `measurements/characterization.md`'s own rollup, which this
 table summarizes rather than duplicates independently.
 
 | Parameter | Spec target (DR) | Measured (3.3 V, full PVT unless noted) | Verdict | Source (dated) |
 |---|---|---|---|---|
-| Rate per lane | 742.5 Mbps target, 270 Mbps fallback | Both rates swept at every PVT point below | — | `spec/tmds-tx.md` §1 |
+| Rate per lane | 270 Mbps (proposed 480p hookup), 742.5 Mbps (deferred 720p60 target) | Driver simulations swept both rates with an ideal input source | — | `spec/tmds-tx.md` §§1–2, §6 records below |
 | Single-ended swing | 400–600 mV (DR-0002) | Schematic 481.2–518.9 mV; core-extracted 481.2–519.0 mV; **assembly-extracted 480.5–517.8 mV (§6, full 5-corner `mos` set)** | **MET** | `sim/cml-driver-eye/records/20260810-041436-a2c358b.md`, `.../20260815-072956-34e5253.md`, `.../20260905-193624-231b75c.md` (`tt`), `.../20260905-213837-a2b1051.md` (`ff`), `.../20260905-222410-a2b1051.md` (`ss`), `.../20260905-225202-a2b1051.md` (`fs`), `.../20260905-232931-a2b1051.md` (`sf`) |
 | Common mode at nominal AVCC | 2.8–3.3 V (DR-0002, nominal-supply reading per DR-0006) | 3.041–3.054 V (schematic and core-extracted, unchanged); **3.0403–3.0543 V (assembly-extracted, full 5-corner `mos` set)** | **MET** | Same records |
 | Common mode across ±10 % AVCC | Tracks AVCC ~1:1 (DR-0006's qualified reading) | 2.711 V / 3.384 V (schematic/core); **2.7108–2.7245 V / 3.3704–3.3840 V (assembly-extracted, full 5-corner `mos` set)** at AVCC = 2.97 V / 3.63 V | **MET against DR-0006**, not against DR-0002's original unqualified window | Same records |
 | Device stress (`vds`/`vgs`/`vgd`) vs. 3.3 V core-device ceiling | Positive margin to the adopted 3.63 V ceiling (DR-0002, deferred to driver design) | Worst 2.761 V (`vds_sw_max`, schematic); 2.757 V (core-extracted); **2.75438 V (assembly-extracted, full 5-corner `mos` set, `ss_-40c_2.97v_742p5mbps`)** | **MET** | Same records |
-| Deterministic jitter (this stage's contribution to the ≤ 0.15 UI allocation) | ≤ 0.15 UI p-p (spec/tmds-tx.md §2, DR-0004) | ≤ 5.79×10⁻⁵ UI (core-extracted, worst corner); **≤ 1.0395×10⁻⁴ UI (assembly-extracted, full 5-corner `mos` set, `ff` corner)** — several thousand times inside budget either way | **MET** | Same records |
+| Deterministic jitter (driver contribution) | ≤ 0.15 UI p-p shared by serializer, driver and board (§7) | ≤ 5.79×10⁻⁵ UI (core-extracted, worst corner) and **≤ 1.0395×10⁻⁴ UI (assembly-extracted, full 5-corner `mos` set, `ff` corner)** | Driver alone is within the allocation under ideal-source stimulus | Same records |
 | Combined swing+jitter eye mask (DR-0013 row 6) | Height ≥ 200 mV AND width ≥ 0.75 UI, simultaneously, no fixed sampling instant | Schematic: worst 0.871–1.033 V margin, ≥ 4× the floor; **post-layout (extracted assembly): worst 0.859–1.033 V margin, ≥ 4.29× the floor** — both full PVT × both rates × 0/1/2 pF pad cap | **MET, at both schematic and post-layout (extracted)** | `sim/cml-driver-eye-mask/records/20260825-040412-4b0c9f6.md`, `.../20260905-222646-a2b1051.md` |
 | Pad capacitance budget | ≤ 2 pF/pad, ESD diodes + pad parasitic combined (DR-0005/DR-0011) | **0.094 pF (`OUTP`) / 0.075 pF (`OUTN`)**, 95–96 % headroom, at the landed block assembly, 20-finger clamp | **MET** — closed, not relaxed; corrects an earlier self-reported ~4× "over budget" figure that was a units-label bug (§9 of `design/esd-capacitance-budget.md`), not a redesign | `design/esd-capacitance-budget.md` §10.5, backed by `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json` |
 | ESD HBM ≥ 2 kV / CDM ≥ 500 V | JEDEC JS-001/JS-002 | No PDK source characterizes ESD failure current density or breakdown/snapback behavior for any gf180mcu device family; sizing is literature-estimated, not PDK-sourced | **Not evidenced — structurally unaddressable pre-silicon**, not a design gap this repo can close by simulation alone | `design/esd-capacitance-budget.md` §2; open decision, issue #145 |
@@ -351,27 +351,41 @@ reader has to infer the scope from silence.
 
 ---
 
-## 7. PLL interface note (out of scope to design — per `CLAUDE.md`)
+## 7. Proposed 480p clock hookup
 
-This block requires, of the sibling `gf180-pll` canary (DR-0004,
-`spec/decisions/0012-pll-interface-completion.md`):
+The PLL comes from the sibling canary `2AMLogic/gf180-pll`, with its internal
+architecture outside this repository's scope per `CLAUDE.md`.
 
-| Requirement | Value |
-|---|---|
-| Reference input | 27.000 MHz, single-ended CMOS, ±100 ppm |
-| Bit-rate clock output (720p60 target / 480p fallback) | 742.5 MHz / 270 MHz, **differential, low-swing (CML-compatible)**, 300–800 mV differential p-p (`Proposed`), common mode compatible with this block's 3.3 V core-device family |
-| Pixel-rate clock output | 74.25 MHz / 27.000 MHz, single-ended CMOS, 3.3 V, rail-to-rail |
-| Duty cycle (both outputs) | 45–55 % (`Proposed`) |
-| Clock relationship | Fixed, edge-aligned 10:1 pair, no cycle slips |
-| **PLL-attributable jitter budget (this block's requirement of the PLL)** | **≤ 0.10 UI peak-to-peak on the bit-rate clock output** (≈ 135 ps @ 742.5 Mbps, ≈ 370 ps @ 270 Mbps) |
-| Remaining budget (this block's own responsibility: serializer + driver + board) | ≤ 0.15 UI peak-to-peak — closed out empirically by §5's driver-stage jitter rows; the not-yet-built serializer's own contribution is unmeasured (§3) |
-| Half-rate/synthesized-domain clocks (371.25 MHz / 135 MHz) | **Not levied on the PLL** — derived internally by a single ÷2 toggle-flip-flop divider from the bit-rate clock output (DR-0012 Decision 1), inheriting that clock's jitter with no additional budget line |
-| Loading the PLL must drive | Bit-rate output: this block's internal ÷2 divider (negligible) plus the not-yet-designed final-mux/CML clock-input buffer (`Proposed` placeholder, low single-digit fF, pending that stage's own sizing). Pixel-rate output: one clock-tree-root buffer input |
+The 480p amendment to the [transmitter specification (§2)](../../spec/tmds-tx.md)
+awaits two-key ratification. Both transmitter-side dividers below still
+require implementation. [DR-0017, decisions 5–6](../../spec/decisions/0017-pll-sourcing-and-135mhz-half-rate-retarget.md)
 
-This block does **not** design the PLL — its internal architecture (loop
-filter, VCO topology, charge pump, etc.) is entirely out of scope for this
-repository, per `CLAUDE.md`'s explicit scope discipline. See
-`spec/tmds-tx.md` §2 and DR-0004/DR-0012 for the full derivation.
+| Clock | Driver | Destination and use |
+|---|---|---|
+| 13.5 MHz PLL reference | Transmitter's proposed ÷2 toggle flip-flop, driven by the independent 27 MHz system clock | Drives PLL input `REF` with single-ended CMOS, 50% duty cycle, ±100 ppm. |
+| 135 MHz half-rate clock | `gf180-pll` v1 output `pll_top.CLK`, with integer ratio N = 10 | Drives one transmitter clock input with single-ended, rail-to-rail CMOS on `vdd_vco` (45–55% duty target, ≤ 50 fF load). The transmitter uses this half-rate clock directly and converts it to differential form for the final mux. Both edges carry data, giving 270 Mbps per lane. |
+| 27 MHz pixel clock | Transmitter's proposed ÷5 counter, driven by the 135 MHz PLL output | Drives encoder `clk` in the integrated lane, one 10-bit character every five PLL cycles. The external `clk` slot in §2.2 is for standalone encoder access. |
+
+The supplier's v1 output band is 10–200 MHz. **720p60 is deferred** until
+a successor decision identifies a source for its 371.25 MHz half-rate or
+742.5 MHz full-rate clock. The driver simulations in §5 used an independent
+742.5 Mbps stimulus. [Reuse lock](../../reuse.lock.json) ·
+[Pinned `gf180-pll` specification, rows 1–3, 5 and 13–14](https://github.com/2AMLogic/gf180-pll/blob/db7a0455bdfcf546f0501ee1e0606eca36d1e7fb/spec/pll.md)
+
+**480p jitter still requires measurement.** At 270 Mbps, one unit interval
+(UI) is 3.704 ns. Of the 0.25 UI peak-to-peak pad budget, the PLL is
+allocated ≤ 0.10 UI (≈ 370 ps) of peak-to-peak time interval error on
+each edge of its 135 MHz output. Supplier row 5 specifies RMS period
+jitter. A closed-loop measurement of peak-to-peak edge error at 135 MHz
+is outstanding. The serializer, driver and board share the remaining
+≤ 0.15 UI (≈ 556 ps). Supplier row 13's measured duty cycle spans
+44.375–50.696%, missing the 45% lower bound at 7 of 90 points. At 135 MHz,
+each percentage point of duty-cycle error changes alternate bit widths in
+the DDR mux by 74 ps (0.02 UI), so ±5 percentage points give ±0.10 UI.
+DR-0017 decision 6 identifies this additional deterministic jitter term
+as unbudgeted in the existing 0.25/0.10/0.15 UI split and requires measured
+follow-up before the 0.15 UI allocation can be claimed met. The §5 driver
+simulations use an ideal source with zero input jitter.
 
 ---
 
