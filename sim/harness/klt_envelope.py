@@ -49,7 +49,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .batch import CAPACITY_WAIT_S, BatchError
+from .batch import CAPACITY_WAIT_S, BatchError, corner_values
 from .corners import CORNERS, PvtPoint, build_grid, resolve_corners, supply_points
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
@@ -534,11 +534,7 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
             vdd=float(params[SUPPLY_PARAM]),
             rate_mbps=float(rate) if rate is not None else None,
         )
-        values = {}
-        for m in entry.get("measurements") or []:
-            value = m.get("value")
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                values[m.get("name")] = float(value)
+        values = corner_values(entry)
         missing = [n for n in tb.measure if n not in values]
         status = "ok" if entry.get("status") == "pass" and not missing else "error"
         results.append(

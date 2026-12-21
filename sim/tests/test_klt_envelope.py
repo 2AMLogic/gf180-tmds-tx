@@ -22,6 +22,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO / "sim"
@@ -294,6 +295,24 @@ class BodyTests(unittest.TestCase):
         slow = klt.compose_body(_TB_BY_NAME["cml-driver-eye-mask"], (SIM_DIR / "cml-driver-eye-mask" / "envelopes").resolve(), 270.0, slice_rate=True)
         self.assertIn(".param rate_val=270.0", slow)
         self.assertNotIn("TRANSIENT_WINDOWS override", slow)
+
+
+class ReportPointTests(unittest.TestCase):
+    """``report_points`` -- the report mapper ``grid_problems`` grades."""
+
+    def test_measurements_are_decoded_by_the_shared_corner_values(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        report = _synthetic_report(tb)
+        entry = report["corners"][0]
+        null, boolean = entry["measurements"][:2]
+        null["value"] = None
+        boolean["value"] = True
+        with mock.patch.object(klt, "corner_values", wraps=klt.corner_values) as decode:
+            results = klt.report_points(report, tb)
+        self.assertEqual([c.args[0] for c in decode.call_args_list], report["corners"])
+        self.assertEqual(results[0].measurements, klt.corner_values(entry))
+        self.assertEqual(results[0].missing, [null["name"], boolean["name"]])
+        self.assertEqual(results[0].status, "error")
 
 
 class GridProblemTests(unittest.TestCase):
