@@ -49,7 +49,13 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .batch import CAPACITY_WAIT_S, BatchError, corner_values, grid_coverage
+from .batch import (
+    CAPACITY_WAIT_S,
+    BatchError,
+    corner_coverage,
+    diagnostic_summary,
+    grid_coverage,
+)
 from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
 from .pdk import (
     GF180_NGSPICE_DESIGN_INCLUDE,
@@ -528,7 +534,15 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
 
     Each corner's process, temperature and ``params`` echo map back onto the
     bench's :class:`PvtPoint`; a corner's status is ``ok`` only when ``klt
-    sim`` passed it and it reports every measurement of the bench."""
+    sim`` passed it and it reports every measurement of the bench. Which
+    measurements a corner left out and how its diagnostics read come from
+    the batch module's corner readers -- the ones batch PVT's
+    ``_parse_report`` uses (issue #782) -- while the grading stays here: an
+    envelope point is ``error`` unless ``klt sim`` passed the corner
+    outright, where a batch point may be ``failed`` and still be graded.
+    The diagnostic text is kept on every point, for :func:`grid_problems`
+    to quote.
+    """
     results = []
     for entry in report.get("corners") or []:
         name = str(entry.get("process") or "")
@@ -544,8 +558,7 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
             vdd=float(params[SUPPLY_PARAM]),
             rate_mbps=float(rate) if rate is not None else None,
         )
-        values = corner_values(entry)
-        missing = [n for n in tb.measure if n not in values]
+        values, missing = corner_coverage(entry, tb.measure)
         status = "ok" if entry.get("status") == "pass" and not missing else "error"
         results.append(
             PointResult(
@@ -554,9 +567,7 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
                 measurements=values,
                 missing=missing,
                 seconds=float(entry.get("runtime_s") or 0.0),
-                message="; ".join(
-                    str(d.get("message") or d.get("code")) for d in (entry.get("diagnostics") or [])[:3]
-                ),
+                message=diagnostic_summary(entry),
                 backend="batch",
             )
         )
