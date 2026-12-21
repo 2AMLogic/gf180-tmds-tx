@@ -490,9 +490,11 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
     lines += _param_lines(tb, nominal)
-    lines += _prepare_options(tb).lines
+    options = _prepare_options(tb)
+    lines += options.lines
     lines.append(f'.include "{dut_rel}"')
     lines.append(f'.include "{netlist_rel}"')
+    lines += options.after_includes
     return "\n".join(lines) + "\n"
 
 

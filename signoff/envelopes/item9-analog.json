@@ -3,14 +3,14 @@
   "kind": "generic",
   "status": "pass",
   "t1_item": 9,
-  "summary": "T1 item 9 (Testbenches shipped): 39/39 attestation checks passed (klt signoff --attest)",
+  "summary": "T1 item 9 (Testbenches shipped): 43/43 attestation checks passed (klt signoff --attest)",
   "source": "signoff/attest/item9-analog.json",
   "attestation": {
     "producer": "klt signoff --attest",
     "inventory_schema_version": 1,
     "hash_algorithm": "sha256-raw-bytes",
-    "check_count": 39,
-    "passed_count": 39,
+    "check_count": 43,
+    "passed_count": 43,
     "checks": [
       {
         "check": "present",
@@ -31,14 +31,14 @@
         "role": "testbench",
         "path": "sim/cml-driver-eye-realmux/testbench/cml_driver_eye_realmux.spice",
         "passed": true,
-        "content_hash": "sha256:a2da33ef57bfcf70cf040c17369340f1f9478394be85718b36cd16b8dbac3488"
+        "content_hash": "sha256:f0a1a99af8f2c8bf9b340c3ac0f15ef80220e48d0a5aa21375f40671c96f0473"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "sim/cml-driver-eye-realmux/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:f52ac3c629a0a4a6e573c9c16cab84e1ef63ada237d32b8c8a4b2413096b6c1c"
+        "content_hash": "sha256:1d9e27f6fcbcc89a22929f16cfdc5d98b378536a5af0a27e55bf0a1c512fd4ba"
       },
       {
         "check": "present",
@@ -52,14 +52,14 @@
         "role": "testbench",
         "path": "sim/cml-driver-eye/testbench/cml_driver_eye.spice",
         "passed": true,
-        "content_hash": "sha256:d198d115e83d9c9189ae73b5c27cadf607e6e1fe7fef68a3109516c742da6c51"
+        "content_hash": "sha256:96bf3045aaf7c2a90a2045fb6f881672769c7681b5320fa5f787e24dfbfbe4de"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "sim/cml-driver-eye/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:879e05036b101c0c9ea301536f3026234d5893a4876de5876526cf58de97c9e8"
+        "content_hash": "sha256:b09821c08b37becb262869adec01c4510b4b2650185aae464a28480be0fc3f7e"
       },
       {
         "check": "present",
@@ -101,7 +101,21 @@
         "role": "testbench",
         "path": "sim/esd-diode-clamp-cv/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:7e9ec38c0293635ce0d293da85c1e503c905d70679cd269289489d5f345635eb"
+        "content_hash": "sha256:4823a5e93621caf8239e7276934482652ef475a0bc4e33ddbbebbbb400b510e7"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/pad-clamp-sink-powered/testbench/pad_clamp_sink_powered.spice",
+        "passed": true,
+        "content_hash": "sha256:530def72dbcd4af7cabce294c6ec44f6ea8728d45f720237421cd6dffe39634f"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/pad-clamp-sink-powered/testbench/tb.json",
+        "passed": true,
+        "content_hash": "sha256:62dff7cbca1b681401ad9aa1af6ec6e1c735ced74f158dfbb1006dac4006948b"
       },
       {
         "check": "present",
@@ -244,6 +258,20 @@
       {
         "check": "dependency_binding",
         "role": "testbench",
+        "testbench": "sim/pad-clamp-sink-powered/testbench/pad_clamp_sink_powered.spice",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "sim/pad-clamp-sink-powered/testbench/tb.json",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
         "testbench": "sim/pdk.json",
         "declared": 0,
         "passed": true
@@ -309,7 +337,7 @@
         "path": "signoff/attest/item9-analog.json",
         "scope": "repo"
       },
-      "content_hash": "sha256:7cec55e11997819e33f126502c59e1a9d3207244ec0a71cb35232723483a0000"
+      "content_hash": "sha256:0201d553b09d1872a626444a32181d1f4d4c4776f0db94731fd3ab02bec48cb9"
     }
   }
 }

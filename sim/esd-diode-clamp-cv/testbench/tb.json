@@ -18,10 +18,17 @@
     "cap_pd2nw_base_padopv": "abs(imag(i(vpad_pd2nw_base_padopv)))/(2*3.14159265358979*100meg)"
   },
   "checks": {
+    "cap_base_0v": {"min": 5e-324},
+    "cap_base_opv": {"min": 5e-324},
+    "cap_w222_0v": {"min": 5e-324},
+    "cap_w222_opv": {"min": 5e-324},
+    "cap_w444_0v": {"min": 5e-324},
     "cap_w444_opv": {
-      "min": 0,
+      "min": 5e-324,
       "max": 5e-11,
-      "description": "sanity ceiling only (50 pF) -- catches a broken AC probe (open circuit / zero current), not a DR-0005/DR-0011 compliance gate. The 2 pF budget comparison is a design-doc computation across every corner's measured value, not a per-corner pass/fail on this record."
-    }
+      "description": "All eight probes use the smallest positive binary64 value as their inclusive minimum to catch zero current from an open branch. cap_w444_opv also has a 50 pF sanity ceiling. The 2 pF pad-budget calculation is in design/esd-capacitance-budget.md."
+    },
+    "cap_pd2nw_base_pad0v": {"min": 5e-324},
+    "cap_pd2nw_base_padopv": {"min": 5e-324}
   }
 }

@@ -76,6 +76,17 @@ still render their own. The simulators open the included file by path, so
 every result carries the digest its deck cited (``PointResult.dut_sha256``)
 and a publication refuses to record when the DUT no longer hashes to it
 (``report.dut_digest_drift``).
+
+An eighth adaptation, added for issue #796: ``_prepare_options`` renders the
+run's ``--solver-method`` selection (``Testbench.solver_method``) as one
+``.options method=<m>`` line after the DUT and testbench includes. The reported
+need is the post-clamp assembly DUT, whose ``cml-driver-eye`` transient
+aborts under ngspice's default trapezoidal rule; gear completed the one
+nominal point probed. Because it is the shared preparation, the local deck,
+the batch body and the envelope body name the same method for every point,
+and a pre-/post-layout pair run with the same flag is a matched comparison.
+With no selection the options block is byte for byte what it was, so the
+cited schematic envelopes need no re-run. See ``_prepare_options``.
 """
 
 from __future__ import annotations
@@ -91,7 +102,7 @@ from pathlib import Path
 
 from .corners import PvtPoint
 from .pdk import GF180_NGSPICE_INIT, Pdk
-from .testbench import Testbench
+from .testbench import Testbench, validate_solver_method
 
 NGSPICE = "ngspice"
 DEFAULT_TIMEOUT_S = 300
@@ -235,6 +246,7 @@ class PreparedOptions:
 
     lines: tuple[str, ...]
     keep_progress_trace: bool
+    after_includes: tuple[str, ...]
 
 
 def _prepare_options(tb: Testbench) -> PreparedOptions:
@@ -270,7 +282,21 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
       drops (see ``filter_progress_trace``). Consumed for the same reason
       as ``KEEP_OP_POINT_TABLE_OPTION``: there is no ngspice directive to
       word. See ``KEEP_PROGRESS_TRACE_OPTION``.
+
+    ``.options method=<m>`` (issue #796) is the run's ``--solver-method``
+    selection (``Testbench.solver_method``). Its line belongs after both
+    includes: ngspice applies a later options card over an earlier one.
+    It exists for a DUT whose transient aborts under the default trapezoidal
+    rule, and a pre-/post-layout pair that passes the same flag is a matched
+    comparison -- same integration method either side -- with the schematic
+    signoff envelope untouched. With no selection nothing is emitted and the
+    block is byte for byte what it was. A manifest ``options`` entry that
+    already names ``method`` makes the selection a conflict, refused here by
+    ``validate_solver_method`` as it is at load -- so a ``Testbench`` built
+    directly meets the same rule before any deck, body or point is produced
+    -- because the deck would otherwise carry two ``method=`` lines.
     """
+    validate_solver_method(tb)
     lines: list[str] = []
     keep_op_point_table = False
     keep_progress_trace = False
@@ -291,7 +317,8 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
             lines.append(f".options {key}={tb.transient[key]!r}")
     if not keep_op_point_table and not already_worded:
         lines.append(f".options {NOINIT_OPTION}")
-    return PreparedOptions(tuple(lines), keep_progress_trace)
+    after_includes = (f".options method={tb.solver_method}",) if tb.solver_method else ()
+    return PreparedOptions(tuple(lines), keep_progress_trace, after_includes)
 
 
 @dataclass(frozen=True)
@@ -517,6 +544,7 @@ def compose_deck(
         "* ---- testbench ------------------------------------------------------",
     ]
     lines += _testbench_include_lines(tb)
+    lines += options.after_includes
     lines += [
         "",
         "* ---- measurement ----------------------------------------------------",

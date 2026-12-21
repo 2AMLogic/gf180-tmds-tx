@@ -155,6 +155,8 @@ check_generated layout/scripts/gen_pad_ring_assembly_dut.py \
 # definitions in one deck are resolved silently by ngspice rather than reported.
 check_generated layout/scripts/gen_tmds_final_mux_dut.py \
   "layout/sim/tmds_final_mux_dut.spice is stale"
+check_generated layout/scripts/gen_tmds_output_stage_dut.py \
+  "layout/sim/tmds_output_stage_dut.spice is stale"
 # Same check for the klt pex request set under sim/pex/ (issue #371):
 # requests/bodies are generated from the eye-bench definitions by
 # sim/pex/gen_requests.py, so a bench edit must flow into the pex requests

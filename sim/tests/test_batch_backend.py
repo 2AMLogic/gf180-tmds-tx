@@ -941,6 +941,58 @@ class DryRunPreflightTests(unittest.TestCase):
         submit.assert_not_called()
 
 
+class SolverMethodGridTests(unittest.TestCase):
+    """Issue #796: ``--solver-method`` reaches every point's batch body
+    through the grid's one ``_prepare_options``; the ``klt sim`` request
+    carries no method, because it rides in the body."""
+
+    TRANSIENT = {
+        "rates_mbps": [742.5],
+        "transient": {"tstep_s": 2e-12, "tstop_s": 5e-9},
+        "analyses": [SHORT_TRAN_LINE],
+    }
+
+    def _bench(self, solver_method: str | None = None) -> tb_mod.Testbench:
+        plain = dut_testbench(self, **self.TRANSIENT)[0]
+        if solver_method is None:
+            return plain
+        return tb_mod.load(plain.directory, solver_method=solver_method)
+
+    def _grid(self, tb: tb_mod.Testbench, workdir: Path) -> tuple[list, list[dict]]:
+        points = [make_point(temp_c=t, rate_mbps=742.5) for t in (-40.0, 125.0)]
+        with stubbed_submit() as requests:
+            results = batch_mod.run_grid(tb, fake_pdk(), points, workdir, jobs=2)
+        return results, requests
+
+    def test_every_point_body_carries_the_method_once_and_no_request_does(self):
+        tb = self._bench("gear")
+        workdir = make_temp_dir(self)
+        results, requests = self._grid(tb, workdir)
+        self.assertEqual([r.status for r in results], ["ok", "ok"])
+        for result in results:
+            with self.subTest(corner=result.point.corner_id):
+                body = (workdir / f"{result.point.corner_id}.body.spice").read_text()
+                self.assertEqual(
+                    [ln for ln in body.splitlines() if ln.startswith(".options method=")],
+                    [".options method=gear"],
+                )
+                # The grid's bodies are what the standalone composer renders.
+                self.assertEqual(
+                    body, batch_mod.compose_body(tb, fake_pdk(), result.point)
+                )
+        self.assertEqual(len(requests), len(results))
+        for request in requests:
+            self.assertNotIn("method", json.dumps(request))
+
+    def test_a_flag_free_grid_writes_no_method_line(self):
+        workdir = make_temp_dir(self)
+        results, _ = self._grid(self._bench(), workdir)
+        for result in results:
+            body = (workdir / f"{result.point.corner_id}.body.spice").read_text()
+            self.assertNotIn(".options method=", body)
+            self.assertIn(".options noinit", body)
+
+
 class GridPreflightParseTests(unittest.TestCase):
     """Issue #584: the grid preflight parses the default analysis and each
     distinct rate's analysis once, not once per point.
@@ -1431,15 +1483,22 @@ class GridMeasurementReuseTests(unittest.TestCase):
                 submit.assert_not_called()
 
 
-EYE_DERIVED = frozenset({
-    "trise_ui_c0", "tfall_ui_c0", "dj_ui_c0",
-    "trise_ui_c1", "tfall_ui_c1", "dj_ui_c1",
-    "trise_ui_c2", "tfall_ui_c2", "dj_ui_c2",
-    "dj_ui_cmis",
-})
+EYE_DERIVED = frozenset({"dj_ui_c0", "dj_ui_c1", "dj_ui_c2", "dj_ui_cmis"})
 """The eye bench's derived measurements: formulas whose ``m_`` references
 are all raw ``TRIG``/``TARG`` card results, so each is a ``.meas ... PARAM``
-card rather than a control-block expression (which cannot read a card)."""
+card rather than a control-block expression (which cannot read a card).
+
+The UI-normalised ``trise_ui_*``/``tfall_ui_*`` were six more of these until
+issue #827: they now read the level-relative transition time and the UI
+between the same two edges' reference crossings, both expressions (a card's
+``VAL=`` cannot take a measured level), so they are ``expr`` entries."""
+
+#: The eye bench's row-5 ratios, each over two expression results.
+EYE_ROW5 = {
+    f"t{edge}_ui_{pad}": f"t{edge}_{pad}/ui_tr"
+    for pad in ("c0", "c1", "c2")
+    for edge in ("rise", "fall")
+}
 
 #: The eye bench's ``dj_ui_<pad>`` formula over the raw ``spa_*``/``spb_*``
 #: card results, with its ``m_`` prefixes stripped as a ``PARAM`` card reads
@@ -1476,10 +1535,10 @@ class MeasurementTranslationTests(unittest.TestCase):
 
     ``batch._measurements`` used to emit every non-``TRIG`` entry as an
     ``expr``. A control-block expression cannot read a ``.meas`` card's
-    result, so the eye bench's UI-normalised ``trise_ui_*``/``tfall_ui_*``/
-    ``dj_ui_*`` formulas (``EYE_DERIVED``) produced no value at any point
-    (10 of 52 errors), and with no ``limits`` a completed spec failure came
-    back ungraded.
+    result, so the eye bench's UI-normalised formulas over card results
+    (``dj_ui_*``, ``EYE_DERIVED``; then also ``trise_ui_*``/``tfall_ui_*``)
+    produced no value at any point (10 of 52 errors), and with no ``limits``
+    a completed spec failure came back ungraded.
     """
 
     def setUp(self):
@@ -1498,7 +1557,7 @@ class MeasurementTranslationTests(unittest.TestCase):
         self.assertCountEqual(names, list(self.eye.measure))
         self.assertEqual(len(names), len(set(names)), "no name renamed or duplicated")
         self.assertEqual(measurements, raw + params + exprs)
-        self.assertEqual((len(raw), len(params), len(exprs)), (17, 10, 25))
+        self.assertEqual((len(raw), len(params), len(exprs)), (17, 4, 80))
         self.assertEqual(
             _card(raw[0]),
             ("ui_ref", ".meas tran ui_ref TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 RISE=1"),
@@ -1510,9 +1569,6 @@ class MeasurementTranslationTests(unittest.TestCase):
             sorted(
                 (name, f".meas tran {name} PARAM='{formula}'")
                 for name, formula in (
-                    ("trise_ui_c0", "trise_c0/ui_ref"), ("tfall_ui_c0", "tfall_c0/ui_ref"),
-                    ("trise_ui_c1", "trise_c1/ui_ref"), ("tfall_ui_c1", "tfall_c1/ui_ref"),
-                    ("trise_ui_c2", "trise_c2/ui_ref"), ("tfall_ui_c2", "tfall_c2/ui_ref"),
                     ("dj_ui_c0", DJ_FORMULA.format("c0")), ("dj_ui_c1", DJ_FORMULA.format("c1")),
                     ("dj_ui_c2", DJ_FORMULA.format("c2")), ("dj_ui_cmis", DJ_FORMULA.format("cmis")),
                 )
@@ -1524,6 +1580,11 @@ class MeasurementTranslationTests(unittest.TestCase):
             ("swing_c0", "vecmax(v(outp_c0)*v(winc))-vecmin(v(outp_c0)+10*(1-v(winc)))"),
             [(_card(e)) for e in exprs],
         )
+        position = {e["name"]: i for i, e in enumerate(exprs)}
+        for name, formula in EYE_ROW5.items():
+            self.assertIn((name, formula), [(_card(e)) for e in exprs])
+            for operand in formula.split("/"):
+                self.assertLess(position[operand], position[name], f"{name} before its input {operand}")
         for entry in measurements:
             text = entry.get("spice") or entry["expr"]
             self.assertIsNone(re.search(r"\bm_[A-Za-z_]", text), entry["name"])
@@ -1560,7 +1621,9 @@ class MeasurementTranslationTests(unittest.TestCase):
         by_name = {m["name"]: m for m in measurements}
         self.assertEqual(by_name["swing_c0"]["limits"], {"min": 0.4, "max": 0.6})
         self.assertEqual(by_name["dj_ui_c0"]["limits"], {"max": 0.15})
-        self.assertEqual(by_name["trise_ui_c0"]["limits"], {"max": 0.2})
+        self.assertEqual(by_name["trise_ui_c0"]["limits"], {"min": 0.0, "max": 0.2})
+        self.assertEqual(by_name["xbrk_c0"]["limits"], {"min": 0.0, "max": 2.1e-11})
+        self.assertEqual(by_name["lvspan_c0"]["limits"], {"max": 1e-3})
         self.assertEqual(by_name["itail_dc"]["limits"], {"min": 8e-3, "max": 12e-3})
         self.assertNotIn("limits", by_name["ui_ref"])
         self.assertNotIn("limits", by_name["vpp_c0"])
@@ -1569,8 +1632,8 @@ class MeasurementTranslationTests(unittest.TestCase):
             limited,
             {n for n, c in self.eye.checks.items() if c.get("min") is not None or c.get("max") is not None},
         )
-        self.assertEqual(len(limited), 23)
-        self.assertEqual({n for n in self.eye.checks} - limited, {"ui_ref"})
+        self.assertEqual(len(limited), 30)
+        self.assertEqual({n for n in self.eye.checks} - limited, {"ui_ref", "ui_tr"})
         for entry in measurements:
             self.assertTrue(set(entry) <= {"name", "spice", "expr", "limits"}, entry)
             self.assertNotIn("spec_row", entry)

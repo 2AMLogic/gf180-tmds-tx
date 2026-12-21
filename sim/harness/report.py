@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import HARNESS_VERSION
 from .corners import (
+    CORNER_SETS,
     DEFAULT_SUPPLY_TOLERANCE,
     DEFAULT_TEMPERATURES_C,
     RATE_FALLBACK_MBPS,
@@ -70,9 +71,13 @@ from .testbench import SpiceInput, SpiceInputs, Testbench, digest_and_text
 #: is the writer's alone (the checker does not look inside it).
 TESTBENCH_DIR = "testbench"
 
-#: Minimum number of distinct process corners for the matrix to count as
-#: "full" without a written justification.
-MIN_PROCESS_CORNERS = 3
+#: The process corners a matrix must hold to count as "full" without a
+#: written justification: the five MOS corners DR-0013
+#: (``spec/decisions/0013-operating-conditions.md``) ratifies as the minimum
+#: for every recorded result. They are named, not counted -- ``tt res_ff
+#: res_ss`` is three distinct corners and none of the four skewed MOS ones.
+#: A selection may add to them (the ``full`` set's resistor/BJT skews).
+REQUIRED_PROCESS_CORNERS: tuple[str, ...] = CORNER_SETS["mos"]
 
 
 def _run_git(*args: str, cwd: Path) -> str:
@@ -434,11 +439,16 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     mandates, or a subset?
 
     ``sim/README.md`` requires every record's *Corner matrix run* field to be
-    the full matrix (−40/27/125 °C, ±10 % supply, process corners) unless the
-    record states why a subset was used, plus -- for a testbench that
-    declares a ``rates_mbps`` axis -- every declared rate. This returns what
-    is missing so the CLI can insist on a written justification instead of
-    quietly recording a thinner run.
+    the full matrix (−40/27/125 °C, ±10 % supply, the five MOS process
+    corners) unless the record states why a subset was used, plus -- for a
+    testbench that declares a ``rates_mbps`` axis -- every declared rate.
+    This returns what is missing so the CLI can insist on a written
+    justification instead of quietly recording a thinner run.
+
+    The process axis is checked by name against
+    :data:`REQUIRED_PROCESS_CORNERS`: a selection missing any of them is a
+    subset however many other corners it holds, and one that holds them all
+    is full whatever it adds.
     """
     temps = {round(p.temp_c, 6) for p in points}
     supplies = {round(p.vdd, 6) for p in points}
@@ -460,10 +470,12 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
             "supply: missing "
             + ", ".join(f"{v:.2f} V" for v in sorted(required_supplies - supplies))
         )
-    if len(process) < MIN_PROCESS_CORNERS:
+    missing_corners = [name for name in REQUIRED_PROCESS_CORNERS if name not in process]
+    if missing_corners:
         missing.append(
-            f"process: only {len(process)} corner(s) "
-            f"({', '.join(sorted(process))}); at least {MIN_PROCESS_CORNERS} expected"
+            "process: missing MOS corner"
+            + ("s " if len(missing_corners) > 1 else " ")
+            + ", ".join(missing_corners)
         )
     if not required_rates <= rates:
         missing.append(
@@ -846,15 +858,20 @@ def _operating_point_label(rate_mbps: float) -> str:
 
 
 def _operating_point_lines(record: dict) -> list[str]:
-    """**Operating point** / **Transient settings** -- only rendered when the
-    run's grid carries a bit-rate axis (see corners.py/testbench.py module
-    docstrings and sim/README.md's corner-id grammar). Both fields are
-    required, and cross-checked against the per-corner logs' rate tokens, by
-    ``sim/harness/evidence_lint.py`` whenever they apply.
+    """Render operating point and transient settings for a rate-bearing grid.
+
+    A transient without a rate axis still records its chosen method. A
+    manifest setting carries its source because an included netlist can
+    override a manifest option. The explicit run selection follows all includes.
     """
     rates = record["grid"]["rates_mbps"]
+    method = record["testbench"].get("solver_method")
+    method_setting = f"method={method}" if method else ""
+    source = record["testbench"].get("solver_method_source")
+    if source and method:
+        method_setting += f" ({source})"
     if not rates:
-        return []
+        return [f"- **Transient settings**: {method_setting}"] if method_setting else []
     labels = ", ".join(f"{r:g} Mbps/lane ({_operating_point_label(r)})" for r in rates)
     lines = [f"- **Operating point**: {labels}"]
     t = record["testbench"].get("transient", {})
@@ -866,6 +883,8 @@ def _operating_point_lines(record: dict) -> list[str]:
         f"abstol={_fmt(t.get('abstol'))}",
         f"vntol={_fmt(t.get('vntol'))}",
     ]
+    if method_setting:
+        settings.append(method_setting)
     # Per-rate windows (issue #405): when a rate maps to its own tstop, the
     # default tstop above no longer describes every point's deck, so each
     # mapped rate's actual window is spelled out beside it.
@@ -1000,7 +1019,7 @@ def render_record(record: dict, experiment: str) -> str:
 
     Field set and order follow ``sim/README.md``: Record ID, Claim, Netlist
     provenance, Corner matrix run, [Operating point, Transient settings --
-    only for a rate-bearing run], Statistical convention, Result, Links,
+    or method alone for a rateless transient], Statistical convention, Result, Links,
     Timestamp / author, Supersedes. A record that carries a ``campaign``
     block (``sim/harness/spot_campaign.py``) adds a ``## Campaign`` section
     after the evidence tables, and names its own front end in the footer
