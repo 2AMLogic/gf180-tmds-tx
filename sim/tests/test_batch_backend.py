@@ -54,6 +54,8 @@ from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
+BATCH_FAULT = "batch backend failed: launch template eda-batch-runner does not exist"
+
 STUB = '''#!{python}
 import json, sys
 argv = sys.argv[1:]
@@ -64,6 +66,9 @@ cid = req_path.rsplit("/", 1)[-1][: -len(".request.json")]
 mode = json.load(open({modes!r})).get(cid, "ok")
 if mode == "nojson":
     sys.stderr.write("batch_no_capacity: fleet is full\\n"); sys.exit(4)
+if mode == "jsonerr":
+    envelope = {{"schema_version": 1, "error": {{"command": "sim", "message": "{fault}"}}}}
+    sys.stderr.write(json.dumps(envelope, indent=2) + "\\n"); sys.exit(1)
 names = [m["name"] for m in json.load(open(req_path))["measurements"]]
 def corner(status="pass", drop=()):
     return {{"corner_id": cid, "status": status, "runtime_s": 1.5, "diagnostics": [],
@@ -207,7 +212,7 @@ class BatchBackendTests(unittest.TestCase):
         self.modes = self.tmp / "modes.json"
         self.set_modes({})
         self.klt = self.tmp / "klt-stub"
-        self.klt.write_text(STUB.format(python=sys.executable, modes=str(self.modes)))
+        self.klt.write_text(STUB.format(python=sys.executable, modes=str(self.modes), fault=BATCH_FAULT))
         self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
 
     def set_modes(self, modes):
@@ -453,6 +458,14 @@ class BatchBackendTests(unittest.TestCase):
         log = (self.tmp / "logs" / "tt_27c_3.30v.log").read_text()
         self.assertIn("exit=4\n--- stdout ---\n\n", log)
         self.assertIn("--- stderr ---\nbatch_no_capacity: fleet is full\n", log)
+
+    def test_a_json_error_envelope_on_stderr_is_recorded_by_its_message(self):
+        self.set_modes({"tt_27c_3.30v": "jsonerr"})
+        results = self.grid()
+        self.assertEqual(results[1].status, "error")
+        self.assertEqual(results[1].message, f"klt sim exit 1, no JSON report: {BATCH_FAULT}")
+        log = (self.tmp / "logs" / "tt_27c_3.30v.log").read_text()
+        self.assertIn(f'"message": "{BATCH_FAULT}"\n  }}\n}}\n', log)
 
     def test_assemble_rejects_missing_duplicate_unexpected(self):
         ok = [batch_mod._failed(p, "error", "x") for p in self.points]
@@ -734,7 +747,7 @@ class BatchCliEngineSummaryTests(unittest.TestCase):
         modes = tmp / "modes.json"
         modes.write_text("{}")
         self.klt = tmp / "klt-stub"
-        self.klt.write_text(STUB.format(python=sys.executable, modes=str(modes)))
+        self.klt.write_text(STUB.format(python=sys.executable, modes=str(modes), fault=BATCH_FAULT))
         self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
         self.scratch = tmp / "scratch"
 
@@ -2341,6 +2354,34 @@ class SubmitRequestTests(unittest.TestCase):
                     str(caught.exception), f"klt sim exit 4, no JSON report: {expected}"
                 )
                 self.assertIsInstance(caught.exception.__cause__, ValueError)
+
+    def test_no_json_report_names_the_json_error_envelopes_message(self):
+        envelope = {"schema_version": 1, "error": {"command": "sim", "message": BATCH_FAULT}}
+        for prefix in ("", 'INFO submitting job\nINFO {"attempt": 1}\n'):
+            with self.subTest(prefix=prefix):
+                stderr = prefix + json.dumps(envelope, indent=2) + "\n"
+                proc = subprocess.CompletedProcess(self.cmd, 1, stdout="", stderr=stderr)
+                with self.assertRaises(batch_mod.BatchError) as caught:
+                    self.submit(proc)
+                self.assertEqual(
+                    str(caught.exception), f"klt sim exit 1, no JSON report: {BATCH_FAULT}"
+                )
+                self.assertIsInstance(caught.exception.__cause__, ValueError)
+
+    def test_stderr_json_without_an_error_message_keeps_the_last_line_diagnosis(self):
+        for stderr, expected in (
+            ('noise\n{"error": {"message": "cut off\n', '{"error": {"message": "cut off'),
+            ('warn\n{"error": {"code": "E_BATCH"}}\n', '{"error": {"code": "E_BATCH"}}'),
+            ('{"error": {"message": "  "}}\n', '{"error": {"message": "  "}}'),
+            ('{"error": "batch backend failed"}\n', '{"error": "batch backend failed"}'),
+        ):
+            with self.subTest(stderr=stderr):
+                proc = subprocess.CompletedProcess(self.cmd, 1, stdout="", stderr=stderr)
+                with self.assertRaises(batch_mod.BatchError) as caught:
+                    self.submit(proc)
+                self.assertEqual(
+                    str(caught.exception), f"klt sim exit 1, no JSON report: {expected}"
+                )
 
 
 class BatchGridWorkerCollectionTests(unittest.TestCase):

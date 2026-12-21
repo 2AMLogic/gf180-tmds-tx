@@ -601,12 +601,41 @@ def _exec_klt(
     return proc, transcript
 
 
+def _stderr_error_message(stderr: str) -> str | None:
+    """The ``error.message`` of the JSON error envelope in a ``klt sim``
+    stderr, or ``None`` when there is none.
+
+    ``klt`` reports a batch-backend failure as a JSON object -- its error
+    envelope, an ``error`` holding a ``message`` -- printed indented, so its
+    last line is ``}``, and possibly after log lines that hold a brace of
+    their own. So every ``{`` is tried as the envelope's start until one
+    decodes to an object whose ``error.message`` is a nonempty string.
+    Malformed JSON or any other shape answers ``None``, and the caller
+    keeps its plain-text reading.
+    """
+    decoder = json.JSONDecoder()
+    for brace in re.finditer(r"{", stderr):
+        try:
+            obj, _ = decoder.raw_decode(stderr, brace.start())
+        except ValueError:
+            continue
+        error = obj.get("error") if isinstance(obj, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+    return None
+
+
 def _no_json_message(proc: subprocess.CompletedProcess) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
-    exit status and the last stderr line (where a ``batch_no_capacity``
-    refusal lands), or ``no output`` when klt said nothing."""
-    err = (proc.stderr.strip().splitlines() or ["no output"])[-1]
-    return f"klt sim exit {proc.returncode}, no JSON report: {err}"
+    exit status and the reason klt gave on stderr -- a JSON error envelope's
+    ``error.message`` (where a ``batch backend failed: ...`` fault lands),
+    else the last stderr line (where a ``batch_no_capacity`` refusal lands),
+    else ``no output`` when klt said nothing."""
+    reason = _stderr_error_message(proc.stderr) or (
+        proc.stderr.strip().splitlines() or ["no output"]
+    )[-1]
+    return f"klt sim exit {proc.returncode}, no JSON report: {reason}"
 
 
 def run_point(
