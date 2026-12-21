@@ -47,8 +47,11 @@ Why the three analog items are still unmet, per `signoff/README.md`:
   declared gaps and rows 5 and 6 are Proposed (`ratified: false` in
   [`signoff/analog-spec.json`](../signoff/analog-spec.json)). Only row 10
   names an open issue, #222, and that issue supplies the measurements, not
-  the graded check that retires the gap (see Next). The
-  `sim/cml-driver-eye-realmux` envelope is committed but not cited (#404).
+  the graded check that retires the gap (see Next). Row 5 is graded on the
+  10–90 % time between each edge's own measured levels (#827), and both
+  driver eye benches' envelopes are cited: the ideal-source bench's worst
+  point is 0.171 UI and the real-mux bench's 0.197 UI against the 0.20 UI
+  bound.
 - **Item 6.** Five per-corner `klt yield` reports cover rows 1, 2 and 9 and
   each grades `met`, but DR-0013 ratifies no yield target, so under the pinned
   grader they do not cover a ratified row (klayout-tools#5490).
@@ -89,10 +92,13 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    selected remedy is an opt-in solver-method setting in the harness, applied
    to both the pre-clamp and post-clamp DUTs and recorded in each record. It
    is the only declared blocker left on #222.
-2. **Real-mux row-5 rise/fall measure (#404, PR #817).** The earlier 38-of-90
-   failure was the measure pairing crossings from different transitions. PR
-   #817 corrects it on a windowed probe and re-runs the grid. What remains
-   after it is a design finding, tracked separately as #816.
+2. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
+   38-of-90 failure was the measure pairing crossings from different
+   transitions. PR #817 corrected it on a windowed probe and re-ran the grid,
+   leaving two corners over the bound between fixed ±0.4 V thresholds. #827
+   measures the same edges between 10 % and 90 % of their own levels: all 90
+   corners pass, the worst (`ss`, 125 °C, 2.97 V, 742.5 Mbps, 2 pF) with
+   0.0026 UI (3.5 ps) to spare. That margin is what #816 now has to weigh.
 3. **Docs churn against the item 10 attestation (#306, PR #368).** Ruled
    2026-11-18: the Builder re-attests item 10 inside the PR and the operator
    approves it. PR #368 is approved and waits on the operator.
@@ -129,7 +135,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   schematic `cml_driver` both benches instantiate. #820 builds that
   composite and is the prerequisite; it delivers the circuit input only. The
   two measurement campaigns are separate work with no issue yet, and they
-  should follow #404 so the row-5 measure is the corrected one. The README
+  should follow #404 and #827 so the row-5 measure is the corrected,
+  level-relative one. The README
   lists the re-simulation as open.
 
 ## Later
@@ -152,7 +159,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 - #222: blocked on #796. #230: blocked on #222.
 - Final-mux post-layout records: wait on #820 for the composite DUT.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
-  waits on #404 for a baseline and on an operator decision, below.
+  waits on an operator decision, below. Its baseline is in: between fixed
+  ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
+  between 10 % and 90 % of their own levels they read 0.1974 and 0.1913 UI
+  (#827).
 - #608 (transcript allocation in the harness): deferred by operator ruling,
   2026-12-19.
 - PR #368: waits on operator approval (#306).
@@ -181,7 +191,9 @@ For what is dispatchable right now, read the live queue, not this section.
 ## Open direction questions
 
 1. Should the 742.5 Mbps row-5 edge-rate gap (#816) be closed now, or deferred
-   until a 720p60 clock path is selected? #816 recommends deferring.
+   until a 720p60 clock path is selected? #816 recommends deferring. Measured
+   level-relative (#827) the schematic real-mux bench passes row 5 at every
+   corner, but by 0.0026 UI at the worst one, before any layout parasitics.
 2. What closes T1 item 5 on the analog partition? Rows 3, 7 and 11 are
    declared gaps that no issue in this repository closes, and
    `signoff/analog-spec.json` records row 7's disposition as undecided. Is
