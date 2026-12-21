@@ -16,19 +16,28 @@ Monte Carlo reports.
 
 from __future__ import annotations
 
+import contextlib
+import datetime as _dt
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO / "sim"
-if str(SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
+from _harness_fixtures import FROZEN_UTC, fake_pdk, frozen_clock, init_git_repo  # noqa: E402
+from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 
 YIELD_DIR = SIM_DIR / "cml-driver-mismatch" / "yield"
@@ -75,26 +84,63 @@ def _yield_report(**overrides) -> dict:
 
 
 class RunMcParityTests(unittest.TestCase):
-    """The campaign re-expresses ``run_mc.py``'s deck; its constants must
-    not drift from the record-producing driver's."""
+    """The campaign re-expresses ``run_mc.py``'s deck. Both drivers build
+    from the one ``campaign.py`` definition (issue #789); these checks
+    catch a driver that shadows a shared constant with a local copy."""
 
-    def test_deck_constants_match_run_mc(self):
+    def _run_mc(self):
         path = SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
         spec = importlib.util.spec_from_file_location("run_mc_for_run_yield", path)
         run_mc = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = run_mc
         spec.loader.exec_module(run_mc)
+        return run_mc
+
+    def test_deck_constants_match_run_mc(self):
+        run_mc = self._run_mc()
         self.assertEqual(run_yield.TEMP_C, run_mc.TEMP_C)
-        self.assertEqual(run_yield.VDD_V, run_mc.VDD_V)
-        self.assertEqual((run_yield.PAR_PAIR, run_yield.PAR_TAIL, run_yield.PAR_MIRROR), (run_mc.PAR_PAIR_NOMINAL, run_mc.PAR_TAIL_NOMINAL, run_mc.PAR_MIRROR_NOMINAL))
+        self.assertEqual(
+            (run_yield.PAR_PAIR_NOMINAL, run_yield.PAR_TAIL_NOMINAL, run_yield.PAR_MIRROR_NOMINAL),
+            (run_mc.PAR_PAIR_NOMINAL, run_mc.PAR_TAIL_NOMINAL, run_mc.PAR_MIRROR_NOMINAL),
+        )
         self.assertEqual(run_yield.NEG_CTRL_PAR_TAIL, run_mc.NEG_CTRL_PAR_TAIL)
         self.assertEqual(run_yield.NGSPICE_INIT, run_mc.NGSPICE_INIT)
+        self.assertEqual(run_yield.BASE_SEED, run_mc.BASE_SEED)
         self.assertEqual(run_yield.PROCESS_CORNERS, [CORNERS[name] for name in CORNER_SETS["mos"]])
         self.assertEqual(run_yield.MEASUREMENTS[0]["expr"], run_mc.MEASUREMENTS[0]["expr"])
         self.assertEqual(run_yield.MEASUREMENTS[1]["expr"], run_mc.MEASUREMENTS[1]["expr"])
         # run_mc.py numbers corner k's first sample base_seed + k*1000 + 1
         # (its default base seed is 20260814, the seed its records cite)
         self.assertEqual(run_yield._seed(2, False), 20260814 + 2 * 1000 + 1)
+
+    def test_both_decks_carry_the_same_param_block(self):
+        """``write_body`` and ``compose_body`` render the same ``.param``
+        lines, and ``run_mc.py`` keeps the switch after the PDK design
+        include it overrides (``design.ngspice`` defaults
+        ``sw_stat_mismatch`` to 0)."""
+        run_mc = self._run_mc()
+        pdk = fake_pdk()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mc.body.spice"
+            run_mc.write_body(
+                pdk, path, sw_stat_mismatch=1, par_pair=run_mc.PAR_PAIR_NOMINAL,
+                par_tail=run_mc.PAR_TAIL_NOMINAL, par_mirror=run_mc.PAR_MIRROR_NOMINAL,
+            )
+            written = path.read_text()
+        composed = run_yield.compose_body(
+            sw_stat_mismatch=1, par_tail=run_yield.PAR_TAIL_NOMINAL,
+            dut_rel="dut.spice", fragment_rel="fragment.spice",
+        )
+        params = [
+            ".param vdd_val=3.3", ".param par_pair_val=64", ".param par_tail_val=200",
+            ".param par_mirror_val=10", ".param sw_stat_mismatch=1",
+        ]
+        self.assertEqual([line for line in written.splitlines() if line.startswith(".param")], params)
+        self.assertEqual([line for line in composed.splitlines() if line.startswith(".param")], params)
+        lines = written.splitlines()
+        self.assertLess(
+            lines.index(f'.include "{pdk.design_include}"'), lines.index(".param sw_stat_mismatch=1")
+        )
 
 
 class SeedTests(unittest.TestCase):
@@ -165,7 +211,7 @@ class CampaignFileTests(unittest.TestCase):
         def sans(body, *prefixes):
             return [line for line in body.splitlines() if not line.startswith(prefixes)]
 
-        self.assertIn(f".param par_tail_val={run_yield.PAR_TAIL}\n", mc)
+        self.assertIn(f".param par_tail_val={run_yield.PAR_TAIL_NOMINAL}\n", mc)
         self.assertIn(f".param par_tail_val={run_yield.NEG_CTRL_PAR_TAIL}\n", control)
         self.assertIn(".param sw_stat_mismatch=1\n", mc)
         self.assertIn(".param sw_stat_mismatch=0\n", nominal)
@@ -185,6 +231,88 @@ class CampaignFileTests(unittest.TestCase):
             for include in includes:
                 self.assertTrue(Path(os.path.normpath(self.directory / include)).is_file(), include)
                 self.assertFalse(include.startswith("/"), include)
+
+
+class RecordIdAllocationTests(unittest.TestCase):
+    """``run_yield.py`` mints ids through ``report.allocate_record_id``
+    (issue #779) under its own occupancy rule -- the exact ``<id>/``
+    campaign directory -- and never the working-tree scan: the campaign
+    writer records no dirty flag, so ``git status`` had nothing to feed.
+    """
+
+    def setUp(self):
+        self.root, self.git = init_git_repo(self)
+        (self.root / "README.md").write_text("seed\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "seed")
+        # Dirty on purpose: a scan would have an answer, and must not run.
+        (self.root / "README.md").write_text("changed\n")
+        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
+        self.yield_root = self.root / "sim" / "cml-driver-mismatch" / run_yield.YIELD_DIRNAME
+        self.yield_root.mkdir(parents=True)
+        for patched in (
+            mock.patch.object(run_yield, "REPO_ROOT", self.root),
+            mock.patch.object(run_yield, "SIM_DIR", self.root / "sim"),
+            mock.patch.object(run_yield, "WORK_DIR", self.root / "sim" / ".work" / run_yield.YIELD_DIRNAME),
+            mock.patch.object(run_yield, "find_pdk", return_value=_Pdk()),
+        ):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def id_at(self, seconds: int = 0) -> str:
+        """The id an allocation mints ``seconds`` after the frozen clock."""
+        return report_mod.format_record_id(self.short, FROZEN_UTC + _dt.timedelta(seconds=seconds))
+
+    @contextlib.contextmanager
+    def allocating(self):
+        """The frozen clock, yielding a trace of every ``git`` subcommand
+        run inside -- the record of whether an allocation scanned the tree."""
+        with (
+            frozen_clock(),
+            mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git,
+        ):
+            yield git
+
+    def test_an_empty_directory_takes_the_clock_second_without_a_scan(self):
+        with self.allocating() as git:
+            record_id = run_yield._mint_record_id(self.yield_root)
+        self.assertEqual(record_id, self.id_at(0))
+        # git_identity's two lookups, and nothing else: no ``status``.
+        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+
+    def test_an_envelope_file_is_not_a_campaign(self):
+        # The other klt writer names its envelopes ``<id>.*``; the yield
+        # rule looks for the ``<id>/`` directory only, so the id stays free.
+        (self.yield_root / f"{self.id_at(0)}.request.json").write_text("{}\n")
+        with self.allocating():
+            record_id = run_yield._mint_record_id(self.yield_root)
+        self.assertEqual(record_id, self.id_at(0))
+
+    def test_an_existing_campaign_directory_occupies_its_id(self):
+        (self.yield_root / self.id_at(0)).mkdir()
+        with self.allocating():
+            record_id = run_yield._mint_record_id(self.yield_root)
+        self.assertEqual(record_id, self.id_at(1))
+
+    def test_write_puts_the_minted_campaign_under_its_own_id(self):
+        with self.allocating() as git, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run_yield.cmd_write(None, 200), 0)
+        campaign = self.yield_root / self.id_at(0)
+        self.assertEqual([path.name for path in self.yield_root.iterdir()], [self.id_at(0)])
+        self.assertEqual(
+            sorted(path.name for path in campaign.iterdir()),
+            sorted(run_yield.campaign_files(campaign, 200, _Pdk())),
+        )
+        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+
+    def test_an_explicit_record_id_is_used_verbatim_and_never_reused(self):
+        record_id = "20990101-000000-abcdef0"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(run_yield.cmd_write(record_id, 200), 0)
+            with self.assertRaisesRegex(SystemExit, "already exists; yield campaigns are append-only"):
+                run_yield.cmd_write(record_id, 200)
+        self.assertEqual([path.name for path in self.yield_root.iterdir()], [record_id])
+        self.assertIn(f"run_yield.py derive {record_id}", out.getvalue())
 
 
 class ReportProblemTests(unittest.TestCase):

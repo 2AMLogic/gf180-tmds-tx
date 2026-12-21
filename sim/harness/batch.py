@@ -545,8 +545,7 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
     job_id = job_id_from_report(report)
     engine = engine_version_from_report(report)
     models_staged = models_staged_from_report(report)
-    values = corner_values(corner)
-    missing = [name for name in tb.measure if name not in values]
+    values, missing = corner_coverage(corner, tb.measure)
     seconds = float(corner.get("runtime_s") or 0.0)
     status = "ok"
     message = ""
@@ -555,10 +554,7 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
     if missing:
         status = "failed" if status == "ok" else status
     if status != "ok":
-        diags = "; ".join(
-            str(d.get("message") or d.get("code")) for d in (corner.get("diagnostics") or [])[:3]
-        )
-        message = diags or f"klt sim corner status {corner.get('status')!r}"
+        message = diagnostic_summary(corner) or f"klt sim corner status {corner.get('status')!r}"
     if job_id == "":
         status, message = "error", (message + "; " if message else "") + "report names no batch job_id"
     result = PointResult(
@@ -707,7 +703,14 @@ def submit_request(
 
 
 def corner_values(corner: dict) -> dict[str, float]:
-    """Numeric measurement values of one ``klt sim`` report corner entry."""
+    """Numeric measurement values of one ``klt sim`` report corner entry.
+
+    The one numeric decoder: a measurement whose ``value`` is null, a
+    boolean or absent is not a value. :func:`corner_coverage` builds on it
+    for the two PVT corner readers, and a caller that grades its own keys
+    -- the Monte Carlo report reader, ``run_mc._samples_from_report`` --
+    calls it directly.
+    """
     out: dict[str, float] = {}
     for m in corner.get("measurements") or []:
         value = m.get("value")
@@ -716,28 +719,96 @@ def corner_values(corner: dict) -> dict[str, float]:
     return out
 
 
+@dataclass(frozen=True)
+class GridCoverage:
+    """What :func:`grid_coverage` found in one returned grid. Each caller
+    renders ``mismatches`` and ``unexpected`` into its own diagnostics;
+    ``ordered`` is empty unless both are.
+    """
+
+    mismatches: tuple[tuple[str, int], ...]
+    """``(corner id, entries)`` per expected point that came back other than
+    exactly once, in grid order."""
+
+    unexpected: tuple[str, ...]
+    """The corner id of each returned entry the grid never declared, one per
+    entry, in arrival order."""
+
+    ordered: tuple[PointResult, ...]
+    """The results in grid order."""
+
+
+def grid_coverage(expected: list[str], results: list[PointResult]) -> GridCoverage:
+    """Check ``results`` covers ``expected`` exactly once and restore grid order.
+
+    The one exact-once rule for every returned PVT grid (issue #786): batch
+    PVT's :func:`assemble` and the signoff envelope's ``_report_grid`` both
+    count returned corner ids here, so a coverage defect cannot pass one
+    evidence path and fail the other. Each keeps its own diagnostics and
+    status handling over :class:`GridCoverage`.
+    """
+    got = [r.point.corner_id for r in results]
+    counts = Counter(got)
+    known = set(expected)
+    mismatches = tuple((cid, counts[cid]) for cid in expected if counts[cid] != 1)
+    unexpected = tuple(cid for cid in got if cid not in known)
+    if mismatches or unexpected:
+        return GridCoverage(mismatches, unexpected, ())
+    by_id = dict(zip(got, results))
+    return GridCoverage((), (), tuple(by_id[cid] for cid in expected))
+
+
+def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, float], list[str]]:
+    """``corner``'s numeric measurements and the ``expected`` names it did not
+    answer: ``(values, missing)``.
+
+    The one measurement-coverage rule behind both ``klt sim`` corner
+    readers -- batch PVT (:func:`_parse_report`) and the item 5 envelope
+    verifier (``klt_envelope.report_points``) -- so the two cannot disagree
+    on which of the bench's measurements a corner left out (issue #782).
+    ``values`` is :func:`corner_values`' decoding; ``missing`` lists the
+    expected names it did not produce, in the caller's order -- a null,
+    boolean or absent value counts the same as an unreported measurement.
+    What a missing measurement does to the point's status stays with each
+    reader.
+    """
+    values = corner_values(corner)
+    missing = [name for name in expected if name not in values]
+    return values, missing
+
+
+def diagnostic_summary(corner: dict) -> str:
+    """The first three diagnostics of one ``klt sim`` report corner entry,
+    joined with ``"; "``: each its ``message``, or its ``code`` when the
+    message is empty or absent. ``""`` when the entry carries none.
+
+    The one diagnostic formatter for both corner readers (issue #782). How
+    the text is used stays with each: batch PVT reads it only for a point
+    that is not ``ok`` and falls back to the corner's status when it is
+    empty (:func:`_parse_report`); the envelope mapper keeps it on every
+    point, for ``klt_envelope.grid_problems`` to quote in a failing
+    corner's problem.
+    """
+    return "; ".join(
+        str(d.get("message") or d.get("code")) for d in (corner.get("diagnostics") or [])[:3]
+    )
+
+
 def assemble(points: list[PvtPoint], results: list[PointResult]) -> list[PointResult]:
     """Check ``results`` covers ``points`` exactly once, in grid order.
 
     Raises ``BatchError`` on a missing, duplicate or unexpected point -- a
     grid that is not fully accounted for must never become a record.
     """
-    expected = [p.corner_id for p in points]
-    got = [r.point.corner_id for r in results]
-    counts = Counter(got)
-    known = set(expected)
-    problems = []
-    for cid in expected:
-        n = counts[cid]
-        if n == 0:
-            problems.append(f"missing point {cid}")
-        elif n > 1:
-            problems.append(f"duplicate point {cid} (x{n})")
-    problems += [f"unexpected point {cid}" for cid in got if cid not in known]
+    coverage = grid_coverage([p.corner_id for p in points], results)
+    problems = [
+        f"missing point {cid}" if n == 0 else f"duplicate point {cid} (x{n})"
+        for cid, n in coverage.mismatches
+    ]
+    problems += [f"unexpected point {cid}" for cid in coverage.unexpected]
     if problems:
         raise BatchError("batch grid not fully accounted for: " + "; ".join(problems))
-    by_id = dict(zip(got, results))
-    return [by_id[cid] for cid in expected]
+    return list(coverage.ordered)
 
 
 def run_grid(
