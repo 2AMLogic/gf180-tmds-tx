@@ -1198,7 +1198,12 @@ class PdkNgspicePathTests(unittest.TestCase):
         paths = (pdk_mod.GF180_NGSPICE_MODEL_LIB, pdk_mod.GF180_NGSPICE_DESIGN_INCLUDE)
         spellings = set(paths) | {PurePosixPath(path).name for path in paths}
         spelled = []
-        for path in sorted(SIM_DIR.rglob("*.py")):
+        repo_root = SIM_DIR.parent
+        sim_paths, _ = lint_mod.list_evidence_paths(repo_root)
+        for name in sim_paths:
+            path = repo_root / name
+            if path.suffix != ".py" or not path.is_file():
+                continue
             if path == SIM_DIR / "harness" / "pdk.py" or TESTS_DIR in path.parents:
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
