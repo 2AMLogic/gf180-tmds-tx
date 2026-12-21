@@ -15,6 +15,12 @@ selected.
 
 ### 2026-12-21
 
+- **PR #792**: refactor: share cml-driver-mismatch campaign constants between drivers
+- **PR #785**: refactor: share klt corner coverage and diagnostic decoding
+- **PR #784**: refactor: share one record-id allocator across the signoff writers
+- **Issue #789** (closed): Share cml-driver-mismatch campaign constants between run_mc.py and run_yield.py
+- **Issue #782** (closed): Share klt corner measurement coverage and diagnostic decoding
+- **Issue #779** (closed): Share record ID allocation across the analog signoff writers
 - **PR #777**: refactor: reuse prepared node rewrite patterns in measurement translation
 - **PR #778**: refactor: define GF180 ngspice model paths once in the PDK resolver
 - **PR #774**: fix: translate per-point batch measurements via shared klt translator
