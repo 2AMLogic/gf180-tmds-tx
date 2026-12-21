@@ -1149,18 +1149,96 @@ nets' own interconnect capacitance:
 | `OUTP` | 48.733 fF | 54.548 fF | +5.815 fF |
 | `OUTN` | 30.453 fF | 36.268 fF | +5.815 fF |
 
-That is the metal only. The new leg's *junction* capacitance is **not
-measured**: `sim/esd-diode-clamp-cv` has only been run for
-`diode_nd2ps_06v0`, and no `diode_pd2nw_06v0` PVT record exists yet. It is
-bounded, not asserted: the nd2ps leg's 45.03 fF (§9.4, `ss_125c_2.97v`) plus the
-metal above leaves `2000 - (54.548 + 45.03) = 1900 fF` of the 2 pF budget for
-the new junction on `OUTP` (1918 fF on `OUTN`), more than 40x the nd2ps leg's own
-junction. If the pd2nw junction equalled the nd2ps one, the totals would be about
-144.6 fF (`OUTP`) / 126.3 fF (`OUTN`), roughly 93 % headroom. The budget is not
-exceeded under any plausible junction value, but the figure itself is an
-open measurement.
+That is the metal only. The new leg's *junction* capacitance is now measured
+rather than bounded: `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`
+(issue #222) runs the two `diode_pd2nw_06v0` branches the testbench already
+carried — same drawn geometry as the VSS-side leg (A = 40 µm², P = 120 µm, 20
+fingers), same AC method (`ac lin 1 100meg 100meg`), both ends of the
+pad-voltage axis — one PVT point per `klt sim` job on the Spot batch fleet
+(`--backend batch --stage-models`, staged models, ngspice-47). The suffixes
+name the **pad** voltage, not the junction bias, because this clamp's anode is
+the pad and its cathode is VDD: its junction bias is inverted relative to
+nd2ps, so this leg is at its *maximum* at the operating end of the axis, where
+the nd2ps leg is at its minimum.
 
-Artifacts: `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json`.
+**Status of that record, stated rather than hidden.** 25 of its 45 PVT points
+returned; the other 20 were refused by the fleet's shared vCPU budget
+(`batch_no_capacity`, the 600 s capacity wait exhausted) and stand as `ERROR`
+rows with no value — the harness has no local fallback, so the record's overall
+status is `ERROR`, not `PASS`. What the 25 returned points do fix is the
+budget-binding figure. The maximum of both pd2nw measurements over every
+returned point sits at `ss_125c_2.97v`, §9.4's own binding corner, and that
+corner was measured. `cap_pd2nw_base_padopv` is supply-independent by
+construction (pad and cathode both at `vdd_val`, so the junction is at 0 V
+whatever the supply), and the record confirms it: every process × temperature
+pair returned at more than one supply gave bit-identical values.
+
+| `diode_pd2nw_06v0` junction capacitance at the operating bias — `cap_pd2nw_base_padopv`, junction at 0 V, **max C** [fF] | −40 °C | 27 °C | 125 °C |
+|---|---|---|---|
+| `ff` (`diode_ff`) | 45.691 | 48.653 | 52.985 |
+| `tt`, `fs`, `sf` (`diode_typical`) | 50.768 | 54.059 ᵃ | 58.872 |
+| `ss` (`diode_ss`) — binding | 55.845 | 59.465 | **64.759** |
+
+The other end of the axis, `cap_pd2nw_base_pad0v` (pad at 0 V, junction
+reverse-biased by `vdd_val`, minimum C), spans 32.625 fF (`ff_-40c_2.97v`) to
+42.503 fF (`ss_125c_2.97v`) over the returned points — it falls with reverse
+bias at every measured corner, so it is never the binding point. ᵃ Measured for
+`tt`; `fs`/`sf` name the same `diode_typical` library section at the same
+temperature in their request files, so they equal this value by construction,
+not by measurement. Points the fleet did not return are left out, not
+interpolated.
+
+Summed at the operating bias, binding corner `ss_125c_2.97v`, with all three
+terms measured:
+
+| Net | §10.5a metal | nd2ps junction, `cap_base_opv` | pd2nw junction, `cap_pd2nw_base_padopv` | Total | vs. 2 pF budget |
+|---|---|---|---|---|---|
+| `OUTP` | 54.548 fF | 45.030 fF | 64.759 fF | **164.337 fF (0.164 pF)** | **Fits, 1.836 pF headroom (92 %)** |
+| `OUTN` | 36.268 fF | 45.030 fF | 64.759 fF | **146.057 fF (0.146 pF)** | **Fits, 1.854 pF headroom (93 %)** |
+
+The nd2ps term is this record's own reading, not §9.4's carried forward: its
+six nd2ps measurements reproduce `sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md`
+with **zero delta** at every shared corner (`python3 sim/compare_records.py
+esd-diode-clamp-cv 20260819-053140-72b44e8 20261221-071332-d655221`), so the
+fleet run and the two added branches perturb nothing already measured. The
+earlier bound — "about 144.6 fF (`OUTP`) / 126.3 fF (`OUTN`) *if* the pd2nw
+junction equalled the nd2ps one" — is retired: at 0 V junction bias the pd2nw
+junction is 64.76 fF, 1.44× the reverse-biased nd2ps leg at the same geometry
+and corner, so the totals are 164.3 fF / 146.1 fF, 14 % above that bound and
+still ~92 % inside DR-0005's budget. The budget is met with the second leg in
+circuit, not relaxed. A 45/45 re-run supersedes this record when the fleet has
+capacity; until then the 20 unreturned points are the open part of this
+measurement, and none of them can raise the binding figure, which is already
+the maximum over temperature of the slowest diode section at zero junction
+bias.
+
+**Not re-measured: the post-clamp eye.** The companion `sim/cml-driver-eye`
+re-run against this DUT (issue #222's first half) has no record yet, and the
+reason is a property of the netlist rather than of the fleet. With the
+regenerated DUT the transient aborts at the first switching edge after the
+nine-bit run (9.0 UI: 12.16 ns at 742.5 Mbps, 33.37 ns at 270 Mbps) with
+`timestep too small … trouble with node "v.xzb.vvdd_rail#branch"` — on four
+fleet points across two rates and three supplies, and on a local single-corner
+probe. Two controlled single-point probes isolate it: removing the extractor's
+`.GLOBAL vsubs` line changes neither the abort time nor the reported node, so
+the shared substrate return is **not** the cause (its effect on eye metrics
+stays unmeasured until a converged pair exists); adding `.options method=gear`
+converges (job `klt-sim-07b8b3fa5115`, 66 s, 52 of 52 measurements, `swing_c0`
+0.5059 V, `vcm_c0` 3.0467 V). The wrapper's ideal `vvdd_rail` source — the one
+ideal element #210 added inside the instance, feeding `CVDD` and the pd2nw
+cathode star — is the seat: trapezoidal integration rings on an ideal-source /
+capacitor loop, and gear damps it. The fix is not landed here because its
+placement is a scope decision: `method=gear` in the testbench manifest also
+stales the T1 signoff envelope cited from it, and makes any new post-layout
+record non-like-for-like with the five trapezoidal pre-#210 records. Until it
+is landed, every eye record against this assembly
+(`sim/cml-driver-eye/records/20260905-*`) describes the VDD-less DUT, and
+the interconnect-only delta above is the whole of what this section can say
+about the eye.
+
+Artifacts: `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json`;
+junction capacitance `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`
+(raw logs named by `manifests/artifacts/esd-diode-clamp-cv-20261221-071332-d655221.manifest.json`).
 
 ### 10.6. Links (issues #143, #149)
 
