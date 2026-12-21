@@ -2,6 +2,19 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-21
+
+- **PR #249**: Bump Repo Skills 0.24.3 -> 0.24.7
+
+### 2026-10-20
+
+- **PR #247**: refactor: share append-only evidence-record tail across flow drivers
+- **Issue #246** (closed): Dedupe append-only record-write tail across the five flow/*_tmds_encoder.py drivers
+- **PR #244**: refactor: share DUT-translator CLI scaffolding in one helper module
+- **Issue #243** (closed): Dedupe DUT-translator CLI scaffolding shared by gen_cml_driver_core_dut and gen_pad_ring_assembly_dut
+- **PR #240**: refactor: route flow git-provenance helpers through sim.harness.report
+- **Issue #239** (closed): Consolidate duplicate git-provenance helpers: flow/synth_tmds_encoder.py vs sim/harness/report.py
+
 ### 2026-10-17
 
 - **PR #235**: docs(spec): correct transposed fd_io pad pitch/depth via DR-0019
