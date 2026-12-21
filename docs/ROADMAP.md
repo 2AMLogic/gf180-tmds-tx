@@ -44,9 +44,13 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   external character interface) and DR-0019 (pad pitch/depth correction) are
   **Proposed**, not Accepted. `rtl/tmds_tx_lane.v` is functionally verified;
   its timing closure is open.
-- `sim/esd-diode-clamp-cv` measures `diode_nd2ps_06v0` only; the
-  `diode_pd2nw_06v0` leg added by #210 is a bounded estimate in
-  `design/esd-capacitance-budget.md` §10.5a.
+- `sim/esd-diode-clamp-cv` measures both clamp legs. The
+  `diode_pd2nw_06v0` leg added by #210 is recorded at the binding corner
+  (`ss_125c_2.97v`, 64.759 fF) in
+  `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` and carried
+  as a measured value in `design/esd-capacitance-budget.md` §10.5a. That
+  record covers 25 of 45 PVT points (overall `ERROR`, #800), so the
+  full-grid pd2nw C-V is still open under #222.
 
 ## Now
 
