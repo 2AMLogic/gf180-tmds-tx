@@ -34,6 +34,41 @@
       "file": "layout/lvs_reports/tmds_encoder.lvs.json",
       "content_hash": "sha256:8e69f5ea99cfcd4c2aeeeb70b71d29bace462e1e81c26c3404879d7f6eb4a5fa"
     },
+    "5.analog": [
+      {
+        "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
+        "content_hash": "sha256:7db6a2d64d0ebd4fe917e0ba9d87ba3b4d8c4b55f15477c6bff104f566627521",
+        "rows": [
+          "1",
+          "2",
+          "4",
+          "5",
+          "8",
+          "9"
+        ]
+      },
+      {
+        "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+        "content_hash": "sha256:e4f00199e8f623236d7f4f43e9b61b634e6554ed58efaa77e587fa2c359e7f01",
+        "rows": [
+          "6"
+        ]
+      },
+      {
+        "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+        "content_hash": "sha256:da580b6b5f4199b7c0cb7284d103a00a70e80b1cd7abcfa618787ec1d8e03999",
+        "rows": [
+          "6"
+        ]
+      },
+      {
+        "file": "sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json",
+        "content_hash": "sha256:e35bf4c7290eedfd48e1ffb4741467384b178bb249ed18842ca405fbf430d9ee",
+        "rows": [
+          "8"
+        ]
+      }
+    ],
     "5.digital": [
       {
         "file": "flow/tmds_encoder/klt_sta.json",
@@ -41,6 +76,53 @@
       },
       {
         "file": "flow/tmds_encoder/klt_fv_zero_delay.json"
+      }
+    ],
+    "6.analog": [
+      {
+        "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_tt.json",
+        "content_hash": "sha256:f228aaee60137184edbc954d35760c33803f2f396d38dbd7d5b5500ded020da2",
+        "rows": [
+          "1",
+          "2",
+          "9"
+        ]
+      },
+      {
+        "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ff.json",
+        "content_hash": "sha256:1851bcf1ede7d4c3cd7b5550b1a0bea814f3029661840e74b6384595361f4556",
+        "rows": [
+          "1",
+          "2",
+          "9"
+        ]
+      },
+      {
+        "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_ss.json",
+        "content_hash": "sha256:886cfe35b85f566cf4296d79b42267f700669da03fbdc0572bf48aac84929f67",
+        "rows": [
+          "1",
+          "2",
+          "9"
+        ]
+      },
+      {
+        "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_fs.json",
+        "content_hash": "sha256:8855b94c15be32e91ed3335582a896e31124a670c738e9b3ed627bfbe16e8c99",
+        "rows": [
+          "1",
+          "2",
+          "9"
+        ]
+      },
+      {
+        "file": "sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/yield_sf.json",
+        "content_hash": "sha256:3277352f9009dfc0b930879fd38607a6daa4ab8cc662709e5dbf6df15a275d3e",
+        "rows": [
+          "1",
+          "2",
+          "9"
+        ]
       }
     ],
     "6.digital": {
@@ -97,6 +179,60 @@
       {
         "file": "layout/lvs_reports/gf180_tmds_pad_ring_assembly.lvs.json",
         "content_hash": "sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2"
+      }
+    ]
+  },
+  "spec_rows": {
+    "5.analog": [
+      {
+        "id": "1"
+      },
+      {
+        "id": "2"
+      },
+      {
+        "id": "3",
+        "gap": "No end-to-end measurement route: total TMDS output jitter includes the PLL's contribution and the PLL is outside this repository (DR-0017); this block's own contribution is row 4. No open issue in this repository closes this row."
+      },
+      {
+        "id": "4"
+      },
+      {
+        "id": "5",
+        "ratified": false
+      },
+      {
+        "id": "6",
+        "ratified": false
+      },
+      {
+        "id": "7",
+        "gap": "N/A by design, not a missing number (DR-0013 section 3 row 7): the output is current-mode open-drain, intentionally not source-matched, so a transmitter-reference-plane return-loss row grades the wrong physics; no klt sim check exists or is wanted for it. Whether a row no tool can evidence is a gap or a third disposition is an operator question signoff/analog-spec.json records as undecided."
+      },
+      {
+        "id": "8"
+      },
+      {
+        "id": "9"
+      },
+      {
+        "id": "10",
+        "gap": "No graded bench check: the <= 2 pF pad-capacitance budget is a design-document computation (design/esd-capacitance-budget.md) over measured clamp C-V; the VDD-side pd2nw clamp C-V and the assembly's pad geometry are open under #222."
+      },
+      {
+        "id": "11",
+        "gap": "Accepted pre-silicon limitation (DR-0015): the gf180mcu PDK characterizes no ESD failure or breakdown behaviour, so HBM/CDM qualification cannot happen before silicon or a PDK-sourced ESD dataset exists. No open issue in this repository closes this row."
+      }
+    ],
+    "6.analog": [
+      {
+        "id": "1"
+      },
+      {
+        "id": "2"
+      },
+      {
+        "id": "9"
       }
     ]
   }
