@@ -318,6 +318,48 @@ Local and batch grids prepare the option lines and the trace setting once
 per testbench run. Standalone decks and batch bodies use the same option
 rules. A batch dry run prints request JSON and skips body preparation.
 
+### Selecting the integration method: `--solver-method`
+
+Use `--solver-method` to select ngspice's transient integration method for
+every point of a run. For example, to select Gear for the eye bench, run
+
+```bash
+python3 sim/run_corners.py cml-driver-eye --solver-method gear
+```
+
+The flag accepts `trap` and `gear`. The local deck, batch body and envelope
+body each place the selected `.options method=<m>` after the DUT and
+testbench includes. That final card takes precedence even when an included
+netlist sets a different method. A batch dry run reports the selection on
+stderr because the request JSON references the body that carries it.
+
+The need is issue #796: `cml-driver-eye` against the post-clamp assembly
+DUT aborts under the default rule (`timestep too small` at the first
+switching edge), and the one nominal point probed with gear completed. That
+is a workaround for a DUT whose transient aborts, not a settled account of
+why it aborts — the fleet re-run of the grid is what establishes how far the
+workaround carries.
+
+Two selections are refused at manifest load, before any point runs (exit 3):
+
+- **The manifest already names `method`** anywhere in an `options` entry.
+  Choose one source for the selection. When using manifest options, ngspice
+  uses the first valid method assignment on a single card. A later card
+  with a valid assignment supersedes it. Each manifest entry is a separate
+  card, and the included netlists follow those cards.
+- **The bench runs no `tran` analysis.** The flag selects the integrator
+  used for a transient analysis.
+
+The record's **Transient settings** field includes the selected `method=<m>`,
+even on a transient with no bit-rate axis. A method taken from the manifest
+is marked `(manifest options)` in the record. For a matched pre-/post-layout
+comparison, pass the same flag to both runs so the setting takes precedence
+over both DUTs (see “Post-layout re-runs” in `sim/README.md`).
+
+Without the flag nothing renders differently: every deck, batch body and
+envelope body is byte for byte what it was, so a cited schematic envelope
+stays cited while a post-layout run opts in.
+
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
 
