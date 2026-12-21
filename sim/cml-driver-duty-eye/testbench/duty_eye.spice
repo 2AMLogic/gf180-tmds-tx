@@ -13,14 +13,18 @@
 .param tedge_c  = 150p
 
 .param tclk_s   = '2*tbit_s'
-.param tpw_c    = 'tclk_s*(1-duty_pct/100)-tedge_c'
+.param thigh_c  = 'tclk_s*duty_pct/100'
+.param tpw_c    = 'tclk_s-thigh_c-tedge_c'
 
-* PULSE width is the flat part of CLKP's LOW interval. The two half-edges
-* add tedge_c between differential zero crossings.
 vvdd vdd 0 dc {vdd_val}
 vavcc avcc 0 dc {avcc_nom}
-vclkp clkp 0 PULSE({vih_c} {vil_c} {tbit_s} {tedge_c} {tedge_c} {tpw_c} {tclk_s})
-vclkn clkn 0 PULSE({vil_c} {vih_c} {tbit_s} {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+
+* Move the falling edge of CLKP. Keep its rising edge fixed relative to
+* the D1 pattern update at 8 UI, as in the 50% realmux control. Otherwise,
+* at short high duty, D1 can switch while still selected. A PULSE starts
+* high here, so its width excludes one edge time from the LOW interval.
+vclkp clkp 0 PULSE({vih_c} {vil_c} {thigh_c} {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclkn clkn 0 PULSE({vil_c} {vih_c} {thigh_c} {tedge_c} {tedge_c} {tpw_c} {tclk_s})
 vd0p d0p 0 dc {vih_d}
 vd0n d0n 0 dc {vil_d}
 vd1p d1p 0 PWL(0 '{vih_d}' '{8*tbit_s}' '{vih_d}' '{8*tbit_s+tedge_d}' '{vil_d}' '{20*tbit_s}' '{vil_d}' r=0 td=0)
