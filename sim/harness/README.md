@@ -167,8 +167,14 @@ minting a record:
   reference); `derive <ID>` runs `klt yield-samples` and `klt yield` per
   corner and refuses a report that would not grade.
 
-`batch._measurements` (the per-point `--backend batch` path) is not this
-translator; see #406.
+The per-point `--backend batch` path (`batch._measurements`, issue #406)
+goes through the same translator and tagger: each point's request carries
+the three forms for the kind its own analysis selected and the `limits` of
+every `checks` entry, with no `spec_row` tags. A corner that violates a
+limit therefore completes with `klt sim` exit 3 beside a `fail` report;
+`batch.run_point` keeps that point as a graded result (the harness's
+`evaluate_results` turns it into a `fail` record) and treats any other
+nonzero exit as an error. Grid-level spread checks stay with the harness.
 
 ## Staging the client's model inputs (`--stage-models`)
 
