@@ -15,6 +15,13 @@ selected.
 
 ### 2026-12-21
 
+- **PR #877**: docs: correct serializer and final-mux maturity in Chipalooza brief
+- **PR #876**: feat(sim): record the 180-point clock-duty grid and its controls
+- **PR #872**: refactor(lvs): drop the utility-cell pre-filter from gate-level LVS
+- **PR #867**: fix: build the final mux simulation DUT from a PDK-bound extraction
+- **Issue #866** (closed): Brief's maturity claims: serializer and final mux exist, and §4's ESD cross-reference points at §7
+- **Issue #869** (closed): Drop the gate-level LVS utility-cell pre-filter now that klt prunes the reference side
+- **Issue #842** (closed): Use layout-derived poly resistor models for the final mux swing check
 - **PR #833**: docs: correct the proposed 480p clock hookup in the Chipalooza brief
 - **Issue #829** (closed): Correct the PLL hookup in the Chipalooza submission brief
 - **PR #861**: feat(sim): measure both clamp legs across the HBM sizing window
