@@ -604,7 +604,9 @@ def _exec_klt(
 
 
 def _stderr_error_message(stderr: str) -> str | None:
-    """Read ``error.message`` if stderr ends with a standalone klt error envelope."""
+    """Read ``error.code`` and ``error.message`` if stderr ends with a
+    standalone klt error envelope: ``[code] message`` when klt classified the
+    fault with a nonempty string ``code``, else the bare message."""
     stderr = stderr.rstrip()
     if not stderr.endswith("}"):
         return None
@@ -628,6 +630,9 @@ def _stderr_error_message(stderr: str) -> str | None:
         error = obj.get("error")
         message = error.get("message") if isinstance(error, dict) else None
         if isinstance(message, str) and message.strip():
+            code = error.get("code")
+            if isinstance(code, str) and code.strip():
+                return f"[{code.strip()}] {message.strip()}"
             return message.strip()
     return None
 
@@ -636,6 +641,7 @@ def _no_json_message(proc: subprocess.CompletedProcess) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
     exit status and the reason klt gave on stderr -- a JSON error envelope's
     ``error.message`` (where a ``batch backend failed: ...`` fault lands),
+    prefixed ``[error.code]`` when klt classified the fault (issue #807),
     else the last stderr line (where a ``batch_no_capacity`` refusal lands),
     else ``no output`` when klt said nothing."""
     reason = _stderr_error_message(proc.stderr) or (

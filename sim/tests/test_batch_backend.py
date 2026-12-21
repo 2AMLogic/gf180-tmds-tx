@@ -70,6 +70,9 @@ if mode == "jsonerr":
     sys.stderr.write(json.dumps({{"error": {{"message": "retrying subnet lookup"}}}}) + "\\n")
     envelope = {{"schema_version": 1, "error": {{"command": "sim", "message": "{fault}"}}}}
     sys.stderr.write(json.dumps(envelope, indent=2) + "\\n"); sys.exit(1)
+if mode.startswith("jsoncode:"):
+    error = {{"command": "sim", "message": "{fault}", "code": mode.split(":", 1)[1]}}
+    sys.stderr.write(json.dumps({{"schema_version": 1, "error": error}}, indent=2) + "\\n"); sys.exit(1)
 names = [m["name"] for m in json.load(open(req_path))["measurements"]]
 def corner(status="pass", drop=()):
     return {{"corner_id": cid, "status": status, "runtime_s": 1.5, "diagnostics": [],
@@ -467,6 +470,21 @@ class BatchBackendTests(unittest.TestCase):
         self.assertEqual(results[1].message, f"klt sim exit 1, no JSON report: {BATCH_FAULT}")
         log = (self.tmp / "logs" / "tt_27c_3.30v.log").read_text()
         self.assertIn(f'"message": "{BATCH_FAULT}"\n  }}\n}}\n', log)
+
+    def test_a_json_error_envelope_code_is_recorded_before_its_message(self):
+        """The same fault text under two of klt's batch classifications: the
+        code klt computed is the one thing separating the two records (issue
+        #807)."""
+        self.set_modes({"tt_-40c_3.30v": "jsoncode:batch_no_capacity",
+                        "tt_27c_3.30v": "jsoncode:batch_submit_failed"})
+        results = self.grid()
+        self.assertEqual([r.status for r in results], ["error", "error", "ok"])
+        self.assertEqual([r.message for r in results[:2]], [
+            f"klt sim exit 1, no JSON report: [{code}] {BATCH_FAULT}"
+            for code in ("batch_no_capacity", "batch_submit_failed")
+        ])
+        log = (self.tmp / "logs" / "tt_27c_3.30v.log").read_text()
+        self.assertIn(f'"code": "batch_submit_failed"\n  }}\n}}\n', log)
 
     def test_assemble_rejects_missing_duplicate_unexpected(self):
         ok = [batch_mod._failed(p, "error", "x") for p in self.points]
@@ -2368,6 +2386,46 @@ class SubmitRequestTests(unittest.TestCase):
                     str(caught.exception), f"klt sim exit 1, no JSON report: {BATCH_FAULT}"
                 )
                 self.assertIsInstance(caught.exception.__cause__, ValueError)
+
+    def test_no_json_report_names_the_json_error_envelopes_code_and_message(self):
+        # klt classifies a fault in ``error.code`` beside the prose, and the
+        # record carries both: a capacity refusal and a provisioning failure
+        # stay tellable apart by code alone (issue #807).
+        for code, recorded in (
+            ("batch_submit_failed", "batch_submit_failed"),
+            ("batch_no_capacity", "batch_no_capacity"),
+            ("  batch_submit_failed  ", "batch_submit_failed"),
+        ):
+            for prefix in ("", 'INFO submitting job\nINFO {"attempt": 1}\n'):
+                with self.subTest(code=code, prefix=prefix):
+                    error = {"command": "sim", "message": BATCH_FAULT, "code": code}
+                    envelope = json.dumps({"schema_version": 1, "error": error}, indent=2)
+                    proc = subprocess.CompletedProcess(
+                        self.cmd, 1, stdout="", stderr=prefix + envelope + "\n"
+                    )
+                    with self.assertRaises(batch_mod.BatchError) as caught:
+                        self.submit(proc)
+                    self.assertEqual(
+                        str(caught.exception),
+                        f"klt sim exit 1, no JSON report: [{recorded}] {BATCH_FAULT}",
+                    )
+                    self.assertIsInstance(caught.exception.__cause__, ValueError)
+
+    def test_a_blank_or_non_string_code_keeps_the_message_only_diagnosis(self):
+        # Only a nonempty string ``error.code`` is a classification; anything
+        # else records exactly what an envelope without a code records.
+        for code in (..., "", "   ", 5, None):
+            with self.subTest(code=code):
+                error = {"command": "sim", "message": BATCH_FAULT}
+                if code is not ...:
+                    error["code"] = code
+                envelope = json.dumps({"schema_version": 1, "error": error}, indent=2)
+                proc = subprocess.CompletedProcess(self.cmd, 1, stdout="", stderr=envelope + "\n")
+                with self.assertRaises(batch_mod.BatchError) as caught:
+                    self.submit(proc)
+                self.assertEqual(
+                    str(caught.exception), f"klt sim exit 1, no JSON report: {BATCH_FAULT}"
+                )
 
     def test_stderr_json_without_an_error_message_keeps_the_last_line_diagnosis(self):
         for stderr, expected in (
