@@ -51,6 +51,7 @@ from pathlib import Path
 
 from .batch import CAPACITY_WAIT_S, BatchError, corner_values
 from .corners import CORNERS, PvtPoint, build_grid, resolve_corners, supply_points
+from .pdk import GF180_NGSPICE_INIT as NGSPICE_INIT
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
 from .testbench import Testbench
@@ -63,18 +64,6 @@ MODELS_LIB = "libs.tech/ngspice/sm141064.ngspice"
 #: as a request field rather than a body ``.include``, so the body names no
 #: absolute PDK path.
 MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
-
-#: The PDK's ngspice models bin on per-finger width (W/NF): the driver's
-#: W=128u nf=64 devices (2 u/finger) only resolve a model bin when ngspice's
-#: ``wnflag`` is 1. A distro build sets it via ``ngbehavior=hsa``; the batch
-#: fleet's ngspice reads no ambient init, and a request without it aborts
-#: every corner with ``could not find a valid modelname`` (measured
-#: 2026-11-24 on the fleet: the same two-unit request fails without
-#: ``options.ngspice_init`` and passes with it). ``options.ngspice_init``
-#: REPLACES any ``$HOME/.spiceinit``, so the lines must be complete;
-#: ``num_threads=1`` pins the single-threaded determinism this repo's host
-#: init files pin. The same lines ``sim/pex/gen_requests.py`` declares.
-NGSPICE_INIT = ("set wnflag=1", "set num_threads=1")
 
 #: Per-unit wall-clock budget. The fleet's whole-job ceiling is 3600 s and a
 #: job's conservative bound is ``options.timeout_s`` x units + 120 s, so 60 s
