@@ -44,9 +44,9 @@ not more memory).
 
 A fourth adaptation, added for issue #305: both this module's
 ``compose_deck`` and ``batch.compose_body`` render their ``.options`` block
-from one shared ``_option_lines``, which appends ``.options noinit`` so
+from one shared ``_prepare_options``, which appends ``.options noinit`` so
 ngspice stops printing its operating-point node table into every log. See
-``_option_lines`` for what that removes (one block, nothing else), what it
+``_prepare_options`` for what that removes (one block, nothing else), what it
 provably does not change (every ``m_*`` line the records quote), and the two
 manifest escape hatches.
 
@@ -57,6 +57,25 @@ lever, and it carries no measurement anyway. See
 ``filter_progress_trace`` for what is dropped and what provably is not
 (every other byte survives unchanged), the two raw-ngspice-text write sites
 it is applied at, and the manifest escape hatch that keeps the trace.
+
+A sixth adaptation, added for issue #415: ``run_grid`` seeds the grid work
+directory's ``.spiceinit`` from ``pdk.GF180_NGSPICE_INIT`` before any point
+launches, so the local backend binds gf180mcu MOS model bins by width per
+finger without depending on a host ``~/.spiceinit`` -- the same startup the
+batch and PEX request builders already ship as ``options.ngspice_init``.
+See ``_ensure_local_startup`` for why the file must exist before ngspice
+opens the deck (and why the deck's own ``.control`` block is too late).
+
+A seventh adaptation, added for issue #710: both ``run_grid`` backends read
+and hash the DUT once per nonempty grid and hand every point the provenance
+comment and include rendered from that read (``_prepare_dut``), as they
+already hand it the option lines and the PDK version. The grid used to read
+and hash the same DUT file for every point -- 90 reads of a post-layout
+extracted DUT for the 90-point eye grid. Standalone decks, bodies and points
+still render their own. The simulators open the included file by path, so
+every result carries the digest its deck cited (``PointResult.dut_sha256``)
+and a publication refuses to record when the DUT no longer hashes to it
+(``report.dut_digest_drift``).
 """
 
 from __future__ import annotations
@@ -65,12 +84,13 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .corners import PvtPoint
-from .pdk import Pdk
+from .pdk import GF180_NGSPICE_INIT, Pdk
 from .testbench import Testbench
 
 NGSPICE = "ngspice"
@@ -209,10 +229,17 @@ def _normalized_option(option: str) -> str:
     return "".join(str(option).split()).lower()
 
 
-def _option_lines(tb: Testbench) -> list[str]:
-    """The ``.options`` block a deck for this testbench carries: the
-    testbench's own declared options, the tolerances its ``transient`` block
-    declares, and ``.options noinit``.
+@dataclass(frozen=True)
+class PreparedOptions:
+    """Netlist directives and the local log policy shared by all grid points."""
+
+    lines: tuple[str, ...]
+    keep_progress_trace: bool
+
+
+def _prepare_options(tb: Testbench) -> PreparedOptions:
+    """Render the testbench's options and transient tolerances and select
+    whether the local log keeps the solver progress trace.
 
     Shared by ``compose_deck`` (local backend) and ``batch.compose_body``
     (batch backend) so the two netlist-assembly paths cannot drift apart on
@@ -244,39 +271,74 @@ def _option_lines(tb: Testbench) -> list[str]:
       as ``KEEP_OP_POINT_TABLE_OPTION``: there is no ngspice directive to
       word. See ``KEEP_PROGRESS_TRACE_OPTION``.
     """
-    declared = [
-        option
-        for option in tb.options
-        if _normalized_option(option)
-        not in (KEEP_OP_POINT_TABLE_OPTION, KEEP_PROGRESS_TRACE_OPTION)
-    ]
-    keep_op_point_table = any(
-        _normalized_option(option) == KEEP_OP_POINT_TABLE_OPTION
-        for option in tb.options
-    )
-
-    lines = [f".options {option}" for option in declared]
+    lines: list[str] = []
+    keep_op_point_table = False
+    keep_progress_trace = False
+    already_worded = False
+    for option in tb.options:
+        normalized = _normalized_option(option)
+        if normalized == KEEP_OP_POINT_TABLE_OPTION:
+            keep_op_point_table = True
+            continue
+        if normalized == KEEP_PROGRESS_TRACE_OPTION:
+            keep_progress_trace = True
+            continue
+        lines.append(f".options {option}")
+        if NOINIT_OPTION in normalized:
+            already_worded = True
     for key in ("reltol", "abstol", "vntol"):
         if key in tb.transient:
             lines.append(f".options {key}={tb.transient[key]!r}")
-    already_worded = any(
-        NOINIT_OPTION in _normalized_option(option) for option in declared
-    )
     if not keep_op_point_table and not already_worded:
         lines.append(f".options {NOINIT_OPTION}")
-    return lines
+    return PreparedOptions(tuple(lines), keep_progress_trace)
+
+
+@dataclass(frozen=True)
+class PreparedDut:
+    """The DUT provenance comment and include every point of a grid shares,
+    with the digest they cite: ``lines`` is what the composers emit above the
+    testbench include and ``sha256`` the digest the comment names -- both
+    empty (``()`` and ``""``) for a testbench with no DUT. Frozen and made
+    of a tuple: the workers that share one preparation cannot mutate it."""
+
+    lines: tuple[str, ...]
+    sha256: str
+
+
+def _prepare_dut(tb: Testbench) -> PreparedDut:
+    """Read and hash the DUT once and render its comment and include from
+    that digest.
+
+    ``run_grid`` (both backends) calls this once per nonempty grid, before
+    any point's worker starts, and shares the result across its points
+    (issue #710), the way it shares the option lines and the PDK version.
+    Nothing caches it beyond the grid, so a later grid reads the current
+    DUT again. ``sha256`` is the digest the simulators are expected to have
+    opened: they read the included file by path, so a publication compares
+    it with its own capture of the DUT (``report.dut_digest_drift``).
+    """
+    if tb.dut is None:
+        return PreparedDut((), "")
+    digest = tb.dut_sha256
+    return PreparedDut(
+        (
+            f"* provenance: {tb.dut_provenance_class}  sha256 {digest}",
+            f'.include "{tb.dut}"',
+        ),
+        digest,
+    )
 
 
 def _dut_lines(tb: Testbench) -> list[str]:
     """The DUT provenance comment and include -- empty when there is no DUT
     (a testbench that instantiates its devices inline).
+
+    The standalone rendering ``compose_deck`` and ``batch.compose_body``
+    fall back to when they are handed no preparation; a grid's points take
+    the lines ``_prepare_dut`` rendered once for them instead.
     """
-    if tb.dut is None:
-        return []
-    return [
-        f"* provenance: {tb.dut_provenance_class}  sha256 {tb.dut_sha256}",
-        f'.include "{tb.dut}"',
-    ]
+    return list(_prepare_dut(tb).lines)
 
 
 def _testbench_include_lines(tb: Testbench) -> list[str]:
@@ -315,16 +377,6 @@ _REFERENCE_VALUE_LINE_RE = re.compile(
 )
 
 
-def _wants_progress_trace(tb: Testbench) -> bool:
-    """Whether this testbench's manifest asked for the ngspice trace back --
-    the ``KEEP_PROGRESS_TRACE_OPTION`` spelling in its ``options`` list,
-    compared whitespace- and case-insensitively like every manifest option."""
-    return any(
-        _normalized_option(option) == KEEP_PROGRESS_TRACE_OPTION
-        for option in tb.options
-    )
-
-
 def filter_progress_trace(text: str, *, keep: bool = False) -> str:
     """Drop ngspice's `` Reference value :  <float>`` solver progress lines.
 
@@ -332,7 +384,7 @@ def filter_progress_trace(text: str, *, keep: bool = False) -> str:
     noinit`` touches only the operating-point node table (issue #305/#317,
     verified on ngspice-47) -- so the write path is the only lever. Applied
     at write time, after everything that *reads* the output has seen it:
-    ``parse_measurements``, the exit-status handling and the ngspice-error
+    the measurement read, the exit-status handling and the ngspice-error
     extraction in ``run_point`` all still see the unfiltered text, and no
     ``m_*`` line can match the anchored pattern anyway.
 
@@ -343,7 +395,7 @@ def filter_progress_trace(text: str, *, keep: bool = False) -> str:
 
     ``keep=True`` returns the text verbatim: the escape hatch for a debug
     bench that wants the trace back, driven by the manifest ``options``
-    entry ``KEEP_PROGRESS_TRACE_OPTION`` (see ``_option_lines``, which
+    entry ``KEEP_PROGRESS_TRACE_OPTION`` (see ``_prepare_options``, which
     consumes it the way it consumes ``KEEP_OP_POINT_TABLE_OPTION``).
 
     Degenerate inputs pass through as themselves. Empty text in, empty text
@@ -359,16 +411,81 @@ def filter_progress_trace(text: str, *, keep: bool = False) -> str:
     return _REFERENCE_VALUE_LINE_RE.sub("", text)
 
 
-def compose_deck(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
+@dataclass(frozen=True)
+class ControlCommands:
+    """The ``.control`` commands that depend on the loaded testbench alone,
+    prepared once per grid and handed read-only to every point's deck:
+    ``save`` names the vectors ``tb.measure`` reads (empty when it references
+    none) and ``measure`` is every measurement declaration followed by every
+    ``print`` it needs. The analysis lines that sit between the two sections
+    are selected per point, by its rate, and stay in :func:`compose_deck`.
+    """
+
+    save: tuple[str, ...]
+    measure: tuple[str, ...]
+
+
+def _control_commands(tb: Testbench) -> ControlCommands:
+    """Prepare the testbench-only ``.control`` sections of a deck.
+
+    The save line and the measurement commands are the same for every point
+    of a grid, so :func:`run_grid` calls this once and shares the result
+    across its points (issue #656); :func:`compose_deck` calls it itself for
+    a standalone deck. Tuples throughout: the workers that share one
+    preparation cannot mutate it.
+    """
+    save_targets = _measure_vector_refs(tb)
+    measure: list[str] = []
+    # One pass classifies each entry: a raw `meas` prints its own result, a
+    # `let` needs a `print`, collected here and emitted once every
+    # declaration is in place (issue #609).
+    print_lines: list[str] = []
+    for name, expr in tb.measure.items():
+        if _is_raw_meas_expr(expr):
+            # A raw ngspice `meas` fragment (threshold-crossing measurements
+            # -- rise/fall time -- that a `let` vector expression cannot
+            # express). `meas` prints "m_<name> = <value> ..." itself, so no
+            # separate `print` line is collected for it.
+            measure.append(f"  meas tran m_{name} {expr}")
+        else:
+            measure.append(f"  let m_{name} = {expr}")
+            print_lines.append(f"  print m_{name}")
+    measure += print_lines
+    return ControlCommands(
+        save=("  save " + " ".join(save_targets),) if save_targets else (),
+        measure=tuple(measure),
+    )
+
+
+def compose_deck(
+    tb: Testbench,
+    pdk: Pdk,
+    point: PvtPoint,
+    commands: ControlCommands | None = None,
+    pdk_version: str | None = None,
+    options: PreparedOptions | None = None,
+    dut: PreparedDut | None = None,
+) -> str:
     """Build the complete, self-contained ngspice deck for one PVT point.
 
     The directives this shares with the batch backend's ``compose_body`` come
     from the helpers above, not from a second copy -- see their comment.
+
+    A standalone deck derives its control commands, options and DUT lines
+    from the testbench and reads the current PDK version for its annotation.
+    Grid callers supply all four values.
     """
+    if commands is None:
+        commands = _control_commands(tb)
+    if options is None:
+        options = _prepare_options(tb)
+    dut_lines = _dut_lines(tb) if dut is None else dut.lines
+    if pdk_version is None:
+        pdk_version = pdk.version
     lines: list[str] = [
         f"* {tb.name} @ {point.corner_id} -- GENERATED by sim/harness, do not edit",
         f"* corner={point.corner.name} ({point.corner.description})",
-        f"* temp={point.temp_c} C  vdd={point.vdd} V  rate={_rate_note(point)}  pdk={pdk.variant}@{pdk.version}",
+        f"* temp={point.temp_c} C  vdd={point.vdd} V  rate={_rate_note(point)}  pdk={pdk.variant}@{pdk_version}",
         "",
         "* ---- PVT parameters -------------------------------------------------",
     ]
@@ -386,9 +503,8 @@ def compose_deck(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
         "",
         f".temp {point.temp_c!r}",
     ]
-    lines += _option_lines(tb)
+    lines += options.lines
 
-    dut_lines = _dut_lines(tb)
     if dut_lines:
         lines += [
             "",
@@ -408,22 +524,12 @@ def compose_deck(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
         "set numdgt=10",
         "set noaskquit",
     ]
-    save_targets = _measure_vector_refs(tb)
-    if save_targets:
-        lines.append("  save " + " ".join(save_targets))
-    lines += [f"  {analysis}" for analysis in tb.analyses]
-    for name, expr in tb.measure.items():
-        if _is_raw_meas_expr(expr):
-            # A raw ngspice `meas` fragment (threshold-crossing measurements
-            # -- rise/fall time -- that a `let` vector expression cannot
-            # express). `meas` prints "m_<name> = <value> ..." itself, so no
-            # separate `print` line is emitted for it below.
-            lines.append(f"  meas tran m_{name} {expr}")
-        else:
-            lines.append(f"  let m_{name} = {expr}")
-    for name, expr in tb.measure.items():
-        if not _is_raw_meas_expr(expr):
-            lines.append(f"  print m_{name}")
+    lines += commands.save
+    # Per-rate transient windows (issue #405): a bench may map individual
+    # rates to their own 'tran' line; unmapped rates and DC benches run the
+    # default `analyses` list unchanged.
+    lines += [f"  {analysis}" for analysis in tb.analyses_for_rate(point.rate_mbps)]
+    lines += commands.measure
     lines += [".endc", ".end", ""]
     return "\n".join(lines)
 
@@ -457,6 +563,15 @@ class PointResult:
     # ran the submitted model closure, False = it ran its own image PDK, None =
     # unknown (receipt omits it). Always None for a local run.
     models_staged: bool | None = None
+    # The DUT digest this point's deck (local) or body (batch) cited in its
+    # provenance comment -- "" for a testbench with no DUT. Both ``run_point``
+    # backends stamp it from the DUT preparation their grid shared (issue
+    # #710), and a publication compares it with its own capture of the DUT
+    # (``report.dut_digest_drift``): the simulators open the included file
+    # by path, so a digest that no longer matches names a run whose decks
+    # do not describe the bytes that were simulated. Not written into the
+    # record -- the testbench provenance carries the DUT digest once.
+    dut_sha256: str = ""
 
     def as_dict(self) -> dict:
         record = self.point.as_dict()
@@ -480,9 +595,11 @@ class PointResult:
         return record
 
 
-def parse_measurements(text: str) -> dict[str, float]:
+def _measurements_from_lines(lines: Iterable[str]) -> dict[str, float]:
+    """The ``m_*`` values in an ngspice transcript already split into lines
+    (``str.splitlines``), for readers that share one split of a transcript."""
     found: dict[str, float] = {}
-    for line in text.splitlines():
+    for line in lines:
         match = _MEAS_RE.match(line)
         if match:
             try:
@@ -492,6 +609,10 @@ def parse_measurements(text: str) -> dict[str, float]:
     return found
 
 
+def parse_measurements(text: str) -> dict[str, float]:
+    return _measurements_from_lines(text.splitlines())
+
+
 def run_point(
     tb: Testbench,
     pdk: Pdk,
@@ -499,6 +620,10 @@ def run_point(
     workdir: Path,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     log_dir: Path | None = None,
+    commands: ControlCommands | None = None,
+    pdk_version: str | None = None,
+    options: PreparedOptions | None = None,
+    dut: PreparedDut | None = None,
 ) -> PointResult:
     """Simulate one PVT point. Never raises for simulation failure.
 
@@ -513,13 +638,23 @@ def run_point(
     (see ``filter_progress_trace``; a manifest ``options`` entry
     ``"reftrace=1"`` keeps it) -- the deck's measurements, exit status and
     error extraction are all taken from the unfiltered text.
+
+    Grid callers supply the control commands, options, PDK version and DUT
+    lines. A standalone point prepares its own. The result's ``dut_sha256``
+    is the digest the deck cited, whatever the point's outcome.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     log_dir = workdir if log_dir is None else log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     deck_path = workdir / f"{point.corner_id}.spice"
     log_path = log_dir / f"{point.corner_id}.log"
-    deck_path.write_text(compose_deck(tb, pdk, point))
+    if options is None:
+        options = _prepare_options(tb)
+    if dut is None:
+        dut = _prepare_dut(tb)
+    deck_path.write_text(
+        compose_deck(tb, pdk, point, commands, pdk_version, options=options, dut=dut)
+    )
 
     started = time.monotonic()
     try:
@@ -545,39 +680,80 @@ def run_point(
             deck=deck_path.name,
             log=log_path.name,
             message=f"ngspice timed out after {timeout_s}s",
+            dut_sha256=dut.sha256,
         )
     elapsed = time.monotonic() - started
-    log_path.write_text(
-        filter_progress_trace(output, keep=_wants_progress_trace(tb))
-    )
+    log_path.write_text(filter_progress_trace(output, keep=options.keep_progress_trace))
 
-    measurements = parse_measurements(output)
+    lines = output.splitlines()
+    measurements = _measurements_from_lines(lines)
     missing = [name for name in tb.measure if name not in measurements]
-
+    message = ""
     if missing:
-        errors = "; ".join(_ERROR_RE.findall(output)[:3])
         first_error = next(
-            (line.strip() for line in output.splitlines() if _ERROR_RE.match(line)), ""
+            (line.strip() for line in lines if _ERROR_RE.match(line)), ""
         )
-        return PointResult(
-            point=point,
-            status="failed",
-            measurements=measurements,
-            missing=missing,
-            seconds=elapsed,
-            deck=deck_path.name,
-            log=log_path.name,
-            message=first_error or errors or f"ngspice exit {returncode}, no measurements parsed",
-        )
+        message = first_error or f"ngspice exit {returncode}, no measurements parsed"
 
     return PointResult(
         point=point,
-        status="ok",
+        status="failed" if missing else "ok",
         measurements=measurements,
+        missing=missing,
         seconds=elapsed,
         deck=deck_path.name,
         log=log_path.name,
+        message=message,
+        dut_sha256=dut.sha256,
     )
+
+
+def _ensure_local_startup(workdir: Path) -> None:
+    """Create the local grid's scratch directory and seed its ``.spiceinit``.
+
+    ngspice reads interactive ``set`` commands from a ``.spiceinit`` in the
+    working directory *before* it opens the deck, and gf180mcu's MOS models
+    need ``wnflag`` set that early: the same setting as the first command of
+    the deck's ``.control`` block is too late -- model binding has already
+    failed by then (issue #415, measured on ngspice-47: 0/31 measurements
+    with no startup file, 0/31 with the setting in ``.control``, 31/31 with
+    the working directory's ``.spiceinit``). Writing the host-independent
+    startup file here is what makes ``--backend local`` run on a host with
+    no ``~/.spiceinit``. Called once per grid, before any point launches,
+    so serial and parallel workers alike inherit a complete file and no
+    concurrent child ever truncates it.
+    """
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / ".spiceinit").write_text("\n".join(GF180_NGSPICE_INIT) + "\n")
+
+
+def _run_grid_points(
+    points: list[PvtPoint],
+    run_one: Callable[[PvtPoint], PointResult],
+    *,
+    jobs: int = 1,
+    on_result: Callable[[PointResult], object] | None = None,
+) -> list[PointResult]:
+    """Run ``run_one`` for every point; results come back in input order.
+
+    Shared by :func:`run_grid` and ``batch.run_grid``. Each point is
+    accounted for once, by its worker's return: serial points (``jobs <= 1``)
+    through a list comprehension, parallel points through ``pool.map``,
+    which yields in input order. ``on_result`` fires inside the worker that
+    finished the point, so with ``jobs > 1`` progress appears in completion
+    order (a later point that finishes first is reported at once) while the
+    returned list stays in grid order.
+    """
+    def _one(point: PvtPoint) -> PointResult:
+        result = run_one(point)
+        if on_result is not None:
+            on_result(result)
+        return result
+
+    if jobs <= 1:
+        return [_one(p) for p in points]
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(_one, points))
 
 
 def run_grid(
@@ -590,22 +766,26 @@ def run_grid(
     on_result=None,
     log_dir: Path | None = None,
 ) -> list[PointResult]:
-    """Run every PVT point; results come back in grid order regardless of jobs."""
-    results: list[PointResult | None] = [None] * len(points)
+    """Run every PVT point; results come back in grid order regardless of jobs.
 
-    def _one(index_point):
-        index, point = index_point
-        result = run_point(tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir)
-        results[index] = result
-        if on_result is not None:
-            on_result(result)
-        return result
-
-    if jobs <= 1:
-        for item in enumerate(points):
-            _one(item)
-    else:
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            list(pool.map(_one, enumerate(points)))
-
-    return [r for r in results if r is not None]
+    Seeds the local work directory's ``.spiceinit`` before any point
+    launches, then delegates ordered worker collection and per-worker
+    ``on_result`` delivery to :func:`_run_grid_points`. Each point shares
+    the grid's prepared control commands, option lines, trace setting, PDK
+    version and DUT lines -- the DUT is read and hashed once here, before
+    any worker starts (issue #710).
+    """
+    _ensure_local_startup(workdir)
+    commands = _control_commands(tb) if points else None
+    options = _prepare_options(tb) if points else None
+    dut = _prepare_dut(tb) if points else None
+    pdk_version = pdk.version if points else None
+    return _run_grid_points(
+        points,
+        lambda point: run_point(
+            tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir,
+            commands=commands, pdk_version=pdk_version, options=options, dut=dut,
+        ),
+        jobs=jobs,
+        on_result=on_result,
+    )

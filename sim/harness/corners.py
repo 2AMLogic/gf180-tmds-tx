@@ -49,7 +49,13 @@ grammar is unchanged from the source harness in that case.
 from __future__ import annotations
 
 import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cached_property
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .testbench import Testbench
 
 # Default PVT axes. CLAUDE.md mandates these on every recorded result.
 DEFAULT_TEMPERATURES_C: tuple[float, ...] = (-40.0, 27.0, 125.0)
@@ -182,6 +188,21 @@ def supply_points(
     ]
 
 
+def format_corner_id(process: str, temp_c: float, vdd: float) -> str:
+    """The rateless ``<process>_<temp>c_<supply>v`` corner id from
+    ``sim/README.md``: ``("tt", 27.0, 3.3)`` -> ``tt_27c_3.30v``.
+
+    The one rule for these three fields: every writer of a corner id over a
+    numeric supply rail calls it, so the temperature and supply fields
+    cannot drift between writers. ``process`` is the id's whole process
+    field, underscore-separated tokens included. ``PvtPoint.corner_id``
+    builds on it and appends the optional ``<rate>`` field; the Monte Carlo
+    mapper (``sim/cml-driver-mismatch/run_mc.py``) calls it directly with
+    the sample label already inside ``process`` (``tt_mc001``).
+    """
+    return f"{process}_{temp_c:g}c_{vdd:.2f}v"
+
+
 def _format_rate_token(rate_mbps: float) -> str:
     """``742.5`` -> ``742p5mbps``, ``270.0`` -> ``270mbps``.
 
@@ -203,7 +224,7 @@ class PvtPoint:
     vdd: float
     rate_mbps: float | None = None
 
-    @property
+    @cached_property
     def corner_id(self) -> str:
         """The ``<process>_<temp>c_<supply>v[_<rate>mbps]`` id from
         ``sim/README.md``.
@@ -219,8 +240,15 @@ class PvtPoint:
         rate axis). The trailing ``<rate>`` field is present only when
         ``rate_mbps`` is set -- omitting it for every non-transient testbench
         keeps this identical to the un-adapted gf180-bandgap grammar.
+
+        A point and its :class:`Corner` are frozen, so the id cannot change
+        over the point's lifetime: the string is formatted once on first
+        access and reused by every later consumer of the same point (the
+        runner's deck and log names, the batch backend's file and request
+        names, the report's checks and Markdown). A replacement point
+        (:func:`dataclasses.replace`) is a new instance and formats its own.
         """
-        base = f"{self.corner.name}_{self.temp_c:g}c_{self.vdd:.2f}v"
+        base = format_corner_id(self.corner.name, self.temp_c, self.vdd)
         if self.rate_mbps is None:
             return base
         return f"{base}_{_format_rate_token(self.rate_mbps)}"
@@ -271,3 +299,66 @@ def build_grid(
         )
     ]
     return points
+
+
+@dataclass(frozen=True)
+class ResolvedGrid:
+    """Resolved manifest-plus-override PVT (x rate) axes and ordered points."""
+
+    corners: tuple[Corner, ...]
+    temperatures_c: tuple[float, ...]
+    nominal_supply_v: float
+    supply_tolerance: float
+    supplies: tuple[float, ...]
+    rates_mbps: tuple[float, ...] | None
+    points: tuple[PvtPoint, ...]
+
+
+def resolve_grid(
+    tb: Testbench,
+    *,
+    corners: Sequence[str] | None = None,
+    corner_set: str | None = None,
+    temperatures_c: Sequence[float] | None = None,
+    nominal_supply_v: float | None = None,
+    supply_tolerance: float | None = None,
+    rates_mbps: Sequence[float] | None = None,
+) -> ResolvedGrid:
+    """Resolve a testbench manifest's PVT (x rate) axes with optional overrides.
+
+    Shared by ``cli.run`` and ``spot_campaign.default_grid`` so both runners
+    interpret manifest defaults identically and build the same stable Cartesian
+    grid via :func:`build_grid`.
+    """
+    corner_names = (
+        list(corners)
+        if corners
+        else ([corner_set] if corner_set else list(tb.corners))
+    )
+    resolved_corners = resolve_corners(corner_names)
+    resolved_temps = [
+        float(t)
+        for t in (tb.temperatures_c if temperatures_c is None else temperatures_c)
+    ]
+    nominal = float(
+        tb.nominal_supply_v if nominal_supply_v is None else nominal_supply_v
+    )
+    tolerance = float(
+        tb.supply_tolerance if supply_tolerance is None else supply_tolerance
+    )
+    supplies = supply_points(nominal, tolerance)
+    resolved_rates: list[float] | None
+    if rates_mbps is not None:
+        resolved_rates = [float(r) for r in rates_mbps]
+    else:
+        resolved_rates = [float(r) for r in tb.rates_mbps] or None
+    points = build_grid(resolved_corners, resolved_temps, supplies, resolved_rates)
+    return ResolvedGrid(
+        corners=tuple(resolved_corners),
+        temperatures_c=tuple(resolved_temps),
+        nominal_supply_v=nominal,
+        supply_tolerance=tolerance,
+        supplies=tuple(supplies),
+        rates_mbps=(None if resolved_rates is None else tuple(resolved_rates)),
+        points=tuple(points),
+    )

@@ -27,7 +27,7 @@ the bench's records:
 - **Limits.** Every ``checks`` entry's ``min``/``max`` becomes its
   measurement's ``limits``. The grid-level spread checks have no per-corner
   meaning, so ``klt sim`` cannot grade them; :func:`grid_problems` re-applies
-  the harness's own ``evaluate_checks`` to the collected report instead.
+  the harness's own ``evaluate_results`` to the collected report instead.
 - **Row tags.** ``spec_rows`` maps measurement names to spec row ids; each
   is emitted as that measurement's ``spec_row``.
 - **Fleet-safe init.** ``options.ngspice_init`` selects the per-finger width
@@ -51,8 +51,8 @@ from pathlib import Path
 
 from .batch import CAPACITY_WAIT_S, BatchError
 from .corners import CORNERS, PvtPoint, build_grid, resolve_corners, supply_points
-from .report import evaluate_checks, summarize
-from .runner import PointResult, _is_raw_meas_expr, _option_lines, _param_lines
+from .report import evaluate_results
+from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
 from .testbench import Testbench
 
 #: DR-0010 pins the PDK variant for this block; a committed request must not
@@ -220,9 +220,15 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
         {"name": name, "spice": f".meas {kind} {name} {raw[name]}"} for name in raw
     ]
 
+    # Each non-raw measurement's m_ references, parsed once: PARAM
+    # selection, the unreadable-result check and the topological pass all
+    # read this one map rather than re-scanning the formula.
+    dep_map: dict[str, set[str]] = {
+        name: measurement_refs(expr) for name, expr in exprs.items()
+    }
+
     param_form: dict[str, str] = {}
-    for name, expr in exprs.items():
-        deps = measurement_refs(expr)
+    for name, deps in dep_map.items():
         unknown = deps - raw.keys() - exprs.keys()
         if unknown:
             raise EnvelopeError(
@@ -230,7 +236,7 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw.keys():
-            param_form[name] = rewrite_expr(expr, node_rewrites)
+            param_form[name] = rewrite_expr(exprs[name], node_rewrites)
     for name, rewritten in param_form.items():
         entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
         del exprs[name]
@@ -241,7 +247,7 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
     # fixture finding), so a dependency reaching either cannot be expressed
     # in either klt sim form.
     for name in exprs:
-        deps = measurement_refs(exprs[name])
+        deps = dep_map[name]
         unreadable = sorted((deps & raw.keys()) | (deps & param_form.keys()))
         if unreadable:
             raise EnvelopeError(
@@ -253,21 +259,26 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
             )
 
     # Topological order over remaining exprs (deps on other exprs), stable:
-    # declared order wherever it already satisfies the dependencies.
+    # declared order wherever it already satisfies the dependencies. The
+    # two checks above leave every reference of a name still in exprs
+    # pointing at another name still in exprs, so the parsed references
+    # are the dependency set as they stand.
     ordered: list[str] = []
-    remaining = list(exprs)
-    while remaining:
-        progressed = False
-        for name in list(remaining):
-            deps = measurement_refs(exprs[name]) & exprs.keys()
-            if deps <= set(ordered):
+    emitted: set[str] = set()
+    deferred = list(exprs)
+    while deferred:
+        waiting: list[str] = []
+        for name in deferred:
+            if dep_map[name] <= emitted:
                 ordered.append(name)
-                remaining.remove(name)
-                progressed = True
-        if not progressed:
+                emitted.add(name)
+            else:
+                waiting.append(name)
+        if len(waiting) == len(deferred):
             raise EnvelopeError(
-                f"{tb.name}: cyclic measurement dependencies among {remaining}"
+                f"{tb.name}: cyclic measurement dependencies among {waiting}"
             )
+        deferred = waiting
     for name in ordered:
         entries.append({"name": name, "expr": rewrite_expr(exprs[name], node_rewrites)})
 
@@ -438,7 +449,7 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
     lines += _param_lines(tb, nominal)
-    lines += _option_lines(tb)
+    lines += _prepare_options(tb).lines
     lines.append(f'.include "{dut_rel}"')
     lines.append(f'.include "{netlist_rel}"')
     return "\n".join(lines) + "\n"
@@ -589,9 +600,9 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
         points.extend(ordered)
     if problems:
         return problems
-    summary = summarize(points, list(tb.measure))
+    verdict = evaluate_results(tb, points, expected_points=len(points))
     return [
         f"check {f['measurement']} {f['kind']}: observed {f['value']!r} at {f['at']} "
         f"(limit {f['limit']!r})"
-        for f in evaluate_checks(tb.checks, points, summary)
+        for f in verdict["failures"]
     ]

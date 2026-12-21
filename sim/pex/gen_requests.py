@@ -47,18 +47,32 @@ Each body carries:
   directory, which is how ngspice and every ``klt sim`` backend resolve a
   relative include;
 - the shared six-pin ``cml_driver`` adapter (ideal ``vvdd_rail`` on the
-  assembly's VDD ring, same adapter as
-  ``layout/sim/gf180_tmds_pad_ring_assembly_dut.spice``), in the *body*
-  because ``klt pex`` swaps only the DUT include: both legs must share the
-  wrapper. It wires the assembly in the DUT's declared seven-pin order,
-  positionally;
+  assembly's VDD ring), rendered by ``layout/scripts/pad_ring_wrapper.py``
+  -- the same four cards ``layout/sim/gf180_tmds_pad_ring_assembly_dut.spice``
+  closes around the extracted assembly -- in the *body* because ``klt pex``
+  swaps only the DUT include: both legs must share the wrapper. It wires the
+  assembly in the DUT's declared seven-pin order, positionally;
 - the bench's netlist fragment, inlined verbatim.
 
-And each request sets ``models.pdk``/``models.lib``/``models.param_file``
-(the PDK design include as a request field, both legs get it), the bench's
-process corner bundles and temperatures, its transient analysis, and its
-``measure`` map translated into ``klt sim`` measurement entries -- see
-``_translate_measurements`` for the dependency rules.
+And each request is built through ``harness.batch.build_mc_request`` --
+sharing engine, common options, process-corner serialization and batch
+capacity wait with the per-point PVT and Monte Carlo paths (issue #536) --
+with a pinned offline ``Pdk`` stand-in and PEX's three fields
+(``models.param_file`` for the PDK design include, the bench's full
+``temperatures_c`` list, and ``batch.max_units_per_job``), plus its
+transient analysis and ``measure`` map translated into ``klt sim``
+measurement entries -- see ``_translate_measurements`` for the dependency
+rules. The envelope is built once per bench and rate (issue #642): every
+field is fixed by the bench, the rate's analysis and the batch defaults, so
+within a rate the three supply points differ in ``netlist`` alone -- the
+path of the supply's own body, bound when that point is serialized.
+
+The analysis a request sends is the one line its rate selects
+(``Testbench.analyses_for_rate``), split by the batch backend's parser
+(``harness.batch._parse_analysis``) exactly as the harness's own ``klt sim``
+requests are: a bench that selects any other number of lines is refused by
+name before any file is written (issue #530), where this generator used to
+keep the first line and drop the rest.
 """
 
 from __future__ import annotations
@@ -74,10 +88,27 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
-from harness.corners import CORNER_SETS, CORNERS, PvtPoint, resolve_corners, supply_points  # noqa: E402
+from harness.batch import BatchError, _parse_analysis, build_mc_request  # noqa: E402
+from harness.corners import (  # noqa: E402
+    CORNER_SETS,
+    CORNERS,
+    Corner,
+    PvtPoint,
+    resolve_corners,
+    supply_points,
+)
 from harness.klt_envelope import EnvelopeError, translate_measurements as _translate  # noqa: E402
-from harness.runner import DEFAULT_TIMEOUT_S, _option_lines, _param_lines  # noqa: E402
+from harness.pdk import GF180_NGSPICE_INIT, Pdk  # noqa: E402
+from harness.runner import _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
+
+# The pad-ring wrapper's four cards are rendered beside the extracted-DUT
+# translators, which close the standalone DUT around the same adapter.
+SCRIPTS_DIR = REPO_ROOT / "layout" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 PEX_DIR = SIM_DIR / "pex"
 REQUESTS_DIR = PEX_DIR / "requests"
@@ -100,11 +131,7 @@ BENCHES = ("cml-driver-eye", "cml-driver-eye-mask")
 #: DR-0010 pins the PDK variant for this block; committed requests must not
 #: depend on which PDK install happened to generate them.
 PDK_VARIANT = "gf180mcuD"
-MODELS_LIB = "libs.tech/ngspice/sm141064.ngspice"
 MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
-
-#: Host rule: every batch ``klt sim`` request carries a capacity wait.
-CAPACITY_WAIT_S = 600
 
 #: The bench manifests declare ``reltol=1e-06`` for the harness's own
 #: records. The pex bodies deliberately override it with ngspice's own
@@ -121,18 +148,6 @@ CAPACITY_WAIT_S = 600
 #: swing_c0 = 0.5065 V at 1e-3 vs 0.5066 V at 1e-6 (flat DUT). The
 #: harness's 1e-6 remains authoritative for its own records.
 PEX_RELTOL = "1e-3"
-
-#: The PDK's ngspice models bin on per-finger width (W/NF): the driver's
-#: W=128u nf=64 devices (2 u/finger) only resolve a model bin when ngspice's
-#: ``wnflag`` is 1 (distro builds set it via ``ngbehavior=hsa``; a bare build
-#: does not, and the deck dies with "could not find a valid modelname" --
-#: observed on the batch fleet's /usr/local/bin/ngspice-47, which reads no
-#: ambient init). Declaring it here makes each request self-contained on
-#: every backend (``options.ngspice_init`` REPLACES any $HOME/.spiceinit, so
-#: the lines must be complete -- ``num_threads=1`` pins the same
-#: single-threaded determinism this repo's host init files pin), and the
-#: report's ``environment.ngspice_init`` records what was actually read.
-NGSPICE_INIT = ("set wnflag=1", "set num_threads=1")
 
 #: Each request sweeps 15 units (5 process corners x 3 temperatures). The
 #: batch fleet's whole-job ceiling is 3600 s and a job's bound is
@@ -166,11 +181,17 @@ def _dut_pins(dut_text: str) -> list[str]:
     raise SystemExit(f"{DUT_FILE.name}: no .SUBCKT {DUT_SUBCKT} header found")
 
 
-def _wrapper_block(dut_rel: str) -> list[str]:
+def _wrapper_block() -> list[str]:
     """The shared six-pin adapter, wiring the assembly in pin order.
 
-    Emitted into every body (``klt pex`` swaps only the DUT include, so the
-    wrapper must live where both legs share it byte-identically).
+    The four active cards are ``pad_ring_wrapper.wrapper_cards`` on the DUT's
+    fixed seven-pin order -- the same cards the standalone DUT carries --
+    under the comments that explain them here. Emitted into every body
+    (``klt pex`` swaps only the DUT include, so the wrapper must live where
+    both legs share it byte-identically). The block depends on nothing but
+    that fixed pin order, so ``generate_all`` prepares it once per
+    generation, after validating the DUT header, and hands the same lines to
+    every body's renderer (issue #739).
     """
     return [
         "* ---- shared DUT adapter (identical on both pex legs) ---------------",
@@ -184,10 +205,7 @@ def _wrapper_block(dut_rel: str) -> list[str]:
         "* held at the testbench core rail vdd_val by an ideal source inside the",
         "* wrapper, since the six-pin boundary has no VDD pin -- the same adapter",
         "* layout/sim/gf180_tmds_pad_ring_assembly_dut.spice documents.",
-        ".subckt cml_driver OUTP OUTN INP INN IBIAS VSS",
-        "vvdd_rail VDD 0 dc {vdd_val}",
-        f"xcore {' '.join(EXPECTED_PINS)} {DUT_SUBCKT}",
-        ".ends",
+        *wrapper_cards(EXPECTED_PINS),
     ]
 
 
@@ -203,17 +221,42 @@ def _translate_measurements(tb) -> list[dict]:
         raise SystemExit(str(exc)) from exc
 
 
-def _compose_body(tb, vdd: float, rate: float, dut_rel: str) -> str:
+def _compose_body(
+    tb,
+    vdd: float,
+    rate: float,
+    corners: list[Corner],
+    dut_rel: str,
+    stem: str,
+    fragment: str,
+    option_lines: tuple[str, ...],
+    wrapper_lines: tuple[str, ...],
+) -> str:
     """One request body for (bench, supply, rate): harness param/options,
     the single DUT include, the shared wrapper, the inlined bench fragment.
+
+    ``dut_rel`` is the include spelling the caller derived once per
+    generation. ``fragment`` is the bench's netlist text as the shared
+    loader validated it, handed down by the caller so every supply/rate
+    point of a bench is assembled from the same stimulus text. ``corners``
+    is the bench's process-corner list, resolved once per bench by the
+    caller: the header states its length, which is therefore the length of
+    the very list the companion request serializes. ``option_lines`` is the
+    bench's option block as the caller prepared it once per bench -- the
+    shared option builder's rendering of the manifest options and transient
+    tolerances with the manifest's own ``reltol`` line filtered out
+    (issue #694) -- so the renderer reads no options itself and every point
+    of a bench carries the same lines. ``wrapper_lines`` is the shared DUT
+    adapter block as the caller prepared it once per generation
+    (``_wrapper_block``), so the renderer renders no wrapper itself and
+    every body carries the same lines (issue #739).
     """
     point = PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=vdd, rate_mbps=rate)
-    stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
     lines = [
         f"* {stem} -- GENERATED by sim/pex/gen_requests.py, do not edit",
         f"* source bench : sim/{tb.name}/testbench (manifest + netlist fragment)",
         f"* baked point  : vdd_val={vdd:g} V  rate_val={rate:g} Mbps/lane",
-        f"* corner grid  : {len(resolve_corners(list(tb.corners)))} process corners x"
+        f"* corner grid  : {len(corners)} process corners x"
         f" {len(tb.temperatures_c)} temperatures in the request JSON (supply and"
         " rate are baked here: the bench's PWL stimuli expand parameter"
         " expressions at deck-parse time, so they cannot be alterparam-swept)",
@@ -225,13 +268,7 @@ def _compose_body(tb, vdd: float, rate: float, dut_rel: str) -> str:
         for line in _param_lines(tb, point)
         if not line.startswith(".param temp_c=")
     ]
-    # The bench's own reltol line is dropped and overridden below: see
-    # PEX_RELTOL above for the full convergence matrix behind that.
-    lines += [
-        line
-        for line in _option_lines(tb)
-        if not line.lower().startswith(".options reltol")
-    ]
+    lines += option_lines
     lines += [
         "* reltol: ngspice's default 1e-3, not this bench's 1e-6. With 1e-6 every",
         "* tested Linux ngspice build collapses the transient at the FIRST stimulus",
@@ -242,44 +279,62 @@ def _compose_body(tb, vdd: float, rate: float, dut_rel: str) -> str:
         f".options reltol={PEX_RELTOL}",
     ]
     lines.append(f'.include "{dut_rel}"')
-    lines += _wrapper_block(dut_rel)
+    lines += wrapper_lines
     lines.append("")
     lines.append(f"* ---- {tb.name} netlist fragment, inlined verbatim --------------")
-    fragment = tb.netlist.read_text().rstrip("\n")
-    lines.append(fragment)
+    lines.append(fragment.rstrip("\n"))
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def _build_request(tb, vdd: float, rate: float, measurements: list[dict]) -> dict:
-    analysis = tb.analyses[0].split(None, 1)
-    kind = analysis[0].lower()
-    args = analysis[1] if len(analysis) > 1 else ""
-    corners = resolve_corners(list(tb.corners))
-    return {
-        "netlist": None,  # filled by the caller, which knows the stem
-        "engine": "ngspice",
-        "backend": "batch",
-        "models": {
-            "pdk": PDK_VARIANT,
-            "lib": MODELS_LIB,
-            "param_file": MODELS_PARAM_FILE,
-        },
-        "corners": {
-            "process": [
-                {"name": corner.name, "sections": list(corner.sections)}
-                for corner in corners
-            ],
-            "temperature_c": [float(t) for t in tb.temperatures_c],
-        },
-        "analysis": {"kind": kind, "args": args},
-        "measurements": measurements,
-        "options": {
-            "timeout_s": DEFAULT_TIMEOUT_S,
-            "keep_artifacts": True,
-            "ngspice_init": list(NGSPICE_INIT),
-        },
-        "batch": {"capacity_wait_s": CAPACITY_WAIT_S, "max_units_per_job": MAX_UNITS_PER_JOB},
-    }
+def _build_request(
+    tb,
+    rate: float,
+    corners: list[Corner],
+    measurements: list[dict],
+) -> dict:
+    """The request envelope one (bench, rate) shares across its supply
+    points, built through the shared builder once: ``corners`` is the same
+    per-bench resolved list the body's header counted, and the analysis is
+    the one line ``rate`` selects.
+
+    Supply and rate are baked into the body, so nothing else in the envelope
+    varies between a rate's supply points. It carries no ``netlist``: that
+    names each supply's own body, and the caller binds it when it serializes
+    the point (``_bind_netlist``).
+    """
+    try:
+        kind, args = _parse_analysis(tb, tb.analyses_for_rate(rate))
+    except BatchError as exc:
+        raise SystemExit(
+            f"{exc} -- pex requests are batch-backend klt sim requests too:"
+            " every rate must select exactly one analysis line"
+        ) from exc
+    pdk = Pdk(
+        path=Path("/nonexistent") / PDK_VARIANT,
+        variant=PDK_VARIANT,
+        source="pinned",
+    )
+    request = build_mc_request(
+        pdk,
+        corners,
+        "",
+        measurements=measurements,
+        temperatures_c=tb.temperatures_c,
+        analysis=(kind, args),
+        ngspice_init=GF180_NGSPICE_INIT,
+        backend="batch",
+        param_file=MODELS_PARAM_FILE,
+        max_units_per_job=MAX_UNITS_PER_JOB,
+    )
+    del request["netlist"]
+    return request
+
+
+def _bind_netlist(envelope: dict, body_rel: str) -> dict:
+    """The request of one supply point: the (bench, rate) envelope behind
+    that supply's own body path, ``netlist`` first as every committed
+    request has it."""
+    return {"netlist": body_rel, **envelope}
 
 
 def generate_all() -> dict[Path, str]:
@@ -288,6 +343,28 @@ def generate_all() -> dict[Path, str]:
     The structural checks run at generation time too, so a regeneration that
     violates a ``klt pex`` contract fails loudly instead of committing a
     request #230 cannot use.
+
+    The schematic DUT and the body directory are resolved once here, before
+    the supply/rate loop: every body carries the one include spelling derived
+    from them, and the structural checker compares each body's own include
+    target against that same resolved DUT.
+
+    Each bench's fragment is the text the shared loader validated
+    (``Testbench.netlist_text``), never read again here: the body contract
+    checked below covers the DUT include and pin order only, so an edit that
+    lands after the loader's read -- an appended ``.end`` the loader would
+    have rejected -- must not be able to reach a body (issue #689).
+
+    Each bench's option lines are prepared the same way, once per loaded
+    bench: the shared option builder renders its manifest options and
+    transient tolerances, the manifest's own ``reltol`` line is filtered
+    out, and that one tuple reaches every supply/rate point's body, which
+    overrides it with ``PEX_RELTOL`` (issue #694).
+
+    The shared DUT adapter block is prepared once per generation as well,
+    after the DUT header's pin order is validated: it depends on that fixed
+    order alone, never on a supply/rate point or a bench, so that one tuple
+    (``_wrapper_block``) reaches every body's renderer (issue #739).
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -298,52 +375,82 @@ def generate_all() -> dict[Path, str]:
             "positionally -- fix the DUT header, not the expectation)"
         )
 
+    dut_path = DUT_FILE.resolve()
+    dut_rel = Path(os.path.relpath(dut_path, BODIES_DIR.resolve())).as_posix()
+    wrapper_lines = tuple(_wrapper_block())
+
     files: dict[Path, str] = {}
-    rates: dict[str, tuple[float, ...]] = {}
     for slug in BENCHES:
         tb = load_testbench(SIM_DIR / slug)
         if not tb.rates_mbps:
             raise SystemExit(f"{slug}: pex requests require a rate axis")
-        rates[slug] = tb.rates_mbps
         measurements = _translate_measurements(tb)
+        fragment = tb.netlist_text
+        corners = resolve_corners(list(tb.corners))
+        # The bench's own reltol line is dropped and overridden in the body
+        # with PEX_RELTOL: see PEX_RELTOL above for the full convergence
+        # matrix behind that.
+        option_lines = tuple(
+            line
+            for line in _prepare_options(tb).lines
+            if not line.lower().startswith(".options reltol")
+        )
+        envelopes = {
+            rate: _build_request(tb, rate, corners, measurements)
+            for rate in tb.rates_mbps
+        }
         for vdd in supply_points(tb.nominal_supply_v, tb.supply_tolerance):
             for rate in tb.rates_mbps:
                 stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
                 body_rel = f"bodies/{stem}.spice"
-                dut_rel = os_rel(BODIES_DIR, DUT_FILE)
-                body = _compose_body(tb, vdd, rate, dut_rel)
-                request = _build_request(tb, vdd, rate, measurements)
-                request["netlist"] = body_rel
+                body = _compose_body(
+                    tb,
+                    vdd,
+                    rate,
+                    corners,
+                    dut_rel,
+                    stem,
+                    fragment,
+                    option_lines,
+                    wrapper_lines,
+                )
                 files[REQUESTS_DIR / f"{stem}.json"] = (
-                    json.dumps(request, indent=2) + "\n"
+                    json.dumps(_bind_netlist(envelopes[rate], body_rel), indent=2)
+                    + "\n"
                 )
                 files[BODIES_DIR / f"{stem}.spice"] = body
 
-    _structural_checks(files, pins)
+    _structural_checks(files, pins, dut_path)
     return files
 
 
-def os_rel(from_dir: Path, to_file: Path) -> str:
-    """A portable forward-slash relative path from ``from_dir`` to ``to_file``."""
-    return Path(os.path.relpath(to_file.resolve(), from_dir.resolve())).as_posix()
-
-
-def _structural_checks(files: dict[Path, str], pins: list[str]) -> None:
+def _structural_checks(
+    files: dict[Path, str],
+    pins: list[str],
+    dut_path: Path,
+) -> None:
     """The ``klt pex`` body contract, asserted on the generated set.
 
+    ``dut_path`` is the once-resolved schematic DUT ``generate_all`` derived
+    the include spelling from.
+
     - exactly one ``.include``/``.inc`` line per body, naming the schematic
-      assembly DUT (resolved beside the body);
+      assembly DUT (each body's target is resolved beside the body and
+      compared against ``dut_path``);
     - the wrapper's ``xcore`` X line wires the assembly positionally in the
       DUT's declared pin order -- the same-count-permutation guard;
+    - the wrapper's ``vvdd_rail`` source is present exactly once per body:
+      without it the assembly's VDD ring floats on both legs, and the deck
+      still parses (issue #695);
     - every request names its own body, which exists in the generated set.
     """
     expected_x = f"xcore {' '.join(pins)} {DUT_SUBCKT}".lower()
+    expected_vdd = "vvdd_rail vdd 0 dc {vdd_val}"
     for path, text in files.items():
         if path.suffix != ".spice":
             continue
-        includes = [
-            line for line in text.splitlines() if _INCLUDE_RE.match(line)
-        ]
+        lines = text.splitlines()
+        includes = [line for line in lines if _INCLUDE_RE.match(line)]
         if len(includes) != 1:
             raise SystemExit(
                 f"{path.name}: {len(includes)} .include/.inc lines (klt pex "
@@ -351,17 +458,23 @@ def _structural_checks(files: dict[Path, str], pins: list[str]) -> None:
             )
         target = includes[0].split(None, 1)[1].strip().strip('"')
         resolved = (path.parent / target).resolve()
-        if resolved != DUT_FILE.resolve():
+        if resolved != dut_path:
             raise SystemExit(
                 f"{path.name}: include target {target} does not resolve to "
                 f"{DUT_FILE.name}"
             )
-        if not any(
-            line.strip().lower() == expected_x for line in text.splitlines()
-        ):
+        cards = [line.strip().lower() for line in lines]
+        if expected_x not in cards:
             raise SystemExit(
                 f"{path.name}: wrapper X line {expected_x!r} not found "
                 "(pin order must match the DUT header positionally)"
+            )
+        found = cards.count(expected_vdd)
+        if found != 1:
+            raise SystemExit(
+                f"{path.name}: {found} `vvdd_rail VDD 0 dc {{vdd_val}}` cards, "
+                "expected exactly one (the wrapper's ideal source holds the "
+                "assembly's VDD ring at the testbench core rail vdd_val)"
             )
     for path, text in files.items():
         if path.suffix != ".json":

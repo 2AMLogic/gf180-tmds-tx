@@ -20,7 +20,7 @@ klt signoff --manifest signoff/manifest.json --format json
 as emitted by the graded build pinned below. Exit code `3` is the tool's
 documented "rendered but not T1" signal, not an error: `tier` is `null`
 until every T1 item is met, which is the honest state for this block today.
-As of this commit the grade is **17/22 T1 items met** (per-partition rows,
+As of this commit the grade is **18/22 T1 items met** (per-partition rows,
 11 checklist items × `kind: mixed-signal`'s two partitions):
 
 | met | why (the record's own reason, where unmet) |
@@ -30,12 +30,12 @@ As of this commit the grade is **17/22 T1 items met** (per-partition rows,
 | #8 characterization report — analog + digital | the hand-rolled `kind: "generic"` wrapper over `measurements/characterization.md`, its `content_hash` pinned in both the manifest and the envelope |
 | #11 power delivery — analog | **`met`** (issue #210, after #207's `unmet` / `supply_not_continuous`). `11.analog` = `layout/erc_reports/gf180_tmds_pad_ring_assembly.erc.json` + the item-4 LVS report, both pinned to the assembly GDS hash. The DVDD ring strap now carries a `VDD` label at two Nwell taps and is tied to real devices (a `diode_pd2nw_06v0` VDD-side clamp per output pad); the ERC report has zero findings, `VDD` and `VSS` each one island, and both `nwell_vdd_tap` and `substrate_vss_tap` checked (none skipped); the LVS reference carries `VDD` and the report pairs it in `net_correspondence`. `VDD` stayed declared throughout — it was neither omitted nor relabelled to turn the row green; the row moved because the geometry and the reference now carry the supply. The ERC reports were produced by a newer `klt` than the pin (the pin cannot produce `well_layer: null` specs) and read by the pinned build; see `../layout/README.md`, "T1 item 11 (analog)" |
 | #11 power delivery — digital | **`met`** (issue #206). `klt erc` on `layout/erc-supply-spec.json` now declares both well ties: `erc_finding_count 0`, `erc.missing_tie` for `nwell_vdd_tap` and `lvpwell_vss_tap` both checked and none skipped, pinned to the committed GDS hash. Branch that graded it: **no place-and-route citation, so the PDN branch is not selected** (`power_delivery.pdn: false`; this block's P&R is `flow/pnr_tmds_encoder.py` driving OpenROAD directly and has no `klt place-and-route` response to cite, and none is fabricated). The grader instead takes the ERC + LVS pair: the cited LVS report is the SPICE-reference `layout/lvs_reports/tmds_encoder.lvs.json` (`power_connectivity: unchecked`, but its reference carries `VDD`/`VSS`, `supply_nets` `["VDD","VSS"]`), which suffices on that branch. The gate-level `tmds_encoder_gate.lvs.json` (`match`) is not the cited report |
-| #1 design sources — analog + digital | **`met`** via `klt signoff --attest 1` envelopes (`envelopes/item1-{analog,digital}.json`) pinning versioned inventories (`attest/item1-*.json`): each source is present and each derived netlist passes its freshness check. Analog: the xschem schematics/symbols and `design/netlist/*.spice`, stamped after `klt netlist --check` (xschem 3.4.4) matched. **Digital is weaker, and says so:** the encoder RTL and its `.synth.v`/`.pnr.v` netlists are hash-stamped, but Yosys/OpenROAD were *not* re-run (std-cell library absent on the stamping host); the pins rest on flow record `20260817-110611-37e197a`. `rtl/tmds_serializer.v`/`tmds_tx_lane.v` are listed sources with no synthesized netlist (DR-0014). See "Item 1 freshness" below |
+| #1 design sources — analog + digital | **`met`** via `klt signoff --attest 1` envelopes (`envelopes/item1-{analog,digital}.json`) pinning versioned inventories (`attest/item1-*.json`): each source is present and each derived netlist passes its freshness check. Analog: the xschem schematics/symbols and `design/netlist/*.spice`, stamped after `klt netlist --check` (xschem 3.4.4) matched. For the digital encoder, Yosys reproduced the committed synthesis netlist apart from its version header. OpenROAD reproduced the post-route netlist byte for byte from the committed routed DEF. `rtl/tmds_serializer.v`/`tmds_tx_lane.v` are listed sources with no synthesized netlist (DR-0014). See "Item 1 freshness" below |
 | #2 layout — analog + digital | **`met`** via artifact-anchored generic envelopes bound to the committed GDS (`envelopes/item2-{analog,digital}.json`); the row stays `met` only while the stream re-hashes to its pin. **No regeneration claim is made** for either: re-running `gen_pad_ring_assembly.py` gives a different file hash (the GDS header carries a write timestamp) but an empty per-layer XOR; the digital merge step was not re-run (provenance is `layout/README.md`'s documented P&R determinism). The envelopes disclose this |
 | #9 testbenches — analog + digital | **`met`** via `klt signoff --attest 9` (`envelopes/item9-{analog,digital}.json`): every `sim/*/testbench` fragment (resp. `verification/*` bench and negative control) is present, the cold-start command exits 0, and the PDK (`gf180mcuD` @ open_pdks `c6d73a35…`) and tool versions are pinned. The analog cold start is `sim/run_corners.py --list` (manifests load); the PVT sweeps need the PDK and ngspice and are **not** re-run — their results are the append-only `sim/*/records/` |
 | #10 repo hygiene — analog + digital | **`met`** via `klt signoff --attest 10` (`envelopes/item10.json`, cited for both partitions): README, spec, LICENSE and CI workflow present; `lint.sh` (shellcheck + append-only required) and the two unit-test suites exit 0 |
-| #5 corner verification — digital | **`met`** (issue #228). `flow/tmds_encoder/klt_sta.json` is one `klt sta` response over the committed routed DEF + post-route SPEF at all five 3.3 V corners (`pdk.corners`), 720p60 clock (13.4680 ns), zero I/O delay: every corner `timing_status: "constrained"`, setup WNS from +0.281 ns (`ss_125C_3v00`) up, hold WNS from +0.403 ns (`ff_n40C_3v60`) up, `input_verified: true`. Regenerate with `flow/klt_sta_tmds_encoder.py` (its docstring states the one path normalisation applied). Three disclosed limits: (1) `klt sta` cannot express `set_propagated_clock`, `set_driving_cell` or `set_load`, so it does not reproduce `flow/sta_tmds_encoder.py`'s full SDC; the slowest-corner setup slack nonetheless lands within 2 ps of that flow's record (+0.2799 ns); (2) its `spef_annotation` reports `annotation_complete: false` (0 of 377 design nets matched by name) — read the numbers with that in mind; (3) under `klt` 0.8.0 the grader takes several citations for item 5 and requires both kinds, so the zero-delay functional run (`flow/tmds_encoder/klt_fv_zero_delay.json`, 3/3 pass, generated by `flow/klt_fv_tmds_encoder.py`) is now cited alongside the `sta` report (it records no input hash, so the manifest pins its file only). Tool gaps filed as klayout-tools#3741 (one citation) and #3742 (sta constraints / annotation) |
-| #7 post-layout — digital | `no_evidence`. `klt functional-verification` with `options.sdf` aborts `vvp` (`NULL handle passed to vpi_scan`) on this netlist + post-route SDF (zero-delay run of the same sources passes; the repo's own `$sdf_annotate` loader in `flow/gate_level_sim_tmds_encoder.py` also passes, but its Markdown record is not a `klt` envelope). Filed as klayout-tools#3740; nothing fabricated to fill the row |
+| #5 corner verification — digital | **`met`** (issue #228). `flow/tmds_encoder/klt_sta.json` is one `klt sta` response over the committed routed DEF + post-route SPEF at all five 3.3 V corners (`pdk.corners`), 720p60 clock (13.4680 ns), zero I/O delay: every corner `timing_status: "constrained"`, setup WNS from +0.281 ns (`ss_125C_3v00`) up, hold WNS from +0.403 ns (`ff_n40C_3v60`) up, `input_verified: true`. Regenerate with `flow/klt_sta_tmds_encoder.py` (its docstring states the one path normalisation applied). Three disclosed limits: (1) `klt sta` cannot express `set_propagated_clock`, `set_driving_cell` or `set_load`, so it does not reproduce `flow/sta_tmds_encoder.py`'s full SDC; the slowest-corner setup slack nonetheless lands within 2 ps of that flow's record (+0.2799 ns); (2) its `spef_annotation` reports `annotation_complete: false` (0 of 377 design nets matched by name) — read the numbers with that in mind; (3) under `klt` 0.8.0 and 0.10.0 alike the grader takes several citations for item 5 and requires both kinds, so the zero-delay functional run (`flow/tmds_encoder/klt_fv_zero_delay.json`, 3/3 pass, generated by `flow/klt_fv_tmds_encoder.py`) is now cited alongside the `sta` report (it records no input hash, so the manifest pins its file only). Tool gaps filed as klayout-tools#3741 (one citation) and #3742 (sta constraints / annotation) |
+| #7 post-layout — digital | **`met`** (issue #228). `flow/tmds_encoder/klt_fv_sdf.json` is one `klt functional-verification` response (`klt` 0.10.0) of the unmodified `verification/tmds_encoder/` bench against the routed gate-level netlist `flow/tmds_encoder/netlist/tmds_encoder.pnr.v` with the committed post-route SDF back-annotated through `options.sdf` (corner `typ`): 3/3 pass, `environment.sdf.annotated: true`. Regenerate with `flow/klt_fv_tmds_encoder.py --only sdf`. It reads the routed netlist, not `tmds_encoder.synth.v`, because the SDF's INTERCONNECT entries name the instances place-and-route inserted (CTS and hold buffers, fillers, taps); on the synthesized netlist `klt` 0.10.0 refuses before compiling with a named diagnostic (132 unresolvable endpoints across 27 instances), and the builds this repo tried before it aborted `vvp` (`NULL handle passed to vpi_scan`; klayout-tools#3740, #5002). Three disclosed limits: (1) the annotation is **partial** (`environment.sdf.partial: true`) — `klt` dropped, and counted under `environment.sdf.dropped`, 357 conditional IOPATH entries whose `COND` is an operator expression Icarus rejects (the state-dependent arcs of the `aoi*`/`oai*`/`xor3_1` cells; their state-dependent delay detail is not represented in the run), all 77 TIMINGCHECK sections (Icarus does not implement SDF timing checks), and 187 INTERCONNECT entries Icarus cannot bind that model no delay at any corner (26 on bit-selected top-level ports, 161 on internal bus nets); (2) the bench clock is 50 ns, a functional-equivalence convenience and not a timing claim (`flow/gate_level_sim_tmds_encoder.py`, "Test clock period") — timing closure is item 5's STA; (3) the grader does not re-verify this envelope's inputs (`input_verified: null`): it records the filtered vendor library under `flow/build/`, a gitignored build product, and the PDK `primitives.v` only as an external content hash. The repo's own `$sdf_annotate` run (`flow/gate_level_sim_tmds_encoder.py`) stays a separate, non-`klt` record |
 | #6 statistical claims — digital | **`not_applicable`** (issue #296), not `met`: the digital partition has no statistical spec row. `klt` 0.8.0's recorded `not_applicable` form cites `signoff/digital-spec.json` (ratified rows from `spec/tmds-tx.md` §1, DR-0003, DR-0008/DR-0009 and DR-0016) and the statement `signoff/item6-digital-na.json` (one `{id, class, reason}` entry per row), both content-hash pinned in the manifest's `6.digital` entry. The grader's statistical scan passed without any row being reworded. Corner-bounded rows point at item 5.digital; functional rows at `verification/tmds_encoder`. Counted as `t1_not_applicable_count: 1`; `t1_met_count` unchanged |
 | #5 corner verification — analog | `unmet` / `partial_coverage` (issue #229), no longer `no_evidence`. Four `klt sim` envelopes are cited and every one grades `met` with `input_verified: true`; the grader derives their row coverage from the envelopes' own `spec_row` tags, so every DR-0013 row that is not a declared gap is covered: rows 1, 2, 4, 5, 8, 9 by `sim/cml-driver-eye/envelopes/20261124-052134-d358846.json` (90 corners), row 6 by the two `sim/cml-driver-eye-mask/envelopes/20261124-0521{38,39}-d358846.json` rate slices (45 + 45), row 8 again by `sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json`. The item stays unmet because `spec_rows."5.analog"` declares the four gaps — row 3 (total jitter needs the PLL, DR-0017), row 7 (N/A by design, DR-0013), row 10 (pad capacitance, open under #222), row 11 (ESD, DR-0015) — and because rows 5 and 6 are Proposed (`ratified: false`). `sim/cml-driver-eye-realmux`'s envelope is committed but **not cited**: it fails its row-5 fall-time checks at 38 of 90 corners (#404). See "T1 items 5 and 6 (analog)" below |
 | #6 statistical claims — analog | `unmet` / `partial_coverage` (#229). The five per-corner reports in `sim/cml-driver-mismatch/yield/20261124-052148-d358846/` support rows 1 and 2. Their ground-current measurement includes the 500 µA bias reference. Row 9 awaits a fleet campaign measuring the sum of the two output termination currents. |
@@ -103,18 +103,30 @@ to state which committed evidence covers which silicon.
 `klt signoff --manifest`'s grading rules come from the running `klt`
 binary, and the eleven-item checklist (item 11, "Power delivery
 (structural)", was added 2026-09-17 by klayout-tools#2025) is only graded by
-builds newer than the PyPI `0.5.0` release (`0.8.0` grades it). The record's `build` block names
+builds newer than the PyPI `0.5.0` release. The record's `build` block names
 the exact grading code, so the pin is auditable:
 
-- **pin**: `klayout-tools==0.8.0` (PyPI; `klt 0.8.0`, tag `v0.8.0`, commit
-  `c572046be644`, `build.is_release: true`; `grading_ruleset_id
-  sha256:46c446d84423b7399ee1cf957b3d49801ae4f42a0bda53da92f435776cf977c4`).
+- **pin**: `klayout-tools==0.10.0` (PyPI; `klt 0.10.0`, tag `v0.10.0`, commit
+  `9152898a2cde`, `build.is_release: true`; `grading_ruleset_id
+  sha256:7da027d144e57dd411ec5f1c9a586c175a3fdf8126aa9657d075b4a7f3d4f723`).
   A release pin is preferred over a git pin: a git build reports a dev version
-  and no longer satisfies `==0.8.0` (klayout-tools#2823). CI asserts
-  `klt --version` prints `klt 0.8.0`. The artifact-anchored generic envelope
+  and no longer satisfies `==0.10.0` (klayout-tools#2823). CI asserts
+  `klt --version` prints `klt 0.10.0`. The artifact-anchored generic envelope
   (klayout-tools#2718) and `klt signoff --attest` (klayout-tools#2844) both
-  need a build at least this new; the previous pins (a dev-commit
-  build after 0.7.0, and before it `e8ca621a`) were git builds
+  need a build at least as new as `0.8.0`, the previous pin; earlier pins (a
+  dev-commit build after 0.7.0, and before it `e8ca621a`) were git builds
+- **Why `0.10.0`?** It is the first release whose `klt
+  functional-verification` runs this design's SDF-annotated bench instead of
+  aborting (klayout-tools#5002, #7831), and `flow/tmds_encoder/klt_fv_sdf.json`
+  is its output, so the pin names a build that can reproduce the envelope it
+  grades. The same release binds an attestation envelope to each attested
+  member's path and hash (`provenance.input.paths`) and grades an envelope
+  without that binding `provenance_narrower_than_attested`, so the five
+  `--attest` envelopes (items 1, 9, 10) were re-minted under `0.10.0` in the
+  same change as the pin. Every check the `0.8.0` envelopes recorded still
+  passes and is recorded unchanged: item 9 only gains one new
+  `dependency_binding` check per testbench, and item 10's `ci.yml` hash moves
+  with the pin edit itself.
 - **Why not PyPI `0.5.0`?** Its bundled tier doc predates item 11, so it
   renders no item-11 row at all, and its grading engine lacks the compound
   erc/lvs/power rules item 11 needs. `--tiers-doc` plus `--describe-grader`
@@ -130,9 +142,14 @@ the exact grading code, so the pin is auditable:
 
 ```bash
 python3 -m venv .venv-klt && .venv-klt/bin/pip install \
-  "klayout-tools==0.8.0"
-.venv-klt/bin/pip install -r verification/requirements.txt
-export PATH="$PWD/.venv-klt/bin:$PATH"
+  "klayout-tools==0.10.0"
+python3 -m venv .venv-cocotb && .venv-cocotb/bin/pip install \
+  -r verification/requirements.txt
+# cocotb gets its own interpreter, first on PATH: `klt signoff --attest`
+# strips klt's own bin directory from every declared command's PATH
+# (klayout-tools#4192), so the item-9 cold start's bare `python3` must
+# resolve to an interpreter that already has it.
+export PATH="$PWD/.venv-cocotb/bin:$PWD/.venv-klt/bin:$PATH"
 python3 signoff/gen_characterization_envelope.py   # if item 8's input changed
 python3 signoff/derived_stamps.py --refresh        # if a design source/netlist moved (runs klt netlist --check)
 klt signoff --attest 1  --inventory signoff/attest/item1-analog.json  -o signoff/envelopes/item1-analog.json    # and the other four
@@ -247,14 +264,15 @@ it is grader output or it is nothing.
 no xschem, no PDK and no std-cell library, so that command is
 `derived_stamps.py --check --only <row>`: a stdlib hash tripwire over
 `derived-stamps.json`, which pins every source and derived file. It fails when
-a source or netlist moves without a re-stamp. It does **not** prove the netlist
-equals what its generator emits today; that is established when the stamp is
-written, by each row's `check_argv` (`klt netlist --check` for the analog rows,
-run by `derived_stamps.py --refresh`). The two digital rows have
-`check_argv: null` (Yosys/OpenROAD could not be run on the stamping host), so
-`--refresh` refuses to re-pin them without `--include-unverified`, and each
-row's `basis` field says what its pin rests on. Re-stamp from a host that has
-the toolchain and re-run the real flow before relying on those rows.
+a source or netlist moves without a re-stamp. The regeneration evidence is recorded in each row's
+`basis`. For the analog rows, `derived_stamps.py --refresh` runs the
+`klt netlist --check` command in `check_argv`. The two digital rows have
+`check_argv: null`. Before refreshing them, run
+`python3 flow/synth_tmds_encoder.py --no-record` in a disposable checkout
+and `python3 flow/gen_pnr_netlist.py -o <temporary-output>` with the PDK
+and cell library installed. Compare each output with its committed netlist
+and record the tool versions and any differences in the row's `basis`.
+Use `--include-unverified` with `--refresh` for these manually checked rows.
 
 ## T1 items 5 and 6 (analog): `klt sim` envelopes and `klt yield` reports
 

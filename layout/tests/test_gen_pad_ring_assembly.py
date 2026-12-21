@@ -17,28 +17,32 @@ duplicate that weakly.
 
 What DRC/LVS cannot catch is the *arithmetic that decides whether a clamp
 structure is drawn at all* -- the row fold (`clamp_rows`) and the
-slot-fit/hard-error guard (`_struct_width_um`, scope item 4 of issue #149:
-"raise a hard error rather than overrunning the slot if a requested clamp
-size cannot be folded to fit"). A silently-wrong fold would produce a tile
-that is DRC-clean and *still* wrong -- two adjacent pad structures could
-overlap, or a structure could overrun its 350 um slot, in a way no
-per-shape DRC rule flags. These tests pin that arithmetic, which has a single
-definition in `pad_pitch_fit_study.py` (issue #143's already-verified
-version) that this module imports rather than copies (issue #242).
+slot-fit/hard-error guard (`_struct_width_um` / `require_fits_pad_pitch`,
+scope item 4 of issue #149: "raise a hard error rather than overrunning the
+slot if a requested clamp size cannot be folded to fit"). A silently-wrong
+fold would produce a tile that is DRC-clean and *still* wrong -- two adjacent
+pad structures could overlap, or a structure could overrun its 350 um slot,
+in a way no per-shape DRC rule flags. These tests pin that arithmetic, which
+has a single definition in `pad_ring_cells.py` that both generators import
+rather than copy (issues #242/#262/#350/#445).
 """
 
 from __future__ import annotations
 
+import collections
 import json
 import re
 import sys
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "layout" / "scripts"))
 
 import gen_pad_ring_assembly as gen  # noqa: E402
+import gf180_layers as layers  # noqa: E402
 import pad_pitch_fit_study as study  # noqa: E402
 import pad_ring_cells as cells  # noqa: E402
 
@@ -46,6 +50,57 @@ HBM_WINDOW_FINGERS = (111, 222, 334)
 
 LAYOUT = REPO_ROOT / "layout"
 CELL = "gf180_tmds_pad_ring_assembly"
+
+
+class _FakeDb:
+    """Just enough of `klayout.db` for `make_drawers`: a box keeps its corners
+    in database units and a text its position, as KLayout's own do. The
+    drawing helpers reach KLayout only through `gf180_layers.db`, so patching
+    that name runs them in CI's KLayout-free job."""
+
+    class DPoint:
+        def __init__(self, x, y):
+            self.x, self.y = x, y
+
+        def to_itype(self, dbu):
+            return _FakeDb.DPoint(round(self.x / dbu), round(self.y / dbu))
+
+    class Box:
+        def __init__(self, p0, p1):
+            self.left, self.bottom = p0.x, p0.y
+            self.right, self.top = p1.x, p1.y
+
+    class DTrans:
+        def __init__(self, point):
+            self.point = point
+
+    class DText:
+        def __init__(self, text, trans):
+            self.text, self.trans = text, trans
+
+
+class _StandInCell:
+    """The slice of a KLayout cell the drawers touch -- `layout()` and
+    `shapes(layer).insert(shape)` -- keeping every inserted shape per layer,
+    in insertion order."""
+
+    def __init__(self):
+        self.inserted = collections.defaultdict(list)
+        self._layout = types.SimpleNamespace(dbu=layers.DBU)
+
+    def layout(self):
+        return self._layout
+
+    def shapes(self, layer):
+        return types.SimpleNamespace(insert=self.inserted[layer].append)
+
+
+def _corners(box):
+    return box.left, box.bottom, box.right, box.top
+
+
+def _centre(box):
+    return (box.left + box.right) / 2 * layers.DBU, (box.bottom + box.top) / 2 * layers.DBU
 
 
 def _d_cards(path: Path) -> dict[str, tuple[str, str, str, dict[str, str]]]:
@@ -124,12 +179,15 @@ class ClampRowsTest(unittest.TestCase):
             self.assertEqual(len(gen.clamp_rows(n)), expected, n)
 
     def test_fold_is_the_study_s_single_implementation(self):
-        """Issues #242/#262/#350: the fold, its constants and the ratified
-        DR-0011 slot numbers are imported from pad_ring_cells.py, not
-        copied, so they cannot drift apart."""
+        """Issues #242/#262/#350/#445: the fold, its constants, the slot-fit
+        arithmetic and the ratified DR-0011 slot numbers are imported from
+        pad_ring_cells.py, not copied, so they cannot drift apart."""
         self.assertIs(gen.clamp_rows, study.clamp_rows)
         self.assertIs(gen.clamp_rows, cells.clamp_rows)
         for name in ("_draw_ring_strap", "_draw_substrate_tap", "_draw_production_pad"):
+            self.assertIs(getattr(gen, name), getattr(cells, name), name)
+            self.assertIs(getattr(study, name), getattr(cells, name), name)
+        for name in ("_struct_width_um", "require_fits_pad_pitch"):
             self.assertIs(getattr(gen, name), getattr(cells, name), name)
             self.assertIs(getattr(study, name), getattr(cells, name), name)
         self.assertEqual(gen.MAX_FINGERS_PER_ROW, study.MAX_FINGERS_PER_ROW)
@@ -138,24 +196,86 @@ class ClampRowsTest(unittest.TestCase):
             self.assertIs(getattr(study, name), getattr(cells, name), name)
 
 
-class StructWidthTest(unittest.TestCase):
-    def test_as_drawn_clamp_matches_the_committed_65_4um_reading(self):
-        # design/esd-capacitance-budget.md §10.2's own committed table.
-        self.assertEqual(gen._struct_width_um(gen.N_FINGERS), 65.4)
+class SharedClampArrayTest(unittest.TestCase):
+    """Issue #413: the folded diode-clamp finger array has one drawing --
+    `pad_ring_cells._draw_diode_clamp_array`, parameterised only by the
+    implant layer (NPLUS on the VSS-side `diode_nd2ps_06v0` leg, PPLUS on
+    the VDD-side `diode_pd2nw_06v0` leg) -- and one array-height formula,
+    `_array_height`. The drawn geometry is judged by `klt drc`/`klt lvs` and
+    the committed GDS; what those cannot see is a second copy of either
+    quietly growing back (the exact hand-maintained drift the consolidation
+    removed)."""
 
-    def test_agrees_with_pad_pitch_fit_studys_fit_report(self):
+    def test_array_drawing_and_height_are_the_single_implementation(self):
+        # gen re-exports the array drawing for `_draw_vdd_clamp`'s PPLUS leg;
+        # the study reaches it only through `_draw_production_pad`, so its
+        # single-source anchor is the height formula both generators use.
+        self.assertIs(gen._draw_diode_clamp_array, cells._draw_diode_clamp_array)
+        for module in (gen, study):
+            self.assertIs(module._array_height, cells._array_height)
+
+    def test_array_height_is_the_bus_limited_row_stack(self):
+        # Default bus (0.48 um) is finger-limited: one row is exactly
+        # FINGER_DEPTH tall, each further row adds the 1.6 um row pitch.
+        self.assertAlmostEqual(cells._array_height([20], gen.DEFAULT_BUS_WIDTH_UM), 1.0)
+        self.assertAlmostEqual(cells._array_height([120, 20], gen.DEFAULT_BUS_WIDTH_UM), 2.6)
+        # A 4 um gather bus is bus-limited: the row pitch and the final row
+        # both follow the bus, not the 1.0 um finger.
+        self.assertAlmostEqual(cells._array_height([334], 4.0), 4.0)
+        self.assertAlmostEqual(cells._array_height([120, 94], 4.0), 4.0 + 4.6)
+
+    def test_array_height_agrees_with_the_committed_fit_reports(self):
+        # fit_report's Metal5-plate y window is derived from the array
+        # height; re-deriving it here pins `_array_height` against the
+        # committed `pad_pitch_fit_*.fit.json` arithmetic (which
+        # CommittedReportsTest separately re-derives against the files).
         for n in (gen.N_FINGERS,) + HBM_WINDOW_FINGERS:
-            self.assertAlmostEqual(
-                gen._struct_width_um(n), float(study.fit_report(n)["struct_width_um"])
-            )
+            for w in (gen.DEFAULT_BUS_WIDTH_UM, 4.0):
+                plate_y0 = float(study.fit_report(n, bus_width=w)["pad_plate_y_um"][0])
+                self.assertAlmostEqual(
+                    cells._array_height(gen.clamp_rows(n), w),
+                    2.0 * (plate_y0 - gen.PAD_STRUCT_OY_UM) + gen.PAD_SIDE,
+                    places=3,
+                    msg=f"{n} fingers, {w} um bus",
+                )
 
-    def test_whole_hbm_window_still_fits_the_ratified_pitch(self):
-        for n in HBM_WINDOW_FINGERS:
-            self.assertLessEqual(gen._struct_width_um(n), gen.PAD_PITCH_UM, n)
 
-    def test_default_bus_width_reproduces_gen_pad_v2s_own_row_pitch(self):
-        self.assertAlmostEqual(gen._row_pitch(gen.DEFAULT_BUS_WIDTH_UM), 1.6)
-        self.assertAlmostEqual(gen.DEFAULT_BUS_WIDTH_UM, 0.48)
+class SubstrateTapLandingTest(unittest.TestCase):
+    """Issue #732: `_draw_substrate_tap` returns the absolute centre of the
+    Via1/Via2 stack it drew, and the assembly lands the driver's VSS route on
+    that returned point instead of re-deriving it from a second copy of the
+    tap's offsets. The two must coincide exactly: two 0.26um cuts 0.25um
+    apart merge into one 0.26 x 0.51um via, which via1.width.1's fixed square
+    size rejects -- a tap-landing change that reached only one of two copies
+    would otherwise surface as a DRC failure at signoff, not here."""
+
+    def _draw_tap(self, ox, oy, via_half=cells.VIA_HALF):
+        cell = _StandInCell()
+        with mock.patch.object(layers, "db", _FakeDb):
+            landing = cells._draw_substrate_tap(cell, lambda spec: spec, ox, oy, "VSS", via_half)
+        return landing, cell
+
+    def test_returns_the_absolute_centre_of_the_via_stack_it_drew(self):
+        for ox, oy, via_half in ((349.5, 2.0, cells.VIA_HALF), (10.37, 7.91, 0.15)):
+            with self.subTest(origin=(ox, oy), via_half=via_half):
+                landing, cell = self._draw_tap(ox, oy, via_half)
+                self.assertIsInstance(landing, dict, "_draw_substrate_tap returned no landing point")
+                for spec in (cells.VIA1, cells.VIA2, cells.METAL2):
+                    cx, cy = _centre(cell.inserted[spec][-1])
+                    self.assertAlmostEqual(cx, landing["x"], msg=spec)
+                    self.assertAlmostEqual(cy, landing["y"], msg=spec)
+                (via1,) = cell.inserted[cells.VIA1]
+                self.assertAlmostEqual((via1.right - via1.left) * layers.DBU, 2 * via_half)
+
+    def test_via_stack_landed_on_the_returned_point_reproduces_the_tap_s_own_cut(self):
+        cell = _StandInCell()
+        with mock.patch.object(layers, "db", _FakeDb):
+            landing = cells._draw_substrate_tap(cell, lambda spec: spec, 349.5, 2.0, "VSS")
+            gen._land_via_stack(cell, lambda spec: spec, landing["x"], landing["y"])
+        # Identical database-unit boxes: KLayout merges the two into the one
+        # 0.26um square the tap drew, never into a 0.26 x 0.51um cut.
+        tap_cut, landed_cut = (_corners(s) for s in cell.inserted[cells.VIA1])
+        self.assertEqual(landed_cut, tap_cut)
 
 
 class HardErrorGuardTest(unittest.TestCase):
@@ -164,11 +284,15 @@ class HardErrorGuardTest(unittest.TestCase):
     ratified, the fold widens (MAX_FINGERS_PER_ROW), never the pitch.
 
     `MAX_FINGERS_PER_ROW=120` already keeps every point up through the full
-    HBM-sizing window inside the 350um pitch (see StructWidthTest above), so
-    the guard cannot be exercised through `n_fingers` alone at the ratified
-    fold cap -- it is exercised here by widening the per-row cap instead,
-    which is exactly the "single row overruns the pitch" condition the
-    guard exists to catch.
+    HBM-sizing window inside the 350um pitch (`FitReportTest`,
+    test_pad_pitch_fit_study.py), so the guard cannot be exercised through
+    `n_fingers` alone at the ratified fold cap -- it is exercised here by
+    widening the per-row cap instead, which is exactly the "single row
+    overruns the pitch" condition the guard exists to catch.
+
+    Both `build()`s check the pitch *before* their `klayout.db` guard, so the
+    `ValueError` is what this KLayout-free run sees; `db` is pinned to None
+    so that ordering -- not the environment -- is what the test asserts.
     """
 
     def setUp(self):
@@ -179,14 +303,14 @@ class HardErrorGuardTest(unittest.TestCase):
     def tearDown(self):
         cells.MAX_FINGERS_PER_ROW = self._orig_max
 
-    def test_no_hard_error_within_the_hbm_window(self):
-        for n in (gen.N_FINGERS,) + HBM_WINDOW_FINGERS:
-            self.assertLessEqual(gen._struct_width_um(n), gen.PAD_PITCH_UM)
-
-    def test_struct_width_exceeds_pitch_once_a_single_row_is_forced_too_wide(self):
+    def test_build_raises_value_error_once_a_single_row_is_forced_too_wide(self):
         cells.MAX_FINGERS_PER_ROW = 1000
-        width = gen._struct_width_um(500)
-        self.assertGreater(width, gen.PAD_PITCH_UM)
+        with mock.patch.object(gen, "db", None):
+            with self.assertRaises(ValueError, msg="gen.build"):
+                gen.build("unused.gds", n_fingers=500)
+        with mock.patch.object(study, "db", None):
+            with self.assertRaises(ValueError, msg="study.build"):
+                study.build(n_fingers=500)
 
 
 class VddClampGeometryTest(unittest.TestCase):

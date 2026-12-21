@@ -7,11 +7,349 @@ selected.
 
 ## Archives
 
+- [2026-10](work_log/WORK_LOG_2026-10.md)
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 - [2026-08](work_log/WORK_LOG_2026-08.md)
 
+## Entries
+
+### 2026-12-21
+
+- **Issue #370** (closed): sim/harness batch: opt in to options.stage_model_inputs and re-run the one-point fleet probe with the client's own model closure
+
+### 2026-12-19
+
+- **Issue #317** (closed): Filter ngspice's 'Reference value :' progress trace out of harness logs: 96% of what survives .options noinit
+- **Issue #614** (closed): Red main: main-red-fix #600 is still unclaimed
+
+### 2026-12-17
+
+- **PR #756**: Bump Repo Skills 0.27.3 -> 0.29.20
+
+### 2026-12-16
+
+- **PR #757**: refactor(sim): share one corner-id formatter for PVT and Monte Carlo
+- **PR #754**: test: share the klt artifact stub and refuse a noexec temp dir
+- **PR #751**: fix: refuse a malformed PDK config cleanly on every non-Spot path
+- **PR #753**: refactor: fold lint's generated-output checks into one function
+- **Issue #755** (closed): Share corner ID formatting for PVT and Monte Carlo evidence
+- **Issue #750** (closed): Share the artifact klt stub across simulation evidence tests
+- **Issue #745** (closed): Map PdkConfigError to a clean refusal outside the Spot path
+- **Issue #749** (closed): Share failure handling for generated DUT and PEX lint checks
+- **PR #748**: refactor: split each PEX SPICE body once in structural checks
+- **PR #746**: perf(sim): try merge-base first in the append-only evidence check
+- **PR #741**: refactor: resolve the Spot PDK pin in the resolver from one read
+- **PR #742**: perf(sim): list the git index once per manifest checker run
+- **PR #744**: perf(sim): render the pex DUT adapter once per generation
+- **PR #684**: perf: skip the working-tree git scan for --no-write PVT runs
+- **Issue #747** (closed): Reuse one line split per body in PEX validation
+- **Issue #743** (closed): Skip preflight Git probes when the evidence lint finds a merge base
+- **Issue #738** (closed): Read the PDK config once per Spot discovery
+- **Issue #740** (closed): List tracked files once per artifact manifest lint run
+- **Issue #739** (closed): Render the pad-ring adapter once per PEX request generation
+- **Issue #679** (closed): Skip the Git status scan for PVT debug runs
+- **PR #735**: chore(loom): resync installed Loom to v0.20.144
+- **PR #733**: refactor: land pad-ring VSS route on the substrate tap's drawn via
+- **Issue #732** (closed): Use the drawn substrate-tap landing for pad-ring routing
+- **PR #731**: docs: classify the pad-ring assembly's 74 deck-drift DRC findings
+- **Issue #729** (closed): layout: current gf180mcu deck reports 74 DRC violations on the committed pad_ring_assembly pair that its signed-off reports record as clean
+- **PR #728**: docs: add GDS reproducibility report with proven regeneration pins
+- **PR #727**: fix: claim encoder flow evidence records by exclusive create
+- **PR #726**: refactor: share one digest-and-text reader across the harness
+- **PR #715**: refactor: share origin offsets across pad-ring drawers
+- **Issue #720** (closed): layout: committed cml_driver_core GDS pair is not reproducible from its generator with the current klt
+- **Issue #724** (closed): Reuse exclusive creation for append-only encoder flow records
+- **Issue #723** (closed): Share the evidence file reader for manifest and SPICE digests
+- **Issue #712** (closed): Share origin-offset drawing across the pad-ring generators
+
+- **Issue #718** (closed): Reuse the parsed default analysis in batch grid preflight
+- **PR #722**: perf: reuse the parsed default analysis in batch grid preflight
+- **Issue #713** (closed): Classify encoder STA cell-type changes in one pass
+- **PR #719**: refactor: classify encoder STA resizes and retypes in one pass
+- **Issue #714** (closed): Route gen_cml_driver_core's gen-compose call through its own _run_klt helper
+- **PR #717**: refactor: route gen-compose through _run_klt in gen_cml_driver_core
+- **PR #711**: perf: prepare the DUT provenance lines once per PVT grid
+- **Issue #710** (closed): Prepare the DUT provenance lines once per PVT grid
+- **PR #548**: chore(loom): resync installed Loom to v0.20.136
+
+### 2026-12-15
+
+- **PR #706**: fix(sim): hash the manifest from the bytes the loader parsed
+- **Issue #704** (closed): Hash the testbench manifest from the bytes the harness loads
+- **Issue #589** (closed): Retire the unused batch.engine_from_reports adapter
+- **PR #703**: refactor: drop unused engine_from_reports adapter from sim harness
+- **Issue #671** (closed): Drop the unused per-sample runtime copy from the Monte Carlo report mapper
+- **PR #702**: fix(sim): preserve Monte Carlo diagnostics when runtime is unavailable
+- **PR #700**: refactor(sim): order PEX measurements against one emitted-name set
+- **Issue #699** (closed): Reuse the emitted-name set when ordering PEX measurements
+- **PR #697**: refactor: share the pad-ring wrapper renderer between generators
+- **PR #696**: perf(sim): prepare pex body options once per testbench
+- **Issue #695** (closed): Share the pad-ring simulation wrapper between the PEX and extracted DUT generators
+- **Issue #694** (closed): Prepare PEX body options once per testbench
+- **PR #692**: refactor: share batch request rendering between preview and submit
+- **PR #691**: fix: render pex bodies from the loader-validated fragment text
+- **PR #688**: perf(sim): compute coverage and engine versions only for evidence
+- **PR #682**: perf(sim): prepare ngspice options once per PVT grid
+- **PR #599**: refactor(sim): parse each PEX measurement's dependencies once
+- **PR #686**: refactor: split ngspice transcript once per local PVT point
+- **Issue #690** (closed): Share batch PVT request rendering between preview and submission
+- **Issue #689** (closed): Generate PEX bodies from the validated SPICE text
+- **Issue #685** (closed): Compute matrix coverage and worker versions only when recording evidence
+- **Issue #680** (closed): Prepare ngspice manifest options once per PVT grid
+- **Issue #591** (closed): Reuse parsed measurement dependencies in the PEX request generator
+- **Issue #683** (closed): Reuse ngspice output lines when a PVT point misses measurements
+- **Issue #677** (closed): Remove unreachable command-field fallbacks from Spot envelopes
+- **PR #681**: refactor: drop dead receipt fallbacks in Spot envelope builder
+- **Issue #675** (closed): Read PDK version metadata once per PVT grid
+- **PR #678**: perf: read PDK version metadata once per PVT grid
+- **Issue #672** (closed): Reuse the formatted corner ID across PVT point consumers
+- **PR #676**: refactor(sim): format each PVT point's corner id once and reuse it
+- **Issue #667** (closed): Reuse lookup inputs in simulation record comparisons
+- **PR #674**: refactor(sim): reuse lookup inputs in compare_records
+- **Issue #593** (closed): Skip evidence record assembly for run_corners.py --no-write
+- **PR #605**: perf(sim): skip evidence record assembly on --no-write corner runs
+- **Issue #659** (closed): Store normalized Markdown text on RecordField
+- **PR #664**: refactor(sim): assemble each evidence field value once in the parser
+- **Issue #669** (closed): Reuse corner-ID parses across simulation evidence records
+- **PR #673**: perf(sim): cache corner-ID grammar results across evidence records
+- **Issue #665** (closed): Reuse parsed rate analyses when building batch grid requests
+- **PR #670**: refactor(sim): reuse the batch preflight's parsed analyses per point
+- **Issue #666** (closed): Select successful PVT results once per verdict
+- **PR #668**: refactor(sim): select ok points once in the PVT verdict evaluator
+- **Issue #658** (closed): Classify committed corner logs once in evidence lint
+- **PR #663**: refactor(sim): classify each record's committed corner logs once
+- **Issue #660** (closed): Share klt receipt job ID parsing across PVT and Monte Carlo
+- **PR #662**: refactor(sim): read the receipt job id through one shared reader
+- **Issue #654** (closed): Share captured SPICE inputs across PVT evidence writers
+- **PR #657**: fix(sim): capture each PVT SPICE input once for record and snapshot
+- **Issue #656** (closed): Render local ngspice measurement commands once per PVT grid
+- **PR #661**: refactor(sim): prepare local deck measurement commands once per grid
+
+### 2026-12-14
+
+- **Issue #651** (closed): Use one fragment read for the Monte Carlo record digest and snapshot
+- **PR #655**: fix(sim): snapshot the Monte Carlo fragment from its hashed bytes
+- **Issue #594** (closed): Reuse the corner CLI coverage check in simulation records
+- **PR #602**: refactor(sim): reuse the corner CLI's coverage check in its record
+- **Issue #648** (closed): Classify ngspice manifest options in one pass
+- **PR #653**: refactor(sim): classify manifest options once in the shared options renderer
+- **Issue #597** (closed): Remove the redundant ngspice error-prefix scan
+- **PR #601**: refactor(sim): drop the redundant ngspice error-prefix scan in run_point
+- **Issue #610** (closed): Reuse rendered measurements across batch grid requests
+- **PR #616**: refactor(sim): render batch grid measurements once per grid
+- **Issue #639** (closed): Read each SPICE input once when writing PVT snapshots
+- **PR #645**: fix(sim): read each PVT snapshot source once for text and sha256
+- **Issue #644** (closed): Use captured OpenROAD output directly in the encoder flow
+- **PR #650**: refactor(flow): return OpenROAD log text from the shared launcher
+- **Issue #600** (closed): Fix missing overall_pass in the Monte Carlo record-display test on main
+- **Issue #646** (closed): Classify added encoder DEF components in one pass
+- **PR #649**: refactor: classify added encoder DEF components in one pass
+- **Issue #642** (closed): Vary only the netlist field between PEX supply points
+- **PR #647**: refactor: build each pex request envelope once per bench and rate
+- **Issue #640** (closed): Share the Spot campaign log inventory check
+- **PR #643**: refactor(sim): share the Spot campaign log inventory check
+- **Issue #638** (closed): Resolve the shared PEX include path once per generation
+- **PR #641**: refactor(sim): resolve the pex DUT include path once per generation
+- **Issue #633** (closed): Create evidence lint experiment buckets only on first use
+- **PR #636**: refactor(sim): build each evidence lint experiment bucket once
+- **Issue #629** (closed): Hash the extracted SPICE bytes used to generate DUT fragments
+- **PR #634**: fix(layout): read each DUT source once for text and sha256
+- **Issue #632** (closed): Reuse tracked-file digests in the artifact manifest checker
+- **PR #637**: perf(sim): hash each tracked file once in the manifest checker
+- **Issue #627** (closed): Resolve the PEX process corners once per bench
+- **PR #635**: refactor: resolve each pex bench's process corners once per bench
+- **Issue #624** (closed): Resolve each evidence record supersession once
+- **PR #631**: refactor(sim): parse each Supersedes value once in the evidence lint
+- **Issue #623** (closed): Skip Git provenance in Monte Carlo debug runs
+- **PR #630**: perf(sim): skip git provenance on Monte Carlo debug runs
+- **Issue #621** (closed): Read each simulation record once in the comparison CLI
+- **PR #625**: refactor(sim): read each record once in compare_records
+- **Issue #619** (closed): Reuse the validated corner rate in evidence lint
+- **PR #628**: refactor(sim): split each corner id once in the evidence lint
+- **Issue #622** (closed): Publish the Spot job envelope from its checked JSON
+- **PR #626**: refactor(sim): write the Spot job envelope from its checked JSON text
+- **Issue #617** (closed): Share simulation evidence directories with Git provenance
+- **PR #620**: refactor(sim): derive both evidence path patterns from one prefix
+- **Issue #596** (closed): Reuse parsed artifact manifests in evidence lint
+- **PR #603**: refactor(sim): parse each cited evidence manifest once per lint pass
+- **Issue #611** (closed): Skip the working-tree status scan when recording Spot campaigns
+- **PR #618**: perf(sim): skip the working-tree scan when recording Spot campaigns
+- **Issue #607** (closed): Reuse verified testbench hashes in the Spot campaign record
+- **PR #615**: refactor(sim): pass the verified testbench provenance to build_record
+- **Issue #609** (closed): Classify each local deck measurement once
+- **PR #613**: refactor(sim): classify each local deck measurement once
+- **Issue #606** (closed): Format only the extrema corner IDs in PVT summaries
+- **PR #612**: refactor(sim): format corner IDs only for PVT summary extrema
+- **Issue #598** (closed): Skip unused sample log formatting in Monte Carlo debug runs
+- **PR #604**: perf(sim): skip Monte Carlo sample log formatting on debug runs
+- **Issue #587** (closed): Read each PEX netlist fragment once per bench
+- **PR #590**: refactor: read each pex bench netlist fragment once per bench
+- **Issue #583** (closed): Reuse one overall Monte Carlo verdict for the record and CLI exit
+- **PR #592**: refactor(sim): pass one Monte Carlo verdict to the record renderer
+- **Issue #584** (closed): Validate each selected rate once in batch grid preflight
+- **PR #595**: refactor(sim): parse each distinct rate once in batch grid preflight
+- **Issue #571** (closed): Reuse the reported extrema when grading Monte Carlo corners
+- **PR #586**: refactor(sim): reuse one set of extrema per Monte Carlo corner
+- **Issue #580** (closed): Build one result after parsing a completed local ngspice run
+- **PR #588**: refactor(sim): build one PointResult per completed local ngspice run
+- **Issue #575** (closed): Use exclusive creation for append-only simulation records and snapshots
+- **PR #582**: fix: create simulation records and snapshots exclusively
+- **Issue #578** (closed): Release Monte Carlo reports after extracting engine versions
+- **PR #581**: perf: collect Monte Carlo engine versions without retaining reports
+- **Issue #576** (closed): Index corner IDs once when assembling batch grids
+- **PR #579**: refactor(sim): count batch grid corner IDs once in assemble
+- **PR #574**: refactor: reuse the PEX request stem in SPICE headers
+- **PR #572**: refactor(sim): track both record delta maxima in one corner scan
+- **PR #568**: refactor(sim): render batch job lines from the point rows
+- **Issue #573** (closed): Use one name for each generated PEX request and body
+- **Issue #570** (closed): Calculate both record delta maxima in one corner scan
+- **Issue #564** (closed): Render batch PVT provenance from the recorded point rows
+- **PR #567**: refactor(sim): reuse supply_points for matrix conformance rails
+- **PR #566**: refactor(sim): read each evidence record once per lint pass
+- **PR #561**: refactor(sim): pass the prepared environment into build_record
+- **PR #562**: refactor(sim): reuse one runtime environment per Monte Carlo record
+- **PR #559**: refactor(sim): fold the ignored-stage check into evidence preflight
+- **Issue #565** (closed): Reuse the PVT supply rail calculation in matrix conformance
+- **Issue #563** (closed): Share parsed Markdown between supersession and validation checks
+- **Issue #558** (closed): Use collected runtime provenance directly when recording Spot campaigns
+- **Issue #560** (closed): Reuse one runtime environment per Monte Carlo evidence record
+- **Issue #556** (closed): Make the ignored staging check part of evidence preflight
+- **PR #555**: refactor(sim): share the PVT verdict between Spot run and record
+- **PR #554**: refactor(sim): share the startup grid display across runners
+- **PR #552**: refactor: share testbench manifest location checks between CLI and loader
+- **Issue #553** (closed): Use one PVT verdict for Spot receipts and recorded results
+- **Issue #551** (closed): Use the resolved PVT grid for both simulation startup displays
+- **Issue #549** (closed): Share testbench manifest location checks between the simulation CLI and loader
+- **PR #547**: refactor(sim): share per-point progress row formatting across runners
+- **PR #545**: refactor(sim): share console summary and check-failure output
+- **PR #543**: refactor(sim): share manifest grid defaults across runners
+- **PR #537**: refactor(sim): build PEX requests via shared batch request builder
+- **PR #541**: refactor(sim): share stored evidence paths across writer and linter
+- **PR #539**: refactor(sim): share ordered worker loop across PVT grid runners
+- **Issue #546** (closed): Share per-point progress row formatting in the simulation runners
+- **Issue #544** (closed): Share the simulation measurement table and check-failure output
+- **Issue #542** (closed): Share manifest grid defaults between the corner runner and Spot campaigns
+- **Issue #536** (closed): Reuse the shared batch request builder for generated PEX requests
+- **Issue #540** (closed): Share stored simulation evidence paths between the writer and linter
+- **Issue #538** (closed): Share ordered worker collection across the PVT grid runners
+
+### 2026-12-13
+
+- **PR #533**: chore(loom): resync installed Loom to v0.20.125
+
+### 2026-12-10
+
+- **PR #531**: fix(sim): refuse a multi-analysis bench in the pex request generator
+- **Issue #530** (closed): Reuse batch analysis validation in the PEX request generator
+
+### 2026-12-08
+
+- **PR #526**: chore(loom): resync installed Loom to v0.20.112
+
+### 2026-12-07
+
+- **PR #524**: chore(loom): resync installed Loom to v0.20.108
+- **PR #507**: feat(sim): record the esd-clamp-cv grid as a Spot repo-script campaign, manifest-forward
+- **PR #505**: fix(sim): run the batch grid preflight in the --dry-run preview
+- **PR #520**: refactor(sim): collect local grid results from worker returns
+- **Issue #254** (closed): Adopt the common artifact store for sim evidence (manifests in git, bytes via klt artifact)
+- **Issue #504** (closed): Share batch analysis validation between dry-run and submission
+- **Issue #518** (closed): Collect local PVT grid results directly from the workers
+- **PR #516**: refactor(sim): derive run_mc job ids from the fleet staging rows
+- **PR #517**: docs: distinguish graded and historical TMDS encoder SDF runs
+- **PR #512**: chore(loom): resync installed Loom to v0.20.103
+- **Issue #513** (closed): Derive Monte Carlo fleet job IDs from staging rows
+- **Issue #509** (closed): flow: retire gate_level_sim_tmds_encoder.py's hand-rolled SDF run, superseded by the graded klt envelope (#502); keep the library filter
+- **PR #514**: refactor: drop unused SPICE form from filter_pnr_utility_cells.py
+- **Issue #508** (closed): Remove the SPICE half of layout/scripts/filter_pnr_utility_cells.py: no caller since #190, and the default --form is a silent no-op
+- **Issue #228** (closed): T1 items 5 and 7 (digital): emit klt sta and klt functional-verification envelopes, including the SDF-annotated run
+
+### 2026-12-06
+
+- **PR #502**: feat(signoff): grade T1 item 7 digital via routed-netlist SDF run
+
+### 2026-12-05
+
+- **PR #498**: chore(loom): resync installed Loom to v0.20.92
+
+### 2026-12-04
+
+- **PR #497**: chore(loom): resync installed Loom to v0.20.87
+- **PR #493**: chore(loom): resync installed Loom to v0.20.84
+
+### 2026-12-03
+
+- **PR #490**: chore(loom): resync installed Loom to v0.20.82
+- **PR #480**: chore(loom): resync installed Loom to v0.20.79
+- **PR #489**: fix: cite the upstream P&R Tcl in encoder STA records, not its recipe
+- **Issue #488** (closed): Cite the upstream timing script in encoder STA records and drop the conflicting corner count
+- **Issue #483** (closed): spec/tmds-tx.md still calls the zero I/O delay STA assumptions pessimistic
+- **PR #485**: docs(spec): read zero I/O delay as optimistic in DR-0009, add DR-0020
+- **Issue #478** (closed): rtl/README.md still says flow/ is empty and has nothing to synthesize
+- **PR #482**: docs: replace rtl/README.md's stale "flow/ is empty" claim with the encoder flow inventory
+- **PR #484**: fix: read zero I/O delay as optimistic in the STA setup-margin text
+- **Issue #477** (closed): Correct the interpretation of zero I/O delay in the encoder STA setup-margin summary
+- **PR #481**: docs: condense GDS streamout help in P&R driver, drop stale DRC claim
+- **Issue #473** (closed): Condense the GDS streamout history that reports stale DRC results in P&R help
+- **PR #479**: docs: state serializer as written per DR-0014; scope encoder Fmax to the pixel clock
+- **Issue #474** (closed): Spec and rtl/README still describe the serializer as not-yet-written
+- **PR #475**: fix: trim encoder STA help to a command reference and scope Fmax to the encoder
+- **Issue #471** (closed): Trim encoder STA command help and remove the stale serializer status
+- **PR #472**: fix: cite the run's Tcl instead of a restated recipe in P&R records
+- **Issue #469** (closed): Shorten the duplicated timing recipe in encoder place-and-route records
+
+### 2026-12-02
+
+- **PR #460**: Bump Repo Skills 0.26.1 -> 0.27.3
+- **PR #459**: refactor: consolidate batch, per-rate and point fixtures in sim/tests
+- **Issue #458** (closed): Consolidate remaining temp-dir, dry-run, MC-request, and per-rate testbench scaffolding in sim/tests
+- **PR #444**: refactor: share one request builder and one klt sim submit path in batch.py
+- **Issue #442** (closed): Consolidate duplicated request building, corner extraction, and klt sim invocation in sim/harness/batch.py
+
+### 2026-12-01
+
+- **PR #450**: refactor: share temp-dir, git-repo and CLI-runner fixtures across sim/tests
+- **Issue #449** (closed): Consolidate remaining git-repo, temp-dir, and CLI test scaffolding into sim/tests/_harness_fixtures.py
+
+### 2026-11-30
+
+- **PR #447**: refactor: single-source pad-structure width and DR-0011 pitch guard in pad_ring_cells
+- **Issue #445** (closed): Consolidate pad-structure width, DR-0011 pitch guard, and StructWidthTest into pad_ring_cells
+- **PR #438**: chore(loom): resync installed Loom to v0.20.59
+- **PR #443**: refactor: share extracted-DUT test assertions via _dut_netlist helpers
+- **Issue #441** (closed): Consolidate duplicated regeneration, wrapper, and topology-fold helpers across extracted-DUT tests
+
+### 2026-11-29
+
+- **PR #439**: refactor: drop never-read parameters and dead locals in flow/layout
+- **Issue #436** (closed): Remove unused function parameters in flow/sdf_tmds_encoder.py and layout/scripts/
+- **Issue #435** (closed): Installed Loom Guide surfaces emit no WORK_PLAN render receipt, so every Guide docs PR misses the Judge docs-only fast path
+- **PR #433**: chore: resync installed Loom surfaces
+
 ### 2026-11-24
 
+- **Issue #429** (closed): docs: retire post-#422 pad_v2 deck-drift caveats in characterization and budget §9.6
+- **PR #431**: docs: resolve stale pad_v2 DRC caveats and refresh signoff envelope
+- **Issue #424** (closed): Consolidate duplicated harness, Monte Carlo, and git test fixtures across sim/tests
+- **PR #426**: refactor: consolidate duplicated sim/tests fixtures into _harness_fixtures.py
+- **PR #425**: layout: fix pad_v2 DRC findings from new deck coverage (0.26um via cuts, distributed substrate taps)
+- **Issue #422** (closed): layout: current gf180mcu DRC decks flag 17 violations on gf180_tmds_pad_v2 (coverage gained since signoff)
+- **PR #423**: layout: regenerate stale pad_v2 GDS pair and re-run its evidence reports
+- **PR #421**: refactor: consolidate folded diode-clamp array drawing into pad_ring_cells
+- **Issue #420** (closed): layout: committed gf180_tmds_pad_v2 GDS pair is stale by one PAD label vs gen_pad_v2.py output
+- **Issue #413** (closed): Consolidate duplicated folded diode-clamp array drawing in gen_pad_ring_assembly.py and pad_ring_cells.py
+- **PR #416**: fix(sim): seed the local grid's .spiceinit from a shared GF180 startup tuple
+- **Issue #415** (closed): Initialize local ngspice runs with the shared GF180 settings before MOS model binding
+- **PR #414**: docs(sim): record the per-finger-binning fleet probe receipt in the batch paragraph
+- **PR #412**: fix(sim): per-rate transient windows so cml-driver-eye-mask finishes 742.5 Mbps on Linux ngspice-47
+- **PR #411**: refactor: share DUT-translator SPICE-card parsing in _dut_translator_cli
+- **PR #387**: refactor: share the synth dead-tie assign check between P&R and the LVS reference generator
+- **Issue #409** (closed): Consolidate duplicated netlist-parsing helpers across the three DUT translators
+- **Issue #405** (closed): cml-driver-eye-mask aborts at 742.5 Mbps on Linux ngspice-47 (timestep too small at 300 x tbit, in the dead time after the pattern); the bench's records came from macOS builds
+- **Issue #402** (closed): Verify per-finger binning for the clamp probe on a batch submit worker
+- **Issue #384** (closed): Share the synth assignment check between P&R and the encoder LVS reference generator
+- **Issue #299** (closed): sim/harness: add a `--backend batch` path that runs PVT points through `klt sim`
+- **PR #403**: fix(sim): select GF180 MOS bins by finger width in batch requests
 - **PR #397**: refactor(flow): drop never-interpolated params from render_record
 - **Issue #396** (closed): flow: four never-referenced params remain in sibling render_record() signatures (sdf, synth, gate-level)
 
@@ -181,56 +519,4 @@ selected.
 
 - **PR #252**: refactor: import shared pad-fold geometry from pad_pitch_fit_study
 - **Issue #242** (closed): Consolidate duplicated pad-fold geometry: gen_pad_ring_assembly.py vs pad_pitch_fit_study.py
-
-### 2026-10-21
-
-- **PR #249**: Bump Repo Skills 0.24.3 -> 0.24.7
-
-### 2026-10-20
-
-- **PR #247**: refactor: share append-only evidence-record tail across flow drivers
-- **Issue #246** (closed): Dedupe append-only record-write tail across the five flow/*_tmds_encoder.py drivers
-- **PR #244**: refactor: share DUT-translator CLI scaffolding in one helper module
-- **Issue #243** (closed): Dedupe DUT-translator CLI scaffolding shared by gen_cml_driver_core_dut and gen_pad_ring_assembly_dut
-- **PR #240**: refactor: route flow git-provenance helpers through sim.harness.report
-- **Issue #239** (closed): Consolidate duplicate git-provenance helpers: flow/synth_tmds_encoder.py vs sim/harness/report.py
-
-### 2026-10-17
-
-- **PR #235**: docs(spec): correct transposed fd_io pad pitch/depth via DR-0019
-- **Issue #234** (closed): docs: pad pitch and depth transposed in pad-ring survey and DR-0011
-- **PR #232**: feat(signoff): grade T1 item 5 digital from a klt sta envelope
-
-### 2026-10-16
-
-- **PR #225**: Bump Repo Skills 0.24.1 -> 0.24.3
-
-### 2026-10-15
-
-- **PR #221**: feat(layout): draw VDD-side pd2nw clamp and Nwell tap on the pad-ring DVDD strap
-- **Issue #210** (closed): Pad-ring assembly: DVDD ring strap is unlabelled dead metal, so VDD cannot be a proven supply (T1 item 11 analog unmet)
-- **PR #218**: Bump Repo Skills 0.19.5 -> 0.24.1
-
-### 2026-10-13
-
-- **PR #216**: chore(loom): drop onIdle [auditor] — follow the fleet idle-role setting
-
-### 2026-10-08
-
-- **PR #211**: T1 item 11 (analog): klt erc supply spec + report for pad-ring assembly (#207)
-- **Issue #207** (closed): T1 item 11 (analog): add a klt erc supply spec and report for the pad-ring assembly and cite it
-- **PR #208**: feat(erc): declare well ties in digital supply spec; item 11 digital met (#206)
-- **Issue #206** (closed): T1 item 11 (digital): declare well and substrate ties[] in layout/erc-supply-spec.json and re-run klt erc
-- **PR #204**: feat: per-lane external 10-bit character input + select (DR-0018); ratify DR-0016
-- **Issue #186** (closed): Define the block-level top's external 10-bit character input (DR-0016 Option A enabler)
-
-### 2026-10-02
-
-- **Issue #194** (closed): 2am: reuse rule 9 — the PLL this block takes its 270/742.5 MHz bit clock from is unnamed, and gf180-pll is ratified to 200 MHz
-- **PR #202**: spec: DR-0017 PLL sourcing — name gf180-pll, 135 MHz half-rate retarget, 720p60 deferred (#194)
-
-### 2026-09-29
-
-- **Issue #199** (closed): Guard telemetry: worktree-write-confinement catastrophic denies on routine /tmp scratch writes during SPICE/klt sanity checks
-- **Issue #198** (closed): Guard telemetry: 'git clean -fd' ASK pattern fires on search strings and issue text, not actual clean invocations
 

@@ -32,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "layout" / "scripts"))
 
 import pad_pitch_fit_study as study  # noqa: E402
+import pad_ring_cells as cells  # noqa: E402
 
 # design/esd-capacitance-budget.md Sec.2b's HBM-sizing window, expressed in
 # this study's own units: each finger is FINGER_L (2.0 um) of clamp width.
@@ -98,7 +99,7 @@ class FitReportTest(unittest.TestCase):
     def test_default_bus_width_reproduces_gf180_tmds_pad_v2s_row_pitch(self):
         # gen_pad_v2.py's finger pitch and this study's default row pitch both
         # come out of the same 0.6 um margin over the finger's own dimension.
-        self.assertAlmostEqual(study._row_pitch(study.DEFAULT_BUS_WIDTH_UM), 1.6)
+        self.assertAlmostEqual(cells._row_pitch(cells.DEFAULT_BUS_WIDTH_UM), 1.6)
         self.assertAlmostEqual(study.DEFAULT_BUS_WIDTH_UM, 0.48)
 
     def test_clamp_width_is_reported_in_um_not_fingers(self):

@@ -31,20 +31,27 @@ import json
 import os
 import re
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 from .corners import PvtPoint
-from .pdk import Pdk
+from .pdk import GF180_NGSPICE_INIT, Pdk
 from .runner import (
     DEFAULT_TIMEOUT_S,
     PointResult,
+    PreparedDut,
+    PreparedOptions,
     _dut_lines,
     _is_raw_meas_expr,
-    _option_lines,
     _param_lines,
     _pdk_include_lines,
+    _prepare_dut,
+    _prepare_options,
     _rate_note,
+    _run_grid_points,
     _testbench_include_lines,
 )
 from .testbench import Testbench
@@ -64,14 +71,39 @@ class BatchError(RuntimeError):
     """The grid cannot be expressed or assembled as a batch run."""
 
 
-def _analysis(tb: Testbench) -> tuple[str, str]:
-    if len(tb.analyses) != 1:
+def _parse_analysis(tb: Testbench, analyses: tuple[str, ...]) -> tuple[str, str]:
+    """Split one analysis list into the ``(kind, args)`` of a ``klt sim``
+    request, refusing every length but exactly one line.
+
+    The one parser for both the per-point request builder and the grid
+    preflight (issue #504), so the ``--dry-run`` preview and the submission
+    read the ``analyses`` / ``analyses_by_rate`` lines through the same rule.
+    """
+    if len(analyses) != 1:
         raise BatchError(
             f"{tb.name}: the batch backend supports exactly one analysis per "
-            f"request (klt sim contract); this testbench declares {len(tb.analyses)}"
+            f"request (klt sim contract); this testbench declares {len(analyses)}"
         )
-    parts = tb.analyses[0].split(None, 1)
+    parts = analyses[0].split(None, 1)
     return parts[0].lower(), parts[1] if len(parts) > 1 else ""
+
+
+def _analysis(tb: Testbench, point: PvtPoint) -> tuple[str, str]:
+    # Per-rate transient windows (issue #405) select through the point's own
+    # rate, exactly as the local backend's compose_deck does.
+    return _parse_analysis(tb, tb.analyses_for_rate(point.rate_mbps))
+
+
+@dataclass(frozen=True)
+class GridPreflight:
+    """What :func:`_preflight` prepares once for a batch grid and every
+    point's request then takes read-only: the grid's one measurements
+    rendering (issue #610) and, keyed by the rate that selects it, the
+    ``(kind, args)`` each distinct rate's analysis parsed to (issue #665).
+    """
+
+    measurements: tuple[dict, ...]
+    analyses: Mapping[float | None, tuple[str, str]]
 
 
 def _measurements(tb: Testbench, kind: str) -> list[dict]:
@@ -88,7 +120,57 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
     return out
 
 
-def compose_body(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
+def _preflight(tb: Testbench, points: list[PvtPoint]) -> GridPreflight:
+    """Refuse a grid that cannot be expressed as batch requests before any
+    request is built or submitted: the default ``analyses`` and every
+    per-rate window the grid will run (issue #405) must each be exactly one
+    line (the ``klt sim`` one-analysis-per-request contract), all of them
+    must agree on their kind -- one measurements rendering is shared across
+    the grid -- and every measurement must be expressible. The ``--dry-run``
+    preview and the submission both run this one check (issue #504), so an
+    operator catches an invalid grid before attempting a fleet run.
+
+    Returns what every request of the grid then takes instead of deriving
+    it again per point: the one measurements rendering, validated for the
+    kind every analysis agreed on (issue #610), and the ``(kind, args)``
+    each distinct rate's analysis parsed to, keyed by that rate (issue
+    #665). A point's analysis is selected by its rate alone, so the rates
+    come from the grid in first-seen order, rateless points included, and
+    are parsed once each however many temperature, process and supply
+    points repeat a rate (issue #584); an override the grid does not
+    select is never read. The default is always parsed first, for
+    validation, and a rate that selects the default's own lines -- a
+    rateless point, an unmapped rate, an override with the same text --
+    takes that parse rather than repeating it (issue #718).
+
+    Built once per grid and never cached across grids, and read-only
+    throughout, so the workers that share it cannot mutate it.
+    """
+    default = _parse_analysis(tb, tb.analyses)
+    analyses: dict[float | None, tuple[str, str]] = {}
+    for rate in dict.fromkeys(p.rate_mbps for p in points):
+        lines = tb.analyses_for_rate(rate)
+        analyses[rate] = default if lines == tb.analyses else _parse_analysis(tb, lines)
+    kinds = {default[0]}
+    kinds.update(parsed[0] for parsed in analyses.values())
+    if len(kinds) > 1:
+        raise BatchError(
+            f"{tb.name}: a batch grid must run one analysis kind across all its "
+            f"points (one measurements rendering serves the whole grid); got "
+            f"{sorted(kinds)}"
+        )
+    (kind,) = kinds
+    return GridPreflight(tuple(_measurements(tb, kind)), MappingProxyType(analyses))
+
+
+def compose_body(
+    tb: Testbench,
+    pdk: Pdk,
+    point: PvtPoint,
+    pdk_version: str | None = None,
+    options: PreparedOptions | None = None,
+    dut: PreparedDut | None = None,
+) -> str:
     """Circuit body for one point: the pieces of ``compose_deck`` that are not
     request fields (no ``.lib``, ``.temp``, ``.control`` or ``.end``).
 
@@ -97,15 +179,26 @@ def compose_body(tb: Testbench, pdk: Pdk, point: PvtPoint) -> str:
     different circuits (issue #308). What stays here is only what is specific
     to the batch body: its own header comment, and the absence of the deck
     banners and blank lines a request body has no use for.
+
+    ``pdk_version`` is the grid's reading of ``pdk.version`` for the ``pdk=``
+    annotation, as ``runner.compose_deck`` takes it (issue #675); ``None``
+    reads the current one here. ``dut`` is the grid's preparation of the DUT
+    comment and include (``runner._prepare_dut``, issue #710), likewise;
+    ``None`` renders them here.
     """
+    if pdk_version is None:
+        pdk_version = pdk.version
+    if options is None:
+        options = _prepare_options(tb)
+    dut_lines = _dut_lines(tb) if dut is None else dut.lines
     lines = [
         f"* {tb.name} @ {point.corner_id} -- GENERATED by sim/harness (batch), do not edit",
-        f"* temp={point.temp_c} C  vdd={point.vdd} V  rate={_rate_note(point)}  pdk={pdk.variant}@{pdk.version}",
+        f"* temp={point.temp_c} C  vdd={point.vdd} V  rate={_rate_note(point)}  pdk={pdk.variant}@{pdk_version}",
     ]
     lines += _param_lines(tb, point)
     lines += _pdk_include_lines(pdk)
-    lines += _option_lines(tb)
-    lines += _dut_lines(tb)
+    lines += options.lines
+    lines += dut_lines
     lines += _testbench_include_lines(tb)
     return "\n".join(lines) + "\n"
 
@@ -117,41 +210,48 @@ def build_request(
     netlist_name: str,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
 ) -> dict:
     """The ``klt sim`` request document for one PVT point.
+
+    A single PVT point expressed as the degenerate ``build_mc_request``: one
+    process corner, no ``monte_carlo`` block, the batch backend. Both paths
+    share the one builder so the per-point and Monte Carlo request documents
+    cannot drift apart; the point's ``GF180_NGSPICE_INIT`` rides along as
+    ``options.ngspice_init`` exactly as a Monte Carlo request's own lines do.
+
+    ``measurements`` and ``analysis`` are the grid preflight's preparation
+    for the grid this point belongs to (:func:`_preflight`): the one
+    measurements rendering, which already validated every entry for the one
+    analysis kind that grid runs -- this point's kind too, since the
+    preflight refused any other -- and this point's rate's parsed ``(kind,
+    args)``, a per-rate transient window included. A grid hands them to
+    every point so both are derived once per grid (issues #610, #665). A
+    standalone request leaves them ``None`` and renders and parses its own.
 
     ``stage_model_inputs`` adds ``options.stage_model_inputs: true`` so the
     submitter's ``models.lib`` and its full ``.include``/``.lib`` closure
     ship with the job and the fleet executes the client's own models
     (klt docs/cli/sim.md, "Staging the request's model inputs") instead of
-    the fleet image's PDK tree. Default off: the printed request is
-    unchanged for existing callers.
+    the fleet image's PDK tree. The worker uses its image models by default.
     """
-    kind, args = _analysis(tb)
-    model_lib = Path(pdk.model_lib)
+    kind, args = _analysis(tb, point) if analysis is None else analysis
+    return build_mc_request(
+        pdk, [point.corner], netlist_name,
+        measurements=_measurements(tb, kind) if measurements is None else measurements,
+        temp_c=point.temp_c,
+        analysis=(kind, args), ngspice_init=GF180_NGSPICE_INIT,
+        backend="batch", timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
+    )
+
+
+def _pdk_relative(pdk: Pdk, path: str | Path) -> str:
+    target = Path(path)
     try:
-        lib_rel = str(model_lib.relative_to(pdk.path))
+        return target.relative_to(pdk.path).as_posix()
     except ValueError:
-        lib_rel = str(model_lib)
-    options = {"timeout_s": timeout_s, "keep_artifacts": True}
-    if stage_model_inputs:
-        options["stage_model_inputs"] = True
-    return {
-        "netlist": netlist_name,
-        "engine": "ngspice",
-        "backend": "batch",
-        "models": {"pdk": pdk.variant, "lib": lib_rel},
-        "corners": {
-            "process": [
-                {"name": point.corner.name, "sections": list(point.corner.sections)}
-            ],
-            "temperature_c": [point.temp_c],
-        },
-        "analysis": {"kind": kind, "args": args},
-        "measurements": _measurements(tb, kind),
-        "options": options,
-        "batch": {"capacity_wait_s": CAPACITY_WAIT_S},
-    }
+        return target.as_posix()
 
 
 def build_mc_request(
@@ -159,8 +259,9 @@ def build_mc_request(
     corners,
     netlist_name: str,
     *,
-    measurements: list[dict],
-    temp_c: float,
+    measurements: Iterable[dict],
+    temp_c: float | None = None,
+    temperatures_c: Iterable[float] | None = None,
     n: int | None = None,
     seed: int | None = None,
     vary: str = "mismatch",
@@ -171,47 +272,80 @@ def build_mc_request(
     backend: str = "batch",
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
+    param_file: str | Path | None = None,
+    max_units_per_job: int | None = None,
 ) -> dict:
     """A ``klt sim`` request for a Monte Carlo (or, with ``n=None``, a plain
     multi-corner deterministic) run of an already-written circuit body.
 
-    ``monte_carlo`` is omitted when ``n`` is None. With ``seed_mode``
-    ``sequential`` sample ``k`` (0-based) runs ``.options seed=<seed>+k``, so a
-    campaign documented as ``base + draw_index`` is reproducible draw-for-draw.
-    ``backend`` is ``batch`` except for a single-unit run (one corner, n=1),
-    which host rules allow locally. ``ngspice_init`` lines become the request's
-    ``options.ngspice_init`` (a ``.spiceinit`` in the unit's directory), the
-    reproducible way to select a compatibility mode such as
-    ``set ngbehavior=hsa`` instead of relying on a host ``~/.spiceinit``.
-    ``stage_model_inputs`` adds ``options.stage_model_inputs: true`` on batch
-    requests only (see ``build_request``); a local single-unit run already
-    executes this host's own models, so staging it would be meaningless.
-    Used by sim/cml-driver-mismatch/run_mc.py.
+    The one request builder for all ``klt sim`` request callers: ``run_mc.py``
+    and ``sim/pex/gen_requests.py`` call it directly, and ``build_request``
+    calls it for one PVT point, so a change to the engine, common options,
+    process-corner serialization or batch capacity wait reaches every caller.
+    Pass either ``temp_c`` (one temperature) or ``temperatures_c`` (a
+    non-empty sequence of temperatures for a multi-temperature sweep).
+    ``param_file`` adds ``models.param_file`` (relativized against ``pdk.path``
+    when inside it, like ``models.lib``) for callers such as ``klt pex`` whose
+    bodies cannot carry a second ``.include``. ``max_units_per_job`` adds
+    ``batch.max_units_per_job`` on batch requests to split wide sweeps under
+    the fleet job ceiling. ``monte_carlo`` is omitted when ``n`` is None. With
+    ``seed_mode`` ``sequential`` sample ``k`` (0-based) runs ``.options
+    seed=<seed>+k``, so a campaign documented as ``base + draw_index`` is
+    reproducible draw-for-draw. ``backend`` is ``batch`` except for a
+    single-unit run (one corner, n=1), which host rules allow locally.
+    ``measurements`` may be any iterable of ``klt sim`` measurement entries;
+    the request carries its own list copy, so a grid can share one
+    rendering across all its requests.
+    ``ngspice_init`` lines become the request's ``options.ngspice_init`` (a
+    ``.spiceinit`` in the unit's directory), the reproducible way to select a
+    compatibility mode such as ``set ngbehavior=hsa`` instead of relying on a
+    host ``~/.spiceinit``. ``stage_model_inputs`` adds
+    ``options.stage_model_inputs: true`` on batch requests only (see
+    ``build_request``); a local single-unit run already executes this host's
+    own models, so staging it would be meaningless.
     """
+    if (temp_c is None) == (temperatures_c is None):
+        raise ValueError("pass exactly one of temp_c or temperatures_c")
+    if temperatures_c is not None:
+        if isinstance(temperatures_c, (str, bytes)):
+            raise TypeError("temperatures_c must be an iterable of floats, not str/bytes")
+        temps = [float(t) for t in temperatures_c]
+        if not temps:
+            raise ValueError("temperatures_c must not be empty")
+    else:
+        temps = [temp_c]
+    if max_units_per_job is not None and (
+        isinstance(max_units_per_job, bool)
+        or not isinstance(max_units_per_job, int)
+        or max_units_per_job < 1
+    ):
+        raise ValueError(
+            f"max_units_per_job must be a positive integer, got {max_units_per_job!r}"
+        )
     kind, args = analysis
-    model_lib = Path(pdk.model_lib)
-    try:
-        lib_rel = str(model_lib.relative_to(pdk.path))
-    except ValueError:
-        lib_rel = str(model_lib)
+    models = {"pdk": pdk.variant, "lib": _pdk_relative(pdk, pdk.model_lib)}
+    if param_file is not None:
+        if not str(param_file).strip():
+            raise ValueError("param_file must not be empty")
+        models["param_file"] = _pdk_relative(pdk, param_file)
     options = {"timeout_s": timeout_s, "keep_artifacts": True}
+    if ngspice_init:
+        options["ngspice_init"] = list(ngspice_init)
     if stage_model_inputs and backend == "batch":
         options["stage_model_inputs"] = True
     request = {
         "netlist": netlist_name,
         "engine": "ngspice",
         "backend": backend,
-        "models": {"pdk": pdk.variant, "lib": lib_rel},
+        "models": models,
         "corners": {
             "process": [{"name": c.name, "sections": list(c.sections)} for c in corners],
-            "temperature_c": [temp_c],
+            "temperature_c": temps,
         },
         "analysis": {"kind": kind, "args": args},
         "measurements": list(measurements),
         "options": options,
     }
-    if ngspice_init:
-        request["options"]["ngspice_init"] = list(ngspice_init)
     if n is not None:
         request["monte_carlo"] = {
             "n": n,
@@ -221,8 +355,47 @@ def build_mc_request(
             "seed_scope": seed_scope,
         }
     if backend == "batch":
-        request["batch"] = {"capacity_wait_s": CAPACITY_WAIT_S}
+        batch_cfg = {"capacity_wait_s": CAPACITY_WAIT_S}
+        if max_units_per_job is not None:
+            batch_cfg["max_units_per_job"] = max_units_per_job
+        request["batch"] = batch_cfg
     return request
+
+
+def _body_name(point: PvtPoint) -> str:
+    """The basename of ``point``'s circuit body file: the one spelling of it,
+    so a request's ``netlist`` names the file the submission writes and the
+    preview shows the same name (issue #690)."""
+    return f"{point.corner_id}.body.spice"
+
+
+def _point_request(
+    tb: Testbench,
+    pdk: Pdk,
+    point: PvtPoint,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
+) -> str:
+    """``point``'s ``klt sim`` request document, serialized as the request
+    file and the preview print it (issue #690).
+
+    The one rendering behind :func:`write_point_files` and
+    :func:`dry_run_text`: the ``netlist`` is :func:`_body_name`'s basename
+    and the document is :func:`build_request`'s, handed the per-point options
+    and the grid preflight's preparation when the caller has one -- ``None``
+    has ``build_request`` derive them, as a standalone request does. A change
+    to the body filename or the serialization therefore reaches the operator's
+    preview and the submitted file together. Composes no body and writes
+    nothing, so the preview stays independent of both. Callers that name
+    their own body file call :func:`build_request` directly.
+    """
+    request = build_request(
+        tb, pdk, point, _body_name(point), timeout_s=timeout_s,
+        stage_model_inputs=stage_model_inputs, measurements=measurements, analysis=analysis,
+    )
+    return json.dumps(request, indent=2)
 
 
 def write_point_files(
@@ -232,17 +405,34 @@ def write_point_files(
     workdir: Path,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
+    pdk_version: str | None = None,
+    options: PreparedOptions | None = None,
+    dut: PreparedDut | None = None,
 ) -> Path:
-    """Write the body and request for ``point`` under ``workdir``; return the request path."""
+    """Write the body and request for ``point`` under ``workdir``; return the request path.
+
+    ``measurements`` and ``analysis`` are the grid preflight's preparation
+    for ``point``'s grid, passed through to :func:`build_request`; ``None``
+    derives them here. ``pdk_version`` is the grid's reading of
+    ``pdk.version`` for the body's ``pdk=`` annotation and ``dut`` the
+    grid's preparation of its DUT comment and include, both passed through
+    to :func:`compose_body` (issues #675, #710); ``None`` derives each
+    here. The body goes to :func:`_body_name`'s file, the one the request's
+    ``netlist`` names (issue #690).
+    """
     workdir.mkdir(parents=True, exist_ok=True)
-    body_name = f"{point.corner_id}.body.spice"
-    (workdir / body_name).write_text(compose_body(tb, pdk, point))
-    request = build_request(
-        tb, pdk, point, body_name, timeout_s=timeout_s,
-        stage_model_inputs=stage_model_inputs,
+    (workdir / _body_name(point)).write_text(
+        compose_body(tb, pdk, point, pdk_version, options=options, dut=dut)
     )
     path = workdir / f"{point.corner_id}.request.json"
-    path.write_text(json.dumps(request, indent=2) + "\n")
+    path.write_text(
+        _point_request(
+            tb, pdk, point, timeout_s, stage_model_inputs, measurements, analysis
+        )
+        + "\n"
+    )
     return path
 
 
@@ -253,14 +443,26 @@ def dry_run_text(
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
 ) -> str:
-    """Printable requests for every point; submits nothing."""
+    """Printable requests for every point; submits nothing.
+
+    Runs the same grid preflight as :func:`run_grid` first, so the preview
+    refuses exactly the grids a submission would refuse (issue #504), and
+    like it hands every request the preflight's one measurements rendering
+    (issue #610) and its own rate's parsed analysis (issue #665). Each
+    point's document is the one :func:`write_point_files` renders (issue
+    #690), under a ``# point <corner id>`` heading; no body is composed and
+    nothing is written.
+    """
+    prepared = _preflight(tb, points)
     chunks = []
     for point in points:
-        request = build_request(
-            tb, pdk, point, f"{point.corner_id}.body.spice", timeout_s,
-            stage_model_inputs=stage_model_inputs,
+        chunks.append(
+            f"# point {point.corner_id}\n"
+            + _point_request(
+                tb, pdk, point, timeout_s, stage_model_inputs,
+                prepared.measurements, prepared.analyses[point.rate_mbps],
+            )
         )
-        chunks.append(f"# point {point.corner_id}\n" + json.dumps(request, indent=2))
     return "\n".join(chunks) + "\n"
 
 
@@ -286,6 +488,26 @@ def models_staged_from_report(report: dict) -> bool | None:
     return staged if isinstance(staged, bool) else None
 
 
+def engine_version_from_report(report: dict) -> str:
+    """The raw ngspice version string one ``klt sim`` report states:
+    ``environment.engine_version``, or ``""`` when the report has no
+    environment, a null one, or no (or a null) version field. Render it
+    through :func:`engine_from_versions`."""
+    return str((report.get("environment") or {}).get("engine_version") or "")
+
+
+def job_id_from_report(report: dict) -> str:
+    """The fleet job id one ``klt sim`` report's worker receipt names:
+    ``environment.remote.job_id``, or ``""`` when the report has no
+    environment, no (or a null) ``remote`` receipt, or no (or a null) id. The
+    one reader behind both fleet paths, so a receipt layout change is one
+    edit: batch PVT (:func:`_parse_report`, where an empty id is a point
+    error) and the Monte Carlo runner (``run_mc.run_all``, which keeps the
+    staging row and leaves the empty id out of its summary)."""
+    remote = (report.get("environment") or {}).get("remote") or {}
+    return str(remote.get("job_id") or "")
+
+
 def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -> PointResult:
     corners = report.get("corners")
     if not isinstance(corners, list):
@@ -296,15 +518,10 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
             point, "error", f"{kind} point: expected exactly 1 corner, report has {len(corners)}"
         )
     corner = corners[0]
-    remote = (report.get("environment") or {}).get("remote") or {}
-    job_id = str(remote.get("job_id") or "")
-    engine = str((report.get("environment") or {}).get("engine_version") or "")
+    job_id = job_id_from_report(report)
+    engine = engine_version_from_report(report)
     models_staged = models_staged_from_report(report)
-    values: dict[str, float] = {}
-    for m in corner.get("measurements") or []:
-        value = m.get("value")
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            values[m.get("name")] = float(value)
+    values = corner_values(corner)
     missing = [name for name in tb.measure if name not in values]
     seconds = float(corner.get("runtime_s") or 0.0)
     status = "ok"
@@ -336,6 +553,42 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
     return result
 
 
+def _exec_klt(
+    request_path: Path, out_dir: Path, *, backend: str = "batch", klt: str | None = None
+) -> tuple[subprocess.CompletedProcess, str]:
+    """Run one ``klt sim`` request file; return ``(proc, transcript)``.
+
+    The one place the ``klt sim`` command line lives for both submit paths
+    (``run_point`` per PVT point, ``submit_request`` for the Monte Carlo
+    bench), so every batch submit carries the host-mandated
+    ``--wait-for-capacity`` and both render the same ``$ cmd`` / ``exit=`` /
+    ``--- stdout ---`` / ``--- stderr ---`` transcript. ``local`` is for a
+    single-unit run only and has no fleet capacity to wait for.
+    ``FileNotFoundError`` (no ``klt`` on PATH) propagates; parsing
+    ``proc.stdout`` is left to the caller, which maps a missing klt and a run
+    that printed no JSON to its own failure contract.
+    """
+    klt = klt or KLT
+    cmd = [klt, "sim", str(request_path), "--backend", backend]
+    if backend == "batch":
+        cmd += ["--wait-for-capacity", str(CAPACITY_WAIT_S)]
+    cmd += ["--format", "json", "-o", str(out_dir)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    transcript = (
+        f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n"
+        f"--- stderr ---\n{proc.stderr}\n"
+    )
+    return proc, transcript
+
+
+def _no_json_message(proc: subprocess.CompletedProcess) -> str:
+    """The diagnosis for a ``klt sim`` run that printed no JSON report: the
+    exit status and the last stderr line (where a ``batch_no_capacity``
+    refusal lands), or ``no output`` when klt said nothing."""
+    err = (proc.stderr.strip().splitlines() or ["no output"])[-1]
+    return f"klt sim exit {proc.returncode}, no JSON report: {err}"
+
+
 def run_point(
     tb: Testbench,
     pdk: Pdk,
@@ -345,42 +598,55 @@ def run_point(
     log_dir: Path | None = None,
     klt: str | None = None,
     stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
+    pdk_version: str | None = None,
+    options: PreparedOptions | None = None,
+    dut: PreparedDut | None = None,
 ) -> PointResult:
     """Submit one point to the batch fleet. Never raises for a sim failure and
-    never runs ngspice locally."""
+    never runs ngspice locally.
+
+    ``measurements`` and ``analysis`` are the grid preflight's preparation
+    for ``point``'s grid, passed through to :func:`build_request`; ``None``
+    derives them here. ``pdk_version`` is the grid's reading of
+    ``pdk.version`` for the body's ``pdk=`` annotation and ``dut`` the
+    grid's preparation of its DUT comment and include (issues #675, #710);
+    ``None`` derives each here. The result's ``dut_sha256`` is the digest
+    the body cited, whatever the point's outcome.
+    """
+    if dut is None:
+        dut = _prepare_dut(tb)
     klt = klt or KLT
     log_dir = workdir if log_dir is None else log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     request_path = write_point_files(
-        tb, pdk, point, workdir, timeout_s, stage_model_inputs=stage_model_inputs
+        tb, pdk, point, workdir, timeout_s, stage_model_inputs=stage_model_inputs,
+        measurements=measurements, analysis=analysis, pdk_version=pdk_version, options=options,
+        dut=dut,
     )
     out_dir = workdir / f"{point.corner_id}.out"
     log_name = f"{point.corner_id}.log"
-    cmd = [
-        klt, "sim", str(request_path),
-        "--backend", "batch",
-        "--wait-for-capacity", str(CAPACITY_WAIT_S),
-        "--format", "json",
-        "-o", str(out_dir),
-    ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc, transcript = _exec_klt(request_path, out_dir, klt=klt)
     except FileNotFoundError:
-        return _failed(point, "error", f"{klt!r} not found on PATH; batch backend needs klt (no local fallback)")
-    (log_dir / log_name).write_text(
-        f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
-    )
-    try:
-        report = json.loads(proc.stdout)
-    except ValueError:
-        err = (proc.stderr.strip().splitlines() or ["no output"])[-1]
-        return _failed(
-            point, "error", f"klt sim exit {proc.returncode}, no JSON report: {err}", log=log_name
+        result = _failed(
+            point,
+            "error",
+            f"{klt!r} not found on PATH; batch backend needs klt (no local fallback)",
         )
-    result = _parse_report(point, tb, report, log_name)
-    if proc.returncode != 0 and result.status == "ok":
-        result.status = "error"
-        result.message = f"klt sim exit {proc.returncode} despite a complete report"
+    else:
+        (log_dir / log_name).write_text(transcript)
+        try:
+            report = json.loads(proc.stdout)
+        except ValueError:
+            result = _failed(point, "error", _no_json_message(proc), log=log_name)
+        else:
+            result = _parse_report(point, tb, report, log_name)
+            if proc.returncode != 0 and result.status == "ok":
+                result.status = "error"
+                result.message = f"klt sim exit {proc.returncode} despite a complete report"
+    result.dut_sha256 = dut.sha256
     return result
 
 
@@ -396,23 +662,14 @@ def submit_request(
     submit is never papered over with a local grid.
     """
     klt = klt or KLT
-    cmd = [klt, "sim", str(request_path), "--backend", backend]
-    if backend == "batch":
-        cmd += ["--wait-for-capacity", str(CAPACITY_WAIT_S)]
-    cmd += ["--format", "json", "-o", str(out_dir)]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc, transcript = _exec_klt(request_path, out_dir, backend=backend, klt=klt)
     except FileNotFoundError as exc:
         raise BatchError(f"{klt!r} not found on PATH; no local fallback") from exc
-    transcript = (
-        f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n"
-        f"--- stderr ---\n{proc.stderr}\n"
-    )
     try:
         report = json.loads(proc.stdout)
     except ValueError as exc:
-        err = (proc.stderr.strip().splitlines() or ["no output"])[-1]
-        raise BatchError(f"klt sim exit {proc.returncode}, no JSON report: {err}") from exc
+        raise BatchError(_no_json_message(proc)) from exc
     return report, transcript
 
 
@@ -434,17 +691,19 @@ def assemble(points: list[PvtPoint], results: list[PointResult]) -> list[PointRe
     """
     expected = [p.corner_id for p in points]
     got = [r.point.corner_id for r in results]
+    counts = Counter(got)
+    known = set(expected)
     problems = []
     for cid in expected:
-        n = got.count(cid)
+        n = counts[cid]
         if n == 0:
             problems.append(f"missing point {cid}")
         elif n > 1:
             problems.append(f"duplicate point {cid} (x{n})")
-    problems += [f"unexpected point {cid}" for cid in got if cid not in expected]
+    problems += [f"unexpected point {cid}" for cid in got if cid not in known]
     if problems:
         raise BatchError("batch grid not fully accounted for: " + "; ".join(problems))
-    by_id = {r.point.corner_id: r for r in results}
+    by_id = dict(zip(got, results))
     return [by_id[cid] for cid in expected]
 
 
@@ -460,45 +719,42 @@ def run_grid(
     klt: str | None = None,
     stage_model_inputs: bool = False,
 ) -> list[PointResult]:
-    """Submit every point; results come back in grid order."""
-    _analysis(tb)  # refuse an inexpressible bench before submitting anything
-    _measurements(tb, _analysis(tb)[0])
+    """Submit every point; results come back in grid order.
+
+    The preflight's one measurements rendering and its parsed analysis for
+    each rate go to every point's request, so both are derived once per
+    grid (issues #610, #665). The body writers share the grid's prepared
+    options, PDK version and DUT comment and include -- the DUT is read and
+    hashed once here, before any point's worker starts (issue #710).
+    """
+    prepared = _preflight(tb, points)
+    options = _prepare_options(tb) if points else None
+    dut = _prepare_dut(tb) if points else None
+    pdk_version = pdk.version if points else None
     jobs = max(1, min(jobs, MAX_IN_FLIGHT))
-
-    def _one(point):
-        result = run_point(
+    results = _run_grid_points(
+        points,
+        lambda point: run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt,
-            stage_model_inputs=stage_model_inputs,
-        )
-        if on_result is not None:
-            on_result(result)
-        return result
-
-    if jobs == 1:
-        results = [_one(p) for p in points]
-    else:
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            results = list(pool.map(_one, points))
+            stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
+            analysis=prepared.analyses[point.rate_mbps], pdk_version=pdk_version, options=options,
+            dut=dut,
+        ),
+        jobs=jobs,
+        on_result=on_result,
+    )
     return assemble(points, results)
 
 
-def _engine_version_summary(versions) -> str:
-    """Render ngspice version strings for the record: drop empty strings,
+def engine_from_versions(versions) -> str:
+    """Render raw ngspice version strings for the record: drop empty strings,
     deduplicate, sort lexicographically, prefix digit-only strings with
-    ``ngspice-``, and join with a comma and a space."""
+    ``ngspice-``, and join with a comma and a space. The one rule behind
+    :func:`engine_summary`."""
     rendered = sorted(set(versions) - {""})
     return ", ".join(f"ngspice-{v}" if v.isdigit() else v for v in rendered) or "unreported (batch)"
 
 
 def engine_summary(results: list[PointResult]) -> str:
     """The ngspice version(s) the batch runner reported, for the record."""
-    return _engine_version_summary(r.engine_version for r in results)
-
-
-def engine_from_reports(reports: list[dict]) -> str:
-    """Like :func:`engine_summary`, for raw ``klt sim`` reports: the ngspice
-    version(s) their ``environment.engine_version`` fields state."""
-    return _engine_version_summary(
-        str((r.get("environment") or {}).get("engine_version") or "")
-        for r in reports
-    )
+    return engine_from_versions(r.engine_version for r in results)

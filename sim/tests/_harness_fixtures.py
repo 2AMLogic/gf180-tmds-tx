@@ -1,0 +1,394 @@
+"""Shared fixture scaffolding for the ``sim/tests`` harness suites.
+
+The loader/builder primitives every suite was carrying as a private copy
+live here so a fix lands once -- the same call ``_dut_netlist.py`` already
+made for the extracted-DUT suites. ``unittest discover``'s ``test*.py``
+pattern ignores this module, so it is never collected as a test of its own.
+
+Per-caller state stays isolated by construction: ``load_run_mc`` registers
+each caller's module under its own ``sys.modules`` alias (a caller like
+``test_evidence_store.py`` monkeypatches module globals and must not share
+state with a sibling suite's copy), and the temporary-directory helpers
+register cleanup on the calling case's own ``addCleanup``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from unittest import mock
+
+SIM_DIR = Path(__file__).resolve().parents[1]
+if str(SIM_DIR) not in sys.path:
+    sys.path.insert(0, str(SIM_DIR))
+
+from harness import batch as batch_mod  # noqa: E402
+from harness import corners as corners_mod  # noqa: E402
+from harness import runner as runner_mod  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
+from harness.pdk import Pdk  # noqa: E402
+
+RUN_MC_PATH = SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
+
+
+def make_temp_dir(case: unittest.TestCase) -> Path:
+    """A fresh temporary directory, removed on the calling case's cleanup.
+
+    Registered on ``case``'s own ``addCleanup``, so the directory outlives
+    the call and is gone before the next case starts. Tests needing two
+    fixtures in one method simply call this twice.
+    """
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    return Path(tmp.name)
+
+
+def load_testbench(
+    case: unittest.TestCase, manifest: dict, netlist_body: str = "* fragment\n"
+) -> tb_mod.Testbench:
+    """Write ``manifest`` and its netlist fragment into a fresh temporary
+    directory, register that directory's removal with the calling test's
+    ``addCleanup``, and load a Testbench with the real loader (issue #394).
+
+    The directory outlives the call: unlike a Testbench returned from inside
+    a ``TemporaryDirectory`` context manager -- whose files are deleted
+    before any assertion runs -- the loaded Testbench's netlist file and its
+    ``netlist_sha256``/``manifest_sha256`` stay readable until the calling
+    test's own cleanup. Tests needing two fixtures in one method simply call
+    this twice; each call gets its own directory.
+    """
+    directory = make_temp_dir(case) / "exp" / "testbench"
+    directory.mkdir(parents=True)
+    (directory / "frag.spice").write_text(netlist_body)
+    (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
+    return tb_mod.load(directory)
+
+
+def fake_pdk() -> Pdk:
+    """The text-only-composition PDK stand-in.
+
+    A nonexistent path is fine: ``compose_deck``/``compose_body`` only ever
+    render ``pdk.variant``/``pdk.version``/``pdk.design_include``/
+    ``pdk.model_lib`` into deck text, and the batch request builders only
+    relativize ``model_lib`` against ``path`` -- none of them reads these
+    files, and ``version`` falls back to ``"unknown"`` with no ``SOURCES``
+    file present.
+    """
+    return Pdk(path=Path("/nonexistent/gf180mcuD"), variant="gf180mcuD", source="test")
+
+
+NAMED_SOURCES = "gf180mcu 0f1e2d3c\nopen_pdks 9a8b7c6d\n"
+LEGACY_SOURCES = "legacy-install-2024-08-11\n"
+
+
+def metadata_pdk(case: unittest.TestCase, sources: str | None = None) -> Pdk:
+    """``fake_pdk`` with a real variant directory that ``SOURCES`` may sit in.
+
+    ``sources`` is that file's text -- ``NAMED_SOURCES`` carries an
+    ``open_pdks <commit>`` entry, ``LEGACY_SOURCES`` only a first line --
+    or ``None`` to leave the file out, the ``unknown`` fallback. The
+    directory outlives the call and is removed on the case's cleanup, so a
+    test can rewrite ``<pdk.path>/SOURCES`` between two grids over the same
+    ``Pdk``.
+    """
+    path = make_temp_dir(case) / "gf180mcuD"
+    path.mkdir()
+    if sources is not None:
+        (path / "SOURCES").write_text(sources)
+    return Pdk(path=path, variant="gf180mcuD", source="test")
+
+
+@contextlib.contextmanager
+def counted_sources_reads():
+    """Count the reads of a PDK's ``SOURCES`` file made inside the block."""
+    seen = []
+    read_text = Path.read_text
+
+    def spy(self, *args, **kwargs):
+        if self.name == "SOURCES":
+            seen.append(self)
+        return read_text(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "read_text", spy):
+        yield seen
+
+
+@contextlib.contextmanager
+def counted_byte_reads(path: Path):
+    """Count the ``read_bytes`` calls made on ``path`` inside the block."""
+    seen = []
+    read_bytes = Path.read_bytes
+
+    def spy(self, *args, **kwargs):
+        if self == path:
+            seen.append(self)
+        return read_bytes(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "read_bytes", spy):
+        yield seen
+
+
+DUT_NAME = "dut_under_test.spice"
+
+
+def dut_testbench(
+    case: unittest.TestCase,
+    *,
+    dut_body: str = ".subckt dut_under_test\n* as prepared\n.ends\n",
+    **extra,
+) -> tuple[tb_mod.Testbench, Path]:
+    """``options_testbench``'s manifest naming a DUT, plus the DUT's path.
+
+    The DUT is a third file in the same temporary directory as the fragment,
+    so a test can rewrite it between two grids over the same ``Testbench``
+    and the loader's cleanup still removes it (issue #710). ``dut_body``
+    must hold subcircuit definitions only, like any DUT (``validate_dut``).
+    """
+    manifest = {
+        "netlist": "frag.spice",
+        "measure": {"vout": "v(out)"},
+        "analyses": ["op"],
+        "dut": DUT_NAME,
+    }
+    manifest.update(extra)
+    directory = make_temp_dir(case) / "exp" / "testbench"
+    directory.mkdir(parents=True)
+    (directory / "frag.spice").write_text("* fragment\n")
+    (directory / DUT_NAME).write_text(dut_body)
+    (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
+    return tb_mod.load(directory), directory / DUT_NAME
+
+
+def make_point(
+    corner: str = "tt",
+    temp_c: float = 27.0,
+    vdd: float = 3.3,
+    rate_mbps: float | None = None,
+) -> corners_mod.PvtPoint:
+    return corners_mod.PvtPoint(
+        corner=corners_mod.CORNERS[corner], temp_c=temp_c, vdd=vdd, rate_mbps=rate_mbps
+    )
+
+
+def load_run_mc(alias: str):
+    """Load ``sim/cml-driver-mismatch/run_mc.py`` as a module object.
+
+    The directory name contains a hyphen, so Python cannot import it by
+    dotted path, and ``@dataclass`` processing resolves annotations through
+    ``sys.modules`` -- the module must be registered there before
+    ``exec_module``. Each caller passes its own ``alias`` so two test
+    modules never share module state. Loading runs only imports and
+    constant definitions -- no PDK discovery, ngspice probe or sweep.
+    """
+    spec = importlib.util.spec_from_file_location(alias, RUN_MC_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[alias] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def init_git_repo(
+    case: unittest.TestCase,
+) -> tuple[Path, Callable[..., subprocess.CompletedProcess]]:
+    """A throwaway git repo: temp directory with cleanup on ``case``, ``git
+    init`` and committer identity configured.
+
+    Returns ``(root, git_fn)`` where ``git_fn`` runs ``git`` inside ``root``
+    (checked, text mode). Seeding the tree and committing is the caller's
+    job -- each suite commits a different shape of fixture.
+    """
+    root = make_temp_dir(case)
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ("git", *args),
+            cwd=str(root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+
+    git("init", "--quiet")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "test")
+    return root, git
+
+
+def run_cli(
+    main_fn: Callable[[list[str]], int],
+    argv: Iterable[str] = (),
+    env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """Run a harness ``main(argv)`` with stdout captured.
+
+    Returns ``(exit_code, captured_stdout)``. ``env``, when given, is
+    layered over ``os.environ`` for the duration of the call only -- a key
+    mapped to ``""`` masks the ambient value without removing it.
+    """
+    buffer = io.StringIO()
+    patched = (
+        mock.patch.dict(os.environ, env) if env is not None else contextlib.nullcontext()
+    )
+    with patched, contextlib.redirect_stdout(buffer):
+        code = main_fn(list(argv))
+    return code, buffer.getvalue()
+
+
+def options_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
+    """The minimal op-point manifest the ``.options`` suites feed both
+    composers, plus whatever ``options``/``transient`` the test adds."""
+    manifest = {
+        "netlist": "frag.spice",
+        "measure": {"vout": "v(out)"},
+        "analyses": ["op"],
+    }
+    manifest.update(extra)
+    return load_testbench(case, manifest)
+
+
+DEFAULT_TRAN_LINE = "tran 2e-12 20e-9"
+SHORT_TRAN_LINE = "tran 2e-12 5e-9"
+
+
+def per_rate_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
+    """Two-rate transient manifest with a shorter per-rate ``.tran`` window
+    for 742.5 Mbps and the default window for 270.0 Mbps / rateless points."""
+    manifest = {
+        "netlist": "frag.spice",
+        "measure": {"x": "v(x)"},
+        "rates_mbps": [742.5, 270.0],
+        "transient": {
+            "tstep_s": 2e-12,
+            "tstop_s": 20e-9,
+            "tstop_s_by_rate": {"742.5": 5e-9},
+        },
+        "analyses": [DEFAULT_TRAN_LINE],
+        "analyses_by_rate": {"742.5": SHORT_TRAN_LINE},
+    }
+    manifest.update(extra)
+    return load_testbench(case, manifest)
+
+
+def both_options_lines(
+    case: unittest.TestCase, **extra
+) -> tuple[list[str], list[str]]:
+    """The ``.options`` lines each backend renders for the same testbench."""
+    tb = options_testbench(case, **extra)
+    pdk, point = fake_pdk(), make_point()
+    deck = runner_mod.compose_deck(tb, pdk, point)
+    body = batch_mod.compose_body(tb, pdk, point)
+    return (
+        [ln.strip() for ln in deck.splitlines() if ln.strip().startswith(".options")],
+        [ln.strip() for ln in body.splitlines() if ln.strip().startswith(".options")],
+    )
+
+
+FAKE_KLT = textwrap.dedent(
+    '''\
+    #!/usr/bin/env python3
+    import hashlib, json, os, sys
+    args = sys.argv[1:]
+    assert args[:2] == ["artifact", "put"], args
+    if "--help" in args:
+        sys.exit(int(os.environ.get("FAKE_KLT_HELP_RC", "0")))
+    if os.environ.get("FAKE_KLT_FAIL_ON") and os.environ["FAKE_KLT_FAIL_ON"] in args[-1]:
+        print("broker unreachable", file=sys.stderr)
+        sys.exit(1)
+    manifest = args[args.index("--manifest") + 1]
+    name = args[args.index("--name") + 1]
+    data = open(args[-1], "rb").read()
+    sha = hashlib.sha256(data).hexdigest()
+    doc = {"schema_version": 1, "entries": []}
+    if os.path.exists(manifest):
+        doc = json.load(open(manifest))
+    doc["entries"].append({
+        "sha256": sha, "size": len(data), "kind": "evidence",
+        "producer": {"tool": "klt", "version": "0", "loom.repo": "o/r", "commit": None},
+        "uri": "artifact:evidence/o__r/" + sha, "name": name, "media_type": "text/plain",
+    })
+    json.dump(doc, open(manifest, "w"))
+    '''
+)
+
+
+class FixtureError(RuntimeError):
+    """A shared fixture cannot be set up on this host.
+
+    An environment problem, never a product failure: the message names the
+    cause and the way around it.
+    """
+
+
+def _noexec_message(stub: Path, resolved: str | None) -> str:
+    fell_through = (
+        ""
+        if resolved is None
+        else f" shutil.which('klt') resolved to {resolved!r} instead, so the tests "
+        "would run that klt."
+    )
+    return (
+        f"the fake klt at {stub} cannot be executed from its temp directory: a "
+        f"noexec mount keeps the execute bit but cannot run the file.{fell_through} "
+        "Set TMPDIR to a directory on an executable filesystem, outside any git "
+        "checkout, and rerun: TMPDIR=<that directory> "
+        "python3 -m unittest discover -s sim/tests -q"
+    )
+
+
+def _write_fake_klt(path: Path) -> Path:
+    path.write_text(FAKE_KLT)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+def fake_klt(path: Path) -> Path:
+    """Write the ``klt`` artifact-command stub (:data:`FAKE_KLT`) to ``path``.
+
+    The stub stands in for ``klt artifact put``: it checks the subcommand,
+    honours the ``FAKE_KLT_HELP_RC`` and ``FAKE_KLT_FAIL_ON`` simulated
+    failures and appends the manifest entry the real one does. Returns
+    ``path`` for a caller that hands the stub to ``evidence_store``
+    explicitly (``klt=str(path)``); the file lives in the caller's own
+    fixture directory, so it registers no cleanup. Raises
+    :class:`FixtureError` when the directory cannot execute it.
+    """
+    _write_fake_klt(path)
+    if not os.access(path, os.X_OK):
+        raise FixtureError(_noexec_message(path, None))
+    return path
+
+
+def install_fake_klt(case: unittest.TestCase, directory: Path) -> Path:
+    """The ``klt`` stub (:data:`FAKE_KLT`) as ``directory/klt``, ``directory`` first on ``PATH``.
+
+    For the suites whose code resolves a plain ``klt`` (``run_mc.py``, the
+    Spot campaign); the previous ``PATH`` is put back on ``case``'s cleanup.
+    Fails with :class:`FixtureError` unless ``shutil.which("klt")`` resolves
+    to the stub, before the case can run an artifact command: a temp
+    directory that cannot execute it makes the lookup skip the stub and
+    offer the next ``klt`` on ``PATH`` -- an installed one (issue #750).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    stub = _write_fake_klt(directory / "klt")
+    patcher = mock.patch.dict(
+        os.environ, {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}"}
+    )
+    patcher.start()
+    case.addCleanup(patcher.stop)
+    resolved = shutil.which("klt")
+    if resolved is None or Path(resolved) != stub:
+        raise FixtureError(_noexec_message(stub, resolved))
+    return stub

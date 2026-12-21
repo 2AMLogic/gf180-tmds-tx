@@ -3,56 +3,71 @@
     python3 -m unittest sim.tests.test_run_mc_report_mapping -v
 
 Report dicts are fed straight into ``run_mc._samples_from_report`` and
-``run_mc.run_all`` (with ``_run`` stubbed to return a report). The fixtures
-under ``sim/tests/fixtures/`` are entries captured from real ``klt sim``
-reports (see their ``_provenance`` key). No PDK, ngspice or network.
+``run_mc.run_all`` (with ``_run`` stubbed to return a report), and through
+the CLI built on them. The fixtures under ``sim/tests/fixtures/`` are
+entries captured from real ``klt sim`` reports (see their ``_provenance``
+key). No PDK, ngspice or network.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
-import importlib.util
+import dataclasses
+import gc
+import hashlib
+import io
 import json
+import re
 import sys
 import unittest
+import weakref
 from pathlib import Path
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-if str(SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
-from harness import batch  # noqa: E402
+from _harness_fixtures import fake_pdk, load_run_mc, make_temp_dir, run_cli  # noqa: E402
+from harness import batch, evidence_store  # noqa: E402
 from harness import evidence_lint  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 
-
-def _load_run_mc():
-    path = SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
-    name = "cml_driver_mismatch_run_mc_mapping"
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module  # dataclass processing resolves annotations via sys.modules
-    spec.loader.exec_module(module)
-    return module
-
-
-run_mc = _load_run_mc()
+run_mc = load_run_mc("cml_driver_mismatch_run_mc_mapping")
 
 
 def _fixture(name: str) -> dict:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
-def _map(report, corners, *, mc: bool):
+def _receipt(job_id: str | None = None, staged: bool | None = None) -> dict:
+    """A worker receipt as klt attaches it: ``environment.remote``."""
+    remote: dict = {}
+    if job_id is not None:
+        remote["job_id"] = job_id
+    if staged is not None:
+        remote["worker_environment"] = {"pdk": {"models_staged": staged}}
+    return remote
+
+
+def _map(report, corners, *, mc: bool, **kw):
     if mc:
         return run_mc._samples_from_report(
             report, corners, lambda i: f"mc{i + 1:03d}", run_mc.PAR_TAIL_NOMINAL, 1,
-            lambda c, i: 20260815 + i,
+            lambda c, i: 20260815 + i, **kw,
         )
     return run_mc._samples_from_report(
-        report, corners, lambda i: "nominal", run_mc.PAR_TAIL_NOMINAL, 0, lambda c, i: None
+        report, corners, lambda i: "nominal", run_mc.PAR_TAIL_NOMINAL, 0, lambda c, i: None, **kw
     )
+
+
+class _Report(dict):
+    """A `klt sim` report a test can hold a weak reference to (a plain dict
+    supports none), so it can observe when ``run_all`` lets go of one."""
 
 
 class McReportTests(unittest.TestCase):
@@ -68,6 +83,24 @@ class McReportTests(unittest.TestCase):
         for s in self.samples:
             self.assertIsNone(evidence_lint.parse_corner_id(s.corner_id), s.corner_id)
         self.assertEqual(self.samples[0].corner_id, "tt_mc001_27c_3.30v")
+
+    def test_ids_come_from_the_shared_corner_id_formatter(self):
+        """The mapper hands ``format_corner_id`` its process field with the
+        sample label already attached, so PVT and Monte Carlo ids share one
+        rule for the temperature and supply fields."""
+        formatter = run_mc.format_corner_id
+
+        with mock.patch.object(run_mc, "format_corner_id", wraps=formatter) as formatted:
+            samples = _map(self.report, [CORNERS["tt"]], mc=True)
+
+        self.assertEqual(
+            formatted.call_args_list,
+            [mock.call(f"tt_mc{i:03d}", run_mc.TEMP_C, run_mc.VDD_V) for i in (1, 2, 3)],
+        )
+        self.assertEqual(
+            [s.corner_id for s in samples],
+            ["tt_mc001_27c_3.30v", "tt_mc002_27c_3.30v", "tt_mc003_27c_3.30v"],
+        )
 
     def test_seeds_are_the_ones_the_report_states(self):
         stated = [e["monte_carlo"]["seed"] for e in self.report["corners"]]
@@ -137,8 +170,39 @@ class ErrorEntryTests(unittest.TestCase):
         self.assertIsNone(samples[1].swing_dc)
 
 
-class RunAllGuardTests(unittest.TestCase):
-    """``run_all`` with ``_run`` stubbed to return canned reports."""
+class SampleLogTests(unittest.TestCase):
+    """``format_logs`` (issue #598): a successful unit's entry is formatted
+    into ``Sample.log`` for a caller that stores it; a failed unit's entry,
+    the only diagnostics its sample carries, is formatted either way."""
+
+    def setUp(self):
+        self.report = copy.deepcopy(_fixture("klt_report_mc_tt.json"))
+        self.report["corners"][1]["status"] = "error"  # mc002 fails
+
+    def _samples(self, **kw):
+        return _map(self.report, [CORNERS["tt"]], mc=True, **kw)
+
+    def test_the_default_formats_every_samples_log(self):
+        samples = self._samples()
+        self.assertEqual(len(samples), 3)
+        for s, entry in zip(samples, self.report["corners"]):
+            self.assertEqual(s.log, json.dumps(entry, indent=2, sort_keys=True) + "\n")
+
+    def test_format_logs_false_keeps_the_failed_samples_log_only(self):
+        complete, skipped = self._samples(), self._samples(format_logs=False)
+        self.assertEqual([s.status for s in skipped], ["ok", "error", "ok"])
+        self.assertEqual([s.log for s in skipped], ["", complete[1].log, ""])
+        self.assertEqual(
+            complete[1].log, json.dumps(self.report["corners"][1], indent=2, sort_keys=True) + "\n"
+        )
+        for a, b in zip(complete, skipped):
+            self.assertEqual(dataclasses.replace(a, log=""), dataclasses.replace(b, log=""))
+
+
+class _StubbedSweep:
+    """``run_all``'s sweep with ``_run`` stubbed to return canned reports:
+    ``N`` Monte Carlo samples per process corner (the tt fixture, re-keyed),
+    the nominal reference and the negative control."""
 
     N = 3
     BASE_SEED = 20260814  # first tt sample seed = base + 1 = the fixture's 20260815
@@ -158,34 +222,127 @@ class RunAllGuardTests(unittest.TestCase):
         self._orig = run_mc._run
         self.addCleanup(setattr, run_mc, "_run", self._orig)
 
-    def _stub(self, *, mc=None, nominal=None, neg=None):
+    def _stub(self, *, mc=None, nominal=None, neg=None, receipts=None, engines=None):
+        """``engines`` maps a request name to the ``environment.engine_version``
+        its report states. Every report is a fresh object nobody else holds,
+        weakly tracked in ``report_refs`` so a test can see when ``run_all``
+        lets go of it; ``alive_at_control`` is which were still alive when
+        the local negative control was submitted. ``served`` keeps a copy of
+        each report's corner entries and ``run_calls`` each submit's name,
+        corners and keywords."""
         reports = {
             "nominal": nominal or self.nominal,
             "mcneg": neg or self.neg,
         }
 
         self.run_seeds = {}
+        self.run_calls = []
+        self.served = {}
+        self.report_refs: list[tuple[str, weakref.ref]] = []
+        self.alive_at_control: list[str] | None = None
 
         def fake_run(pdk, workdir, name, corners, **kw):
             self.run_seeds[name] = kw.get("seed")
+            self.run_calls.append((name, [c.name for c in corners], kw))
+            if name == "mcneg":
+                gc.collect()
+                self.alive_at_control = [n for n, ref in self.report_refs if ref() is not None]
             if name.startswith("mc_"):
-                report = copy.deepcopy(mc or self.mc)  # tt entries re-keyed to this corner
+                report = copy.deepcopy(_Report(mc or self.mc))  # tt entries re-keyed to this corner
                 for entry in report["corners"]:
                     entry["corner_id"] = entry["corner_id"].replace("tt/", f"{corners[0].name}/", 1)
-                return report, ""
-            return reports[name], ""
+            else:
+                report = copy.deepcopy(_Report(reports[name]))
+            if receipts and name in receipts:
+                report["environment"] = {"remote": receipts[name]}
+            if engines and name in engines:
+                report.setdefault("environment", {})["engine_version"] = engines[name]
+            self.report_refs.append((name, weakref.ref(report)))
+            self.served[name] = copy.deepcopy(report["corners"])
+            return report, ""
 
         run_mc._run = fake_run
 
-    def _run_all(self):
-        return run_mc.run_all(None, Path("."), self.N, self.BASE_SEED)
+    def _run_all(self, **kw):
+        return run_mc.run_all(None, Path("."), self.N, self.BASE_SEED, **kw)
+
+
+class RunAllGuardTests(_StubbedSweep, unittest.TestCase):
+    """``run_all`` with ``_run`` stubbed to return canned reports."""
+
+    def test_the_default_keeps_every_samples_log(self):
+        """The default is complete logs: each Sample carries the entry its
+        report served as indented, sorted JSON, byte for byte (#598)."""
+        self._stub()
+        samples, *_ = self._run_all()
+        served = [entry for entries in self.served.values() for entry in entries]
+        self.assertEqual(
+            [s.log for s in samples],
+            [json.dumps(entry, indent=2, sort_keys=True) + "\n" for entry in served],
+        )
+
+    def test_format_logs_false_skips_only_a_successful_samples_log(self):
+        """``format_logs=False`` changes nothing a debug run reads or
+        returns: a failed sample keeps the entry ``main`` prints, every other
+        field of every Sample, each request and the fleet metadata are the
+        default's (#598)."""
+        failed = copy.deepcopy(self.mc)
+        failed["corners"][1]["status"] = "error"  # mc002 fails at each process corner
+        self._stub(mc=failed)
+        complete, jobs, engine, staging = self._run_all()
+        requests = self.run_calls.copy()
+        self.run_calls.clear()
+        skipped, *rest = self._run_all(format_logs=False)
+        self.assertEqual([s.status for s in skipped].count("error"), 5)
+        self.assertEqual(len(skipped), len(complete))
+        for a, b in zip(complete, skipped):
+            self.assertEqual(b.log, a.log if a.status == "error" else "")
+            self.assertEqual(dataclasses.replace(a, log=""), dataclasses.replace(b, log=""))
+        self.assertEqual(rest, [jobs, engine, staging])
+        self.assertEqual(self.run_calls, requests)
 
     def test_complete_reports_map_every_unit(self):
         self._stub()
-        samples, _jobs, _engine, _staging = self._run_all()
+        samples, jobs, _engine, staging = self._run_all()
         n_corners = len(CORNER_SETS["mos"])
         self.assertEqual(len(samples), n_corners * self.N + n_corners + 1)
         self.assertEqual([s.status for s in samples].count("ok"), len(samples))
+        self.assertEqual(len(staging), n_corners + 1)
+        self.assertEqual(jobs, [job for _name, job, _staged in staging if job])
+        self.assertEqual(jobs, [])
+
+    def test_fleet_outputs_come_from_the_staging_rows(self):
+        """``job_ids`` is the nonempty staging-row ids, in request order.
+
+        A duplicate id is kept, a fleet row whose receipt omits the id stays
+        in ``fleet_staging`` (and out of ``job_ids``), and the local negative
+        control -- given a job id of its own -- is in neither fleet output.
+        """
+        self._stub(receipts={
+            "mc_tt": _receipt("job-a", True),
+            "mc_ff": _receipt("job-a", False),
+            "mc_ss": _receipt(None, True),
+            "mc_fs": _receipt("job-c", False),
+            "mc_sf": _receipt("job-d", True),
+            "nominal": _receipt("job-e", True),
+            "mcneg": _receipt("job-local", True),
+        })
+        _samples, job_ids, _engine, staging = self._run_all()
+        self.assertEqual(job_ids, ["job-a", "job-a", "job-c", "job-d", "job-e"])
+        self.assertEqual(
+            staging,
+            [
+                ("mc_tt", "job-a", True),
+                ("mc_ff", "job-a", False),
+                ("mc_ss", "", True),
+                ("mc_fs", "job-c", False),
+                ("mc_sf", "job-d", True),
+                ("nominal", "job-e", True),
+            ],
+        )
+        self.assertEqual(job_ids, [job for _name, job, _staged in staging if job])
+        self.assertNotIn("job-local", job_ids)
+        self.assertNotIn("job-local", [job for _name, job, _staged in staging])
 
     def test_run_all_supplies_ids_and_seeds(self):
         """Pin the ids `run_all` supplies and the per-corner seed block it requests.
@@ -214,6 +371,45 @@ class RunAllGuardTests(unittest.TestCase):
         self.assertEqual({s.corner_id for s in samples}, expected)
         self.assertEqual(len(samples), len(expected))  # no duplicate ids collapsed
 
+    def test_engine_summary_includes_the_local_control_version(self):
+        """``ngspice`` is rendered from every report's ``environment.engine_version``
+        through ``batch``'s one rule (#381): raw strings deduplicated and sorted
+        before the ``ngspice-`` prefix, a null field dropped. The fleet requests
+        and the local negative control all count."""
+        self._stub(engines={
+            "mc_tt": "47", "mc_ff": "47", "mc_ss": "46", "mc_fs": "ngspice-48",
+            "mc_sf": None,  # null field: unreported
+            "nominal": "47",
+            "mcneg": "45",  # stated only by the local negative control
+        })
+        _samples, _jobs, engine, _staging = self._run_all()
+        self.assertEqual(engine, "ngspice-45, ngspice-46, ngspice-47, ngspice-48")
+
+    def test_engine_summary_is_unreported_without_any_version(self):
+        self._stub()  # the fixtures carry no environment
+        _samples, _jobs, engine, _staging = self._run_all()
+        self.assertEqual(engine, "unreported (batch)")
+
+    def test_completed_reports_are_released_while_their_sample_logs_remain(self):
+        """``run_all`` does not retain the parsed reports for the engine
+        summary: by the local control submission every Monte Carlo report is
+        gone, none outlives the return, and each Sample keeps its log."""
+        self._stub()
+        samples, _jobs, _engine, _staging = self._run_all()
+        names = [f"mc_{n}" for n in ("tt", "ff", "ss", "fs", "sf")]
+        self.assertEqual([n for n, _ref in self.report_refs], [*names, "nominal", "mcneg"])
+        # Only the request just consumed (still ``run_all``'s ``report`` local)
+        # may be alive at the control submission.
+        self.assertEqual([n for n in self.alive_at_control if n.startswith("mc_")], [])
+        gc.collect()
+        self.assertEqual([n for n, ref in self.report_refs if ref() is not None], [])
+        n_corners = len(names)
+        self.assertEqual(len(samples), n_corners * self.N + n_corners + 1)
+        for s in samples:
+            entry = json.loads(s.log)  # the report entry, serialized before release
+            self.assertEqual(entry["status"], "pass")
+            self.assertEqual({m["name"] for m in entry["measurements"]}, {"swing_dc", "vcm_dc"})
+
     def test_short_mc_report_raises(self):
         short = copy.deepcopy(self.mc)
         short["corners"].pop()
@@ -234,6 +430,166 @@ class RunAllGuardTests(unittest.TestCase):
             batch.BatchError, r"negative control: report has 0 units, expected 1"
         ):
             self._run_all()
+
+
+class CliLogFormattingTests(_StubbedSweep, unittest.TestCase):
+    """``--no-write`` prints the statistics and a failed sample's entry and
+    stores nothing, so ``main`` asks ``run_all`` for no successful sample's
+    log: a debug run formats only what it reads, and prints what the same
+    sweep prints with every log formatted (issue #598)."""
+
+    CORNERS = ("tt", "ff", "ss", "fs", "sf")
+    DEBUG = ("--n-samples", "3", "--no-write")
+
+    def setUp(self):
+        super().setUp()
+        for patcher in (
+            mock.patch.object(run_mc, "find_pdk", fake_pdk),
+            mock.patch.object(run_mc, "git_provenance", lambda root: {}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _cli(self, argv):
+        """``(exit status, stdout, stderr, serialized logs)`` of one ``main`` run."""
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(run_mc.json, "dumps", wraps=run_mc.json.dumps) as dumps,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = run_mc.main(argv)
+        return code, out.getvalue(), err.getvalue(), dumps.call_count
+
+    def _with_complete_logs(self, argv):
+        """``_cli`` with ``run_all`` asked for every sample's log."""
+        real = run_mc.run_all
+
+        def run_all(*args, **kwargs):
+            kwargs["format_logs"] = True
+            return real(*args, **kwargs)
+
+        with mock.patch.object(run_mc, "run_all", run_all):
+            return self._cli(argv)
+
+    def _assert_debug_output_matches_the_complete_logs_run(self, argv, run):
+        complete = self._with_complete_logs(argv)
+        self.assertEqual(run[:3], complete[:3])
+        self.assertEqual(complete[3], 21)  # one log per sample of the sweep
+
+    def test_a_successful_debug_run_formats_no_log(self):
+        self._stub()
+        run = self._cli(self.DEBUG)
+        self.assertEqual((run[0], run[2], run[3]), (0, "", 0))
+        self.assertEqual(len(run[1].splitlines()), 1 + len(self.CORNERS))
+        self.assertIn("negative control: swing=0.4698 V, vcm=3.0651 V\n", run[1])
+        self._assert_debug_output_matches_the_complete_logs_run(self.DEBUG, run)
+
+    def test_a_debug_run_formats_the_failed_samples_logs_only(self):
+        failed = copy.deepcopy(self.mc)
+        failed["corners"][1].update(status="error", runtime_s="unavailable")
+        self._stub(mc=failed)
+        run = self._cli(self.DEBUG)
+        self.assertEqual((run[0], run[1], run[3]), (2, "", 5))
+        expected = ""
+        for corner in self.CORNERS:
+            entry = json.dumps(self.served[f"mc_{corner}"][1], indent=2, sort_keys=True) + "\n"
+            expected += (
+                f"ERROR: {corner}_mc002_27c_3.30v did not produce measurements\n"
+                f"{entry[-2000:]}\n"
+            )
+        self.assertEqual(run[2], expected)
+        self._assert_debug_output_matches_the_complete_logs_run(self.DEBUG, run)
+
+
+#: A negative-control report outside the DR-0002 window: ``render_record``
+#: refuses to write a record around a control point that did not fail.
+FAILING_CONTROL = {
+    "corners": [
+        {
+            "corner_id": "tt/novdd/27C/mc0",
+            "status": "pass",
+            "runtime_s": 1.0,
+            "measurements": [
+                {"name": "swing_dc", "value": 0.1},
+                {"name": "vcm_dc", "value": 2.0},
+            ],
+            "monte_carlo": {"sample_index": 0, "seed": 20260814},
+        }
+    ]
+}
+
+
+class CliSnapshotDigestTests(_StubbedSweep, unittest.TestCase):
+    """The record-writing CLI hashes the testbench fragment before the logs
+    are stored and freezes the snapshot after, so an edit landing in between
+    must not leave the record citing one version of the file while the
+    snapshot archives another (issue #651): the digest the record publishes
+    is the SHA-256 of the snapshot's bytes."""
+
+    #: Mixed line endings and a byte no text decode round-trips: what the
+    #: verbatim snapshot has to keep.
+    FRAGMENT = b"* fragment\r\nV1 in 0 DC 1\nM0 d g s b nm w=1u l=0.28u\r\n\xff\n"
+    EDITED = b"* fragment, edited while the logs were being stored\n"
+
+    def setUp(self):
+        super().setUp()
+        self.root = make_temp_dir(self)
+        self.fragment = self.root / "cml_driver_mismatch.spice"
+        self.fragment.write_bytes(self.FRAGMENT)
+        dut = self.root / "cml_driver_dut_mismatch.spice"
+        dut.write_bytes(b"* dut\n")
+        bench = self.root / "sim" / "cml-driver-mismatch"
+        self.records = bench / "records"
+        self.snapshots = bench / "netlist-snapshots"
+        git = {"commit": "c" * 40, "short": "abc1234", "branch": "main", "dirty": False}
+        self._patch(
+            run_mc,
+            REPO_ROOT=self.root,
+            SIM_DIR=self.root / "sim",
+            DUT_PATH=dut,
+            FRAGMENT_PATH=self.fragment,
+            SNAPSHOT_DIR=self.snapshots,
+            RECORDS_DIR=self.records,
+            find_pdk=fake_pdk,
+            git_provenance=lambda root: git,
+        )
+        self._patch(
+            evidence_store,
+            STAGE_ROOT=self.root / "sim" / ".work" / ".stage",
+            preflight=lambda root: None,
+            store_run=self._store_run,
+        )
+
+    def _patch(self, obj, **attrs):
+        for name, value in attrs.items():
+            patcher = mock.patch.object(obj, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _store_run(self, bench, record_id, log_dir, repo_root):
+        """The artifact store, with an edit to the fragment landing inside
+        it: after ``main`` hashed the file, before it freezes the snapshot."""
+        self.fragment.write_bytes(self.EDITED)
+        return {
+            "manifest": f"manifests/artifacts/{bench}-{record_id}.manifest.json",
+            "entries": [],
+        }
+
+    def test_the_published_digest_is_the_sha256_of_the_snapshot(self):
+        self._stub(neg=copy.deepcopy(FAILING_CONTROL))
+        rc, _out = run_cli(run_mc.main, ["--n-samples", str(self.N)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.fragment.read_bytes(), self.EDITED)
+        [record] = self.records.glob("*.md")
+        snapshot = self.snapshots / f"{record.stem}.spice"
+        published = re.search(
+            r"^- Testbench fragment sha256: `([0-9a-f]{64})`$",
+            record.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        ).group(1)
+        self.assertEqual(published, hashlib.sha256(snapshot.read_bytes()).hexdigest())
+        self.assertEqual(snapshot.read_bytes(), self.FRAGMENT)
 
 
 if __name__ == "__main__":
