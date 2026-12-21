@@ -50,7 +50,7 @@ from collections import Counter
 from pathlib import Path
 
 from .batch import CAPACITY_WAIT_S, BatchError, corner_values
-from .corners import CORNERS, PvtPoint, build_grid, resolve_corners, supply_points
+from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
 from .pdk import GF180_NGSPICE_INIT as NGSPICE_INIT
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
@@ -133,11 +133,6 @@ def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
             f"found {' '.join(declared)!r}. Re-evaluate the window exception."
         )
     return _split_analysis(collected)
-
-
-def rates_of(tb) -> list[float | None]:
-    """The bench's rate axis as a list (``[None]`` for a bench without one)."""
-    return list(tb.rates_mbps) or [None]
 
 
 def measurement_refs(expr: str) -> set[str]:
@@ -349,47 +344,50 @@ def tag_measurements(
     return out
 
 
+def _resolve_grid(tb: Testbench, rate: float | None, slice_rate: bool) -> ResolvedGrid:
+    """The bench's grid -- the same :func:`corners.resolve_grid` the corner
+    runner and the Spot campaigns resolve -- or its ``rate`` slice, passed
+    to the resolver as a singleton rate override."""
+    if slice_rate and rate not in tb.rates_mbps:
+        raise EnvelopeError(f"{tb.name}: {rate!r} is not one of its declared rates")
+    return resolve_grid(tb, rates_mbps=[rate] if slice_rate else None)
+
+
+def _rates_of(grid: ResolvedGrid) -> list[float | None]:
+    """The grid's rate axis as a list (``[None]`` for a grid without one)."""
+    return list(grid.rates_mbps) if grid.rates_mbps is not None else [None]
+
+
 def grid_points(tb: Testbench, rate: float | None = None, *, slice_rate: bool = False) -> list[PvtPoint]:
     """The bench's mandated grid in harness order -- the same points
     ``sim/run_corners.py`` runs for the bench's Markdown records. With
     ``slice_rate`` only the ``rate`` slice (every process corner,
     temperature and supply at that bit rate) is returned."""
-    rates = [rate] if slice_rate else (list(tb.rates_mbps) or None)
-    if slice_rate and rate not in rates_of(tb):
-        raise EnvelopeError(f"{tb.name}: {rate!r} is not one of its declared rates")
-    return build_grid(
-        resolve_corners(list(tb.corners)),
-        list(tb.temperatures_c),
-        supply_points(tb.nominal_supply_v, tb.supply_tolerance),
-        rates,
-    )
+    return list(_resolve_grid(tb, rate, slice_rate).points)
 
 
 def corners_block(tb: Testbench, rate: float | None = None, *, slice_rate: bool = False) -> dict:
-    """The request's ``corners`` block: process bundles, temperatures, and
-    the (supply, rate) rows as one zipped ``params`` axis -- supply outer,
-    rate inner, the harness's own grid order. With ``slice_rate`` the rows
-    cover only ``rate``."""
+    """The request's ``corners`` block: the resolved grid's process bundles
+    and temperatures in axis order, and its (supply, rate) points as one
+    zipped ``params`` axis -- supply outer, rate inner, the harness's own
+    grid order. With ``slice_rate`` the rows cover only ``rate``."""
     for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
         if name in tb.params:
             raise EnvelopeError(
                 f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
             )
-    rates = [rate] if slice_rate else rates_of(tb)
-    rows = list(
-        itertools.product(
-            supply_points(tb.nominal_supply_v, tb.supply_tolerance), rates
-        )
-    )
+    grid = _resolve_grid(tb, rate, slice_rate)
+    rates = _rates_of(grid)
+    rows = list(itertools.product(grid.supplies, rates))
     params = {SUPPLY_PARAM: [row[0] for row in rows]}
-    if tb.rates_mbps:
+    if grid.rates_mbps is not None:
         params[RATE_PARAM] = [row[1] for row in rows]
     return {
         "process": [
             {"name": corner.name, "sections": list(corner.sections)}
-            for corner in resolve_corners(list(tb.corners))
+            for corner in grid.corners
         ],
-        "temperature_c": [float(t) for t in tb.temperatures_c],
+        "temperature_c": list(grid.temperatures_c),
         "params": params,
         # The harness hands every deck `.param temp_c=<T>`; bind it to the
         # grid's temperature so an envelope deck carries the same parameter.
@@ -407,20 +405,20 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
     ``body_dir`` (the directory the body will live in -- ngspice and every
     ``klt sim`` backend resolve a relative include beside the netlist).
 
-    The ``.param`` block carries the nominal supply (and the first declared
-    rate, or the sliced rate) as the defaults each corner overrides; the
-    options block is the harness's own, so an envelope deck and the harness
-    deck cannot drift into describing different circuits.
+    The ``.param`` block carries the resolved grid's nominal supply, first
+    temperature and first rate (or the sliced rate) as the defaults each
+    corner overrides; the options block is the harness's own, so an envelope
+    deck and the harness deck cannot drift into describing different
+    circuits.
     """
     if tb.dut is None:
         raise EnvelopeError(f"{tb.name}: an envelope request needs the manifest's 'dut'")
-    grid = grid_points(tb, rate, slice_rate=slice_rate)
-    supplies = supply_points(tb.nominal_supply_v, tb.supply_tolerance)
-    rates = [rate] if slice_rate else rates_of(tb)
+    grid = _resolve_grid(tb, rate, slice_rate)
+    rates = _rates_of(grid)
     nominal = PvtPoint(
-        corner=grid[0].corner,
-        temp_c=float(tb.temperatures_c[0]),
-        vdd=tb.nominal_supply_v,
+        corner=grid.corners[0],
+        temp_c=grid.temperatures_c[0],
+        vdd=grid.nominal_supply_v,
         rate_mbps=rates[0],
     )
     dut_rel = _relative_to(tb.dut, body_dir)
@@ -428,16 +426,16 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
     analysis_rate = rates[0] if slice_rate else None
     analysis = analysis_for(tb, analysis_rate)
     grid_note = (
-        f" = {len(grid)} corners at {rate:g} Mbps/lane (one rate slice),"
+        f" = {len(grid.points)} corners at {rate:g} Mbps/lane (one rate slice),"
         if slice_rate
-        else f" x {len(rates)} rates = {len(grid)} corners,"
+        else f" x {len(rates)} rates = {len(grid.points)} corners,"
     )
     default_note = "the rate above" if slice_rate else "the first declared rate"
     lines = [
         f"* {tb.name} -- whole-grid klt sim body (T1 item 5 envelope)",
         f"* GENERATED by sim/run_envelope.py from {tb.experiment}/testbench/tb.json, do not edit",
-        f"* grid: {len(resolve_corners(list(tb.corners)))} process corners x"
-        f" {len(tb.temperatures_c)} temperatures x {len(supplies)} supplies" + grid_note,
+        f"* grid: {len(grid.corners)} process corners x"
+        f" {len(grid.temperatures_c)} temperatures x {len(grid.supplies)} supplies" + grid_note,
         "* swept in the request JSON (corners.process / temperature_c / params) over this one",
         "* body; the .param lines below are the defaults each corner overrides with",
         f"* alterparam (nominal supply, {default_note}, first declared temperature).",
