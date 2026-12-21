@@ -15,6 +15,18 @@ selected.
 
 ### 2026-12-21
 
+- **PR #777**: refactor: reuse prepared node rewrite patterns in measurement translation
+- **PR #778**: refactor: define GF180 ngspice model paths once in the PDK resolver
+- **PR #774**: fix: translate per-point batch measurements via shared klt translator
+- **PR #773**: refactor: reuse GF180 ngspice settings in signoff envelopes
+- **PR #772**: refactor: reuse the shared PVT grid resolver in signoff envelopes
+- **PR #768**: refactor: reuse batch corner_values in envelope report mapper
+- **Issue #776** (closed): Reuse prepared node rewrite patterns in measurement translation
+- **Issue #775** (closed): Share GF180 ngspice model paths across PDK validation and request generation
+- **Issue #406** (closed): sim/harness batch per-point path: UI-normalised measures (trise_ui_*, tfall_ui_*, dj_ui_*) come back error in klt sim reports -- batch._measurements emits exprs that read .meas results
+- **Issue #771** (closed): Import GF180 ngspice initialization from harness.pdk in the signoff request writer
+- **Issue #769** (closed): Reuse the shared PVT grid resolver in signoff envelopes
+- **Issue #766** (closed): Reuse the batch measurement decoder in envelope verification
 - **PR #407**: feat(signoff): grade T1 items 5 and 6 (analog) from klt sim envelopes and klt yield reports
 - **Issue #229** (closed): T1 items 5 and 6 (analog): klt sim envelopes per spec row and a klt yield report for the mismatch campaign
 - **PR #763**: Bump Repo Skills 0.29.20 -> 0.29.29
