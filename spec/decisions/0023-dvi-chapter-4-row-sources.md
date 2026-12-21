@@ -1,0 +1,503 @@
+# DR-0023: Sourcing the rise/fall, eye and jitter rows from DVI 1.0 chapter 4
+
+**Status: Proposed.** Supplies the citations DR-0013 §3 says are missing for
+its rise/fall row (row 5), passing-eye row (row 6) and total-jitter row
+(row 3), and lists what DVI 1.0 chapter 4 requires that DR-0013 has no row
+for. It puts replacement wording to the operator for ratification. It edits
+no row of DR-0013 and no signoff record, and no agent applies it: the row 5
+change loosens a ceiling and adds a floor (Decision §7), so the operator
+rules on it. Numbered 0023 because 0021 is reserved by #831 (PR #856) and
+0022 by #849 (PR #864) at the time of drafting.
+
+## Context
+
+DR-0013 §3 marks row 5 (10–90 % rise/fall ≤ 20 % of the UI) and row 6
+(eye ≥ 200 mV and ≥ 0.75 UI) `Proposed` because no formal DVI 1.0 rise/fall
+or eye-mask figure "is cited anywhere in this repository"
+(`spec/decisions/0013-operating-conditions.md:113-114`), and carries row 3's
+0.25 UI as "not independently re-derived from a formal DVI 1.0 citation"
+(`:111`). `signoff/analog-spec.json` records rows 5 and 6 as
+`ratified: false`; the grader lists them under `unratified_rows` and holds
+T1 item 5 (analog) at `partial_coverage` whatever the envelopes show
+(`signoff/README.md`, "#5 corner verification — analog").
+
+The citation exists. *Digital Visual Interface (DVI) Specification*,
+Revision 1.0, Digital Display Working Group, 2 April 1999, is the public
+text DR-0016 already cites for the encoder's algorithm
+(`spec/decisions/0016-dvi-mode-framing-and-data-island-boundary.md:69-70`).
+Its chapter 4, "T.M.D.S. Electrical Specification", is the transmitter's
+electrical specification. DR-0002 dates the block's electrical definition
+(DC-coupled, 50 Ω to 3.3 V, ~10 mA sink) to it without naming a clause.
+
+**How it was read (2026-12-21).** A 76-page copy of the DDWG release whose
+title page reads "Digital Visual Interface (DVI) Specification Version 1.0",
+"Revision 1.0", "02 April 1999", author "Digital Display Working Group
+(DDWG)". Chapter 4 is pages 33 to 42 and §2.4 is page 19. Every section,
+table and figure number below comes from that reading. Three limits on it:
+
+1. The figures extract as axis labels only. The eye mask's shape is read
+   from Figure 4-6's axis labels together with the eight measurement
+   locations §4.7.6 names.
+2. §4.6 says Table 4-9's normative values are in bold face. In this copy's
+   text layer every value is regular weight, so this record does not say
+   which rows are normative from the typeface.
+3. The standard is copyrighted and is not committed. It is cited by section
+   and table number.
+
+**What moved while #843 was queued.** The issue quotes the row 5 evidence as
+it stood under #816's measure. Two changes have landed since, and this
+record uses the current figures throughout:
+
+- #827 (PR #853) re-measured row 5 between 10 % and 90 % of each edge's own
+  settled levels. Both driver eye benches now pass at all 90 corners
+  (envelopes `20261221-172854-912c5fd`); the real-mux bench's worst point is
+  0.1974 UI against the 0.20 UI bound.
+- #848 (PR #852) recorded what each output pad's VDD-side clamp does while
+  a powered sink holds the pads up and this block's rail is off, at 0 V or
+  driving (`sim/pad-clamp-sink-powered/records/20261221-171645-098b891.md`).
+  That record bears on the standby row the Architect's comment on #843 asks
+  this record to define.
+
+The live rate is 480p, 270 Mbps; 742.5 Mbps is deferred with no clock path
+(DR-0017, Proposed). Limits are stated at both rates because evidence
+exists at both and the #816 decision is at 742.5 Mbps.
+
+## What chapter 4 says
+
+### Test points, load and units
+
+- **Units (chapter 4 preamble).** `T_pixel` is the clock period. `T_bit` is
+  one tenth of it, "also referred to as one Unit Interval, or UI".
+- **Test points (Figure 4-4).** TP1, the transmitter's pins, "is not
+  utilized for testing". The transmitter is tested at **TP2**, which
+  includes the network from the transmitter to the connector and the
+  connector to the cable assembly. The receiver is tested at TP3.
+- **Load (§4.3, Figure 4-5).** Transmitter testing uses 50 Ω ± 1 % to AVcc
+  on each signal line, at TP2.
+- **Signal (§4.1).** Current drive develops the signal across the receiver's
+  termination; AVcc sets the high level; the differential signal swings
+  between +Vswing and −Vswing, twice the single-ended swing.
+
+### Limits
+
+| Where | Item | Limit |
+|---|---|---|
+| Table 4-1 (maximum ratings, §4.2) | Termination supply `AVcc` | 4.0 V |
+| Table 4-1 | Signal voltage on any signal wire; common-mode voltage on any pair | −0.5 to 4.0 V; −0.5 to 4.0 V |
+| Table 4-1 | Differential-mode voltage on any pair; termination resistance; storage temperature | ± 3.3 V; 0 Ω to open circuit; −40 to 150 °C |
+| Table 4-2 (required operating conditions, §4.2) | `AVcc`; termination resistance; operating temperature range | **3.3 V ± 5 %**; 50 Ω ± 10 %; 0 to 70 °C |
+| Table 4-3 (transmitter DC, at TP2) | Single-ended high level, `V_H` | **AVcc ± 10 mV** |
+| Table 4-3 | Single-ended low level, `V_L` | AVcc − 600 mV ≤ `V_L` ≤ AVcc − 400 mV |
+| Table 4-3 | Single-ended swing, `V_swing` | 400 mV ≤ `V_swing` ≤ 600 mV |
+| Table 4-3 | Single-ended standby (off) output voltage, `V_OFF` | **AVcc ± 10 mV** |
+| Table 4-4 (transmitter AC, at TP2, §4.3) | Rise/fall time, 20 %–80 % of `V_swing` | **75 ps ≤ t_r, t_f ≤ 0.4 `T_bit`** |
+| Table 4-4 | Intra-pair skew at the transmitter connector, max | **0.15 `T_bit`** |
+| Table 4-4 | Inter-pair skew at the transmitter connector, max | **0.20 `T_pixel`** |
+| Table 4-4 | Clock jitter, max | **0.25 `T_bit`** |
+| Figure 4-6 (normalized eye mask, at TP2) | Keep-out inside the eye | Hexagon with corners (0.15, 0), (0.32, ± 0.25), (0.68, ± 0.25) and (0.85, 0), in bit time and average differential swing |
+| Figure 4-6 | Overshoot; undershoot, relative to the average differential swing | 15 % max; 25 % max |
+| §4.6, Table 4-9 | Total clock jitter at TP2; TP2 to TP3; TP3 | 0.25 UI; 0.165 UI; 0.30 UI |
+| Table 4-5 (receiver DC, at TP3, §4.4) | Behaviour when the transmitter is disabled or disconnected | AVcc ± 10 mV |
+
+Three notes on the table:
+
+- **Figure 4-6.** §4.3: the transmitter's output levels at TP2, terminated
+  as in Figure 4-5, "shall" meet the normalized eye diagram "for all
+  channels under all operating conditions specified in Table 4-2". Time is
+  normalized to the bit time at the test frequency and amplitude to the
+  average differential swing voltage. The average logic one is at +0.5 and
+  the average logic zero at −0.5. The standard's own arithmetic: `V_high`
+  is at most 780 mV and at least 200 mV, `V_low` at most −200 mV and at
+  least −780 mV, so the minimum opening at the transmitter is 400 mV. The
+  text after the figure says the mask "is not used for response time and
+  clock jitter specifications, but specifies the clock to data jitter
+  indirectly".
+- **Table 4-9.** §4.6: "The differential clock of the T.M.D.S. link shall
+  meet the total jitter specifications defined in Table 4-9." Clock-to-data
+  jitter is not in the table; the system shall produce the receiver's eye
+  (Figure 4-7) at TP3. The table carries one footnote, on the assumption of
+  a Gaussian distribution behind the TP2-to-TP3 figure. Arithmetically the
+  TP3 figure is the root-sum-square of the other two (√(0.25² + 0.165²) =
+  0.300), and the TP2 figure is the 0.25 `T_bit` Table 4-4 lists.
+- **Not transmitter requirements.** Table 4-5 (receiver at TP3):
+  differential input 150 to 1200 mV; input common mode `AVcc − 300` to
+  `AVcc − 37` (the row prints no unit; read as mV). Table 4-6 (receiver AC
+  at TP3): sensitivity 150 mV, maximum input 1560 mV peak to peak, skew
+  allowances 0.4 `T_bit` intra-pair and 0.6 `T_pixel` inter-pair. Table 4-7
+  (receiver impedance at TP3): 100 ± 10 Ω at the termination, 100 ± 20 Ω
+  through a mated connector, TDR rise time 75 ps, 500 ps exception window.
+  Table 4-8 (cable assembly, informative): 0.25 `T_bit` and 0.4 `T_pixel`.
+
+### The same limits in time
+
+| Quantity | 270 Mbps (480p, live) | 742.5 Mbps (720p60, deferred) |
+|---|---|---|
+| `T_bit` (one UI) | 3.7037 ns | 1.3468 ns |
+| `T_pixel` | 37.037 ns | 13.468 ns |
+| Rise/fall ceiling, 0.4 UI | 1.481 ns | 538.7 ps |
+| Rise/fall floor | 75 ps | 75 ps |
+| DR-0013 row 5 today, 0.20 UI | 740.7 ps | 269.4 ps |
+| Intra-pair skew, 0.15 UI | 555.6 ps | 202.0 ps |
+| Inter-pair skew, 0.20 `T_pixel` | 7.407 ns | 2.694 ns |
+| Clock jitter, 0.25 UI | 925.9 ps | 336.7 ps |
+| Clock jitter as a standard deviation at ±6 sigma | 77.2 ps | 28.1 ps |
+
+### Measurement procedures (§4.7)
+
+| Clause | What it fixes |
+|---|---|
+| §4.7.1 | Two patterns: a (2^23 − 1)-bit pseudo-random sequence for pixel-error-rate measurements, and a "half clock" of alternating `0x3FF` and `0x000` characters for the other measurements |
+| §4.7.2 | The normalized 1 and 0 levels are the half-clock pattern's average high and low amplitudes, taken where ringing has subsided; they set the swing and normalize the eye |
+| §4.7.3 | Eye and jitter measurements trigger on a clock recovered from the transmit stream through a low-pass filter of 20 dB/decade rolloff and a −3 dB point of 4 MHz, which removes the low-frequency jitter the receiver tracks |
+| §4.7.4 | Rise/fall: a differential measurement across the pair with the Figure 4-5 load, both edges, half-clock pattern, between the normalized 20 % and 80 % levels; averaging recommended; the instrument's own rise time removed by root-sum-square and required below a third of the signal's |
+| §4.7.5 | Skew: the time difference at the normalized 50 % crossover with the Figure 4-5 load, two single-ended probes, the setup's skew calibrated out, every pair measured and the worst case recorded |
+| §4.7.6 | Transmitter eye: differential at TP2, 100,000 acquisitions, recovered-clock trigger, pseudo-random data; means and standard deviations at eight locations around the eye, and the eye degraded by ±6 sigma for a 10⁻⁹ pixel error rate |
+| §4.7.7 | Jitter: the differential clock's rising edge (`clk+` minus `clk−`) at TP2, recovered-clock trigger, the standard deviation of the 50 % crossings; random jitter at a 10⁻⁹ pixel error rate is ±6 sigma |
+
+## Decision
+
+Proposed for ratification. Nothing below takes effect until the operator
+accepts this record.
+
+### 1. Row by row against DR-0013
+
+| DR-0013 | In the repo today | DVI 1.0 chapter 4 | Proposal |
+|---|---|---|---|
+| §2, receiver rail `AVCC` | 3.3 V ± 10 %, `Proposed`: "no external receiver specification is cited" | Table 4-2: `AVcc` 3.3 V ± 5 %, termination 50 Ω ± 10 %, 0 to 70 °C | Cite Table 4-2, keep ± 10 % (below) |
+| Row 1, single-ended swing | 400–600 mV, DR-0002 | Table 4-3: `V_swing` 400–600 mV, `V_L` between AVcc − 600 mV and AVcc − 400 mV | No change; DR-0002 gains the clause |
+| Row 2, common mode | 2.8–3.3 V at nominal `AVCC`, DR-0002 and DR-0006 | No transmitter row. Table 4-5 bounds the receiver's input common mode at TP3, 3.000–3.263 V at AVcc = 3.3 V, which contains the 3.041–3.054 V on record | No change |
+| Row 3, total jitter | ≤ 0.25 UI p-p, informative, "at the pad", no bandwidth | Table 4-4: clock jitter ≤ 0.25 `T_bit`, a "shall"; Table 4-9: 0.25 UI at TP2; §4.7.3 and §4.7.7 fix the measure | §4 below |
+| Row 4, this block's own jitter | ≤ 0.15 UI p-p, DR-0004 | No counterpart: the standard allocates nothing per block | No change |
+| Row 5, rise/fall | 10–90 %, ≤ 0.20 UI, no floor | Table 4-4: 20–80 %, 75 ps ≤ t ≤ 0.4 `T_bit`; §4.7.4 | §2 below |
+| Row 6, passing eye | ≥ 200 mV and ≥ 0.75 UI, differential, absolute | Figure 4-6: normalized hexagon, 15 % overshoot, 25 % undershoot; §4.7.6 | §3 below |
+| Row 7, output impedance / return loss | "N/A by design"; disposition recorded as undecided (`signoff/analog-spec.json`) | No transmitter requirement. Table 4-7 is the receiver's, at TP3 | §5 below |
+| Row 8, device stress | ≤ 3.63 V rated, DR-0002 | No counterpart. Table 4-1 bounds the interface, not the devices | No change |
+| Row 9, tail current | 8–12 mA | No counterpart: the standard sets swing, not current | No change |
+| Row 10, pad capacitance | ≤ 2 pF per pad, DR-0005/0011 | No counterpart: the load is resistive, and pad and package parasitics are inside the transmitter network that TP2 includes | No change |
+| Row 11, ESD | HBM ≥ 2 kV, CDM ≥ 500 V | No counterpart | No change |
+| none | — | Table 4-3: `V_H` = AVcc ± 10 mV | New row 12, §6 below |
+| none | — | Table 4-3: `V_OFF` = AVcc ± 10 mV | New row 13, §6 below |
+| none | — | Table 4-4: intra-pair skew ≤ 0.15 `T_bit` | New row 14, §6 below |
+| none | — | Table 4-4: inter-pair skew ≤ 0.20 `T_pixel` | New row 15, §6 below |
+
+**The receiver rail.** DR-0013 §2's `AVCC` row is `Proposed` for want of a
+receiver specification; Table 4-2 is one. Proposed: the row cites Table 4-2
+and keeps ± 10 %. The wider window contains the standard's, every
+`AVCC`-sensitivity measurement in this repository was taken at ± 10 % (the
+`avcclo` and `avcchi` copies; DR-0006's derating), and narrowing the row
+would orphan them. The same holds for temperature: the standard states its
+limits for 0 to 70 °C and DR-0013 §1's matrix is −40 to 125 °C, so the
+matrix is wider than the conditions the limits are stated for and no corner
+is dropped. One consequence of keeping ± 10 % shows in row 12: that row is
+met inside the standard's `AVcc` range and not at this block's +10 % point.
+
+### 2. Row 5 becomes the standard's row
+
+Proposed text: **Rise/fall time — differential, 20 % to 80 % of the settled
+swing (§4.7.4), 75 ps ≤ t_r, t_f ≤ 0.4 UI.** Source: DVI 1.0 Table 4-4 and
+§4.7.4. The ceiling is 1.481 ns at 270 Mbps and 538.7 ps at 742.5 Mbps; the
+floor is 75 ps at both.
+
+The present figure, 10–90 % ≤ 0.20 UI, stays in
+`design/cml-driver-sizing.md` §5 as a design margin and stops being a spec
+row. It is half the standard's ceiling, taken on wider thresholds, which
+read longer for the same edge.
+
+What is on record, both benches, envelope `20261221-172854-912c5fd`
+(90 corners each; 10–90 % of each edge's own settled levels on the
+differential output at the die pad, into 50 Ω per leg to `AVCC`):
+
+| Bench | Slowest edge | Fastest edge, 0 pF | Fastest edge, 1 pF | Fastest edge, 2 pF |
+|---|---|---|---|---|
+| `cml-driver-eye` (ideal source) | 230.6 ps, `ss`, 125 °C, 2.97 V, 2 pF: 0.0623 UI at 270 Mbps, 0.1713 UI at 742.5 Mbps | 43.4 ps, `ff`, 27 °C, 3.63 V | 112.9 ps, `ff`, −40 °C, 3.63 V | 220.3 ps, `ff`, −40 °C, 3.63 V |
+| `cml-driver-eye-realmux` (real DR-0003 mux) | 266.6 ps at 270 Mbps and 265.8 ps at 742.5 Mbps, `ss`, 125 °C, 2.97 V, 2 pF: 0.0720 and 0.1974 UI | 35.1 ps, `ff`, −40 °C, 3.63 V | 114.2 ps, `ff`, −40 °C, 3.63 V | 222.3 ps, `ff`, −40 °C, 3.63 V |
+
+- **Against the present bound.** The real-mux bench uses 36 % of 0.20 UI at
+  270 Mbps and 98.7 % of it at 742.5 Mbps, where 0.0026 UI (3.5 ps) is left.
+- **Against the standard's ceiling.** The slowest edge on record is 18 % of
+  it at 270 Mbps and 49 % at 742.5 Mbps, and those are 10–90 % times; the
+  20–80 % time of the same edge is shorter.
+- **Against the standard's floor.** A 20–80 % interval lies inside the
+  10–90 % interval of the same edge, so the 10–90 % time is an upper bound
+  on it. At 0 pF the fastest edges, 35.1 ps and 43.4 ps, are under 75 ps
+  before the thresholds narrow. At 1 pF, 114.2 ps and 112.9 ps, the result
+  depends on the edge's shape: it stays above 75 ps only if the ratio of
+  the two times exceeds 0.66, where a single-time-constant edge gives 0.63
+  (ln 4 / ln 9) and 71 to 72 ps and a Gaussian edge gives 0.66 and 74 to
+  75 ps. At 2 pF, 220 ps and more, a single-time-constant edge gives 139 to
+  141 ps.
+
+No bench measures 20–80 %, so the floor is unmeasured. The 0 pF point is
+one end of this repo's own capacitance sweep, not a load the standard
+defines: at TP2 the pad, package and connector are always present. Whether
+the present driver meets the floor at TP2 is a question for the measurement
+that follows ratification, not a finding here.
+
+### 3. Row 6 becomes the Figure 4-6 mask
+
+Proposed text: **Transmitter eye — at TP2, with the Figure 4-5 load, the
+differential signal shall stay outside the Figure 4-6 hexagon, degraded by
+±6 sigma for a 10⁻⁹ pixel error rate, with overshoot ≤ 15 % and undershoot
+≤ 25 % of the average differential swing.** Source: DVI 1.0 §4.3, Figure
+4-6, §4.7.2, §4.7.3 and §4.7.6.
+
+What that means, in the standard's own terms:
+
+- **Normalized.** Time in bit times at the test frequency; amplitude in
+  average differential swing voltage, the difference between the average
+  differential amplitude of a logic one and of a logic zero. The average one
+  sits at +0.5 and the average zero at −0.5.
+- **The keep-out.** A flat top and bottom at ± 0.25 from x = 0.32 to
+  x = 0.68, tapering to the axis at x = 0.15 and x = 0.85. The flat part is
+  0.36 UI wide and its opening is half the average differential swing, 400 mV
+  differential at the minimum swing by the standard's arithmetic.
+- **Overshoot and undershoot.** The signal may not rise above +0.65 nor
+  fall below −0.65.
+- **Statistics and trigger.** 100,000 acquisitions, a recovered-clock
+  trigger through the §4.7.3 filter, pseudo-random data, and ±6 sigma of
+  every measured distribution taken off the opening.
+
+The present row is an absolute rectangle, 200 mV by 0.75 UI on the
+differential output, wherever it fits in the eye
+(`sim/cml-driver-eye-mask`). The two are not nested. The mask asks for more
+amplitude, ± 0.25 of the swing where a 1 V differential swing puts the
+present 200 mV at ± 0.10, over a narrower time, 0.36 UI against 0.75 UI.
+Adopting the mask tightens the height and loosens the width; which one binds
+is for the measurement to say. Whether the rectangle is kept beside the mask
+as a bench-side margin, as the 10–90 % figure is for row 5, is not decided
+here.
+
+On record: the eye-mask envelopes `20261124-052138-d358846` at 742.5 Mbps
+and `20261124-052139-d358846` at 270 Mbps put the smallest per-window
+opening at 0.871 V and 0.962 V differential, both at 2 pF, `ss`, 125 °C,
+2.97 V, against the 0.2 V bound. That is consistent with the mask and is not
+a measurement of it: the bench does not normalize to the average swing,
+triggers on the bench's own reference rather than a recovered clock, and
+simulates no noise, so there is no sigma to take off.
+
+### 4. Row 3 cites the standard and states the measure
+
+Proposed text: **Total TMDS clock jitter — the differential clock's rising
+edge (`clk+` minus `clk−`) at TP2, against a clock recovered through a
+20 dB/decade low-pass with its −3 dB point at 4 MHz, shall not exceed
+0.25 UI peak to peak at ±6 sigma for a 10⁻⁹ pixel error rate.** Source:
+DVI 1.0 §4.6, Table 4-4, Table 4-9, §4.7.3 and §4.7.7. At ±6 sigma that is
+a standard deviation of 0.0208 UI: 77 ps at 270 Mbps and 28 ps at
+742.5 Mbps.
+
+The row's "informative" mark and its "not independently re-derived" caveat
+then lose their reason: the figure is the standard's and §4.6 makes it a
+"shall". The row stays a declared gap in `signoff/analog-spec.json`
+unchanged, because it includes the PLL and this repository has no
+end-to-end route to measure it.
+
+**What that implies for the 0.10 UI levy on `gf180-pll`.** `spec/tmds-tx.md`
+§2 asks the PLL for ≤ 0.10 UI peak to peak per edge of the 135 MHz clock,
+with no bandwidth and no error rate; DR-0017 records it as not shown met by
+`gf180-pll`'s ratified period-jitter row. The standard's 0.25 UI is a
+different quantity from the one that levy divides:
+
+- **Bandwidth.** The standard's measure removes the jitter slower than
+  about 4 MHz, because the receiver tracks it; an unfiltered peak-to-peak
+  figure counts it in full. A clock that missed the levy only through slow
+  jitter would not thereby fail the standard's test.
+- **Confidence.** The standard's figure is ±6 sigma at 10⁻⁹. DR-0004's RMS
+  approximation is 14.1 × RMS at 10⁻¹². Restated at the standard's filter
+  and confidence, the 0.10 UI share would be a standard deviation of
+  0.0083 UI, 31 ps at 270 Mbps, against DR-0017's informative 26 ps RMS.
+- **Variable.** The standard bounds the clock edge's time error against a
+  recovered clock. `gf180-pll` ratifies period jitter, ≤ 1.0 % RMS, the
+  difference between adjacent periods, which is 74 ps RMS at 135 MHz and is
+  not the same variable.
+
+The standard therefore neither sets the 0.10 UI number nor acquits or
+convicts `gf180-pll` of it. The number is DR-0004's 40 % share of a 0.25 UI
+total and it stands: this record changes no figure in `spec/tmds-tx.md` §2
+and nothing in DR-0017 or `gf180-pll`. If the PLL is to be judged against
+the standard rather than against the levy, a later record has to say which
+bandwidth and which error rate the levy is stated in.
+
+### 5. Row 7 is withdrawn
+
+Chapter 4 has no transmitter impedance or return-loss requirement. Its only
+impedance table is Table 4-7, the receiver's, at TP3.
+
+Proposed: row 7 is withdrawn as a spec row. Its rationale in DR-0013 stays
+true and stays where it is, as a statement about the design: the output is
+current-mode and open-drain, deliberately not source-matched, and `ro_leg`
+measures at least 220× the termination. With the row gone, the question
+`signoff/analog-spec.json` records as undecided (whether a row no tool can
+evidence is a gap or a third disposition) has nothing left to decide, and
+the row 7 `gap` in `signoff/manifest.json` goes when the manifest is next
+regenerated.
+
+### 6. New rows for what chapter 4 requires and DR-0013 does not list
+
+Each is `Proposed`. None is graded by a bench today.
+
+**Row 12 — single-ended high level at TP2: AVcc ± 10 mV** (Table 4-3). The
+row is a leakage budget: 10 mV across 50 Ω is 0.2 mA per line. The
+report-only record `sim/pad-clamp-sink-powered/records/20261221-171645-098b891.md`
+(#848: extracted pad-ring assembly, 45-point grid) reads the high-level pad
+while the block drives. At most 5.24 mV below the sink rail with the sink at
+3.465 V and 5.02 mV at 3.30 V, both at `ss`, 125 °C, block rail 2.97 V; at
+most 24.93 mV below it with the sink at 3.63 V, `ff`, 125 °C, block rail
+2.97 V. Inside the standard's `AVcc` range the evidence is within the row;
+at this block's +10 % `AVCC` point it is not. The 3.135 V end of the range
+was not run, and the reading is at the pad, not TP2.
+
+**Row 13 — single-ended standby (off) output voltage at TP2: AVcc ± 10 mV**
+(Table 4-3). The standard names the state and does not define it. This
+block has three candidate readings, and the same record separates them:
+
+| Reading of "off" | Measure | Pad below the sink rail | Against AVcc ± 10 mV |
+|---|---|---|---|
+| Bias off, block powered | `vdrop_biasoff_p`, `vdrop_biasoff_n` | 12.5 nV to 0.41 µV | Met |
+| Block rail open, nothing connected | `vdrop_railopen_p`, `vdrop_railopen_n` | 12.5 nV to 0.41 µV; the ring floats to within 0.62 mV of the sink rail | Met as a voltage; the ring is back-powered to the sink rail |
+| Block rail held at 0 V | `vdrop_rail0_p`, `vdrop_rail0_n` | 1.803 V to 2.560 V; 72 to 102 mA into the rail | Not met |
+
+Why the choice matters: §2.4 describes the Intermediate and Active-Off
+power states with the receiver remaining powered while the transmitter
+"should be powered down", and §2.4.3 makes Active-Off one of the two states
+every DVI sink must support. Table 4-5 expects AVcc ± 10 mV at the receiver
+when the transmitter is disabled or disconnected. A sink will therefore be
+powered while this block is off. If "off" includes the block's rail being
+removed, the present ring fails the row by two volts: each output pad's
+`diode_pd2nw_06v0` clamp has its anode on the pad and its cathode on this
+block's own `VDD` ring
+(`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice:1146`), so with the rail
+down the clamp is forward biased by the sink's termination.
+
+This record does not choose. It asks the operator to rule which reading or
+readings row 13 covers, and records what each choice costs:
+
+- **Bias off with the block powered only.** Met on the evidence above. It is
+  the narrow reading, and it is silent about the state §2.4 describes.
+- **The rail removed as well.** Not met. The remedy is a pad-ring decision
+  under DR-0011 and is outside this record.
+
+The Architect's comment on #843 reported one unrecorded probe of the same
+effect. The #848 record is the recorded evidence; it postdates the comment
+and agrees with it in sign and order of magnitude.
+
+**Row 14 — intra-pair skew at the transmitter connector: ≤ 0.15 UI**
+(Table 4-4; §4.7.5). 555.6 ps at 270 Mbps, 202.0 ps at 742.5 Mbps.
+Unmeasured: no bench reports it.
+
+**Row 15 — inter-pair skew at the transmitter connector: ≤ 0.20 `T_pixel`**
+(Table 4-4: between any two single-ended data signals that are not a pair).
+7.407 ns at 270 Mbps, 2.694 ns at 742.5 Mbps. Unmeasured, and not a
+driver-cell measurement: it needs every lane driven from the block's own
+clock and serializer.
+
+### 7. What the row 5 change does
+
+It moves the ceiling and adds a floor. Neither is a formality, which is why
+the operator rules on it and no agent applies it.
+
+- **The ceiling rises from 0.20 UI to 0.4 UI, on narrower thresholds.** At
+  742.5 Mbps the real-mux bench's worst point has 3.5 ps to spare against
+  the present bound. The two corners #816 reports, 0.2276 and 0.2147 UI on
+  the superseded fixed-threshold measure, sit at 57 % and 54 % of the
+  standard's ceiling. #816's decision, defer or resize, is framed against
+  the present bound; against the standard's row the gap it weighs is a gap
+  to this repository's own figure.
+- **The floor is new, and nothing measures it.** The present row has no
+  lower bound. At 0 pF the present driver is under it (§2); at 1 pF the
+  evidence on record cannot decide.
+- **The measure changes.** 20–80 % of the settled levels, differential, per
+  §4.7.4. The benches report 10–90 % today, so every row 5 check must be
+  rewritten after ratification. The present 90-corner passes are evidence
+  about the present row, not about the proposed one.
+
+This record does not take the #816 decision and does not resize the driver
+or the mux.
+
+### 8. The reference plane
+
+The standard tests at TP2: the connector, after the network of package and
+board between it and the die, into 50 Ω ± 1 % per line. The benches drive
+the schematic `cml_driver` (the real-mux bench adds `tmds_final_mux`) at the
+die pad, into 50 Ω per leg to `AVCC` and a lumped 0, 1 or 2 pF. The 0 to 2 pF
+sweep is this block's own pad-and-ESD allowance (DR-0005/0011), not the
+standard's load. No bench in `sim/` contains a package or board model. Of
+the benches with a record, only `sim/pad-clamp-sink-powered` includes the
+pad ring; the `klt pex` requests in `sim/pex/` that would run the eye
+benches on the assembly are prepared and not run (#230).
+
+| Row | Can the die-pad benches grade it? | What a conforming measurement needs |
+|---|---|---|
+| 1, swing and low level | As a design check. DC; the pad clamp's leakage is the one term the driver benches leave out | The assembly, to bound leakage; `AVcc` at the standard's ± 5 % points rather than ± 10 % |
+| 12, high level | Partly: the #848 record reads it at the pad, on the assembly | Same, plus the 3.135 V point |
+| 13, standby | Partly, same record | The operator's definition of "off" (§6) |
+| 5, rise/fall | No. The die-pad time bounds the driver's own contribution; package and board reshape the edge, and the 75 ps floor depends on how | A package and board model between the pad and the 50 Ω load, then the §4.7.4 measure at TP2 |
+| 6, eye mask | No: same reason, and the bench has neither a recovered clock nor noise | A package and board model, a §4.7.3 clock-recovery filter, and a noise model or silicon for the sigma |
+| 3, clock jitter | No. It needs the PLL, which is outside this repository (DR-0017) | The PLL, the package and board model, the §4.7.7 measure at TP2 |
+| 14, intra-pair skew | In principle, on one pair, once a bench reports it; the package's pair mismatch is unmodelled | The §4.7.5 measure at the 50 % crossover, every pair, at TP2 |
+| 15, inter-pair skew | No. The benches drive one lane from an ideal source | Every lane driven from the block's own clock and serializer, at TP2 |
+
+Until a package and board model exists, a die-pad result against a TP2 row
+bounds one term of the row. It is not the row.
+
+## Alternatives considered
+
+- **Ratify rows 5 and 6 as written.** Rejected. They have no source, and
+  row 5 would bind the design to half the standard's ceiling on different
+  thresholds while leaving the standard's floor unstated.
+- **Edit the rows in DR-0013.** Rejected. DR-0013 is Accepted; changes go
+  through a new record, and its Target cells are matched against
+  `signoff/analog-spec.json` by `sim/tests/test_analog_spec.py`.
+- **Leave it to the #816 decision.** Rejected. That decision chooses between
+  deferring and resizing; neither option questions the bound.
+- **Keep the 0.20 UI ceiling and add only the 75 ps floor.** Rejected. It
+  keeps an unsourced ceiling at half the standard's on wider thresholds, and
+  a row assembled from two sources has no single definition of its measure.
+- **Narrow the receiver rail to the standard's ± 5 %.** Rejected here. This
+  block's ± 10 % window contains the standard's and every `AVCC`-sensitivity
+  measurement was taken at ± 10 %; the row cites Table 4-2 instead.
+- **Define "off" in row 13 as the bias-off, block-powered state only.**
+  Rejected. It is the reading the design meets, chosen for that reason. §2.4
+  has the sink powered while the transmitter is powered down, and the
+  evidence differs by two volts between the readings. The choice is put to
+  the operator with both results stated.
+- **Keep row 7 and note that the standard has no counterpart.** Rejected. A
+  row with no requirement and no tool to evidence it keeps a declared gap
+  that blocks item 5 for a reason that is not missing evidence.
+- **Drop row 3 because this repository cannot measure it.** Rejected. The
+  standard makes the clock jitter a "shall"; the row stays as a declared gap
+  with a cited requirement behind it.
+- **Apply the proposals in this record's own change.** Rejected. Agents do
+  not relax the ratified spec; ratification is the operator's.
+
+## Consequences
+
+- `spec/tmds-tx.md` gains this record's index line. The index line changes
+  the bytes of a file `signoff/attest/item10.json` inventories, so
+  `signoff/envelopes/item10.json` is re-attested under the pinned `klt`
+  0.10.0: one hash moves. The manifest pins the inventory's hash, which does
+  not move, so `signoff/manifest.json` and `signoff/signoff.json` are
+  untouched, as DR-0020's landing also needed (#306).
+- No bench, no grid, no DR-0013 row, no `signoff/analog-spec.json` entry and
+  no `signoff/signoff.json` changes. The T1 grade does not move on this
+  record: rows 5 and 6 stay `ratified: false` until the operator ratifies.
+- On ratification, as follow-up work and not in this record:
+  - DR-0013 gains a Status-line note pointing here, per its own "Status
+    lines only" convention.
+  - `signoff/analog-spec.json` re-points rows 3, 5 and 6 at the ratified
+    text, drops row 7, and adds rows 12 to 15; `signoff/manifest.json` and
+    `signoff/signoff.json` are regenerated with it. The new rows are
+    declared gaps until a bench grades them.
+  - The benches gain the measures the rows then name: 20–80 % with both
+    bounds, the mask, both skews, the high level and the standby state.
+  - #816's decision is then taken against 0.4 UI and the 75 ps floor. The
+    floor may open work at light load that the present row does not show.
+- For the PLL, a later record decides whether `spec/tmds-tx.md` §2's levy is
+  restated with a bandwidth and an error rate. Until then DR-0017's finding
+  stands: the allocation is not shown to be met.
+- `signoff/README.md`'s item 5 paragraph and `docs/ROADMAP.md` describe rows
+  5 and 6 as `Proposed`. That stays correct until ratification and needs no
+  edit now.
+
+## Status
+
+**Proposed.**
