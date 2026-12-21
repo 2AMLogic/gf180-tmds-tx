@@ -148,8 +148,11 @@ minting a record:
 - `python3 sim/run_envelope.py write <experiment>` builds one whole-grid
   `klt sim` request per bench with `harness.klt_envelope` (one per rate for
   a bench declaring `analyses_by_rate`): the body is composed once
-  with nominal `.param` defaults and the request sweeps process ×
-  temperature × a zipped (supply, rate) `corners.params` axis over it, so
+  with nominal `.param` defaults and the request — `batch.build_mc_request`'s
+  deterministic branch over the resolved grid, the builder the per-point and
+  PEX requests share, extended with the envelope's swept axis and collection
+  fields — sweeps process × temperature × a zipped (supply, rate)
+  `corners.params` axis over it, so
   `alterparam` + `reset` re-times the PWL stimuli per corner (the
   `min_spread_pct` check in `tb.json` proves it did — `verify` re-applies
   it, since `klt sim` cannot grade a grid-level check). `measure` entries
