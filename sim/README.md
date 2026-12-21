@@ -373,6 +373,16 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   or duplicate corner, or a missing measurement makes that point `error`/
   `failed`, so the record's status is `error` and never `pass`. A grid that
   is not accounted for exactly once is refused (`batch.assemble`).
+- **Receipt identity.** A point takes its receipt's measurements only when
+  the report corner's `process` and `temperature_c` name the corner and
+  temperature the point requested. A corner that names another is an
+  `identity mismatch` error quoting both; one that leaves either field out
+  is an `identity unverified` error, so a point no receipt confirms is never
+  counted as covered. Either way the requested point stays in the record
+  with its job id and log and none of the returned measurements. Supply and
+  rate travel in the circuit body, which `klt sim` does not echo, so a
+  per-point receipt cannot confirm them; they are checked only when a
+  receipt echoes them as `params`.
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
   reported (not this host's). Otherwise the record format is unchanged, so

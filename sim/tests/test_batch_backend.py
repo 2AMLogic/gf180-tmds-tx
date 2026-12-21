@@ -4,7 +4,9 @@
 
 No PDK, ngspice, AWS or network is used. The stub is a tiny Python script
 standing in for ``klt``; it reads the request ``klt sim`` is given and answers
-with a canned ``klt sim`` JSON envelope (or a failure) per point.
+with a canned ``klt sim`` JSON envelope (or a failure) per point. Like ``klt
+sim``, every canned corner echoes the request's process corner name and
+temperature, which the batch reader checks against the point (issue #819).
 """
 
 from __future__ import annotations
@@ -73,9 +75,14 @@ if mode == "jsonerr":
 if mode.startswith("jsoncode:"):
     error = {{"command": "sim", "message": "{fault}", "code": mode.split(":", 1)[1]}}
     sys.stderr.write(json.dumps({{"schema_version": 1, "error": error}}, indent=2) + "\\n"); sys.exit(1)
-names = [m["name"] for m in json.load(open(req_path))["measurements"]]
+request = json.load(open(req_path))
+names = [m["name"] for m in request["measurements"]]
+identity = {{"process": request["corners"]["process"][0]["name"],
+            "temperature_c": request["corners"]["temperature_c"][0]}}
+if mode == "wrongcorner": identity = {{"process": "ss", "temperature_c": 125.0}}
+if mode == "noidentity": identity = {{}}
 def corner(status="pass", drop=()):
-    return {{"corner_id": cid, "status": status, "runtime_s": 1.5, "diagnostics": [],
+    return {{"corner_id": cid, **identity, "status": status, "runtime_s": 1.5, "diagnostics": [],
             "measurements": [{{"name": n, "value": 1.0e-13, "status": "pass"}} for n in names if n not in drop]}}
 corners = [corner()]
 if mode == "missing": corners = []
@@ -121,6 +128,13 @@ def _job_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith("  - batch job ")]
 
 
+def _echoed_identity(request: dict) -> dict:
+    """The identity ``klt sim`` echoes on a per-point report's corner: the
+    request's one process corner name and its one temperature."""
+    corners = request["corners"]
+    return {"process": corners["process"][0]["name"], "temperature_c": corners["temperature_c"][0]}
+
+
 @contextlib.contextmanager
 def parsed_lists():
     """Collect the analysis lists ``batch._parse_analysis`` is given inside
@@ -147,6 +161,7 @@ def stubbed_submit():
         seen.append(request)
         corner = {
             "corner_id": Path(request_path).name[: -len(".request.json")],
+            **_echoed_identity(request),
             "status": "pass",
             "runtime_s": 1.5,
             "diagnostics": [],
@@ -189,6 +204,7 @@ def verdict_exec(
         names = [m["name"] for m in request["measurements"]]
         corner = {
             "corner_id": Path(request_path).name[: -len(".request.json")],
+            **_echoed_identity(request),
             "status": corner_status or status,
             "runtime_s": 1.5,
             "diagnostics": [dict(d) for d in diagnostics],
@@ -389,6 +405,43 @@ class BatchBackendTests(unittest.TestCase):
         self.assertEqual(results[1].job_id, "")
         self.assertIn("report names no batch job_id", results[1].message)
         self.assertEqual(self.status(results)["status"], "error")
+
+    def test_an_unconfirmed_receipt_is_an_error_row_that_keeps_its_job_and_log(self):
+        """A receipt that names another corner, or none, leaves the requested
+        point in the record as an error: its row carries the diagnosis, the
+        job that answered and the log holding the full receipt, and none of
+        the returned measurements (issue #819)."""
+        requested = "process='tt', temperature_c=27.0"
+        for mode, message, receipt in (
+            ("wrongcorner",
+             f"identity mismatch: requested {requested}; "
+             "report returned process='ss', temperature_c=125.0",
+             '"corner_id": "tt_27c_3.30v", "process": "ss", "temperature_c": 125.0, "status"'),
+            ("noidentity",
+             "identity unverified: report corner names no process, temperature_c "
+             f"(requested {requested})",
+             '"corner_id": "tt_27c_3.30v", "status"'),
+        ):
+            with self.subTest(mode=mode):
+                self.set_modes({"tt_27c_3.30v": mode})
+                results = self.grid()
+                self.assertEqual([r.status for r in results], ["ok", "error", "ok"])
+                self.assertIs(results[1].point, self.points[1])
+                record = self.status(results)
+                self.assertEqual(record["status"], "error")
+                self.assertEqual(record["grid"]["points_ok"], 2)
+                row = record["points"][1]
+                self.assertEqual(
+                    {key: row[key] for key in
+                     ("corner_id", "status", "message", "batch_job_id", "log", "measurements")},
+                    {"corner_id": "tt_27c_3.30v", "status": "error", "message": message,
+                     "batch_job_id": "job-tt_27c_3.30v", "log": "tt_27c_3.30v.log",
+                     "measurements": {}},
+                )
+                self.assertNotIn("missing_measurements", row)
+                log = (self.tmp / "logs" / "tt_27c_3.30v.log").read_text()
+                self.assertIn(receipt, log)
+                self.assertIn('"job_id": "job-tt_27c_3.30v"', log)
 
     def test_point_message_summarizes_the_first_three_diagnostics(self):
         """A non-``ok`` point's message is its corner's diagnostic summary
@@ -746,6 +799,218 @@ class BatchBackendTests(unittest.TestCase):
         local_request, _ = seen[1]
         self.assertEqual(local_request["backend"], "local")
         self.assertNotIn("stage_model_inputs", local_request["options"])
+
+
+class PointIdentityTests(unittest.TestCase):
+    """Issue #819: a batch PVT point takes a receipt's measurements only when
+    the receipt's corner names the process and temperature it requested.
+
+    The receipts are the 90 corner entries of the committed
+    ``cml-driver-eye`` signoff envelope, each wrapped as the single-point
+    report ``klt sim`` returns with a fixture job id and replayed through
+    ``_parse_report``, ``assemble`` and ``evaluate_results``. Nothing is
+    submitted and the envelope is only read.
+    """
+
+    ENVELOPE = SIM_DIR / "cml-driver-eye" / "envelopes" / "20261124-052134-d358846.json"
+    TT = ("tt", 27.0, 3.3, 270.0)
+    SS = ("ss", 125.0, 3.3, 270.0)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        cls.points = envelope_mod.grid_points(cls.tb)
+        cls.entries = {}
+        for entry in json.loads(cls.ENVELOPE.read_text())["corners"]:
+            params = entry["params"]
+            key = (
+                entry["process"], float(entry["temperature_c"]),
+                float(params[envelope_mod.SUPPLY_PARAM]), float(params[envelope_mod.RATE_PARAM]),
+            )
+            cls.entries[key] = entry
+
+    @staticmethod
+    def key(point):
+        return (point.corner.name, point.temp_c, point.vdd, point.rate_mbps)
+
+    def point(self, key):
+        [point] = [p for p in self.points if self.key(p) == key]
+        return point
+
+    def parse(self, point, entry, job_id="job-x"):
+        remote = {} if job_id is None else {"job_id": job_id}
+        report = {
+            "status": "pass",
+            "corners": [entry],
+            "environment": {"engine_version": "47", "remote": remote},
+        }
+        return batch_mod._parse_report(point, self.tb, report, f"{point.corner_id}.log")
+
+    def replay(self, swap=None):
+        """Every grid point parsed from its own envelope entry -- or, for a
+        key of ``swap``, from the entry of the key it maps to."""
+        swap = swap or {}
+        results = []
+        for index, point in enumerate(self.points):
+            key = self.key(point)
+            entry = self.entries[swap.get(key, key)]
+            results.append(self.parse(point, entry, job_id=f"job-{index:02d}"))
+        ordered = batch_mod.assemble(self.points, results)
+        verdict = report_mod.evaluate_results(self.tb, ordered, expected_points=len(self.points))
+        return ordered, verdict
+
+    def test_the_envelope_covers_the_bench_grid(self):
+        self.assertEqual(len(self.points), 90)
+        self.assertEqual(set(self.entries), {self.key(p) for p in self.points})
+
+    def test_matching_receipts_confirm_every_point(self):
+        results, verdict = self.replay()
+        self.assertEqual([r.status for r in results], ["ok"] * 90)
+        self.assertEqual([r.message for r in results], [""] * 90)
+        for result in results:
+            self.assertEqual(set(result.measurements), set(self.tb.measure))
+        self.assertEqual((verdict["status"], verdict["n_ok"]), ("pass", 90))
+
+    def test_swapped_responses_are_identity_errors_naming_both_conditions(self):
+        """The TT/27 C and SS/125 C responses at 3.30 V and 270 Mbps,
+        exchanged: each requested point stays in the grid as an error that
+        names what it asked for and what came back, keeps its job id and
+        log, and takes none of the other corner's measurements."""
+        results, verdict = self.replay({self.TT: self.SS, self.SS: self.TT})
+        tt = "process='tt', temperature_c=27.0, vdd_val=3.3, rate_val=270.0"
+        ss = "process='ss', temperature_c=125.0, vdd_val=3.3, rate_val=270.0"
+        swapped = {
+            self.TT: f"identity mismatch: requested {tt}; report returned {ss}",
+            self.SS: f"identity mismatch: requested {ss}; report returned {tt}",
+        }
+        self.assertEqual([r.point for r in results], self.points)
+        for index, result in enumerate(results):
+            key = self.key(result.point)
+            with self.subTest(point=result.point.corner_id):
+                self.assertEqual(result.job_id, f"job-{index:02d}")
+                self.assertEqual(result.log, f"{result.point.corner_id}.log")
+                if key not in swapped:
+                    self.assertEqual((result.status, result.message), ("ok", ""))
+                    continue
+                self.assertEqual((result.status, result.message), ("error", swapped[key]))
+                self.assertEqual((result.measurements, result.missing), ({}, []))
+                self.assertEqual(result.engine_version, "47")
+        self.assertEqual((verdict["status"], verdict["n_ok"]), ("error", 88))
+
+    def test_a_receipt_without_identity_is_unverified_not_confirmed_coverage(self):
+        """The supported receipt shape with its identity fields absent or
+        null: the point cannot be verified, so it is an error -- never an
+        ``ok`` point a grid could count -- that says which fields the
+        receipt left out, and its measurements are not taken."""
+        point = self.point(self.TT)
+        requested = "process='tt', temperature_c=27.0"
+        for case, absent, null in (
+            ("both absent", ("process", "temperature_c"), ()),
+            ("both null", (), ("process", "temperature_c")),
+            ("process absent", ("process",), ()),
+            ("temperature null", (), ("temperature_c",)),
+        ):
+            with self.subTest(case=case):
+                entry = {k: v for k, v in self.entries[self.TT].items() if k not in absent}
+                entry.update(dict.fromkeys(null))
+                entry.pop("params")
+                result = self.parse(point, entry)
+                self.assertEqual(result.status, "error")
+                self.assertEqual(
+                    result.message,
+                    f"identity unverified: report corner names no {', '.join(absent + null)} "
+                    f"(requested {requested})",
+                )
+                self.assertEqual((result.measurements, result.missing), ({}, []))
+                self.assertEqual((result.job_id, result.log), ("job-x", f"{point.corner_id}.log"))
+                verdict = report_mod.evaluate_results(self.tb, [result], expected_points=1)
+                self.assertEqual((verdict["status"], verdict["n_ok"]), ("error", 0))
+
+    def test_supply_and_rate_are_checked_only_when_the_receipt_echoes_them(self):
+        """A per-point request puts supply and rate in the SPICE body, so its
+        receipt echoes neither and only process and temperature can be
+        checked. A receipt that does echo them -- the ``params`` the
+        whole-grid requests sweep -- is held to the point's own."""
+        point = self.point(self.TT)
+        for case, key, status in (
+            ("another supply", ("tt", 27.0, 3.63, 270.0), "error"),
+            ("another rate", ("tt", 27.0, 3.3, 742.5), "error"),
+            ("the point's own", self.TT, "ok"),
+        ):
+            with self.subTest(case=case):
+                entry = self.entries[key]
+                result = self.parse(point, entry)
+                self.assertEqual(result.status, status)
+                if status == "error":
+                    self.assertEqual(
+                        result.message,
+                        "identity mismatch: requested process='tt', temperature_c=27.0, "
+                        "vdd_val=3.3, rate_val=270.0; report returned process='tt', "
+                        f"temperature_c=27.0, vdd_val={key[2]!r}, rate_val={key[3]!r}",
+                    )
+                    self.assertEqual(result.measurements, {})
+                # The same entry as a per-point receipt, which echoes neither
+                # axis: process and temperature match, nothing else is known.
+                bare = {k: v for k, v in entry.items() if k != "params"}
+                self.assertEqual(self.parse(point, bare).status, "ok")
+
+    def test_a_rateless_point_is_not_the_point_of_a_receipt_that_echoes_a_rate(self):
+        point = make_point()
+        result = self.parse(point, self.entries[self.TT])
+        self.assertEqual(result.status, "error")
+        self.assertEqual(
+            result.message,
+            "identity mismatch: requested process='tt', temperature_c=27.0, vdd_val=3.3, "
+            "rate_val=None; report returned process='tt', temperature_c=27.0, vdd_val=3.3, "
+            "rate_val=270.0",
+        )
+
+    def test_temperature_is_compared_as_a_number_of_degrees(self):
+        """The structured field in its native unit: an integer echo of the
+        requested value is that value, and no string or boolean is."""
+        bare = {k: v for k, v in self.entries[self.TT].items() if k != "params"}
+        for requested, echo, status in (
+            (27.0, 27, "ok"),
+            (27.0, 27.0, "ok"),
+            (27.0, 27.000001, "error"),
+            (27.0, "27.0", "error"),
+            (1.0, True, "error"),
+        ):
+            with self.subTest(requested=requested, echo=echo):
+                point = make_point(temp_c=requested, rate_mbps=270.0)
+                result = self.parse(point, {**bare, "temperature_c": echo})
+                self.assertEqual(result.status, status)
+                if status == "error":
+                    self.assertEqual(
+                        result.message,
+                        f"identity mismatch: requested process='tt', temperature_c={requested!r}; "
+                        f"report returned process='tt', temperature_c={echo!r}",
+                    )
+
+    def test_an_identity_error_joins_the_corners_own_diagnosis_and_a_missing_job_id(self):
+        """The returned corner's diagnosis leads, the identity error follows
+        it and a missing job id follows both; the job id is kept whenever
+        the receipt names one."""
+        point = self.point(self.TT)
+        mismatch = (
+            "identity mismatch: requested process='tt', temperature_c=27.0, vdd_val=3.3, "
+            "rate_val=270.0; report returned process='ss', temperature_c=125.0, vdd_val=3.3, "
+            "rate_val=270.0"
+        )
+        errored = {
+            **self.entries[self.SS], "status": "error",
+            "diagnostics": [{"code": "E1", "message": "engine aborted"}],
+        }
+        for case, entry, job_id, message in (
+            ("errored corner", errored, "job-x", f"engine aborted; {mismatch}"),
+            ("no job id", self.entries[self.SS], None,
+             f"{mismatch}; report names no batch job_id"),
+        ):
+            with self.subTest(case=case):
+                result = self.parse(point, entry, job_id=job_id)
+                self.assertEqual((result.status, result.message), ("error", message))
+                self.assertEqual(result.job_id, job_id or "")
+                self.assertEqual(result.measurements, {})
 
 
 class BatchCliEngineSummaryTests(unittest.TestCase):
