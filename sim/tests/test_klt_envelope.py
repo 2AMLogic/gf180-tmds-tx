@@ -75,11 +75,17 @@ def _load_run_envelope():
 run_envelope = _load_run_envelope()
 
 
+#: Measured unit intervals: each carries a ``min_spread_pct`` check that only
+#: a rate axis that reached the deck can satisfy.
+UI_MEASURES = ("ui_ref", "ui_tr")
+
+
 def _value(name: str, point, tb) -> float:
     """A synthetic in-limit value for ``name`` at ``point``: the UI tracks
-    the rate (so ``ui_ref``'s spread check holds), everything else sits at
-    the midpoint of its limits (or safely inside a one-sided bound)."""
-    if name == "ui_ref" and point.rate_mbps:
+    the rate (so the spread checks on ``ui_ref`` and on ``ui_tr``, the UI
+    the row-5 ratios are normalised by, hold), everything else sits at the
+    midpoint of its limits (or safely inside a one-sided bound)."""
+    if name in UI_MEASURES and point.rate_mbps:
         return 1e-6 / point.rate_mbps
     limits = klt.limits_of(tb.checks.get(name) or {}) or {}
     low, high = limits.get("min"), limits.get("max")
@@ -234,34 +240,53 @@ class TranslationFormTests(unittest.TestCase):
         exprs = [e for e in entries if "expr" in e]
         self.assertEqual(len(entries), len(_TB_BY_NAME["cml-driver-eye"].measure))
         self.assertEqual(len(cards), 17)
-        self.assertEqual(len(params), 10)
-        self.assertEqual(len(exprs), 25)
+        self.assertEqual(len(params), 4)
+        self.assertEqual(len(exprs), 80)
         self.assertEqual(entries[0], {"name": "ui_ref", "spice": ".meas tran ui_ref TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 RISE=1"})
-        self.assertIn(".meas tran trise_ui_c0 PARAM='trise_c0/ui_ref'", [e["spice"] for e in params])
+        self.assertEqual([e["name"] for e in params], ["dj_ui_c0", "dj_ui_c1", "dj_ui_c2", "dj_ui_cmis"])
+        self.assertTrue(all(e["spice"].endswith("/ui_ref'") for e in params))
         self.assertTrue(all("m_" not in e["expr"] for e in exprs))
+        # Row 5 is graded on the level-relative transition time (issue
+        # #827): a `.meas` card's VAL= cannot read a measured level, so the
+        # ratio and everything under it are expressions, and the
+        # fixed-threshold interval on the same edge is the raw card.
+        by_name = {e["name"]: e for e in entries}
+        self.assertEqual(by_name["trise_ui_c0"]["expr"], "trise_c0/ui_tr")
+        self.assertEqual(by_name["trise_c0"]["expr"], "t90_rise_c0-t10_rise_c0")
+        self.assertEqual(
+            by_name["trise_fix_c0"]["spice"],
+            ".meas tran trise_fix_c0 TRIG v(vd_c0) VAL=-0.4 RISE=2 TARG v(vd_c0) VAL=0.4 RISE=2",
+        )
 
-    def test_realmux_row5_counts_crossings_on_the_windowed_probes(self):
-        """The real-mux bench counts its 10-90 % crossings on ``vdtr_c*`` --
-        ``vd_c*`` inside the edge window, 10 V above it outside -- from
-        RISE=1 / FALL=1, never on the raw ``vd_c*`` with the ideal bench's
-        indices: the mux's same-data steering glitch crosses +0.4 V a
-        corner-dependent number of times during the nine-bit run, so a raw
-        index pairs a different edge at each corner (a negative ``trise``
-        that a one-sided ``max`` check passes). The windowed probes and the
-        shared offset source must exist in the fragment the cards read."""
+    def test_realmux_fixed_threshold_cards_count_crossings_on_the_windowed_probes(self):
+        """The real-mux bench's fixed -0.4/+0.4 V interval (reported beside
+        the graded level-relative time since issue #827) counts its
+        crossings on ``vdtr_c*`` -- ``vd_c*`` inside the edge window, 10 V
+        above it outside -- from RISE=1 / FALL=1, never on the raw ``vd_c*``
+        with the ideal bench's indices: the mux's same-data steering glitch
+        crosses +0.4 V a corner-dependent number of times during the
+        nine-bit run, so a raw index pairs a different edge at each corner
+        (a negative interval that a one-sided ``max`` check passes). The
+        windowed probes and the shared offset source must exist in the
+        fragment the cards read. The graded ratio is two-sided and reads
+        the level-relative time, which finds its crossings inside the edge
+        gates and counts nothing."""
         tb = _TB_BY_NAME["cml-driver-eye-realmux"]
         for copy in ("c0", "c1", "c2"):
             self.assertEqual(
-                tb.measure[f"trise_{copy}"],
+                tb.measure[f"trise_fix_{copy}"],
                 f"TRIG v(vdtr_{copy}) VAL=-0.4 RISE=1 TARG v(vdtr_{copy}) VAL=0.4 RISE=1",
             )
             self.assertEqual(
-                tb.measure[f"tfall_{copy}"],
+                tb.measure[f"tfall_fix_{copy}"],
                 f"TRIG v(vdtr_{copy}) VAL=0.4 FALL=1 TARG v(vdtr_{copy}) VAL=-0.4 FALL=1",
             )
             for name in (f"trise_ui_{copy}", f"tfall_ui_{copy}"):
                 self.assertEqual(klt.limits_of(tb.checks[name]), {"min": 0.0, "max": 0.2})
-            self.assertEqual(tb.measure[f"trise_ui_{copy}"], f"m_trise_{copy}/m_ui_ref")
+            self.assertEqual(tb.measure[f"trise_ui_{copy}"], f"m_trise_{copy}/m_ui_tr")
+            self.assertEqual(tb.measure[f"tfall_ui_{copy}"], f"m_tfall_{copy}/m_ui_tr")
+            self.assertIn("v(grise)", tb.measure[f"t10_rise_{copy}"])
+            self.assertIn("v(gfall)", tb.measure[f"t90_fall_{copy}"])
         netlist = tb.netlist.read_text()
         self.assertRegex(netlist, r"(?m)^vwoff woff 0 PWL\(0 10 '\{ttr_a\}' 10 ")
         for copy in ("c0", "c1", "c2"):
@@ -339,7 +364,7 @@ class TranslationFormTests(unittest.TestCase):
             [".meas ac ui_ref " + raw_ui, ".meas ac m PARAM='ui_ref*v(x)'"],
         )
         op = klt.translate_measurements(eye, kind="op")
-        self.assertEqual(len([e for e in op if "spice" in e]), 27)
+        self.assertEqual(len([e for e in op if "spice" in e]), 21)
         self.assertTrue(all(e["spice"].startswith(".meas op ") for e in op if "spice" in e))
         self.assertEqual([e["name"] for e in op], [e["name"] for e in default])
         self.assertEqual([e for e in op if "expr" in e], [e for e in default if "expr" in e])
@@ -800,10 +825,16 @@ class GridProblemTests(unittest.TestCase):
     def test_flat_rate_axis_fails_the_spread_check_klt_sim_cannot_grade(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(
-            tb, value_of=lambda name, point, tb: 1e-6 / 742.5e6 if name == "ui_ref" else _value(name, point, tb)
+            tb, value_of=lambda name, point, tb: 1e-6 / 742.5e6 if name in UI_MEASURES else _value(name, point, tb)
         )
         problems = klt.grid_problems([(None, report)], tb)
-        self.assertEqual(problems, ["check ui_ref min_spread_pct: observed 0.0 at grid (limit 50.0)"])
+        self.assertEqual(
+            problems,
+            [
+                "check ui_tr min_spread_pct: observed 0.0 at grid (limit 50.0)",
+                "check ui_ref min_spread_pct: observed 0.0 at grid (limit 50.0)",
+            ],
+        )
 
     def test_rate_slices_must_cover_each_declared_rate_once(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]

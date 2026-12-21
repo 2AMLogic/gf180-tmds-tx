@@ -272,6 +272,17 @@ both rates — values are ranges across the whole grid, not a single point):
 | 1 pF | 105.0–139.3 ps | 2.5–3.3 GHz |
 | 2 pF (DR-0005's full budget) | 205.9–251.6 ps | 1.4–1.7 GHz |
 
+These are intervals between **fixed −0.4 V and +0.4 V** thresholds on the
+differential output — the 10 % and 90 % points only of an edge between
+−0.5 V and +0.5 V, and this cell's levels sit between ±0.481 V and ±0.517 V
+across the grid, so the interval reads long where the swing is small and
+short where it is large. Measured between 10 % and 90 % of each edge's own
+settled levels (#827; `sim/cml-driver-eye` envelope
+`20261221-172854-912c5fd`, same grid) the ranges are 43.4–56.6 ps at 0 pF,
+112.9–127.5 ps at 1 pF and 220.3–230.6 ps at 2 pF. The table is left as
+recorded: the `f_-3dB` column and the `R x C` cross-check below were derived
+from it.
+
 **Cross-check against the `R x C` estimate**: treating the 0 pF point as
 revealing the cell's own intrinsic output capacitance,
 `C_intrinsic = tr/(2.2 x R_leg)` gives ≈ 0.37–0.54 pF (best/worst corner).
