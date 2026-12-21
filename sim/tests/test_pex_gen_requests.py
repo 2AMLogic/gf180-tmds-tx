@@ -498,6 +498,9 @@ class SharedBuilderTests(unittest.TestCase):
                 [],
             )
         spy.assert_called_once()
+        # issue #804: the PEX generator builds against ``harness.pdk``'s one
+        # offline stand-in, the item 5 envelope's and the yield writer's too
+        self.assertIs(spy.call_args.args[0], pdk_mod.PINNED_PDK)
         self.assertEqual(envelope["batch"]["capacity_wait_s"], 900)
         self.assertEqual(envelope["batch"]["max_units_per_job"], gen.MAX_UNITS_PER_JOB)
         self.assertNotIn("netlist", envelope)

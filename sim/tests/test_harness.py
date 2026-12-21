@@ -1168,7 +1168,12 @@ class PdkNgspicePathTests(unittest.TestCase):
     The probe, the item 5 signoff writer and the PEX generator each carried
     their own copy of one or both paths, so a correction to ``Pdk.model_lib``
     would have reached batch PVT and PEX while leaving install validation
-    and the signoff writer on the previous library."""
+    and the signoff writer on the previous library.
+
+    Issue #804: the offline ``Pdk`` stand-in those request writers build a
+    committed request against is defined in this one module too, beside the
+    two paths it names.
+    """
 
     PDK_ENV = ("GF180_PDK_PATH", "PDK_ROOT", "PDK")
 
@@ -1213,6 +1218,33 @@ class PdkNgspicePathTests(unittest.TestCase):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in spellings:
                     spelled.append(f"{path.relative_to(SIM_DIR).as_posix()}:{node.lineno}")
         self.assertEqual(spelled, [])
+
+    def test_the_offline_stand_in_names_the_default_variant_and_the_same_files(self):
+        """Issue #804: every committed ``klt sim`` request -- the item 5
+        envelope, the PEX generator's and the item 6 yield writer's -- is
+        written against the one offline ``PINNED_PDK``, so no writer looks
+        an install up and each names the ratified variant and the same two
+        files, PDK-relative."""
+        pdk = pdk_mod.PINNED_PDK
+        self.assertEqual(
+            (pdk.variant, pdk.path.name, pdk.source),
+            ("gf180mcuD", "gf180mcuD", "pinned"),
+        )
+        self.assertEqual(
+            (pdk.model_lib.relative_to(pdk.path).as_posix(), pdk.design_include.relative_to(pdk.path).as_posix()),
+            (pdk_mod.GF180_NGSPICE_MODEL_LIB, pdk_mod.GF180_NGSPICE_DESIGN_INCLUDE),
+        )
+        request = batch_mod.build_mc_request(
+            pdk, [], "b.spice", measurements=[], temp_c=27.0, param_file=pdk.design_include
+        )
+        self.assertEqual(
+            request["models"],
+            {
+                "pdk": "gf180mcuD",
+                "lib": "libs.tech/ngspice/sm141064.ngspice",
+                "param_file": "libs.tech/ngspice/design.ngspice",
+            },
+        )
 
 
 class GitProvenanceTests(unittest.TestCase):

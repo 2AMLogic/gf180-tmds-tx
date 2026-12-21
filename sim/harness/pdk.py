@@ -22,6 +22,11 @@ committed ``sim/pdk.json``'s alone -- whatever the image exports as ``PDK``
 -- and that one read of the file also supplies the search roots, over which
 ``sim/pdk.local.json`` is overlaid. A missing or malformed committed config
 is refused there; it never falls through to the built-in default.
+:data:`PINNED_PDK` is neither: it is the offline stand-in a *committed*
+``klt sim`` request is written against (the item 5 envelope, the PEX
+generator and the item 6 yield writer), pinned to ``DEFAULT_VARIANT`` and
+naming no install, so what a signoff campaign names in its ``models`` block
+never depends on the host that wrote it.
 
 Ported from `2AMLogic/gf180-bandgap` (sim/harness/pdk.py) via
 `2AMLogic/gf180-gate-driver`: PDK resolution has nothing to do with supply
@@ -166,6 +171,16 @@ class Pdk:
             "open_pdks_version": self.version,
             "discovered_via": self.source,
         }
+
+
+#: The offline stand-in a committed ``klt sim`` request is written against
+#: (``harness.klt_envelope``, ``sim/pex/gen_requests.py`` and
+#: ``sim/cml-driver-mismatch/run_yield.py``): no install is looked up, so the
+#: request's ``models`` block names ``DEFAULT_VARIANT`` (DR-0010's) and the
+#: two PDK-relative paths above whatever the host has installed or exports.
+#: Its ``path`` exists on no host; a request is *run* against an install that
+#: ``find_pdk`` or ``find_pinned_pdk`` resolved.
+PINNED_PDK = Pdk(path=Path("/nonexistent") / DEFAULT_VARIANT, variant=DEFAULT_VARIANT, source="pinned")
 
 
 def _is_valid_variant_dir(path: Path) -> bool:
