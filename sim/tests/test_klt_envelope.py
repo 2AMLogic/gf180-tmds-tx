@@ -56,7 +56,12 @@ BENCHES = (
 )
 #: Every checked-in manifest; the shared-grid tests compare the envelope
 #: against ``resolve_grid`` over all of them, the rateless ones included.
-ALL_BENCHES = BENCHES + ("esd-clamp-cv", "esd-diode-clamp-cv", "smoke-cml-pair")
+ALL_BENCHES = BENCHES + (
+    "esd-clamp-cv",
+    "esd-diode-clamp-cv",
+    "pad-clamp-sink-powered",
+    "smoke-cml-pair",
+)
 
 
 def _load_run_envelope():
