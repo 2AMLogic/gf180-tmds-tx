@@ -146,19 +146,31 @@
     },
     {
       "name": "dj_ui_c0",
-      "spice": ".meas tran dj_ui_c0 PARAM='(max(max(spa_c0-spa_in,spb_c0-spb_in),0)-min(min(spa_c0-spa_in,spb_c0-spb_in),0))/ui_ref'"
+      "spice": ".meas tran dj_ui_c0 PARAM='(max(max(spa_c0-spa_in,spb_c0-spb_in),0)-min(min(spa_c0-spa_in,spb_c0-spb_in),0))/ui_ref'",
+      "limits": {
+        "max": 0.15
+      }
     },
     {
       "name": "dj_ui_c1",
-      "spice": ".meas tran dj_ui_c1 PARAM='(max(max(spa_c1-spa_in,spb_c1-spb_in),0)-min(min(spa_c1-spa_in,spb_c1-spb_in),0))/ui_ref'"
+      "spice": ".meas tran dj_ui_c1 PARAM='(max(max(spa_c1-spa_in,spb_c1-spb_in),0)-min(min(spa_c1-spa_in,spb_c1-spb_in),0))/ui_ref'",
+      "limits": {
+        "max": 0.15
+      }
     },
     {
       "name": "dj_ui_c2",
-      "spice": ".meas tran dj_ui_c2 PARAM='(max(max(spa_c2-spa_in,spb_c2-spb_in),0)-min(min(spa_c2-spa_in,spb_c2-spb_in),0))/ui_ref'"
+      "spice": ".meas tran dj_ui_c2 PARAM='(max(max(spa_c2-spa_in,spb_c2-spb_in),0)-min(min(spa_c2-spa_in,spb_c2-spb_in),0))/ui_ref'",
+      "limits": {
+        "max": 0.15
+      }
     },
     {
       "name": "dj_ui_cmis",
-      "spice": ".meas tran dj_ui_cmis PARAM='(max(max(spa_cmis-spa_in,spb_cmis-spb_in),0)-min(min(spa_cmis-spa_in,spb_cmis-spb_in),0))/ui_ref'"
+      "spice": ".meas tran dj_ui_cmis PARAM='(max(max(spa_cmis-spa_in,spb_cmis-spb_in),0)-min(min(spa_cmis-spa_in,spb_cmis-spb_in),0))/ui_ref'",
+      "limits": {
+        "max": 0.15
+      }
     },
     {
       "name": "tref_fall",
@@ -170,7 +182,11 @@
     },
     {
       "name": "xbrk_ref",
-      "expr": "max(((vecmin(time+(1-(v(gfall) gt 0.5)*(v(inref) le 0)))-vecmax(time*(v(gfall) gt 0.5)*(v(inref) gt 0)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(inref) le 0)))-vecmax(time*(v(gfall) gt 0.5)*(v(inref) gt 0))) le 0)),((vecmin(time+(1-(v(grise) gt 0.5)*(v(inref) ge 0)))-vecmax(time*(v(grise) gt 0.5)*(v(inref) lt 0)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(inref) ge 0)))-vecmax(time*(v(grise) gt 0.5)*(v(inref) lt 0))) le 0)))"
+      "expr": "max(((vecmin(time+(1-(v(gfall) gt 0.5)*(v(inref) le 0)))-vecmax(time*(v(gfall) gt 0.5)*(v(inref) gt 0)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(inref) le 0)))-vecmax(time*(v(gfall) gt 0.5)*(v(inref) gt 0))) le 0)),((vecmin(time+(1-(v(grise) gt 0.5)*(v(inref) ge 0)))-vecmax(time*(v(grise) gt 0.5)*(v(inref) lt 0)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(inref) ge 0)))-vecmax(time*(v(grise) gt 0.5)*(v(inref) lt 0))) le 0)))",
+      "limits": {
+        "min": 0.0,
+        "max": 2.1e-11
+      }
     },
     {
       "name": "lv_b10_c0",
@@ -186,7 +202,10 @@
     },
     {
       "name": "lvspan_c0",
-      "expr": "max(max((vecmax((v(vd_c0)-lv_b10_c0)*(v(glv10) gt 0.5))-vecmin((v(vd_c0)-lv_b10_c0)*(v(glv10) gt 0.5))),(vecmax((v(vd_c0)-lv_b11_c0)*(v(glv11) gt 0.5))-vecmin((v(vd_c0)-lv_b11_c0)*(v(glv11) gt 0.5)))),(vecmax((v(vd_c0)-lv_b12_c0)*(v(glv12) gt 0.5))-vecmin((v(vd_c0)-lv_b12_c0)*(v(glv12) gt 0.5))))"
+      "expr": "max(max((vecmax((v(vd_c0)-lv_b10_c0)*(v(glv10) gt 0.5))-vecmin((v(vd_c0)-lv_b10_c0)*(v(glv10) gt 0.5))),(vecmax((v(vd_c0)-lv_b11_c0)*(v(glv11) gt 0.5))-vecmin((v(vd_c0)-lv_b11_c0)*(v(glv11) gt 0.5)))),(vecmax((v(vd_c0)-lv_b12_c0)*(v(glv12) gt 0.5))-vecmin((v(vd_c0)-lv_b12_c0)*(v(glv12) gt 0.5))))",
+      "limits": {
+        "max": 0.001
+      }
     },
     {
       "name": "v10_fall_c0",
@@ -230,7 +249,11 @@
     },
     {
       "name": "xbrk_c0",
-      "expr": "max(max(max(((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c0) le v10_fall_c0)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c0) gt v10_fall_c0)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c0) le v10_fall_c0)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c0) gt v10_fall_c0))) le 0)),((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c0) le v90_fall_c0)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c0) gt v90_fall_c0)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c0) le v90_fall_c0)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c0) gt v90_fall_c0))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c0) ge v10_rise_c0)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c0) lt v10_rise_c0)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c0) ge v10_rise_c0)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c0) lt v10_rise_c0))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c0) ge v90_rise_c0)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c0) lt v90_rise_c0)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c0) ge v90_rise_c0)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c0) lt v90_rise_c0))) le 0)))"
+      "expr": "max(max(max(((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c0) le v10_fall_c0)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c0) gt v10_fall_c0)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c0) le v10_fall_c0)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c0) gt v10_fall_c0))) le 0)),((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c0) le v90_fall_c0)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c0) gt v90_fall_c0)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c0) le v90_fall_c0)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c0) gt v90_fall_c0))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c0) ge v10_rise_c0)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c0) lt v10_rise_c0)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c0) ge v10_rise_c0)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c0) lt v10_rise_c0))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c0) ge v90_rise_c0)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c0) lt v90_rise_c0)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c0) ge v90_rise_c0)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c0) lt v90_rise_c0))) le 0)))",
+      "limits": {
+        "min": 0.0,
+        "max": 2.1e-11
+      }
     },
     {
       "name": "lv_b10_c1",
@@ -246,7 +269,10 @@
     },
     {
       "name": "lvspan_c1",
-      "expr": "max(max((vecmax((v(vd_c1)-lv_b10_c1)*(v(glv10) gt 0.5))-vecmin((v(vd_c1)-lv_b10_c1)*(v(glv10) gt 0.5))),(vecmax((v(vd_c1)-lv_b11_c1)*(v(glv11) gt 0.5))-vecmin((v(vd_c1)-lv_b11_c1)*(v(glv11) gt 0.5)))),(vecmax((v(vd_c1)-lv_b12_c1)*(v(glv12) gt 0.5))-vecmin((v(vd_c1)-lv_b12_c1)*(v(glv12) gt 0.5))))"
+      "expr": "max(max((vecmax((v(vd_c1)-lv_b10_c1)*(v(glv10) gt 0.5))-vecmin((v(vd_c1)-lv_b10_c1)*(v(glv10) gt 0.5))),(vecmax((v(vd_c1)-lv_b11_c1)*(v(glv11) gt 0.5))-vecmin((v(vd_c1)-lv_b11_c1)*(v(glv11) gt 0.5)))),(vecmax((v(vd_c1)-lv_b12_c1)*(v(glv12) gt 0.5))-vecmin((v(vd_c1)-lv_b12_c1)*(v(glv12) gt 0.5))))",
+      "limits": {
+        "max": 0.001
+      }
     },
     {
       "name": "v10_fall_c1",
@@ -290,7 +316,11 @@
     },
     {
       "name": "xbrk_c1",
-      "expr": "max(max(max(((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c1) le v10_fall_c1)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c1) gt v10_fall_c1)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c1) le v10_fall_c1)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c1) gt v10_fall_c1))) le 0)),((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c1) le v90_fall_c1)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c1) gt v90_fall_c1)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c1) le v90_fall_c1)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c1) gt v90_fall_c1))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c1) ge v10_rise_c1)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c1) lt v10_rise_c1)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c1) ge v10_rise_c1)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c1) lt v10_rise_c1))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c1) ge v90_rise_c1)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c1) lt v90_rise_c1)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c1) ge v90_rise_c1)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c1) lt v90_rise_c1))) le 0)))"
+      "expr": "max(max(max(((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c1) le v10_fall_c1)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c1) gt v10_fall_c1)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c1) le v10_fall_c1)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c1) gt v10_fall_c1))) le 0)),((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c1) le v90_fall_c1)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c1) gt v90_fall_c1)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c1) le v90_fall_c1)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c1) gt v90_fall_c1))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c1) ge v10_rise_c1)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c1) lt v10_rise_c1)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c1) ge v10_rise_c1)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c1) lt v10_rise_c1))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c1) ge v90_rise_c1)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c1) lt v90_rise_c1)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c1) ge v90_rise_c1)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c1) lt v90_rise_c1))) le 0)))",
+      "limits": {
+        "min": 0.0,
+        "max": 2.1e-11
+      }
     },
     {
       "name": "lv_b10_c2",
@@ -306,7 +336,10 @@
     },
     {
       "name": "lvspan_c2",
-      "expr": "max(max((vecmax((v(vd_c2)-lv_b10_c2)*(v(glv10) gt 0.5))-vecmin((v(vd_c2)-lv_b10_c2)*(v(glv10) gt 0.5))),(vecmax((v(vd_c2)-lv_b11_c2)*(v(glv11) gt 0.5))-vecmin((v(vd_c2)-lv_b11_c2)*(v(glv11) gt 0.5)))),(vecmax((v(vd_c2)-lv_b12_c2)*(v(glv12) gt 0.5))-vecmin((v(vd_c2)-lv_b12_c2)*(v(glv12) gt 0.5))))"
+      "expr": "max(max((vecmax((v(vd_c2)-lv_b10_c2)*(v(glv10) gt 0.5))-vecmin((v(vd_c2)-lv_b10_c2)*(v(glv10) gt 0.5))),(vecmax((v(vd_c2)-lv_b11_c2)*(v(glv11) gt 0.5))-vecmin((v(vd_c2)-lv_b11_c2)*(v(glv11) gt 0.5)))),(vecmax((v(vd_c2)-lv_b12_c2)*(v(glv12) gt 0.5))-vecmin((v(vd_c2)-lv_b12_c2)*(v(glv12) gt 0.5))))",
+      "limits": {
+        "max": 0.001
+      }
     },
     {
       "name": "v10_fall_c2",
@@ -350,7 +383,11 @@
     },
     {
       "name": "xbrk_c2",
-      "expr": "max(max(max(((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c2) le v10_fall_c2)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c2) gt v10_fall_c2)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c2) le v10_fall_c2)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c2) gt v10_fall_c2))) le 0)),((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c2) le v90_fall_c2)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c2) gt v90_fall_c2)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c2) le v90_fall_c2)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c2) gt v90_fall_c2))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c2) ge v10_rise_c2)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c2) lt v10_rise_c2)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c2) ge v10_rise_c2)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c2) lt v10_rise_c2))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c2) ge v90_rise_c2)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c2) lt v90_rise_c2)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c2) ge v90_rise_c2)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c2) lt v90_rise_c2))) le 0)))"
+      "expr": "max(max(max(((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c2) le v10_fall_c2)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c2) gt v10_fall_c2)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c2) le v10_fall_c2)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c2) gt v10_fall_c2))) le 0)),((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c2) le v90_fall_c2)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c2) gt v90_fall_c2)))+1*((vecmin(time+(1-(v(gfall) gt 0.5)*(v(vd_c2) le v90_fall_c2)))-vecmax(time*(v(gfall) gt 0.5)*(v(vd_c2) gt v90_fall_c2))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c2) ge v10_rise_c2)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c2) lt v10_rise_c2)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c2) ge v10_rise_c2)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c2) lt v10_rise_c2))) le 0))),((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c2) ge v90_rise_c2)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c2) lt v90_rise_c2)))+1*((vecmin(time+(1-(v(grise) gt 0.5)*(v(vd_c2) ge v90_rise_c2)))-vecmax(time*(v(grise) gt 0.5)*(v(vd_c2) lt v90_rise_c2))) le 0)))",
+      "limits": {
+        "min": 0.0,
+        "max": 2.1e-11
+      }
     },
     {
       "name": "ui_tr",
@@ -358,15 +395,27 @@
     },
     {
       "name": "trise_ui_c0",
-      "expr": "trise_c0/ui_tr"
+      "expr": "trise_c0/ui_tr",
+      "limits": {
+        "min": 0.0,
+        "max": 0.2
+      }
     },
     {
       "name": "tfall_ui_c0",
-      "expr": "tfall_c0/ui_tr"
+      "expr": "tfall_c0/ui_tr",
+      "limits": {
+        "min": 0.0,
+        "max": 0.2
+      }
     },
     {
       "name": "swing_c0",
-      "expr": "vecmax(v(outp_c0)*v(winc))-vecmin(v(outp_c0)+10*(1-v(winc)))"
+      "expr": "vecmax(v(outp_c0)*v(winc))-vecmin(v(outp_c0)+10*(1-v(winc)))",
+      "limits": {
+        "min": 0.4,
+        "max": 0.6
+      }
     },
     {
       "name": "vpp_c0",
@@ -374,19 +423,35 @@
     },
     {
       "name": "vcm_c0",
-      "expr": "(vecmax(v(outp_c0)*v(winc))+vecmin(v(outp_c0)+10*(1-v(winc)))+vecmax(v(outn_c0)*v(winc))+vecmin(v(outn_c0)+10*(1-v(winc))))/4"
+      "expr": "(vecmax(v(outp_c0)*v(winc))+vecmin(v(outp_c0)+10*(1-v(winc)))+vecmax(v(outn_c0)*v(winc))+vecmin(v(outn_c0)+10*(1-v(winc))))/4",
+      "limits": {
+        "min": 2.8,
+        "max": 3.3
+      }
     },
     {
       "name": "trise_ui_c1",
-      "expr": "trise_c1/ui_tr"
+      "expr": "trise_c1/ui_tr",
+      "limits": {
+        "min": 0.0,
+        "max": 0.2
+      }
     },
     {
       "name": "tfall_ui_c1",
-      "expr": "tfall_c1/ui_tr"
+      "expr": "tfall_c1/ui_tr",
+      "limits": {
+        "min": 0.0,
+        "max": 0.2
+      }
     },
     {
       "name": "swing_c1",
-      "expr": "vecmax(v(outp_c1)*v(winc))-vecmin(v(outp_c1)+10*(1-v(winc)))"
+      "expr": "vecmax(v(outp_c1)*v(winc))-vecmin(v(outp_c1)+10*(1-v(winc)))",
+      "limits": {
+        "min": 0.4,
+        "max": 0.6
+      }
     },
     {
       "name": "vpp_c1",
@@ -394,19 +459,35 @@
     },
     {
       "name": "vcm_c1",
-      "expr": "(vecmax(v(outp_c1)*v(winc))+vecmin(v(outp_c1)+10*(1-v(winc)))+vecmax(v(outn_c1)*v(winc))+vecmin(v(outn_c1)+10*(1-v(winc))))/4"
+      "expr": "(vecmax(v(outp_c1)*v(winc))+vecmin(v(outp_c1)+10*(1-v(winc)))+vecmax(v(outn_c1)*v(winc))+vecmin(v(outn_c1)+10*(1-v(winc))))/4",
+      "limits": {
+        "min": 2.8,
+        "max": 3.3
+      }
     },
     {
       "name": "trise_ui_c2",
-      "expr": "trise_c2/ui_tr"
+      "expr": "trise_c2/ui_tr",
+      "limits": {
+        "min": 0.0,
+        "max": 0.2
+      }
     },
     {
       "name": "tfall_ui_c2",
-      "expr": "tfall_c2/ui_tr"
+      "expr": "tfall_c2/ui_tr",
+      "limits": {
+        "min": 0.0,
+        "max": 0.2
+      }
     },
     {
       "name": "swing_c2",
-      "expr": "vecmax(v(outp_c2)*v(winc))-vecmin(v(outp_c2)+10*(1-v(winc)))"
+      "expr": "vecmax(v(outp_c2)*v(winc))-vecmin(v(outp_c2)+10*(1-v(winc)))",
+      "limits": {
+        "min": 0.4,
+        "max": 0.6
+      }
     },
     {
       "name": "vpp_c2",
@@ -414,11 +495,19 @@
     },
     {
       "name": "vcm_c2",
-      "expr": "(vecmax(v(outp_c2)*v(winc))+vecmin(v(outp_c2)+10*(1-v(winc)))+vecmax(v(outn_c2)*v(winc))+vecmin(v(outn_c2)+10*(1-v(winc))))/4"
+      "expr": "(vecmax(v(outp_c2)*v(winc))+vecmin(v(outp_c2)+10*(1-v(winc)))+vecmax(v(outn_c2)*v(winc))+vecmin(v(outn_c2)+10*(1-v(winc))))/4",
+      "limits": {
+        "min": 2.8,
+        "max": 3.3
+      }
     },
     {
       "name": "swing_cmis",
-      "expr": "vecmax(v(outp_cmis)*v(winc))-vecmin(v(outp_cmis)+10*(1-v(winc)))"
+      "expr": "vecmax(v(outp_cmis)*v(winc))-vecmin(v(outp_cmis)+10*(1-v(winc)))",
+      "limits": {
+        "min": 0.4,
+        "max": 0.6
+      }
     },
     {
       "name": "swing_avcclo",
@@ -438,23 +527,38 @@
     },
     {
       "name": "vgs_sw_max",
-      "expr": "vecmax((v(inp)-v(xvhi.xcore.tail))*v(win))"
+      "expr": "vecmax((v(inp)-v(xvhi.xcore.tail))*v(win))",
+      "limits": {
+        "max": 3.63
+      }
     },
     {
       "name": "vgd_sw_max",
-      "expr": "vecmax(abs(v(inp)-v(outp_vhi))*v(win))"
+      "expr": "vecmax(abs(v(inp)-v(outp_vhi))*v(win))",
+      "limits": {
+        "max": 3.63
+      }
     },
     {
       "name": "vds_sw_max",
-      "expr": "vecmax((v(outp_vhi)-v(xvhi.xcore.tail))*v(win))"
+      "expr": "vecmax((v(outp_vhi)-v(xvhi.xcore.tail))*v(win))",
+      "limits": {
+        "max": 3.63
+      }
     },
     {
       "name": "vgs_tail_max",
-      "expr": "vecmax(v(ib_vhi)*v(win))"
+      "expr": "vecmax(v(ib_vhi)*v(win))",
+      "limits": {
+        "max": 3.63
+      }
     },
     {
       "name": "vds_tail_max",
-      "expr": "vecmax(v(xvhi.xcore.tail)*v(win))"
+      "expr": "vecmax(v(xvhi.xcore.tail)*v(win))",
+      "limits": {
+        "max": 3.63
+      }
     },
     {
       "name": "swing_dc",
@@ -470,7 +574,11 @@
     },
     {
       "name": "itail_dc",
-      "expr": "((vecmax(v(avcc))-vecmax(v(outp_z)))+(vecmax(v(avcc))-vecmax(v(outn_z))))/50"
+      "expr": "((vecmax(v(avcc))-vecmax(v(outp_z)))+(vecmax(v(avcc))-vecmax(v(outn_z))))/50",
+      "limits": {
+        "min": 0.008,
+        "max": 0.012
+      }
     },
     {
       "name": "icell_dc",
