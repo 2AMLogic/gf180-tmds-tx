@@ -231,6 +231,45 @@ class TranslationFormTests(unittest.TestCase):
             klt.translate_measurements(tb)
         self.assertIn("bad", str(ctx.exception))
 
+    def test_probe_arguments_are_literal_nodes_not_measurement_refs(self):
+        """``v(m_sense)`` probes a node named ``m_sense``: it is neither a
+        dependency on the ``sense`` measurement nor rewritten to ``v(sense)``,
+        whether or not a measurement of that name exists; a bare ``m_<name>``
+        beside it is still a genuine dependency."""
+        self.assertEqual(klt.measurement_refs("v(m_sense)"), set())
+        self.assertEqual(klt.rewrite_expr("v(m_sense)"), "v(m_sense)")
+        self.assertEqual(klt.measurement_refs("m_a - v(m_a) + vdb(m_b,m_c)"), {"a"})
+        self.assertEqual(klt.rewrite_expr("m_a - v(m_a) + vdb(m_b,m_c)"), "a - v(m_a) + vdb(m_b,m_c)")
+        tb = SimpleNamespace(name="b", measure={"sense": "v(ref)", "reading": "v(m_sense)", "dup": "m_sense*2"})
+        by_name = {e["name"]: e for e in klt.translate_measurements(tb)}
+        self.assertEqual(by_name["reading"]["expr"], "v(m_sense)")
+        self.assertEqual(by_name["dup"]["expr"], "sense*2")
+        lone = SimpleNamespace(name="b", measure={"swing": "v(m_outp)-v(m_outn)"})
+        self.assertEqual(klt.translate_measurements(lone)[0]["expr"], "v(m_outp)-v(m_outn)")
+
+    def test_kind_defaults_to_the_bench_analysis(self):
+        """An explicit ``kind`` replaces the bench's own analysis on every
+        card form; omitted, the envelope and PEX callers get what they
+        always did, and a bench without ``analyses`` still renders ``tran``."""
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        default = klt.translate_measurements(eye)
+        self.assertEqual(klt.translate_measurements(eye, kind="tran"), default)
+        raw_ui = "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1"
+        bare = SimpleNamespace(name="b", measure={"ui_ref": raw_ui, "m": "m_ui_ref*v(x)"})
+        self.assertEqual(
+            [e["spice"] for e in klt.translate_measurements(bare)],
+            [".meas tran ui_ref " + raw_ui, ".meas tran m PARAM='ui_ref*v(x)'"],
+        )
+        self.assertEqual(
+            [e["spice"] for e in klt.translate_measurements(bare, kind="ac")],
+            [".meas ac ui_ref " + raw_ui, ".meas ac m PARAM='ui_ref*v(x)'"],
+        )
+        op = klt.translate_measurements(eye, kind="op")
+        self.assertEqual(len([e for e in op if "spice" in e]), 27)
+        self.assertTrue(all(e["spice"].startswith(".meas op ") for e in op if "spice" in e))
+        self.assertEqual([e["name"] for e in op], [e["name"] for e in default])
+        self.assertEqual([e for e in op if "expr" in e], [e for e in default if "expr" in e])
+
 
 class RequestTests(unittest.TestCase):
     def test_eye_request_covers_the_whole_grid_in_one_request(self):

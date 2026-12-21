@@ -93,7 +93,15 @@ TRANSIENT_WINDOWS = {
     },
 }
 
-_M_REF_RE = re.compile(r"\bm_([A-Za-z_][A-Za-z0-9_]*)\b")
+#: A SPICE probe call -- ``v(node)``, ``i(src)``, ``vdb(a,b)`` ... -- whose
+#: arguments are circuit node / source names, never measurement references:
+#: a node that happens to be called ``m_sense`` is not the ``sense``
+#: measurement. Matched first so its arguments are consumed untouched.
+_PROBE_RE = re.compile(r"(?<![\w.])(?:v|i)(?:m|p|r|i|db|ph)?\s*\([^()]*\)", re.IGNORECASE)
+_REF_OR_PROBE_RE = re.compile(
+    rf"(?P<probe>{_PROBE_RE.pattern})|(?-i:\bm_(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b)",
+    re.IGNORECASE,
+)
 
 
 class EnvelopeError(BatchError):
@@ -137,7 +145,7 @@ def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
 
 def measurement_refs(expr: str) -> set[str]:
     """Harness measurement names an expression references via ``m_<name>``."""
-    return set(_M_REF_RE.findall(expr))
+    return {m["name"] for m in _REF_OR_PROBE_RE.finditer(expr) if m["name"]}
 
 
 def _node_re(node: str) -> re.Pattern[str]:
@@ -163,10 +171,15 @@ def rewrite_expr(expr: str, node_rewrites: tuple[tuple[str, str], ...] = ()) -> 
     """
     for old, new in node_rewrites:
         expr = _node_re(old).sub(new, expr)
-    return _M_REF_RE.sub(r"\1", expr)
+    return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
 
 
-def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = ()) -> list[dict]:
+def translate_measurements(
+    tb,
+    *,
+    node_rewrites: tuple[tuple[str, str], ...] = (),
+    kind: str | None = None,
+) -> list[dict]:
     """The bench's ``measure`` map as an ordered ``klt sim`` measurements list.
 
     Three forms, in emission order (order is load-bearing):
@@ -199,8 +212,16 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
     manifest; nothing is renamed except the ``m_`` prefix removal. Shared
     with ``sim/pex/gen_requests.py``, which passes its wrapper node
     rewrites.
+
+    ``kind`` is the analysis kind every ``.meas`` card is emitted for.
+    Omitted, it is the bench's own analysis (:func:`analysis_of`), as the
+    envelope and PEX callers want. The per-point batch path
+    (``batch._measurements``) has already selected the kind its point
+    runs -- a per-rate override may differ from the default -- and passes
+    that, so the cards and the request's ``analysis`` cannot disagree.
     """
-    kind, _args = analysis_of(tb)
+    if kind is None:
+        kind, _args = analysis_of(tb)
     patterns = tuple((_node_re(old), old, new) for old, new in node_rewrites)
 
     raw: dict[str, str] = {}
