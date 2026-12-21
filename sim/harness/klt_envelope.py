@@ -56,6 +56,7 @@ from pathlib import Path
 
 from .batch import (
     BatchError,
+    _parse_analysis,
     build_mc_request,
     corner_coverage,
     diagnostic_summary,
@@ -130,22 +131,28 @@ class EnvelopeError(BatchError):
 
 
 def analysis_of(tb, rate: float | None = None) -> tuple[str, str]:
-    """``(kind, args)`` of the bench's single analysis line for the rate."""
+    """``(kind, args)`` of the bench's single analysis line for the rate.
+
+    The selected list is validated and split by the batch backend's one
+    parser (:func:`batch._parse_analysis`), exactly as the per-point
+    requests and the PEX generator's are (issue #805), so the accepted
+    analysis syntax is kept in one place. The selection stays the
+    envelope's own: the rate's line when a rate is given, else the default
+    list -- falling back to a bare ``tran`` for a measurement-only fixture
+    object or an empty list, which the batch parser would refuse. Any other
+    length is refused as the :class:`EnvelopeError` callers catch.
+    """
     analyses = (
         tb.analyses_for_rate(rate) if rate is not None
         else getattr(tb, "analyses", ()) or ("tran",)
     )
-    if len(analyses) != 1:
+    try:
+        return _parse_analysis(tb, analyses)
+    except BatchError as exc:
         raise EnvelopeError(
             f"{tb.name}: an envelope request carries exactly one analysis; this "
             f"testbench declares {len(analyses)}"
-        )
-    return _split_analysis(analyses[0])
-
-
-def _split_analysis(line: str) -> tuple[str, str]:
-    parts = line.split(None, 1)
-    return parts[0].lower(), parts[1] if len(parts) > 1 else ""
+        ) from exc
 
 
 def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
@@ -155,13 +162,13 @@ def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
     if exception is None:
         return declared
     expected, collected = exception
-    if declared != _split_analysis(expected):
+    if declared != _parse_analysis(tb, (expected,)):
         raise EnvelopeError(
             f"{tb.name}: {rate:g} Mbps declared analysis changed; "
             f"the {collected!r} envelope window requires {expected!r}, "
             f"found {' '.join(declared)!r}. Re-evaluate the window exception."
         )
-    return _split_analysis(collected)
+    return _parse_analysis(tb, (collected,))
 
 
 def measurement_refs(expr: str) -> set[str]:
