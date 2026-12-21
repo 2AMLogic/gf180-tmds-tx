@@ -3,10 +3,10 @@
 **Status: Proposed.** Supplies the citations DR-0013 §3 says are missing for
 its rise/fall row (row 5), passing-eye row (row 6) and total-jitter row
 (row 3), and lists what DVI 1.0 chapter 4 requires that DR-0013 has no row
-for. It puts replacement wording to the operator for ratification. It edits
-no row of DR-0013 and no signoff record, and no agent applies it: the row 5
-change loosens a ceiling and adds a floor (Decision §7), so the operator
-rules on it. Numbered 0023 because 0021 is reserved by #831 (PR #856) and
+for. The operator rules on the proposed changes, including a new measure
+for ratified row 3, a looser ceiling and a new floor for row 5, and the
+withdrawal of ratified row 7 (Decision §7).
+Numbered 0023 because 0021 is reserved by #831 (PR #856) and
 0022 by #849 (PR #864) at the time of drafting.
 
 ## Context
@@ -40,7 +40,8 @@ table and figure number below comes from that reading. Three limits on it:
    locations §4.7.6 names.
 2. §4.6 says Table 4-9's normative values are in bold face. In this copy's
    text layer every value is regular weight, so this record does not say
-   which rows are normative from the typeface.
+   which rows are normative from the typeface. Bold in the summary table
+   below marks this record's own emphasis.
 3. The standard is copyrighted and is not committed. It is cited by section
    and table number.
 
@@ -140,7 +141,7 @@ Three notes on the table:
 | Intra-pair skew, 0.15 UI | 555.6 ps | 202.0 ps |
 | Inter-pair skew, 0.20 `T_pixel` | 7.407 ns | 2.694 ns |
 | Clock jitter, 0.25 UI | 925.9 ps | 336.7 ps |
-| Clock jitter as a standard deviation at ±6 sigma | 77.2 ps | 28.1 ps |
+| Clock jitter as a standard deviation at ±6 sigma, assuming all jitter is Gaussian random jitter | 77.2 ps | 28.1 ps |
 
 ### Measurement procedures (§4.7)
 
@@ -188,8 +189,11 @@ and keeps ± 10 %. The wider window contains the standard's, every
 would orphan them. The same holds for temperature: the standard states its
 limits for 0 to 70 °C and DR-0013 §1's matrix is −40 to 125 °C, so the
 matrix is wider than the conditions the limits are stated for and no corner
-is dropped. One consequence of keeping ± 10 % shows in row 12: that row is
-met inside the standard's `AVcc` range and not at this block's +10 % point.
+is dropped. For row 12 the pad-to-`VDD` clamp responds to the rail skew
+`AVcc − VDD`. Even with the sink fixed at +10 %, the pad high level falls
+within 10 mV of the sink rail when the rails track and misses that limit
+when the block rail is at −10 % at 125 °C (§6). Should row 12 cover
+independent rail extremes or assume a specified maximum positive skew?
 
 ### 2. Row 5 becomes the standard's row
 
@@ -220,18 +224,22 @@ differential output at the die pad, into 50 Ω per leg to `AVCC`):
 - **Against the standard's floor.** A 20–80 % interval lies inside the
   10–90 % interval of the same edge, so the 10–90 % time is an upper bound
   on it. At 0 pF the fastest edges, 35.1 ps and 43.4 ps, are under 75 ps
-  before the thresholds narrow. At 1 pF, 114.2 ps and 112.9 ps, the result
-  depends on the edge's shape: it stays above 75 ps only if the ratio of
-  the two times exceeds 0.66, where a single-time-constant edge gives 0.63
-  (ln 4 / ln 9) and 71 to 72 ps and a Gaussian edge gives 0.66 and 74 to
-  75 ps. At 2 pF, 220 ps and more, a single-time-constant edge gives 139 to
-  141 ps.
+  before the thresholds narrow. At 1 pF the fastest 10–90 % edges are
+  114.1929 ps (real mux) and 112.9376 ps (ideal source). A single-time-constant
+  edge gives 20–80 % times of 72.05 and 71.26 ps (ratio ln 4 / ln 9).
+  A Gaussian edge gives 74.99 and 74.17 ps (ratio 0.6567). Both models
+  put these edges at or below the 75 ps floor to the precision of the
+  record. The real-mux Gaussian estimate rounds to 75.0 ps. At 2 pF,
+  220 ps and more, a single-time-constant edge gives 139 to 141 ps.
 
 No bench measures 20–80 %, so the floor is unmeasured. The 0 pF point is
 one end of this repo's own capacitance sweep, not a load the standard
 defines: at TP2 the pad, package and connector are always present. Whether
 the present driver meets the floor at TP2 is a question for the measurement
-that follows ratification, not a finding here.
+that follows ratification, not a finding here. One precedent for a die-pad
+check is to grade both polarities at light load for the floor and at the
+declared maximum load for the ceiling. The sky130 transmitter uses 1.5 pF
+for its maximum. [sky130 target spec, E4](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L162)
 
 ### 3. Row 6 becomes the Figure 4-6 mask
 
@@ -281,9 +289,10 @@ Proposed text: **Total TMDS clock jitter — the differential clock's rising
 edge (`clk+` minus `clk−`) at TP2, against a clock recovered through a
 20 dB/decade low-pass with its −3 dB point at 4 MHz, shall not exceed
 0.25 UI peak to peak at ±6 sigma for a 10⁻⁹ pixel error rate.** Source:
-DVI 1.0 §4.6, Table 4-4, Table 4-9, §4.7.3 and §4.7.7. At ±6 sigma that is
-a standard deviation of 0.0208 UI: 77 ps at 270 Mbps and 28 ps at
-742.5 Mbps.
+DVI 1.0 §4.6, Table 4-4, Table 4-9, §4.7.3 and §4.7.7. If all the jitter
+is Gaussian random jitter, the ±6 sigma span corresponds to a standard
+deviation of 0.0208 UI (77 ps at 270 Mbps and 28 ps at 742.5 Mbps).
+Any deterministic contribution also counts toward the 0.25 UI total.
 
 The row's "informative" mark and its "not independently re-derived" caveat
 then lose their reason: the figure is the standard's and §4.6 makes it a
@@ -301,10 +310,11 @@ different quantity from the one that levy divides:
   about 4 MHz, because the receiver tracks it; an unfiltered peak-to-peak
   figure counts it in full. A clock that missed the levy only through slow
   jitter would not thereby fail the standard's test.
-- **Confidence.** The standard's figure is ±6 sigma at 10⁻⁹. DR-0004's RMS
-  approximation is 14.1 × RMS at 10⁻¹². Restated at the standard's filter
-  and confidence, the 0.10 UI share would be a standard deviation of
-  0.0083 UI, 31 ps at 270 Mbps, against DR-0017's informative 26 ps RMS.
+- **Confidence.** The standard uses ±6 sigma for random jitter at 10⁻⁹.
+  DR-0004's RMS approximation is 14.1 × RMS at 10⁻¹². With only Gaussian
+  random jitter at the standard's filter and confidence, the 0.10 UI
+  share would correspond to 0.0083 UI RMS (31 ps at 270 Mbps), against
+  DR-0017's informative 26 ps RMS.
 - **Variable.** The standard bounds the clock edge's time error against a
   recovered clock. `gf180-pll` ratifies period jitter, ≤ 1.0 % RMS, the
   difference between adjacent periods, which is 74 ps RMS at 135 MHz and is
@@ -338,13 +348,24 @@ Each is `Proposed`. None is graded by a bench today.
 **Row 12 — single-ended high level at TP2: AVcc ± 10 mV** (Table 4-3). The
 row is a leakage budget: 10 mV across 50 Ω is 0.2 mA per line. The
 report-only record `sim/pad-clamp-sink-powered/records/20261221-171645-098b891.md`
-(#848: extracted pad-ring assembly, 45-point grid) reads the high-level pad
-while the block drives. At most 5.24 mV below the sink rail with the sink at
-3.465 V and 5.02 mV at 3.30 V, both at `ss`, 125 °C, block rail 2.97 V; at
-most 24.93 mV below it with the sink at 3.63 V, `ff`, 125 °C, block rail
-2.97 V. Inside the standard's `AVcc` range the evidence is within the row;
-at this block's +10 % `AVCC` point it is not. The 3.135 V end of the range
-was not run, and the reading is at the pad, not TP2.
+(#848, extracted pad-ring assembly, 45-point grid) reads the high-level pad
+while the block drives. At a fixed sink rail of 3.63 V and 125 °C, the
+`vdrop_drv_avcc363_hi` column gives the following drops below the sink rail.
+
+| Block `VDD` (V) | `AVcc − VDD` (V) | `ff` (mV) | `fs` (mV) | `tt` (mV) | `sf` (mV) | `ss` (mV) |
+|---|---|---|---|---|---|---|
+| 2.97 | 0.66 | 24.93 | 23.24 | 23.75 | 24.64 | 23.51 |
+| 3.30 | 0.33 | 0.142 | 0.214 | 0.391 | 0.764 | 1.190 |
+| 3.63 | 0.00 | 0.018 | 0.029 | 0.057 | 0.125 | 0.213 |
+
+Positive rail skew forward-biases the pad-to-`VDD` clamp. At 0.66 V skew
+all five process corners exceed 10 mV at 125 °C. At the same sink voltage
+all five are within 10 mV at 0.33 V skew and with tracking rails. At the
+two sampled sink voltages inside the standard's window, 3.465 V and
+3.30 V, the largest drops are 5.24 and 5.02 mV respectively (both `ss`,
+125 °C, block rail 2.97 V). The grid omits the 3.135 V endpoint and
+measures at the die pad. It gives the operator evidence for deciding
+whether to qualify row 12 against a bounded `AVcc − VDD` (§1).
 
 **Row 13 — single-ended standby (off) output voltage at TP2: AVcc ± 10 mV**
 (Table 4-3). The standard names the state and does not define it. This
@@ -371,8 +392,11 @@ down the clamp is forward biased by the sink's termination.
 This record does not choose. It asks the operator to rule which reading or
 readings row 13 covers, and records what each choice costs:
 
-- **Bias off with the block powered only.** Met on the evidence above. It is
-  the narrow reading, and it is silent about the state §2.4 describes.
+- **Bias off with the block powered only.** Met on the evidence above. A
+  possible companion check is disabled-pad leakage. The sky130 transmitter's
+  proposed E9 limits its magnitude to 10 µA per pad at 27 °C and 100 µA
+  across its corner grid. This powered-block check leaves the rail-off
+  question open. [sky130 target spec, E9](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L167)
 - **The rail removed as well.** Not met. The remedy is a pad-ring decision
   under DR-0011 and is outside this record.
 
@@ -390,10 +414,17 @@ Unmeasured: no bench reports it.
 driver-cell measurement: it needs every lane driven from the block's own
 clock and serializer.
 
-### 7. What the row 5 change does
+### 7. Operator decisions on rows 3, 5 and 7
 
-It moves the ceiling and adds a floor. Neither is a formality, which is why
-the operator rules on it and no agent applies it.
+The operator rules on all three proposals. Two would change rows already
+marked `ratified: true` in `signoff/analog-spec.json`. For row 3, adopting
+§4 would make the informative 0.25 UI figure a TP2 clock-jitter requirement
+with a 4 MHz recovered-clock reference and a 10⁻⁹ pixel error rate. Its
+end-to-end measurement gap would remain. For row 7, adopting §5 would
+withdraw the impedance row and remove its declared item 5 gap from the
+manifest. The citation alone authorizes neither change.
+
+For proposed row 5, ratification would change both bounds and the measure.
 
 - **The ceiling rises from 0.20 UI to 0.4 UI, on narrower thresholds.** At
   742.5 Mbps the real-mux bench's worst point has 3.5 ps to spare against
@@ -403,8 +434,9 @@ the operator rules on it and no agent applies it.
   the present bound; against the standard's row the gap it weighs is a gap
   to this repository's own figure.
 - **The floor is new, and nothing measures it.** The present row has no
-  lower bound. At 0 pF the present driver is under it (§2); at 1 pF the
-  evidence on record cannot decide.
+  lower bound. At 0 pF even the wider 10–90 % interval falls below 75 ps.
+  At 1 pF both edge models put the fastest edges at or below the floor
+  (§2). A 20–80 % measurement is needed to grade the actual edges.
 - **The measure changes.** 20–80 % of the settled levels, differential, per
   §4.7.4. The benches report 10–90 % today, so every row 5 check must be
   rewritten after ratification. The present 90-corner passes are evidence
@@ -454,7 +486,9 @@ bounds one term of the row. It is not the row.
   a row assembled from two sources has no single definition of its measure.
 - **Narrow the receiver rail to the standard's ± 5 %.** Rejected here. This
   block's ± 10 % window contains the standard's and every `AVCC`-sensitivity
-  measurement was taken at ± 10 %; the row cites Table 4-2 instead.
+  measurement was taken at ± 10 %. Narrowing the sink window reduces the
+  largest possible skew for a given block-rail range. Qualifying row 12
+  requires stating which combinations of the two rails it must cover (§6).
 - **Define "off" in row 13 as the bias-off, block-powered state only.**
   Rejected. It is the reading the design meets, chosen for that reason. §2.4
   has the sink powered while the transmitter is powered down, and the
