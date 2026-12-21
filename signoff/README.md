@@ -331,9 +331,11 @@ edge between −0.5 V and +0.5 V, while the output's levels run from ±0.470 V
 to ±0.517 V across the grid — so the interval read long exactly where the
 swing is smallest: the slow, hot, low-supply corners that bind. Each bench
 now declares a `transitions` block (`sim/harness/transitions.py`,
-`sim/harness/README.md`), identical in the two, that grades the same two
-single-bit-history edges of the maximum-transition-density section — the
-bit-11 fall and the bit-12 rise — as follows, per pad-load copy:
+`sim/harness/README.md`) — the same levels, edges and signals in the two,
+each with its own reference (the ideal input, or the real mux's select
+clock) — that grades the same two single-bit-history edges of the
+maximum-transition-density section, the bit-11 fall and the bit-12 rise, as
+follows, per pad-load copy:
 
 1. **Levels.** The level of bits 10, 11 and 12 is the time-weighted mean of
    the differential output over 0.72–0.85 UI of that bit: after the edge
