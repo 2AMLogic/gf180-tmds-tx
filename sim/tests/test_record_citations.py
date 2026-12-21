@@ -17,19 +17,17 @@ the defect that motivated it is not a guard.
 
 from __future__ import annotations
 
-import contextlib
-import io
-import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SIM_DIR.parent
 sys.path.insert(0, str(SIM_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_record_citations as crc  # noqa: E402
+from _harness_fixtures import init_git_repo, run_cli  # noqa: E402
 
 #: The record issue #142 found missing from the rollup.
 MISMATCH_RECORD = "sim/cml-driver-mismatch/records/20260815-044555-9e8a33a.md"
@@ -47,35 +45,6 @@ STALE_ITEM_3 = """
    tracked separately by **issue #23**, the sibling Monte Carlo issue in
    this same Epic #17 phase, and has not landed as of this document.
 """
-
-
-def _init_repo(root: Path, records: list[str], report_body: str) -> None:
-    """A throwaway git repo with `records` committed and a report."""
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"], cwd=root, check=True
-    )
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
-
-    for record in records:
-        path = root / record
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"# Record for {record}\n", encoding="utf-8")
-
-    report = root / crc.REPORT
-    report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(report_body, encoding="utf-8")
-
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "fixture"], cwd=root, check=True)
-
-
-@contextlib.contextmanager
-def _repo(records: list[str], report_body: str):
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        _init_repo(root, records, report_body)
-        yield root
 
 
 class CitationParsingTests(unittest.TestCase):
@@ -101,13 +70,29 @@ class CitationParsingTests(unittest.TestCase):
 
 
 class CoverageCheckTests(unittest.TestCase):
+    def _seed_repo(self, records: list[str], report_body: str) -> Path:
+        """A throwaway git repo with `records` committed and a report."""
+        root, git = init_git_repo(self)
+        for record in records:
+            path = root / record
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"# Record for {record}\n", encoding="utf-8")
+
+        report = root / crc.REPORT
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(report_body, encoding="utf-8")
+
+        git("add", "-A")
+        git("commit", "--quiet", "-m", "fixture")
+        return root
+
     def test_passes_when_every_record_is_cited(self) -> None:
         body = f"cites [one](../{EYE_RECORD}) and [two](../{MISMATCH_RECORD}).\n"
-        with _repo([EYE_RECORD, MISMATCH_RECORD], body) as root:
-            records, uncited, dangling = crc.check(root)
-            self.assertEqual(len(records), 2)
-            self.assertEqual(uncited, [])
-            self.assertEqual(dangling, [])
+        root = self._seed_repo([EYE_RECORD, MISMATCH_RECORD], body)
+        records, uncited, dangling = crc.check(root)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(uncited, [])
+        self.assertEqual(dangling, [])
 
     def test_catches_the_real_142_omission(self) -> None:
         """The regression this checker exists for.
@@ -117,43 +102,40 @@ class CoverageCheckTests(unittest.TestCase):
         `measurements/characterization.md` was in at `88e758f`.
         """
         body = f"§1 cites [the eye record](../{EYE_RECORD}).\n{STALE_ITEM_3}"
-        with _repo([EYE_RECORD, MISMATCH_RECORD], body) as root:
-            _, uncited, _ = crc.check(root)
-            self.assertEqual(uncited, [MISMATCH_RECORD])
+        root = self._seed_repo([EYE_RECORD, MISMATCH_RECORD], body)
+        _, uncited, _ = crc.check(root)
+        self.assertEqual(uncited, [MISMATCH_RECORD])
 
     def test_untracked_record_does_not_gate_the_build(self) -> None:
         """A record minted by a dirty-tree run is not yet evidence."""
         body = f"cites [one](../{EYE_RECORD}).\n"
-        with _repo([EYE_RECORD], body) as root:
-            scratch = root / MISMATCH_RECORD
-            scratch.parent.mkdir(parents=True, exist_ok=True)
-            scratch.write_text("# uncommitted scratch record\n", encoding="utf-8")
-            records, uncited, _ = crc.check(root)
-            self.assertEqual(records, [EYE_RECORD])
-            self.assertEqual(uncited, [])
+        root = self._seed_repo([EYE_RECORD], body)
+        scratch = root / MISMATCH_RECORD
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text("# uncommitted scratch record\n", encoding="utf-8")
+        records, uncited, _ = crc.check(root)
+        self.assertEqual(records, [EYE_RECORD])
+        self.assertEqual(uncited, [])
 
     def test_flags_a_citation_that_resolves_to_nothing(self) -> None:
         """A typo'd link renders fine; only a reader who clicks finds out."""
         typo = "sim/cml-driver-eye/records/20260810-041436-typo000.md"
         body = f"cites [one](../{EYE_RECORD}) and [a typo](../{typo}).\n"
-        with _repo([EYE_RECORD], body) as root:
-            _, uncited, dangling = crc.check(root)
-            self.assertEqual(uncited, [])
-            self.assertEqual(dangling, [typo])
+        root = self._seed_repo([EYE_RECORD], body)
+        _, uncited, dangling = crc.check(root)
+        self.assertEqual(uncited, [])
+        self.assertEqual(dangling, [typo])
 
     def test_missing_report_is_an_error_not_a_silent_pass(self) -> None:
-        with _repo([EYE_RECORD], "placeholder\n") as root:
-            (root / crc.REPORT).unlink()
-            with self.assertRaises(FileNotFoundError):
-                crc.check(root)
+        root = self._seed_repo([EYE_RECORD], "placeholder\n")
+        (root / crc.REPORT).unlink()
+        with self.assertRaises(FileNotFoundError):
+            crc.check(root)
 
 
 class ExitCodeTests(unittest.TestCase):
     def _run(self, argv: list[str]) -> tuple[int, str]:
-        buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer):
-            code = crc.main(argv)
-        return code, buffer.getvalue()
+        return run_cli(crc.main, argv)
 
     def test_this_repo_currently_passes(self) -> None:
         """The live invariant, against the real tree."""

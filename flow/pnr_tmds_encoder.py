@@ -50,7 +50,9 @@ every run:
 2. Dead ties such as ``assign cnt[0] = 1'h0;`` are dropped rather than fed
    through. Every bit such an assign drives has zero fanout in the
    synthesized netlist (verified by re-searching the written netlist with
-   the assigns removed, not assumed -- see ``live_assign_targets``): Yosys's
+   the assigns removed, not assumed -- see the shared validator's
+   ``live_assign_targets`` in ``flow/synth_assign_check.py``, which since
+   issue #384 the synth-mode LVS reference generator runs too): Yosys's
    own `opt`/`abc` folded whatever used to read those bits to a constant (the
    running-disparity accumulator's LSB, the two deltas' LSBs -- all three are
    structurally even -- and the candidate output words' two bits that do not
@@ -160,120 +162,58 @@ why that is the right notch to relax and no further.
 ## GDS streamout: DEF+LEF -> GDS, and a DBU mismatch that dropped most vias
 
 `klt` (this repo's klayout-tools wrapper) does **not** expose DEF+LEF-to-GDS
-streamout as a CLI verb of its own (`klt`'s verb surface --
-`drc`/`extract`/`lvs`/`render`/... -- has none), but the capability *does*
-exist in `klt place-and-route` (a post-`v0.2.0` klayout-tools capability --
-see `layout/README.md`'s "Toolchain note" for `cml_driver_core`'s
-`gate_contact` gap for the identical PyPI-lag situation) as an internal,
-non-CLI step of that command: it merges a routed DEF into GDS in-process via
-`klayout.db`, never a `klayout` subprocess. That command does not (yet) do
-tapcell/PDN/filler insertion, though (an explicit, self-documented
-out-of-scope item -- `docs/cli/place-and-route.md`'s "Out of scope"), which
-this design's actual block-level layout needs, so this script still
-shells out to OpenROAD directly for the P&R stages themselves. For the GDS
-merge step specifically, this script now follows the *same* in-process
-`klayout.db` approach `klt place-and-route`'s own merge step uses (ported
-from OpenROAD-flow-scripts' `flow/util/def2stream.py`, the same source that
-command's own merge step was ported from) rather than shelling out to a
-`klayout` CLI binary -- requires the `klayout` PyPI package (`pip install
-klayout`, the same package `klt` itself depends on) on the Python running
-this script; see "Pinned toolchain" in `flow/README.md`.
+streamout as a CLI verb of its own; the capability exists only as an internal
+step of `klt place-and-route` (post-`v0.2.0`), which does not do the
+tapcell/PDN/filler insertion this block needs. So this script runs the P&R
+stages in OpenROAD directly, then merges the routed DEF into GDS in-process
+through the `klayout` PyPI package's `klayout.db` module (never a `klayout`
+subprocess) -- the same in-process approach `klt place-and-route`'s own merge
+step uses.
 
-**A real, now-fixed defect found and fixed while building this driver, not
-worked around**: the first version of this driver's merge step (using
-OpenROAD-flow-scripts' own bundled gf180 KLayout tech file un-modified)
-silently dropped most Via1/Via2 cut geometry -- 10 of ~708 expected Via1
-cuts landed in one observed run. The initial diagnosis (a per-orientation
-``VIARULE ... GENERATE`` via-naming gap in the DEF/LEF importer) was
-**wrong** and has since been corrected: the actual root cause is that
-OpenROAD-flow-scripts' bundled gf180 KLayout tech file declares
-``<dbu>0.001</dbu>`` (1000 database units/micron), while this design's own
-tech LEF declares ``DATABASE MICRONS 2000`` (2000 units/micron, i.e. a DBU
-of ``0.0005``) -- a real mismatch between two different upstream gf180
-platform config files, not something design-specific. KLayout's DEF/LEF
-reader detects this (`Warning: DEF UNITS does not match reader DBU`) but
-only warns, silently producing corrupted via-cut geometry rather than
-raising an error. Renaming the inline via references to their
-fully-qualified tech-LEF rule names (e.g. ``Via1_VV`` -> ``Via1_GEN_VV``,
-this driver's own first attempted fix) did **not** help -- confirmed, on
-isolated re-test, to make resolution *worse* (every via reference became
-unresolvable, not a partial improvement) when combined with the DBU
-mismatch, and to be entirely unnecessary once the DBU is corrected. The
-actual fix, and what this driver now does (`_dbu_corrected_tech_file`
-below): read `DATABASE MICRONS` from the resolved PDK's own tech LEF, and
-write a scratch copy of the KLayout tech file with every ``<dbu>`` entry
-rewritten to match before running the merge. Verified end to end: Via1/Via2
-per-layer shape counts went from ~10 (of ~708 expected) to 1849/3858
-respectively, and the merge's own "every LEF cell has a matching GDS/OAS
-cell" check (which additionally caught filler-cell macros resolving to
-empty dummy shapes under the old, DBU-mismatched merge) now passes clean.
-DRC/LVS violation counts against the corrected GDS dropped correspondingly
-(see the evidence record's "Result" and "Known limitations" sections) --
-this was a genuine, verifiable, upstream-tooling defect, not a cosmetic
-change.
+The merge silently corrupts geometry unless two database-unit (DBU)
+constraints both hold. Both produced real defects while this driver was being
+built and were fixed at the root, not worked around; `merge_gds` now enforces
+both, and any change to it must keep them:
 
-Filed against `2AMLogic/klayout-tools`, per the friction protocol:
-[#1029](https://github.com/2AMLogic/klayout-tools/issues/1029) (`klt
-place-and-route`'s own DEF->GDS merge layer-map resolver assumes one map
-file per PDK variant, but gf180mcu ships one shared across all variants --
-independent of the DBU issue, found investigating the same merge step) and
-[#1032](https://github.com/2AMLogic/klayout-tools/issues/1032) (the DBU
-mismatch itself, and why `klt place-and-route`'s own in-process merge would
-hit it too for any PDK whose tech LEF's `DATABASE MICRONS` differs from
-KLayout's default). An earlier issue,
-[#1031](https://github.com/2AMLogic/klayout-tools/issues/1031), was filed
-with the initial (wrong) per-orientation-naming diagnosis before the DBU
-root cause was isolated; #1032 explicitly corrects and supersedes it, but
-this account has no comment/edit permission on that repository (`Resource
-not accessible by integration` on both `addComment` and `updateIssue`), so
-#1031 could not itself be closed or amended -- disclosed here for anyone
-following it directly.
+1. **The DEF/LEF reader's DBU must equal the tech LEF's ``DATABASE MICRONS``,
+   or vias are dropped.** OpenROAD-flow-scripts' bundled gf180 KLayout tech
+   file declares ``<dbu>0.001</dbu>`` while gf180mcu's tech LEF declares
+   ``DATABASE MICRONS 2000`` -- a mismatch between two upstream platform
+   files, not anything design-specific. KLayout's reader only warns (``DEF
+   UNITS does not match reader DBU``) and silently drops most Via1/Via2 cut
+   geometry (10 of ~708 expected Via1 cuts in one observed run; 1849/3858
+   per layer once fixed). `merge_gds` reads the LEF's value with
+   `tech_lef_database_microns`, and `write_dbu_corrected_lyt` rewrites every
+   ``<dbu>`` entry in a scratch copy of the tech file to match before the
+   merge. Filed as klayout-tools
+   [#1029](https://github.com/2AMLogic/klayout-tools/issues/1029) and
+   [#1032](https://github.com/2AMLogic/klayout-tools/issues/1032); #1032
+   supersedes [#1031](https://github.com/2AMLogic/klayout-tools/issues/1031),
+   whose initial via-naming diagnosis was wrong.
 
-**A second, related DBU-mismatch corruption, found and fixed the same way
-while validating the first fix**: correcting the DEF/LEF reader's target
-DBU (above) makes it differ from the standard-cell GDS *library's* own
-native DBU (`0.001`, a GDS-stream-format convention independent of the
-LEF's `DATABASE MICRONS`), and `Layout.read()` merging a second file into
-an already-populated `Layout` does **not** convert units -- confirmed live,
-it silently reassigns the *whole* layout's DBU to the incoming file's own
-value, with **no rescale** of previously-read content. Naively merging the
-cell library the same way `def2stream.py` does (`main_layout.read(cell_gds)`,
-straight into the DEF-populated layout) corrupted every already-read
-DEF-derived coordinate by exactly the DBU ratio -- caught directly: this
-design's real 158.21 um top-level die width read back as ~305 um (not quite
-2x, due to placement/margin offsets, but the same mechanism), and the
-layout-side LVS extraction merged unrelated signal nets together as a
-downstream symptom (fixed alongside; no longer happens). Fixed by reading
-the cell library into its own, separate `Layout` at its own native DBU and
-copying every shape across with an explicit magnification transform
-(`cell_layout.dbu / main_layout.dbu`) instead of a second bare `.read()`
-call -- see `merge_gds`'s own comment for the exact mechanism (this GDS
-library is flat, no cell instantiates another, so a per-cell/per-layer
-shape copy is sufficient). Not filed as a separate klayout-tools issue:
-this is a caller-side integration bug in *this* driver's own first attempt
-at the fix above, not a defect in `klt`/`klayout.db` itself -- any caller
-merging two GDS-format inputs of differing native DBU into one `Layout`
-needs to handle this the same way.
+2. **The standard-cell GDS library must be rescaled when copied into the
+   routed layout, or its dimensions are corrupted.** The library's native
+   DBU is ``0.001`` (a GDS-stream convention, independent of the LEF's
+   ``DATABASE MICRONS``), which after step 1 no longer equals the
+   DEF-populated layout's, and ``Layout.read()`` into a populated
+   ``Layout`` does not convert units -- it reassigns the whole layout's DBU
+   with no rescale, corrupting every already-read DEF-derived coordinate
+   (this design's real 158.21 um die width read back at roughly twice that)
+   and, downstream, merging unrelated signal nets in layout-side LVS.
+   `merge_gds` therefore reads the library into a separate ``Layout`` at
+   its native DBU and copies every shape across with an explicit
+   magnification transform (``cell_layout.dbu / main_layout.dbu``); see its
+   comment for the mechanism. Not filed upstream: a caller-side bug in this
+   driver's own first fix for step 1, not a `klt`/``klayout.db`` defect.
 
-**Separately, and not related to either DBU-mismatch fix**: the DRC
-violations that remain after both fixes (see the evidence record) are
-**entirely** `mim.space.1` (188 violations, none attributed to a
-`source_cell` -- i.e. top-level PDN/routing geometry, not any single
-library cell's own qualified geometry) -- consistent with, and filed as,
-[#1033](https://github.com/2AMLogic/klayout-tools/issues/1033): the curated
-gf180mcu deck's `mim.space.1` rule is implemented as a general
-Metal4-to-Metal4 spacing check (its own violation `description` field says
-so: "approximated as general metal4-to-metal4 spacing"), so it cannot
-distinguish a real MiM capacitor's bottom plate from ordinary Metal4 PDN
-stripes/routing -- this design has zero capacitor devices anywhere. An
-earlier version of this section (before both DBU fixes above) additionally
-reported `nwell.space.1`/`metal1.space.1`/`metal1.width.1` violations
-consistent with a *different*, independent, already-filed, still-open
-issue, [#1028](https://github.com/2AMLogic/klayout-tools/issues/1028)
-(row-abutment false positives) -- those rule categories no longer appear at
-all once the second DBU-mismatch fix above landed, so that finding is
-withdrawn here (#1028 itself remains open and correctly filed on its own
-generic merits; this driver's own layout simply no longer exercises it).
+DRC and LVS results are not stated here; they belong to the layout revision
+that produced them. For the revision you are evaluating, read (or re-run)
+``layout/drc_reports/tmds_encoder.drc.json``/``.txt`` and
+``layout/lvs_reports/tmds_encoder.lvs.json``/``.txt``. For the full
+investigation behind this section, including the ``mim.space.1`` result an
+earlier revision of this layout produced and the upstream issue filed for
+it, see the evidence record
+``flow/tmds_encoder/records/20260817-105608-049c240.md``.
 
 Cold-start invocation (requires OpenROAD on `PATH`, run via the pinned
 `openroad/orfs` Docker image -- see "Pinned toolchain" in `flow/README.md`
@@ -294,7 +234,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
-from sim.harness.pdk import Pdk, PdkNotFound, find_pdk  # noqa: E402
+from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
+import synth_assign_check  # noqa: E402  (shared dead-tie validation, issue #384)
 import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id/_git/working_tree_dirty)
 
 TOP = "tmds_encoder"
@@ -430,83 +371,30 @@ def lef_paths(pdk: Pdk) -> tuple[Path, Path, Path, Path, Path]:
 #: deltas) where the pre-DR-0009 netlist had exactly one (`cnt`).
 _SIGNED_WIRE_RE = re.compile(r"^(?P<lead>\s*wire )signed (?P<rest>\[)", re.MULTILINE)
 
-#: A top-level continuous assignment in the written netlist, e.g.
-#: `  assign cnt[0] = 1'h0;` or `  assign word_keep_s3[9:8] = { 1'h0, qm8_s3 };`.
-_ASSIGN_RE = re.compile(
-    r"^  assign (?P<net>\w+)\[(?P<msb>\d+)(?::(?P<lsb>\d+))?\] = (?P<rhs>[^;]+);\n",
-    re.MULTILINE,
-)
-
 
 def preprocess_netlist_for_openroad(src: Path, dst: Path) -> None:
     """The two mechanical, documented deltas from this module's docstring.
 
     Both are applied generically rather than to one hard-coded net name, and
     both re-verify their own precondition every run: the signedness strip is
-    purely syntactic, and an `assign` is dropped only after mechanically
-    confirming every bit it drives has zero fanout in the same netlist. A
-    *live* top-level assign would be a real structural change, so it raises
+    purely syntactic, and an `assign` is dropped only after the shared
+    dead-tie validator (`flow/synth_assign_check.py`, issue #384) confirms
+    every top-level assignment matches the recognized bit-select form and
+    every bit it drives has zero fanout in the same netlist. A *live*
+    top-level assign would be a real structural change, so it raises
     instead of being silently dropped.
     """
     text = src.read_text()
 
-    all_assigns = re.findall(r"^  assign .*$", text, re.MULTILINE)
-    recognized = len(_ASSIGN_RE.findall(text))
-    if len(all_assigns) != recognized:
-        raise PnrError(
-            f"netlist has {len(all_assigns)} top-level continuous assignment(s) but only "
-            f"{recognized} match the bit-select form this preprocessing step understands -- "
-            "investigate before place-and-route rather than passing an unrecognized "
-            "construct through to OpenROAD's reader"
-        )
-
-    live = live_assign_targets(text)
-    if live:
-        raise PnrError(
-            "netlist contains top-level continuous assignment(s) whose target bits "
-            f"are actually read: {', '.join(live)} -- the dead-tie preprocessing step "
-            "documented in this module's docstring no longer applies, investigate "
-            "before place-and-route"
-        )
+    try:
+        synth_assign_check.validate_dead_tie_assigns(text)
+    except synth_assign_check.SynthAssignError as exc:
+        raise PnrError(f"{exc}; investigate before place-and-route") from None
 
     text = _SIGNED_WIRE_RE.sub(lambda m: m.group("lead") + m.group("rest"), text)
-    text = _ASSIGN_RE.sub("", text)
+    text = synth_assign_check.strip_dead_tie_assigns(text)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text)
-
-
-def assign_target_bits(text: str) -> list[str]:
-    """Every `<net>[<bit>]` a top-level continuous assignment drives."""
-    targets: list[str] = []
-    for m in _ASSIGN_RE.finditer(text):
-        msb = int(m.group("msb"))
-        lsb = int(m.group("lsb")) if m.group("lsb") is not None else msb
-        lo, hi = min(msb, lsb), max(msb, lsb)
-        targets.extend(f"{m.group('net')}[{bit}]" for bit in range(lo, hi + 1))
-    return targets
-
-
-def live_assign_targets(text: str) -> list[str]:
-    """Assign-driven bits that something *other than* the assign itself reads.
-
-    Measured by deleting every top-level continuous assignment first and then
-    searching what remains -- which is exactly the netlist P&R would see once
-    the dead ties are dropped -- rather than by counting occurrences and
-    guessing how many of them belong to the assign's own left-hand side (a
-    range assign such as `foo[9:8] = ...` never spells its individual bits
-    out, so occurrence-counting undercounts it).
-    """
-    without_assigns = _ASSIGN_RE.sub("", text)
-    return [
-        target
-        for target in assign_target_bits(text)
-        if dead_net_fanout_count(without_assigns, target) > 0
-    ]
-
-
-def dead_net_fanout_count(text: str, net: str) -> int:
-    """Occurrences of the exact bit-select `net` in `text`."""
-    return len(re.findall(re.escape(net), text))
 
 
 def build_tcl(
@@ -591,7 +479,7 @@ exit
 """
 
 
-def run_openroad(script: str, log_path: Path) -> subprocess.CompletedProcess:
+def run_openroad(script: str, log_path: Path) -> tuple[int, str]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     script_path = log_path.with_suffix(".tcl")
     script_path.write_text(script)
@@ -602,8 +490,9 @@ def run_openroad(script: str, log_path: Path) -> subprocess.CompletedProcess:
         text=True,
         check=False,
     )
-    log_path.write_text((result.stdout or "") + (result.stderr or ""))
-    return result
+    log_text = (result.stdout or "") + (result.stderr or "")
+    log_path.write_text(log_text)
+    return result.returncode, log_text
 
 
 def openroad_version(log_text: str) -> str:
@@ -764,7 +653,7 @@ def main() -> int:
 
     try:
         pdk = find_pdk()
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(str(exc), file=sys.stderr)
         return 3
 
@@ -789,10 +678,9 @@ def main() -> int:
 
     script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input)
     print(f"Place-and-routing {TOP} ...")
-    result = run_openroad(script, log_path)
-    log_text = log_path.read_text()
-    if result.returncode != 0 or "Error:" in log_text:
-        print(f"ERROR: openroad exited {result.returncode} -- see {log_path}", file=sys.stderr)
+    returncode, log_text = run_openroad(script, log_path)
+    if returncode != 0 or "Error:" in log_text:
+        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
         return 1
     if not FINAL_DEF.is_file():
         print(f"ERROR: openroad reported success but {FINAL_DEF} was not written", file=sys.stderr)
@@ -817,7 +705,7 @@ def main() -> int:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(
-                rid, when, pdk, setup_liberty, nominal_liberty, metrics, dirty, sha, log_path, gds_log
+                rid, when, pdk, metrics, dirty, sha, gds_log
             ),
         )
         if status:
@@ -827,7 +715,7 @@ def main() -> int:
 
 
 def render_record(
-    rid, when, pdk, setup_liberty, nominal_liberty, metrics, dirty, sha, log_path, gds_log
+    rid, when, pdk, metrics, dirty, sha, gds_log
 ) -> str:
     return f"""\
 # Record {rid}
@@ -839,13 +727,11 @@ def render_record(
   the gf180mcu `{STD_CELL_LIB}` standard-cell library at the `{STD_CELL_CORNER}`
   corner (spec/tmds-tx.md DR-0003's synthesized-domain corner, same as #82).
   Addresses #65 item 2 (layout) on the digital partition.
-- **Scope**: Place-and-route, now including clock-tree synthesis and post-CTS
-  hold repair (issue #100 step 2) -- floorplan, tap/endcap, PDN, placement,
-  CTS, hold repair, routing, filler insertion. No standalone timing-closure
-  *verdict* is made here -- that remains `flow/sta_tmds_encoder.py`'s job,
-  re-run against this record's DEF -- but `repair_timing -hold` here actively
-  fixes any hold violation CTS itself introduces. See
-  `flow/pnr_tmds_encoder.py`'s "Clock-tree synthesis" section.
+- **Scope**: Place-and-route -- floorplan, tap/endcap, PDN, placement,
+  clock-tree synthesis, setup repair, hold repair, routing, filler insertion.
+  No standalone timing-closure *verdict* is made here: whether setup and hold
+  actually closed is `flow/sta_tmds_encoder.py`'s job, re-run against this
+  record's DEF, and is not claimed by this record.
 - **Tool versions**:
   - OpenROAD: `26Q3-1278-g4421880472` (run via the `openroad/orfs:latest`
     Docker image -- see `flow/README.md`'s "Pinned toolchain")
@@ -860,19 +746,14 @@ def render_record(
   - PDN: `flow/tmds_encoder/pnr/pdn.tcl` (Metal1 followpins + Metal4/Metal5
     stripes, the same grid strategy OpenROAD-flow-scripts' own gf180 9-track
     platform config uses)
-  - Clock-tree synthesis (issue #100): `create_clock -period {CTS_PERIOD_NS:.4f}`
-    (`spec/tmds-tx.md` §2's 720p60 target), `clock_tree_synthesis -buf_list
-    {{{" ".join(CTS_BUF_LIST)}}} -sink_clustering_enable`, then `detailed_placement`
-    to legalize the inserted buffers.
-  - Hold repair (issue #100): `repair_timing -hold -hold_margin {HOLD_MARGIN_NS}`
-    after CTS, then another `detailed_placement` to legalize whatever it
-    inserts. The `{HOLD_MARGIN_NS}` ns margin is not cosmetic -- see
-    `flow/pnr_tmds_encoder.py`'s `HOLD_MARGIN_NS` docstring for the measured
-    estimate-vs-extracted-parasitics gap it pads against. Run at the
-    `{STD_CELL_CORNER}` corner this script's liberty uses; the quantitative
-    post-CTS/post-repair hold verdict across all five 3.3 V corners is
-    `flow/sta_tmds_encoder.py`'s job, re-run against this record's DEF, not
-    this record's own claim.
+  - Timing (issues #100, #115): clock-tree synthesis, then setup repair, then
+    hold repair, between placement and routing. The exact commands this run
+    executed -- clock period, buffer cells, corners, margins -- are in this
+    record's saved OpenROAD script,
+    `flow/tmds_encoder/reports/{rid}.pnr.tcl`, not restated here; the
+    rationale is in `flow/pnr_tmds_encoder.py`'s "Clock-tree synthesis" and
+    "Two-corner optimization" sections. Whether timing closed is
+    `flow/sta_tmds_encoder.py`'s verdict (see "Scope"), not this record's.
   - Routing: `global_route` + `detailed_route` (TritonRoute), Metal2-Metal5
     (IO pins on Metal3/Metal4)
   - Filler: `filler_placement {STD_CELL_LIB}__fill_*`
@@ -882,62 +763,18 @@ def render_record(
   reader -- the committed `tmds_encoder.synth.v` is never modified): see
   `flow/pnr_tmds_encoder.py`'s "Two mechanical ... preprocessing steps".
 - **Known limitations (disclosed, not silently worked around)**:
-  1. **No standalone timing-closure verdict** -- CTS and hold repair now run
-     (see "Scope" above), but the quantitative multi-corner setup/hold
-     verdict remains `flow/sta_tmds_encoder.py`'s job, re-run separately
-     against this record's DEF.
-  1a. **DRC/LVS reports not re-run against this record's GDS (disclosed, not
-     silently stale)**: `layout/drc_reports/tmds_encoder.drc.json`/`.txt` and
-     `layout/lvs_reports/tmds_encoder.lvs.json`/`.txt` (items 2/3 below) were
-     generated against the *pre-#100* GDS (no CTS, no hold repair). Placement
-     and routing both change once CTS/hold-repair buffers are inserted, so
-     those reports describe a superseded layout, not this record's GDS.
-     Re-running `klt drc`/`klt extract`/`klt lvs` against the new GDS is
-     outside issue #100's scope (digital timing closure, not physical
-     verification) and is left as an explicit, disclosed follow-up rather
-     than silently re-asserting stale numbers here.
-  2. **DRC** (pre-#100 GDS, see 1a): `klt drc` reports `status: violations` against the merged GDS
-     (188 violations, all `mim.space.1`, none attributed to a
-     `source_cell`) -- see `layout/drc_reports/tmds_encoder.drc.json`/`.txt`
-     and `layout/README.md`'s `tmds_encoder` section. Filed as
-     [#1033](https://github.com/2AMLogic/klayout-tools/issues/1033): the
-     curated gf180mcu deck's `mim.space.1` rule is a general
-     Metal4-to-Metal4 spacing check (its own violation `description` says
-     so) that cannot distinguish a real MiM capacitor's bottom plate from
-     ordinary Metal4 PDN stripes/routing -- this design has zero capacitor
-     devices anywhere.
-  3. **LVS** (pre-#100 GDS, see 1a): `klt lvs` reports `status: mismatch` (10 topology mismatches;
-     281/281 nets and 25/25 pins otherwise match) -- see
-     `layout/lvs_reports/tmds_encoder.lvs.json`/`.txt`. All 10 are P&R-inserted
-     filler/tap/endcap standard-cell *types* (`gf180mcu_fd_sc_mcu9t5v0__fill_*`,
-     `__filltie`, `__endcap`) that carry no logic and that the pre-P&R
-     reference netlist (built from the synthesized netlist, which never
-     instantiates them) has no counterpart for -- see
-     `layout/scripts/filter_pnr_utility_cells.py`'s own docstring for the
-     full accounting.
-  4. **Two real, fixed defects, not currently-open ones**: an earlier
-     version of this driver's GDS merge step (a) silently dropped most
-     Via1/Via2 cut geometry due to a DBU mismatch between
-     OpenROAD-flow-scripts' bundled gf180 KLayout tech file
-     (`<dbu>0.001</dbu>`) and this design's own tech LEF
-     (`DATABASE MICRONS 2000`), and (b), once (a) was fixed, corrupted the
-     merged standard-cell geometry's real-world scale by naively merging the
-     cell library (native DBU `0.001`) straight into the now-differently-scaled
-     top-level layout -- see `flow/pnr_tmds_encoder.py`'s "GDS streamout"
-     section for the full root-cause finding for both, the klayout-tools
-     issues filed for (a)
-     ([#1029](https://github.com/2AMLogic/klayout-tools/issues/1029),
-     [#1032](https://github.com/2AMLogic/klayout-tools/issues/1032)), why an
-     earlier, now-superseded issue
-     ([#1031](https://github.com/2AMLogic/klayout-tools/issues/1031))
-     carried the wrong initial diagnosis for (a), and why (b) was not filed
-     upstream (a caller-side integration bug in this driver's own first fix
-     attempt, not a `klt`/`klayout.db` defect). This driver now corrects
-     both before every merge, so the GDS this record cites does not carry
-     either defect -- TritonRoute's own internal DRC pass on the routed
-     design (see `{log_path.name}`) independently reported zero violations
-     throughout, corroborating that the P&R itself was always sound and
-     only the merge step was ever at fault.
+  1. **No standalone timing-closure verdict** -- CTS, setup repair and hold
+     repair run (see "Scope" above), but the quantitative multi-corner
+     setup/hold verdict remains `flow/sta_tmds_encoder.py`'s job, re-run
+     separately against this record's DEF.
+  2. **No physical-verification verdict is made here** -- this driver runs
+     OpenROAD and optionally merges the routed DEF into a GDS; P&R alone
+     establishes no DRC or LVS signoff verdict. Physical verification is the
+     job of the separate DRC and LVS reports -- see
+     `layout/drc_reports/tmds_encoder.drc.json`/`.txt` and
+     `layout/lvs_reports/tmds_encoder.lvs.json`/`.txt` -- read (or re-run)
+     against the layout revision being evaluated, never asserted by this
+     record.
 - **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ and layout/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
 - **Links**:
   - Netlist (input, unmodified): `flow/tmds_encoder/netlist/tmds_encoder.synth.v`

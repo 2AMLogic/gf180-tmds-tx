@@ -85,7 +85,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
-from sim.harness.pdk import Pdk, PdkNotFound, find_pdk  # noqa: E402
+from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id/_git/working_tree_dirty)
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB/CORNER, run_openroad, openroad_version)
 
@@ -167,7 +167,7 @@ def main() -> int:
 
     try:
         pdk = find_pdk()
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(str(exc), file=sys.stderr)
         return 3
 
@@ -193,10 +193,9 @@ def main() -> int:
     STA_DIR.mkdir(parents=True, exist_ok=True)
     script = build_tcl(tech_lef, sc_lef, liberty, ROUTED_DEF)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
-    result = pnr.run_openroad(script, log_path)
-    log_text = log_path.read_text()
-    if result.returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
-        print(f"ERROR: openroad exited {result.returncode} -- see {log_path}", file=sys.stderr)
+    returncode, log_text = pnr.run_openroad(script, log_path)
+    if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
+        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
         return 1
     if not SDF_PATH.is_file():
         print(f"ERROR: openroad reported success but {SDF_PATH} was not written", file=sys.stderr)
@@ -217,7 +216,7 @@ def main() -> int:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(
-                rid, when, pdk, liberty, worst_delay, net_counts, or_version, dirty, sha, log_path
+                rid, when, pdk, worst_delay, net_counts, or_version, dirty, sha
             ),
         )
         if status:
@@ -226,7 +225,7 @@ def main() -> int:
     return 0
 
 
-def render_record(rid, when, pdk: Pdk, liberty: Path, worst_delay, net_counts, or_version, dirty, sha, log_path) -> str:
+def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha) -> str:
     return f"""\
 # Record {rid}
 

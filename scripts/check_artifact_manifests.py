@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 MANIFEST_RE = re.compile(r"^manifests/artifacts/[^/]+\.manifest\.json$")
 SCHEMA_VERSION = 1
@@ -101,8 +102,17 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def check(root: Path) -> list[str]:
-    """All problems, as ``<path>: <message>`` strings."""
+class CheckResult(NamedTuple):
+    problems: list[str]
+    manifests_checked: int
+
+
+def check(root: Path) -> CheckResult:
+    """What one pass over the tracked manifests found.
+
+    ``problems`` are the ``<path>: <message>`` strings; ``manifests_checked``
+    counts every tracked manifest the pass inspected, failing ones included.
+    """
     tracked = tracked_files(root)
     manifests = sorted(p for p in tracked if MANIFEST_RE.match(p))
     tracked_set = set(tracked)
@@ -110,6 +120,7 @@ def check(root: Path) -> list[str]:
     # size -> tracked paths, so a candidate is hashed only when its size matches.
     by_size: dict[int, list[str]] = {}
     sized = False
+    digests: dict[str, str] = {}
 
     for rel in manifests:
         try:
@@ -149,12 +160,14 @@ def check(root: Path) -> list[str]:
                         continue
                 sized = True
             for path in by_size.get(entry["size"], []):
-                if sha256_of(root / path) == entry["sha256"]:
+                if path not in digests:
+                    digests[path] = sha256_of(root / path)
+                if digests[path] == entry["sha256"]:
                     problems.append(
                         f"{where}: stored object (sha256 {entry['sha256'][:12]}...) "
                         f"is also committed at {path}"
                     )
-    return problems
+    return CheckResult(problems, len(manifests))
 
 
 def main(argv=None) -> int:
@@ -162,8 +175,7 @@ def main(argv=None) -> int:
     parser.add_argument("--root", default=None, help="repo root (default: this checkout)")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[1]
-    count = sum(1 for p in tracked_files(root) if MANIFEST_RE.match(p))
-    problems = check(root)
+    problems, count = check(root)
     print(f"{count} stored-evidence manifest(s) checked")
     for problem in problems:
         print(problem)

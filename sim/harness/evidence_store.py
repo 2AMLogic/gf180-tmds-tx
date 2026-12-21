@@ -10,10 +10,11 @@ record are committed. The record lists name, size and sha256 per object so it
 stays hand-checkable without the store.
 
 The writer fails closed: no broker configured, a ``klt`` without ``artifact
-put``, or an unreachable broker is an :class:`EvidenceStoreError`, and there is
-no option to commit the bytes instead. :func:`preflight` runs before the
-simulation so a misconfigured host does not burn a grid; a failure after the
-grid leaves the staged bytes in place and writes no manifest or record.
+put``, an unreachable broker, or a stage directory git would track is an
+:class:`EvidenceStoreError`, and there is no option to commit the bytes
+instead. :func:`preflight` runs before the simulation so a misconfigured host
+does not burn a grid; a failure after the grid leaves the staged bytes in
+place and writes no manifest or record.
 
 Stdlib only. Layout and rules: ``manifests/artifacts/README.md``.
 """
@@ -26,14 +27,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import evidence_lint
 from .evidence_lint import _git
 
 #: Environment variable naming the artifact broker (read by ``klt artifact``).
 ENV_BROKER = "KLT_ARTIFACT_BROKER"
 
 #: Repo-relative directory holding committed manifests.
-MANIFEST_DIR = "manifests/artifacts"
-MANIFEST_SUFFIX = ".manifest.json"
+MANIFEST_DIR = evidence_lint.MANIFEST_DIR
+MANIFEST_SUFFIX = evidence_lint.MANIFEST_SUFFIX
 
 #: Name of the staged-bytes directory under ``sim/.work/`` (git-ignored).
 STAGE_DIRNAME = ".stage"
@@ -50,7 +52,7 @@ class EvidenceStoreError(RuntimeError):
 
 def manifest_rel_path(bench: str, run_id: str) -> str:
     """Repo-relative manifest path for one run."""
-    return f"{MANIFEST_DIR}/{bench}-{run_id}{MANIFEST_SUFFIX}"
+    return evidence_lint.manifest_rel_path(bench, run_id)
 
 
 def stage_dir(bench: str, run_id: str) -> Path:
@@ -60,11 +62,16 @@ def stage_dir(bench: str, run_id: str) -> Path:
 
 def entry_name(bench: str, run_id: str, filename: str) -> str:
     """The manifest entry name a staged log is stored under."""
-    return f"sim/{bench}/corners/{run_id}/{filename}"
+    return f"{evidence_lint.stored_log_prefix(bench, run_id)}{filename}"
 
 
-def preflight(klt: str = "klt", env: dict | None = None) -> None:
-    """Raise :class:`EvidenceStoreError` unless bytes can be stored at all."""
+def preflight(repo_root: Path, klt: str = "klt", env: dict | None = None) -> None:
+    """Raise :class:`EvidenceStoreError` unless bytes can be stored at all.
+
+    Checks, in order: the broker is configured, ``klt artifact put`` is
+    available, and the configured :data:`STAGE_ROOT` is git-ignored under
+    ``repo_root`` so staged bytes can never be committed.
+    """
     env = os.environ if env is None else env
     if not env.get(ENV_BROKER):
         raise EvidenceStoreError(
@@ -86,15 +93,11 @@ def preflight(klt: str = "klt", env: dict | None = None) -> None:
         raise EvidenceStoreError(
             f"{klt!r} does not provide `artifact put` (upgrade klayout-tools)"
         )
-
-
-def require_ignored_stage(stage_root: Path, repo_root: Path) -> None:
-    """Refuse a stage directory git would track: staged bytes must never be committable."""
-    probe = stage_root / "probe"
-    result = _git(repo_root, "check-ignore", "-q", str(probe))
+    stage_probe = STAGE_ROOT / "probe"
+    result = _git(repo_root, "check-ignore", "-q", str(stage_probe))
     if result is None or result.returncode != 0:
         raise EvidenceStoreError(
-            f"stage directory {stage_root} is not git-ignored; staged evidence "
+            f"stage directory {STAGE_ROOT} is not git-ignored; staged evidence "
             "bytes must live under an ignored path (sim/.work/)"
         )
 
@@ -124,7 +127,7 @@ def store_run(
     final = repo_root / rel
     if final.exists():
         raise EvidenceStoreError(f"{rel} already exists; manifests are append-only")
-    pending = stage_dir.parent / f"{bench}-{run_id}{MANIFEST_SUFFIX}.pending"
+    pending = stage_dir.parent / f"{final.name}.pending"
     pending.unlink(missing_ok=True)
 
     for log in logs:

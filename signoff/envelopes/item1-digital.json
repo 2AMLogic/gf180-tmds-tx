@@ -17,14 +17,14 @@
         "role": "source",
         "path": "flow/gen_pnr_netlist.py",
         "passed": true,
-        "content_hash": "sha256:ffe47054d0c897e18c4251a7ec3a0c483e1bef77da03c941bbfd4e7b68cd301c"
+        "content_hash": "sha256:78cf41f264c1d7eb633986b6d6e8221eeff82933883abcd6e2b8d8c952d9fad9"
       },
       {
         "check": "present",
         "role": "source",
         "path": "flow/synth_tmds_encoder.py",
         "passed": true,
-        "content_hash": "sha256:60e1d10beed2aaa1851a81e93e013e3c607b9db056c0f159f8842edccd7138a7"
+        "content_hash": "sha256:d8c97ff8f212b763ad5600d24557e773761879f7fa59d8e8195f244a8a8fdb0b"
       },
       {
         "check": "present",
@@ -93,19 +93,76 @@
         "exit_status": 0,
         "passed": true
       }
-    ]
+    ],
+    "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it. The freshness checks verify file hashes. For issue #745, Yosys reproduced the committed synthesis netlist apart from the version header. OpenROAD regenerated the post-route netlist byte for byte from the committed routed DEF. rtl/tmds_serializer.v and rtl/tmds_tx_lane.v are listed as sources but have no committed synthesized netlist (DR-0014 moves the serializer to the custom domain)."
   },
   "provenance": {
-    "klt_version": "0.8.0",
-    "klayout_version": null,
+    "klt_version": "0.10.0",
+    "klt_git_commit": "9152898a2cde84ba0ec2d95b1053ba3274053108",
+    "klt_reinstall_spec": "klayout-tools==0.10.0",
+    "klayout_version": "0.30.14",
     "pdk": null,
     "deck": null,
     "input": {
-      "path": {
-        "path": "signoff/attest/item1-digital.json",
-        "scope": "repo"
-      },
-      "content_hash": "sha256:82f256c18bfa8516da7f9c91833d632f7257454c62b21e55eb571425d6bfb852"
+      "paths": [
+        {
+          "path": {
+            "path": "flow/gen_pnr_netlist.py",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:78cf41f264c1d7eb633986b6d6e8221eeff82933883abcd6e2b8d8c952d9fad9"
+        },
+        {
+          "path": {
+            "path": "flow/synth_tmds_encoder.py",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:d8c97ff8f212b763ad5600d24557e773761879f7fa59d8e8195f244a8a8fdb0b"
+        },
+        {
+          "path": {
+            "path": "flow/tmds_encoder/netlist/tmds_encoder.pnr.v",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:2ecd8ee09a6a403fe3fcb83fb5b4aad841e79be7dbb4e50364b5900795359c4f"
+        },
+        {
+          "path": {
+            "path": "flow/tmds_encoder/netlist/tmds_encoder.synth.v",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:dea60b1b9d296a9467c60f9174737167b0ec160332e9b2f7745252ef09a719a6"
+        },
+        {
+          "path": {
+            "path": "rtl/tmds_encoder.v",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:ff658e3dbadbd865f2a2c1cd45b0445835ba6306596d2efffb4d453ab144bff7"
+        },
+        {
+          "path": {
+            "path": "rtl/tmds_serializer.v",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:c02a76dbaec3a27089233eb2d933f112de37ec5a5d46e0bd0380adbb51c9324c"
+        },
+        {
+          "path": {
+            "path": "rtl/tmds_tx_lane.v",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:4426d20899f0abeef40e0e7af3a15bd5745b5124acc7f202634305a253db0c6a"
+        },
+        {
+          "path": {
+            "path": "signoff/attest/item1-digital.json",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:8aee0ce99f355adcfd788f80fe02f0c35eba0b9237d255c322a94c3ce962a09a"
+        }
+      ],
+      "content_hash": "sha256:6bde1911cba16fde530363af19e2ce14ccec61acde0198f0254f119b5825c067"
     }
   }
 }

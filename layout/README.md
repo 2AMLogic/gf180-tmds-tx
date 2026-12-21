@@ -207,7 +207,9 @@ python3 scripts/check_lvs_signoff.py --list   # verdicts must still be match / m
 Signoff status: **DRC-clean** (0 violations, including the
 `pad.enclosing.metal5.1`/`via*.width.1` rules DR-0011 flagged as a
 regression on the older `gf180_tmds_pad_min` cell — this cell is sized to
-clear both from the start), **extraction finds 20 real
+clear both from the start; the `via*.width.1` half of that claim did not
+survive deck coverage gaining the max-side check, see the redraw episode
+below), **extraction finds 20 real
 `diode_nd2ps_06v0` devices** on 2 real nets (`PAD`, `VSS` — no
 `body_unverified` warning), and **LVS-clean** (`status: match`, via
 `options.combine_devices` folding the 20-finger array back to one combined
@@ -325,6 +327,81 @@ Filed generically at
 [klayout-tools#1205](https://github.com/2AMLogic/klayout-tools/issues/1205).
 Until it lands, `scripts/check_lvs_signoff.py` plus cheap-mode `--check` are
 the machine re-verification this repo relies on.
+
+**Regeneration episode: the committed GDS pair was one label stale, and the
+DRC deck has since gained coverage (issue #420, 2026-11-24).** Regenerating
+this pair with the current `scripts/gen_pad_v2.py` showed the committed
+files were missing one `PAD` text label (34/10 at 1.0, 0.5 µm) that the
+generator has emitted since the `_draw_production_pad` move into
+`pad_ring_cells.py` (#350 era) — every polygon layer XOR-clean, same bbox,
+same drawn layer set, so a provenance defect (committed artifact ≠
+generator output), not an electrical one. Both GDS were regenerated and
+every evidence report re-run (not hand-edited), so the recorded
+`layout_sha256`/`content_hash` pins track the new files; the pre-#420
+reports and GDS (`6fb14679…`/`38a7321d…`) remain recoverable in git
+history.
+
+Re-running signoff reproduced everything the geometry pins: extraction
+still finds 20 `diode_nd2ps_06v0` on the 2 real `PAD`/`VSS` nets, LVS is
+still `match` (intact) / `mismatch` with 4 error findings (`_shorted`
+control), and `extract --parasitics` still measures the `PAD` net at
+**12.185218 fF** (byte-identical capacitance; the `PAD` net's lumped
+resistance moved 10.38 → 10.36 Ω, engine-version rounding — klayout
+0.30.10 → 0.30.13). One thing did not reproduce, and it is deck-side:
+`klt drc` under every deck now available — the installed `klt`
+0.9.3.dev/klayout 0.30.13 (deck `sha256:778e9a4e…`) and the CI-pinned
+`klayout-tools` 0.8.0/klayout 0.30.14 (deck `sha256:0eb6df1b…`) — reports
+**17 violations** where the committed report (deck `sha256:79e71a1e…`)
+recorded `clean`: 13× `comp.tap_distance.psub.mv.1` and 1× each
+`via{1,2,3,4}.width.1`. The violations are identical on the
+pre-regeneration committed GDS (0-polygon XOR, so they cannot differ):
+the deck gained coverage after this cell's signoff, the same
+known-regression pattern `gf180_tmds_pad_min` documents above. The re-run
+reports record the current deck's findings honestly; the geometry findings
+themselves are flagged, not fixed here, and tracked in #422.
+
+**Redraw episode: the #422 findings were fixed in geometry, not waived
+(issue #422, 2026-11-24).** Two changes in `scripts/gen_pad_v2.py`, both
+sized against the now-covered rules rather than argued around them (a
+waiver is a human decision-record call, and both findings were real):
+
+- **Via cuts 0.30 → 0.26 µm**: the cell's own `VIA_HALF_UM = 0.15`
+  override (a "0.30 µm vias as recorded" artifact of the pre-#262 split)
+  was itself the `via{1,2,3,4}.width.1` finding — the rule is a fixed
+  0.26 × 0.26 µm square, min *and* max, so the cut was genuinely
+  oversize. The override is gone and the pad's via stack now takes the
+  shared `pad_ring_cells` 0.26 µm default. Re-checked after the redraw:
+  the rule's min/max semantics are consistent (0 violations on 0.26 µm
+  cuts), so no klayout-tools issue was warranted on it.
+- **One substrate tap → three**, distributed along the 51.4 µm finger
+  row (tap x-origins 0 / 24.7 / 49.4 µm, one per ≤ 25 µm of row): the
+  single one-end tap left 13 of the 20 `diode_nd2ps_06v0` fingers beyond
+  DRM DF.14_MV's 15 µm NCOMP-to-PCOMP reach. Worst finger point is now
+  ~11.4 µm from a tap. The taps keep this cell's own Metal1-only,
+  `VSS`-labelled idiom — `pad_ring_cells._draw_substrate_tap` was *not*
+  reused because it lands via1/via2 + Metal2 on a caller-drawn Metal3
+  ring strap this cell deliberately does not draw (its scope note below),
+  which would trade the tap-distance findings for via2-enclosure ones.
+
+Both GDS were regenerated and every evidence report re-run: `klt drc` is
+**clean (0 violations)** under both the installed `klt`
+0.9.3.dev5396/klayout 0.30.13 (deck `sha256:778e9a4e…`) and the CI-pinned
+`klayout-tools` 0.8.0/klayout 0.30.14 (deck `sha256:0eb6df1b…`);
+extraction still finds 20 `diode_nd2ps_06v0` on the 2 real `PAD`/`VSS`
+nets; LVS is still `match` (intact) / `mismatch` with 4 error findings
+(`_shorted` control), and cheap-mode `klt lvs --check` is `[OK]` on all
+three hashes for both reports. `extract --parasitics` measures the
+**`PAD` net unchanged at 12.185218 fF** (0.00 % delta — the ≤5 %
+C-V-grid re-run trigger in #422's criteria is not met); the redraw's only
+parasitic movement is on the `VSS` rail itself (0.109321 → 0.327963 fF
+net capacitance, total 12.294539 → 12.513181 fF — the two extra taps'
+own Metal1/Comp), which is not a term of the ≤2 pF pad-node budget
+(`design/esd-capacitance-budget.md` Sec.9). The substrate-spreading
+resistors in the extracted netlist moved accordingly (e.g. `RVSS_t0`
+0.00855 → 0.02565 Ω; all twenty legs rise by a uniform ×3, with no extra
+parallel legs in the extracted model). That is the extractor's lumped
+substrate model only, not a tie-resistance measurement: total tie
+conductance was not measured here, so no improvement is claimed.
 
 **Scope**: this cell answers the capacitance-budget question at a real pad
 size with a real DR-0011-ratified clamp; it does not draw pad-ring
@@ -968,7 +1045,7 @@ gds/pad_pitch_fit_n334_wide_bus.gds                the same top-of-window tile w
 drc_reports/pad_pitch_fit_*.fit.json               computed fit report (x/y margins, fold, clearances)
 drc_reports/pad_pitch_fit_*.drc.{json,txt}         klt drc reports
 drc_reports/pad_pitch_fit_*.parasitics.json        klt extract --parasitics reports
-drc_reports/pad_pitch_fit_n{20,334}.parasitics_critical_net.json  the same, with lateral coupling enabled on both pad nets
+drc_reports/pad_pitch_fit_n{20,334}.parasitics_critical_net.json  the same, re-run requesting lateral (same-layer) coupling on both pad nets (--critical-net OUTP/OUTN) — unmeasured on this deck; see the 20-finger note below
 drc_reports/pad_pitch_fit_n{20,334}.components.json  klt components ring-continuity reports
 ```
 
@@ -999,7 +1076,9 @@ done
 python3 scripts/pad_pitch_fit_study.py -o gds/pad_pitch_fit_n334_wide_bus.gds \
     --clamp-fingers 334 --bus-width 4.0 --report drc_reports/pad_pitch_fit_n334_wide_bus.fit.json
 
-# Ring continuity, and the lateral-coupling cross-check (see below).
+# Ring continuity, and the lateral-coupling runs: the critical-net
+# extraction requests same-layer coupling on OUTP/OUTN, but on this deck
+# it measures none (see the 20-finger note below).
 for n in 20 334; do
   klt components gds/pad_pitch_fit_n$n.gds --top gf180_tmds_pad_pitch_fit \
       --conductors '[{"name":"m3","layer":[42,0]},{"name":"m4","layer":[46,0]},{"name":"m5","layer":[81,0]}]' \
@@ -1085,20 +1164,34 @@ Two things worth reading off that table rather than skipping:
 
 - **The 20-finger row reproduces §9.3's cell-level 12.185 fF exactly.** The
   same geometry measures the same capacitance placed in a 350 µm ring slot
-  beside the straps as it does standing alone — a useful cross-check of §9.3,
-  and a bounded one. It was checked rather than assumed: re-running with
-  lateral coupling explicitly enabled on both pad nets
+  beside the straps as it does standing alone — agreement between two runs
+  of the same extraction model, and a bounded one. Pad-to-strap *lateral*
+  coupling is **unmeasured** in these runs, not measured zero: re-running
+  with lateral coupling requested on both pad nets
   (`--critical-net OUTP --critical-net OUTN`,
-  `drc_reports/pad_pitch_fit_n{20,334}.parasitics_critical_net.json`) returns
-  `cc_count: 0`, `total_coupling_capacitance_ff: 0.0` and identical per-net
-  figures. The reason is geometric: the Metal5 pad plate and the Metal5
-  supply straps are 2.0 µm apart, far outside the layer's own
-  minimum-spacing lookback that `klt`'s lateral-coupling pass uses, and they
-  nowhere vertically overlap (the unconditional coupling case). So the straps
-  contribute no coupling term *under this extractor's model at this
-  separation* — which is a statement about a 2.0 µm gap and a quasi-static
-  per-net model, not a claim that a physical ring has no pad-to-strap
-  coupling. §6's `klt` coverage limitations apply unchanged.
+  `drc_reports/pad_pitch_fit_n{20,334}.parasitics_critical_net.json`, `klt`
+  0.3.0) returns `cc_count: 0`, `total_coupling_capacitance_ff: 0.0` and
+  identical per-net figures because the `gf180mcu` deck's
+  `PARASITICS.metal_sidewalls` table curates no lateral (same-layer)
+  coupling coefficient for any metal level — the reports' own `warnings[]`
+  record that the pass reports zero for every requested net regardless of
+  geometry, and their `metals_without_coefficient` /
+  `overlap_pairs_without_coefficient` lists are empty, isolating the
+  sidewall table as the one gap. An earlier version of this note explained
+  the zero geometrically — the Metal5 pad plate 2.0 µm from the Metal5
+  straps, outside the lateral pass's minimum-spacing lookback. That
+  explanation is retired (issue #326's operator ruling): the lateral pass
+  never ran a geometric test on this deck, so the gap's size proves
+  nothing. The vertical (crossover) pass, which this deck does support and
+  `klt` computes unconditionally, genuinely found no pad-to-strap term
+  (each pad net's `coupled` list is empty). Whether a physical ring has
+  pad-to-strap lateral coupling is therefore not settled by these
+  artifacts; `design/esd-capacitance-budget.md` §6's coverage limitations
+  record the missing coefficients. Upstream has since curated gf180mcu
+  sidewall coefficients
+  ([klayout-tools#5742](https://github.com/2AMLogic/klayout-tools/issues/5742),
+  closed by [PR #6309](https://github.com/2AMLogic/klayout-tools/pull/6309)),
+  so a re-run on a newer `klt` would measure it.
 - **The wide-bus row closes §9.3's open caveat with a measurement.** §9.3
   said an HBM-sized clamp "would need a somewhat longer/wider Metal1 bus …
   which would add some additional routing capacitance beyond this figure …
@@ -1161,9 +1254,7 @@ layout/lvs/tmds_encoder.pnr_signal_only.v   signal-only view of the committed po
 layout/lvs/tmds_encoder.lvs_request_gate.json  gate-level-verilog LVS request document (issue #190)
 layout/scripts/gen_tmds_encoder_ref.py  reference-netlist generator (+ --negative-control)
 layout/scripts/gen_tmds_encoder_shorted.py  layout-side negative-control GDS generator (issue #146)
-layout/scripts/filter_pnr_utility_cells.py    utility-cell filter -- the `--form verilog` half
-                                         feeds the gate-level recipe below (issue #190); the
-                                         SPICE half stays the optional tool it always was
+layout/scripts/filter_pnr_utility_cells.py    utility-cell filter for the gate-level recipe below (issue #190)
 drc_reports/tmds_encoder.drc.{json,txt}       klt drc reports
 lvs_reports/tmds_encoder.lvs.{json,txt}       klt lvs reports
 lvs_reports/tmds_encoder_negctl.lvs.{json,txt}   reference-side negative-control reports
@@ -1268,7 +1359,7 @@ klt erc layout/gds/tmds_encoder.gds layout/erc-tie-spec.known-gap.json \
 # tmds_encoder writeup for what each verdict means and for the tool-build
 # note (a klt from source at or after e8ca621a; PyPI's 0.5.0 predates the
 # power_connectivity check entirely).
-python3 layout/scripts/filter_pnr_utility_cells.py --form verilog \
+python3 layout/scripts/filter_pnr_utility_cells.py \
   flow/tmds_encoder/netlist/tmds_encoder.pnr.v \
   -o layout/lvs/tmds_encoder.pnr_signal_only.v
 klt lvs layout/lvs/tmds_encoder.lvs_request_gate.json --format json > layout/lvs_reports/tmds_encoder_gate.lvs.json
@@ -1641,8 +1732,8 @@ post-P&R netlist.** The compare's reference is
 `layout/lvs/tmds_encoder.pnr_signal_only.v` — the committed
 `flow/tmds_encoder/netlist/tmds_encoder.pnr.v` minus exactly its 970
 power-only *instance* lines (72 `endcap`, 19 `filltie`, 879 `fill_*`),
-produced by `layout/scripts/filter_pnr_utility_cells.py --form verilog`
-(its own docstring records the guard: any utility-master line that is not
+produced by `layout/scripts/filter_pnr_utility_cells.py` (its own
+docstring records the guard: any utility-master line that is not
 verbatim an empty-connection instantiation aborts the filter rather than
 being dropped — a fill/tap cell carrying a real connection is
 signal-bearing content). Each dropped line connects nothing, so the
@@ -1807,3 +1898,53 @@ detect that short; LVS does. A VDD-to-VSS short control on the layout side was
 not drawn: the `negctl-vdd-tie` spec control stands in for "VDD tap removed or
 mis-tied", and the `_shorted` LVS control keeps proving LVS distinguishes
 connected from disconnected on this reference.
+
+### T1 item 7 prep (issue #371): the extract-only PEX report of the assembly
+
+`layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json` is the
+committed `klt pex --extract-only` report for the post-#210 assembly GDS,
+produced by klt `0.9.3.dev2575+g6bd18bbc8637` (klayout 0.30.12, PDK
+gf180mcuD, deck gf180mcu) against the new simulatable schematic DUT
+`sim/pex/gf180_tmds_pad_ring_assembly.spice` as `--reference-netlist`
+(`--pins IBIAS,INN,INP,OUTN,OUTP,VDD,VSS`). It exits 4 / `status:
+"not_checked"` / `measurement.mode: "extract-only"` with empty `delta` and
+`testbenches`, exactly as extract-only mode defines. `provenance.input.
+content_hash` is `sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2`
+— the same GDS content hash `signoff/manifest.json` already cites for items
+2-4 analog — and `reference_netlist_sha256` is
+`sha256:581c87aebd4293b488912cd3bd3163c332b17916d5aee00933ed3c872885902e`,
+the committed DUT. The extracted `.SUBCKT` header and the DUT's are
+identical, `gf180_tmds_pad_ring_assembly IBIAS INN INP OUTN OUTP VDD VSS` —
+same seven names in the same order (compare directly; extract-only mode
+checks neither the bench instance nor pin order itself).
+
+**Body bias — every device body lands on a biased net.** The report's
+`body_bias` block, verbatim:
+
+```json
+{
+ "status": "biased",
+ "unbiased_device_count": 0,
+ "unbiased_nets": [],
+ "unbiased_pmos_body_nets": []
+}
+```
+
+**`extraction.model`** (verbatim from the report; four fields, quoted
+exactly):
+
+- capacitance: `net-to-ground for every net's own (non-coupled) area/perimeter, plus net-to-net for the vertical-overlap coupling `coupling` describes below -- a coupled net pair gets a direct capacitor between their two hub nodes, not just capacitors to the deck's ground/substrate net`
+- coupling: `vertical overlap (crossover) unconditionally -- where one net's conductor on an adjacent metal level sits directly over another *distinct* net's conductor, that overlap area is charged between the two nets instead of to ground (issue #760) -- plus lateral (same-layer, sidewall) coupling, but only for a net pair naming one of the caller's declared `--critical-net` nets (issue #976): facing-edge length within that layer's own minimum-spacing lookback is charged between the two nets, *additively* (not deducted from either net's substrate fringe term, unlike the vertical case -- a known simplification). Any same-layer pair with neither side named `--critical-net`, and fringe shielding in general, are still not modelled`
+- resistance: `single lumped series resistance per net, distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star`
+- frequency: `quasi-static -- one frequency-independent R and C per net; no skin effect, no distributed transmission-line behavior`
+
+**`model_mismatch`** against the simulation DUT is `kind: "count_only"`
+(`reference_only: []`, `extracted_only: []`): both legs instantiate exactly
+`nfet_03v3` / `diode_nd2ps_06v0` / `diode_pd2nw_06v0` — the `model_set`
+mismatch the LVS reference produced (reference-only `nfet` vs extracted-only
+`nfet_03v3`) is gone — and the remaining difference is instance
+multiplicity only (reference 4/2/2 vs extracted 338/40/40), the expected
+finger/multiplier decomposition of the drawn layout. #371's requests and
+this report are the prep for #230's multi-corner PEX delta; the item-7
+citation itself stays with #230 (`signoff/manifest.json` and
+`signoff/signoff.json` are unchanged by #371).

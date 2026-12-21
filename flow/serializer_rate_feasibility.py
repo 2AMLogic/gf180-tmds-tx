@@ -67,7 +67,7 @@ from flow.synth_tmds_encoder import (  # noqa: E402
     SynthError,
     timing_liberty_path,
 )
-from sim.harness.pdk import Pdk, PdkNotFound, find_pdk  # noqa: E402
+from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 # DR-0012 Decision 1's clk_half rate at each ratified operating point
 # (spec/tmds-tx.md #1/#2 -- 742.5 Mbps/lane and 270 Mbps/lane bit rates,
@@ -226,7 +226,7 @@ def main() -> int:
 
     try:
         pdk = find_pdk()
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(str(exc), file=sys.stderr)
         return 3
 

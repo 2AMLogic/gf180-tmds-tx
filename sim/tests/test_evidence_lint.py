@@ -9,21 +9,21 @@ source harness (required fields, filename/Record-ID agreement, snapshot/
 corner-log presence, Supersedes validation, orphan detection, the
 partial-corner-set-vs-predecessor rule, and the append-only git check). The
 rate-axis-specific checks this repo adds (`_check_operating_point`,
-`parse_corner_id`'s trailing `<rate>` field) are covered separately in
-`test_harness.py`, so `valid_record()` here deliberately stays a DC/op-point
-record (no rate token on its corner logs) to keep this file's scope the
-inherited behaviour, not the adaptation.
+`parse_corner_id`'s trailing `<rate>` field) are unit-tested separately in
+`test_harness.py`, so `valid_record()` here stays a DC/op-point record (no
+rate token on its corner logs): the inherited behaviour is this file's
+default scope, and the record-level cases that need a rate-bearing log (the
+one parse of a log name behind both the grammar check and the rate
+cross-check) pass rate-bearing overrides.
 """
 
 from __future__ import annotations
 
 import contextlib
-import io
+import dataclasses
 import os
 import shutil
-import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,7 +31,9 @@ from unittest import mock
 SIM_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SIM_DIR.parent
 sys.path.insert(0, str(SIM_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _harness_fixtures import init_git_repo, make_temp_dir, run_cli  # noqa: E402
 from harness import evidence_lint  # noqa: E402
 
 RECORD_ID = "20260731-112754-861c7a8"
@@ -107,6 +109,180 @@ def write_experiment(
     return paths
 
 
+def _record_id_of(rel: str) -> str | None:
+    """The record id when ``rel`` is a ``records/<record-id>.md``, else ``None``."""
+    match = evidence_lint.EVIDENCE_PATH_RE.match(rel)
+    if match and match.group("kind") == evidence_lint.RECORDS_DIR:
+        return match.group("rest")[: -len(evidence_lint.RECORD_SUFFIX)]
+    return None
+
+
+def _manifest_path_of(rel: str) -> str | None:
+    """``rel`` when it is a stored-evidence manifest, else ``None``."""
+    return rel if evidence_lint.MANIFEST_PATH_RE.match(rel) else None
+
+
+@contextlib.contextmanager
+def _count_reads(root: Path, key_of):
+    """Tally ``Path.read_text`` calls under ``root`` by the key ``key_of``
+    gives each path (``None``: not counted), whether or not the read succeeds."""
+    root = root.resolve()
+    counts: dict = {}
+    read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args, **kwargs):
+        try:
+            rel = self.resolve().relative_to(root).as_posix()
+        except ValueError:
+            pass
+        else:
+            key = key_of(rel)
+            if key is not None:
+                counts[key] = counts.get(key, 0) + 1
+        return read_text(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "read_text", counting_read_text):
+        yield counts
+
+
+@contextlib.contextmanager
+def count_record_reads(root: Path):
+    """Tally how often the lint reads each ``records/<record-id>.md``.
+
+    Wraps ``Path.read_text`` for the duration of the ``with`` block and
+    yields a ``record-id -> read count`` mapping, complete once the block
+    exits. Only files under ``root`` that the lint itself treats as a record
+    are counted, whether or not the read succeeds.
+    """
+    with _count_reads(root, _record_id_of) as counts:
+        yield counts
+
+
+@contextlib.contextmanager
+def count_manifest_reads(root: Path):
+    """The same tally for each stored-evidence manifest the lint reads.
+
+    Yields a ``manifests/artifacts/<name>.manifest.json -> read count``
+    mapping. Nest it inside ``count_record_reads`` to watch both kinds at
+    once.
+    """
+    with _count_reads(root, _manifest_path_of) as counts:
+        yield counts
+
+
+@contextlib.contextmanager
+def count_record_id_scans():
+    """Tally every text the lint scans for record ids.
+
+    Swaps ``RECORD_ID_IN_TEXT_RE`` in the lint module for a stand-in whose
+    ``findall`` counts the call and answers with the real pattern's, and
+    yields a ``list`` of the scanned values, complete once the block exits.
+    """
+    pattern = evidence_lint.RECORD_ID_IN_TEXT_RE
+    scans: list = []
+
+    class Counting:
+        def findall(self, value: str) -> list:
+            scans.append(value)
+            return pattern.findall(value)
+
+    with mock.patch.object(evidence_lint, "RECORD_ID_IN_TEXT_RE", Counting()):
+        yield scans
+
+
+@contextlib.contextmanager
+def count_rate_suffix_inspections():
+    """Tally how often the lint weighs a corner id's last field as a ``<rate>``.
+
+    Wraps ``evidence_lint._RATE_RE.match`` for the duration of the ``with``
+    block and yields the wrapped ``match``: its ``call_count`` is complete
+    once the block exits.
+    """
+    with mock.patch.object(
+        evidence_lint, "_RATE_RE", wraps=evidence_lint._RATE_RE
+    ) as rate_re:
+        yield rate_re.match
+
+
+@contextlib.contextmanager
+def count_experiment_builds():
+    """Tally how often the lint builds an ``Experiment`` bucket.
+
+    Wraps ``evidence_lint.Experiment`` for the duration of the ``with``
+    block and yields the wrapped class: its ``call_count`` is complete
+    once the block exits.
+    """
+    with mock.patch.object(
+        evidence_lint, "Experiment", wraps=evidence_lint.Experiment
+    ) as experiment:
+        yield experiment
+
+
+@contextlib.contextmanager
+def count_field_builds():
+    """Tally how often the lint builds a ``RecordField``.
+
+    Wraps ``evidence_lint.RecordField`` for the duration of the ``with``
+    block and yields the wrapped class: its ``call_count`` is complete
+    once the block exits.
+    """
+    with mock.patch.object(
+        evidence_lint, "RecordField", wraps=evidence_lint.RecordField
+    ) as record_field:
+        yield record_field
+
+
+@contextlib.contextmanager
+def count_log_suffix_checks(experiment: evidence_lint.Experiment):
+    """Tally how often the lint weighs a committed corner file's basename
+    against the log suffix.
+
+    Swaps every basename in ``experiment.corner_files`` -- the listing
+    ``collect_experiments`` built, sidecars included -- for a stand-in whose
+    ``endswith`` counts the call and answers like the real name, and yields
+    a ``record-id -> [basename]`` mapping with one entry per check, complete
+    once the block exits. The listing is restored on exit.
+    """
+    checks: dict = {}
+    corner_files = experiment.corner_files
+    listing = {record_id: list(names) for record_id, names in corner_files.items()}
+
+    class Counting(str):
+        def __new__(cls, name: str, record_id: str):
+            self = super().__new__(cls, name)
+            self.record_id = record_id
+            return self
+
+        def endswith(self, suffix, *args):
+            checks.setdefault(self.record_id, []).append(str(self))
+            return str.endswith(self, suffix, *args)
+
+    for record_id, names in listing.items():
+        corner_files[record_id] = [Counting(name, record_id) for name in names]
+    try:
+        yield checks
+    finally:
+        corner_files.clear()
+        corner_files.update(listing)
+
+
+@contextlib.contextmanager
+def count_git_calls():
+    """Tally every git invocation the lint makes.
+
+    Wraps ``evidence_lint._git`` for the duration of the ``with`` block and
+    yields the wrapped function: its ``call_args_list`` is complete once the
+    block exits.
+    """
+    with mock.patch.object(evidence_lint, "_git", wraps=evidence_lint._git) as git:
+        yield git
+
+
+def git_argv(git) -> list:
+    """The argv of each call the wrapped ``git`` recorded, without ``root``."""
+    return [call.args[1:] for call in git.call_args_list]
+
+
 class CornerIdGrammarTests(unittest.TestCase):
     def test_every_corner_id_in_the_committed_corpus_parses(self):
         for corner_id in CORPUS_CORNER_IDS:
@@ -178,16 +354,68 @@ class FieldParsingTests(unittest.TestCase):
         )
         self.assertEqual(list(fields), ["Result"])
 
+    def test_a_field_value_is_its_stripped_lines_joined_without_blanks(self):
+        """A field's value is its inline text and each indented continuation
+        line, stripped and joined with newlines: a bare header's empty inline
+        text and a blank line inside the block are both dropped, and a
+        top-level line ends the block."""
+        text = "\n".join([
+            "- **Links**:  ",
+            "  - Raw logs: `sim/x/corners/<id>/`  ",
+            "",
+            "    deeper",
+            "## Environment",
+        ])
+        fields, _ = evidence_lint.parse_fields(text)
+        links = fields["Links"]
+        self.assertEqual(
+            (links.name, links.line, links.value),
+            ("Links", 1, "- Raw logs: `sim/x/corners/<id>/`\ndeeper"),
+        )
+
+    def test_a_field_carries_its_name_line_and_value_only(self):
+        """The raw inline text and continuation lines stay in the parser: a
+        returned field is its name, its header line and the value assembled
+        from them, nothing else."""
+        self.assertEqual(
+            [f.name for f in dataclasses.fields(evidence_lint.RecordField)],
+            ["name", "line", "value"],
+        )
+
+    def test_a_repeated_field_keeps_the_first_occurrence_value_and_line(self):
+        """A repeat brings its own continuation lines, and none of them
+        reach the first occurrence: it keeps its value and line, a field
+        after the repeat is read on its own, and the repeat is reported."""
+        text = "\n".join([
+            "- **Record ID**: first",
+            "- **Claim**: first claim",
+            "  - first continuation",
+            "- **Claim**: second claim",
+            "  - second continuation",
+            "## Result",
+            "  - not a continuation",
+            "- **Links**: see logs",
+        ])
+        fields, duplicates = evidence_lint.parse_fields(text)
+        self.assertEqual(duplicates, ["Claim"])
+        self.assertEqual(list(fields), ["Record ID", "Claim", "Links"])
+        self.assertEqual(
+            (fields["Claim"].name, fields["Claim"].line, fields["Claim"].value),
+            ("Claim", 2, "first claim\n- first continuation"),
+        )
+        self.assertEqual((fields["Links"].line, fields["Links"].value), (8, "see logs"))
+
 
 class RecordCheckTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.addCleanup(self.tmp.cleanup)
+        self.root = make_temp_dir(self)
 
-    def check(self, paths) -> list:
+    def check(self, paths, root: Path | None = None) -> list:
         experiments = evidence_lint.collect_experiments(paths)
-        return [str(p) for p in evidence_lint.check_experiments(self.root, experiments)]
+        problems = evidence_lint.check_experiments(
+            self.root if root is None else root, experiments
+        )
+        return [str(p) for p in problems]
 
     def test_a_well_formed_record_passes(self):
         paths = write_experiment(self.root)
@@ -196,12 +424,9 @@ class RecordCheckTests(unittest.TestCase):
     def test_every_required_field_is_enforced(self):
         for name in evidence_lint.REQUIRED_FIELDS:
             with self.subTest(field=name):
-                root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+                root = make_temp_dir(self)
                 paths = write_experiment(root, text=valid_record(**{name: None}))
-                experiments = evidence_lint.collect_experiments(paths)
-                problems = [
-                    str(p) for p in evidence_lint.check_experiments(root, experiments)
-                ]
+                problems = self.check(paths, root)
                 self.assertTrue(
                     any(f"missing required field **{name}**" in p for p in problems),
                     problems,
@@ -217,6 +442,42 @@ class RecordCheckTests(unittest.TestCase):
         paths = write_experiment(self.root, text=valid_record(**{"Record ID": OLDER_ID}))
         problems = self.check(paths)
         self.assertTrue(any("but the filename says" in p for p in problems), problems)
+
+    def test_a_repeated_field_is_reported_and_lends_nothing_to_the_first(self):
+        """A repeated field brings its own indented continuation, and none of
+        it reaches the first occurrence: the checks read the first value --
+        a repeat naming another record is not a Record-ID mismatch -- and the
+        repeat is reported, once, as a duplicate."""
+        paths = write_experiment(
+            self.root,
+            text=valid_record().replace(
+                f"- **Record ID**: {RECORD_ID}\n",
+                f"- **Record ID**: {RECORD_ID}\n"
+                f"- **Record ID**: {OLDER_ID}\n"
+                "  - the repeat's own continuation\n",
+            ),
+        )
+        self.assertEqual(self.check(paths), [
+            f"sim/output-voltage-tc/records/{RECORD_ID}.md: "
+            "field **Record ID** appears more than once"
+        ])
+
+    def test_a_repeat_does_not_fill_an_empty_first_occurrence(self):
+        """An empty first occurrence stays empty, and is reported at its own
+        line, however much text a repeat of the field carries."""
+        paths = write_experiment(
+            self.root,
+            text=valid_record(Claim="").replace(
+                "- **Claim**:\n",
+                "- **Claim**:\n- **Claim**: the repeat, not empty\n  - continuation\n",
+            ),
+        )
+        self.assertEqual(self.check(paths), [
+            f"sim/output-voltage-tc/records/{RECORD_ID}.md: "
+            "field **Claim** appears more than once",
+            f"sim/output-voltage-tc/records/{RECORD_ID}.md: "
+            "required field **Claim** is empty (line 4)",
+        ])
 
     def test_a_malformed_filename_is_reported(self):
         paths = write_experiment(self.root, record_id="not-a-record-id")
@@ -239,6 +500,36 @@ class RecordCheckTests(unittest.TestCase):
         self.assertTrue(any("does not parse" in p for p in problems), problems)
         self.assertTrue(any("run2" in p for p in problems), problems)
 
+    def test_a_malformed_rate_bearing_log_lends_no_rate(self):
+        """A log name that fails the grammar is reported for that alone: its
+        trailing rate is not collected, so a record holding that name and a
+        DC log is not also held to declare an Operating point."""
+        paths = write_experiment(
+            self.root, logs=("tt_27c_nominal_742p5mbps.log", "tt_27c_3.30v.log")
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("tt_27c_nominal_742p5mbps.log", problems[0])
+        self.assertIn("supply field 'nominal'", problems[0])
+
+    def test_committed_log_rates_are_cross_checked_against_the_operating_point(self):
+        paths = write_experiment(
+            self.root,
+            text=valid_record(
+                **{
+                    "Operating point": "742.5 Mbps/lane (target (720p60))",
+                    "Transient settings": "tstep=2e-12s tstop=2e-08s",
+                }
+            ),
+            logs=("tt_27c_3.30v_742p5mbps.log", "ss_-40c_2.97v_270mbps.log"),
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            "declares [742.5] Mbps/lane but corner logs carry rate(s) [270.0, 742.5]",
+            problems[0],
+        )
+
     def test_supersedes_must_name_an_existing_record(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes=OLDER_ID))
         problems = self.check(paths)
@@ -252,10 +543,9 @@ class RecordCheckTests(unittest.TestCase):
     def test_supersedes_none_forms_are_accepted(self):
         for value in ("(none)", "(none -- first record for this claim)", "N/A", "none"):
             with self.subTest(value=value):
-                root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+                root = make_temp_dir(self)
                 paths = write_experiment(root, text=valid_record(Supersedes=value))
-                experiments = evidence_lint.collect_experiments(paths)
-                self.assertEqual(evidence_lint.check_experiments(root, experiments), [])
+                self.assertEqual(self.check(paths, root), [])
 
     def test_supersedes_prose_with_no_record_id_is_rejected(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes="the earlier run"))
@@ -293,6 +583,46 @@ class RecordCheckTests(unittest.TestCase):
             problems,
         )
 
+    def test_a_mixed_supersedes_list_is_scanned_once(self):
+        """A head whose **Supersedes** names itself, a missing record and two
+        real predecessors has that value scanned for record ids once per
+        lint pass: the head scan, the reference checks and the log-count
+        comparison share the one parse. Every reference still gets its
+        diagnostic, and the head scan and the log count both act on the
+        *first* valid predecessor."""
+        base_id = "20260730-000000-0000000"
+        missing_id = "20260730-120000-0000000"
+        second_id = "20260801-120000-abc1234"
+
+        def logs(count: int) -> tuple:
+            return tuple(f"pt{i}_27c_3.30v.log" for i in range(count))
+
+        paths = write_experiment(self.root, record_id=base_id, logs=logs(12))
+        paths += write_experiment(
+            self.root,
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=base_id),
+            logs=logs(8),
+        )
+        paths += write_experiment(self.root, record_id=second_id, logs=logs(2))
+        supersedes = f"{RECORD_ID} {missing_id} {OLDER_ID} {second_id}"
+        paths += write_experiment(
+            self.root, text=valid_record(Supersedes=supersedes), logs=logs(4)
+        )
+        with count_record_id_scans() as scans:
+            problems = self.check(paths)
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn("**Supersedes** points at this record itself", problems[0])
+        self.assertIn(
+            f"**Supersedes** names {missing_id}, which has no record", problems[1]
+        )
+        self.assertIn(
+            f"holds 4 log(s), fewer than its Supersedes predecessor "
+            f"{OLDER_ID} (8 log(s))",
+            problems[2],
+        )
+        self.assertEqual(scans, [base_id, supersedes])
+
     def test_a_head_record_with_at_least_as_many_logs_as_its_predecessor_passes(self):
         predecessor_logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
         paths = write_experiment(self.root, record_id=OLDER_ID, logs=predecessor_logs)
@@ -327,6 +657,195 @@ class RecordCheckTests(unittest.TestCase):
             any("fewer than its Supersedes predecessor" in p for p in problems), problems
         )
 
+    def test_each_records_markdown_is_read_once_per_lint_pass(self):
+        """The supersession scan, the per-record checks and the predecessor
+        log lookup share one parse: no record file is read twice."""
+        oldest_id = "20260731-000000-0000000"
+        newest_id = "20260801-120000-abc1234"
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=oldest_id, logs=logs)
+        paths += write_experiment(
+            self.root,
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=oldest_id),
+            logs=logs,
+        )
+        paths += write_experiment(
+            self.root,
+            record_id=newest_id,
+            text=valid_record(newest_id, Supersedes=OLDER_ID),
+            logs=logs,
+        )
+        with count_record_reads(self.root) as reads:
+            self.assertEqual(self.check(paths), [])
+        self.assertEqual(reads, {oldest_id: 1, OLDER_ID: 1, newest_id: 1})
+
+    def test_repeated_corner_ids_share_parses_across_records(self):
+        bad_id = "TT_27c_3.30v_742p5mbps"
+        reason = evidence_lint.parse_corner_id(bad_id)
+        logs = (
+            "tt_27c_3.30v.log",
+            "ss_-40c_2.97v.log",
+            "tt_27c_3.30v_742p5mbps.log",
+            "ss_-40c_2.97v_270mbps.log",
+            f"{bad_id}.log",
+        )
+        fields = {
+            "Operating point": "270 Mbps/lane, 742.5 Mbps/lane",
+            "Transient settings": "tstep=2e-12s tstop=2e-08s",
+        }
+        paths = []
+        for record_id in (RECORD_ID, OLDER_ID):
+            paths += write_experiment(
+                self.root,
+                record_id=record_id,
+                text=valid_record(record_id, **fields),
+                logs=logs,
+            )
+        evidence_lint._parse_corner_id.cache_clear()
+        with count_rate_suffix_inspections() as suffix_rule:
+            problems = self.check(paths)
+        self.assertEqual(problems, [
+            f"sim/output-voltage-tc/corners/{record_id}/{bad_id}.log: {reason}"
+            for record_id in (OLDER_ID, RECORD_ID)
+        ])
+        self.assertEqual(suffix_rule.call_count, 3)
+
+    def test_each_experiment_is_built_once_per_lint_pass(self):
+        """Every evidence path under one ``sim/<slug>/`` lands in the one
+        ``Experiment`` built when that slug first appears: the bucket is
+        not built and discarded again for each path that follows it."""
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=RECORD_ID, logs=logs)
+        paths += write_experiment(self.root, record_id=OLDER_ID, logs=logs, slug="leakage")
+        with count_experiment_builds() as build:
+            self.assertEqual(self.check(paths), [])
+        self.assertEqual(build.call_count, 2)
+
+    def test_each_retained_field_is_built_once_per_lint_pass(self):
+        """Every field a record keeps is built once, its value assembled with
+        it: the required-field, Record ID, Supersedes and Links checks read
+        that value without building it again, and a repeated field -- kept
+        for its first occurrence only -- adds no build."""
+        paths = write_experiment(self.root, record_id=OLDER_ID)
+        paths += write_experiment(
+            self.root,
+            text=valid_record(Supersedes=OLDER_ID).replace(
+                f"- **Record ID**: {RECORD_ID}\n",
+                f"- **Record ID**: {RECORD_ID}\n- **Record ID**: {OLDER_ID}\n  - repeat\n",
+            ),
+        )
+        with count_field_builds() as build:
+            self.assertEqual(
+                self.check(paths),
+                [f"sim/output-voltage-tc/records/{RECORD_ID}.md: "
+                 "field **Record ID** appears more than once"],
+            )
+        self.assertEqual(build.call_count, 2 * len(evidence_lint.REQUIRED_FIELDS))
+
+    def test_each_committed_corner_file_is_classified_once_per_lint_pass(self):
+        """A record's own corner-id and rate checks and the log-count
+        comparison that reads it as a predecessor share one classification
+        of its committed corner files: each basename is weighed against the
+        log suffix once per lint pass, not once per consumer. The listing
+        stays whole for the diagnostics that read it: a sidecar is left out
+        of both log counts, and a directory holding nothing else is still
+        reported."""
+        sidecar = "summary.json"
+        sidecar_id = "20260801-120000-abc1234"
+        predecessor_logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(
+            self.root, record_id=OLDER_ID, logs=predecessor_logs + (sidecar,)
+        )
+        paths += write_experiment(
+            self.root,
+            text=valid_record(Supersedes=OLDER_ID),
+            logs=predecessor_logs[:4] + (sidecar,),
+        )
+        paths += write_experiment(self.root, record_id=sidecar_id, logs=(sidecar,))
+        experiments = evidence_lint.collect_experiments(paths)
+        with count_log_suffix_checks(experiments["output-voltage-tc"]) as checks:
+            problems = [
+                str(p) for p in evidence_lint.check_experiments(self.root, experiments)
+            ]
+        self.assertEqual(
+            checks,
+            {
+                OLDER_ID: sorted(predecessor_logs + (sidecar,)),
+                RECORD_ID: sorted(predecessor_logs[:4] + (sidecar,)),
+                sidecar_id: [sidecar],
+            },
+        )
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn(
+            f"holds 4 log(s), fewer than its Supersedes predecessor {OLDER_ID} (12 log(s))",
+            problems[0],
+        )
+        self.assertIn(f"corners/{sidecar_id}/ holds no <corner-id>.log file", problems[1])
+
+    def test_an_unreadable_record_keeps_its_diagnostic_and_names_nothing(self):
+        """A record that cannot be read is reported once, where the per-record
+        checks emit it, and nothing else is learned from it: the record it
+        would have superseded stays a head, and a head that supersedes it is
+        held against no logs, as none are committed under it."""
+        oldest_id = "20260731-000000-0000000"
+        newest_id = "20260801-120000-abc1234"
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=oldest_id, logs=logs)
+        paths += write_experiment(
+            self.root,
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=oldest_id),
+            logs=logs[:4],
+        )
+        paths += write_experiment(
+            self.root, text=valid_record(RECORD_ID, Supersedes=OLDER_ID), logs=()
+        )
+        paths += write_experiment(
+            self.root,
+            record_id=newest_id,
+            text=valid_record(newest_id, Supersedes=RECORD_ID),
+            logs=logs[:2],
+        )
+        (self.root / "sim/output-voltage-tc/records" / f"{RECORD_ID}.md").write_bytes(
+            b"\xff\xfe not utf-8"
+        )
+        with count_record_reads(self.root) as reads:
+            problems = self.check(paths)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("holds 4 log(s), fewer than its Supersedes predecessor", problems[0])
+        self.assertTrue(
+            problems[1].startswith(f"sim/output-voltage-tc/records/{RECORD_ID}.md: unreadable: "),
+            problems,
+        )
+        self.assertEqual(reads, {oldest_id: 1, OLDER_ID: 1, RECORD_ID: 1, newest_id: 1})
+
+    def test_an_unreadable_predecessor_still_contributes_its_committed_logs(self):
+        """A predecessor's committed logs are counted from its directory,
+        whatever became of its Markdown: a head that supersedes a record
+        whose Markdown does not read is held against the logs committed
+        under it, and the unreadable record still reports nothing else."""
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
+        paths = write_experiment(self.root, record_id=OLDER_ID, logs=logs)
+        paths += write_experiment(
+            self.root, text=valid_record(Supersedes=OLDER_ID), logs=logs[:4]
+        )
+        (self.root / "sim/output-voltage-tc/records" / f"{OLDER_ID}.md").write_bytes(
+            b"\xff\xfe not utf-8"
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(
+            problems[0].startswith(
+                f"sim/output-voltage-tc/records/{OLDER_ID}.md: unreadable: "
+            ),
+            problems,
+        )
+        self.assertIn(
+            f"holds 4 log(s), fewer than its Supersedes predecessor {OLDER_ID} (12 log(s))",
+            problems[1],
+        )
+
     def test_non_evidence_paths_are_ignored(self):
         paths = write_experiment(self.root)
         paths += ["sim/harness/report.py", "sim/README.md", "README.md"]
@@ -338,26 +857,11 @@ class AppendOnlyTests(unittest.TestCase):
     """The half of the checker that git, not the filesystem, can answer."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.addCleanup(self.tmp.cleanup)
-        self.git("init", "--quiet")
-        self.git("config", "user.email", "test@example.invalid")
-        self.git("config", "user.name", "test")
+        self.root, self.git = init_git_repo(self)
         write_experiment(self.root)
         self.git("add", "-A")
         self.git("commit", "--quiet", "-m", "seed evidence")
         self.base = self.git("rev-parse", "HEAD").stdout.strip()
-
-    def git(self, *args: str):
-        return subprocess.run(
-            ("git", *args),
-            cwd=str(self.root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=True,
-        )
 
     def check(self):
         problems, skipped = evidence_lint.check_append_only(self.root, self.base)
@@ -410,17 +914,131 @@ class AppendOnlyTests(unittest.TestCase):
         (harness / "report.py").write_text("# v2\n")
         self.assertEqual(self.check(), [])
 
-    def test_an_unresolvable_base_ref_skips_rather_than_failing(self):
-        problems, skipped = evidence_lint.check_append_only(self.root, "origin/nope")
+    def test_a_comparable_checkout_runs_only_merge_base_and_diff(self):
+        with count_git_calls() as git:
+            self.assertEqual(self.check(), [])
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", f"{self.base}^{{commit}}", "HEAD^{commit}"),
+                (
+                    "diff",
+                    "--name-status",
+                    "--no-renames",
+                    "--diff-filter=MD",
+                    self.base,
+                    "--",
+                    "sim",
+                    evidence_lint.MANIFEST_DIR,
+                ),
+            ],
+        )
+
+    def test_the_diff_compares_the_merge_base_to_the_working_tree(self):
+        branch = self.git("symbolic-ref", "--short", "HEAD").stdout.strip()
+        self.git("checkout", "--quiet", "-b", "ahead")
+        record = self.root / "sim/output-voltage-tc/records" / f"{RECORD_ID}.md"
+        record.write_text(record.read_text() + "\n- **Note**: landed on the base\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "edit a record on the base")
+        tip = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("checkout", "--quiet", branch)
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(self.root, "ahead")
+        self.assertEqual((problems, skipped), ([], None))
+        self.assertIn(self.base, git_argv(git)[1])
+        self.assertNotIn(tip, git_argv(git)[1])
+
+    def test_a_missing_git_skips_before_any_probe_runs(self):
+        with mock.patch.object(evidence_lint, "_git", return_value=None) as git:
+            problems, skipped = evidence_lint.check_append_only(self.root, self.base)
+        self.assertEqual((problems, skipped), ([], "git is not available"))
+        self.assertEqual(git.call_count, 1)
+
+    def test_an_unborn_head_is_reported_before_the_base_ref_is_probed(self):
+        self.git("checkout", "--quiet", "--orphan", "unborn")
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(
+                self.root, "origin/nope"
+            )
+        self.assertEqual(
+            (problems, skipped), ([], "no commits to compare (unborn HEAD)")
+        )
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", "origin/nope^{commit}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+                ("rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+            ],
+        )
+
+    def test_a_non_commit_base_ref_skips_rather_than_failing(self):
+        tree = f"{self.base}^{{tree}}"
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(self.root, tree)
         self.assertEqual(problems, [])
-        self.assertIsNotNone(skipped)
+        self.assertIn(f"{tree} does not resolve here", skipped)
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", f"{tree}^{{commit}}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+                ("rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+                ("rev-parse", "--verify", "--quiet", f"{tree}^{{commit}}"),
+            ],
+        )
+
+    def test_unrelated_histories_skip_after_every_probe_passes(self):
+        orphan = self.git(
+            "commit-tree", "-m", "unrelated", "HEAD^{tree}"
+        ).stdout.strip()
+        self.git("update-ref", "refs/heads/unrelated", orphan)
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(self.root, "unrelated")
+        self.assertEqual(
+            (problems, skipped), ([], "no merge base between HEAD and unrelated")
+        )
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", "unrelated^{commit}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+                ("rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+                ("rev-parse", "--verify", "--quiet", "unrelated^{commit}"),
+            ],
+        )
+
+    def test_an_unresolvable_base_ref_skips_rather_than_failing(self):
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(
+                self.root, "origin/nope"
+            )
+        self.assertEqual(problems, [])
+        self.assertIn("origin/nope does not resolve here", skipped)
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", "origin/nope^{commit}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+                ("rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+                ("rev-parse", "--verify", "--quiet", "origin/nope^{commit}"),
+            ],
+        )
 
     def test_a_directory_outside_git_skips(self):
-        outside = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, outside, True)
-        problems, skipped = evidence_lint.check_append_only(outside, "origin/main")
+        outside = make_temp_dir(self)
+        with count_git_calls() as git:
+            problems, skipped = evidence_lint.check_append_only(outside, "origin/main")
         self.assertEqual(problems, [])
         self.assertIn("not a git checkout", skipped)
+        self.assertEqual(
+            git_argv(git),
+            [
+                ("merge-base", "--", "origin/main^{commit}", "HEAD^{commit}"),
+                ("rev-parse", "--is-inside-work-tree"),
+            ],
+        )
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
@@ -435,26 +1053,11 @@ class MergeGroupBaseTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.addCleanup(self.tmp.cleanup)
-        self.git("init", "--quiet")
-        self.git("config", "user.email", "test@example.invalid")
-        self.git("config", "user.name", "test")
+        self.root, self.git = init_git_repo(self)
         write_experiment(self.root)
         self.git("add", "-A")
         self.git("commit", "--quiet", "-m", "seed evidence")
         self.base = self.git("rev-parse", "HEAD").stdout.strip()
-
-    def git(self, *args: str):
-        return subprocess.run(
-            ("git", *args),
-            cwd=str(self.root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=True,
-        )
 
     @staticmethod
     def merge_group_env(base_sha: str) -> dict:
@@ -466,11 +1069,7 @@ class MergeGroupBaseTests(unittest.TestCase):
         }
 
     def run_cli(self, environ: dict, *argv: str) -> tuple:
-        buffer = io.StringIO()
-        with mock.patch.dict(os.environ, environ):
-            with contextlib.redirect_stdout(buffer):
-                code = evidence_lint.main(list(argv))
-        return code, buffer.getvalue()
+        return run_cli(evidence_lint.main, argv, environ)
 
     def test_default_base_ref_returns_the_plumbed_sha(self):
         with mock.patch.dict(os.environ, self.merge_group_env("abc123")):
@@ -534,11 +1133,7 @@ class CliTests(unittest.TestCase):
         # corpus). The merge-group contract itself is MergeGroupBaseTests'
         # subject, with the environment it needs supplied explicitly.
         neutral = {"GITHUB_EVENT_NAME": "", "MERGE_GROUP_BASE_SHA": ""}
-        buffer = io.StringIO()
-        with mock.patch.dict(os.environ, neutral):
-            with contextlib.redirect_stdout(buffer):
-                code = evidence_lint.main(list(argv))
-        return code, buffer.getvalue()
+        return run_cli(evidence_lint.main, argv, neutral)
 
     def test_the_committed_corpus_passes_end_to_end(self):
         """The acceptance bar from issue #8: zero failures on the real tree."""
@@ -547,9 +1142,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("sim/smoke-cml-pair/records/", out)
 
     def test_a_broken_tree_exits_non_zero(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = make_temp_dir(self)
         write_experiment(root, text=valid_record(Result=""), logs=("oops.log",))
         code, out = self.run_cli("--root", str(root), "--quiet")
         self.assertEqual(code, 1)
@@ -557,9 +1150,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("does not parse", out)
 
     def test_require_append_only_turns_a_skip_into_a_failure(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = make_temp_dir(self)
         write_experiment(root)
         code, out = self.run_cli("--root", str(root), "--quiet")
         self.assertEqual(code, 0, out)

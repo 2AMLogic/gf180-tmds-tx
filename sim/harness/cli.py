@@ -27,7 +27,7 @@ from . import (
     testbench as tb_mod,
 )
 from . import batch as batch_mod
-from .pdk import PdkNotFound, find_pdk
+from .pdk import PdkConfigError, PdkNotFound, find_pdk
 from .runner import NgspiceMissing
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -40,19 +40,11 @@ EXIT_SIM_ERROR = 2
 EXIT_ENVIRONMENT = 3
 
 
-def _has_manifest(candidate: Path) -> bool:
-    if candidate.is_file() and candidate.name == tb_mod.MANIFEST_NAME:
-        return True
-    if (candidate / tb_mod.MANIFEST_NAME).is_file():
-        return True
-    return (candidate / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME).is_file()
-
-
 def _resolve_tb_path(argument: str) -> Path:
-    """Accept an experiment slug, an experiment dir, or a testbench dir."""
+    """Return the first matching candidate for the loader to resolve."""
     candidates = [Path(argument), SIM_DIR / argument]
     for candidate in candidates:
-        if _has_manifest(candidate):
+        if tb_mod.locate_manifest(candidate, prefer_nested=False) is not None:
             return candidate
     raise FileNotFoundError(
         f"no experiment {argument!r}; tried: "
@@ -146,6 +138,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the klt sim request for every point and submit nothing "
         "(requires --backend batch)",
     )
+    parser.add_argument(
+        "--stage-models",
+        action="store_true",
+        help="set options.stage_model_inputs on every request so the fleet "
+        "runs this client's own model closure (models.lib plus its "
+        ".include/.lib tree) instead of the fleet image's PDK; requires "
+        "--backend batch",
+    )
     parser.add_argument("-j", "--jobs", type=int, default=0, help="parallel ngspice runs")
     parser.add_argument(
         "--timeout",
@@ -230,7 +230,7 @@ def cmd_check_env() -> int:
         print(f"PDK     : OK   {pdk.variant} ({pdk.path}, open_pdks {pdk.version}, via {pdk.source})")
         print(f"  models: {pdk.model_lib}")
         print(f"  xschem: {pdk.xschem_dir}")
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(f"PDK     : MISSING\n{exc}")
         status = EXIT_ENVIRONMENT
     return status
@@ -240,7 +240,7 @@ def cmd_print_env() -> int:
     """Emit shell exports so xschem/ngspice see the same PDK the harness picked."""
     try:
         pdk = find_pdk()
-    except PdkNotFound as exc:
+    except (PdkConfigError, PdkNotFound) as exc:
         print(f"# gf180mcu PDK not found\n# {exc.args[0].splitlines()[0]}", file=sys.stderr)
         return EXIT_ENVIRONMENT
     library_path = ":".join(
@@ -263,55 +263,66 @@ def run(args: argparse.Namespace) -> int:
     if args.dry_run and args.backend != "batch":
         print("error: --dry-run is only meaningful with --backend batch", file=sys.stderr)
         return EXIT_ENVIRONMENT
+    if args.stage_models and args.backend != "batch":
+        print("error: --stage-models is only meaningful with --backend batch", file=sys.stderr)
+        return EXIT_ENVIRONMENT
     batch = args.backend == "batch"
     try:
         pdk = find_pdk()
         # The batch runner reports its own ngspice version; none runs here.
         ngspice = "pending (batch runner)" if batch else runner.ngspice_version()
-    except (PdkNotFound, NgspiceMissing) as exc:
+    except (PdkConfigError, PdkNotFound, NgspiceMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
 
-    corner_names = args.corners or ([args.corner_set] if args.corner_set else list(tb.corners))
-    corner_list = corners_mod.resolve_corners(corner_names)
-    temperatures = args.temps if args.temps is not None else list(tb.temperatures_c)
-    nominal = args.supply if args.supply is not None else tb.nominal_supply_v
-    tolerance = args.supply_tol if args.supply_tol is not None else tb.supply_tolerance
-    supplies = corners_mod.supply_points(nominal, tolerance)
-    rates = args.rates if args.rates is not None else (list(tb.rates_mbps) or None)
-    points = corners_mod.build_grid(corner_list, temperatures, supplies, rates)
-
-    # sim/README.md: an evidence record must cover the full mandated PVT (and,
-    # for a transient bench, rate) matrix unless it states why a subset was
-    # used. Refuse to record a thin run without that justification rather
-    # than quietly banking weak evidence.
-    conformance = report.matrix_conformance(tb, points)
-    subset_reason = args.subset_reason or tb.subset_reason
-    if not args.no_write and not args.dry_run and not conformance["full"] and not subset_reason:
-        print(
-            "error: this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - "
-            + "\n  - ".join(conformance["missing"])
-            + "\nRecord it with --subset-reason '<why>', or re-run the full matrix,"
-            "\nor use --no-write if this is just a debugging run.",
-            file=sys.stderr,
-        )
-        return EXIT_ENVIRONMENT
+    grid = corners_mod.resolve_grid(
+        tb,
+        corners=args.corners,
+        corner_set=args.corner_set,
+        temperatures_c=args.temps,
+        nominal_supply_v=args.supply,
+        supply_tolerance=args.supply_tol,
+        rates_mbps=args.rates,
+    )
+    points = list(grid.points)
 
     if args.dry_run:
         try:
-            print(batch_mod.dry_run_text(tb, pdk, points, args.timeout), end="")
+            print(
+                batch_mod.dry_run_text(
+                    tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models
+                ),
+                end="",
+            )
         except batch_mod.BatchError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
         print(f"# {len(points)} request(s); nothing submitted", file=sys.stderr)
         return EXIT_OK
 
-    # Raw logs are stored through the artifact broker, never committed. Fail
-    # before simulating if that is impossible (no option commits bytes).
+    subset_reason = args.subset_reason or tb.subset_reason
+    conformance = None
     if not args.no_write:
+        # sim/README.md: an evidence record must cover the full mandated PVT
+        # (and, for a transient bench, rate) matrix unless it states why a
+        # subset was used. Refuse to record a thin run without that
+        # justification rather than quietly banking weak evidence.
+        conformance = report.matrix_conformance(tb, points)
+        if not conformance["full"] and not subset_reason:
+            print(
+                "error: this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - "
+                + "\n  - ".join(conformance["missing"])
+                + "\nRecord it with --subset-reason '<why>', or re-run the full matrix,"
+                "\nor use --no-write if this is just a debugging run.",
+                file=sys.stderr,
+            )
+            return EXIT_ENVIRONMENT
+
+        # Raw logs are stored through the artifact broker, never committed.
+        # Fail before simulating if that is impossible (no option commits
+        # bytes).
         try:
-            evidence_store.preflight()
-            evidence_store.require_ignored_stage(evidence_store.STAGE_ROOT, REPO_ROOT)
+            evidence_store.preflight(REPO_ROOT)
         except evidence_store.EvidenceStoreError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
@@ -326,8 +337,10 @@ def run(args: argparse.Namespace) -> int:
     # Sample git state *before* the run: the record must describe the tree
     # the netlist was generated from. (Raw per-corner logs are staged under
     # the git-ignored scratch root and stored via the artifact broker, so
-    # the run itself never dirties the tracked tree.)
-    git = report.git_provenance(REPO_ROOT)
+    # the run itself never dirties the tracked tree.) A ``--no-write`` run
+    # builds no record, so it takes only the commit identity its record id
+    # and work directory need, and skips the working-tree scan.
+    git = report.git_identity(REPO_ROOT) if args.no_write else report.git_provenance(REPO_ROOT)
     record_id = report.allocate_record_id(REPO_ROOT, records_dir, started, git=git)
     workdir = WORK_DIR / tb.experiment / record_id
     log_dir = None if args.no_write else evidence_store.stage_dir(tb.experiment, record_id)
@@ -341,13 +354,8 @@ def run(args: argparse.Namespace) -> int:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
             print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
-        print(f"corners   : {', '.join(c.name for c in corner_list)}")
-        print(f"temps (C) : {', '.join(report._fmt(t) for t in temperatures)}")
-        print(f"supply (V): {', '.join(report._fmt(v) for v in supplies)} "
-              f"(nominal {report._fmt(nominal)} +/-{tolerance * 100:g}%)")
-        if rates:
-            print(f"rate (Mbps/lane): {', '.join(report._fmt(r) for r in rates)}")
-        print(f"points    : {len(points)}  (jobs={jobs})")
+        for line in report.console_grid_lines(grid, jobs):
+            print(line)
         print(f"record id : {record_id}")
         print()
 
@@ -358,18 +366,10 @@ def run(args: argparse.Namespace) -> int:
         completed += 1
         if args.quiet:
             return
-        flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
-        detail = ""
-        if result.status == "ok":
-            detail = "  ".join(
-                f"{name}={report._fmt(result.measurements[name])}" for name in tb.measure
-                if name in result.measurements
-            )
-        else:
-            detail = result.message
-        print(f"[{completed:>3}/{len(points)}] {flag} {result.point.corner_id:<32} {detail}")
+        print(report.console_progress_row(result, completed, len(points), list(tb.measure)))
 
     wall_start = time.monotonic()
+    stage_kw = {"stage_model_inputs": args.stage_models} if batch else {}
     try:
         grid_runner = batch_mod.run_grid if batch else runner.run_grid
         results = grid_runner(
@@ -381,6 +381,7 @@ def run(args: argparse.Namespace) -> int:
             timeout_s=args.timeout,
             on_result=progress,
             log_dir=log_dir,
+            **stage_kw,
         )
     except NgspiceMissing as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -389,46 +390,56 @@ def run(args: argparse.Namespace) -> int:
         # Never fall back to a local run: report and stop.
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_SIM_ERROR
-    if batch:
-        ngspice = batch_mod.engine_summary(results)
     wall = time.monotonic() - wall_start
 
-    record = report.build_record(
-        tb=tb,
-        pdk=pdk,
-        points=points,
-        results=results,
-        ngspice=ngspice,
-        repo_root=REPO_ROOT,
-        record_id=record_id,
-        started_utc=started.isoformat(timespec="seconds"),
-        wall_seconds=wall,
-        claim=args.claim,
-        supersedes=args.supersedes,
-        statistical_convention=args.statistical_convention,
-        subset_reason=subset_reason,
-        git=git,
-        backend=args.backend,
-    )
+    if args.no_write:
+        verdict = report.evaluate_results(tb, results, expected_points=len(results))
+    else:
+        if batch:
+            ngspice = batch_mod.engine_summary(results)
+        inputs = report.capture_inputs(tb)
+        # Every netlist was composed from one read of the DUT, but ngspice
+        # and klt opened the file by path to simulate. A DUT that changed in
+        # between was simulated under bytes no netlist cites, so the record
+        # would describe a run that never happened (issue #710).
+        drift = report.dut_digest_drift(results, inputs)
+        if drift:
+            cited = ", ".join(sorted({r.dut_sha256 or "<none>" for r in drift}))
+            print(
+                f"error: the DUT netlist {tb.dut_path} changed during the run: the "
+                f"generated netlists of {len(drift)} of {len(results)} points cite "
+                f"sha256 {cited}, not the file's current digest; nothing recorded "
+                "-- re-run against a stable DUT",
+                file=sys.stderr,
+            )
+            return EXIT_ENVIRONMENT
+        record = report.build_record(
+            tb=tb,
+            points=points,
+            results=results,
+            env=report.environment(pdk, ngspice, REPO_ROOT, git),
+            record_id=record_id,
+            started_utc=started.isoformat(timespec="seconds"),
+            wall_seconds=wall,
+            claim=args.claim,
+            supersedes=args.supersedes,
+            statistical_convention=args.statistical_convention,
+            subset_reason=subset_reason,
+            backend=args.backend,
+            conformance=conformance,
+            testbench_provenance=tb.provenance(inputs=inputs),
+        )
+        verdict = {
+            "n_ok": record["grid"]["points_ok"],
+            "summary": record["summary"],
+            "failures": record["checks"]["failures"],
+            "status": record["status"],
+        }
 
     print()
-    print(f"summary ({record['grid']['points_ok']}/{len(points)} points ok, {wall:.1f}s):")
-    header = f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
-    print(header)
-    for name, stats in record["summary"].items():
-        if not stats.get("n"):
-            print(f"  {name:<16}{'no data':>16}")
-            continue
-        print(
-            f"  {name:<16}{report._fmt(stats['min']):>16}{report._fmt(stats['max']):>16}"
-            f"{report._fmt(stats['mean']):>16}{report._fmt(stats['spread_pct']):>12}"
-        )
-
-    for failure in record["checks"]["failures"]:
-        print(
-            f"  CHECK FAIL {failure['measurement']} {failure['kind']}={report._fmt(failure['limit'])} "
-            f"got {report._fmt(failure['value'])} at {failure['at']}"
-        )
+    print(f"summary ({verdict['n_ok']}/{len(points)} points ok, {wall:.1f}s):")
+    for line in report.console_summary_lines(verdict["summary"], verdict["failures"]):
+        print(line)
 
     if not args.no_write:
         try:
@@ -438,7 +449,7 @@ def run(args: argparse.Namespace) -> int:
         except evidence_store.EvidenceStoreError as exc:
             print(f"error: evidence not recorded: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
-        snapshot = report.write_netlist_snapshot(tb, experiment_dir, record_id)
+        snapshot = report.write_netlist_snapshot(tb, experiment_dir, record_id, inputs=inputs)
         record_path = report.write_record(record, experiment_dir)
         print()
         print(f"record    : {record_path}")
@@ -449,11 +460,11 @@ def run(args: argparse.Namespace) -> int:
         print()
         print("evidence  : not recorded (--no-write)")
     print(f"work dir  : {workdir}")
-    print(f"status    : {record['status'].upper()}")
+    print(f"status    : {verdict['status'].upper()}")
 
-    if record["status"] == "error":
+    if verdict["status"] == "error":
         return EXIT_SIM_ERROR
-    if record["status"] == "fail":
+    if verdict["status"] == "fail":
         return EXIT_CHECK_FAILED
     return EXIT_OK
 

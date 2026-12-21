@@ -24,6 +24,12 @@ git. One manifest per simulation run:
   instead.
 - **Checking against the store**: `klt artifact verify <manifest>` (needs the
   broker, so CI does not run it).
+- **Spot campaigns**: a record produced by `sim/run_spot_campaign.py` (the
+  grid ran as one `repo-script` job on the Spot batch fleet) stores its logs
+  the same way and additionally commits a public-safe job envelope,
+  `sim/<bench>/records/<record-id>.job.json`, beside the record. It names the
+  job, image and commit, never a storage location (`sim/README.md`, "Spot
+  campaigns").
 
 Records minted before this layout keep their committed logs under
 `sim/*/corners/`; history is untouched.

@@ -138,6 +138,32 @@ campaign is reproducible; a single-unit run (one corner, `n=1`) may use
 older locally-run record, so a migrated run mints a new record that states
 its seeding.
 
+## Staging the client's model inputs (`--stage-models`)
+
+By default a batch request names only the PDK variant and the model library
+path, and the worker resolves them against the fleet image's PDK tree. When
+that is not the tree the client validated against, `klt sim` offers
+`options.stage_model_inputs` (klt `docs/cli/sim.md`, "Staging the request's
+model inputs"): the submitter's `models.lib` and its full `.include`/`.lib`
+closure ship with the job, so the fleet executes the client's own models.
+
+`run_corners.py --backend batch --stage-models` sets it on every per-point
+request; `sim/cml-driver-mismatch/run_mc.py --stage-models` sets it on the
+fleet Monte Carlo and reference requests (a local single-unit request never
+stages — it already runs this host's own models). Default off: without the
+flag the built requests and the `--dry-run` output are unchanged, and both
+`build_request` and `build_mc_request` omit the option entirely.
+
+The batch record then carries the *worker's* staging report, not just the
+request's intent: `environment.models_staged` (and a per-point
+`models_staged`) is `True`/`False` per what the receipt's
+`environment.remote.worker_environment.pdk.models_staged` states, rendered as a "Model inputs"
+line (staged / image models / unknown when the receipt omits the field or
+the worker environment is unavailable; "mixed" if the reports disagree, in
+which case the record lists each point's state beside its corner and job id). This is deliberately separate
+from the record's local PDK provenance: one describes what the client used
+to build the request, the other what the worker actually executed.
+
 ## The bit-rate axis
 
 `spec/tmds-tx.md` §1 defines two operating points this repo's transient
@@ -230,10 +256,9 @@ the node table, the third keeps the solver progress trace:
 | anything else naming `noinit` | The testbench is wording the directive itself: its entry is emitted verbatim and the harness does not add a second one. |
 | `"reftrace=1"` | **Keep** ngspice's ` Reference value :` transient solver progress trace (issue #317). Consumed by the harness, never emitted — there is no ngspice directive for it, so `runner.run_point` (local backend) and `report.write_device_corner_log` drop these lines from the log at write time (`runner.filter_progress_trace`, the one shared filter) unless this entry is present. Everything else in the log survives byte for byte. Whitespace- and case-insensitive. |
 
-Both netlist-assembly paths — `runner.compose_deck` (local) and
-`batch.compose_body` (batch) — render this block from one shared
-`runner._option_lines`, so a deck and a `klt sim` body can never drift apart
-on what they ask ngspice for.
+Local and batch grids prepare the option lines and the trace setting once
+per testbench run. Standalone decks and batch bodies use the same option
+rules. A batch dry run prints request JSON and skips body preparation.
 
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
@@ -242,6 +267,14 @@ line this experiment substantiates. `--claim` overrides it per run.
 nothing but subcircuit definitions, `.include`d ahead of the testbench —
 useful once a schematic-level or post-layout-extracted netlist exists to
 swap in via `--dut`. No testbench in this repo uses it yet.
+
+Every generated deck and batch body carries a `* provenance:` comment naming
+the DUT's class and sha256 above the include. A local or batch grid reads and
+hashes the DUT once per run and stamps that one digest on every point; a
+standalone deck, body or point reads it itself. The simulators still open the
+included file by path, so the harness compares that stamp with a fresh capture
+of the DUT. On a mismatch, the corner CLI refuses to write a record and a Spot
+campaign refuses to write `results.json` (issue #710).
 
 `subset_reason` (optional) pre-declares why this experiment's grid is a
 deliberate subset of the mandated matrix — for a testbench that sweeps an
@@ -325,8 +358,14 @@ converge · `3` environment problem (no ngspice, no PDK, bad manifest,
 unjustified PVT subset).
 
 Generated decks land in `sim/.work/<experiment-slug>/<record-id>/` and are
-git-ignored, so a failing corner can be reproduced by hand with
-`ngspice -b sim/.work/<slug>/<record-id>/<corner-id>.spice`.
+git-ignored. That directory also holds the grid's `.spiceinit` — the PDK
+startup file the runner writes there before any point launches (issue #415;
+`harness.pdk.GF180_NGSPICE_INIT`, the same lines the batch/PEX requests ship
+as `options.ngspice_init`). ngspice applies a working-directory `.spiceinit`
+before it opens the deck, so a failing corner is reproduced by hand by
+running from that directory, with the startup file in place:
+
+    cd sim/.work/<slug>/<record-id> && ngspice -b <corner-id>.spice
 
 ## sim/smoke-cml-pair
 
@@ -350,3 +389,17 @@ or a `klt` lacking `artifact put`, it exits 3 before simulating; a broker
 failure after the grid exits 3 with the staged bytes kept and no manifest or
 record written. `--no-write` debugging runs touch neither the store nor the
 evidence tree. Layout and rules: `manifests/artifacts/README.md`.
+
+## Spot campaigns (`sim/run_spot_campaign.py`)
+
+The third way to execute a grid, for a bench whose full default matrix is
+evidence: `run` is the entry point of one `repo-script` job on the Spot batch
+fleet (it refuses to start unless the runner's `RS_SYNTHETIC_HEAD=1` is set),
+and `record` runs on the submitting worker after the shard is collected into
+`sim/.work/` — it stores the collected logs through `evidence_store.store_run`
+and writes the manifest, the record, the snapshot and a public-safe job
+envelope (`records/<record-id>.job.json`). The grid, the testbench and the
+source commit are re-derived and checked against the run before anything is
+stored; a record's provenance is the submitted commit, never the job tree's
+synthetic HEAD. Commands, the submit recipe and the envelope's field list:
+`sim/README.md`, "Spot campaigns". Unit tests: `sim/tests/test_spot_campaign.py`.

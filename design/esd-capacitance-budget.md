@@ -556,6 +556,22 @@ travel with it, not be left to the reader:
   that is actually drawn; it cannot answer the §4b realistic-bond-pad
   question directly, which is why that number is analytic instead (and
   explicitly marked as such).
+- **The `gf180mcu` deck curates no lateral (same-layer, sidewall) coupling
+  coefficient for any metal level** — its `PARASITICS.metal_sidewalls`
+  table is empty, so `klt extract --critical-net` reports zero lateral
+  coupling for every requested net regardless of geometry, as the run's own
+  `warnings[]` state
+  ([2AMLogic/klayout-tools#5742](https://github.com/2AMLogic/klayout-tools/issues/5742),
+  closed by [PR #6309](https://github.com/2AMLogic/klayout-tools/pull/6309),
+  which curates the coefficients for later `klt` runs). The committed
+  pad-pitch critical-net reports
+  (`layout/drc_reports/pad_pitch_fit_n{20,334}.parasitics_critical_net.json`,
+  produced by `klt` 0.3.0) therefore do **not** measure pad-to-strap
+  lateral coupling: their `cc_count: 0` /
+  `total_coupling_capacitance_ff: 0.0` is an artifact of the missing
+  coefficients, not a measurement of zero. §10.3 reading 1's 20-finger
+  agreement with §9.3 is accordingly agreement within the same extraction
+  model, not a lateral-coupling cross-check.
 - **No PDK/tool source in this repository's reach characterizes ESD
   failure current density, breakdown voltage, or snapback/trigger
   behavior for any device family** (§2a) — every number in §2 is either a
@@ -720,6 +736,28 @@ not "is this the final integrated pad".
   same convention `gf180_tmds_pad_min_shorted`/`cml_driver_core_shorted`
   already established.
 
+**Re-signed-off (issue #420, 2026-11-24)** — the GDS pair was regenerated
+(one stale `PAD` label restored to match the generator's output; polygons
+XOR-clean) and every report cited above re-run, so the hash pins track the
+current files. Extraction, both LVS verdicts, and the 12.185218 fF `PAD`-net
+capacitance below reproduce exactly; the `PAD` net's lumped resistance
+moved 10.38 → 10.36 Ω (engine-version rounding, klayout 0.30.10 → 0.30.13).
+The DRC `clean` verdict above does **not** reproduce: every deck now
+available reports 17 violations (13× `comp.tap_distance.psub.mv.1`, 4×
+`via{1..4}.width.1`), identically on the pre-regeneration GDS — deck
+coverage gained after signoff, not a geometry change. Full account in
+`layout/README.md`'s pad_v2 regeneration episode; the geometry findings are
+tracked in #422 and do not affect this section's capacitance numbers.
+
+**Re-signed-off (issue #422, 2026-11-24)** — the #422 geometry redraw
+(via cuts back to the deck-fixed 0.26 µm square, substrate taps
+distributed along the finger row) restored the DRC `clean` verdict above
+under both the installed and the CI-pinned deck, and re-measured the
+`PAD`-net parasitic capacitance at the same **12.185218 fF** (0.00 %
+delta; the redraw's only parasitic movement is on the `VSS` rail itself,
+not a term of this budget). Full account in `layout/README.md`'s pad_v2
+redraw episode.
+
 ### 9.3. Real pad-plate + interconnect parasitic capacitance
 
 `klt extract --parasitics` against the actual assembled
@@ -731,10 +769,14 @@ stack — i.e. real interconnect, not an idealized zero-length wire):
 $ klt extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_v2.gds --format json
 ...
 "nets": [
-  {"net": "PAD", "resistance_ohm": 10.38, "capacitance_ff": 12.185218},
+  {"net": "PAD", "resistance_ohm": 10.36, "capacitance_ff": 12.185218},
   {"net": "VSS", "resistance_ohm": 0.09,  "capacitance_ff": 0.109321}
 ]
 ```
+
+(Values per the #420 re-run, 2026-11-24 — klayout 0.30.13. The original
+signoff run, klayout 0.30.10, reported the identical capacitances and
+`PAD` resistance 10.38 Ω; only that rounding moved.)
 
 **`PAD`-net parasitic capacitance: 12.185 fF** — byte-identical against
 `--pdk gf180mcuD` (`layout/drc_reports/gf180_tmds_pad_v2.parasitics.json`),
@@ -830,9 +872,13 @@ survive the corrected arithmetic or the new measurement.
 ### 9.6. Acceptance criteria and #65 item 5
 
 - **Redesigned pad/ESD structure achieves ≤2 pF at a realistic pad size,
-  measured the same way**: yes — Sec.9.2's `gf180_tmds_pad_v2` (DRC-clean,
-  LVS-matched, real 25×25 µm pad, DR-0011's diode clamp, real substrate
-  tap) plus Sec.9.4's PVT-swept SPICE sizing sweep total 0.225–0.652 pF
+  measured the same way**: yes — Sec.9.2's `gf180_tmds_pad_v2` (DRC-clean at its
+  original `klt` 0.2.0 signoff — a 2026-11-24 deck-drift re-run reported 17
+  violations on the unchanged pre-redraw geometry, see Sec.9.2 and #422;
+  resolved by the #422 redraw (2026-11-24), which restored DRC `clean` — 0
+  violations on the redrawn geometry under the current deck, per Sec.9.2's
+  re-signoff; LVS-matched, real 25×25 µm pad, DR-0011's diode clamp, real
+  substrate tap) plus Sec.9.4's PVT-swept SPICE sizing sweep total 0.225–0.652 pF
   across the full HBM-sizing window (Sec.9.5), reproducing Sec.1–5's own
   split methodology (real-tool pad/interconnect measurement +
   PVT-swept SPICE clamp sweep, summed) rather than inventing a new one.
@@ -1002,20 +1048,28 @@ Three readings worth stating rather than leaving implicit:
 
 1. **The 20-finger row reproduces §9.3's 12.185 fF exactly.** The same
    geometry measures the same pad-node capacitance in a 350 µm ring slot
-   beside the straps as it does standing alone. That agreement was checked,
-   not assumed: re-running with `klt`'s lateral (same-layer, sidewall)
-   coupling pass explicitly enabled on both pad nets
-   (`--critical-net OUTP --critical-net OUTN`, committed as
-   `layout/drc_reports/pad_pitch_fit_n{20,334}.parasitics_critical_net.json`)
-   returns `cc_count: 0`, `total_coupling_capacitance_ff: 0.0`, and per-net
-   figures identical to the table above. The reason is geometric — the Metal5
-   pad plate sits 2.0 µm from the Metal5 supply straps, well outside the
-   layer's own minimum-spacing lookback that pass uses, and the two nowhere
-   vertically overlap (the coupling case `klt` computes unconditionally). So
-   the straps contribute no coupling term *under this extractor's
-   quasi-static per-net model at this separation*; that is not a claim that a
-   physical ring has no pad-to-strap coupling. §6's coverage limitations apply
-   unchanged, and a fuller field solve would only add to these numbers.
+   beside the straps as it does standing alone — agreement between two runs
+   of the same extraction model, not an independent one. The critical-net
+   re-run (`--critical-net OUTP --critical-net OUTN`, committed as
+   `layout/drc_reports/pad_pitch_fit_n{20,334}.parasitics_critical_net.json`,
+   `klt` 0.3.0) returns `cc_count: 0`,
+   `total_coupling_capacitance_ff: 0.0`, and per-net figures identical to
+   the table above — but that zero is **unmeasured**, not a measured
+   absence: the `gf180mcu` deck curates no lateral (same-layer, sidewall)
+   coupling coefficient for any metal level, so the pass reports zero for
+   every requested net regardless of geometry, as those reports' own
+   `warnings[]` record (§6). An earlier version of this reading explained
+   the zero geometrically — the Metal5 pad plate 2.0 µm from the Metal5
+   supply straps, outside the lateral pass's minimum-spacing lookback;
+   that explanation is retired (issue #326's operator ruling), since the
+   pass never ran a geometric test on this deck. Vertical (crossover)
+   coupling, which the deck does support and `klt` computes
+   unconditionally, genuinely contributed nothing here. Whether a physical
+   ring has pad-to-strap lateral coupling is therefore not settled by
+   these runs; §6's coverage limitations record the missing coefficients,
+   and a fuller field solve — or a re-run on a deck carrying the sidewall
+   coefficients upstream added in klayout-tools PR #6309 — would only add
+   to these numbers.
 2. **§9.3's wider-gather-bus caveat is now a number, not a caveat.** An 8.3×
    wider (4.0 µm) Metal1 gather bus at the top of the window costs **+100.6 fF**
    of pad-node capacitance and buys an **8.1× lower** gather-bus resistance

@@ -1,0 +1,2458 @@
+#!/usr/bin/env python3
+"""Unit tests for the Spot campaign (``sim/harness/spot_campaign.py``).
+
+No PDK, ngspice, klt or broker required: the grid is a stub that writes the
+logs ``runner.run_grid`` would, a fake ``klt`` stands in for
+``klt artifact put``, and the collected shard, the staged job folder and the
+completion record are fixtures shaped like what ``repo-script-submit.py``
+hands back.
+
+    python3 -m unittest discover -s sim/tests -v
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import patch
+
+SIM_DIR = Path(__file__).resolve().parents[1]
+REPO_SIM_DIR = SIM_DIR
+sys.path.insert(0, str(SIM_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _harness_fixtures import (  # noqa: E402
+    fake_pdk,
+    init_git_repo,
+    install_fake_klt,
+    load_testbench,
+    make_point,
+    make_temp_dir,
+    run_cli,
+)
+from harness import (  # noqa: E402
+    HARNESS_VERSION,
+    batch as batch_mod,
+    cli as cli_mod,
+    corners as corners_mod,
+    evidence_lint,
+    evidence_store,
+    pdk as pdk_mod,
+    report,
+    runner,
+    spot_campaign,
+    testbench as tb_mod,
+)
+from harness.pdk import Pdk  # noqa: E402
+from harness.runner import PointResult  # noqa: E402
+from harness.runner import run_grid as real_run_grid  # noqa: E402
+
+EXPERIMENT = "bench"
+GROUP = "rs-20261207T000000Z-abc12345"
+JOB = f"{GROUP}-s00"
+TARBALL_SHA = "ab12" * 16
+RUNNER_SHA = "cd34" * 16
+IMAGE_ID = "ami-0123456789abcdef0"
+PIN_DIGEST = "sha256:" + "5678" * 16
+OUT_REL = spot_campaign.default_out(EXPERIMENT)
+
+MANIFEST = {
+    "name": "bench",
+    "netlist": "frag.spice",
+    "corners": ["tt", "ff", "ss"],
+    "analyses": ["op"],
+    "measure": {"vout": "v(out)"},
+    "checks": {"vout": {"min": 0, "max": 2}},
+}
+GRID = [
+    f"{corner}_{temp:g}c_{vdd:.2f}v"
+    for corner in ("tt", "ff", "ss")
+    for temp in (-40.0, 27.0, 125.0)
+    for vdd in (2.97, 3.3, 3.63)
+]
+
+
+def run_quietly(main_fn, argv, env=None) -> tuple[int, str]:
+    """``run_cli`` with stderr captured too: a refusal under test prints to it."""
+    out = io.StringIO()
+    with contextlib.redirect_stderr(out):
+        code, stdout = run_cli(main_fn, argv, env)
+    return code, stdout + out.getvalue()
+
+
+def write_testbench(root: Path, slug: str, manifest: dict) -> None:
+    directory = root / "sim" / slug / "testbench"
+    directory.mkdir(parents=True)
+    (directory / "frag.spice").write_text("* fragment\nV1 in 0 DC 1\n")
+    (directory / "tb.json").write_text(json.dumps(manifest))
+
+
+def write_pdk_tree(root: Path, *variants: str) -> Path:
+    """A fake PDK install: one variant directory per name under ``root``,
+    each holding the model file the resolver probes for."""
+    for variant in variants:
+        models = root / variant / "libs.tech" / "ngspice"
+        models.mkdir(parents=True)
+        (models / "sm141064.ngspice").write_text(f"* {variant} models\n")
+    return root
+
+
+def write_config(path: Path, body) -> Path:
+    """Write one PDK config file: a mapping as JSON, or raw text as is."""
+    path.write_text(body if isinstance(body, str) else json.dumps(body))
+    return path
+
+
+@contextlib.contextmanager
+def counted_reads(path: Path):
+    """Count the ``read_text`` calls made on ``path`` inside the block."""
+    seen = []
+    read_text = Path.read_text
+
+    def spy(self, *args, **kwargs):
+        if self == path:
+            seen.append(self)
+        return read_text(self, *args, **kwargs)
+
+    with patch.object(Path, "read_text", spy):
+        yield seen
+
+
+class CampaignCase(unittest.TestCase):
+    """A throwaway repo with one three-corner bench, a stub grid and a fake klt."""
+
+    def setUp(self):
+        self.env_backup = dict(os.environ)
+        self.addCleanup(self._restore_env)
+        self.root, self.git = init_git_repo(self)
+        (self.root / ".gitignore").write_text("*.log\nsim/.work/\n")
+        (self.root / "sim").mkdir()
+        (self.root / "sim" / "pdk.json").write_text(
+            json.dumps({"variant": "gf180mcuD", "search_roots": []})
+        )
+        write_testbench(self.root, EXPERIMENT, MANIFEST)
+        self.image_manifest = self.root / "eda-batch-image.json"
+        self.image_manifest.write_text(
+            json.dumps(
+                {
+                    "pin_digest": PIN_DIGEST,
+                    "built_at": "2026-12-01T00:00:00Z",
+                    "tools": {"ngspice": "47", "klt": "0.10.0", "xschem": "3.4.7"},
+                    "pdk": {"root_default": "/opt/pdk", "gf180mcu_open_pdks": "f6eeac7d"},
+                }
+            )
+        )
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "seed")
+        self.head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.branch = self.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        self.stage = self.write_stage()
+
+        self.grid_calls = 0
+        self.fail_points: set[str] = set()
+        self.out_of_spec: set[str] = set()
+        self.pinned_calls: list = []
+        self._swap(
+            spot_campaign,
+            REPO_ROOT=self.root,
+            SIM_DIR=self.root / "sim",
+            IMAGE_MANIFEST=self.image_manifest,
+            find_pinned_pdk=self._fake_pinned_pdk,
+        )
+        self._swap(
+            runner,
+            ngspice_version=lambda: "ngspice-47-test",
+            run_grid=self._fake_run_grid,
+        )
+        self._swap(evidence_store, STAGE_ROOT=self.root / "sim" / ".work" / ".stage")
+
+        install_fake_klt(self, self.root / "bin")
+        os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self.env_backup)
+
+    def _swap(self, obj, **attrs):
+        saved = {name: getattr(obj, name) for name in attrs}
+        self.addCleanup(lambda: [setattr(obj, k, v) for k, v in saved.items()])
+        for name, value in attrs.items():
+            setattr(obj, name, value)
+
+    def _fake_pinned_pdk(self, sim_dir=None):
+        """The Spot pin, as the fixture repo's ``pdk.json`` states it."""
+        self.pinned_calls.append(sim_dir)
+        return Pdk(
+            path=self.root / "fake-pdk",
+            variant=json.loads((self.root / "sim" / "pdk.json").read_text())["variant"],
+            source="test fixture",
+        )
+
+    def _fake_find_pdk(self, variant=None):
+        return Pdk(
+            path=self.root / "fake-pdk",
+            variant=variant or "gf180mcuD",
+            source="test fixture",
+        )
+
+    def _fake_run_grid(self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None):
+        self.grid_calls += 1
+        dut_sha256 = tb.dut_sha256
+        results = []
+        for point in points:
+            log = (log_dir or workdir) / f"{point.corner_id}.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            deck = f"{point.corner_id}.spice"
+            if point.corner_id in self.fail_points:
+                log.write_text(f"* {tb.name} @ {point.corner_id}\nError: fixture failure\n")
+                result = PointResult(
+                    point=point,
+                    status="failed",
+                    missing=list(tb.measure),
+                    deck=deck,
+                    log=log.name,
+                    message="Error: fixture failure",
+                    dut_sha256=dut_sha256,
+                )
+            else:
+                value = 3.0 if point.corner_id in self.out_of_spec else 1.0
+                log.write_text(f"* {tb.name} @ {point.corner_id}\nm_vout = {value:e}\n")
+                result = PointResult(
+                    point=point,
+                    status="ok",
+                    measurements={name: value for name in tb.measure},
+                    seconds=0.01,
+                    deck=deck,
+                    log=log.name,
+                    dut_sha256=dut_sha256,
+                )
+            results.append(result)
+            if on_result is not None:
+                on_result(result)
+        return results
+
+    def runner_env(self) -> dict:
+        return {
+            spot_campaign.ENV_RUNNER_MARKER: "1",
+            spot_campaign.ENV_COMMIT: self.head,
+            spot_campaign.ENV_SRC_SHA256: TARBALL_SHA,
+            spot_campaign.ENV_SOURCE_COMMIT: self.head,
+        }
+
+    def run_campaign(self, env: dict | None = None, *extra: str) -> tuple[int, str]:
+        """``run`` with both streams captured; returns ``(exit code, output)``."""
+        return run_quietly(
+            spot_campaign.main,
+            ["run", EXPERIMENT, *extra],
+            self.runner_env() if env is None else env,
+        )
+
+    def results(self) -> dict:
+        return json.loads((self.root / OUT_REL / spot_campaign.RESULTS_NAME).read_text())
+
+    def collected(self, exit_code: int = 0) -> Path:
+        """Materialise what ``repo-script-submit.py`` collects for one shard."""
+        state = "done" if exit_code == 0 else "failed"
+        collected = self.root / "collected" / "s00"
+        shutil.copytree(self.root / OUT_REL, collected / "files" / OUT_REL)
+        (collected / "run.json").write_text(
+            json.dumps(
+                {
+                    "kind": "repo-script",
+                    "repo": "o/r",
+                    "commit": self.head,
+                    "script": spot_campaign.ENTRY_POINT,
+                    "shard": "s00",
+                    "exit_code": exit_code,
+                    "requirements_exit_code": 0,
+                    "started_at": "2026-12-07T00:00:00Z",
+                    "wall_seconds": 42,
+                    "instance_type": "m6i.4xlarge",
+                    "image_id": IMAGE_ID,
+                    "retry_count": 0,
+                    "input_sha256": {"source_tarball": TARBALL_SHA, "runner": RUNNER_SHA},
+                    "outputs": {"found": [OUT_REL], "missing": []},
+                }
+            )
+        )
+        (collected / "status.json").write_text(
+            json.dumps(
+                {
+                    "job_id": JOB,
+                    "state": state,
+                    "instance_id": "i-0fffffffffffffffff",
+                    "instance_type": "m6i.4xlarge",
+                    "availability_zone": "us-east-1a",
+                    "ami_id": IMAGE_ID,
+                    "lifecycle": "spot",
+                    "spot": True,
+                    "physical_cores": "8",
+                    "vcpus": "16",
+                    "exit_code": str(exit_code),
+                    "cpu_busy_fraction": "0.12",
+                    "started_at": "2026-12-07T00:00:00Z",
+                    "updated_at": "2026-12-07T00:05:00Z",
+                    "elapsed_seconds": 300,
+                }
+            )
+        )
+        (collected.parent / "group.json").write_text(
+            json.dumps(
+                {
+                    "group": GROUP,
+                    "shards": [
+                        {
+                            "job": JOB,
+                            "state": state,
+                            "ok": exit_code == 0,
+                            "retry_count": 0,
+                            "failure_reason": None,
+                            "found_outputs": [OUT_REL],
+                            "exit_code": exit_code,
+                            "wall_seconds": 42,
+                            "instance_type": "m6i.4xlarge",
+                            "image_id": IMAGE_ID,
+                            "missing_outputs": [],
+                        }
+                    ],
+                }
+            )
+        )
+        return collected
+
+    def write_stage(self) -> Path:
+        """The shard's staged job folder, as ``repo-script-submit.py --dry-run``
+        exports it (``job.json`` and ``inputs/spec.json``)."""
+        stage = self.root / "stage" / JOB
+        (stage / "inputs").mkdir(parents=True, exist_ok=True)
+        (stage / "job.json").write_text(
+            json.dumps(
+                {
+                    "tool": "repo-script",
+                    "image_profile": "sim",
+                    "cmd": f'RS_SRC_SHA256={TARBALL_SHA} bash "$EDA_INPUT_DIR/repo-script-run.sh"',
+                    "timeout_seconds": 1200,
+                    "capacity": "spot",
+                    "repo_script": {
+                        "group": GROUP,
+                        "shard": "s00",
+                        "script": spot_campaign.ENTRY_POINT,
+                        "commit": self.head,
+                        "source_sha256": TARBALL_SHA,
+                    },
+                    "repo": "o/r",
+                    "issue": 254,
+                }
+            )
+        )
+        (stage / "inputs" / "spec.json").write_text(
+            json.dumps(
+                {
+                    "script": spot_campaign.ENTRY_POINT,
+                    "args": ["run", EXPERIMENT],
+                    "outputs": [OUT_REL],
+                    "requirements": "",
+                    "pip": [],
+                    "commit": self.head,
+                    "repo": "o/r",
+                    "shard": "s00",
+                }
+            )
+        )
+        return stage
+
+    def write_start_record(self) -> Path:
+        """The launch record the batch fleet's launcher writes for the job."""
+        path = self.root / "ledger" / "start-20261207T000000Z.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "job": JOB,
+                    "event": "start",
+                    "emitted_at": "2026-12-07T00:00:00Z",
+                    "instance_type": "m6i.4xlarge",
+                    "capacity": "spot",
+                    "spot": True,
+                    "instances": 1,
+                }
+            )
+        )
+        return path
+
+    def write_ledger_record(self) -> Path:
+        """The completion record the batch fleet's reconcile writes later."""
+        path = self.root / "ledger" / "end-20261207T000500Z.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "job": JOB,
+                    "event": "end",
+                    "instance": "i-0fffffffffffffffff",
+                    "image": IMAGE_ID,
+                    "ended_at": "2026-12-07T00:05:00Z",
+                    "emitted_at": "2026-12-07T00:05:30Z",
+                    "capacity": "spot",
+                    "wall_clock_sec": 301,
+                    "estimated_cost_usd": 0.0452,
+                    "outcome": "pass",
+                    "exit_code": 0,
+                    "instance_type": "m6i.4xlarge",
+                    "cpu_busy_fraction": 0.12,
+                    "spot": True,
+                }
+            )
+        )
+        return path
+
+    def record(self, collected: Path, *extra: str) -> tuple[int, str]:
+        """``record`` with both streams captured; returns ``(exit code, output)``."""
+        argv = [
+            "record",
+            EXPERIMENT,
+            "--collected",
+            str(collected),
+            "--stage",
+            str(self.stage),
+            *extra,
+        ]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = spot_campaign.main(argv)
+        return code, out.getvalue()
+
+    def record_id(self) -> str:
+        records = sorted((self.root / "sim" / EXPERIMENT / "records").glob("*.md"))
+        self.assertEqual(len(records), 1, records)
+        return records[0].stem
+
+    def assert_nothing_written(self):
+        self.assertFalse((self.root / "manifests").exists())
+        for kind in ("records", "netlist-snapshots", "corners"):
+            self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
+        self.assertFalse(evidence_store.stage_dir(EXPERIMENT, "none").parent.exists())
+
+    def lint_evidence(self) -> list:
+        self.git("add", "-A")
+        paths, _ = evidence_lint.list_evidence_paths(self.root)
+        return evidence_lint.check_experiments(
+            self.root, evidence_lint.collect_experiments(paths)
+        )
+
+
+class RunTests(CampaignCase):
+    def test_run_refuses_outside_a_repo_script_job(self):
+        code, _ = self.run_campaign({spot_campaign.ENV_RUNNER_MARKER: ""})
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / OUT_REL).exists())
+
+    def test_run_writes_one_log_and_the_results_of_the_whole_matrix(self):
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        payload = self.results()
+        self.assertEqual(payload["schema_version"], spot_campaign.SCHEMA_VERSION)
+        self.assertEqual(payload["kind"], spot_campaign.PAYLOAD_KIND)
+        self.assertEqual(self.pinned_calls, [self.root / "sim"])
+        self.assertEqual([p["corner_id"] for p in payload["points"]], GRID)
+        self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
+        self.assertTrue(all(r["status"] == "ok" for r in payload["results"]))
+        self.assertEqual(payload["ngspice"], "ngspice-47-test")
+        self.assertEqual(
+            payload["pdk"],
+            {
+                "path": str(self.root / "fake-pdk"),
+                "variant": "gf180mcuD",
+                "open_pdks_version": "unknown",
+                "discovered_via": "test fixture",
+            },
+        )
+        for key, value in report.runtime_metadata().items():
+            self.assertEqual(payload[key], value, key)
+        self.assertEqual(payload["runner"][spot_campaign.ENV_SOURCE_COMMIT], self.head)
+        self.assertEqual(payload["runner"][spot_campaign.ENV_SRC_SHA256], TARBALL_SHA)
+        self.assertEqual(payload["image"]["pin_digest"], PIN_DIGEST)
+        self.assertEqual(payload["image"]["tools"]["ngspice"], "47")
+        logs = sorted((self.root / OUT_REL / "logs").glob("*.log"))
+        self.assertEqual([log.name for log in logs], sorted(f"{c}.log" for c in GRID))
+        self.assertTrue(all(log.stat().st_size > 0 for log in logs))
+
+    def test_run_refuses_a_subset_matrix(self):
+        write_testbench(self.root, "thin", {**MANIFEST, "name": "thin", "temperatures_c": [27]})
+        code, _ = run_quietly(spot_campaign.main, ["run", "thin"], self.runner_env())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertEqual(self.grid_calls, 0)
+
+    def test_run_refuses_to_write_a_receipt_if_the_dut_changes(self):
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        (bench / "tb.json").write_text(json.dumps({**MANIFEST, "dut": "dut.spice"}))
+        dut = bench / "dut.spice"
+        original = b".subckt dut\n* original\n.ends\n"
+        edited = original.replace(b"original", b"edited")
+        dut.write_bytes(original)
+
+        def run_then_restore_dut(*args, **kwargs):
+            dut.write_bytes(edited)
+            simulated = CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+            try:
+                with patch.object(runner.subprocess, "run", return_value=simulated):
+                    return real_run_grid(*args, **kwargs)
+            finally:
+                dut.write_bytes(original)
+
+        with patch.object(runner, "run_grid", side_effect=run_then_restore_dut):
+            code, out = self.run_campaign(None, "-j", "2")
+
+        workdir = self.root / "sim" / ".work" / EXPERIMENT / spot_campaign.SCRATCH_DIRNAME
+        decks = sorted(workdir.glob("*.spice"))
+        self.assertEqual(len(decks), len(GRID))
+        edited_digest = hashlib.sha256(edited).hexdigest()
+        self.assertTrue(all(edited_digest in deck.read_text() for deck in decks))
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("DUT netlist", out)
+        self.assertIn("changed during the run", out)
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
+    def test_run_exits_nonzero_and_keeps_the_results_when_a_point_fails(self):
+        self.fail_points = {GRID[-1]}
+        code, _ = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR)
+        payload = self.results()
+        self.assertEqual(payload["results"][-1]["status"], "failed")
+        self.assertEqual(len(payload["results"]), len(GRID))
+
+    def use_real_pdk_resolution(self, *variants: str) -> Path:
+        """Resolve through the real ``harness.pdk`` against a fake PDK tree
+        under the test root, with no host install and no exported PDK path
+        or variant in reach. Returns the tree's root."""
+        pdks = write_pdk_tree(self.root / "pdks", *variants)
+        for name in ("GF180_PDK_PATH", "PDK_ROOT", "PDK"):
+            os.environ.pop(name, None)
+        self._swap(spot_campaign, find_pinned_pdk=pdk_mod.find_pinned_pdk)
+        self._swap(pdk_mod, BUILTIN_SEARCH_ROOTS=())
+        return pdks
+
+    def test_run_resolves_the_committed_pin_from_the_local_search_root_with_one_read(self):
+        """The image's exported ``PDK`` and the machine-local ``variant`` do
+        not move the pin; the local ``search_roots`` still locate it, the
+        receipt says where it came from, and ``sim/pdk.json`` is read once
+        for the whole discovery."""
+        pdks = self.use_real_pdk_resolution("gf180mcuC", "gf180mcuD")
+        write_config(
+            self.root / "sim" / pdk_mod.LOCAL_CONFIG,
+            {"variant": "gf180mcuC", "search_roots": [str(pdks)]},
+        )
+        os.environ["PDK"] = "gf180mcuC"
+        committed = self.root / "sim" / "pdk.json"
+        with counted_reads(committed) as reads:
+            code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(reads, [committed])
+        self.assertEqual(self.pinned_calls, [])
+        self.assertEqual(
+            self.results()["pdk"],
+            {
+                "path": str(pdks / "gf180mcuD"),
+                "variant": "gf180mcuD",
+                "open_pdks_version": "unknown",
+                "discovered_via": f"search_root:{pdks}",
+            },
+        )
+
+    def test_run_refuses_a_pdk_that_is_not_the_pinned_variant(self):
+        """A ``GF180_PDK_PATH`` naming another variant than the committed pin
+        is refused before the grid starts."""
+        pdks = self.use_real_pdk_resolution("gf180mcuC", "gf180mcuD")
+        os.environ["GF180_PDK_PATH"] = str(pdks / "gf180mcuC")
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("resolved PDK variant 'gf180mcuC', not the pinned 'gf180mcuD'", out)
+        self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
+    def test_run_refuses_a_pinned_pdk_that_no_search_root_holds(self):
+        pdks = self.use_real_pdk_resolution("gf180mcuC")
+        write_config(self.root / "sim" / pdk_mod.LOCAL_CONFIG, {"search_roots": [str(pdks)]})
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(f"Looked for gf180mcu variant 'gf180mcuD' in:\n  {pdks / 'gf180mcuD'}", out)
+        self.assertEqual(self.grid_calls, 0)
+
+    def test_run_refuses_a_missing_committed_config(self):
+        self.use_real_pdk_resolution("gf180mcuD")
+        committed = self.root / "sim" / "pdk.json"
+        committed.unlink()
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(f"{committed} is missing: the committed config pins the PDK variant", out)
+        self.assertEqual(self.grid_calls, 0)
+
+    def test_run_refuses_a_malformed_config_file_by_name(self):
+        self.use_real_pdk_resolution("gf180mcuD")
+        sim = self.root / "sim"
+        valid = {"variant": "gf180mcuD", "search_roots": []}
+        for name, restore in (
+            (pdk_mod.COMMITTED_CONFIG, valid),
+            (pdk_mod.LOCAL_CONFIG, None),
+        ):
+            with self.subTest(file=name):
+                path = write_config(sim / name, '{"variant": "gf180mcuD",')
+                code, out = self.run_campaign()
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(f"{path} is not valid JSON: ", out)
+                self.assertEqual(self.grid_calls, 0)
+                path.unlink()
+                if restore is not None:
+                    write_config(path, restore)
+
+    def test_run_refuses_an_output_outside_the_source_tree(self):
+        for bad in ("/tmp/elsewhere", "sim/../../escape"):
+            with self.subTest(out=bad):
+                code, _ = self.run_campaign(None, "--out", bad)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertEqual(self.grid_calls, 0)
+
+
+class PdkResolutionTests(unittest.TestCase):
+    """Issue #738: ordinary discovery and the Spot pin share one resolver and
+    read each config file once; they differ only in where the variant comes
+    from. The configs are temporary files and the PDK a fake tree, with no
+    host install and no exported path or variant in reach."""
+
+    PINNED = "gf180mcuD"
+    OTHER = "gf180mcuC"
+
+    def setUp(self):
+        self.env_backup = dict(os.environ)
+        self.addCleanup(self._restore_env)
+        for name in ("GF180_PDK_PATH", "PDK_ROOT", "PDK"):
+            os.environ.pop(name, None)
+        self.sim_dir = make_temp_dir(self) / "sim"
+        self.sim_dir.mkdir()
+        self.committed = write_config(
+            self.sim_dir / pdk_mod.COMMITTED_CONFIG,
+            {"variant": self.PINNED, "search_roots": []},
+        )
+        self.local = self.sim_dir / pdk_mod.LOCAL_CONFIG
+        self.pdks = write_pdk_tree(make_temp_dir(self) / "pdks", self.OTHER, self.PINNED)
+        self.empty = make_temp_dir(self) / "no-pdks"
+        for name, value in (("SIM_DIR", self.sim_dir), ("BUILTIN_SEARCH_ROOTS", ())):
+            patcher = patch.object(pdk_mod, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self.env_backup)
+
+    def modes(self) -> dict:
+        """The two ways in, by name."""
+        return {
+            "spot": lambda: pdk_mod.find_pinned_pdk(self.sim_dir),
+            "ordinary": pdk_mod.find_pdk,
+        }
+
+    def local_config(self, body) -> None:
+        write_config(self.local, body)
+
+    def test_spot_takes_its_variant_from_one_read_of_the_committed_config(self):
+        """The image's exported ``PDK`` and the machine-local ``variant``
+        move ordinary discovery and leave the pin alone. Both modes read the
+        committed config once, and the local ``search_roots`` serve both."""
+        self.local_config({"variant": self.OTHER, "search_roots": [str(self.pdks)]})
+        os.environ["PDK"] = self.OTHER
+
+        with counted_reads(self.committed) as reads:
+            pinned = pdk_mod.find_pinned_pdk(self.sim_dir)
+        self.assertEqual(reads, [self.committed])
+        self.assertEqual(
+            (pinned.variant, pinned.path, pinned.source),
+            (self.PINNED, self.pdks / self.PINNED, f"search_root:{self.pdks}"),
+        )
+
+        with counted_reads(self.committed) as reads:
+            ordinary = pdk_mod.find_pdk()
+        self.assertEqual(reads, [self.committed])
+        self.assertEqual((ordinary.variant, ordinary.path), (self.OTHER, self.pdks / self.OTHER))
+        self.assertEqual(pdk_mod.find_pdk(variant=self.PINNED).variant, self.PINNED)
+
+        del os.environ["PDK"]
+        self.assertEqual(pdk_mod.find_pdk().variant, self.OTHER)
+
+    def test_a_committed_config_without_a_variant_pins_the_default(self):
+        write_config(self.committed, {"search_roots": [str(self.pdks)]})
+        pinned = pdk_mod.find_pinned_pdk(self.sim_dir)
+        self.assertEqual((pinned.variant, pinned.path), (self.PINNED, self.pdks / self.PINNED))
+
+    def test_both_modes_search_the_committed_roots(self):
+        write_config(self.committed, {"variant": self.PINNED, "search_roots": [str(self.pdks)]})
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode):
+                self.assertEqual(find().source, f"search_root:{self.pdks}")
+
+    def test_local_search_roots_replace_the_committed_ones_in_both_modes(self):
+        write_config(self.committed, {"variant": self.PINNED, "search_roots": [str(self.pdks)]})
+        self.local_config({"search_roots": [str(self.empty)]})
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode), self.assertRaises(pdk_mod.PdkNotFound) as caught:
+                find()
+            self.assertEqual(
+                str(caught.exception).split("\n\n")[0],
+                f"Looked for gf180mcu variant {self.PINNED!r} in:\n  {self.empty / self.PINNED}",
+            )
+
+    def test_environment_paths_serve_both_modes_and_a_foreign_direct_path_is_refused(self):
+        os.environ["GF180_PDK_PATH"] = str(self.pdks / self.PINNED)
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    (find().variant, find().source), (self.PINNED, "GF180_PDK_PATH")
+                )
+        os.environ["GF180_PDK_PATH"] = str(self.pdks / self.OTHER)
+        with self.assertRaises(pdk_mod.PdkNotFound) as caught:
+            pdk_mod.find_pinned_pdk(self.sim_dir)
+        self.assertEqual(
+            str(caught.exception),
+            f"resolved PDK variant {self.OTHER!r}, not the pinned {self.PINNED!r}",
+        )
+        self.assertEqual(pdk_mod.find_pdk().variant, self.OTHER)
+
+        del os.environ["GF180_PDK_PATH"]
+        os.environ["PDK_ROOT"] = str(self.pdks)
+        self.local_config({"search_roots": [str(self.empty)]})
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode, path="PDK_ROOT"):
+                self.assertEqual(find().source, "PDK_ROOT")
+
+    def test_the_spot_pin_needs_the_committed_config_and_ordinary_discovery_does_not(self):
+        self.committed.unlink()
+        self.local_config({"search_roots": [str(self.pdks)]})
+        with self.assertRaises(pdk_mod.PdkConfigError) as caught:
+            pdk_mod.find_pinned_pdk(self.sim_dir)
+        self.assertEqual(
+            str(caught.exception),
+            f"{self.committed} is missing: the committed config pins the PDK variant",
+        )
+        self.assertEqual(pdk_mod.find_pdk().variant, pdk_mod.DEFAULT_VARIANT)
+
+    def test_malformed_json_is_refused_by_file_name_in_both_modes(self):
+        self.local_config({"search_roots": [str(self.pdks)]})
+        for name in (pdk_mod.COMMITTED_CONFIG, pdk_mod.LOCAL_CONFIG):
+            path = write_config(self.sim_dir / name, '{"variant": "gf180mcuD",')
+            for mode, find in self.modes().items():
+                with self.subTest(file=name, mode=mode):
+                    with self.assertRaises(pdk_mod.PdkConfigError) as caught:
+                        find()
+                    self.assertTrue(
+                        str(caught.exception).startswith(f"{path} is not valid JSON: "),
+                        str(caught.exception),
+                    )
+            path.unlink()
+            if name == pdk_mod.COMMITTED_CONFIG:
+                write_config(self.committed, {"variant": self.PINNED, "search_roots": []})
+
+
+class RecordTests(CampaignCase):
+    def finished(self, exit_code: int = 0) -> Path:
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        return self.collected(exit_code)
+
+    def envelope(self, record_id: str) -> dict:
+        return json.loads(
+            (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.job.json").read_text()
+        )
+
+    def test_record_stores_the_logs_and_writes_every_committed_artifact(self):
+        """The recorder collects the local testbench provenance once, to
+        compare it with the receipt; the record cites that verified dict. It
+        serializes the job envelope once: the public-safety scan checks that
+        text, and the published file is those bytes plus a newline."""
+        collected = self.finished()
+        receipt = json.loads(
+            (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
+        )
+        with (
+            patch.object(
+                tb_mod.Testbench,
+                "provenance",
+                autospec=True,
+                side_effect=tb_mod.Testbench.provenance,
+            ) as provenance,
+            patch.object(report, "write_record", wraps=report.write_record) as write,
+            patch.object(spot_campaign, "json", wraps=json) as serialized,
+            patch.object(
+                spot_campaign, "PUBLIC_SAFE_RE", wraps=spot_campaign.PUBLIC_SAFE_RE
+            ) as scan,
+        ):
+            code, _ = self.record(collected, "--ledger-record", str(self.write_ledger_record()))
+        self.assertEqual(code, spot_campaign.EXIT_OK)
+        self.assertEqual(provenance.call_count, 1)
+        self.assertEqual(write.call_args.args[0]["testbench"], receipt["testbench"])
+        record_id = self.record_id()
+
+        manifest_rel = f"manifests/artifacts/{EXPERIMENT}-{record_id}.manifest.json"
+        manifest = json.loads((self.root / manifest_rel).read_text())
+        self.assertEqual(
+            sorted(e["name"] for e in manifest["entries"]),
+            sorted(f"sim/{EXPERIMENT}/corners/{record_id}/{c}.log" for c in GRID),
+        )
+        self.assertTrue(all(e["uri"].startswith("artifact:") for e in manifest["entries"]))
+
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(
+            f"- Testbench netlist sha256: `{receipt['testbench']['netlist_sha256']}`", text
+        )
+        self.assertIn(f"- Manifest sha256: `{receipt['testbench']['manifest_sha256']}`", text)
+        self.assertIn(f"Stored evidence manifest: `{manifest_rel}`", text)
+        self.assertIn("## Stored evidence", text)
+        self.assertIn("## Campaign", text)
+        self.assertIn(f"- Job: `{JOB}` (group `{GROUP}`, shard `s00`)", text)
+        self.assertIn(f"image `{IMAGE_ID}` (pin digest `{PIN_DIGEST}`)", text)
+        self.assertIn(
+            f"`{spot_campaign.ENTRY_POINT} run {EXPERIMENT}` at commit `{self.head}`", text
+        )
+        self.assertIn(
+            f"Job envelope (public-safe): `sim/{EXPERIMENT}/records/{record_id}.job.json`",
+            text,
+        )
+        self.assertIn("Written by `sim/run_spot_campaign.py record`.", text)
+        self.assertNotIn("dirty", text)
+        self.assertIn(f"- git: `{self.head}` on `{self.branch}` (clean)", text)
+        self.assertIn("- ngspice: ngspice-47-test", text)
+        self.assertIn(
+            "27 point full-factorial grid (process × temperature × supply), 27 completed",
+            text,
+        )
+        self.assertTrue(
+            (self.root / "sim" / EXPERIMENT / "netlist-snapshots" / f"{record_id}.spice").is_file()
+        )
+        self.assertFalse((self.root / "sim" / EXPERIMENT / "corners").exists())
+
+        envelope = self.envelope(record_id)
+        self.assertEqual(envelope["job"], JOB)
+        self.assertEqual(envelope["commit"], self.head)
+        self.assertEqual(envelope["source_sha256"], TARBALL_SHA)
+        self.assertEqual(envelope["image_profile"], "sim")
+        self.assertEqual(envelope["issue"], 254)
+        self.assertEqual(envelope["args"], ["run", EXPERIMENT])
+        self.assertEqual(envelope["spend"]["estimated_cost_usd"], 0.0452)
+        self.assertEqual(envelope["spend"]["wall_clock_sec"], 301)
+        self.assertEqual(envelope["campaign"]["record_id"], record_id)
+        self.assertEqual(envelope["campaign"]["points_ok"], len(GRID))
+        self.assertNotIn("instance_id", envelope)
+        self.assertNotIn("availability_zone", envelope)
+        self.assertIsNone(spot_campaign.PUBLIC_SAFE_RE.search(json.dumps(envelope)))
+        self.assertEqual(serialized.dumps.call_count, 1)
+        (checked,) = [call.args[0] for call in scan.search.call_args_list]
+        published = self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.job.json"
+        self.assertEqual(published.read_bytes(), (checked + "\n").encode("utf-8"))
+
+        stage = evidence_store.stage_dir(EXPERIMENT, record_id)
+        self.assertEqual(len(list(stage.glob("*.log"))), len(GRID))
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_unpriced_completion_records_the_known_wall_time(self):
+        collected = self.finished()
+        path = self.write_ledger_record()
+        ledger = json.loads(path.read_text())
+        del ledger["estimated_cost_usd"]
+        path.write_text(json.dumps(ledger))
+        code, out = self.record(collected, "--ledger-record", str(path))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("cost unknown", out)
+        self.assertIn("301 s", out)
+        spend = self.envelope(self.record_id())["spend"]
+        self.assertNotIn("estimated_cost_usd", spend)
+        self.assertEqual(spend["wall_clock_sec"], 301)
+
+    def test_completion_without_duration_records_the_known_cost(self):
+        collected = self.finished()
+        path = self.write_ledger_record()
+        ledger = json.loads(path.read_text())
+        del ledger["wall_clock_sec"]
+        path.write_text(json.dumps(ledger))
+        code, out = self.record(collected, "--ledger-record", str(path))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("wall time unknown", out)
+        self.assertIn("$0.0452", out)
+        self.assertNotIn("wall_clock_sec", self.envelope(self.record_id())["spend"])
+
+    def test_each_supplied_spend_receipt_must_identify_the_collected_job(self):
+        collected = self.finished()
+        for option, path in (("--ledger-record", self.write_ledger_record()),
+                             ("--start-record", self.write_start_record())):
+            original = json.loads(path.read_text())
+            for job in (None, JOB + "-other"):
+                with self.subTest(option=option, job=job):
+                    receipt = original.copy()
+                    if job is None:
+                        del receipt["job"]
+                    else:
+                        receipt["job"] = job
+                    path.write_text(json.dumps(receipt))
+                    args = [option, str(path)]
+                    if option == "--start-record":
+                        args.extend(["--price-per-hour", "0.5"])
+                    code, out = self.record(collected, *args)
+                    self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                    self.assert_nothing_written()
+
+    def test_spend_receipts_must_have_the_expected_event(self):
+        collected = self.finished()
+        start = self.write_start_record()
+        end = self.write_ledger_record()
+        for args, expected in (
+            (["--ledger-record", str(start)], "end"),
+            (["--start-record", str(end), "--price-per-hour", "0.5"], "start"),
+            (["--ledger-record", str(end), "--start-record", str(end)], "start"),
+        ):
+            with self.subTest(args=args):
+                code, out = self.record(collected, *args)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(expected, out)
+                self.assert_nothing_written()
+
+    def test_the_completion_record_is_authoritative_over_the_estimate(self):
+        collected = self.finished()
+        code, _ = self.record(
+            collected,
+            "--ledger-record",
+            str(self.write_ledger_record()),
+            "--start-record",
+            str(self.write_start_record()),
+            "--price-per-hour",
+            "9",
+        )
+        self.assertEqual(code, spot_campaign.EXIT_OK)
+        spend = self.envelope(self.record_id())["spend"]
+        self.assertEqual(spend["wall_clock_sec"], 301)
+        self.assertEqual(spend["estimated_cost_usd"], 0.0452)
+        self.assertNotIn("price_usd_per_hour", spend)
+
+    def test_record_estimates_the_spend_from_the_launch_record_and_the_price(self):
+        collected = self.finished()
+        code, out = self.record(
+            collected,
+            "--start-record",
+            str(self.write_start_record()),
+            "--price-per-hour",
+            "0.5",
+        )
+        self.assertEqual(code, spot_campaign.EXIT_OK)
+        spend = self.envelope(self.record_id())["spend"]
+        self.assertEqual(spend["wall_clock_sec"], 300)
+        self.assertEqual(spend["price_usd_per_hour"], 0.5)
+        self.assertEqual(spend["estimated_cost_usd"], round(300 / 3600 * 0.5, 4))
+        self.assertTrue(spend["source"].startswith("estimate"))
+        self.assertIn("est. $", out)
+
+    def test_an_estimated_spend_needs_the_launch_record_and_the_price(self):
+        collected = self.finished()
+        for extra in (("--price-per-hour", "0.5"), ("--start-record", "x"), ("--price-per-hour", "0")):
+            with self.subTest(extra=extra):
+                code, _ = self.record(collected, *extra)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_takes_its_environment_from_the_receipt(self):
+        """``record`` runs on the submitting worker, where the job's PDK path
+        is not: the record carries the runtime metadata the job collected
+        (a distinct host and PDK version, no optional user) and the verified
+        source commit, and no PDK is reconstructed and asked again. The
+        submitting checkout's working tree is not scanned either: the record's
+        clean flag follows the source commit, so an unrelated local edit is
+        neither reported nor looked for."""
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        payload["host"] = "ip-10-0-0-23"
+        payload["pdk"]["open_pdks_version"] = "0f1e2d3c"
+        del payload["user"]
+        path.write_text(json.dumps(payload))
+        (self.root / "notes.txt").write_text("left uncommitted on the submitting worker\n")
+        self.assertTrue(report.working_tree_dirty(self.root))
+
+        def refused(pdk):
+            raise AssertionError("Pdk.provenance() was called on the submitting worker")
+
+        with (
+            patch.object(Pdk, "provenance", refused),
+            patch.object(
+                report,
+                "working_tree_dirty",
+                side_effect=AssertionError("the recorder scanned the submitting checkout's tree"),
+            ),
+            patch.object(report, "write_record", wraps=report.write_record) as write,
+        ):
+            code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        env = write.call_args.args[0]["environment"]
+        self.assertEqual(env["host"], "ip-10-0-0-23")
+        self.assertIsNone(env["user"])
+        self.assertEqual(env["pdk"], payload["pdk"])
+        self.assertEqual(env["harness_version"], HARNESS_VERSION)
+        self.assertEqual(
+            env["git"],
+            {"commit": self.head, "short": self.head[:7], "branch": self.branch, "dirty": False},
+        )
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{self.record_id()}.md").read_text()
+        self.assertIn("open_pdks `0f1e2d3c`", text)
+        self.assertIn(f"- git: `{self.head}` on `{self.branch}` (clean)", text)
+        self.assertNotIn("dirty", text)
+
+    def test_record_refuses_a_receipt_without_the_pdk_identity(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        for key in ("path", "variant", "discovered_via"):
+            with self.subTest(key=key):
+                pdk = dict(payload["pdk"])
+                del pdk[key]
+                path.write_text(json.dumps({**payload, "pdk": pdk}))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assert_nothing_written()
+
+    def test_record_refuses_a_null_pdk_path(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        payload["pdk"]["path"] = None
+        path.write_text(json.dumps(payload))
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("pdk.path must be a string", out)
+        self.assert_nothing_written()
+
+    def test_record_accepts_a_receipt_without_an_open_pdks_version(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        del payload["pdk"]["open_pdks_version"]
+        path.write_text(json.dumps(payload))
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        record = self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md"
+        self.assertIn("open_pdks `None`", record.read_text())
+        self.assertIsNone(self.envelope(record_id)["campaign"]["open_pdks_version"])
+
+    def test_record_refuses_a_checkout_that_is_not_the_commit_that_ran(self):
+        collected = self.finished()
+        (self.root / "late.txt").write_text("committed after the campaign ran\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "late")
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_a_testbench_changed_since_the_run(self):
+        collected = self.finished()
+        (self.root / "sim" / EXPERIMENT / "testbench" / "frag.spice").write_text("* edited\n")
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_a_manifest_changed_since_the_run(self):
+        """A manifest-only edit after the run: the recorder's fresh load
+        hashes the current bytes, which no longer match the receipt's, so
+        nothing is recorded even though the edit changes no setting."""
+        collected = self.finished()
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        (bench / "tb.json").write_text(json.dumps(MANIFEST, indent=1))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("manifest_sha256", out)
+        self.assert_nothing_written()
+
+    def test_receipt_cites_the_manifest_bytes_the_loaded_settings_came_from(self):
+        """Issue #704: the worker's receipt carries the SHA-256 of the
+        manifest bytes ``load`` parsed, not of a later read. A manifest an
+        edit replaces after the loader read it -- here while the grid runs --
+        describes settings the campaign never used, so the receipt keeps the
+        original digest next to the original settings, and the recorder's
+        fresh load sees the edit and refuses."""
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        original = (bench / "tb.json").read_bytes()
+        loaded = []
+
+        def edit_then_run(tb, pdk, points, workdir, **kwargs):
+            loaded.append(tb)
+            manifest = json.loads(original)
+            (bench / "tb.json").write_text(json.dumps({**manifest, "params": {"vref": "2.5"}}))
+            return self._fake_run_grid(tb, pdk, points, workdir, **kwargs)
+
+        self._swap(runner, run_grid=edit_then_run)
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+        edited = (bench / "tb.json").read_bytes()
+        self.assertNotEqual(edited, original)
+        [tb] = loaded
+        self.assertEqual(tb.params, {}, "the campaign ran on the settings first loaded")
+        receipt = self.results()["testbench"]
+        self.assertEqual(receipt["manifest_sha256"], hashlib.sha256(original).hexdigest())
+        self.assertNotEqual(receipt["manifest_sha256"], hashlib.sha256(edited).hexdigest())
+
+        code, out = self.record(self.collected())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("manifest_sha256", out)
+        self.assert_nothing_written()
+
+    def test_record_and_snapshot_cite_the_inputs_the_receipt_check_read(self):
+        """Issue #654: the recorder captures the fragment and the DUT once, to
+        check them against the receipt; the Markdown cites that capture's
+        digests and the snapshot freezes its text. A source replaced on disk
+        after the check -- here while the artifact store is probed -- reaches
+        neither output."""
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        (bench / "frag.spice").write_text("* fragment as captured\nV1 in 0 DC 1\n")
+        (bench / "dut.spice").write_text(".subckt dut\n* as captured\n.ends\n")
+        manifest = json.loads((bench / "tb.json").read_text())
+        (bench / "tb.json").write_text(json.dumps({**manifest, "dut": "dut.spice"}))
+        collected = self.finished()
+        sources = {
+            bench / name: (bench / name).read_bytes() for name in ("frag.spice", "dut.spice")
+        }
+        receipt = json.loads(
+            (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
+        )["testbench"]
+        self.assertEqual(
+            [receipt["netlist_sha256"], receipt["dut_sha256"]],
+            [hashlib.sha256(data).hexdigest() for data in sources.values()],
+        )
+        real_preflight = evidence_store.preflight
+
+        def preflight(*args, **kwargs):
+            real_preflight(*args, **kwargs)
+            for path, data in sources.items():
+                path.write_bytes(data.replace(b"as captured", b"REPLACED"))
+
+        with patch.object(evidence_store, "preflight", side_effect=preflight):
+            code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+        record_id = self.record_id()
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(f"- Testbench netlist sha256: `{receipt['netlist_sha256']}`", text)
+        self.assertIn(f"sha256 `{receipt['dut_sha256']}`", text)
+        snapshot = self.root / "sim" / EXPERIMENT / "netlist-snapshots" / f"{record_id}.spice"
+        frozen = snapshot.read_text()
+        self.assertEqual(
+            re.findall(r"^\* sha256     : ([0-9a-f]{64})$", frozen, re.MULTILINE),
+            [receipt["netlist_sha256"], receipt["dut_sha256"]],
+        )
+        for path, data in sources.items():
+            self.assertIn(b"REPLACED", path.read_bytes(), "the edit never landed")
+            self.assertIn(data.decode(), frozen)
+        self.assertNotIn("REPLACED", text)
+        self.assertNotIn("REPLACED", frozen)
+
+    def test_record_refuses_an_incomplete_grid(self):
+        self.fail_points = {GRID[4]}
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, out)
+        code, _ = self.record(self.collected(2))
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_missing_unexpected_and_empty_logs_before_storage(self):
+        collected = self.finished()
+        logs = collected / "files" / OUT_REL / "logs"
+        log = logs / f"{GRID[0]}.log"
+        extra = logs / "unexpected.log"
+
+        def assert_refused(message):
+            with patch.object(evidence_store, "store_run") as upload:
+                code, out = self.record(collected)
+                upload.assert_not_called()
+            self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+            self.assertIn(message, out)
+            self.assert_nothing_written()
+
+        inventory_error = "the collected logs are not one per grid point"
+        # An unexpected empty log must trigger the filename check first.
+        extra.touch()
+        assert_refused(inventory_error)
+        extra.unlink()
+        log.write_bytes(b"")
+        assert_refused("a collected log is empty")
+        log.unlink()
+        assert_refused(inventory_error)
+
+    def test_rejects_inconsistent_shard_receipts_before_storage(self):
+        collected = self.finished()
+        run = collected / "run.json"
+        status = collected / "status.json"
+        group = collected.parent / "group.json"
+        spec = self.stage / "inputs" / "spec.json"
+        # Each receipt changes independently while the collected grid still passes.
+        for path, keys, value in (
+            (run, ("exit_code",), 2),
+            (run, ("exit_code",), 1),
+            (run, ("requirements_exit_code",), 1),
+            (run, ("shard",), "s01"),
+            (run, ("outputs", "missing"), ["other"]),
+            (run, ("outputs", "found"), ["other"]),
+            (spec, ("outputs",), ["other"]),
+            (status, ("state",), "interrupted"),
+            (status, ("exit_code",), "1"),
+            (group, ("shards", 0, "ok"), False),
+            (group, ("shards", 0, "state"), "failed"),
+            (group, ("shards", 0, "failure_reason"), "launch_attempts_exhausted"),
+            (group, ("shards", 0, "missing_outputs"), [OUT_REL]),
+        ):
+            with self.subTest(receipt=path.name, field=keys, value=value):
+                original = path.read_text()
+                obj = json.loads(original)
+                parent = obj
+                for key in keys[:-1]:
+                    parent = parent[key]
+                parent[keys[-1]] = value
+                path.write_text(json.dumps(obj))
+                try:
+                    code, out = self.record(collected)
+                    self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                    self.assert_nothing_written()
+                finally:
+                    path.write_text(original)
+
+    def test_rejects_missing_or_invalid_required_measurements(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        for measurements in ({}, {"vout": None}, {"vout": "nan"}, {"vout": False}):
+            with self.subTest(measurements=measurements):
+                payload["results"][0]["measurements"] = measurements
+                path.write_text(json.dumps(payload))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(GRID[0], out)
+                self.assertIn("vout", out)
+                self.assert_nothing_written()
+
+    def test_collected_log_must_reproduce_the_reported_measurements(self):
+        collected = self.finished()
+        log = collected / "files" / OUT_REL / "logs" / (GRID[0] + ".log")
+        original = log.read_bytes()
+        for content in ("m_vout = 3.000000e+00", "solver finished"):
+            with self.subTest(content=content):
+                log.write_text(content)
+                with patch.object(evidence_store, "store_run") as upload:
+                    code, out = self.record(collected)
+                    upload.assert_not_called()
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(GRID[0], out)
+                self.assertIn("vout", out)
+        log.write_bytes(original)
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+    def test_retry_after_snapshot_directory_becomes_available(self):
+        collected = self.finished()
+        snapshot_dir = self.root / "sim" / EXPERIMENT / report.SNAPSHOT_DIR
+        snapshot_dir.write_text("occupied")
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertEqual(snapshot_dir.read_text(), "occupied")
+        snapshot_dir.unlink()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(self.lint_evidence(), [])
+        self.assertEqual(self.envelope(self.record_id())["job"], JOB)
+
+    def test_retry_after_final_record_publication_is_interrupted(self):
+        collected = self.finished()
+        link = os.link
+
+        def interrupt_record(source, destination):
+            if Path(destination).suffix == ".md":
+                raise OSError("interrupted at the final record")
+            link(source, destination)
+
+        with patch.object(os, "link", side_effect=interrupt_record):
+            code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("interrupted at the final record", out)
+        bench = self.root / "sim" / EXPERIMENT
+        paths = [
+            *bench.glob("records/*.job.json"),
+            *bench.glob("netlist-snapshots/*.spice"),
+            *self.root.glob("manifests/artifacts/*.manifest.json"),
+        ]
+        self.assertEqual(len(paths), 3)
+        self.assertFalse(list(bench.glob("records/*.md")))
+        before = {p: (p.read_bytes(), p.stat().st_ino) for p in paths}
+
+        envelope, = bench.glob("records/*.job.json")
+        original = envelope.read_bytes()
+        envelope.write_text('{"job":"different"}')
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertEqual(envelope.read_text(), '{"job":"different"}')
+        self.assertFalse(list(bench.glob("records/*.md")))
+        envelope.write_bytes(original)
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_ino) for p in paths}, before)
+        record_id = self.record_id()
+        self.assertCountEqual(
+            [*bench.glob("records/*"), *bench.glob("netlist-snapshots/*"),
+             *self.root.glob("manifests/artifacts/*")],
+            [*paths, bench / "records" / f"{record_id}.md"],
+        )
+        self.assertEqual(self.envelope(record_id)["job"], JOB)
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_replaying_a_completed_publication_preserves_its_id(self):
+        collected = self.finished()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        original_id = self.record_id()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(self.record_id(), original_id)
+
+        # An explicit correction of that record still receives a fresh ID.
+        args = ("--supersedes", original_id, "--claim", "corrected claim")
+        for _ in range(2):
+            code, out = self.record(collected, *args)
+            self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        records = sorted((self.root / "sim" / EXPERIMENT / "records").glob("*.md"))
+        self.assertEqual(len(records), 2)
+        self.assertIn("corrected claim", records[1].read_text())
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_broker_retry_publishes_one_complete_manifest_and_record(self):
+        collected = self.finished()
+        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("broker unreachable", out)
+        self.assertFalse((self.root / "manifests").exists())
+        self.assertFalse((self.root / "sim" / EXPERIMENT / "records").exists())
+        del os.environ["FAKE_KLT_FAIL_ON"]
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        manifests = list((self.root / "manifests" / "artifacts").glob("*.json"))
+        self.assertEqual([p.name for p in manifests], [f"{EXPERIMENT}-{record_id}.manifest.json"])
+        names = [entry["name"] for entry in json.loads(manifests[0].read_text())["entries"]]
+        self.assertCountEqual(names, [
+            evidence_store.entry_name(EXPERIMENT, record_id, c + ".log") for c in GRID
+        ])
+        self.assertEqual(self.grid_calls, 1)
+
+    def test_retry_refuses_staged_logs_that_differ_from_the_collection(self):
+        collected = self.finished()
+        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        self.assertEqual(self.record(collected)[0], spot_campaign.EXIT_ENVIRONMENT)
+        del os.environ["FAKE_KLT_FAIL_ON"]
+        staged, = evidence_store.STAGE_ROOT.glob(f"{EXPERIMENT}/*/{GRID[0]}.log")
+        staged.write_text("different log bytes")
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("differs from the collected bytes", out)
+        self.assertFalse((self.root / "manifests").exists())
+        self.assertFalse((self.root / "sim" / EXPERIMENT / "records").exists())
+
+    def test_record_refuses_a_shard_that_is_not_the_staged_job(self):
+        collected = self.finished()
+        job = json.loads((self.stage / "job.json").read_text())
+        job["repo_script"]["source_sha256"] = "ef56" * 16
+        (self.stage / "job.json").write_text(json.dumps(job))
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_an_envelope_naming_a_storage_location(self):
+        collected = self.finished()
+        run = json.loads((collected / "run.json").read_text())
+        run["image_id"] = "s3://some-bucket/should-not-be-named"
+        (collected / "run.json").write_text(json.dumps(run))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn("the job envelope names", out)
+        self.assert_nothing_written()
+
+    def test_record_refuses_an_envelope_naming_an_account_id(self):
+        collected = self.finished()
+        run = json.loads((collected / "run.json").read_text())
+        run["image_id"] = "x/221082181346/y"
+        (collected / "run.json").write_text(json.dumps(run))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn("the job envelope names", out)
+        self.assert_nothing_written()
+
+    def test_record_without_a_completion_record_omits_the_spend(self):
+        collected = self.finished()
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK)
+        self.assertIsNone(self.envelope(self.record_id())["spend"])
+
+    def test_record_fails_closed_without_a_broker(self):
+        collected = self.finished()
+        os.environ[evidence_store.ENV_BROKER] = ""
+        code, _ = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def _stale_stage(self, edit):
+        """A dry-run stage that no longer matches the collected run (same
+        commit, group and shard, so the tarball hash still agrees)."""
+        collected = self.finished()
+        job_path, spec_path = self.stage / "job.json", self.stage / "inputs" / "spec.json"
+        job, spec = json.loads(job_path.read_text()), json.loads(spec_path.read_text())
+        edit(job, spec)
+        job_path.write_text(json.dumps(job))
+        spec_path.write_text(json.dumps(spec))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assert_nothing_written()
+        return out
+
+    def test_record_refuses_a_stale_stage_naming_another_script(self):
+        def edit(job, spec):
+            job["repo_script"]["script"] = spec["script"] = "sim/run_corners.py"
+            spec["args"] = ["--list"]
+        self.assertIn("staged script", self._stale_stage(edit))
+
+    def test_record_refuses_stale_stage_arguments(self):
+        def edit(job, spec):
+            spec["args"] = ["run", "esd-diode-clamp-cv"]
+        self.assertIn("staged arguments", self._stale_stage(edit))
+
+    def test_record_refuses_stage_arguments_that_change_the_run(self):
+        def edit(job, spec):
+            spec["args"] = ["run", EXPERIMENT, "--timeout", "1"]
+        self.assertIn("staged arguments", self._stale_stage(edit))
+
+    def test_record_refuses_a_dry_run_that_dropped_the_executed_jobs_flag(self):
+        code, out = self.run_campaign(None, "-j", "3")
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(self.results()["requested_jobs"], 3)
+        collected = self.collected()
+        spec_path = self.stage / "inputs" / "spec.json"
+        spec = json.loads(spec_path.read_text())
+        for argv in (["run", EXPERIMENT], ["run", EXPERIMENT, "-j", "2"]):
+            with self.subTest(argv=argv):
+                spec["args"] = argv
+                spec_path.write_text(json.dumps(spec))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn("staged arguments", out)
+                self.assert_nothing_written()
+
+    def test_a_legacy_payload_cannot_hide_more_workers_than_the_default(self):
+        collected = self.finished()
+        results_path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(results_path.read_text())
+        del payload["requested_jobs"]
+        payload["jobs"] = spot_campaign.MAX_JOBS + 8
+        results_path.write_text(json.dumps(payload))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assert_nothing_written()
+
+    def _retried(self, collected: Path, count: int = 1) -> None:
+        path = collected / "run.json"
+        run = json.loads(path.read_text())
+        run["retry_count"] = count
+        run["started_at"] = "2026-12-07T01:05:00Z"
+        path.write_text(json.dumps(run))
+
+    def test_a_receipt_for_an_interrupted_attempt_is_not_the_jobs_spend(self):
+        collected = self.finished()
+        self._retried(collected)
+        end = self.write_ledger_record()
+        receipt = json.loads(end.read_text())
+        receipt["outcome"] = "interrupted"
+        end.write_text(json.dumps(receipt))
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("interrupted", out)
+        self.assert_nothing_written()
+        receipt["outcome"] = "pass"  # same segment, ended before the run began
+        end.write_text(json.dumps(receipt))
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assert_nothing_written()
+
+    def test_a_launch_estimate_is_refused_for_a_retried_job(self):
+        collected = self.finished()
+        self._retried(collected)
+        code, out = self.record(
+            collected, "--start-record", str(self.write_start_record()), "--price-per-hour", "0.5"
+        )
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("retried", out)
+        self.assert_nothing_written()
+
+    def test_a_final_attempt_receipt_is_labelled_as_one_segment(self):
+        collected = self.finished()
+        self._retried(collected)
+        end = self.write_ledger_record()
+        receipt = json.loads(end.read_text())
+        receipt["ended_at"] = "2026-12-07T01:10:00Z"
+        end.write_text(json.dumps(receipt))
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("final attempt only", self.envelope(self.record_id())["spend"]["scope"])
+
+    def _unknown_attempts(self, collected: Path) -> None:
+        path = collected / "run.json"
+        run = json.loads(path.read_text())
+        run["retry_count"] = None
+        path.write_text(json.dumps(run))
+
+    def test_a_launch_estimate_is_refused_when_the_attempt_count_is_unknown(self):
+        collected = self.finished()
+        self._unknown_attempts(collected)
+        code, out = self.record(
+            collected, "--start-record", str(self.write_start_record()), "--price-per-hour", "1"
+        )
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("attempt count is unknown", out)
+        self.assert_nothing_written()
+
+    def test_a_completion_receipt_is_scoped_when_the_attempt_count_is_unknown(self):
+        collected = self.finished()
+        self._unknown_attempts(collected)
+        end = self.write_ledger_record()
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("coverage unknown", self.envelope(self.record_id())["spend"]["scope"])
+        self.assertIn("scope: attempt coverage unknown", out)
+
+    def test_a_final_attempt_scope_is_printed_in_the_summary(self):
+        collected = self.finished()
+        self._retried(collected)
+        end = self.write_ledger_record()
+        receipt = json.loads(end.read_text())
+        receipt["ended_at"] = "2026-12-07T01:10:00Z"
+        end.write_text(json.dumps(receipt))
+        code, out = self.record(collected, "--ledger-record", str(end))
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertIn("scope: final attempt only", out)
+
+    def test_a_legacy_payload_does_not_publish_the_staged_arguments_as_executed(self):
+        collected = self.finished()
+        results_path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(results_path.read_text())
+        del payload["requested_jobs"]
+        results_path.write_text(json.dumps(payload))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        self.assertIs(self.envelope(record_id)["args_verified"], False)
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn("arguments not verified", text)
+
+    def test_a_nonfinite_price_is_refused_before_anything_is_written(self):
+        collected = self.finished()
+        start = self.write_start_record()
+        for price in ("nan", "inf"):
+            with self.subTest(price=price):
+                code, out = self.record(
+                    collected, "--start-record", str(start), "--price-per-hour", price
+                )
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assert_nothing_written()
+
+    def test_record_refuses_a_stale_stage_repository_and_capacity(self):
+        def repo(job, spec):
+            job["repo"] = spec["repo"] = "o/other"
+        self.assertIn("staged repository", self._stale_stage(repo))
+
+    def test_record_refuses_a_stage_capacity_the_job_did_not_run(self):
+        def edit(job, spec):
+            job["capacity"] = "on-demand"
+        self.assertIn("capacity", self._stale_stage(edit))
+
+    def test_a_failed_check_is_recorded_as_a_fail_record(self):
+        """A completed grid whose check fails is evidence (a disclosed FAIL):
+        the job exits 1, the record is still written, and its verdict comes
+        from the measurements, not from the job's exit code."""
+        self.out_of_spec = {GRID[0]}
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_CHECK_FAILED, out)
+        code, _ = self.record(self.collected(1), "--claim", "spec/x#row")
+        self.assertEqual(code, spot_campaign.EXIT_CHECK_FAILED)
+        record_id = self.record_id()
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn("- **Claim**: spec/x#row", text)
+        self.assertIn("- **Overall: FAIL**", text)
+        self.assertIn("FAIL — vout max=2 (got 3)", text)
+        self.assertEqual(self.envelope(record_id)["exit_code"], 1)
+
+
+class DefaultGridTests(unittest.TestCase):
+    def test_the_esd_clamp_cv_default_grid_is_the_full_45_point_matrix(self):
+        tb = tb_mod.load(REPO_SIM_DIR / "esd-clamp-cv")
+        points = spot_campaign.default_grid(tb)
+        self.assertEqual(len(points), 45)
+        self.assertEqual(len({p.corner_id for p in points}), 45)
+        self.assertTrue(report.matrix_conformance(tb, points)["full"])
+        self.assertEqual(sorted({p.corner.name for p in points}), ["ff", "fs", "sf", "ss", "tt"])
+        self.assertEqual(sorted({p.temp_c for p in points}), [-40.0, 27.0, 125.0])
+        self.assertEqual(sorted({p.vdd for p in points}), [2.97, 3.3, 3.63])
+
+    def test_cli_dry_run_and_spot_default_grid_agree_for_all_checked_in_manifests(self):
+        manifests = sorted(REPO_SIM_DIR.glob("*/testbench/tb.json"))
+        self.assertEqual(len(manifests), 7)
+        with_rates = 0
+        without_rates = 0
+        for manifest in manifests:
+            slug = manifest.parent.parent.name
+            tb = tb_mod.load(manifest.parent)
+            spot_points = spot_campaign.default_grid(tb)
+            resolved = corners_mod.resolve_grid(tb)
+            captured: dict[str, list[corners_mod.PvtPoint]] = {}
+
+            def fake_dry_run(
+                tb_,
+                pdk_,
+                points_,
+                timeout_,
+                stage_model_inputs=False,
+                _captured=captured,
+            ):
+                _captured["points"] = list(points_)
+                return ""
+
+            with (
+                patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+                patch.object(batch_mod, "dry_run_text", side_effect=fake_dry_run),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                rc = cli_mod.main([slug, "--backend", "batch", "--dry-run"])
+
+            with self.subTest(experiment=slug):
+                self.assertEqual(rc, cli_mod.EXIT_OK)
+                self.assertEqual(captured["points"], spot_points)
+                self.assertEqual(list(resolved.points), spot_points)
+                self.assertTrue(report.matrix_conformance(tb, spot_points)["full"])
+                if tb.rates_mbps:
+                    with_rates += 1
+                    self.assertEqual(len(spot_points), 90)
+                else:
+                    without_rates += 1
+                    self.assertEqual(len(spot_points), 45)
+        self.assertEqual(with_rates, 5)
+        self.assertEqual(without_rates, 2)
+
+    def _record(self) -> dict:
+        tb = load_testbench(
+            self,
+            {"netlist": "frag.spice", "measure": {"vout": "v(out)"}, "analyses": ["op"]},
+        )
+        point = make_point()
+        ok = PointResult(point=point, status="ok", measurements={"vout": 1.0})
+        return report.build_record(
+            tb=tb,
+            points=[point],
+            results=[ok],
+            env=report.environment(
+                fake_pdk(),
+                "ngspice-47",
+                SIM_DIR,
+                {"commit": "861c7a8", "short": "861c7a8", "branch": "main", "dirty": False},
+            ),
+            record_id="20260731-112754-861c7a8",
+            started_utc="2026-07-31T11:27:54+00:00",
+            wall_seconds=1.0,
+        )
+
+    def test_a_plain_record_renders_exactly_as_before(self):
+        text = report.render_record(self._record(), "exp")
+        self.assertNotIn("## Campaign", text)
+        self.assertIn("Written by `sim/run_corners.py`.", text)
+
+    def test_a_campaign_record_renders_its_job_and_its_writer(self):
+        record = self._record()
+        record["campaign"] = {
+            "job": "rs-g-s00",
+            "group": "rs-g",
+            "shard": "s00",
+            "image_profile": "sim",
+            "image_id": IMAGE_ID,
+            "image_pin_digest": None,
+            "instance_type": "m6i.4xlarge",
+            "capacity": "spot",
+            "script": spot_campaign.ENTRY_POINT,
+            "args": ["run", "exp"],
+            "commit": "861c7a8",
+            "source_sha256": TARBALL_SHA,
+            "exit_code": 0,
+            "wall_seconds": 42,
+            "grid_wall_seconds": 9.5,
+            "workers": 8,
+            "retry_count": None,
+            "envelope": "sim/exp/records/20260731-112754-861c7a8.job.json",
+        }
+        record["written_by"] = "sim/run_spot_campaign.py record"
+        text = report.render_record(record, "exp")
+        self.assertIn("## Campaign", text)
+        self.assertIn("- Job: `rs-g-s00` (group `rs-g`, shard `s00`)", text)
+        self.assertIn("image `ami-0123456789abcdef0`\n", text)
+        self.assertIn("(grid 9.5 s on 8 worker(s)); retries unknown", text)
+        self.assertLess(text.index("## Campaign"), text.index("\n---\n"))
+        self.assertIn("Written by `sim/run_spot_campaign.py record`.", text)
+
+
+class ConsoleSummaryParityTests(CampaignCase):
+    HEADER = f"  {'measurement':<16}{'min':>16}{'max':>16}{'mean':>16}{'spread %':>12}"
+
+    def setUp(self):
+        super().setUp()
+        self.measurements_for = None
+        self.skip_logs: set[str] = set()
+        self.empty_logs: set[str] = set()
+        self._swap(
+            cli_mod,
+            REPO_ROOT=self.root,
+            SIM_DIR=self.root / "sim",
+            WORK_DIR=self.root / "sim" / ".work",
+            find_pdk=self._fake_find_pdk,
+        )
+
+    def _fake_run_grid(
+        self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None
+    ):
+        self.grid_calls += 1
+        results = []
+        for point in points:
+            log = (log_dir or workdir) / f"{point.corner_id}.log"
+            deck = f"{point.corner_id}.spice"
+            if point.corner_id in self.fail_points:
+                if point.corner_id not in self.skip_logs:
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    log.write_text(
+                        ""
+                        if point.corner_id in self.empty_logs
+                        else f"* {tb.name} @ {point.corner_id}\nError: fixture failure\n"
+                    )
+                result = PointResult(
+                    point=point,
+                    status="failed",
+                    missing=list(tb.measure),
+                    deck=deck,
+                    log=log.name,
+                    message="Error: fixture failure",
+                )
+            else:
+                if self.measurements_for is not None:
+                    measurements = dict(self.measurements_for(point.corner_id, tb))
+                else:
+                    value = 3.0 if point.corner_id in self.out_of_spec else 1.0
+                    measurements = {name: value for name in tb.measure}
+                if point.corner_id not in self.skip_logs:
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    if point.corner_id in self.empty_logs:
+                        log.write_text("")
+                    else:
+                        lines = [f"* {tb.name} @ {point.corner_id}"] + [
+                            f"m_{name} = {val:e}" for name, val in measurements.items()
+                        ]
+                        log.write_text("\n".join(lines) + "\n")
+                result = PointResult(
+                    point=point,
+                    status="ok",
+                    measurements=measurements,
+                    seconds=0.01,
+                    deck=deck,
+                    log=log.name,
+                )
+            results.append(result)
+            if on_result is not None:
+                on_result(result)
+        return results
+
+    def _set_manifest(self, manifest: dict) -> None:
+        (self.root / "sim" / EXPERIMENT / "testbench" / "tb.json").write_text(
+            json.dumps(manifest)
+        )
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "update bench manifest")
+        self.head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.stage = self.write_stage()
+
+    def _capture(self, main_fn, argv, env=None) -> tuple[int, str, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code, stdout = run_cli(main_fn, argv, env)
+        return code, stdout, stderr.getvalue()
+
+    def _run_corner_cli(self, *extra: str) -> tuple[int, str, str]:
+        return self._capture(cli_mod.main, [EXPERIMENT, "--no-write", *extra])
+
+    def _run_spot(self, *extra: str) -> tuple[int, str, str]:
+        return self._capture(
+            spot_campaign.main, ["run", EXPERIMENT, *extra], self.runner_env()
+        )
+
+    def _run_record(self, collected: Path, *extra: str) -> tuple[int, str, str]:
+        return self._capture(
+            spot_campaign.main,
+            [
+                "record",
+                EXPERIMENT,
+                "--collected",
+                str(collected),
+                "--stage",
+                str(self.stage),
+                *extra,
+            ],
+        )
+
+    def _summary_block(self, stdout: str) -> tuple[str, list[str]]:
+        lines = stdout.splitlines()
+        indices = [i for i, line in enumerate(lines) if line.startswith("summary (")]
+        self.assertEqual(len(indices), 1, stdout)
+        start = indices[0]
+        body: list[str] = []
+        for line in lines[start + 1 :]:
+            if line == "" or line.startswith("results   :"):
+                break
+            body.append(line)
+        return lines[start], body
+
+    def _progress_rows(self, stdout: str) -> list[str]:
+        return [line for line in stdout.splitlines() if line.startswith("[")]
+
+    def _run_spot_recording_writes(self) -> tuple[int, str, list[str]]:
+        """``_run_spot`` against a stdout that records every ``write`` call.
+
+        ``run_cli`` redirects to a plain ``StringIO``, which hides the write
+        boundary the Spot callback depends on.
+        """
+        writes: list[str] = []
+
+        class _Recorder(io.StringIO):
+            def write(self, text: str) -> int:
+                writes.append(text)
+                return super().write(text)
+
+        out = _Recorder()
+        with patch.dict(os.environ, self.runner_env()), contextlib.redirect_stdout(out):
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = spot_campaign.main(["run", EXPERIMENT])
+        return code, out.getvalue(), writes
+
+    def test_passing_grid_matches_across_cli_quiet_spot_run_and_record(self):
+        expected_rows = [f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
+        with patch.object(
+            report, "console_summary_lines", wraps=report.console_summary_lines
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot()
+            rec_code, rec_out, rec_err = self._run_record(self.collected(0))
+
+        self.assertEqual(spy.call_count, 4)
+        self.assertEqual(cli_code, cli_mod.EXIT_OK, cli_out + cli_err)
+        self.assertEqual(quiet_code, cli_mod.EXIT_OK, quiet_out + quiet_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_OK, run_out + run_err)
+        self.assertEqual(rec_code, spot_campaign.EXIT_OK, rec_out + rec_err)
+        self.assertEqual(cli_err, "")
+        self.assertEqual(quiet_err, "")
+        self.assertEqual(run_err, "")
+        self.assertEqual(rec_err, "")
+
+        cli_heading, cli_body = self._summary_block(cli_out)
+        quiet_heading, quiet_body = self._summary_block(quiet_out)
+        run_heading, run_body = self._summary_block(run_out)
+        rec_heading, rec_body = self._summary_block(rec_out)
+
+        timed = re.compile(r"^summary \(27/27 points ok, \d+\.\ds\):$")
+        self.assertRegex(cli_heading, timed)
+        self.assertRegex(quiet_heading, timed)
+        self.assertRegex(run_heading, timed)
+        self.assertEqual(rec_heading, "summary (27/27 points ok):")
+
+        self.assertEqual(cli_body, [self.HEADER, *expected_rows])
+        self.assertEqual(quiet_body, cli_body)
+        self.assertEqual(run_body, cli_body)
+        self.assertEqual(rec_body, expected_rows)
+
+        self.assertIn("[  1/27]", cli_out)
+        self.assertNotIn("[  1/27]", quiet_out)
+        self.assertIn("evidence  : not recorded (--no-write)", quiet_out)
+        self.assertIn("status    : PASS", quiet_out)
+        self.assertIn(f"results   : {self.root / OUT_REL / spot_campaign.RESULTS_NAME}", run_out)
+        self.assertIn("status    : PASS", rec_out)
+
+    def test_failures_and_undefined_spread_match_across_cli_quiet_spot_run_and_record(self):
+        self._set_manifest(
+            {
+                **MANIFEST,
+                "measure": {"vout": "v(out)", "vdiff": "v(diff)"},
+                "checks": {
+                    "vout": {"min": 0.5, "max": 2.0, "max_spread_pct": 10.0},
+                    "vdiff": {"min_spread_pct": 5.0},
+                },
+            }
+        )
+
+        def measurements(corner_id: str, _tb) -> dict[str, float]:
+            if corner_id == GRID[0]:
+                return {"vout": 2.5, "vdiff": -1.0}
+            if corner_id == GRID[1]:
+                return {"vout": 0.25, "vdiff": 1.0}
+            if corner_id == GRID[2]:
+                return {"vout": 0.25, "vdiff": 0.0}
+            return {"vout": 1.0, "vdiff": 0.0}
+
+        self.measurements_for = measurements
+        expected_rows = [
+            f"  {'vout':<16}{'0.25':>16}{'2.5':>16}{'1':>16}{'225':>12}",
+            f"  {'vdiff':<16}{'-1':>16}{'1':>16}{'0':>16}{'n/a':>12}",
+            f"  CHECK FAIL vout max=2 got 2.5 at {GRID[0]}",
+            f"  CHECK FAIL vout min=0.5 got 0.25 at {GRID[1]}",
+            f"  CHECK FAIL vout min=0.5 got 0.25 at {GRID[2]}",
+            "  CHECK FAIL vout max_spread_pct=10 got 225 at grid",
+            "  CHECK FAIL vdiff min_spread_pct=5 got n/a at grid",
+        ]
+
+        with patch.object(
+            report, "console_summary_lines", wraps=report.console_summary_lines
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot()
+            rec_code, rec_out, rec_err = self._run_record(self.collected(1))
+
+        self.assertEqual(spy.call_count, 4)
+        self.assertEqual(cli_code, cli_mod.EXIT_CHECK_FAILED)
+        self.assertEqual(quiet_code, cli_mod.EXIT_CHECK_FAILED)
+        self.assertEqual(run_code, spot_campaign.EXIT_CHECK_FAILED)
+        self.assertEqual(rec_code, spot_campaign.EXIT_CHECK_FAILED)
+        self.assertEqual((cli_err, quiet_err, run_err, rec_err), ("", "", "", ""))
+
+        _, cli_body = self._summary_block(cli_out)
+        _, quiet_body = self._summary_block(quiet_out)
+        _, run_body = self._summary_block(run_out)
+        rec_heading, rec_body = self._summary_block(rec_out)
+
+        self.assertEqual(rec_heading, "summary (27/27 points ok):")
+        self.assertEqual(cli_body, [self.HEADER, *expected_rows])
+        self.assertEqual(quiet_body, cli_body)
+        self.assertEqual(run_body, cli_body)
+        self.assertEqual(rec_body, expected_rows)
+        self.assertIn("status    : FAIL", cli_out)
+        self.assertIn("status    : FAIL", rec_out)
+
+    def test_cli_spot_run_and_record_decide_their_verdict_through_one_evaluator(self):
+        """``report.evaluate_results`` is the one verdict: the corner CLI, the
+        Spot ``run`` and the Spot ``record`` each ask it once, for the whole
+        requested grid, and agree on what it says."""
+        with patch.object(
+            report, "evaluate_results", wraps=report.evaluate_results
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            run_code, run_out, run_err = self._run_spot()
+            rec_code, rec_out, rec_err = self._run_record(self.collected(0))
+
+        self.assertEqual(cli_code, cli_mod.EXIT_OK, cli_out + cli_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_OK, run_out + run_err)
+        self.assertEqual(rec_code, spot_campaign.EXIT_OK, rec_out + rec_err)
+        self.assertEqual((cli_err, run_err, rec_err), ("", "", ""))
+        self.assertIn("status    : PASS", cli_out)
+        self.assertIn("status    : PASS", rec_out)
+        self.assertEqual(spy.call_count, 3)
+        for call in spy.call_args_list:
+            self.assertEqual(call.kwargs["expected_points"], len(GRID))
+
+    def _run_cli_counting_report_calls(self, *argv: str):
+        """The corner CLI on ``argv``, with the ``report`` calls a run may make
+        once its grid is back counted: ``evaluate_results``, ``environment``
+        and ``build_record``."""
+        with (
+            patch.object(report, "evaluate_results", wraps=report.evaluate_results) as verdict,
+            patch.object(report, "environment", wraps=report.environment) as environment,
+            patch.object(report, "build_record", wraps=report.build_record) as build_record,
+        ):
+            code, out, err = self._capture(cli_mod.main, [EXPERIMENT, *argv])
+        return code, out, err, verdict, environment, build_record
+
+    @contextlib.contextmanager
+    def _trace_scan_and_grid(self):
+        """Count the working-tree scans a run takes and note, in ``order``,
+        whether it took one before the grid ran. Both call through."""
+        order: list[str] = []
+        real_scan, real_grid = report.working_tree_dirty, runner.run_grid
+
+        def traced(name, real):
+            def call(*args, **kwargs):
+                order.append(name)
+                return real(*args, **kwargs)
+
+            return call
+
+        with (
+            patch.object(
+                report, "working_tree_dirty", side_effect=traced("scan", real_scan)
+            ) as scan,
+            patch.object(runner, "run_grid", side_effect=traced("grid", real_grid)),
+        ):
+            yield scan, order
+
+    def test_no_write_run_decides_through_the_evaluator_without_building_a_record(self):
+        """A ``--no-write`` run reaches its verdict through
+        ``report.evaluate_results`` alone -- once, for the results the grid
+        returned, held to the count ``build_record`` gives them -- and never
+        probes the environment, scans the working tree or assembles the
+        record it would discard: the commit identity alone still names its
+        record id and work directory. Its summary, trailing lines and exit
+        code are those of a record-writing run."""
+        complete = len(GRID)
+        passing = [self.HEADER, f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
+
+        def short_grid(*args, **kwargs):
+            return self._fake_run_grid(*args, **kwargs)[:-1]
+
+        def debug_run(name, **overrides):
+            return {
+                "name": name,
+                "argv": [],
+                "code": cli_mod.EXIT_OK,
+                "returned": complete,
+                "n_ok": complete,
+                "rows": complete,
+                "status": "PASS",
+                "body": passing,
+                **overrides,
+            }
+
+        cases = [
+            debug_run("verbose"),
+            debug_run("quiet", argv=["--quiet"], rows=0),
+            debug_run(
+                "failed check",
+                out_of_spec={GRID[1]},
+                code=cli_mod.EXIT_CHECK_FAILED,
+                status="FAIL",
+                body=[
+                    self.HEADER,
+                    f"  {'vout':<16}{'1':>16}{'3':>16}{'1.07407':>16}{'186.207':>12}",
+                    f"  CHECK FAIL vout max=2 got 3 at {GRID[1]}",
+                ],
+            ),
+            debug_run(
+                "simulation error",
+                fail_points={GRID[3]},
+                code=cli_mod.EXIT_SIM_ERROR,
+                n_ok=complete - 1,
+                status="ERROR",
+            ),
+            debug_run(
+                "short result list", short_grid=True, returned=complete - 1, n_ok=complete - 1
+            ),
+        ]
+        for expected in cases:
+            with self.subTest(case=expected["name"]):
+                self.out_of_spec = expected.get("out_of_spec", set())
+                self.fail_points = expected.get("fail_points", set())
+                runner_patch = (
+                    patch.object(runner, "run_grid", short_grid)
+                    if expected.get("short_grid")
+                    else contextlib.nullcontext()
+                )
+                with runner_patch, self._trace_scan_and_grid() as (scan, order):
+                    code, out, err, verdict, environment, build_record = (
+                        self._run_cli_counting_report_calls("--no-write", *expected["argv"])
+                    )
+                self.assertEqual(code, expected["code"], out + err)
+                self.assertEqual(err, "")
+                self.assertEqual((environment.call_count, build_record.call_count), (0, 0))
+                self.assertEqual((scan.call_count, order), (0, ["grid"]))
+                self.assertEqual(verdict.call_count, 1)
+                self.assertEqual(verdict.call_args.kwargs["expected_points"], expected["returned"])
+                self.assertEqual(verdict.call_args.args[0].experiment, EXPERIMENT)
+                self.assertEqual(
+                    [r.point.corner_id for r in verdict.call_args.args[1]],
+                    GRID[: expected["returned"]],
+                )
+                heading, body = self._summary_block(out)
+                self.assertRegex(
+                    heading, rf"^summary \({expected['n_ok']}/{complete} points ok, \d+\.\ds\):$"
+                )
+                self.assertEqual(body, expected["body"])
+                self.assertEqual(len(self._progress_rows(out)), expected["rows"])
+                self.assertIn("evidence  : not recorded (--no-write)", out)
+                workdir = next(line for line in out.splitlines() if line.startswith("work dir  : "))
+                self.assertRegex(
+                    workdir,
+                    rf"^work dir  : {re.escape(str(self.root / 'sim' / '.work' / EXPERIMENT))}"
+                    rf"/\d{{8}}-\d{{6}}-{self.head[:7]}$",
+                )
+                self.assertIn(f"status    : {expected['status']}", out)
+                for kind in ("records", "netlist-snapshots", "corners"):
+                    self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
+                self.assertFalse((self.root / "manifests").exists())
+
+    def test_recording_run_builds_the_record_with_its_environment_and_every_point(self):
+        """Without ``--no-write`` the run still assembles the evidence record:
+        ``report.environment`` is sampled once, from the PDK, the ngspice
+        version and the git provenance taken before the grid ran -- the
+        working tree is scanned once, before any worker starts -- and
+        ``report.build_record`` is called once with it and reaches the same
+        evaluator. The record on disk carries that environment and one result
+        row per point, and its console summary is a ``--no-write`` run's."""
+        provenance = report.git_provenance(self.root)
+        with self._trace_scan_and_grid() as (scan, order):
+            code, out, err, verdict, environment, build_record = self._run_cli_counting_report_calls()
+        self.assertEqual(code, cli_mod.EXIT_OK, out + err)
+        self.assertEqual(err, "")
+        self.assertEqual((scan.call_count, order), (1, ["scan", "grid"]))
+        self.assertEqual(
+            (environment.call_count, build_record.call_count, verdict.call_count), (1, 1, 1)
+        )
+        self.assertEqual(verdict.call_args.kwargs["expected_points"], len(GRID))
+
+        pdk, ngspice, repo_root, git = environment.call_args.args
+        self.assertEqual(pdk.path, self.root / "fake-pdk")
+        self.assertEqual((ngspice, repo_root), ("ngspice-47-test", self.root))
+        self.assertEqual(git, provenance)
+        built = build_record.call_args.kwargs
+        self.assertEqual(built["env"], report.environment(pdk, ngspice, repo_root, provenance))
+        self.assertEqual([r.point.corner_id for r in built["results"]], GRID)
+        self.assertEqual([p.corner_id for p in built["points"]], GRID)
+        self.assertEqual(built["backend"], "local")
+
+        lines = out.splitlines()
+        record_id = next(line for line in lines if line.startswith("record id : "))
+        record_id = record_id.split("record id : ", 1)[1]
+        self.assertEqual(built["record_id"], record_id)
+        record_path = next(line for line in lines if line.startswith("record    : "))
+        record_path = Path(record_path.split("record    : ", 1)[1])
+        self.assertEqual(
+            record_path, self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md"
+        )
+        text = record_path.read_text()
+        user = report.runtime_metadata()["user"]
+        self.assertRegex(
+            text,
+            rf"(?m)^- \*\*Timestamp / author\*\*: [^,\n]+, {re.escape(user)}$",
+        )
+        for line in (
+            "## Environment",
+            f"- PDK: {pdk.variant} @ open_pdks `unknown` ({self.root / 'fake-pdk'}, "
+            "found via test fixture)",
+            "- ngspice: ngspice-47-test",
+            f"- Harness: sim/harness {HARNESS_VERSION}, python {sys.version.split()[0]}",
+            f"- git: `{provenance['commit']}` on `{provenance['branch']}`"
+            f" ({'dirty' if provenance['dirty'] else 'clean'})",
+        ):
+            self.assertIn(line, text)
+        header = "  | corner-id | vout | pass/fail |\n  |---|---|---|\n"
+        rows = text.split(header, 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(rows, [f"  | `{cid}` | 1 | PASS |" for cid in GRID])
+        self.assertIn("  - **Overall: PASS**", text)
+        manifest = self.root / "manifests" / "artifacts" / f"{EXPERIMENT}-{record_id}.manifest.json"
+        self.assertTrue(manifest.is_file(), manifest)
+
+        _, body = self._summary_block(out)
+        _, debug_body = self._summary_block(self._run_corner_cli()[1])
+        self.assertEqual(body, debug_body)
+        self.assertNotIn("not recorded", out)
+        self.assertIn(f"record    : {record_path}", out)
+        self.assertIn("status    : PASS", out)
+
+    def test_missing_data_matches_across_cli_quiet_and_spot_run(self):
+        self._set_manifest(
+            {
+                **MANIFEST,
+                "measure": {"vout": "v(out)", "vmissing": "v(missing)"},
+                "checks": {
+                    "vout": {"min": 0, "max": 2},
+                    "vmissing": {"max_spread_pct": 10.0},
+                },
+            }
+        )
+
+        with self.subTest(case="all_points_failed"):
+            self.fail_points = set(GRID)
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot(
+                "--out", "sim/.work/spot-campaign/all-failed"
+            )
+            expected = [
+                self.HEADER,
+                f"  {'vout':<16}{'no data':>16}",
+                f"  {'vmissing':<16}{'no data':>16}",
+                "  CHECK FAIL vmissing max_spread_pct=10 got n/a at grid",
+            ]
+            self.assertEqual(cli_code, cli_mod.EXIT_SIM_ERROR)
+            self.assertEqual(quiet_code, cli_mod.EXIT_SIM_ERROR)
+            self.assertEqual(run_code, spot_campaign.EXIT_SIM_ERROR)
+            self.assertEqual((cli_err, quiet_err, run_err), ("", "", ""))
+            cli_heading, cli_body = self._summary_block(cli_out)
+            _, quiet_body = self._summary_block(quiet_out)
+            run_heading, run_body = self._summary_block(run_out)
+            timed = re.compile(r"^summary \(0/27 points ok, \d+\.\ds\):$")
+            self.assertRegex(cli_heading, timed)
+            self.assertRegex(run_heading, timed)
+            self.assertEqual(cli_body, expected)
+            self.assertEqual(quiet_body, expected)
+            self.assertEqual(run_body, expected)
+
+        with self.subTest(case="missing_one_measurement_on_ok_points"):
+            self.fail_points = set()
+            self.measurements_for = lambda _cid, _tb: {"vout": 1.0}
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot(
+                "--out", "sim/.work/spot-campaign/one-missing"
+            )
+            expected = [
+                self.HEADER,
+                f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}",
+                f"  {'vmissing':<16}{'no data':>16}",
+                "  CHECK FAIL vmissing max_spread_pct=10 got n/a at grid",
+            ]
+            self.assertEqual(cli_code, cli_mod.EXIT_CHECK_FAILED)
+            self.assertEqual(quiet_code, cli_mod.EXIT_CHECK_FAILED)
+            self.assertEqual(run_code, spot_campaign.EXIT_CHECK_FAILED)
+            self.assertEqual((cli_err, quiet_err, run_err), ("", "", ""))
+            _, cli_body = self._summary_block(cli_out)
+            _, quiet_body = self._summary_block(quiet_out)
+            _, run_body = self._summary_block(run_out)
+            self.assertEqual(cli_body, expected)
+            self.assertEqual(quiet_body, expected)
+            self.assertEqual(run_body, expected)
+
+    def test_spot_run_preserves_missing_and_empty_log_warnings_on_stderr(self):
+        expected_table = [
+            self.HEADER,
+            f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}",
+        ]
+        with self.subTest(case="missing_log"):
+            self.skip_logs = {GRID[0]}
+            self.empty_logs = set()
+            code, stdout, stderr = self._run_spot(
+                "--out", "sim/.work/spot-campaign/missing-log"
+            )
+            self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR)
+            self.assertIn(f"  MISSING LOGS: ['{GRID[0]}.log']", stderr)
+            self.assertNotIn("MISSING LOGS", stdout)
+            _, body = self._summary_block(stdout)
+            self.assertEqual(body, expected_table)
+            self.assertIn("results   :", stdout)
+
+        with self.subTest(case="empty_log"):
+            self.skip_logs = set()
+            self.empty_logs = {GRID[-1]}
+            code, stdout, stderr = self._run_spot(
+                "--out", "sim/.work/spot-campaign/empty-log"
+            )
+            self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR)
+            self.assertIn(
+                f"  EMPTY LOGS (the store holds non-empty objects): ['{GRID[-1]}.log']",
+                stderr,
+            )
+            self.assertNotIn("EMPTY LOGS", stdout)
+            _, body = self._summary_block(stdout)
+            self.assertEqual(body, expected_table)
+            self.assertIn("results   :", stdout)
+
+    def test_spot_run_rejects_an_extra_log_even_when_no_logs_are_missing(self):
+        def grid_with_extra_log(*args, **kwargs):
+            (kwargs["log_dir"] / "unexpected.log").write_text("extra\n")
+            return self._fake_run_grid(*args, **kwargs)
+
+        self._swap(runner, run_grid=grid_with_extra_log)
+        code, stdout, stderr = self._run_spot()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
+        self.assertEqual(stderr.strip(), "MISSING LOGS: []")
+
+    def test_spot_run_log_problems_outrank_a_failed_check(self):
+        """The wrapper's missing/empty log checks keep their exit precedence
+        over the measurement verdict: a failed check never turns a run with a
+        bad log into exit 1."""
+        self.skip_logs = {GRID[0]}
+        self.out_of_spec = {GRID[1]}
+        code, stdout, stderr = self._run_spot(
+            "--out", "sim/.work/spot-campaign/missing-log-failed-check"
+        )
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
+        self.assertIn(f"  MISSING LOGS: ['{GRID[0]}.log']", stderr)
+        _, body = self._summary_block(stdout)
+        self.assertIn(f"  CHECK FAIL vout max=2 got 3 at {GRID[1]}", body)
+
+    def test_spot_run_is_judged_against_the_requested_grid(self):
+        """The ``run`` verdict counts the requested grid, not the results the
+        runner happened to return: with every log present and non-empty, a
+        short result list alone makes the exit a simulation error."""
+
+        def short_grid(*args, **kwargs):
+            return self._fake_run_grid(*args, **kwargs)[:-1]
+
+        self._swap(runner, run_grid=short_grid)
+        out = "sim/.work/spot-campaign/short-grid"
+        code, stdout, stderr = self._run_spot("--out", out)
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
+        self.assertEqual(stderr, "")
+        run_heading, _ = self._summary_block(stdout)
+        self.assertRegex(run_heading, r"^summary \(26/27 points ok, \d+\.\ds\):$")
+        payload = json.loads((self.root / out / spot_campaign.RESULTS_NAME).read_text())
+        self.assertEqual(len(payload["results"]), len(GRID) - 1)
+
+    def test_progress_rows_match_across_cli_and_spot_run_and_quiet_cli_is_silent(self):
+        self._set_manifest(
+            {
+                **MANIFEST,
+                "measure": {"vout": "v(out)", "vdiff": "v(diff)"},
+                "checks": {"vout": {"min": 0, "max": 2}, "vdiff": {"min": 0, "max": 2}},
+            }
+        )
+        self.fail_points = {GRID[3]}
+        self.measurements_for = lambda _cid, _tb: {"vdiff": 0.5, "vout": 1.0}
+
+        def row(index: int) -> str:
+            cid = GRID[index - 1]
+            flag, detail = (
+                ("FAIL", "Error: fixture failure")
+                if cid in self.fail_points
+                else ("ok  ", "vout=1  vdiff=0.5")
+            )
+            return f"[{index:>3}/{len(GRID)}] {flag} {cid:<32} {detail}"
+
+        expected_rows = [row(index) for index in range(1, len(GRID) + 1)]
+
+        with patch.object(
+            report, "console_progress_row", wraps=report.console_progress_row
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli()
+            self.assertEqual(spy.call_count, len(GRID))
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            self.assertEqual(spy.call_count, len(GRID))
+            run_code, run_out, run_err = self._run_spot()
+        self.assertEqual(spy.call_count, 2 * len(GRID))
+
+        self.assertEqual(cli_code, cli_mod.EXIT_SIM_ERROR, cli_out + cli_err)
+        self.assertEqual(quiet_code, cli_mod.EXIT_SIM_ERROR, quiet_out + quiet_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_SIM_ERROR, run_out + run_err)
+        self.assertEqual((cli_err, quiet_err, run_err), ("", "", ""))
+
+        self.assertEqual(self._progress_rows(cli_out), expected_rows)
+        self.assertEqual(self._progress_rows(run_out), expected_rows)
+        self.assertEqual(self._progress_rows(quiet_out), [])
+
+    def test_spot_run_writes_each_progress_row_once_with_its_newline(self):
+        self.fail_points = {GRID[3]}
+        code, stdout, writes = self._run_spot_recording_writes()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout)
+        rows = self._progress_rows(stdout)
+        self.assertEqual(len(rows), len(GRID))
+        self.assertEqual([w for w in writes if "[" in w], [row + "\n" for row in rows])
+
+    def _around_grid_block(self, stdout: str) -> tuple[str, list[str], str]:
+        """The startup grid rows with the line before and the line after them."""
+        lines = stdout.splitlines()
+        starts = [i for i, line in enumerate(lines) if line.startswith("corners   :")]
+        self.assertEqual(len(starts), 1, stdout)
+        first = starts[0]
+        last = next(i for i in range(first, len(lines)) if lines[i].startswith("points    :"))
+        return lines[first - 1], lines[first : last + 1], lines[last + 1]
+
+    def test_startup_grid_block_comes_from_one_formatter_in_cli_and_spot_run(self):
+        with patch.object(
+            report, "console_grid_lines", wraps=report.console_grid_lines
+        ) as spy:
+            cli_code, cli_out, cli_err = self._run_corner_cli("-j", "2")
+            quiet_code, quiet_out, quiet_err = self._run_corner_cli("--quiet")
+            run_code, run_out, run_err = self._run_spot("-j", "3")
+
+        self.assertEqual(spy.call_count, 2)
+        self.assertEqual(cli_code, cli_mod.EXIT_OK, cli_out + cli_err)
+        self.assertEqual(quiet_code, cli_mod.EXIT_OK, quiet_out + quiet_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_OK, run_out + run_err)
+        self.assertEqual((cli_err, quiet_err, run_err), ("", "", ""))
+
+        # Each command hands the formatter the grid it runs and its own worker count.
+        mandated = spot_campaign.default_grid(spot_campaign.load_experiment(EXPERIMENT))
+        cli_call, run_call = spy.call_args_list
+        for call, jobs in ((cli_call, 2), (run_call, 3)):
+            self.assertIsInstance(call.args[0], corners_mod.ResolvedGrid)
+            self.assertEqual(list(call.args[0].points), mandated)
+            self.assertEqual(call.args[1:], (jobs,))
+        self.assertEqual(cli_call.kwargs, {})
+        self.assertEqual(run_call.kwargs, {"sort_corners_and_supplies": True})
+
+        shared = [
+            "temps (C) : -40, 27, 125",
+            "supply (V): 2.97, 3.3, 3.63 (nominal 3.3 +/-10%)",
+        ]
+        cli_before, cli_block, cli_after = self._around_grid_block(cli_out)
+        run_before, run_block, run_after = self._around_grid_block(run_out)
+        self.assertEqual(
+            cli_block, ["corners   : tt, ff, ss", *shared, "points    : 27  (jobs=2)"]
+        )
+        self.assertEqual(
+            run_block, ["corners   : ff, ss, tt", *shared, "points    : 27  (jobs=3)"]
+        )
+        self.assertNotIn("corners   :", quiet_out)
+
+        # Each command keeps its own provenance lines around the shared rows,
+        # which open the run, ahead of the first progress row.
+        self.assertEqual(cli_before, "ngspice   : ngspice-47-test")
+        self.assertEqual(run_before, "ngspice   : ngspice-47-test")
+        self.assertTrue(cli_after.startswith("record id : "), cli_after)
+        self.assertRegex(
+            run_after, r"^source    : commit [0-9a-f]{40}; tarball sha256 [0-9a-f]{64}$"
+        )
+        self.assertLess(cli_out.index("points    :"), cli_out.index("[  1/27]"))
+        self.assertLess(run_out.index("points    :"), run_out.index("[  1/27]"))
+
+    def test_startup_grid_block_keeps_each_commands_corner_order_and_the_rate_row(self):
+        self._set_manifest(
+            {
+                **MANIFEST,
+                "corners": ["ss", "tt", "ff"],
+                "temperatures_c": [27, -40, 125],
+                "rates_mbps": [742.5, 270.0],
+                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+                "analyses": ["tran 2e-12 20e-9"],
+            }
+        )
+        cli_code, cli_out, cli_err = self._run_corner_cli("-j", "2")
+        run_code, run_out, run_err = self._run_spot("-j", "4")
+
+        self.assertEqual(cli_code, cli_mod.EXIT_OK, cli_out + cli_err)
+        self.assertEqual(run_code, spot_campaign.EXIT_OK, run_out + run_err)
+        self.assertEqual((cli_err, run_err), ("", ""))
+        shared = [
+            "temps (C) : 27, -40, 125",
+            "supply (V): 2.97, 3.3, 3.63 (nominal 3.3 +/-10%)",
+            "rate (Mbps/lane): 742.5, 270",
+        ]
+        self.assertEqual(
+            self._around_grid_block(cli_out)[1],
+            ["corners   : ss, tt, ff", *shared, "points    : 54  (jobs=2)"],
+        )
+        self.assertEqual(
+            self._around_grid_block(run_out)[1],
+            ["corners   : ff, ss, tt", *shared, "points    : 54  (jobs=4)"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

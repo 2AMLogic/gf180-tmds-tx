@@ -58,11 +58,32 @@ under-resolved ``.tran`` silently flatters an eye diagram, so the solver
 settings actually used are evidence, not incidental detail, and
 ``sim/harness/report.py``/``sim/harness/evidence_lint.py`` require them on
 every record whose corner-ids carry a rate token.
+
+## Per-rate transient windows (issue #405)
+
+A transient bench whose operating points need different ``.tran`` windows
+(``sim/cml-driver-eye-mask``: one ``tstop`` sized for the 270 Mbps fallback
+simulates hundreds of ns of dead time at 742.5 Mbps, where Linux ngspice-47
+aborts) may declare the window per rate instead of once::
+
+    "analyses_by_rate": {"742.5": "tran 20e-12 205e-9 0 40e-12"},
+    "transient": {
+        "tstep_s": 20e-12, "tstop_s": 560e-9,
+        "tstop_s_by_rate": {"742.5": 205e-9}, ...
+    }
+
+``analyses`` stays the default (used for every point whose rate is not
+mapped, and for DC benches); a mapped rate gets its own line. Both keys are
+cross-checked against ``transient`` exactly as the default line is
+(``validate_transient``): a mapped line's ``tstop`` must equal that rate's
+``tstop_s_by_rate`` entry (falling back to ``tstop_s``), so the record's
+captured solver settings keep describing the deck that actually ran.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,6 +121,24 @@ REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+@dataclass(frozen=True)
+class SpiceInput:
+    """One SPICE input as a single publication captured it: the sha256 of the
+    bytes read, and the text ``Path.read_text`` makes of those same bytes."""
+
+    sha256: str
+    text: str
+
+
+@dataclass(frozen=True)
+class SpiceInputs:
+    """A testbench's SPICE inputs, each captured by one read: the fragment
+    and, when the manifest names one, the DUT it includes."""
+
+    netlist: SpiceInput
+    dut: SpiceInput | None = None
+
+
 @dataclass
 class Testbench:
     directory: Path
@@ -114,12 +153,28 @@ class Testbench:
     temperatures_c: tuple[float, ...] = DEFAULT_TEMPERATURES_C
     corners: tuple[str, ...] = (DEFAULT_CORNER_SET,)
     analyses: tuple[str, ...] = ("op",)
+    #: Optional per-rate override of ``analyses`` (issue #405): maps a rate
+    #: from ``rates_mbps`` to the single analysis line that rate's points
+    #: run instead of the default list. Keys are the parsed float rates.
+    analyses_by_rate: dict[float, str] = field(default_factory=dict)
     measure: dict[str, str] = field(default_factory=dict)
     params: dict[str, str | float] = field(default_factory=dict)
     checks: dict[str, dict] = field(default_factory=dict)
     options: tuple[str, ...] = ()
     rates_mbps: tuple[float, ...] = ()
     transient: dict[str, object] = field(default_factory=dict)
+    #: The netlist fragment as ``load`` read it -- the very text
+    #: ``validate_netlist`` checked, kept so a caller that goes on to render
+    #: the fragment uses what was validated instead of reading the file
+    #: again (issue #689). Empty on a ``Testbench`` that did not come from
+    #: ``load``.
+    netlist_text: str = ""
+    #: The SHA-256 of the manifest bytes ``load`` parsed -- the bytes the
+    #: settings above were derived from -- so ``provenance`` cites that
+    #: digest rather than hashing a fresh read of a file an edit may have
+    #: replaced in the meantime (issue #704). Empty on a ``Testbench`` that
+    #: did not come from ``load``; ``provenance`` then hashes the live file.
+    manifest_digest: str = ""
 
     @property
     def experiment(self) -> str:
@@ -128,6 +183,23 @@ class Testbench:
         ``sim/<experiment-slug>/testbench/tb.json`` -> ``<experiment-slug>``.
         """
         return self.directory.parent.name
+
+    def analyses_for_rate(self, rate_mbps: float | None) -> tuple[str, ...]:
+        """The analyses a point at ``rate_mbps`` runs (issue #405).
+
+        ``analyses_by_rate`` maps individual declared rates to their own
+        analysis line; every other point -- an unmapped rate, a DC bench's
+        ``rate_mbps=None`` -- runs the default ``analyses`` list unchanged.
+        The single backend composers (``runner.compose_deck``'s control
+        block, ``batch._analysis``'s one-analysis request contract, the pex
+        request generator) all pick their line through here, so a per-rate
+        window applies to every path at once.
+        """
+        if rate_mbps is not None:
+            mapped = self.analyses_by_rate.get(rate_mbps)
+            if mapped is not None:
+                return (mapped,)
+        return self.analyses
 
     @property
     def experiment_dir(self) -> Path:
@@ -172,7 +244,21 @@ class Testbench:
             return "frozen schematic"
         return "schematic"
 
-    def provenance(self) -> dict:
+    def provenance(self, *, inputs: SpiceInputs | None = None) -> dict:
+        """``inputs`` is the capture a publication took of this testbench's
+        SPICE inputs where it collected provenance (``report.capture_inputs``):
+        given, their digests are cited as captured, so the record and the
+        snapshot written from the same capture describe the same bytes (issue
+        #654). The manifest digest is the one ``load`` took of the bytes it
+        parsed (issue #704); on a ``Testbench`` built directly it is a read
+        and hash of the live file here, as each SPICE input is when
+        ``inputs`` is omitted.
+        """
+        if inputs is None:
+            netlist_sha256, dut_sha256 = self.netlist_sha256, self.dut_sha256
+        else:
+            netlist_sha256 = inputs.netlist.sha256
+            dut_sha256 = inputs.dut.sha256 if inputs.dut is not None else ""
         record = {
             "name": self.name,
             "description": self.description,
@@ -180,10 +266,10 @@ class Testbench:
             "experiment": self.experiment,
             "directory": self.directory.name,
             "netlist": self.netlist.name,
-            "netlist_sha256": self.netlist_sha256,
-            "manifest_sha256": self.manifest_sha256,
+            "netlist_sha256": netlist_sha256,
+            "manifest_sha256": self.manifest_digest or self.manifest_sha256,
             "dut": self.dut_path,
-            "dut_sha256": self.dut_sha256,
+            "dut_sha256": dut_sha256,
             "dut_provenance_class": self.dut_provenance_class,
             "nominal_supply_v": self.nominal_supply_v,
             "supply_tolerance": self.supply_tolerance,
@@ -226,24 +312,69 @@ def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
     )
 
 
+def locate_manifest(path: str | Path, *, prefer_nested: bool = True) -> Path | None:
+    """The ``tb.json`` that ``path`` names, or ``None`` when it names none.
+
+    The one place the directory convention is spelled out for the loader and
+    the CLI alike, so neither can accept a layout the other rejects.
+    ``path`` may be the manifest itself, its ``testbench/`` directory, or the
+    experiment directory above it. By default, a manifest nested in
+    ``testbench/`` wins over one placed directly in the directory.
+
+    The CLI sets ``prefer_nested=False`` to accept an explicit manifest or a
+    direct layout before probing for a nested one. The loader resolves the
+    selected path and then locates its manifest with nested precedence.
+    """
+    path = Path(path)
+    if path.is_file() and path.name == MANIFEST_NAME:
+        if not prefer_nested:
+            return path
+        path = path.parent
+    direct = path / MANIFEST_NAME
+    nested = path / TESTBENCH_DIRNAME / MANIFEST_NAME
+    candidates = (nested, direct) if prefer_nested else (direct, nested)
+    for manifest in candidates:
+        if manifest.is_file():
+            return manifest
+    return None
+
+
+def digest_and_text(source: Path) -> tuple[str, str]:
+    """``(sha256, text)`` of ``source``, both from one read of its bytes.
+
+    The one file-read contract behind every recorded input digest: the
+    manifest loader hashes the bytes it parses (issue #704), and a
+    publication's snapshot hashes the bytes it freezes the text of (issue
+    #639). A digest taken from one read and a text from another could carry
+    one file's digest above a replaced file's text, so both come from the
+    same read here. The digest is of the bytes themselves, CRLF included;
+    the text is what ``Path.read_text`` makes of them: the default encoding,
+    strict errors and universal newlines.
+    """
+    data = source.read_bytes()
+    with io.TextIOWrapper(io.BytesIO(data)) as stream:
+        return hashlib.sha256(data).hexdigest(), stream.read()
+
+
 def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
     """Load a testbench manifest into a :class:`Testbench`.
 
     Accepts the experiment directory (``sim/<slug>/``), its ``testbench/``
-    subdirectory, or the ``tb.json`` path itself. ``dut`` overrides the
-    manifest's own ``dut`` key -- the swap point that lets one testbench run
-    unedited against a frozen or post-layout extracted netlist.
+    subdirectory, or the ``tb.json`` path itself (see ``locate_manifest``).
+    ``dut`` overrides the manifest's own ``dut`` key -- the swap point that
+    lets one testbench run unedited against a frozen or post-layout
+    extracted netlist.
     """
     directory = Path(directory).resolve()
-    if directory.is_file() and directory.name == MANIFEST_NAME:
-        directory = directory.parent
-    if (directory / TESTBENCH_DIRNAME / MANIFEST_NAME).is_file():
-        directory = directory / TESTBENCH_DIRNAME
-    manifest_path = directory / MANIFEST_NAME
-    if not manifest_path.is_file():
+    manifest_path = locate_manifest(directory)
+    if manifest_path is None:
         raise FileNotFoundError(f"no {MANIFEST_NAME} in {directory}")
+    directory = manifest_path.parent
 
-    manifest = json.loads(manifest_path.read_text())
+    # One read for both the parsed settings and the digest ``provenance``
+    # cites (issue #704), so they always describe the same bytes.
+    manifest_digest, manifest_text = digest_and_text(manifest_path)
+    manifest = json.loads(manifest_text)
 
     netlist = directory / _require(manifest, "netlist", manifest_path)
     if not netlist.is_file():
@@ -282,22 +413,27 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
         ),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
         analyses=tuple(manifest.get("analyses", ("op",))),
+        analyses_by_rate={
+            float(rate): line
+            for rate, line in manifest.get("analyses_by_rate", {}).items()
+        },
         measure=measure,
         params={k: v for k, v in manifest.get("params", {}).items()},
         checks=dict(manifest.get("checks", {})),
         options=tuple(manifest.get("options", ())),
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
         transient=dict(manifest.get("transient", {})),
+        manifest_digest=manifest_digest,
     )
-    validate_netlist(tb)
+    tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
     validate_transient(tb)
     return tb
 
 
-def _offending_directives(path: Path, forbidden: tuple[str, ...]) -> list[str]:
+def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     problems: list[str] = []
-    for lineno, raw in enumerate(path.read_text().splitlines(), start=1):
+    for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip().lower()
         if not line.startswith("."):
             continue
@@ -317,7 +453,7 @@ def validate_dut(tb: Testbench) -> None:
     """
     if tb.dut is None:
         return
-    problems = _offending_directives(tb.dut, FORBIDDEN_DUT_DIRECTIVES)
+    problems = _offending_directives(tb.dut.read_text(), FORBIDDEN_DUT_DIRECTIVES)
     if problems:
         raise ValueError(
             f"{tb.dut}: a DUT netlist must hold subcircuit definitions only, no "
@@ -326,20 +462,27 @@ def validate_dut(tb: Testbench) -> None:
         )
 
 
-def validate_netlist(tb: Testbench) -> None:
+def validate_netlist(tb: Testbench) -> str:
     """Reject fragments that try to own what the harness owns.
 
     Catching this here is much friendlier than debugging a duplicated
     ``.end`` or a hardcoded ``.temp 27`` that silently pins every corner to
     room temperature.
+
+    Returns the fragment text that was checked: a caller that renders the
+    fragment afterwards uses this text rather than reading the file again,
+    so an edit landing between the two reads cannot hand the renderer a
+    directive this check never saw (issue #689).
     """
-    problems = _offending_directives(tb.netlist, FORBIDDEN_DIRECTIVES)
+    text = tb.netlist.read_text()
+    problems = _offending_directives(text, FORBIDDEN_DIRECTIVES)
     if problems:
         raise ValueError(
             f"{tb.netlist}: netlist fragments must not contain "
             f"{', '.join(FORBIDDEN_DIRECTIVES)} -- the harness supplies the models, "
             "corner libs, temperature and control block:\n" + "\n".join(problems)
         )
+    return text
 
 
 def validate_transient(tb: Testbench) -> None:
@@ -353,7 +496,19 @@ def validate_transient(tb: Testbench) -> None:
     testbench's own ``analyses`` actually runs a ``.tran`` consistent with
     the declared ``tstep_s``/``tstop_s`` -- a declared-but-unused solver
     setting is exactly the kind of drift this validation exists to catch.
+    Per-rate lines (``analyses_by_rate``, issue #405) get the same
+    cross-check against that rate's ``transient.tstop_s_by_rate`` entry
+    (falling back to ``tstop_s``), and every mapped rate must be one the
+    manifest actually declares -- an orphaned or mistyped rate key would
+    otherwise silently fall back to the default window at run time.
     """
+    if tb.analyses_by_rate and not tb.rates_mbps:
+        raise ValueError(
+            f"{tb.directory / MANIFEST_NAME}: 'analyses_by_rate' requires a "
+            "'rates_mbps' axis to map rates onto -- got "
+            f"{ {f'{r:g}': a for r, a in tb.analyses_by_rate.items()} !r} with "
+            f"rates_mbps={list(tb.rates_mbps)!r}"
+        )
     if bool(tb.rates_mbps) != bool(tb.transient):
         raise ValueError(
             f"{tb.directory / MANIFEST_NAME}: 'rates_mbps' and 'transient' must be "
@@ -369,29 +524,72 @@ def validate_transient(tb: Testbench) -> None:
             f"{tb.directory / MANIFEST_NAME}: 'transient' is missing required key(s) "
             f"{missing} (see sim/harness/testbench.py's module docstring)"
         )
-    tran_lines = [a for a in tb.analyses if a.strip().lower().startswith("tran ")]
+    _validate_tran_line(tb, tb.analyses, "analyses", float(tb.transient["tstop_s"]))
+    tstop_by_rate_raw = tb.transient.get("tstop_s_by_rate", {})
+    if not isinstance(tstop_by_rate_raw, dict):
+        raise ValueError(
+            f"{tb.directory / MANIFEST_NAME}: 'transient.tstop_s_by_rate' must be a "
+            "map of rate -> tstop (seconds), not "
+            f"{type(tstop_by_rate_raw).__name__}"
+        )
+    tstop_by_rate = {float(rate): float(v) for rate, v in tstop_by_rate_raw.items()}
+    for rate in sorted(set(tb.analyses_by_rate) | set(tstop_by_rate)):
+        _validate_rate_declared(tb, rate)
+        line = tb.analyses_by_rate.get(rate)
+        if line is None:
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: 'transient.tstop_s_by_rate' names "
+                f"{rate:g} Mbps but 'analyses_by_rate' has no window for it -- a "
+                "declared per-rate tstop nothing runs is exactly the drift this "
+                "cross-check exists to catch"
+            )
+        _validate_tran_line(
+            tb,
+            (line,),
+            f"analyses_by_rate[{rate:g}]",
+            tstop_by_rate.get(rate, float(tb.transient["tstop_s"])),
+        )
+
+
+def _validate_rate_declared(tb: Testbench, rate: float) -> None:
+    if rate not in tb.rates_mbps:
+        raise ValueError(
+            f"{tb.directory / MANIFEST_NAME}: per-rate transient window for "
+            f"{rate:g} Mbps is not in 'rates_mbps' {list(tb.rates_mbps)!r} -- a "
+            "mistyped rate would silently fall back to the default window"
+        )
+
+
+def _validate_tran_line(
+    tb: Testbench, analyses: tuple[str, ...], where: str, tstop_s: float
+) -> None:
+    """Cross-check one analyses list against ``transient`` (see
+    ``validate_transient``): it must run a ``.tran`` whose ``tstep``/``tstop``
+    equal the declared ``tstep_s`` and the given expected ``tstop_s``.
+    """
+    manifest_path = tb.directory / MANIFEST_NAME
+    tran_lines = [a for a in analyses if a.strip().lower().startswith("tran ")]
     if not tran_lines:
         raise ValueError(
-            f"{tb.directory / MANIFEST_NAME}: declares 'transient' settings but "
-            "'analyses' contains no 'tran ...' line to apply them to"
+            f"{manifest_path}: declares 'transient' settings but {where!r} contains "
+            "no 'tran ...' line to apply them to"
         )
     tstep_s = float(tb.transient["tstep_s"])
-    tstop_s = float(tb.transient["tstop_s"])
     tokens = tran_lines[0].split()
     try:
         declared_tstep, declared_tstop = float(tokens[1]), float(tokens[2])
     except (IndexError, ValueError) as exc:
         raise ValueError(
-            f"{tb.directory / MANIFEST_NAME}: analyses line {tran_lines[0]!r} does not "
+            f"{manifest_path}: analyses line {tran_lines[0]!r} does not "
             "parse as 'tran <tstep> <tstop> ...'"
         ) from exc
-    for label, declared, from_transient in (
+    for label, declared, expected in (
         ("tstep_s", declared_tstep, tstep_s),
         ("tstop_s", declared_tstop, tstop_s),
     ):
-        if abs(declared - from_transient) > 1e-15 + 1e-9 * abs(from_transient):
+        if abs(declared - expected) > 1e-15 + 1e-9 * abs(expected):
             raise ValueError(
-                f"{tb.directory / MANIFEST_NAME}: 'transient.{label}'={from_transient!r} "
+                f"{manifest_path}: 'transient.{label}'={expected!r} "
                 f"does not match the 'tran' line's value {declared!r} in "
                 f"{tran_lines[0]!r} -- these must agree so the record's captured solver "
                 "settings actually describe the deck that ran"

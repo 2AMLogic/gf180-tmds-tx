@@ -1,4 +1,4 @@
-"""run_mc.py reads sample index / seed / engine version from the report.
+"""run_mc.py reads sample index / seed / engine version / job id from the report.
 
     python3 -m unittest sim.tests.test_mc_report_provenance -v
 
@@ -7,23 +7,21 @@ No PDK, ngspice or network: canned ``klt sim`` report dicts only.
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 import unittest
 from pathlib import Path
 
 SIM_DIR = Path(__file__).resolve().parents[1]
-if str(SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
+from _harness_fixtures import load_run_mc, make_point  # noqa: E402
 from harness import batch  # noqa: E402
+from harness.runner import PointResult  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location(
-    "run_mc", SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
-)
-run_mc = importlib.util.module_from_spec(_spec)
-sys.modules["run_mc"] = run_mc
-_spec.loader.exec_module(run_mc)
+run_mc = load_run_mc("run_mc")
 
 
 def _entry(cid, mc=None):
@@ -70,16 +68,85 @@ class SampleIdentityTests(unittest.TestCase):
 
 
 class EngineVersionTests(unittest.TestCase):
-    def test_reads_report_versions(self):
-        reports = [
-            {"environment": {"engine_version": "47"}},
-            {"environment": {"engine_version": "46"}},
-            {"environment": {}},
-        ]
-        self.assertEqual(batch.engine_from_reports(reports), "ngspice-46, ngspice-47")
+    """The two entry points share one rendering rule (issue #381); the
+    per-report field read is ``engine_version_from_report`` (issue #578)."""
 
-    def test_unreported(self):
-        self.assertEqual(batch.engine_from_reports([{}]), "unreported (batch)")
+    MIXED = ("ngspice-48", "47", "46", "47", "")
+
+    @staticmethod
+    def _results(versions):
+        return [
+            PointResult(
+                point=make_point(),
+                status="ok",
+                engine_version=v,
+            )
+            for v in versions
+        ]
+
+    def test_reads_a_reports_version(self):
+        self.assertEqual(
+            batch.engine_version_from_report({"environment": {"engine_version": "47"}}), "47"
+        )
+        self.assertEqual(
+            batch.engine_version_from_report({"environment": {"engine_version": "ngspice-48"}}),
+            "ngspice-48",
+        )
+
+    def test_absent_null_and_empty_fields_read_as_empty(self):
+        reports = (
+            {},
+            {"environment": None},
+            {"environment": {}},
+            {"environment": {"engine_version": None}},
+            {"environment": {"engine_version": ""}},
+        )
+        for report in reports:
+            with self.subTest(report=report):
+                self.assertEqual(batch.engine_version_from_report(report), "")
+
+    def test_mixed_versions_render_identically(self):
+        expected = "ngspice-46, ngspice-47, ngspice-48"
+        self.assertEqual(batch.engine_summary(self._results(self.MIXED)), expected)
+        self.assertEqual(batch.engine_from_versions(self.MIXED), expected)
+
+    def test_unreported_through_every_entry_point(self):
+        self.assertEqual(
+            batch.engine_summary(self._results(("", ""))), "unreported (batch)"
+        )
+        self.assertEqual(batch.engine_from_versions(("", "")), "unreported (batch)")
+        self.assertEqual(batch.engine_from_versions([]), "unreported (batch)")
+
+
+class JobIdTests(unittest.TestCase):
+    """Both fleet paths -- batch PVT and the Monte Carlo runner -- read the
+    job id of a ``klt sim`` receipt through the one ``job_id_from_report``
+    reader (issue #660), so a receipt layout change is one edit."""
+
+    def test_reads_the_receipts_job_id(self):
+        self.assertEqual(
+            batch.job_id_from_report({"environment": {"remote": {"job_id": "job-a"}}}), "job-a"
+        )
+
+    def test_numeric_job_id_reads_as_a_string(self):
+        self.assertEqual(
+            batch.job_id_from_report({"environment": {"remote": {"job_id": 20261214001}}}),
+            "20261214001",
+        )
+
+    def test_absent_and_null_fields_read_as_empty(self):
+        reports = (
+            {},
+            {"environment": None},
+            {"environment": {}},
+            {"environment": {"remote": None}},
+            {"environment": {"remote": {}}},
+            {"environment": {"remote": {"job_id": None}}},
+            {"environment": {"remote": {"job_id": ""}}},
+        )
+        for report in reports:
+            with self.subTest(report=report):
+                self.assertEqual(batch.job_id_from_report(report), "")
 
 
 if __name__ == "__main__":

@@ -48,7 +48,10 @@ name variant of the first, plus the third, apply here:
    deck that already produced the schematic-level and core-extracted records
    runs unchanged against this third DUT too -- `sim/README.md`'s "Post-layout
    re-runs: same testbench, --dut swapped" convention, one level deeper
-   (assembly, not just core).
+   (assembly, not just core). The wrapper's cards come from
+   `layout/scripts/pad_ring_wrapper.py`, which `sim/pex/gen_requests.py`
+   inlines into its `klt pex` bodies too (issue #695), so the two cannot
+   drift; this script's own comments around them stay its.
 
 What this DOES add relative to the two existing `sim/cml-driver-eye` records
 (state this in the record, per the coverage-honesty requirement):
@@ -97,20 +100,24 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from _dut_translator_cli import TranslationError, run_cli, sha256  # noqa: F401 -- re-export consumed by sim/tests via attribute access
+from _dut_translator_cli import (
+    TranslationError,
+    ends_card,
+    run_cli,
+    subckt_header,
+)
+from pad_ring_wrapper import (
+    CORE_SUBCKT,
+    VDD_NET,
+    WRAPPER_PINS,
+    WRAPPER_SUBCKT,
+    wrapper_cards,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_INPUT = REPO_ROOT / "layout" / "gds" / "gf180_tmds_pad_ring_assembly.spice"
 DEFAULT_OUTPUT = REPO_ROOT / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_dut.spice"
-
-#: The extracted cell, and the schematic-level cell the wrapper presents --
-#: same wrapper name/pin-order convention as gen_cml_driver_core_dut.py, so
-#: sim/cml-driver-eye's testbench (which `.include`s whichever DUT fragment
-#: tb.json/--dut names) runs unchanged against this DUT too.
-CORE_SUBCKT = "gf180_tmds_pad_ring_assembly"
-WRAPPER_SUBCKT = "cml_driver"
-WRAPPER_PINS = ("OUTP", "OUTN", "INP", "INN", "IBIAS", "VSS")
 
 #: Device classes this extraction is allowed to carry -- already bound to
 #: real gf180mcu PDK subcircuits, unlike gen_cml_driver_core_dut.py's input
@@ -123,15 +130,6 @@ KNOWN_X_MODELS = ("nfet_03v3", "diode_nd2ps_06v0", "diode_pd2nw_06v0")
 #: DR-0011's symmetric VDD-side p+/Nwell leg (issue #210).
 KNOWN_D_MODELS = ("diode_nd2ps_06v0", "diode_pd2nw_06v0")
 
-#: The assembly's DVDD ring net. The CML driver has no VDD pin, so the
-#: wrapper (which keeps the schematic cell's six-pin boundary) holds it at the
-#: testbench's own core rail -- `vdd_val`, which the harness hands every PVT
-#: point -- through an ideal source, instead of leaving the VDD-side clamps'
-#: cathodes floating.
-VDD_NET = "VDD"
-
-_SUBCKT_RE = re.compile(r"^\.SUBCKT\s+(?P<name>\S+)\s+(?P<pins>.*)$", re.IGNORECASE)
-_ENDS_RE = re.compile(r"^\.ENDS\b", re.IGNORECASE)
 _X_RE = re.compile(r"^X\S+\s+(?:\S+\s+){4}(?P<model>\S+)\b")
 _D_RE = re.compile(
     r"^D(?P<name>\S+)\s+(?P<a>\S+)\s+(?P<c>\S+)\s+(?P<model>\S+)\s*(?P<params>.*)$"
@@ -166,18 +164,15 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
             body.append(line)
             continue
 
-        subckt = _SUBCKT_RE.match(stripped)
-        if subckt:
-            if subckt.group("name") != CORE_SUBCKT:
-                raise TranslationError(
-                    f"expected .SUBCKT {CORE_SUBCKT}, found {subckt.group('name')!r}"
-                )
-            core_pins = subckt.group("pins").split()
-            body.append(f".SUBCKT {CORE_SUBCKT} {' '.join(core_pins)}")
+        header = subckt_header(stripped, CORE_SUBCKT)
+        if header is not None:
+            core_pins, card = header
+            body.append(card)
             continue
 
-        if _ENDS_RE.match(stripped):
-            body.append(f".ENDS {CORE_SUBCKT}")
+        ends = ends_card(stripped, CORE_SUBCKT)
+        if ends is not None:
+            body.append(ends)
             continue
 
         if _BARE_DECK_CLASS_RE.search(stripped) and not stripped.upper().startswith(
@@ -275,6 +270,10 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
     connections = list(core_pins)
     internal = [pin for pin in core_pins if pin not in WRAPPER_PINS]
 
+    # The shared wrapper's cards, in the extraction's declared order; this
+    # DUT's pin-order note sits inside the subckt, between its .subckt header
+    # and the rest of the wrapper.
+    subckt_card, *wrapper_body = wrapper_cards(connections)
     header = [
         f"* {DEFAULT_OUTPUT.name} -- post-layout DUT fragment for sim/cml-driver-eye",
         "* (assembled driver+pad-ring+ESD block, issue #154 / Epic #542 Phase 3)",
@@ -304,13 +303,11 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
         "*   - no HBM/CDM ESD pulse event -- the clamp diodes are in the",
         "*     small-signal/operating-point circuit only (issue #145, separate).",
         "",
-        f".subckt {WRAPPER_SUBCKT} {' '.join(WRAPPER_PINS)}",
+        subckt_card,
         f"* {CORE_SUBCKT} pin order is the extraction's own (alphabetical, plus the",
         f"* promoted internal node{'s' if len(internal) != 1 else ''} "
         f"{', '.join(internal) if internal else '(none)'}).",
-        f"vvdd_rail {VDD_NET} 0 dc {{vdd_val}}",
-        f"xcore {' '.join(connections)} {CORE_SUBCKT}",
-        ".ends",
+        *wrapper_body,
         "",
     ]
     return "\n".join(header + body) + "\n"

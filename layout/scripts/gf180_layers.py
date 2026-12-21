@@ -10,8 +10,7 @@ from __future__ import annotations
 try:  # pragma: no cover -- exercised by whichever environment is present
     import klayout.db as db
 except ModuleNotFoundError:  # pragma: no cover
-    # Importing the layer numbers must work in CI's KLayout-free job; only
-    # `_box` needs klayout.db.
+    # Importing the layer numbers must work in CI's KLayout-free job.
     db = None
 
 NWELL = (21, 0)
@@ -58,15 +57,20 @@ def _box(layout, x0, y0, x1, y1):
     )
 
 
-def make_drawers(layout, top):
-    """Return `(L, rect, label)` drawing into cell `top` of `layout`."""
-    L = layer_cache(layout)
+def make_drawers(layout, top, *, origin=(0.0, 0.0), L=None):
+    """Return (L, rect, label) for coordinates relative to origin (in µm).
+
+    Supply an existing layer lookup L to share it across drawers.
+    """
+    ox, oy = origin
+    if L is None:
+        L = layer_cache(layout)
 
     def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(layout, x0, y0, x1, y1))
+        top.shapes(L(spec)).insert(_box(layout, ox + x0, oy + y0, ox + x1, oy + y1))
 
     def label(spec, text, x, y):
-        trans = db.DTrans(db.DPoint(x, y))
+        trans = db.DTrans(db.DPoint(ox + x, oy + y))
         top.shapes(L(spec)).insert(db.DText(text, trans))
 
     return L, rect, label
