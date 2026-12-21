@@ -810,24 +810,31 @@ class PointIdentityTests(unittest.TestCase):
     report ``klt sim`` returns with a fixture job id and replayed through
     ``_parse_report``, ``assemble`` and ``evaluate_results``. Nothing is
     submitted and the envelope is only read.
+
+    The grid and the measurement contract come from that envelope and its
+    committed request, not from the live bench: the bench gains
+    measurements and checks over time, and a recorded receipt does not.
     """
 
     ENVELOPE = SIM_DIR / "cml-driver-eye" / "envelopes" / "20261124-052134-d358846.json"
+    REQUEST = ENVELOPE.with_name(f"{ENVELOPE.stem}.request.json")
     TT = ("tt", 27.0, 3.3, 270.0)
     SS = ("ss", 125.0, 3.3, 270.0)
 
-    @classmethod
-    def setUpClass(cls):
-        cls.tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
-        cls.points = envelope_mod.grid_points(cls.tb)
-        cls.entries = {}
-        for entry in json.loads(cls.ENVELOPE.read_text())["corners"]:
+    def setUp(self):
+        self.entries = {}
+        for entry in json.loads(self.ENVELOPE.read_text())["corners"]:
             params = entry["params"]
             key = (
                 entry["process"], float(entry["temperature_c"]),
                 float(params[envelope_mod.SUPPLY_PARAM]), float(params[envelope_mod.RATE_PARAM]),
             )
-            cls.entries[key] = entry
+            self.entries[key] = entry
+        self.points = [make_point(*key) for key in self.entries]
+        names = [m["name"] for m in json.loads(self.REQUEST.read_text())["measurements"]]
+        self.tb = dataclasses.replace(
+            per_rate_testbench(self), measure={name: name for name in names}, checks={}
+        )
 
     @staticmethod
     def key(point):
@@ -859,9 +866,11 @@ class PointIdentityTests(unittest.TestCase):
         verdict = report_mod.evaluate_results(self.tb, ordered, expected_points=len(self.points))
         return ordered, verdict
 
-    def test_the_envelope_covers_the_bench_grid(self):
-        self.assertEqual(len(self.points), 90)
-        self.assertEqual(set(self.entries), {self.key(p) for p in self.points})
+    def test_the_envelope_is_a_whole_grid_of_distinct_points(self):
+        self.assertEqual(len(self.entries), 90)
+        axes = [set(axis) for axis in zip(*self.entries)]
+        self.assertEqual([len(axis) for axis in axes], [5, 3, 3, 2])
+        self.assertEqual([self.key(p) for p in self.points], list(self.entries))
 
     def test_matching_receipts_confirm_every_point(self):
         results, verdict = self.replay()
