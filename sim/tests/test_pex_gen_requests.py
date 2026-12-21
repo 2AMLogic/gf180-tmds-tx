@@ -67,6 +67,7 @@ import gen_requests as gen  # noqa: E402
 from _harness_fixtures import make_temp_dir  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
+from harness import klt_envelope as envelope_mod  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 from pad_ring_wrapper import wrapper_cards  # noqa: E402
@@ -400,9 +401,11 @@ class DependencyParseTests(unittest.TestCase):
             with self.subTest(bench=tb.name):
                 non_raw = sum(
                     1 for expr in tb.measure.values()
-                    if not gen._is_raw_meas_expr(expr)
+                    if not envelope_mod._is_raw_meas_expr(expr)
                 )
-                with mock.patch.object(gen, "_m_refs", wraps=gen._m_refs) as spy:
+                with mock.patch.object(
+                    envelope_mod, "measurement_refs", wraps=envelope_mod.measurement_refs
+                ) as spy:
                     gen._translate_measurements(tb)
                 self.assertEqual(spy.call_count, non_raw)
 
