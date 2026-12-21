@@ -166,14 +166,15 @@ def verdict_exec(
     drop: tuple[str, ...] = (),
     job_id: str | None = "job-x",
     value: float = 1.0e-13,
+    diagnostics: tuple[dict, ...] = (),
 ):
     """An ``_exec_klt`` stand-in: a report of aggregate ``status`` holding
     ``corners`` copies of one corner that grades ``corner_status`` (the
-    aggregate by default) and answers every request measurement at ``value``
-    except ``drop``, with process exit ``code``. Shapes ``klt sim``'s
-    completed verdicts -- exit 3, a corner or measurement failed; exit 4,
-    errored or inconclusive -- beside exits that disagree with the report
-    they accompany."""
+    aggregate by default), answers every request measurement at ``value``
+    except ``drop``, and carries ``diagnostics``, with process exit
+    ``code``. Shapes ``klt sim``'s completed verdicts -- exit 3, a corner or
+    measurement failed; exit 4, errored or inconclusive -- beside exits
+    that disagree with the report they accompany."""
     def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
         request = json.loads(Path(request_path).read_text())
         names = [m["name"] for m in request["measurements"]]
@@ -181,7 +182,7 @@ def verdict_exec(
             "corner_id": Path(request_path).name[: -len(".request.json")],
             "status": corner_status or status,
             "runtime_s": 1.5,
-            "diagnostics": [],
+            "diagnostics": [dict(d) for d in diagnostics],
             "measurements": [
                 {"name": n, "value": value, "status": status}
                 for n in names if n not in drop
@@ -379,6 +380,53 @@ class BatchBackendTests(unittest.TestCase):
         self.assertEqual(results[1].job_id, "")
         self.assertIn("report names no batch job_id", results[1].message)
         self.assertEqual(self.status(results)["status"], "error")
+
+    def test_point_message_summarizes_the_first_three_diagnostics(self):
+        """A non-``ok`` point's message is its corner's diagnostic summary
+        -- at most three diagnostics, a code standing in for an empty
+        message -- from the formatter the envelope verifier shares (issue
+        #782). A missing job id appends its suffix after the summary."""
+        diagnostics = (
+            {"code": "E1", "message": "first"},
+            {"code": "E2", "message": ""},
+            {"code": "E3", "message": "third"},
+            {"code": "E4", "message": "fourth"},
+        )
+        summary = "first; E2; third"
+        cases = (
+            ("errored corner",
+             verdict_exec(3, "fail", corner_status="error", diagnostics=diagnostics),
+             "error", [summary] * 3),
+            ("missing measurement",
+             verdict_exec(3, "fail", drop=("cap_w444_opv",), diagnostics=diagnostics),
+             "failed", [summary] * 3),
+            ("no job id",
+             verdict_exec(3, "fail", corner_status="error", diagnostics=diagnostics, job_id=None),
+             "error", [summary + "; report names no batch job_id"] * 3),
+        )
+        for case, exec_klt, status, messages in cases:
+            with self.subTest(case=case):
+                with mock.patch.object(batch_mod, "_exec_klt", side_effect=exec_klt):
+                    results = self.grid()
+                self.assertEqual([r.status for r in results], [status] * 3)
+                self.assertEqual([r.message for r in results], messages)
+                self.assertEqual(self.status(results)["status"], "error")
+
+    def test_diagnostics_are_read_only_for_a_non_ok_point(self):
+        """Batch PVT keeps its diagnostic parsing lazy: the shared formatter
+        sees only the corner of a point that is not ``ok``, whose empty
+        diagnostics fall back to the corner's status (issue #782)."""
+        self.set_modes({"tt_27c_3.30v": "failed"})
+        with mock.patch.object(
+            batch_mod, "diagnostic_summary", wraps=batch_mod.diagnostic_summary
+        ) as summarize:
+            results = self.grid()
+        self.assertEqual(
+            [c.args[0]["corner_id"] for c in summarize.call_args_list], ["tt_27c_3.30v"]
+        )
+        self.assertEqual(
+            [r.message for r in results], ["", "klt sim corner status 'error'", ""]
+        )
 
     def test_submit_failure_is_loud_and_never_local(self):
         self.set_modes({"tt_27c_3.30v": "nojson"})
@@ -2165,6 +2213,33 @@ class McRequestTests(unittest.TestCase):
             {"name": "a", "value": 1}, {"name": "b", "value": None}, {"name": "c", "value": True},
         ]}
         self.assertEqual(batch_mod.corner_values(corner), {"a": 1.0})
+
+    def test_corner_coverage_decodes_through_corner_values(self):
+        """The shared coverage rule (issue #782): the values are the one
+        numeric decoder's, and the expected names it did not answer come
+        back in the caller's order."""
+        corner = {"measurements": [
+            {"name": "a", "value": 1}, {"name": "b", "value": None}, {"name": "c", "value": True},
+        ]}
+        with mock.patch.object(batch_mod, "corner_values", wraps=batch_mod.corner_values) as decode:
+            values, missing = batch_mod.corner_coverage(corner, ["c", "a", "d", "b"])
+        self.assertEqual(decode.call_args_list, [mock.call(corner)])
+        self.assertEqual(values, {"a": 1.0})
+        self.assertEqual(missing, ["c", "d", "b"])
+        self.assertEqual(batch_mod.corner_coverage({"measurements": None}, ["a"]), ({}, ["a"]))
+
+    def test_diagnostic_summary_keeps_three_and_prefers_the_message(self):
+        """The shared formatter (issue #782): at most three diagnostics, each
+        its message or, when that is empty or absent, its code."""
+        diagnostics = [
+            {"code": "E1", "message": "first"},
+            {"code": "E2"},
+            {"code": "E3", "message": ""},
+            {"code": "E4", "message": "fourth"},
+        ]
+        self.assertEqual(batch_mod.diagnostic_summary({"diagnostics": diagnostics}), "first; E2; E3")
+        for corner in ({}, {"diagnostics": None}, {"diagnostics": []}):
+            self.assertEqual(batch_mod.diagnostic_summary(corner), "")
 
 
 class SubmitRequestTests(unittest.TestCase):
