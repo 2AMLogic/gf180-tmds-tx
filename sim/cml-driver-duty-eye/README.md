@@ -42,14 +42,59 @@ reproduction. [Superseded envelope](envelopes/20261221-161045-9c4f639.json)
 
 ## Full batch sweep
 
-The full request crosses four duties with TT/FF/SS/FS/SF, −40/27/125 °C and
-2.97/3.30/3.63 V at 270 Mbps. Each of the 180 points contains all four loads.
-The measured envelope above covers one PVT corner. The worst PVT corner and
-its margin remain open pending collection of the batch report. [Full request](envelopes/20261221-161307-63b4402.request.json)
+[Full-grid envelope](envelopes/20261221-161307-63b4402.json) · [Request](envelopes/20261221-161307-63b4402.request.json)
 
-From the repository root, collect the prepared request once on a batch
-submitter and verify coverage. For a re-run, mint a fresh ID with
-`python3 sim/run_envelope.py write cml-driver-duty-eye`.
+The request crosses four duties with TT/FF/SS/FS/SF, −40/27/125 °C and
+2.97/3.30/3.63 V at 270 Mbps. The report was collected on 2026-12-21 as
+four batch fleet jobs (ngspice-47, open_pdks `f6eeac7d`) and holds all
+**180 points exactly once**, each with valid measurements for all four
+loads. `klt sim` passed every corner, and
+`python3 sim/run_envelope.py verify cml-driver-duty-eye 20261221-161307-63b4402`
+passes. No corner exceeds 0.15 UI, so the sweep found no row 4 overrun.
+
+**Controls.** At 50% duty the 45 PVT points match the archived realmux
+envelope's 270 Mbps corners at every load. The largest difference is
+**0.000007636 UI** on the 2 / 1 pF load at SS, 27 °C, 2.97 V; the 0, 1 and
+2 pF loads differ by at most 0.000004532, 0.000005823 and 0.000007250 UI.
+At 50% the ideal-grid and clock-referenced figures are equal.
+
+**Duty response.** The table gives, for each duty, the corner with the
+largest ideal-grid DJ. The clock-referenced column is the same corner and
+load from the same transient. [Realmux control](../cml-driver-eye-realmux/envelopes/20261124-052136-d358846.json)
+
+| CLKP-high duty | Binding PVT | OUTP / OUTN (pF) | Ideal-grid DJ (UI p-p) | Margin to 0.15 UI | Clock-referenced DJ (UI p-p) | Largest clock-referenced DJ in slice |
+|---:|---|---:|---:|---:|---:|---:|
+| 44.375% | FF / −40 °C / 3.63 V | 2 / 1 | 0.112601 | 0.037399 | 0.0000904783 | 0.000262887 |
+| 45% | FF / −40 °C / 3.63 V | 2 / 1 | 0.100100 | 0.049900 | 0.0000908469 | 0.000277467 |
+| 50% | SS / 125 °C / 2.97 V | 2 / 1 | 0.000372304 | 0.149628 | 0.000372304 | 0.000372304 |
+| 55% | SS / 125 °C / 2.97 V | 2 / 1 | 0.100432 | 0.049568 | 0.000480249 | 0.000480249 |
+
+The worst corner is **0.112601 UI p-p** at 44.375% duty, FF, −40 °C, 3.63 V
+with 2 / 1 pF, leaving a margin of **0.037399 UI**. The three symmetric
+loads bind at SS, 125 °C, 2.97 V with 0.112578, 0.112583 and 0.112576 UI
+for 0, 1 and 2 pF.
+
+At every corner outside 50% the ideal-grid DJ lies between 0.0002954 UI
+below and 0.000432 UI above the duty term 2·|50 − d|/100, which is 0.1125 UI
+at 44.375% and 0.10 UI at 45 and 55%. The pad carries the clock's duty
+error nearly unchanged; PVT and pad load add less than 0.0005 UI. The
+clock-referenced DJ from the same transients stays below 0.000481 UI, under
+0.5% of the duty term, so the realmux definition alone would not show it.
+At 50% both references read between 0.00000084 and 0.000372304 UI.
+
+The duty term alone takes 75% of row 4's 0.15 UI allocation at the measured
+44.375% minimum and 67% at the ratified band edges. This closes the
+duty-cycle term DR-0017 left open, by measurement at the schematic stage:
+the allocation holds with 0.037399 UI to spare. It picks no remedy and
+leaves DR-0017's other open items unchanged, including the PLL-attributable
+0.10 UI that the separate PLL row has not shown met. Results are
+provisional while DR-0017 is Proposed.
+
+From the repository root, collect a request once on a batch submitter that
+has the `batch-runner-submit` profile, then verify coverage and compare
+the controls. For a re-run, mint a fresh ID with
+`python3 sim/run_envelope.py write cml-driver-duty-eye`, because the
+committed report is append-only.
 
 ```sh
 id=20261221-161307-63b4402
@@ -57,9 +102,11 @@ dir=sim/cml-driver-duty-eye/envelopes
 test ! -e "$dir/$id.json" && klt sim "$dir/$id.request.json" --backend batch \
     --wait-for-capacity 600 --report-out "$dir/$id.json" -o "sim/.work/envelopes/$id"
 python3 sim/run_envelope.py verify cml-driver-duty-eye "$id"
+python3 sim/cml-driver-duty-eye/compare_realmux.py "$id"
 ```
 
-Compare each 50% row with its matching realmux PVT and load. At the band
-edges the ideal-grid DJ should show the approximately 0.10 UI duty term
-seen in the nominal control. Record the binding PVT, load, duty and margin
-from the collected report. A row 4 overrun is a design finding under #825.
+`compare_realmux.py` checks the report against its request's grid, reports
+each duty slice's binding corner and margin, and exits 1 when a point is
+missing, duplicated or unmeasured. `verify` additionally grades row 4: a
+valid result above 0.15 UI would leave it failing and would be filed as a
+design finding, as #816 was.
