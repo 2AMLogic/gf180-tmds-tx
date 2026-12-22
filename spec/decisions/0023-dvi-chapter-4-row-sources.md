@@ -177,7 +177,7 @@ accepts this record.
 |---|---|---|---|
 | §2, receiver rail `AVCC` | 3.3 V ± 10 %, `Proposed`: "no external receiver specification is cited" | Table 4-2: `AVcc` 3.3 V ± 5 %, termination 50 Ω ± 10 %, 0 to 70 °C | Cite Table 4-2 (which states ± 5 %); keep ± 10 % as a local widening (below) |
 | Row 1, single-ended swing | 400–600 mV, DR-0002 | Table 4-3: `V_swing` 400–600 mV | Retain the ratified die-pad check into nominal 50 Ω per leg. Cite Table 4-3 for a separate TP2 requirement and qualify the operating tolerance (below) |
-| none, absolute low level | No graded check relative to the sink rail | Table 4-3: AVcc − 600 mV ≤ `V_L` ≤ AVcc − 400 mV | A separate check is owed on each line (§8) |
+| none, absolute low level | No graded check relative to the sink rail | Table 4-3: AVcc − 600 mV ≤ `V_L` ≤ AVcc − 400 mV | New row 16, §6 below |
 | Row 2, common mode | 2.8–3.3 V at nominal `AVCC`, DR-0002 and DR-0006 | No transmitter row. Table 4-5 bounds receiver input common mode at TP3 to AVcc − 300 through AVcc − 37 mV | Retain the local DR-0006 nominal-plus-tracking envelope, subject to the simultaneous DC constraints and receiver compatibility discussed below |
 | Row 3, total jitter | ≤ 0.25 UI p-p, informative, "at the pad", no bandwidth | Table 4-4: clock jitter ≤ 0.25 `T_bit`, a "shall"; Table 4-9: 0.25 UI at TP2; §4.7.3 and §4.7.7 fix the measure | §4 below |
 | Row 4, this block's own jitter | ≤ 0.15 UI p-p, DR-0004 | No counterpart: the standard allocates nothing per block | Retain as a local design constraint, retiring its role as a share of row 3 if §4 is adopted. A new joint budget needs a separate decision (§4) |
@@ -220,7 +220,8 @@ The `swing_c0/c1/c2` measures in `sim/cml-driver-eye/testbench/tb.json`
 subtract the pad minimum from its maximum. A high level of AVcc − 10 mV
 and a swing of 600 mV satisfy rows 12 and 1 while putting the low level
 at AVcc − 610 mV, outside Table 4-3. Each line needs its own absolute
-low-level check at TP2.
+low-level check at TP2 (new row 16, §6). Rows 1, 12 and 16 apply
+simultaneously: passing any two does not stand in for the third.
 
 **Common mode.** For settled levels on a balanced pair,
 `V_CM = V_H − V_swing / 2`. At AVcc = 3.3 V, the ideal 8–12 mA and
@@ -361,8 +362,10 @@ What that means, in the standard's own terms:
   limit at ± 0.75. In the standard's arithmetic, `V_high` min 200 mV is
   400 mV less 25 % of an 800 mV swing.
 - **Statistics and trigger.** 100,000 acquisitions, a recovered-clock
-  trigger through the §4.7.3 filter, pseudo-random data, and ±6 sigma of
-  every measured distribution taken off the opening.
+  trigger through the §4.7.3 filter, the (2^23 − 1)-bit pseudo-random
+  pattern of §4.7.1, and the means and standard deviations at all eight of
+  §4.7.6's locations, degraded by ±6 sigma. A PRBS7 run does not stand in
+  for that pattern.
 
 The present row is an absolute rectangle, 200 mV by 0.75 UI on the
 differential output, wherever it fits in the eye
@@ -532,7 +535,8 @@ two sampled sink voltages inside the standard's window, 3.465 V and
 3.30 V, the largest drops are 5.24 and 5.02 mV respectively (both `ss`,
 125 °C, block rail 2.97 V). The grid omits the 3.135 V endpoint and
 measures at the die pad. Before claiming row 12, the operator must specify
-the supported rail combinations and verify them. The sampled 0.33 V pass
+the supported rail combinations, and both legs of each pair must be
+verified across them at TP2, each driven high in turn. The sampled 0.33 V pass
 and 0.66 V miss do not establish a maximum allowable skew between them.
 
 **Row 13 — single-ended standby (off) output voltage at TP2: AVcc ± 10 mV**
@@ -611,6 +615,13 @@ be qualified in that state. A powered-standby-only specification would
 leave support for the DVI §2.4 power states with the transmitter genuinely
 powered down open.
 
+Proposed condition on row 13: it is not claimed until either an enforceable
+sequencing or isolation contract keeps the rail-off state from occurring
+with a powered sink, or a redesigned ring is qualified in that state. In
+either case the standby level is verified across the supported rail skew
+and through the startup and shutdown transitions, not only at settled
+tracking rails.
+
 The Architect's comment on #843 reported one unrecorded probe of the same
 effect. The #848 record is the recorded evidence; it postdates the comment
 and agrees with it in sign and order of magnitude.
@@ -638,6 +649,16 @@ this an internal engineering target. Row 15 uses Table 4-4's 0.20 **pixel**
 periods for unpaired data signals. Ten bits per pixel make that interval
 ten times E6's.
 [sky130 target spec, E6 and its rationale](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L164)
+
+Rows 14 and 15 are measured at the normalized 50 % crossover on both
+transition directions: row 14 on every complementary pair, row 15 between
+every two unpaired data signals, with the lanes' launches aligned.
+
+**Row 16 — single-ended low level at TP2: AVcc − 600 mV ≤ `V_L` ≤
+AVcc − 400 mV** (Table 4-3; levels normalized per §4.7.2). Graded on each
+line against that line's sink rail, across the declared rails and loads,
+and simultaneously with rows 1 and 12. It cannot be inferred from the swing
+(§1). Unmeasured.
 
 ### 7. Operator decisions on rows 3, 5 and 7
 
@@ -700,14 +721,14 @@ schematic and extracted circuits requested in `sim/pex/` (#230) are still owed.
 |---|---|---|
 | 1, swing | The driver bench grades the pad maximum minus minimum into nominal 50 Ω | Measure swing at TP2 with the Figure 4-5 fixture and Table 4-2 supplies. Qualify operation across the termination tolerance (§1) |
 | 2, common mode | The die-pad grade covers the nominal local window with separate AVcc tracking measurements | Check simultaneous high, low and swing levels across the declared rails/loads at TP2 and receiver common mode at TP3 (§1) |
-| Absolute low level | Owed. Row 1's swing is insufficient to infer either line's low level relative to AVcc | Grade each absolute low level against AVcc − 600 to AVcc − 400 mV at TP2 across the declared operating range |
-| 12, high level | #848 reads the active high pad on the post-#210 assembly | Measure at TP2 across the declared rail combinations, including the missing 3.135 V sink point |
-| 13, standby | #848 measures tracking supplies in powered standby, and open and grounded block rails separately | Define the supported standby state and rail skew (§6), then measure at TP2 |
+| 16, absolute low level | Owed. Row 1's swing is insufficient to infer either line's low level relative to AVcc | Grade each leg against AVcc − 600 to AVcc − 400 mV at TP2 across the declared rails and loads, together with rows 1 and 12 |
+| 12, high level | #848 reads the active high pad on the post-#210 assembly | Measure both legs at TP2, each driven high in turn, across the declared rail combinations, including the missing 3.135 V sink point |
+| 13, standby | #848 measures tracking supplies in powered standby, and open and grounded block rails separately | Define the supported standby state and rail skew (§6), then measure at TP2, including the startup and shutdown transitions |
 | 5, rise/fall | The die-pad times characterize the driver's own edges at the stated loads | Extracted pad plus the supported lightest through heaviest package/board/connector networks, then both §4.7.4 bounds at TP2 (§2) |
 | 6, eye mask | No: same reason, and the bench has neither a recovered clock nor noise | A package and board model, a §4.7.3 clock-recovery filter, and a noise model or silicon for the sigma |
 | 3, clock jitter | No. It needs the PLL, which is outside this repository (DR-0017) | The PLL, the package and board model, the §4.7.7 measure at TP2 |
-| 14, intra-pair skew | In principle, on one pair, once a bench reports it; the package's pair mismatch is unmodelled | The §4.7.5 measure at the 50 % crossover, every pair, at TP2 |
-| 15, inter-pair skew | No. The benches drive one lane from an ideal source | Every lane driven from the block's own clock and serializer, at TP2 |
+| 14, intra-pair skew | In principle, on one pair, once a bench reports it; the package's pair mismatch is unmodelled | The §4.7.5 measure at the 50 % crossover, both transition directions, every pair, at TP2 |
+| 15, inter-pair skew | No. The benches drive one lane from an ideal source | Every lane driven from the block's own clock and serializer with aligned launches, both transition directions, every two unpaired data signals, at TP2 |
 
 **Proposed verification sequence.** Keep grading the 10–90 % edge limit
 and the 200 mV × 0.75 UI eye at the die pad. Add the 20–80 % checks at
@@ -769,7 +790,7 @@ when the TP2 results are added.
   - DR-0013 gains a Status-line note pointing here, per its own "Status
     lines only" convention.
   - `signoff/analog-spec.json` re-points rows 3, 5 and 6 at the ratified
-    text, drops row 7, and adds rows 12 to 15; `signoff/manifest.json` and
+    text, drops row 7, and adds rows 12 to 16; `signoff/manifest.json` and
     `signoff/signoff.json` are regenerated with it. The new rows are
     declared gaps until a bench grades them.
   - Retain the graded die-pad checks and the pre-ratification 20–80 %
@@ -782,6 +803,13 @@ when the TP2 results are added.
   contribution measures and composition before either can serve as a
   share of the new TP2 limit. Until then DR-0017's finding stands: the
   existing PLL allocation is not shown to be met.
+- Adopting §4 also requires `spec/tmds-tx.md` §2, the PLL interface
+  contract, to be reconciled at the same time: at minimum it must say that
+  its 0.10 UI figure is an unfiltered peak-to-peak allocation and not a
+  share of row 3. DR-0004 and DR-0017 go with it. Both local constraints
+  (the 0.10 UI levy and row 4's 0.15 UI) stay in force, and row 3 at TP2
+  stays open until a PLL-to-connector bench separates the deterministic
+  jitter from the random sigma.
 - `signoff/README.md`'s item 5 paragraph and `docs/ROADMAP.md` describe rows
   5 and 6 as `Proposed`. That stays correct until ratification and needs no
   edit now.
