@@ -112,11 +112,18 @@ _R_PDK_RE = re.compile(
     r"(?:ppolyf_u)\s+(?P<params>\S.*)$",
     re.IGNORECASE,
 )
-#: Deck-only extraction / LVS-reference resistor:
-#: `R<name> <n1> <n2> <body> <ohms> <class>`
+#: Deck-only extraction / LVS-reference resistor. The LVS reference, and the
+#: deck-only extraction up to klayout-tools 0.5.0, spell a body
+#: `R<name> <n1> <n2> <body> <ohms> ppolyf_u`; the 0.10.0 deck writes it
+#: PDK-bound, `X<name> <n1> <n2> <body> ppolyf_u r=<ohms> L=<l> W=<w>`. Both
+#: carry the node pair and the deck's ohms, which is all these tests read.
 _R_DECK_RE = re.compile(
-    r"^R(?P<name>\S+)\s+(?P<n1>\S+)\s+(?P<n2>\S+)\s+(?P<b>\S+)\s+"
-    r"(?P<ohms>\S+)\s+(?P<cls>\S+)\s*$",
+    r"^[RX](?P<name>\S+)\s+(?P<n1>\S+)\s+(?P<n2>\S+)\s+(?P<b>\S+)\s+"
+    r"(?:"
+    r"(?P<ohms_r>\S+)\s+ppolyf_u"
+    r"|"
+    r"ppolyf_u\s+r=(?P<ohms_x>\S+)(?:\s+\S+=\S+)*"
+    r")\s*$",
     re.IGNORECASE,
 )
 
@@ -201,6 +208,11 @@ def _geometry(match: re.Match) -> tuple[float, float]:
     return _value(params["r_length"]), _value(params["r_width"])
 
 
+def _deck_ohms(match: re.Match) -> float:
+    """The deck's ohms on either `_R_DECK_RE` spelling."""
+    return _value(match.group("ohms_r") or match.group("ohms_x"))
+
+
 class RegenerationTests(unittest.TestCase):
     """The committed DUT is exactly what the generator produces today."""
 
@@ -239,10 +251,20 @@ class ExtractionReportTests(unittest.TestCase):
         self.assertEqual(
             self.report["file"]["path"], GDS.relative_to(REPO_ROOT).as_posix()
         )
-        self.assertEqual(
-            self.report["netlist_path"]["path"],
-            EXTRACTED.relative_to(REPO_ROOT).as_posix(),
-        )
+        # `netlist_path` is the `-o` argument as the build recorded it: the
+        # 0.10.0 release writes it verbatim (relative to `layout/`, where the
+        # README recipe runs); the development build that first produced this
+        # report resolved it to a repo-scoped path object. Both must name
+        # the committed PDK-bound netlist.
+        netlist_path = self.report["netlist_path"]
+        if isinstance(netlist_path, dict):
+            self.assertEqual(
+                netlist_path["path"], EXTRACTED.relative_to(REPO_ROOT).as_posix()
+            )
+        else:
+            self.assertEqual(
+                (LAYOUT / netlist_path).resolve(), EXTRACTED.resolve(), netlist_path
+            )
 
     def test_report_hashes_match_the_files_on_disk(self):
         provenance = self.report["provenance"]
@@ -510,7 +532,7 @@ class ResistorTests(unittest.TestCase):
         for deck in deck_only:
             length, width = _geometry(by_pair[_pair(deck)])
             self.assertAlmostEqual(
-                _value(deck.group("ohms")),
+                _deck_ohms(deck),
                 RSH_TYPICAL_OHM_SQ * length / width,
                 places=9,
                 msg=deck.group(0),
@@ -532,11 +554,11 @@ class ResistorTests(unittest.TestCase):
         self.assertEqual(len(reference), 4)
         self.assertEqual(
             [p for p, _ in network(self.translated, drawn)],
-            [p for p, _ in network(reference, lambda m: _value(m.group("ohms")))],
+            [p for p, _ in network(reference, _deck_ohms)],
         )
         for (_, dut_ohms), (_, ref_ohms) in zip(
             network(self.translated, drawn),
-            network(reference, lambda m: _value(m.group("ohms"))),
+            network(reference, _deck_ohms),
         ):
             self.assertAlmostEqual(dut_ohms, ref_ohms, places=9)
 
