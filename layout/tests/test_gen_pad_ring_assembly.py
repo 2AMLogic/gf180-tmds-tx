@@ -35,6 +35,7 @@ import re
 import sys
 import types
 import unittest
+from math import hypot
 from pathlib import Path
 from unittest import mock
 
@@ -45,6 +46,11 @@ import gen_pad_ring_assembly as gen  # noqa: E402
 import gf180_layers as layers  # noqa: E402
 import pad_pitch_fit_study as study  # noqa: E402
 import pad_ring_cells as cells  # noqa: E402
+
+try:  # gen_pad_v2.py imports klayout.db at module scope
+    import gen_pad_v2 as pad  # noqa: E402
+except ImportError:  # no klayout in the PDK-free environment
+    pad = None
 
 HBM_WINDOW_FINGERS = (111, 222, 334)
 
@@ -329,13 +335,109 @@ class VddClampGeometryTest(unittest.TestCase):
         self.assertGreater(gen.NWELL_MARGIN_UM, 0.12)  # nwell.enclosing.comp.1
 
     def test_vdd_clamp_array_stays_under_the_pad_plate_column(self):
-        top = gen.PAD_STRUCT_OY_UM + gen.VDD_CLAMP_GAP_UM + 1.0 + gen.NWELL_MARGIN_UM
+        # The Nwell now also encloses the distributed tap row above the array
+        # (issue #851): its top, not the array's, is what must stay under the
+        # pad plate column.
+        top = (
+            gen.PAD_STRUCT_OY_UM
+            + gen.VDD_CLAMP_GAP_UM
+            + 1.0
+            + gen.TAP_ROW_GAP_UM
+            + cells.TAP_WIDTH_UM
+            + gen.NWELL_MARGIN_UM
+        )
         self.assertLess(top, gen.PAD_STRUCT_OY_UM + gen.PAD_SIDE)
+
+    def test_tap_row_gap_clears_the_array_halos(self):
+        # The clamp arrays' Dualgate / diode_mk halos reach 0.30 / 0.40 um
+        # past the fingers; a tap row any closer would sit under them.
+        self.assertGreater(gen.TAP_ROW_GAP_UM, 0.40)
 
     def test_via_cuts_are_the_fixed_026um_square(self):
         # via*.width.1 is a fixed 0.26 x 0.26 um square at every level.
         self.assertAlmostEqual(cells.VIA_SIZE, 0.26)
         self.assertAlmostEqual(2 * gen.VIA_HALF, 0.26)
+
+
+class DistributedTapTest(unittest.TestCase):
+    """Issue #851: DRM DF.13_MV / DF.14_MV's 15 um tap reach, applied to the
+    assembly's two clamp rows. `klt drc --deck gf180mcu` judges the drawn GDS
+    at the pinned release (0 violations on both variants); what DRC cannot
+    see is the arithmetic that decides how many taps a row gets drifting
+    away from the standalone pad's, or a row that quietly stops being drawn
+    -- the one-end taps this assembly drew before left 70 fingers beyond the
+    reach and were DRC-clean under the deck the reports were graded on."""
+
+    @unittest.skipIf(pad is None, "klayout not installed")
+    def test_tap_arithmetic_is_the_single_implementation(self):
+        # gen_pad_v2.py's substrate row (issue #422) and the assembly's two
+        # rows share one pitch bound and one drawing in pad_ring_cells.py.
+        self.assertIs(pad.tap_count, cells.tap_count)
+        self.assertIs(pad.tap_positions, cells.tap_positions)
+        self.assertIs(pad._draw_tap, cells._draw_tap)
+        self.assertIs(gen._draw_tap, cells._draw_tap)
+        for name in ("TAP_WIDTH_UM", "TAP_MAX_PITCH_UM"):
+            self.assertIs(getattr(pad, name), getattr(cells, name), name)
+
+    def test_every_clamp_finger_is_within_the_mv_tap_reach(self):
+        # The worst finger point is midway between two adjacent taps -- half
+        # the adjacent-tap pitch less half a tap -- and TAP_ROW_GAP_UM clear
+        # of the tap row's near edge; the row above / below adds the finger's
+        # own depth on the VDD side, which the hypotenuse here covers.
+        for n in (gen.N_FINGERS, 111, 222, 334):
+            span = cells._row_span(max(cells.clamp_rows(n)))
+            pos = cells.tap_positions(span)
+            pitch = (span - cells.TAP_WIDTH_UM) / (len(pos) - 1)
+            worst = hypot((pitch - cells.TAP_WIDTH_UM) / 2, gen.TAP_ROW_GAP_UM + 1.0)
+            with self.subTest(fingers=n):
+                self.assertLess(worst, 15.0)
+                self.assertEqual(pos[0], 0.0)
+                self.assertAlmostEqual(pos[-1] + cells.TAP_WIDTH_UM, span)
+
+    def test_committed_clamp_rows_get_three_taps_each(self):
+        self.assertEqual(cells.tap_count(cells._row_span(gen.N_FINGERS)), 3)
+
+    def _um(self, box):
+        l, b, r, t = _corners(box)
+        return l * layers.DBU, b * layers.DBU, r * layers.DBU, t * layers.DBU
+
+    def test_draw_tap_is_a_contacted_implanted_comp_square_labelled_on_metal1(self):
+        cell = _StandInCell()
+        with mock.patch.object(layers, "db", _FakeDb):
+            cells._draw_tap(cell, lambda spec: spec, 10.0, 20.0, cells.PPLUS, "VSS")
+        (comp,) = cell.inserted[cells.COMP]
+        l, b, r, t = self._um(comp)
+        self.assertAlmostEqual((r - l, t - b), (cells.TAP_WIDTH_UM, cells.TAP_WIDTH_UM))
+        self.assertAlmostEqual((l + r) / 2, 10.0)
+        self.assertAlmostEqual((b + t) / 2, 20.0)
+        for spec, pad in ((cells.PPLUS, cells.TAP_IMPLANT_MARGIN_UM), (cells.METAL1, cells.TAP_M1_HALF_UM)):
+            (shape,) = cell.inserted[spec]
+            l, b, r, t = self._um(shape)
+            self.assertAlmostEqual(r - l, 2 * pad + (cells.TAP_WIDTH_UM if spec == cells.PPLUS else 0.0))
+        (contact,) = cell.inserted[cells.CONTACT]
+        l, b, r, t = self._um(contact)
+        self.assertAlmostEqual(r - l, layers.CONTACT_SIZE)
+        (text,) = cell.inserted[cells.METAL1_LABEL]
+        self.assertEqual(text.text, "VSS")
+
+    def test_vdd_clamp_draws_a_distributed_nwell_tap_row_inside_its_nwell(self):
+        cell = _StandInCell()
+        oy = 38.0
+        with mock.patch.object(layers, "db", _FakeDb):
+            gen._draw_vdd_clamp(cell, lambda spec: spec, 100.0, oy, "VDD", gen.N_FINGERS)
+        span = cells._row_span(gen.N_FINGERS)
+        # One Nplus halo for the west tap, one per distributed tap.
+        self.assertEqual(len(cell.inserted[cells.NPLUS]), 1 + cells.tap_count(span))
+        for pos in cells.tap_positions(span):
+            cx = 100.0 + pos + cells.TAP_WIDTH_UM / 2
+            self.assertTrue(
+                any(abs(c[0] - cx) < 1e-9 for c in map(_centre, cell.inserted[cells.METAL1])),
+                f"no contacted Metal1 square at x={cx}",
+            )
+        (nwell,) = cell.inserted[layers.NWELL]
+        _, _, _, top = self._um(nwell)
+        tap_row_top = oy + 1.0 + gen.TAP_ROW_GAP_UM + cells.TAP_WIDTH_UM
+        self.assertAlmostEqual(top, tap_row_top + gen.NWELL_MARGIN_UM)
 
 
 class VddReferenceAndSpecTest(unittest.TestCase):

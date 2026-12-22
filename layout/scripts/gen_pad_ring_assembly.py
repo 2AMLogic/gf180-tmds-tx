@@ -21,7 +21,12 @@ structures DR-0011 flagged as **not yet exercised by any committed cell**:
   `klayout_tools/decks/gf180mcu.py`'s issue-#1084 derivation (`tap_pplus`),
   this is exactly the mechanism that ties the deck's synthesized `vsubs`
   global to a real, drawn net -- resolving the `device.body_unverified`-class
-  warning DR-0011 flags as open for the eventual driver-integrated pad.
+  warning DR-0011 flags as open for the eventual driver-integrated pad. Since
+  issue #851 each VSS-side clamp row also carries a distributed row of
+  VSS-labelled Pplus taps (`TAP_ROW_GAP_UM` below it), and each VDD-side row a
+  distributed row of VDD-labelled Nwell taps above it, so no clamp finger
+  lies beyond DRM DF.13_MV / DF.14_MV's 15 um tap reach -- the one-end taps
+  this assembly drew before left 70 fingers beyond it under the pinned deck.
 - **A production 25x25 um bond pad per output** (issue #149, folding in
   issue #143's fit study), not a DRC-legal-but-not-a-production-target
   placeholder: a 25x25 um Metal5 plate with a 20x20 um opening (2.5 um
@@ -79,15 +84,19 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     PAD_SIDE,
     PAD_STRUCT_OY_UM,
     RING_DEPTH_UM,
+    TAP_WIDTH_UM,
     VIA_HALF,
     _array_height,
     _draw_diode_clamp_array,
     _draw_production_pad,
     _draw_ring_strap,
     _draw_substrate_tap,
+    _draw_tap,
+    _row_span,
     _struct_width_um,
     clamp_rows,
     require_fits_pad_pitch,
+    tap_positions,
 )
 
 try:  # pragma: no cover -- exercised by whichever environment is present
@@ -154,6 +163,17 @@ NWELL_MARGIN_UM = 0.7  # Nwell overlap of the Pplus fingers (clears NW enclosure
 # same Nwell island.
 NWELL_TAP_X_UM = -3.4
 
+# Distributed taps along each clamp row (issue #851). DRM DF.13_MV / DF.14_MV
+# (`comp.tap_distance.nwell.mv.1` / `.psub.mv.1`) need every MV clamp finger
+# within 15 um of a tap; the one-end Nwell tap and the assembly's single
+# substrate tap left 30 VDD-side and all 40 VSS-side fingers beyond it under
+# the pinned deck (`layout/drc-deck-drift-assembly.md`). Each leg now gets a
+# `pad_ring_cells.tap_positions` row of taps this far clear of its fingers:
+# a Pplus substrate row below the VSS-side `diode_nd2ps_06v0` array, and an
+# Nplus row above the VDD-side `diode_pd2nw_06v0` array inside the same
+# Nwell -- the remedy `gen_pad_v2.py` applies to the standalone pad (#422).
+TAP_ROW_GAP_UM = 1.0
+
 
 def _draw_vdd_clamp(
     top,
@@ -167,7 +187,8 @@ def _draw_vdd_clamp(
     """Draw one pad's VDD-side clamp: a folded `diode_pd2nw_06v0` finger
     array (Pplus/Dualgate/diode_mk Comp inside an Nwell -- anode = the pad
     net, cathode = the Nwell), plus an Nplus Comp Nwell tap that carries the
-    Nwell (the diode cathode) to VDD. The array itself is
+    Nwell (the diode cathode) to VDD, and a distributed row of Nplus Nwell
+    taps above the array (issue #851, DF.13_MV's reach). The array itself is
     `pad_ring_cells._draw_diode_clamp_array` with PPLUS (issue #413): the
     same finger geometry and row fold as the VSS-side `_draw_production_pad`
     array by construction, so both legs present the same area/periphery
@@ -203,14 +224,22 @@ def _draw_vdd_clamp(
     rect(METAL1, tcx - m1_half, tcy - m1_half, tcx + m1_half, tcy + m1_half)
     label(METAL1_LABEL, net_name, tcx, tcy)
 
-    # One Nwell over the tap and every Pplus finger.
+    # One Nwell over the tap, every Pplus finger and the distributed Nwell tap
+    # row above them (issue #851).
+    tap_cy = array_y1 + TAP_ROW_GAP_UM + TAP_WIDTH_UM / 2
     rect(
         NWELL,
         tap_x0 - NWELL_MARGIN_UM,
         -NWELL_MARGIN_UM,
         array_x1 + NWELL_MARGIN_UM,
-        array_y1 + NWELL_MARGIN_UM,
+        tap_cy + TAP_WIDTH_UM / 2 + NWELL_MARGIN_UM,
     )
+
+    # Distributed Nwell taps along the row, so no Pplus finger lies beyond
+    # DF.13_MV's 15 um reach of an Nplus tap (issue #851). Each is VDD-labelled
+    # on its own Metal1, the same tie the west tap's label makes.
+    for pos in tap_positions(array_x1):
+        _draw_tap(top, L, ox + pos + TAP_WIDTH_UM / 2, oy + tap_cy, NPLUS, "VDD")
 
     # Via1 + Metal2 landing on the tap's Metal1 pad; the caller runs Metal2
     # from here down to the DVDD strap.
@@ -350,6 +379,19 @@ def build(
     # fine for a 6.6um plate and is not for a struct_width-um one.
     pad0 = _draw_production_pad(top, L, pad0_cx - struct_width / 2, PAD_STRUCT_OY_UM, "OUTP", n_fingers, bus_width)
     pad1 = _draw_production_pad(top, L, pad1_cx - struct_width / 2, PAD_STRUCT_OY_UM, "OUTN", n_fingers, bus_width)
+
+    # -- Distributed substrate taps along each VSS-side clamp row -----------
+    # DF.14_MV's 15 um reach, the VSS-side counterpart of the Nwell row in
+    # `_draw_vdd_clamp` (issue #851): the pad-pair-gap tap above left all 40
+    # fingers beyond it. A Pplus row TAP_ROW_GAP_UM below each array, each
+    # tap VSS-labelled on its own Metal1 -- the tie the standalone pad's own
+    # substrate row makes (gen_pad_v2.py, issue #422).
+    row_span = _row_span(max(clamp_rows(n_fingers)))
+    psub_tap_cy = PAD_STRUCT_OY_UM - TAP_ROW_GAP_UM - TAP_WIDTH_UM / 2
+    for slot_cx in (pad0_cx, pad1_cx):
+        row_x0 = slot_cx - struct_width / 2
+        for pos in tap_positions(row_span):
+            _draw_tap(top, L, row_x0 + pos + TAP_WIDTH_UM / 2, psub_tap_cy, PPLUS, "VSS")
 
     # -- VDD-side clamp per pad: pd2nw array + Nwell tap -> DVDD strap ------
     # (DR-0011's symmetric P-clamp-toward-VDD leg, issue #210.) Each array

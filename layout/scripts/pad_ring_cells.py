@@ -31,9 +31,17 @@ other's geometry.
 
 `klayout.db` stays optional so the pure arithmetic imports in CI's
 KLayout-free job (same convention as the two generators).
+
+Distributed well taps (issue #851) live here too: `tap_count` /
+`tap_positions` decide where along a finger row the taps go, and `_draw_tap`
+draws one. `gen_pad_v2.py`'s substrate row (issue #422) and the assembly's
+substrate and Nwell rows draw through them, so DF.13_MV / DF.14_MV's 15 um
+reach is bounded by one arithmetic in every cell that has clamp fingers.
 """
 
 from __future__ import annotations
+
+from math import ceil
 
 from gf180_layers import (
     COMP,
@@ -111,6 +119,51 @@ DEFAULT_BUS_WIDTH_UM = 2 * 0.13 + CONTACT_SIZE
 # arithmetic, which is reported rather than asserted so the margin is
 # auditable per run.
 MAX_FINGERS_PER_ROW = 120
+
+# Distributed well taps (issues #422, #851). DRM DF.13_MV / DF.14_MV
+# (`comp.tap_distance.nwell.mv.1` / `comp.tap_distance.psub.mv.1`) need every
+# MV clamp finger within 15 um of a tap, so taps are spread along the finger
+# row with an adjacent-tap pitch of at most TAP_MAX_PITCH_UM. One definition
+# for the standalone pad's substrate row (gen_pad_v2.py, issue #422) and for
+# the assembly's two clamp legs (issue #851).
+TAP_WIDTH_UM = 2.0
+TAP_MAX_PITCH_UM = 25.0  # worst finger point lands ~11.4um from a tap (rule: 15um)
+TAP_IMPLANT_MARGIN_UM = 0.16  # implant-over-COMP margin, the clamp arrays' convention
+TAP_M1_HALF_UM = 0.31  # half-side of the contacted Metal1 square over one tap
+
+
+def tap_count(row_span: float) -> int:
+    """Taps needed so adjacent-tap pitch never exceeds ``TAP_MAX_PITCH_UM``.
+
+    Taps span ``row_span - TAP_WIDTH_UM`` (first tap's left edge to last tap's
+    left edge) in ``n - 1`` equal gaps, so the pitch bound needs
+    ``ceil(span / pitch) + 1`` taps, not ``ceil(row_span / pitch)``.
+    """
+    return max(2, ceil((row_span - TAP_WIDTH_UM) / TAP_MAX_PITCH_UM) + 1)
+
+
+def tap_positions(row_span: float) -> list[float]:
+    """Left edge, along the finger row, of every distributed tap."""
+    n = tap_count(row_span)
+    return [i * (row_span - TAP_WIDTH_UM) / (n - 1) for i in range(n)]
+
+
+def _draw_tap(top, L, cx: float, cy: float, implant_spec, net_name: str) -> None:
+    """Draw one well tap centred at absolute (cx, cy): a TAP_WIDTH_UM square
+    of COMP under `implant_spec` (PPLUS outside every Nwell for a substrate
+    tap, NPLUS inside one for an Nwell tap), one contact, and a contacted
+    Metal1 square labelled `net_name`. The label is the tie: klt's deck
+    derives the tap region from the implant and binds it to the labelled net,
+    so the tap reaches a real net without a dedicated tap mask."""
+    _, rect, label = make_drawers(top.layout(), top, L=L)
+
+    h = TAP_WIDTH_UM / 2
+    m = TAP_IMPLANT_MARGIN_UM
+    rect(COMP, cx - h, cy - h, cx + h, cy + h)
+    rect(implant_spec, cx - h - m, cy - h - m, cx + h + m, cy + h + m)
+    rect(CONTACT, cx - CONTACT_SIZE / 2, cy - CONTACT_SIZE / 2, cx + CONTACT_SIZE / 2, cy + CONTACT_SIZE / 2)
+    rect(METAL1, cx - TAP_M1_HALF_UM, cy - TAP_M1_HALF_UM, cx + TAP_M1_HALF_UM, cy + TAP_M1_HALF_UM)
+    label(METAL1_LABEL, net_name, cx, cy)
 
 
 def clamp_rows(n_fingers: int) -> list[int]:
