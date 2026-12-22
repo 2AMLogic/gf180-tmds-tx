@@ -39,7 +39,7 @@ As of this commit the grade is **18/22 T1 items met** (per-partition rows,
 | #6 statistical claims — digital | **`not_applicable`** (issue #296), not `met`: the digital partition has no statistical spec row. `klt` 0.8.0's recorded `not_applicable` form cites `signoff/digital-spec.json` (ratified rows from `spec/tmds-tx.md` §1, DR-0003, DR-0008/DR-0009 and DR-0016) and the statement `signoff/item6-digital-na.json` (one `{id, class, reason}` entry per row), both content-hash pinned in the manifest's `6.digital` entry. The grader's statistical scan passed without any row being reworded. Corner-bounded rows point at item 5.digital; functional rows at `verification/tmds_encoder`. Counted as `t1_not_applicable_count: 1`; `t1_met_count` unchanged |
 | #5 corner verification — analog | `unmet` / `partial_coverage` (issue #229), no longer `no_evidence`. Five `klt sim` envelopes are cited and every one grades `met` with `input_verified: true`; the grader derives their row coverage from the envelopes' own `spec_row` tags, so every DR-0013 row that is not a declared gap is covered: rows 1, 2, 4, 5, 8, 9 by `sim/cml-driver-eye/envelopes/20261221-172854-912c5fd.json` (90 corners) and again, with the real DR-0003 multiplexer driving the cell, by `sim/cml-driver-eye-realmux/envelopes/20261221-172854-912c5fd.json` (90 corners), row 6 by the two `sim/cml-driver-eye-mask/envelopes/20261124-0521{38,39}-d358846.json` rate slices (45 + 45), row 8 again by `sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json`. The item stays unmet because `spec_rows."5.analog"` declares the four gaps — row 3 (total jitter needs the PLL, DR-0017), row 7 (N/A by design, DR-0013), row 10 (pad capacitance, open under #222), row 11 (ESD, DR-0015) — and because rows 5 and 6 are Proposed (`ratified: false`). Row 5 is graded on the 10–90 % time between each edge's own measured levels (#827); the real-mux bench passes it at all 90 corners with 0.0026 UI to spare at the worst. See "T1 items 5 and 6 (analog)" below |
 | #6 statistical claims — analog | `unmet` / `partial_coverage` (#229). Five fresh per-corner `klt yield` reports in `sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/` are cited for rows 1, 2 and 9 and every one grades `met` with `input_verified: true` (n = 200, `sample_size` `sufficient`, negative control `detected`; fleet jobs `klt-sim-a16ce0b73ef3`, `klt-sim-8bc488956d76`, `klt-sim-5e47b27fa7cb`, `klt-sim-79807ee6d607`, `klt-sim-5dcda28316fd`). Row 9 now measures the sum of the two 50 Ω load currents, not the shared ground return the superseded, no-longer-cited `20261124-052148-d358846` reports read. The item stays unmet under the pinned 0.10.0 grader because of its derived-coverage rule for `klt yield` envelopes (klayout-tools#5490): a `spec_row`-tagged measurement whose status is `reported` — the token for a campaign that declares no `target_yield`, as here, because DR-0013 states none — does not cover a ratified row. The superseded reports would still grade `met` only because they carry no tags, so the manifest's word is all the grader has. A ratified yield target is a spec decision, not something this evidence supplies. See "T1 items 5 and 6 (analog)" below |
-| #7 post-layout — analog | `no_evidence`. No `klt pex` report exists yet: the post-layout eye records under `sim/` are Markdown evidence the grader does not read, and the `klt pex`-shaped requests `sim/pex/` prepares for the pad-ring assembly (#371) have not been run on both legs (#230). Nothing fabricated to fill the row |
+| #7 post-layout — analog | `no_evidence`. A `klt pex` report is committed — `layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json` — but it is extract-only (`status: "not_checked"` over zero corners) and the manifest does not cite it. What is missing is the schematic-versus-extracted comparison, open under #230: the post-layout eye records under `sim/` are Markdown evidence the grader does not read, and the `klt pex`-shaped requests `sim/pex/` prepares for the pad-ring assembly (#371) have not been run on both legs. Nothing fabricated to fill the row |
 
 ## Partition boundary (the `kind: "mixed-signal"` declaration)
 
@@ -409,8 +409,13 @@ their 0.15 UI bound). Three things a reader of these envelopes should know:
   init (job `klt-sim-972e8242a4a0`) and passes with it
   (`klt-sim-fbb03bc8fb56`). That abort is what parked this issue from
   2026-10-27 to 2026-11-24 (klayout-tools#5593, #7590: the fleet-side fix
-  is the diagnostic; the remedy is the client's init line). The fleet's runner (klt 0.9.0)
-  does not report the init it applied, so each envelope carries a
+  is the diagnostic; the remedy is the client's init line). The fleet's
+  runner does not report the init it applied, under klt 0.9.0 (the
+  `20261124-*` envelopes) and under 0.10.0 (the two
+  `20261221-172854-912c5fd` ones) alike: the warning's
+  `simulator_application` is `"unverified"` in every one, and the 0.10.0
+  workers report only the init the request asked for
+  (`request_identity: "digest_reported"`). So each envelope carries a
   `batch_ngspice_init_unverified` warning; the paired probe above is the
   evidence that it took effect.
 - **The cited mask bench's 742.5 Mbps slice covers a 300 ns window.**
@@ -545,13 +550,19 @@ The grader only recognizes `klt`-native JSON envelopes. Through #229 the
 analog corner and Monte Carlo evidence also exists in that form (above),
 derived from the same benches as the `sim/*/records/*.md` records, which
 stay the append-only evidence trail `sim/README.md` defines and remain
-uncited by the manifest. What still reads `no_evidence` is item 7 (analog
-and digital): the post-layout evidence is Markdown or a `klt` report of the
-wrong kind. That is a gap being named, not a verdict that the evidence is
+uncited by the manifest. What still reads `no_evidence` is item 7 on the
+analog partition only: its post-layout evidence is Markdown or a `klt`
+report of the wrong kind (the assembly's committed `klt pex` output is
+extract-only, `status: "not_checked"` over zero corners, not the
+schematic-versus-extracted comparison the grader reads). Item 7 on the
+digital partition is `met` on the SDF-annotated
+`flow/tmds_encoder/klt_fv_sdf.json`; the "#7 post-layout — digital" row of
+the verdict table above carries that envelope's scope and limits. The
+analog row is a gap being named, not a verdict that the evidence is
 unsound — the record says "no `klt` envelope backs this item", which is
-true. Closing those rows in *this* artifact means producing the missing
-envelope kinds (a `klt pex` run for item 7), separately scoped work in the
-tracker, not a manifest edit.
+true. Closing that row in *this* artifact means producing the missing
+envelope kind (a `klt pex` comparison run for item 7, open under #230),
+separately scoped work in the tracker, not a manifest edit.
 
 ## Provenance notes for the reader
 
@@ -606,10 +617,11 @@ tracker, not a manifest edit.
   suppress it (klayout-tools#7381, open). Nothing else in them names a
   host: netlists and includes are repo-relative, the PDK is identified by
   its stamp (`open_pdks f6eeac7d…`, the same revision this repo's records
-  cite), and artifacts were not kept, so no scratch path appears. They
-  were produced by a 0.9-line `klt` (the batch runner is 0.9.0) and are
-  graded by the 0.8.0 pin — the grader validates shape, not producer
-  version, and every citation reads `input_verified: true`.
+  cite), and artifacts were not kept, so no scratch path appears. Their
+  producer builds differ from run to run and from the grading pin:
+  "Regenerating the record" above distinguishes the older item-5 runs, the
+  newer runs and the pin that grades them all. The grader validates shape,
+  not producer version, and every citation reads `input_verified: true`.
 - **Two warnings inside those envelopes are expected.** Each item-5
   envelope carries a `timeout_preflight_warning` (the 60 s per-corner
   budget "looks implausible" against a 50 timepoints/s floor) and a

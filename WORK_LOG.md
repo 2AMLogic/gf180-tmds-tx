@@ -15,6 +15,26 @@ selected.
 
 ### 2026-12-22
 
+- **PR #953**: docs: scope signoff guide's item 7 gap to the analog partition and correct item-5/6 producer versions
+- **PR #947**: fix: resume a reclaimed Spot point once before recording the batch leg
+- **Issue #949** (closed): docs: signoff/README.md still says T1 item 7 reads `no_evidence` on the digital partition
+- **Issue #955** (closed): Per-point batch leg drops --resume when a resumed submit is refused for capacity
+- **Issue #942** (closed): Resubmit a batch point whose Spot instance was reclaimed instead of writing an error record
+- **PR #948**: docs: reduce P&R driver help to a command reference and correct three stale statements
+- **PR #940**: chore: add characterization envelope freshness step to lint.sh
+- **PR #937**: chore: remove stale transistor-level tmds_encoder netlist
+- **Issue #939** (closed): Condense the P&R driver help to a command reference: its rationale is stated up to three times and three statements are stale
+- **Issue #936** (closed): Run the characterization envelope freshness check in lint.sh, not only in CI
+- **Issue #935** (closed): Remove layout/gds/tmds_encoder.spice: it is a netlist of the August encoder layout, and nothing reads it
+- **PR #933**: test: remove unread klt report fixtures left by run_mc.py retirement
+- **PR #926**: feat(sim): record the resistor-corner post-layout pairs of the output-stage benches
+- **PR #934**: refactor: route both final mux layers in one gen-compose call
+- **PR #929**: fix(flow): describe the routed-netlist SDF run in STA records and guides
+- **PR #925**: refactor: split harness tests by module under test
+- **Issue #932** (closed): Remove the two klt report fixtures under sim/tests/fixtures: their only reader was deleted with run_mc.py
+- **Issue #931** (closed): Remove the two-pass gen-compose merge from gen_tmds_final_mux.py: the pinned klt routes both layers in one call
+- **Issue #923** (closed): docs: correct the live references to the retired standalone gate-level SDF run
+- **Issue #924** (closed): Split sim/tests/test_harness.py by module under test: 5,232 lines covering six harness modules
 - **PR #922**: refactor(sim): sweep supply and rate inside one pex request per bench
 - **PR #920**: refactor(flow): retire the standalone TMDS encoder SDF run
 - **PR #921**: refactor: retire the run_mc.py mismatch driver and submit_request
