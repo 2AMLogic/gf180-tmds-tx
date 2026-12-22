@@ -58,8 +58,28 @@ The harness never hardcodes a PDK path. It resolves one, in order:
 3. `sim/pdk.local.json` — machine-local, git-ignored.
 4. `sim/pdk.json` — committed default: `gf180mcuD` (see `sim/README.md`'s
    "PDK variant" section, and DR-0010, for why this variant).
-5. Built-in search roots: `~/.volare`, `~/.ciel`, `/usr/share/pdk`,
+5. Built-in search roots: `~/.ciel`, `~/.volare`, `/usr/share/pdk`,
    `/usr/local/share/pdk`, `~/share/pdk`, `/opt/pdk`.
+
+`~/.ciel` is searched before `~/.volare` because that is the order
+`klt pdk find` uses, so on a host that holds both the harness and klt read
+the same install. Any other install of the variant that the order above would
+have reached after the chosen one is *shadowed*, and the harness says so on
+stderr, with the path and open_pdks revision of each:
+
+```
+warning: found 2 installs of gf180mcuD; using /home/ubuntu/.ciel/gf180mcuD (open_pdks f6eeac7d…, via search_root:~/.ciel)
+warning: shadowed same-variant install: /home/ubuntu/.volare/gf180mcuD (open_pdks c6d73a35…, via search_root:~/.volare)
+```
+
+The revisions are printed in full; they are shortened here. The warning
+appears for an install named through `GF180_PDK_PATH` or `PDK_ROOT` as well,
+as it does in klt. Installs are compared by resolved path, so one install
+reached twice — `PDK_ROOT=/opt/pdk` on an image where `/opt/pdk` is also a
+built-in root, or two symlinks into one versions directory — is not shadowed
+and produces no warning. Naming the install outright (steps 1–2) is how to
+choose between two; removing the one that is not wanted is how to silence the
+warning.
 
 If nothing is found the runner exits 3 with install instructions rather than
 producing a misleading result. `sim/run_corners.py --print-env` emits the
