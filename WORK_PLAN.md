@@ -7,26 +7,25 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T02:12:58Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T08:23:07Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
-- **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target *(held: champion merge-risk hold)*
-- **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope *(held)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210)
+- **#851**: Re-sign off the three analog layouts under the pinned release before post-layout evidence is taken on them
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
+- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(held)*
 - **#230**: T1 item 7 (analog): klt pex report on the post-clamp pad-ring assembly *(held)*
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10
@@ -35,14 +34,13 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#841**: Grade the row 6 eye mask using the voltage opening shared across its full width *(held)*
 - **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(held)*
-- **#851**: Re-sign off the three analog layouts under the pinned release before post-layout evidence is taken on them *(held)*
-- **#859**: two-leg pad at 668 um clamp per leg exceeds the 2 pF pad budget: 2.223 pF with the pad at the receiver rail's 3.3 V, 1.971 pF on a metal lower bound at pad = VDD (ss, 125 C, 2.97 V) *(held)*
+- **#859**: two-leg pad at 668 um clamp per leg exceeds the 2 pF pad budget: 2.223 pF with the pad at the receiver rail's 3.3 V, 1.971 pF on a metal lower bound at pad = VDD (ss, 125 C, 2.97 V)
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#851**: Re-sign off the three analog layouts under the pinned release before post-layout evidence is taken on them
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -64,21 +62,21 @@ Issues currently being built (`loom:building`).
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#862**: docs: complete README layout tree and re-attest item 10 envelope *(held)*
+- **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6
+- **#885**: chore(loom): resync installed Loom to v0.20.164
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest — closes #306 *(held)*
-- **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target — closes #831 *(held: champion merge-risk hold)*
-- **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 — closes #843 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope — closes #858 *(held)*
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
-- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(curated)*
+- **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(curated)* *(held)*
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI *(curated)*
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10 *(curated)*
 - **#825**: Close DR-0017's open duty-cycle jitter term: no bench measures it, and the row-4 DJ checks are blind to clock duty *(curated)* *(held)*
@@ -87,7 +85,6 @@ Issues carrying `loom:curated`.
 ## Proposed (Architect / Hermit)
 
 - **#834**: Grade the post-clamp assembly’s combined pad capacitance against the 2 pF limit *(architect)* *(held)*
-- **#851**: Re-sign off the three analog layouts under the pinned release before post-layout evidence is taken on them *(architect)* *(held)*
 - **#608**: Build klt transcripts only when writing PVT logs *(hermit)* *(held)*
 - **#838**: Generate one swept PEX request per bench instead of one per supply and rate *(hermit)* *(held)*
 - **#839**: Keep record status out of the esd-diode-clamp-cv testbench files *(hermit)* *(held)*
@@ -103,15 +100,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 4 |
+| Operator merge-risk holds | 2 |
 | Very important | 1 |
 | Important | 10 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 2 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 4 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 2 |
 | Curated | 5 |
-| Architect / Hermit proposals | 8 |
+| Architect / Hermit proposals | 7 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
