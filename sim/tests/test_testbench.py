@@ -1,0 +1,412 @@
+"""Tests for manifest discovery, loading and transient analysis windows."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import unittest
+from pathlib import Path
+
+SIM_DIR = Path(__file__).resolve().parents[1]
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
+
+from _harness_fixtures import (  # noqa: E402
+    DEFAULT_TRAN_LINE,
+    SHORT_TRAN_LINE,
+    _experiment,
+    _write_manifest,
+    fake_pdk,
+    load_testbench,
+    make_point,
+    make_temp_dir,
+    per_rate_testbench,
+)
+from harness import report as report_mod  # noqa: E402
+from harness import runner as runner_mod  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
+
+
+class TestbenchTransientValidationTests(unittest.TestCase):
+    def test_rates_without_transient_is_rejected(self):
+        with self.assertRaises(ValueError):
+            load_testbench(
+                self,
+                {
+                    "netlist": "frag.spice",
+                    "measure": {"x": "v(x)"},
+                    "rates_mbps": [742.5],
+                },
+            )
+
+    def test_transient_without_rates_is_rejected(self):
+        with self.assertRaises(ValueError):
+            load_testbench(
+                self,
+                {
+                    "netlist": "frag.spice",
+                    "measure": {"x": "v(x)"},
+                    "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+                    "analyses": ["tran 2e-12 20e-9"],
+                },
+            )
+
+    def test_transient_missing_required_key_is_rejected(self):
+        with self.assertRaises(ValueError):
+            load_testbench(
+                self,
+                {
+                    "netlist": "frag.spice",
+                    "measure": {"x": "v(x)"},
+                    "rates_mbps": [742.5],
+                    "transient": {"tstop_s": 20e-9},
+                    "analyses": ["tran 2e-12 20e-9"],
+                },
+            )
+
+    def test_transient_with_no_tran_analysis_is_rejected(self):
+        with self.assertRaises(ValueError):
+            load_testbench(
+                self,
+                {
+                    "netlist": "frag.spice",
+                    "measure": {"x": "v(x)"},
+                    "rates_mbps": [742.5],
+                    "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+                    "analyses": ["op"],
+                },
+            )
+
+    def test_transient_settings_disagreeing_with_tran_line_is_rejected(self):
+        with self.assertRaises(ValueError):
+            load_testbench(
+                self,
+                {
+                    "netlist": "frag.spice",
+                    "measure": {"x": "v(x)"},
+                    "rates_mbps": [742.5],
+                    "transient": {"tstep_s": 2e-12, "tstop_s": 99e-9},
+                    "analyses": ["tran 2e-12 20e-9"],
+                },
+            )
+
+    def test_valid_transient_testbench_loads(self):
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "measure": {"x": "v(x)"},
+                "rates_mbps": [742.5, 270.0],
+                "transient": {
+                    "tstep_s": 2e-12,
+                    "tstop_s": 20e-9,
+                    "reltol": 1e-6,
+                },
+                "analyses": ["tran 2e-12 20e-9"],
+            },
+        )
+        self.assertEqual(tb.rates_mbps, (742.5, 270.0))
+        self.assertEqual(tb.transient["reltol"], 1e-6)
+
+    def test_dc_testbench_with_no_rate_axis_loads_unchanged(self):
+        """A manifest with neither `rates_mbps` nor `transient` behaves
+        exactly like the un-adapted gf180-bandgap harness."""
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "measure": {"x": "v(x)"},
+            },
+        )
+        self.assertEqual(tb.rates_mbps, ())
+        self.assertEqual(tb.transient, {})
+
+
+class TestbenchNetlistTextTests(unittest.TestCase):
+    """Issue #689: ``load`` keeps the fragment text it validated on the
+    ``Testbench`` (``netlist_text``), so a caller that renders the fragment
+    uses what was checked instead of reading the file again."""
+
+    def test_loaded_testbench_carries_the_text_that_was_validated(self):
+        tb = load_testbench(
+            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, "V1 in 0 DC 1\n"
+        )
+        self.assertEqual(tb.netlist_text, "V1 in 0 DC 1\n")
+
+    def test_forbidden_directive_is_rejected_with_its_line(self):
+        with self.assertRaises(ValueError) as ctx:
+            load_testbench(
+                self,
+                {"netlist": "frag.spice", "measure": {"x": "v(x)"}},
+                "V1 in 0 DC 1\n.temp 27\n.END\n",
+            )
+        message = str(ctx.exception)
+        self.assertIn("netlist fragments must not contain", message)
+        self.assertIn("line 2: .temp 27", message)
+        self.assertIn("line 3: .END", message)
+
+
+class TestbenchManifestDigestTests(unittest.TestCase):
+    """Issue #704: ``load`` parses the manifest and derives its digest from
+    the same bytes, keeping the digest on the ``Testbench`` for
+    ``provenance``. The settings a loaded testbench carries and the digest it
+    cites therefore describe one read, whatever an edit does to the file
+    afterwards; the ``manifest_sha256`` property stays the live file's
+    digest, and a fresh load sees the edit."""
+
+    CRLF_MANIFEST = (
+        b'{\r\n  "netlist": "frag.spice",\r\n  "measure": {"x": "v(x)"},\r\n'
+        b'  "nominal_supply_v": 3.3\r\n}\r\n'
+    )
+
+    def _load(self, data: bytes) -> tuple[tb_mod.Testbench, Path]:
+        directory = make_temp_dir(self) / "exp" / "testbench"
+        directory.mkdir(parents=True)
+        (directory / "frag.spice").write_text("* fragment\nV1 in 0 DC 1\n")
+        manifest_path = directory / tb_mod.MANIFEST_NAME
+        manifest_path.write_bytes(data)
+        return tb_mod.load(directory), manifest_path
+
+    def test_loaded_testbench_cites_the_bytes_its_settings_were_parsed_from(self):
+        original = hashlib.sha256(self.CRLF_MANIFEST).hexdigest()
+        tb, manifest_path = self._load(self.CRLF_MANIFEST)
+        self.assertEqual(tb.nominal_supply_v, 3.3)
+        self.assertEqual(tb.provenance()["manifest_sha256"], original)
+        # The digest is of the bytes on disk, CRLF included -- not of the
+        # newline-normalised text the parse saw.
+        lf_only = self.CRLF_MANIFEST.replace(b"\r\n", b"\n")
+        self.assertNotEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(lf_only).hexdigest())
+
+        edited = self.CRLF_MANIFEST.replace(b"3.3", b"5.0")
+        manifest_path.write_bytes(edited)
+
+        self.assertEqual(tb.nominal_supply_v, 3.3)
+        self.assertEqual(tb.provenance()["manifest_sha256"], original)
+        self.assertEqual(tb.manifest_sha256, hashlib.sha256(edited).hexdigest())
+
+        reloaded = tb_mod.load(manifest_path)
+        self.assertEqual(reloaded.nominal_supply_v, 5.0)
+        self.assertEqual(reloaded.provenance()["manifest_sha256"], tb.manifest_sha256)
+
+    def test_provenance_hashes_the_live_manifest_for_a_testbench_built_directly(self):
+        directory = make_temp_dir(self) / "exp" / "testbench"
+        directory.mkdir(parents=True)
+        netlist = directory / "frag.spice"
+        netlist.write_text("* fragment\n")
+        manifest_path = directory / tb_mod.MANIFEST_NAME
+        data = b'{"netlist": "frag.spice", "measure": {"x": "v(x)"}}\n'
+        manifest_path.write_bytes(data)
+        tb = tb_mod.Testbench(directory=directory, name="exp", netlist=netlist)
+        self.assertEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(data).hexdigest())
+
+        edited = data.replace(b"v(x)", b"v(y)")
+        manifest_path.write_bytes(edited)
+        self.assertEqual(tb.provenance()["manifest_sha256"], hashlib.sha256(edited).hexdigest())
+
+
+class PerRateTransientWindowTests(unittest.TestCase):
+    """Issue #405: a transient bench may map individual rates to their own
+    ``.tran`` window (one ``tstop`` sized for the 270 Mbps fallback simulates
+    dead time at 742.5 Mbps that Linux ngspice-47 aborts inside). The mapped
+    line must reach the composed deck for that rate's points, leave every
+    unmapped rate / DC point on the default ``analyses``, and stay
+    cross-checked against ``transient`` exactly as the default line is.
+    """
+
+    def _tb(self, **extra) -> tb_mod.Testbench:
+        return per_rate_testbench(self, **extra)
+
+    def _deck(self, tb, rate_mbps=None) -> list[str]:
+        return runner_mod.compose_deck(
+            tb, fake_pdk(), make_point(rate_mbps=rate_mbps)
+        ).splitlines()
+
+    def test_mapped_rate_runs_its_own_window_in_the_deck(self):
+        deck = self._deck(self._tb(), rate_mbps=742.5)
+        self.assertIn(f"  {SHORT_TRAN_LINE}", deck)
+        self.assertNotIn(f"  {DEFAULT_TRAN_LINE}", deck)
+
+    def test_unmapped_rate_runs_the_default_window(self):
+        deck = self._deck(self._tb(), rate_mbps=270.0)
+        self.assertIn(f"  {DEFAULT_TRAN_LINE}", deck)
+        self.assertNotIn(f"  {SHORT_TRAN_LINE}", deck)
+
+    def test_rateless_point_runs_the_default_window(self):
+        deck = self._deck(self._tb(), rate_mbps=None)
+        self.assertIn(f"  {DEFAULT_TRAN_LINE}", deck)
+
+    def test_real_eye_mask_manifest_windows(self):
+        # The bench this scheme exists for: 742.5 Mbps gets the bit-count
+        # derived 205e-9 window (Linux ngspice-47 aborts inside the dead
+        # time of the old 560e-9 one), 270 Mbps keeps 560e-9 byte-identical
+        # so its committed records stay reproducible (issue #405).
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        self.assertEqual(
+            tb.analyses_for_rate(742.5), ("tran 20e-12 205e-9 0 40e-12",)
+        )
+        self.assertEqual(
+            tb.analyses_for_rate(270.0), ("tran 20e-12 560e-9 0 40e-12",)
+        )
+        self.assertEqual(tb.analyses, ("tran 20e-12 560e-9 0 40e-12",))
+
+    def test_mapped_tstop_disagreeing_with_the_tran_line_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._tb(
+                transient={"tstep_s": 2e-12, "tstop_s": 20e-9},
+            )
+
+    def test_orphan_rate_key_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._tb(
+                analyses_by_rate={
+                    "742.5": SHORT_TRAN_LINE,
+                    "148.5": SHORT_TRAN_LINE,
+                },
+                transient={
+                    "tstep_s": 2e-12,
+                    "tstop_s": 20e-9,
+                    "tstop_s_by_rate": {"742.5": 5e-9, "148.5": 5e-9},
+                },
+            )
+
+    def test_analyses_by_rate_without_a_rate_axis_is_rejected(self):
+        with self.assertRaises(ValueError):
+            load_testbench(
+                self,
+                {
+                    "netlist": "frag.spice",
+                    "measure": {"x": "v(x)"},
+                    "analyses": [DEFAULT_TRAN_LINE],
+                    "analyses_by_rate": {"742.5": SHORT_TRAN_LINE},
+                },
+            )
+
+    def test_tstop_s_by_rate_entry_without_a_matching_line_is_rejected(self):
+        # A per-rate tstop with no analyses_by_rate entry for that rate is a
+        # manifest that declares a window nothing runs -- same drift class
+        # the default cross-check exists to catch.
+        with self.assertRaises(ValueError):
+            self._tb(
+                transient={
+                    "tstep_s": 2e-12,
+                    "tstop_s": 20e-9,
+                    "tstop_s_by_rate": {"742.5": 5e-9, "270": 9e-9},
+                },
+            )
+
+    def test_record_transient_settings_spell_out_per_rate_tstops(self):
+        lines = report_mod._operating_point_lines(
+            {
+                "grid": {"rates_mbps": [742.5, 270.0]},
+                "testbench": {
+                    "transient": {
+                        "tstep_s": 20e-12,
+                        "tstop_s": 560e-9,
+                        "tstop_s_by_rate": {"742.5": 205e-9, "270": 560e-9},
+                    }
+                },
+            }
+        )
+        settings = [ln for ln in lines if ln.startswith("- **Transient settings**")][0]
+        self.assertIn("tstop=5.600000e-07s", settings)
+        self.assertIn("2.050000e-07s@742.5 Mbps", settings)
+        self.assertIn("5.600000e-07s@270 Mbps", settings)
+
+
+class ManifestLocatorTests(unittest.TestCase):
+    """One manifest locator feeds both ``load()`` and the CLI (issue #549)."""
+
+    def test_locator_accepts_manifest_testbench_dir_and_experiment_dir(self):
+        exp, bench, manifest = _experiment(self)
+        self.assertEqual(tb_mod.locate_manifest(manifest), manifest)
+        self.assertEqual(tb_mod.locate_manifest(bench), manifest)
+        self.assertEqual(tb_mod.locate_manifest(exp), manifest)
+
+    def test_locator_returns_none_when_no_manifest_is_present(self):
+        empty = make_temp_dir(self) / "exp"
+        empty.mkdir()
+        (empty / "notes.txt").write_text("not a manifest\n")
+        self.assertIsNone(tb_mod.locate_manifest(empty))
+        self.assertIsNone(tb_mod.locate_manifest(empty / "notes.txt"))
+        self.assertIsNone(tb_mod.locate_manifest(empty / "missing"))
+
+    def test_locator_follows_a_linked_directory_and_a_symlink_named_tb_json(self):
+        exp, bench, manifest = _experiment(self)
+        linked_dir = exp.parent / "linked-exp"
+        linked_dir.symlink_to(exp, target_is_directory=True)
+        self.assertEqual(
+            tb_mod.locate_manifest(linked_dir),
+            linked_dir / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME,
+        )
+        link_home = exp.parent / "link-home"
+        link_home.mkdir()
+        linked_manifest = link_home / tb_mod.MANIFEST_NAME
+        linked_manifest.symlink_to(manifest)
+        self.assertEqual(tb_mod.locate_manifest(linked_manifest), linked_manifest)
+        self.assertEqual(tb_mod.locate_manifest(link_home), linked_manifest)
+        # The loader canonicalizes the path it is given: the ``tb.json`` symlink
+        # itself resolves onto the real manifest, while the directory holding it
+        # stays that directory -- so the netlist is sought beside the symlink.
+        self.assertEqual(tb_mod.load(linked_manifest).directory, bench.resolve())
+        with self.assertRaises(FileNotFoundError) as caught:
+            tb_mod.load(link_home)
+        self.assertEqual(
+            str(caught.exception),
+            f"{link_home.resolve() / tb_mod.MANIFEST_NAME}: netlist "
+            f"{(link_home / 'frag.spice').resolve()} does not exist",
+        )
+
+    def test_load_keeps_canonicalizing_before_it_locates(self):
+        _, bench, _ = _experiment(self)
+        differently_named = bench / "other.json"
+        differently_named.write_text("{}")
+        link_home = make_temp_dir(self) / "link-home"
+        link_home.mkdir()
+        (link_home / tb_mod.MANIFEST_NAME).symlink_to(differently_named)
+        self.assertIsNotNone(tb_mod.locate_manifest(link_home / tb_mod.MANIFEST_NAME))
+        with self.assertRaises(FileNotFoundError) as caught:
+            tb_mod.load(link_home / tb_mod.MANIFEST_NAME)
+        self.assertEqual(
+            str(caught.exception), f"no {tb_mod.MANIFEST_NAME} in {differently_named.resolve()}"
+        )
+
+    def test_load_reports_the_resolved_directory_when_no_manifest_is_present(self):
+        exp = make_temp_dir(self) / "exp"
+        exp.mkdir()
+        with self.assertRaises(FileNotFoundError) as caught:
+            tb_mod.load(exp)
+        self.assertEqual(str(caught.exception), f"no {tb_mod.MANIFEST_NAME} in {exp.resolve()}")
+
+    def test_nested_manifest_wins_over_a_direct_one_from_every_entry_path(self):
+        exp, bench, nested = _experiment(self)
+        nested.write_text(
+            json.dumps({"netlist": "frag.spice", "measure": {"vout": "v(out)"}, "name": "nested"})
+        )
+        direct = _write_manifest(
+            exp, {"netlist": "frag.spice", "measure": {"vout": "v(out)"}, "name": "direct"}
+        )
+        self.assertEqual(tb_mod.locate_manifest(exp), nested)
+        self.assertEqual(tb_mod.locate_manifest(direct), nested)
+        for entry in (exp, bench, nested, direct):
+            with self.subTest(entry=str(entry.relative_to(exp.parent))):
+                tb = tb_mod.load(entry)
+                self.assertEqual(tb.directory, bench.resolve())
+                self.assertEqual(tb.name, "nested")
+
+    def test_located_manifest_with_a_missing_netlist_surfaces_its_own_error(self):
+        exp, bench, _ = _experiment(self)
+        manifest = _write_manifest(bench, {"netlist": "gone.spice", "measure": {"vout": "v(out)"}})
+        self.assertEqual(tb_mod.locate_manifest(exp), manifest)
+        with self.assertRaises(FileNotFoundError) as caught:
+            tb_mod.load(exp)
+        self.assertEqual(
+            str(caught.exception),
+            f"{manifest.resolve()}: netlist {(bench / 'gone.spice').resolve()} does not exist",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

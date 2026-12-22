@@ -1687,9 +1687,11 @@ topology, in the extracted layout. That is not a vacuous check — this exact
 step has had two real, found-and-fixed DBU-mismatch defects (below) that
 silently dropped via geometry. It does **not** prove that place-and-route
 preserved the *synthesized* netlist's intent; that is a different question,
-answered separately by the SDF-back-annotated post-route gate-level
-re-simulation (`flow/gate_level_sim_tmds_encoder.py`, 3/3 tests pass
-against the unmodified RTL bench) and by
+answered separately by the post-layout functional run
+(`flow/klt_fv_tmds_encoder.py --only sdf`, envelope
+`flow/tmds_encoder/klt_fv_sdf.json`: the unmodified RTL bench passes 3/3
+against the routed netlist with the post-route SDF partially annotated,
+under the limits `signoff/README.md` discloses for item 7) and by
 `flow/sta_tmds_encoder.py`'s `assert_def_matches_netlist`. Neither question
 subsumes the other, and neither is being claimed here as the other.
 
