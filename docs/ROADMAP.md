@@ -11,7 +11,7 @@ silicon" rungs of the README's maturity ladder. 720p60 is the target and 480p
 the fallback; 480p is the only rate with a clock path today (DR-0017,
 Proposed).
 
-Status as of 2026-12-21, `main` @ `88341ebe`. This file orders the work. The
+Status as of 2026-12-22, `main` @ `4e23f9e3`. This file orders the work. The
 graded verdict lives in [`signoff/signoff.json`](../signoff/signoff.json), the
 reasons behind each grade in [`signoff/README.md`](../signoff/README.md), and
 the per-row evidence in
@@ -69,17 +69,24 @@ On the README's maturity ladder the block sits at "assembly PVT-verified" for
 the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 - The custom final 2:1 multiplexer is laid out and DRC/LVS-matched, and its
-  extracted netlist now exists (`layout/sim/tmds_final_mux_dut.spice`, #311).
+  extracted netlist exists (`layout/sim/tmds_final_mux_dut.spice`, #311),
+  its poly resistors bound to the PDK's geometry-parameterized model (#842).
   That file defines the mux only. `sim/tmds-final-mux-eye` and
-  `sim/cml-driver-eye-realmux` also instantiate `cml_driver`, so neither can
-  take it as its DUT until #820 combines it with the schematic driver. No
-  record under either bench is taken against the extracted mux yet: the
-  mux's simulation evidence is still schematic-level.
-- `sim/esd-diode-clamp-cv` measures both clamp legs (#312). The pd2nw leg has
-  one record, `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`,
-  carried into `design/esd-capacitance-budget.md` §10.5a. That record is a
-  partial grid (overall `ERROR`, #800), so the full-grid pd2nw C-V is still
-  open under #222.
+  `sim/cml-driver-eye-realmux` also instantiate `cml_driver`, so the DUT
+  both run is the composite #820 delivered,
+  `layout/sim/tmds_output_stage_dut.spice`: the extracted mux plus the
+  schematic driver. No record under either bench is taken against the
+  extracted mux yet: the mux's simulation evidence is still schematic-level,
+  and the two measurement campaigns are #846 (see Next).
+- `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
+  leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
+  record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with
+  three that between them measure all 45 points, and
+  `design/esd-capacitance-budget.md` §10.5b carries the two-leg pad across
+  the HBM sizing window. With both legs the pad fits the 2 pF budget only to
+  444 µm of clamp per leg and exceeds it at the 668 µm end (2.223 pF with
+  the pad at the receiver rail, `ss`, 125 °C, 2.97 V); that finding is
+  #859, open for the operator. #222 keeps the post-clamp eye records.
 - DR-0017 (PLL sourcing, 135 MHz half-rate clock, 480p first), DR-0018 (lane
   external character interface), DR-0019 (pad pitch/depth correction),
   DR-0020 (encoder I/O setup-margin wording) and DR-0022 (serializer output
@@ -89,11 +96,14 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 ## Now
 
-1. **Eye bench convergence on the post-#210 assembly (#796).**
-   `cml-driver-eye` aborts at the first switching edge on the current DUT. The
-   selected remedy is an opt-in solver-method setting in the harness, applied
-   to both the pre-clamp and post-clamp DUTs and recorded in each record. It
-   is the only declared blocker left on #222.
+1. **Post-clamp eye records and the matched gear baseline (#222).** The
+   pd2nw C-V record that #222 also asked for is on file (see Where it
+   stands). What remains is the 5-corner `mos` eye matrix on the current
+   assembly, 90 points run with `--solver-method gear`, the same 90 points
+   on the pre-clamp DUT, and the per-corner comparison. #796 closed with the
+   opt-in `--solver-method` flag (PR #837), which was #222's last declared
+   blocker; #222 is unblocked and needs the `batch-runner-submit` profile.
+   See Next.
 2. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
    38-of-90 failure was the measure pairing crossings from different
    transitions. PR #817 corrected it on a windowed probe and re-ran the grid,
@@ -110,36 +120,40 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 ## Next
 
-- **Post-clamp eye re-run and full-grid pd2nw C-V record (#222).** Done when
-  new append-only records exist for the 5-corner eye matrix on the current
-  assembly and for the pd2nw clamp on the full grid, and §10.5a carries the
-  measured value. Unblocked by #796; the batch path was re-verified on
-  2026-12-21 (#800). Closing it does not by itself remove the row 10 gap in
-  item 5: it delivers the measured C-V and the updated capacitance budget,
-  and the C-V bench's only check is a 50 pF probe sanity ceiling
+- **Post-clamp eye records and the gear baseline (#222).** Done when
+  append-only records exist for the 5-corner eye matrix on the current
+  assembly and for the same 90 points on the pre-clamp DUT, both taken with
+  `--solver-method gear` (`sim/README.md`, "Match the integration method"),
+  and `measurements/characterization.md` states the per-corner deltas. The
+  pd2nw C-V record that shared this bullet is on file (see Where it stands),
+  and #796's opt-in `--solver-method` (PR #837) removed the last declared
+  blocker. Closing #222 does not by itself remove the row 10 gap in item 5:
+  the C-V bench's only check is a 50 pF probe sanity ceiling
   (`sim/esd-diode-clamp-cv/testbench/tb.json`), not the 2 pF pad budget,
   which is a separate design-document computation. `signoff/manifest.json`
   declares row 10 as "No graded bench check" and also names the assembly's
   pad geometry as open, which #222's acceptance criteria do not cover.
-  Retiring the declaration takes a cited envelope whose `spec_row` 10 check
-  grades the 2 pF budget (the grader reads row coverage from the cited
-  envelopes' `spec_row` tags), then removal of the row 10 `gap` from
-  `signoff/manifest.json` and `signoff/analog-spec.json` and a regenerated
-  `signoff/signoff.json`. No issue owns that step yet.
+  Retiring the declaration takes a cited envelope whose `spec_row` 10 check grades the 2 pF budget
+  (the grader reads row coverage from the cited envelopes' `spec_row`
+  tags), then removal of the row 10 `gap` from `signoff/manifest.json` and
+  `signoff/analog-spec.json` and a regenerated `signoff/signoff.json`. #834
+  owns that step and is blocked on #222.
 - **Analog item 7 (#230).** Done when a `klt pex` report on the post-#210
   assembly carries a per-corner schematic-versus-extracted delta for every
   row it covers, its `body_bias` status is stated beside the claim, and
   `7.analog` is cited. The requests and the extract-only report are in
   place (#371). Blocked on #222.
-- **Final-mux post-layout re-simulation.** Done when `sim/tmds-final-mux-eye`
-  and `sim/cml-driver-eye-realmux` have records against a composite DUT: the
+- **Final-mux post-layout re-simulation (#846).** Done when
+  `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` have records
+  against the composite DUT `layout/sim/tmds_output_stage_dut.spice`: the
   extracted mux of `layout/sim/tmds_final_mux_dut.spice` together with the
-  schematic `cml_driver` both benches instantiate. #820 builds that
-  composite and is the prerequisite; it delivers the circuit input only. The
-  two measurement campaigns are separate work with no issue yet, and they
-  should follow #404 and #827 so the row-5 measure is the corrected,
-  level-relative one. The README
-  lists the re-simulation as open.
+  schematic `cml_driver` both benches instantiate. #820 (PR #824) delivered
+  that composite and #842 (PR #867) bound its poly resistors to the PDK
+  model; both are circuit inputs only. The two measurement campaigns are
+  #846, which pairs each result with a matched schematic baseline and
+  measures row 5 by #827's level-relative definition. #846 is
+  `loom:blocked`, parked on a worker that can submit to the batch fleet.
+  The README lists the re-simulation as open.
 
 ## Later
 
@@ -162,8 +176,11 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 ## Blocked and waiting
 
-- #222: blocked on #796. #230: blocked on #222.
-- Final-mux post-layout records: wait on #820 for the composite DUT.
+- #230: blocked on #222. #834: blocked on #222. #222 itself is no longer
+  blocked (#796 closed).
+- Final-mux post-layout records (#846): the composite DUT is in place
+  (#820, #842 closed); it waits on a worker that can submit to the batch
+  fleet.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   waits on an operator decision, below. Its baseline is in: between fixed
   ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
@@ -176,8 +193,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   (klayout-tools#5490). No issue in this repository closes it.
 - Item 5 analog rows 3, 7 and 11: declared gaps with no issue in this
   repository that closes them (`signoff/signoff.json`, `spec_rows`).
-- Item 5 analog row 10: waits on #222 for the measurements. The graded
-  check and the signoff update that retire the declared gap have no issue.
+- Item 5 analog row 10: #834 owns the graded check and the signoff update
+  that retire the declared gap, and is blocked on #222.
 - DR-0017, DR-0018, DR-0019, DR-0020: ratification. A Status line is not
   flipped by hand.
 - #158: a maintainer digest issue, not design work.
