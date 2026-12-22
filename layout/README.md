@@ -1488,7 +1488,6 @@ flow/tmds_encoder/netlist/tmds_encoder.synth.v  pre-P&R synthesized netlist (P&R
 flow/tmds_encoder/netlist/tmds_encoder.pnr.v    post-P&R netlist (the SPICE reference's input, and itself the
                                          gate-level-verilog compare's reference, issue #869)
 layout/gds/tmds_encoder.gds             the merged block-level GDS
-layout/gds/tmds_encoder.spice           klt extract's plain (transistor-level) netlist
 layout/gds/tmds_encoder.lvs_extracted.spice   klt extract --abstract-cells netlist (LVS side)
 layout/gds/tmds_encoder_shorted.gds     the committed GDS plus one Metal4 bridge shorting
                                          ctrl[0]/data[3] -- the layout-side negative control
