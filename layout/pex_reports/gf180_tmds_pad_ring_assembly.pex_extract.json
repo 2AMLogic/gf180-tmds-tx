@@ -19,7 +19,7 @@
     "netlist_adaptation": null,
     "device_count": 418,
     "net_count": 8,
-    "netlist_sha256": "48d8ce02f7f1579066d7ab464a39d3781d5f80d50dbf0ea139b5bf862173ba22",
+    "netlist_sha256": "b9f79de163e8586760d6521eeb6b0ee065c4ae83c616396c8dcfce32b53cb2f9",
     "model": {
       "capacitance": "net-to-ground for every net's own (non-coupled) area/perimeter, plus net-to-net for the vertical-overlap coupling `coupling` describes below -- a coupled net pair gets a direct capacitor between their two hub nodes, not just capacitors to the deck's ground/substrate net",
       "coupling": "vertical overlap (crossover) unconditionally -- where one net's conductor on an adjacent metal level sits directly over another *distinct* net's conductor, that overlap area is charged between the two nets instead of to ground (issue #760) -- plus lateral (same-layer, sidewall) coupling, but only for a net pair naming one of the caller's declared `--critical-net` nets (issue #976): facing-edge length within that layer's own minimum-spacing lookback is charged between the two nets, *additively* (not deducted from either net's substrate fringe term, unlike the vertical case -- a known simplification). Any same-layer pair with neither side named `--critical-net`, and fringe shielding in general, are still not modelled",
@@ -62,6 +62,18 @@
         "scope": "external"
       },
       "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+    },
+    "substrate_dc_tie": {
+      "resistance_ohm": 1000000000000.0,
+      "mode": "shunt",
+      "nets": [
+        {
+          "net": "vsubs",
+          "device": "Rvsubs_dctie"
+        }
+      ],
+      "node_scope": "global",
+      "reference_node": "0"
     },
     "parasitic_integrity": {
       "short_threshold_ohm": 1.0,
@@ -117,8 +129,8 @@
             },
             "capacitance": {
               "status": "pass",
-              "declared_ff": 78.205174,
-              "computed_ff": 78.205174,
+              "declared_ff": 103.254785,
+              "computed_ff": 103.254785,
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": {
@@ -166,8 +178,8 @@
             },
             "capacitance": {
               "status": "pass",
-              "declared_ff": 16.841892,
-              "computed_ff": 16.841892,
+              "declared_ff": 22.206227,
+              "computed_ff": 22.206227,
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": {
@@ -215,8 +227,8 @@
             },
             "capacitance": {
               "status": "pass",
-              "declared_ff": 16.841892,
-              "computed_ff": 16.841892,
+              "declared_ff": 22.206227,
+              "computed_ff": 22.206227,
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": {
@@ -264,8 +276,8 @@
             },
             "capacitance": {
               "status": "pass",
-              "declared_ff": 36.267555,
-              "computed_ff": 36.267555,
+              "declared_ff": 35.594563,
+              "computed_ff": 35.594563,
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": {
@@ -313,8 +325,8 @@
             },
             "capacitance": {
               "status": "pass",
-              "declared_ff": 54.547896,
-              "computed_ff": 54.547896,
+              "declared_ff": 56.892834,
+              "computed_ff": 56.892834,
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": {
@@ -362,8 +374,8 @@
             },
             "capacitance": {
               "status": "pass",
-              "declared_ff": 62.772511,
-              "computed_ff": 62.772511,
+              "declared_ff": 67.762641,
+              "computed_ff": 67.762641,
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": {
@@ -411,8 +423,8 @@
             },
             "capacitance": {
               "status": "pass",
-              "declared_ff": 194.677068,
-              "computed_ff": 194.677068,
+              "declared_ff": 205.643378,
+              "computed_ff": 205.643378,
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": {
@@ -460,8 +472,8 @@
             },
             "capacitance": {
               "status": "pass",
-              "declared_ff": 242.840056,
-              "computed_ff": 242.840056,
+              "declared_ff": 264.469173,
+              "computed_ff": 264.469173,
               "delta_ff": 0.0,
               "reason": null,
               "tolerance": {
@@ -474,6 +486,7 @@
       ]
     }
   },
+  "tops": null,
   "body_bias": {
     "status": "biased",
     "unbiased_device_count": 0,
@@ -531,40 +544,69 @@
     },
     "detail": "the reference (schematic) and extracted netlists instantiate the same device models/`.subckt`s and differ only in how many instances of each they carry. The usual cause is finger/multiplier decomposition: the layout draws a device as several fingers while the schematic has one instance (with `nf`/`m`, or none), a difference `klt lvs` has already reconciled. It does not by itself make `delta[]` unrelated, but representation effects (fingering, AS/AD) are folded into `delta[]` alongside the parasitics. See docs/cli/pex.md's `model_mismatch` section"
   },
+  "instance_params_not_carried": {
+    "diode_nd2ps_06v0": [
+      "area",
+      "pj"
+    ],
+    "diode_pd2nw_06v0": [
+      "area",
+      "pj"
+    ],
+    "nfet_03v3": [
+      "m",
+      "nf",
+      "nrd",
+      "nrs",
+      "sa",
+      "sb",
+      "sd"
+    ]
+  },
   "flatten_schematic": false,
   "schematic_flatten": null,
   "provenance": {
-    "klt_version": "0.9.3.dev2575+g6bd18bbc8637",
-    "klt_git_commit": "6bd18bbc8637f6d767b3c24e77bd5db7a39e4bbe",
-    "klt_reinstall_spec": "klayout-tools @ git+https://github.com/2AMLogic/klayout-tools@6bd18bbc8637f6d767b3c24e77bd5db7a39e4bbe",
-    "klayout_version": "0.30.12",
+    "klt_version": "0.10.0",
+    "klt_git_commit": "9152898a2cde84ba0ec2d95b1053ba3274053108",
+    "klt_reinstall_spec": "klayout-tools==0.10.0",
+    "klayout_version": "0.30.14",
     "pdk": {
       "name": "gf180mcuD",
       "source": "search root: ~/.ciel",
       "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
       "ambiguous_sources": [
         "search root: ~/.volare"
-      ]
+      ],
+      "install": {
+        "sha256": "307fa030469edc6d1f7b3b8fa42d10dc41d19525bad49cb26a8572bf45fa4918",
+        "version": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+        "via": "artifact-broker",
+        "synced": "2026-11-23T06:50:25Z"
+      },
+      "store_layout": "manager_family"
     },
     "deck": {
       "name": "gf180mcu",
-      "content_hash": "sha256:491eddc17dcbcfde58e862c8106389b31cc77690ccc9b7046a901cf0a96058e3",
-      "released": false,
+      "content_hash": "sha256:09232d1d451d53937b8796d243788049c5f3b124531b0d089f9e37b1fe1c5ea9",
+      "released": true,
       "options": {
         "metal_top": "9K",
         "mim_cap": "cap_mim_2f0_m4m5_noshield",
+        "parasitic_corner": "nominal",
         "poly_res": "1k"
       },
       "options_explicit": {
         "metal_top": false,
         "mim_cap": false,
+        "parasitic_corner": false,
         "poly_res": false
       },
-      "options_hash": "sha256:6a7dc7660a470994263c5ca8ace6d8ac8c605d77e6876a9c5490949de6e7cb05"
+      "options_hash": "sha256:37e7e5ceccfed70a69315452320ddf7b5e64db419f06833c80a71e6236549e07"
     },
     "input": {
-      "content_hash": "sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2",
+      "content_hash": "sha256:375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7",
       "role": "layout"
-    }
+    },
+    "klayout_version_mismatch": true
   }
 }
