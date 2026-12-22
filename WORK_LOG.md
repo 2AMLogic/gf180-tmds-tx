@@ -15,6 +15,10 @@ selected.
 
 ### 2026-12-22
 
+- **PR #891**: chore(loom): resync installed Loom to v0.20.165
+- **PR #889**: fix: re-sign off the analog layouts under the pinned klt release
+- **PR #885**: chore(loom): resync installed Loom to v0.20.164
+- **Issue #851** (closed): Re-sign off the three analog layouts under the pinned release before post-layout evidence is taken on them
 - **PR #854**: refactor: drop never-read parameters from the yield request writer and record lint
 - **Issue #830** (closed): Drop two never-read parameters from the yield request writer and the evidence record lint
 - **PR #882**: docs: refresh stale tracker pointers in the roadmap
