@@ -379,20 +379,71 @@ class DistributedTapTest(unittest.TestCase):
         for name in ("TAP_WIDTH_UM", "TAP_MAX_PITCH_UM"):
             self.assertIs(getattr(pad, name), getattr(cells, name), name)
 
-    def test_every_clamp_finger_is_within_the_mv_tap_reach(self):
-        # The worst finger point is midway between two adjacent taps -- half
-        # the adjacent-tap pitch less half a tap -- and TAP_ROW_GAP_UM clear
-        # of the tap row's near edge; the row above / below adds the finger's
-        # own depth on the VDD side, which the hypotenuse here covers.
-        for n in (gen.N_FINGERS, 111, 222, 334):
-            span = cells._row_span(max(cells.clamp_rows(n)))
-            pos = cells.tap_positions(span)
-            pitch = (span - cells.TAP_WIDTH_UM) / (len(pos) - 1)
-            worst = hypot((pitch - cells.TAP_WIDTH_UM) / 2, gen.TAP_ROW_GAP_UM + 1.0)
-            with self.subTest(fingers=n):
-                self.assertLess(worst, 15.0)
-                self.assertEqual(pos[0], 0.0)
-                self.assertAlmostEqual(pos[-1] + cells.TAP_WIDTH_UM, span)
+    def test_snapped_taps_span_the_row_within_the_pitch_limit(self):
+        for count in range(1, cells.MAX_FINGERS_PER_ROW + 1):
+            span = cells._row_span(count)
+            positions = cells.tap_positions(span)
+            with self.subTest(fingers=count):
+                self.assertEqual(positions[0], 0)
+                self.assertAlmostEqual(positions[-1] + cells.TAP_WIDTH_UM, span)
+                for pos in positions:
+                    self.assertAlmostEqual(pos * 200, round(pos * 200))  # 5 nm grid
+                for left, right in zip(positions, positions[1:]):
+                    self.assertLessEqual(right - left, cells.TAP_MAX_PITCH_UM + 1e-9)
+
+    def test_one_tap_per_finger_at_the_vertical_reach_limit(self):
+        span = cells._row_span(20)
+        positions = cells.tap_positions(span, 15)
+        self.assertEqual(len(positions), 20)
+        for index, pos in enumerate(positions):
+            self.assertAlmostEqual(pos, index * cells.FINGER_PITCH)
+        with self.assertRaisesRegex(ValueError, "farthest clamp edge"):
+            cells.tap_positions(span, 15.005)
+
+    @unittest.skipIf(gen.db is None, "drawn geometry needs klayout")
+    def test_drawn_tap_reach_and_bus_clearance_across_the_sizing_window(self):
+        for fingers in (gen.N_FINGERS,) + HBM_WINDOW_FINGERS:
+            for width in (gen.DEFAULT_BUS_WIDTH_UM, 4.0):
+                with self.subTest(fingers=fingers, bus_width=width):
+                    layout = gen.build(
+                        str(LAYOUT / "gds/cml_driver_core.gds"), n_fingers=fingers, bus_width=width
+                    )
+                    self._check_drawn_clamps(layout, fingers)
+
+    def _check_drawn_clamps(self, layout, count):
+        # Inspect the west pad above the supply straps. Its Nwell separates
+        # the two clamp legs. All coordinates below are drawn GDS units (nm).
+        def boxes(spec):
+            shapes = layout.top_cell().shapes(layout.layer(*spec))
+            return [
+                s.box for s in shapes.each()
+                if s.is_box() and s.box.right < 350_000 and s.box.bottom > 16_000
+            ]
+
+        (well,) = boxes(layers.NWELL)
+        metal = boxes(layers.METAL1)
+        for inside in (False, True):
+            comp = [b for b in boxes(layers.COMP) if well.contains(b.center()) == inside]
+            fingers = [b for b in comp if (b.width(), b.height()) == (2000, 1000)]
+            taps = sorted((b for b in comp if (b.width(), b.height()) == (2000, 2000)), key=lambda b: b.left)
+            self.assertEqual(len(fingers), count)
+            self.assertEqual(taps[0].left, min(b.left for b in fingers))
+            self.assertEqual(taps[-1].right, max(b.right for b in fingers))
+            for tap in taps:
+                self.assertTrue(all(coord % 5 == 0 for coord in _corners(tap)), tap)
+
+            # Bound every point across the folded array by its widest gap
+            # between tap edges and its farthest finger edge in y.
+            dx = max(b.left - a.right for a, b in zip(taps, taps[1:])) / 2
+            dy = max(max(taps[0].bottom - b.bottom, b.top - taps[0].top) for b in fingers)
+            self.assertLessEqual(hypot(dx, dy), 15_000)
+
+            # The horizontal gather bus is centred on each row of contacts.
+            # Measure from its metal edge to the actual supply bar edge.
+            bar = max((b for b in metal if b.center().y == taps[0].center().y), key=lambda b: b.width())
+            for row_y in {b.center().y for b in fingers}:
+                bus = max((b for b in metal if b.center().y == row_y), key=lambda b: b.width())
+                self.assertGreaterEqual(max(bar.bottom - bus.top, bus.bottom - bar.top), 230)
 
     def test_committed_clamp_rows_get_three_taps_each(self):
         self.assertEqual(cells.tap_count(cells._row_span(gen.N_FINGERS)), 3)

@@ -41,7 +41,7 @@ reach is bounded by one arithmetic in every cell that has clamp fingers.
 
 from __future__ import annotations
 
-from math import ceil
+from math import ceil, floor, sqrt
 
 from gf180_layers import (
     COMP,
@@ -127,25 +127,42 @@ MAX_FINGERS_PER_ROW = 120
 # for the standalone pad's substrate row (gen_pad_v2.py, issue #422) and for
 # the assembly's two clamp legs (issue #851).
 TAP_WIDTH_UM = 2.0
-TAP_MAX_PITCH_UM = 25.0  # worst finger point lands ~11.4um from a tap (rule: 15um)
+TAP_MAX_PITCH_UM = 25.0
+MV_TAP_REACH_UM = 15.0
+MANUFACTURING_GRID_UM = 0.005
 TAP_IMPLANT_MARGIN_UM = 0.16  # implant-over-COMP margin, the clamp arrays' convention
 TAP_M1_HALF_UM = 0.31  # half-side of the contacted Metal1 square over one tap
 
 
-def tap_count(row_span: float) -> int:
-    """Taps needed so adjacent-tap pitch never exceeds ``TAP_MAX_PITCH_UM``.
+def tap_count(row_span: float, vertical_distance: float = 0.0) -> int:
+    """Cover the farthest finger row from a tap edge at `vertical_distance`.
 
-    Taps span ``row_span - TAP_WIDTH_UM`` (first tap's left edge to last tap's
-    left edge) in ``n - 1`` equal gaps, so the pitch bound needs
-    ``ceil(span / pitch) + 1`` taps, not ``ceil(row_span / pitch)``.
+    Between two taps the horizontal distance to the nearest COMP edge is
+    at most half the gap. Reserve the vertical part of the 15 um reach
+    before choosing that gap, then round the pitch limit down to whole
+    manufacturing-grid steps so snapping cannot exceed it.
     """
-    return max(2, ceil((row_span - TAP_WIDTH_UM) / TAP_MAX_PITCH_UM) + 1)
+    if vertical_distance > MV_TAP_REACH_UM:
+        raise ValueError(
+            f"farthest clamp edge is {vertical_distance:g} um from the tap row "
+            f"(maximum {MV_TAP_REACH_UM:g} um)"
+        )
+    horizontal_reach = sqrt(MV_TAP_REACH_UM**2 - vertical_distance**2)
+    # At one tap per finger the COMP edges align, so the horizontal
+    # distance is zero even when the vertical distance takes the full reach.
+    pitch = max(FINGER_PITCH, min(TAP_MAX_PITCH_UM, TAP_WIDTH_UM + 2 * horizontal_reach))
+    pitch_steps = floor(pitch / MANUFACTURING_GRID_UM)
+    span_steps = round((row_span - TAP_WIDTH_UM) / MANUFACTURING_GRID_UM)
+    return ceil(span_steps / pitch_steps) + 1
 
 
-def tap_positions(row_span: float) -> list[float]:
-    """Left edge, along the finger row, of every distributed tap."""
-    n = tap_count(row_span)
-    return [i * (row_span - TAP_WIDTH_UM) / (n - 1) for i in range(n)]
+def tap_positions(row_span: float, vertical_distance: float = 0.0) -> list[float]:
+    """Left edges on the 5 nm grid, including both ends of the finger row."""
+    intervals = tap_count(row_span, vertical_distance) - 1
+    if not intervals:
+        return [0.0]
+    span_steps = round((row_span - TAP_WIDTH_UM) / MANUFACTURING_GRID_UM)
+    return [(i * span_steps // intervals) * MANUFACTURING_GRID_UM for i in range(intervals + 1)]
 
 
 def _draw_tap(top, L, cx: float, cy: float, implant_spec, net_name: str) -> None:

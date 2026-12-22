@@ -80,6 +80,7 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     DEFAULT_BUS_WIDTH_UM,
     DVDD_BAND,
     DVSS_BAND,
+    FINGER_DEPTH,
     MAX_FINGERS_PER_ROW,
     PAD_PITCH_UM,
     PAD_SIDE,
@@ -94,6 +95,7 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     _draw_ring_strap,
     _draw_substrate_tap,
     _draw_tap,
+    _row_pitch,
     _row_span,
     _struct_width_um,
     clamp_rows,
@@ -230,7 +232,8 @@ def _draw_vdd_clamp(
     m1_half = 0.35
     label(METAL1_LABEL, net_name, tcx, tap_cy)
 
-    positions = tap_positions(array_x1)
+    # The lowest finger edge is at y=0, even when the rows fold upward.
+    positions = tap_positions(array_x1, tap_cy - TAP_WIDTH_UM / 2)
     for pos in positions:
         _draw_tap(top, L, ox + pos + TAP_WIDTH_UM / 2, oy + tap_cy, NPLUS, net_name)
     rect(METAL1, tcx - m1_half, tap_cy - m1_half, positions[-1] + TAP_WIDTH_UM / 2 + TAP_M1_HALF_UM, tap_cy + m1_half)
@@ -393,9 +396,12 @@ def build(
     # The landing sits on the row's first tap, clear of both Metal2 columns
     # beside it: the Nwell tap's route 3 um west and the driver's output
     # route 25 um east.
-    row_span = _row_span(max(clamp_rows(n_fingers)))
-    positions = tap_positions(row_span)
-    psub_tap_cy = PAD_STRUCT_OY_UM - TAP_ROW_GAP_UM - TAP_WIDTH_UM / 2
+    rows = clamp_rows(n_fingers)
+    bus_bottom = pad0["y"] - bus_width / 2
+    tap_top = min(PAD_STRUCT_OY_UM, bus_bottom) - TAP_ROW_GAP_UM
+    psub_tap_cy = tap_top - TAP_WIDTH_UM / 2
+    last_finger_top = PAD_STRUCT_OY_UM + (len(rows) - 1) * _row_pitch(bus_width) + FINGER_DEPTH
+    positions = tap_positions(_row_span(max(rows)), last_finger_top - tap_top)
     dvss_cy = (DVSS_BAND[0] + DVSS_BAND[1]) / 2
     for slot_cx in (pad0_cx, pad1_cx):
         row_x0 = slot_cx - struct_width / 2
@@ -423,7 +429,7 @@ def build(
     # sits above its pad's VSS-side array; a Metal1 spine ties its anode bus
     # to the pad net, and the Nwell tap's Metal2 runs down onto the DVDD
     # strap's Metal3 through one via2.
-    array_top = _array_height(clamp_rows(n_fingers), bus_width)
+    array_top = _array_height(rows, bus_width)
     vdd_oy = PAD_STRUCT_OY_UM + array_top + VDD_CLAMP_GAP_UM
     strap_cy = (DVDD_BAND[0] + DVDD_BAND[1]) / 2
     for slot_cx in (pad0_cx, pad1_cx):

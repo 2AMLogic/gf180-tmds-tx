@@ -153,9 +153,11 @@ coverage. The one tool-behaviour finding of this issue — the Linux-ngspice
 ## What #230 runs (step 8 of the issue)
 
 ```sh
+pex_dir=$(mktemp -d) &&
 klt pex layout/gds/gf180_tmds_pad_ring_assembly.gds \
   sim/pex/requests/cml-driver-eye_*.json sim/pex/requests/cml-driver-eye-mask_*.json \
   --deck gf180mcu --pdk gf180mcuD --top gf180_tmds_pad_ring_assembly \
+  -o "$pex_dir/gf180_tmds_pad_ring_assembly.spice" \
   --pins IBIAS,INN,INP,OUTN,OUTP,VDD,VSS --wait-for-capacity 600
 ```
 
@@ -165,7 +167,6 @@ preflight of the same layout/pins/reference combination is already committed
 as `layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`
 (content hash `sha256:375d3fe2…` = the manifest's GDS citation, regenerated
 under the pinned build at the #851 re-sign-off; `body_bias.status: biased`,
-0 unbiased device bodies; headers identical — see `layout/README.md`). Note
-that `klt pex` under `klayout-tools==0.10.0` writes its own extracted
-netlist to `<layout>.spice` unless `-o` names another path; pass one, or
-the run overwrites the signoff extraction.
+0 unbiased device bodies; headers identical — see `layout/README.md`). The `-o` path puts
+the seven-pin PEX netlist in the scratch directory. This preserves the
+eight-pin signoff extraction beside the GDS, including the `TAIL` pin.

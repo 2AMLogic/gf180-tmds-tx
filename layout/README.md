@@ -70,11 +70,10 @@ open_pdks `f6eeac7dad08`, deck `gf180mcu`
 release does not reproduce. `drc-deck-drift-assembly.md` (#729) and
 `gds-reproducibility.md` (#720) ran the pinned deck on the committed streams
 and found real violations of the rule text, and open work was about to take
-post-layout evidence on those exact streams. The operator's ruling on #851
-was to record the builds that reproduce the superseded streams first
-(below), then fix and re-sign off under the pin before any new
-post-layout measurement, so #222, #230, #842 and #846 describe corrected
-geometry.
+post-layout evidence on those exact streams. The attended `/fleet:decide --yolo`
+round on #851 selected option `both` automatically. It calls for recording
+the historical builds first (below), then fixing and re-signing off the
+replacement layouts under the pin before any new post-layout measurement.
 
 | stream | superseded sha256 | pinned deck | sha256 now | pinned deck |
 | --- | --- | ---: | --- | ---: |
@@ -104,9 +103,13 @@ change:
   standalone pad since #422 and that the assembly never picked up. Each
   VSS-side `diode_nd2ps_06v0` row has a Pplus substrate row below it and
   each VDD-side `diode_pd2nw_06v0` row an Nplus row above it inside the
-  same Nwell, placed by `pad_ring_cells.tap_positions`; the worst clamp
-  finger sits 9.75 µm from its nearest tap against the 15 µm rule. Each row
-  is one Metal1 bar landed on its supply strap through via1 / Metal2 / via2
+  same Nwell. The taps land on the 5 nm manufacturing grid. The substrate
+  row clears the lower of the fingers and their Metal1 gather bus. Both
+  rows use the farthest folded finger edge to set the maximum tap pitch.
+  Folds deeper than one tap row can cover within 15 µm raise a placement
+  error. On the committed 20-finger assembly the worst clamp finger sits
+  9.75 µm from its nearest tap. Each row is one Metal1 bar landed on its
+  supply strap through via1 / Metal2 / via2
   like the one-end taps it joins — a label alone is not a tie here, see the
   ERC section.
 
@@ -594,13 +597,14 @@ that build's `klt` when it is not the one on `$PATH`):
 
 ```bash
 cd layout
+K=/tmp/klt-pin/bin/klt
 python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core.gds --pdk gf180mcuD --klt "$K"
 python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
-klt drc gds/cml_driver_core.gds --deck gf180mcu
-klt extract gds/cml_driver_core.gds --deck gf180mcu --top cml_driver_core -o gds/cml_driver_core.spice
-klt lvs lvs/cml_driver_core.lvs_request.json          # options.combine_devices folds the per-finger
+"$K" drc gds/cml_driver_core.gds --deck gf180mcu
+"$K" extract gds/cml_driver_core.gds --deck gf180mcu --top cml_driver_core -o gds/cml_driver_core.spice
+"$K" lvs lvs/cml_driver_core.lvs_request.json          # options.combine_devices folds the per-finger
                                                        # extraction back into one device per schematic line
-klt lvs lvs/cml_driver_core.lvs_request_shorted.json  # expect status: mismatch (negative control)
+"$K" lvs lvs/cml_driver_core.lvs_request_shorted.json  # expect status: mismatch (negative control)
 ```
 
 Current signoff status: **DRC-clean** and **LVS `status: match`** (3
@@ -740,25 +744,26 @@ step needs `klayout.db`, so run the generator with that build's Python, and
 
 ```bash
 cd layout
-PY=<pinned venv>/bin/python; K=<pinned venv>/bin/klt
-$PY scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"
-$PY scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
-klt drc gds/tmds_final_mux.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux.drc.json
-klt drc gds/tmds_final_mux.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux.drc.txt
-klt drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux_shorted.drc.json
-klt drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux_shorted.drc.txt
-klt extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux \
+PY=/tmp/klt-pin/bin/python
+K=/tmp/klt-pin/bin/klt
+"$PY" scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"
+"$PY" scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
+"$K" drc gds/tmds_final_mux.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux.drc.json
+"$K" drc gds/tmds_final_mux.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux.drc.txt
+"$K" drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux_shorted.drc.json
+"$K" drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux_shorted.drc.txt
+"$K" extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux \
   -o gds/tmds_final_mux.spice --format json > drc_reports/tmds_final_mux.extract.json
-klt extract gds/tmds_final_mux_shorted.gds --deck gf180mcu --top tmds_final_mux_shorted \
+"$K" extract gds/tmds_final_mux_shorted.gds --deck gf180mcu --top tmds_final_mux_shorted \
   -o gds/tmds_final_mux_shorted.spice --format json > drc_reports/tmds_final_mux_shorted.extract.json
-klt lvs lvs/tmds_final_mux.lvs_request.json --format json > lvs_reports/tmds_final_mux.lvs.json
-klt lvs lvs/tmds_final_mux.lvs_request.json --format text > lvs_reports/tmds_final_mux.lvs.txt
-klt lvs lvs/tmds_final_mux.lvs_request_shorted.json --format json > lvs_reports/tmds_final_mux_shorted.lvs.json   # expect status: mismatch
-klt lvs lvs/tmds_final_mux.lvs_request_shorted.json --format text > lvs_reports/tmds_final_mux_shorted.lvs.txt    # expect status: mismatch
+"$K" lvs lvs/tmds_final_mux.lvs_request.json --format json > lvs_reports/tmds_final_mux.lvs.json
+"$K" lvs lvs/tmds_final_mux.lvs_request.json --format text > lvs_reports/tmds_final_mux.lvs.txt
+"$K" lvs lvs/tmds_final_mux.lvs_request_shorted.json --format json > lvs_reports/tmds_final_mux_shorted.lvs.json   # expect status: mismatch
+"$K" lvs lvs/tmds_final_mux.lvs_request_shorted.json --format text > lvs_reports/tmds_final_mux_shorted.lvs.txt    # expect status: mismatch
 python3 scripts/check_lvs_signoff.py --list
 # The simulation input, separate from the LVS artifacts above (#842): the
 # same GDS, extracted PDK-bound, then translated into the simulatable DUT.
-klt extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux --pdk gf180mcuD \
+"$K" extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux --pdk gf180mcuD \
   -o gds/tmds_final_mux_pdk.spice --format json > drc_reports/tmds_final_mux_pdk.extract.json
 python3 scripts/gen_tmds_final_mux_dut.py
 python3 scripts/gen_tmds_output_stage_dut.py
@@ -1100,15 +1105,17 @@ assembly (`375d3fe2…d9fc7`), **56.893 fF (`OUTP`)** and **35.595 fF
 48.733 fF / 30.453 fF) — which, unlike `pad_pitch_fit_study.py`'s idealized
 two-slot tile (§ below, `OUTP`/`OUTN` measure identically there), also
 includes `cml_driver_core`'s own internal M1/M2 output routing on that net,
-not just the bond pad and its own via stack: the two pads' routes to the
-driver differ in length, so the two nets are no longer symmetric. Adding
-`design/esd-capacitance-budget.md` §9.4's PVT-swept 20-finger clamp
-capacitance (45.03 fF, `ss_125c_2.97v` binding corner, operating bias) gives
-a **total pad-node capacitance of 101.92 fF (`OUTP`) / 80.63 fF (`OUTN`) —
-0.102 pF / 0.081 pF, ≥ 94 % headroom against the 2 pF budget.** This is a
-confirmation, not an open question: issue #143's standalone-tile study
-already established the whole HBM-sizing window (up to 0.735 pF) fits: see
-`design/esd-capacitance-budget.md` §10 for the full accounting.
+as well as the bond pad and its via stack. The routes differ in length.
+At `ss`, 125 °C, with the pad at the 2.97 V supply, the 20-finger
+junctions add 45.030 fF per pad on the VSS side and 64.759 fF on the
+VDD side. Including both legs gives **166.682 fF on OUTP and 145.384 fF
+on OUTN**, leaving **91.7% and 92.7%** of the 2 pF budget, respectively.
+
+Across the HBM sizing window, the two-leg estimate fits through 444 µm
+per leg. At 668 µm per leg with the pad at the 3.3 V receiver rail, even
+the lower-bound totals exceed the budget at 2.223 pF on OUTP and 2.205 pF
+on OUTN. The junction measurements, bias conditions and metal estimates
+are in [the capacitance budget, §10.5b](../design/esd-capacitance-budget.md#105b-issue-850-the-two-leg-pad-across-the-hbm-sizing-window).
 
 **The block-level LVS signoff regression (issue #143 finding) is resolved
 (issue #149).** The redraw below was blocked on a `klt lvs`
