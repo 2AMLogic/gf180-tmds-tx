@@ -85,12 +85,18 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   extracted netlist exists (`layout/sim/tmds_final_mux_dut.spice`, #311),
   its poly resistors bound to the PDK's geometry-parameterized model (#842).
   Both `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` default to
-  the schematic output stage (`sim/dut/tmds_output_stage.spice`). All 20
-  committed records across the two benches identify that DUT. In a separate
+  the schematic output stage (`sim/dut/tmds_output_stage.spice`). The 20
+  records committed before #846 all identify that DUT. In a separate
   [270 Mbps diagnostic](../layout/README.md) for #842, the final-mux bench
   measured `vswing_m` at 0.831007 V and `vswing_s` at 0.836135 V on the
-  extracted mux (`ss`, 125 °C, 2.97 V). The full campaigns on both benches
-  remain open under #846.
+  extracted mux (`ss`, 125 °C, 2.97 V). #846 has since paired each bench
+  against the composite extracted DUT at the two isolated resistor corners
+  (`res_ff`/`res_ss`, full temperature/supply/rate matrix,
+  `measurements/characterization.md` §1): no graded verdict changed, the
+  worst mux swing clears the 0.8 V floor at `res_ff_125c_2.97v` on both
+  DUTs, and the drawn junction geometry slows the mux edge by 11–12 %,
+  which reaches the driver output as +10.4 % of a UI at 0 pF and +2.0 %
+  at 2 pF. The five MOS corners remain open under #846.
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
   leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
   record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with
@@ -166,8 +172,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   composite that #820 (PR #824) delivered. It combines the extracted mux
   with the schematic `cml_driver` and uses the PDK poly resistor model
   from #842 (PR #867). Both sides of the driver comparison use #827's
-  level-relative row 5 measure. #846 is `loom:blocked` pending a worker
-  that can submit to the batch fleet.
+  level-relative row 5 measure. The resistor-corner pairs are recorded on
+  both benches; the five MOS corners are not, and the batch backend writes
+  a record only after a leg's last point, so each corner group is its own
+  leg.
 
 ## Later
 
@@ -194,8 +202,11 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   blocked (#796 closed). None of them waits on the layout any more: the
   #851 re-sign-off landed the corrected analog streams.
 - Final-mux post-layout records (#846): the composite DUT is in place
-  (#820, #842 closed) and regenerated from the #851 re-signed-off mux; it
-  waits on a worker that can submit to the batch fleet.
+  (#820, #842 closed) and regenerated from the #851 re-signed-off mux. The
+  resistor-corner pairs (`res_ff`/`res_ss`) are recorded on both benches;
+  the MOS-corner legs (`tt`/`ff`/`ss`/`fs`/`sf`) wait on Spot fleet
+  capacity, which granted instances in bursts on 2026-12-22 and reclaimed
+  one point mid-leg.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   waits on an operator decision, below. Its baseline is in: between fixed
   ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
