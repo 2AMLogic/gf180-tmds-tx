@@ -135,6 +135,13 @@ sim/
 > serializer's output phase, read at the final mux's pad), and nothing under
 > it is evidence of record. See its README.
 
+> **`sim/clamp-diode-charge-step/` is a diagnostic, not an experiment.** It
+> has no `tb.json` and no `records/` either: `diagnose.py` sweeps one
+> pad-clamp diode at DC and reports whether the engine's stored charge is
+> continuous in bias. On ngspice-47 it is not, which is why `cml-driver-eye`
+> aborts on the assembly DUT with its VDD-side clamps (issue #900). See its
+> README for the cause, the grid points it reaches and the remedy.
+
 > **What a per-corner log contains (issue #305).** From this point on the
 > harness emits `.options noinit`, so ngspice no longer prints its
 > operating-point node table ("Initial Transient Solution" -- one line per
@@ -648,14 +655,19 @@ record's author, not the harness:
   `measurements/characterization.md`.
 - **Match the integration method.** The transient integration method is a
   solver setting, not part of the testbench, so `--dut` alone does not make
-  two runs like-for-like. A post-layout run that needs `--solver-method
-  gear` to converge must be compared against a schematic run taken with the
-  same flag: re-run the schematic side with it, and do not read a delta
-  against a trapezoidal baseline as a DUT effect. Both records state their
-  method in **Transient settings** (`method=<m>`); a pair whose records
-  disagree, or name it on one side only, carries an integration-method
-  confound and must be described that way. For a value marked
-  `(manifest options)`, verify that both included netlists preserve it.
+  two runs like-for-like. A post-layout run taken with `--solver-method`
+  must be compared against a schematic run taken with the same flag: re-run
+  the schematic side with it, and do not read a delta against a trapezoidal
+  baseline as a DUT effect. Both records state their method in **Transient
+  settings** (`method=<m>`); a pair whose records disagree, or name it on
+  one side only, carries an integration-method confound and must be
+  described that way. For a value marked `(manifest options)`, verify that
+  both included netlists preserve it. No run here needs the flag to
+  converge. The `cml-driver-eye` aborts on the clamped assembly DUT, which
+  the flag was added for (issue #796), come from an engine defect that gear
+  does not cure (`sim/clamp-diode-charge-step/README.md`, issue #900). Once
+  the engine is fixed, the matched pair for that DUT is two default-method
+  runs.
 
 The worked example is `sim/cml-driver-eye`'s record
 `20260815-072956-34e5253` (issue #34) against its schematic-level

@@ -772,6 +772,222 @@ class PdkResolutionTests(unittest.TestCase):
                 write_config(self.committed, {"variant": self.PINNED, "search_roots": []})
 
 
+class PdkSearchOrderTests(unittest.TestCase):
+    """Issue #906: a host can hold two installs of the variant at different
+    open_pdks revisions. The harness reads the one ``klt pdk find`` reads
+    (``~/.ciel`` ahead of ``~/.volare``) and names on stderr every install it
+    passed over; one install reached twice is not passed over. The installs
+    are stubs under a temporary ``HOME``, laid out as a worker's are (a
+    symlink into a versions directory): no PDK, and klt is never called."""
+
+    VARIANT = "gf180mcuD"
+    CIEL_REV = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+    VOLARE_REV = "c6d73a35f524070e85faff4a6a9eef49553ebc2b"
+
+    def setUp(self):
+        environ = patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in ("GF180_PDK_PATH", "PDK_ROOT", "PDK"):
+            os.environ.pop(name, None)
+        self.home = make_temp_dir(self)
+        os.environ["HOME"] = str(self.home)
+        self.sim_dir = make_temp_dir(self) / "sim"
+        self.sim_dir.mkdir()
+        self.committed = write_config(
+            self.sim_dir / pdk_mod.COMMITTED_CONFIG,
+            {"variant": self.VARIANT, "search_roots": []},
+        )
+        self.local = self.sim_dir / pdk_mod.LOCAL_CONFIG
+        # Resolution runs over the real built-in order, less the system
+        # prefixes a host may fill.
+        self.builtin_roots = pdk_mod.BUILTIN_SEARCH_ROOTS
+        home_roots = tuple(root for root in self.builtin_roots if root.startswith("~"))
+        for name, value in (("SIM_DIR", self.sim_dir), ("BUILTIN_SEARCH_ROOTS", home_roots)):
+            patcher = patch.object(pdk_mod, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def install(self, root: Path, revision: str) -> Path:
+        """A stub install of the variant under ``root``, placed as ciel and
+        volare place one: ``root/<variant>`` is a symlink into a versions
+        directory that holds the model file and a ``SOURCES`` naming
+        ``revision``. Returns the symlink, which is what the resolver finds."""
+        version_dir = root / "versions" / revision
+        write_pdk_tree(version_dir, self.VARIANT)
+        (version_dir / self.VARIANT / "SOURCES").write_text(f"open_pdks {revision}\n")
+        link = root / self.VARIANT
+        link.symlink_to(version_dir / self.VARIANT, target_is_directory=True)
+        return link
+
+    def install_ciel(self) -> tuple:
+        """The ``~/.ciel`` install, as ``(path, revision, source)``."""
+        path = self.install(self.home / ".ciel", self.CIEL_REV)
+        return path, self.CIEL_REV, "search_root:~/.ciel"
+
+    def install_ciel_and_volare(self) -> tuple[tuple, tuple]:
+        """Both built-in installs, each as ``(path, revision, source)``."""
+        path = self.install(self.home / ".volare", self.VOLARE_REV)
+        return self.install_ciel(), (path, self.VOLARE_REV, "search_root:~/.volare")
+
+    def modes(self) -> dict:
+        """The two ways in, by name."""
+        return {
+            "ordinary": pdk_mod.find_pdk,
+            "spot": lambda: pdk_mod.find_pinned_pdk(self.sim_dir),
+        }
+
+    def resolve(self, find) -> tuple[tuple, str]:
+        """``find()`` as ``(path, revision, source)``, and what it wrote to
+        stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            pdk = find()
+        return (pdk.path, pdk.version, pdk.source), err.getvalue()
+
+    def warning(self, chosen: tuple, *shadowed: tuple) -> str:
+        """What stderr carries when ``chosen`` passes ``shadowed`` over."""
+
+        def described(path, revision, source) -> str:
+            return f"{path} (open_pdks {revision}, via {source})"
+
+        lines = [
+            f"warning: found {1 + len(shadowed)} installs of {self.VARIANT}; "
+            f"using {described(*chosen)}"
+        ]
+        lines += [
+            f"warning: shadowed same-variant install: {described(*other)}" for other in shadowed
+        ]
+        return "".join(f"{line}\n" for line in lines)
+
+    def assert_resolves(self, chosen: tuple, *shadowed: tuple) -> None:
+        """Both modes pick ``chosen`` and report exactly ``shadowed``."""
+        expected = self.warning(chosen, *shadowed) if shadowed else ""
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode):
+                self.assertEqual(self.resolve(find), (chosen, expected))
+
+    def test_both_modes_read_the_ciel_install_and_name_the_volare_one_it_shadows(self):
+        ciel, volare = self.install_ciel_and_volare()
+        self.assert_resolves(ciel, volare)
+
+    def test_check_env_shows_the_warning(self):
+        ciel, volare = self.install_ciel_and_volare()
+        with patch.object(runner, "ngspice_version", return_value="ngspice-42"):
+            code, out = run_quietly(cli_mod.main, ["--check-env"])
+        self.assertEqual(code, cli_mod.EXIT_OK, out)
+        self.assertIn(self.warning(ciel, volare), out)
+        self.assertIn(
+            f"PDK     : OK   {self.VARIANT} ({ciel[0]}, open_pdks {self.CIEL_REV}, "
+            "via search_root:~/.ciel)\n",
+            out,
+        )
+
+    def test_one_install_reached_twice_is_not_shadowed(self):
+        """Resolved paths are what is compared: a root named twice, and two
+        paths that lead into one versions directory, are one install."""
+        ciel = self.install_ciel()
+        path, revision, _ = ciel
+        with self.subTest("a worker's symlinked install, found once"):
+            self.assert_resolves(ciel)
+
+        # The Spot image: PDK_ROOT names a directory that is also a built-in
+        # root (there /opt/pdk; here the stub ~/.ciel).
+        os.environ["PDK_ROOT"] = str(self.home / ".ciel")
+        with self.subTest("PDK_ROOT is also a built-in root"):
+            self.assert_resolves((path, revision, "PDK_ROOT"))
+        del os.environ["PDK_ROOT"]
+
+        versions = path.resolve().parent
+        write_config(self.committed, {"variant": self.VARIANT, "search_roots": [str(versions)]})
+        with self.subTest("a configured root is where the built-in symlink leads"):
+            self.assert_resolves((versions / self.VARIANT, revision, f"search_root:{versions}"))
+        write_config(self.committed, {"variant": self.VARIANT, "search_roots": []})
+
+        volare = self.home / ".volare"
+        volare.mkdir()
+        (volare / self.VARIANT).symlink_to(path.resolve(), target_is_directory=True)
+        with self.subTest("a second root's symlink leads to the same install"):
+            self.assert_resolves(ciel)
+
+    def test_named_installs_and_configured_roots_keep_precedence_over_the_builtin_roots(self):
+        """Each layer of the resolution order still wins over the ones below
+        it, with both built-in installs present, and what it passes over is
+        reported in resolution order."""
+        ciel, volare = self.install_ciel_and_volare()
+
+        def elsewhere(revision: str, source: str | None = None) -> tuple:
+            """One more install, outside the built-in roots."""
+            path = self.install(make_temp_dir(self), revision)
+            return path, revision, source or f"search_root:{path.parent}"
+
+        committed = elsewhere("a" * 40)
+        write_config(
+            self.committed,
+            {"variant": self.VARIANT, "search_roots": [str(committed[0].parent)]},
+        )
+        with self.subTest("search_roots of sim/pdk.json"):
+            self.assert_resolves(committed, ciel, volare)
+
+        local = elsewhere("b" * 40)
+        write_config(self.local, {"search_roots": [str(local[0].parent)]})
+        with self.subTest("sim/pdk.local.json replaces the committed roots"):
+            self.assert_resolves(local, ciel, volare)
+
+        by_root = elsewhere("c" * 40, "PDK_ROOT")
+        os.environ["PDK_ROOT"] = str(by_root[0].parent)
+        with self.subTest("PDK_ROOT"):
+            self.assert_resolves(by_root, local, ciel, volare)
+
+        direct = elsewhere("d" * 40, "GF180_PDK_PATH")
+        os.environ["GF180_PDK_PATH"] = str(direct[0])
+        with self.subTest("GF180_PDK_PATH"):
+            self.assert_resolves(direct, by_root, local, ciel, volare)
+
+    def test_a_shadowed_install_that_cannot_be_read_never_fails_the_resolution(self):
+        """Looking past the chosen install is advisory. A later root that
+        cannot be probed is skipped, and one whose ``SOURCES`` cannot be read
+        is still reported, at an unknown revision."""
+        ciel, volare = self.install_ciel_and_volare()
+        denied = PermissionError(13, "Permission denied")
+
+        def refusing(method: str, under: Path):
+            real = getattr(Path, method)
+
+            def spy(self, *args, **kwargs):
+                if under in self.parents:
+                    raise denied
+                return real(self, *args, **kwargs)
+
+            return patch.object(Path, method, spy)
+
+        with refusing("is_file", volare[0]):
+            self.assert_resolves(ciel)
+        with refusing("read_text", volare[0]):
+            self.assert_resolves(ciel, (volare[0], "unknown", volare[2]))
+
+    def test_the_builtin_order_reads_the_same_wherever_it_is_written_down(self):
+        """``BUILTIN_SEARCH_ROOTS`` is the order; the module docstring, the
+        install hint, ``sim/harness/README.md`` and the ``_comment`` of
+        ``sim/pdk.json`` each spell the whole of it, in that order."""
+        self.assertEqual(self.builtin_roots[:2], ("~/.ciel", "~/.volare"))
+        order = ", ".join(self.builtin_roots)
+
+        def flat(text: str) -> str:
+            return " ".join(text.replace("`", "").split())
+
+        committed = json.loads((REPO_SIM_DIR / pdk_mod.COMMITTED_CONFIG).read_text())
+        written_down = {
+            "sim/harness/pdk.py docstring": pdk_mod.__doc__,
+            "sim/harness/pdk.py INSTALL_HINT": pdk_mod.INSTALL_HINT,
+            "sim/harness/README.md": (REPO_SIM_DIR / "harness" / "README.md").read_text(),
+            "sim/pdk.json _comment": " ".join(committed["_comment"]),
+        }
+        for place, text in written_down.items():
+            with self.subTest(place=place):
+                self.assertIn(order, flat(text))
+
+
 class RecordTests(CampaignCase):
     def finished(self, exit_code: int = 0) -> Path:
         code, out = self.run_campaign()

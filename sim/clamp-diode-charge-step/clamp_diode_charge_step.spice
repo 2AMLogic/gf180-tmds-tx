@@ -1,0 +1,38 @@
+* clamp-diode-charge-step -- stored charge of ONE pad-clamp diode against forward bias
+*
+* TEMPLATE. sim/clamp-diode-charge-step/diagnose.py fills the placeholder
+* fields and runs it once per (model, temperature). Not a harness testbench:
+* no tb.json, no record.
+*
+* One diode instance with the geometry every clamp card of
+* layout/sim/gf180_tmds_pad_ring_assembly_dut.spice carries, its bias forced
+* by an ideal source and swept at DC. ngspice evaluates the charge-storage
+* block of the diode model in a DC transfer curve, so the instance's stored
+* charge (@d1[charge]) and its small-signal capacitance (@d1[cd]) are both
+* read at every bias point with no integration method, timestep or
+* tolerance involved. Both are functions of the JUNCTION voltage (@d1[vd]),
+* which sits below the forced bias by the drop in the model's series
+* resistance once the diode conducts, so that is the abscissa the script
+* uses. A charge that is a function of it must move by capacitance x step
+* between neighbouring points; where it moves by more, the model's charge is
+* discontinuous and no transient can cross that bias with the junction
+* voltage as a continuous unknown.
+
+.include "@@DESIGN_INCLUDE@@"
+@@LIB_LINES@@
+
+.temp @@TEMP_C@@
+.options noinit
+
+vd a 0 dc 0
+d1 a 0 @@MODEL@@ area=@@AREA@@ pj=@@PJ@@
+
+.control
+set numdgt=12
+set noaskquit
+save @d1[vd] @d1[charge] @d1[cd]
+dc vd @@VSTART@@ @@VSTOP@@ @@VSTEP@@
+wrdata @@OUT@@ @d1[vd] @d1[charge] @d1[cd]
+quit
+.endc
+.end
