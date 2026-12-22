@@ -58,12 +58,24 @@ pad (see "Evidence").
    the one in paragraph 1: a reduction stage whose outputs reach the
    multiplexer must settle each bit before the half-period that selects it
    opens, and the multiplexer's input assumption is that each word does.
-3. **Latency.** From a `clk_pix` rising edge, `ser[1]` changes three
-   `clk_half` cycles later (two for the edge detector, one for the output
-   register) and `ser[0]` half a cycle earlier, on the falling edge between
-   the second and third. Before this record `ser[0]` changed on that third
-   rising edge. Which bit is on the wire, and in which half-period, did not
-   change.
+3. **Latency from character load.** Take the rising edge of `clk_half` that
+   loads the character into `sh` as the reference. Bit 0 launches on
+   `ser[0]` on the next falling edge. On the following rising edge, the mux
+   first selects bit 0 and bit 1 launches on `ser[1]` for the ensuing low
+   half. This advances the bit 0 launch by half a period and preserves the
+   bit 1 launch and both mux selection windows.
+
+   The divider phase after reset determines when the detector first samples
+   `clk_pix` high. It loads `sh` one rising edge later. The table gives
+   elapsed `clk_half` periods from the pixel rising edge for the current
+   edge-aligned RTL clocks. It qualifies the three-cycle wording in DR-0014
+   Decision 4.
+
+   | `clk_half` edge at the pixel rising edge | Load `sh` | Launch bit 0 | Launch bit 1 and select bit 0 |
+   | --- | ---: | ---: | ---: |
+   | Rising | 1 | 1.5 | 2 |
+   | Falling | 1.5 | 2 | 2.5 |
+
 4. **The serializer bench holds the contract through a behavioural 2:1
    multiplexer.** `verification/tmds_serializer/final_mux_model.v` passes
    `ser[0]` on a high clock and `ser[1]` on a low one, with a non-zero delay
@@ -87,6 +99,13 @@ Icarus Verilog 13.0, all three `SEL_MODE` values.
   the stream aligns at the same offset (34 half-periods) as before. The
   negative control (swapped pair) now fails 7 of 9 instead of 5 of 7: the
   two new tests catch it as well.
+
+Decision 3's latency table was checked in Icarus with a 3,704 ps bit-clock
+period and a 37,040 ps pixel-clock period. Both clocks first rose at
+1,852 ps. After a stream of zeros, the input register launched `10'h003`
+at the 75,932 ps pixel edge, making both first-pair launches observable.
+Releasing reset at 14,816 ps produced the rising-edge row and releasing
+it one bit-clock period later produced the falling-edge row.
 
 **The half-period path.** The phase costs one register-to-register transfer
 with no logic between: `sh[0]` launches on the rising edge and is captured

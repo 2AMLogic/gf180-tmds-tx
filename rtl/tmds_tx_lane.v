@@ -44,13 +44,11 @@
 //
 // Latency: data/de/ctrl -> tmds_enc: 4 clk_pix (encoder). ext_tmds ->
 // serializer `tmds` input: 1 clk_pix. data/de/ctrl -> serializer input:
-// 5 clk_pix. Serializer then adds its own: `ser[0]`, the first bit, changes
-// 2.5 clk_half after that edge and `ser[1]` 3 (DR-0022); the first bit is
-// on the wire during the high half of the third clk_half cycle.
-// The serializer loads `tmds` in the clk_half domain on its detected pixel
-// boundary; tmds_q only changes on clk_pix edges and is stable for a whole
-// pixel period, the same as the encoder output it replaces, so the
-// serializer's capture window is unchanged.
+// 5 clk_pix. The serializer loads tmds_q into sh on a clk_half rising
+// edge, 1 or 1.5 clk_half periods after the pixel edge depending on the
+// divider phase after reset. The next falling edge launches bit 0 on
+// ser[0]. On the following rising edge the mux selects bit 0 and the
+// serializer launches bit 1 on ser[1] (DR-0022).
 //
 // Reset: `rst` is synchronous (clk_pix) for tmds_q, clearing it to 0 --
 // the serializer's own reset value -- and is also passed to encoder and

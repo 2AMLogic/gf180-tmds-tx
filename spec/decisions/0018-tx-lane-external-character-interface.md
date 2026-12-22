@@ -46,8 +46,9 @@ per-lane module**, `rtl/tmds_tx_lane.v`, not the physical/custom-domain top.
    replaces. `tmds_q` adds **one `clk_pix` cycle to both paths**, so
    switching never changes latency and the three lanes stay aligned.
    `ext_tmds` -> serializer input: 1 `clk_pix`; `data`/`de`/`ctrl` ->
-   serializer input: 5; the serializer's own 3 `clk_half` to first bit on
-   `ser` is unchanged.
+   serializer input: 5. The downstream serializer loads the character on
+   its detected pixel boundary. DR-0022 Decision 3 gives the first pair's
+   launch and selection edges relative to that load for either divider phase.
 6. **Serializer capture.** `tmds_q` changes only on `clk_pix` edges and holds
    for a full pixel period, exactly like the encoder output it replaces, so
    the serializer's half-rate load on its detected pixel boundary is

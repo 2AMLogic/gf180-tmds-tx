@@ -83,11 +83,11 @@
 // stay wrong forever if it ever slipped; this cannot slip, because the
 // boundary is re-derived from `clk_pix` every character.
 //
-// The two-flop delay is also what makes the encoder-to-serializer handoff
-// comfortable: `tmds` is sampled two `clk_half` cycles AFTER the pixel edge
-// that produced it, not on that edge, so the path from the encoder's output
-// register has two half-rate clock periods to settle rather than being a
-// same-edge capture.
+// The first clk_half rising edge that samples clk_pix high sets pix_d.
+// The next rising edge loads tmds into sh. With the edge-aligned RTL
+// clocks, the pixel edge can coincide with either edge of the divider
+// after reset. The interval from the encoder's launch to the load is one
+// clk_half period for a coincident rising edge and 1.5 for a falling edge.
 //
 // Interface and behavior
 // -----------------------------------------------------------------------
@@ -168,12 +168,10 @@
 //     `clk_half` period -- `ser[0]` on the high half, `ser[1]` on the low
 //     half. TMDS transmits LSB first, so `ser[0]` carries the lower-indexed
 //     bit of the pair.
-//   - Latency from a `clk_pix` rising edge: `ser[1]` changes three
-//     `clk_half` cycles later (two for the edge detector, one for the
-//     output register), `ser[0]` half a cycle earlier, on the falling edge
-//     between the second and third. DR-0022 moved `ser[0]`'s launch from
-//     that third rising edge to the falling edge before it; which bit is
-//     on the wire, and in which half-period, did not change.
+//   - After the rising edge that loads the character into sh, the next
+//     falling edge launches its bit 0 on ser[0]. The following rising
+//     edge launches bit 1 on ser[1] and opens the mux's high window for
+//     bit 0. DR-0022 advances the bit 0 launch by half a period.
 //
 // Verilog dialect
 // -----------------------------------------------------------------------
