@@ -711,7 +711,10 @@ standard's load. No bench in `sim/` contains a package or board model.
 Five `cml-driver-eye` records (one per process corner) and one
 `cml-driver-eye-mask` record used the **pre-#210** extracted assembly on
 2026-09-05. Their netlist provenance identifies the assembly before the
-VDD-side clamp. The #848 DC record uses the **post-#210** assembly. The
+VDD-side clamp. The #848 DC record uses the **post-#210** assembly, as it
+stood before #889 changed the clamp taps and regenerated the layout; its
+voltages and currents have not been re-simulated on the newer one. The 20
+anode contacts per pad counted in §6 are the same before and after. The
 updated assembly eye runs (#222) and the per-corner comparison between
 schematic and extracted circuits requested in `sim/pex/` (#230) are still owed.
 [Five-corner eye record sequence](../../sim/cml-driver-eye/records/20260905-232931-a2b1051.md)
