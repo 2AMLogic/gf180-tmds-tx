@@ -11,7 +11,7 @@ silicon" rungs of the README's maturity ladder. 720p60 is the target and 480p
 the fallback; 480p is the only rate with a clock path today (DR-0017,
 Proposed).
 
-Status as of 2026-12-22, `main` @ `4e23f9e3`. This file orders the work. The
+Status as of 2026-12-22, `main` @ `adc05678`. This file orders the work. The
 graded verdict lives in [`signoff/signoff.json`](../signoff/signoff.json), the
 reasons behind each grade in [`signoff/README.md`](../signoff/README.md), and
 the per-row evidence in
@@ -109,14 +109,23 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 ## Now
 
-1. **Post-clamp eye records and the matched gear baseline (#222).** The
-   pd2nw C-V record that #222 also asked for is on file (see Where it
-   stands). Compare the pre- and post-clamp assemblies across the same
-   90-point, 5-corner `mos` eye matrix using `--solver-method gear`. A
-   separate nominal pair isolates the effect of `.GLOBAL vsubs`. PR #837
-   closed #796 by adding the opt-in solver flag. #222 is unblocked and
-   needs the `batch-runner-submit` profile. Take the matrix on the #851
-   re-signed-off assembly (`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice`
+1. **Post-clamp eye records and the matched baseline (#222), blocked on
+   #900.** #222 is `loom:blocked` on #900, and #900 is `loom:blocked` on
+   the fleet engine correction requested in 2AMLogic/2am#10063 (open), so
+   #222 cannot start until the fleet engine carries it. #900's finding,
+   with its diagnostic in `sim/clamp-diode-charge-step/` (PR #905), is that
+   the abort on the post-#210 DUT comes from a defect in that engine's
+   diode model, which no integration method or tolerance cures: PR #837's
+   `--solver-method` flag, added when #796 closed, is not the remedy, and
+   on a corrected engine the command takes no solver flag. What is open is
+   #900's live verification on the fleet, and the integration method for
+   #222's two eye grids follows its result. Once it lands, compare the pre-
+   and post-clamp assemblies across the same 90-point, 5-corner `mos` eye
+   matrix with one matched method. A separate nominal pair isolates the
+   effect of `.GLOBAL vsubs`. The pd2nw C-V record that #222 also asked
+   for is on file (see Where it stands), and #222 needs the
+   `batch-runner-submit` profile. Take the matrix on the #851 re-signed-off
+   assembly (`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice`
    regenerated from it): its DRC-clean stream is the geometry every later
    analog record is to describe.
 2. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
@@ -135,14 +144,18 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 ## Next
 
-- **Post-clamp eye records and the gear baseline (#222).** Done when
-  append-only records exist for the 5-corner eye matrix on the current
-  assembly and for the same 90 points on the pre-clamp DUT, both taken with
-  `--solver-method gear` (`sim/README.md`, "Match the integration method"),
-  and `measurements/characterization.md` states the per-corner deltas.
-  It must also cite both job IDs for a converged pair on the post-clamp DUT
-  at the nominal point, with and without `.GLOBAL vsubs`, and report how
-  that declaration affects the eye metrics. The pd2nw C-V record is on file
+- **Post-clamp eye records and the matched baseline (#222), blocked on
+  #900.** Done when append-only records exist for the 5-corner eye matrix
+  on the current assembly and for the same 90 points on the pre-clamp DUT,
+  both taken with the same integration method (`sim/README.md`, "Match the
+  integration method"), and `measurements/characterization.md` states the
+  per-corner deltas. It must also cite both job IDs for a converged pair
+  on the post-clamp DUT at the nominal point, with and without
+  `.GLOBAL vsubs`, and report how that declaration affects the eye
+  metrics. Which method that is waits on #900: gear is not established,
+  #900's remedy is an engine correction rather than a solver setting, and
+  #222's own acceptance criteria, which still name gear, follow its
+  outcome. The pd2nw C-V record is on file
   (see Where it stands). Closing #222 does not by itself remove the row 10
   gap in item 5: the C-V bench's only check is a 50 pF probe sanity ceiling
   (`sim/esd-diode-clamp-cv/testbench/tb.json`), not the 2 pF pad budget,
@@ -166,8 +179,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   composite that #820 (PR #824) delivered. It combines the extracted mux
   with the schematic `cml_driver` and uses the PDK poly resistor model
   from #842 (PR #867). Both sides of the driver comparison use #827's
-  level-relative row 5 measure. #846 is `loom:blocked` pending a worker
-  that can submit to the batch fleet.
+  level-relative row 5 measure. #846 is `loom:building` (since
+  2026-12-22 16:46 UTC) on a worker that can submit to the batch fleet. Its
+  two earlier parks were transient `capacity:batch` refusals, and this
+  attempt runs with PR #903's resubmission of capacity-refused points.
 
 ## Later
 
@@ -190,12 +205,16 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 ## Blocked and waiting
 
-- #230: blocked on #222. #834: blocked on #222. #222 itself is no longer
-  blocked (#796 closed). None of them waits on the layout any more: the
-  #851 re-sign-off landed the corrected analog streams.
-- Final-mux post-layout records (#846): the composite DUT is in place
-  (#820, #842 closed) and regenerated from the #851 re-signed-off mux; it
-  waits on a worker that can submit to the batch fleet.
+- #222: blocked on #900, which is blocked on the fleet engine correction
+  requested in 2AMLogic/2am#10063 (open). #230: blocked on #222. #834:
+  blocked on #222. So analog item 7 and the item 5 row 10 gap both wait on
+  that engine fix. None of them waits on the layout any more: the #851
+  re-sign-off landed the corrected analog streams.
+- Final-mux post-layout records (#846) are not waiting at this stamp:
+  `loom:building` on a worker that can submit to the batch fleet since
+  2026-12-22 16:46 UTC. The composite DUT is in place (#820, #842 closed)
+  and regenerated from the #851 re-signed-off mux. It returns to this list
+  on another `capacity:batch` refusal, the cause of its two earlier parks.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   waits on an operator decision, below. Its baseline is in: between fixed
   ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
