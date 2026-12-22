@@ -80,8 +80,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # The aggregated rollup this check enforces the completeness of.
 REPORT = Path("measurements/characterization.md")
 
-# Records live at sim/<slug>/records/<record-id>.md (sim/README.md).
-RECORD_GLOB = "sim/*/records/*.md"
+# Records live at sim/<slug>/records/<record-id>.md (sim/README.md). The
+# ``:(glob)`` magic makes each ``*`` stop at a directory separator. In a
+# plain pathspec ``*`` spans one, so ``sim/*/records/*.md`` also selected
+# ``sim/<bench>/notes/records/<note>.md`` -- a tracked reference note, not a
+# record. CITATION_RE below accepts only the flat shape, so such a file
+# could never be cited and the check could never pass; the format lint's
+# inventory (``EVIDENCE_PATH_RE``) is flat too.
+RECORD_GLOB = ":(glob)sim/*/records/*.md"
 
 # The same shape, as it appears inside the report: as a Markdown link target
 # (``../sim/...``), inside inline code, or in running prose. The character
