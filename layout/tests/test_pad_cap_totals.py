@@ -49,6 +49,16 @@ class RecordMergeTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             totals.two_leg_junction_ff(points, BINDING, 222)
 
+    def test_each_row_names_the_records_it_reads(self):
+        _, sources = totals.read_points_with_sources(RECORDS)
+        grid, ss, fs = totals.RECORD_IDS
+        self.assertEqual(totals.record_sources(sources, "tt_27c_2.97v", 222), [grid])
+        # Both of the binding corner's points are in the ss re-run.
+        self.assertEqual(totals.record_sources(sources, BINDING, 222), [ss])
+        # The fs re-run measured the 2.97 V point; the grid measured the
+        # 3.30 V one its pad-at-3.3 V VSS-side leg is read from.
+        self.assertEqual(totals.record_sources(sources, "fs_27c_2.97v", 222), [grid, fs])
+
 
 class JunctionEquationsTest(unittest.TestCase):
     def setUp(self):

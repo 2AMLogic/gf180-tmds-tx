@@ -4,6 +4,11 @@
 weaken what it *requires*. HBM >= 2 kV (JEDEC JS-001) / CDM >= 500 V
 (JEDEC JS-002) remain ratified and unrelaxed.
 
+**Correction (2026-12-22)**: the Decision's "across the full window"
+statement rests on single-leg figures; see DR-0025 (Proposed,
+`spec/decisions/0025-esd-window-capacitance-correction.md`). The decision
+text is unchanged.
+
 ## Context
 
 Issue #145 asked a routing question, not an engineering question: is "HBM

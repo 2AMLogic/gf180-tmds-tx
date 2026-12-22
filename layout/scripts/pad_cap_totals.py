@@ -68,16 +68,41 @@ def grid() -> list[str]:
 
 
 def read_points(records_dir: Path, record_ids: tuple[str, ...] = RECORD_IDS) -> dict[str, dict[str, float]]:
-    """{corner-id: {measure: value}} over every record, later ones filling
-    only the points an earlier one did not return."""
+    return read_points_with_sources(records_dir, record_ids)[0]
+
+
+def read_points_with_sources(
+    records_dir: Path, record_ids: tuple[str, ...] = RECORD_IDS
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, str]]]:
+    """({corner-id: {measure: value}}, {corner-id: {measure: record-id}}) over
+    every record, later ones filling only the points an earlier one did not
+    return."""
     points: dict[str, dict[str, float]] = {}
+    sources: dict[str, dict[str, str]] = {}
     for record_id in record_ids:
         _, values, _ = parse_results(load_record(records_dir / f"{record_id}.md"))
         for corner, measures in values.items():
             for name, value in measures.items():
                 if math.isfinite(value):
                     points.setdefault(corner, {})[name] = value
-    return points
+                    sources.setdefault(corner, {}).setdefault(name, record_id)
+    return points, sources
+
+
+def record_sources(
+    sources: dict[str, dict[str, str]], corner: str, fingers: int
+) -> list[str]:
+    """The record ids a row reads: its own point's three measures at both pad
+    voltages, and the nominal-supply point's VSS-side leg."""
+    here = sources[corner]
+    nominal = sources[_at_supply(corner, PAD_NOMINAL_SUPPLY)]
+    used = [
+        here[f"cap_f{fingers}_opv"],
+        here[f"cap_pd2nw_f{fingers}_padopv"],
+        here[f"cap_pd2nw_f{fingers}_padnom"],
+        nominal[f"cap_f{fingers}_opv"],
+    ]
+    return sorted(set(used))
 
 
 def _at_supply(corner: str, supply: str) -> str:
@@ -124,16 +149,26 @@ def binding(table: dict[str, dict[str, float]], column: str) -> tuple[str, float
     return corner, table[corner][column]
 
 
-def render(table: dict[str, dict[str, float]], metals: dict[str, float], fingers: int, budget_ff: float = BUDGET_FF) -> str:
+def render(
+    table: dict[str, dict[str, float]],
+    metals: dict[str, float],
+    fingers: int,
+    sources: dict[str, dict[str, str]] | None = None,
+    budget_ff: float = BUDGET_FF,
+) -> str:
     columns = ("OUTP_pad_vdd", "OUTN_pad_vdd", "OUTP_pad_3v3", "OUTN_pad_3v3")
-    lines = [
-        f"metal: OUTP {metals['OUTP']:.3f} fF, OUTN {metals['OUTN']:.3f} fF; {fingers} fingers per leg",
-        "",
-        "| corner-id | OUTP, pad = VDD [fF] | OUTN, pad = VDD [fF] | OUTP, pad = 3.3 V [fF] | OUTN, pad = 3.3 V [fF] |",
-        "|---|---|---|---|---|",
-    ]
+    with_sources = sources is not None
+    head = "| corner-id | OUTP, pad = VDD [fF] | OUTN, pad = VDD [fF] | OUTP, pad = 3.3 V [fF] | OUTN, pad = 3.3 V [fF] |"
+    rule = "|---|---|---|---|---|"
+    if with_sources:
+        head += " records |"
+        rule += "---|"
+    lines = [f"metal: OUTP {metals['OUTP']:.3f} fF, OUTN {metals['OUTN']:.3f} fF; {fingers} fingers per leg", "", head, rule]
     for corner, row in table.items():
-        lines.append(f"| `{corner}` | " + " | ".join(f"{row[c]:.3f}" for c in columns) + " |")
+        cells = " | ".join(f"{row[c]:.3f}" for c in columns)
+        if with_sources:
+            cells += " | " + ", ".join(r.split("-")[1] for r in record_sources(sources, corner, fingers))
+        lines.append(f"| `{corner}` | {cells} |")
     lines.append("")
     for column in columns:
         corner, worst = binding(table, column)
@@ -152,10 +187,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--records-dir", type=Path, default=REPO_ROOT / "sim" / EXPERIMENT / "records")
     args = parser.parse_args(argv)
 
-    points = read_points(args.records_dir)
+    points, sources = read_points_with_sources(args.records_dir)
     metals = metal_ff(args.parasitics)
     table = totals_ff(points, metals, args.fingers)
-    print(render(table, metals, args.fingers))
+    print(render(table, metals, args.fingers, sources))
     return 0
 
 
