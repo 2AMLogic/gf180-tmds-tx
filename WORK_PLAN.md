@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T18:49:50Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T20:09:02Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -16,6 +16,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target *(held: champion merge-risk hold)*
 - **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope *(held)*
+- **#938**: docs: correct SDF re-simulation claims in spec and report *(held)*
 
 ## Very Important
 
@@ -37,6 +38,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
+- **#893**: Resolve powered-sink standby when the transmitter rail is grounded *(held)*
 
 ## Ready
 
@@ -60,8 +62,10 @@ Issues currently being built (`loom:building`).
 - **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
-- **#923**: docs: correct the live references to the retired standalone gate-level SDF run
-- **#924**: Split sim/tests/test_harness.py by module under test: 5,232 lines covering six harness modules
+- **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/
+- **#939**: Condense the P&R driver help to a command reference: its rationale is stated up to three times and three statements are stale
+- **#942**: Resubmit a batch point whose Spot instance was reclaimed instead of writing an error record
+- **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met`
 
 ## PRs Awaiting Review
 
@@ -70,8 +74,8 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#862**: docs: complete README layout tree and re-attest item 10 envelope *(held)*
 - **#895**: feat(layout): add 444 um two-leg clamp candidate and sizing DRs *(held)*
 - **#907**: feat(signoff): freshness-check the schematic DUT fragments
-- **#925**: refactor: split harness tests by module under test
-- **#926**: feat(sim): record the resistor-corner post-layout pairs of the output-stage benches
+- **#947**: fix: resume a reclaimed Spot point once before recording the batch leg
+- **#948**: docs: reduce P&R driver help to a command reference and correct three stale statements
 
 ## Approved (Awaiting Merge)
 
@@ -81,6 +85,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target — closes #831 *(held: champion merge-risk hold)*
 - **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 — closes #843 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope — closes #858 *(held)*
+- **#938**: docs: correct SDF re-simulation claims in spec and report — closes #930 *(held)*
 
 ## Proposed
 
@@ -90,10 +95,13 @@ Issues carrying `loom:curated`.
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI *(curated)*
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10 *(curated)*
 - **#825**: Close DR-0017's open duty-cycle jitter term: no bench measures it, and the row-4 DJ checks are blind to clock duty *(curated)* *(held)*
+- **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(curated)*
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019 *(curated)*
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget *(curated)*
 - **#900**: cml-driver-eye: method=gear aborts on the post-#210 assembly DUT; the #796 gear-pass job ran neither gear nor the committed DUT *(curated)* *(held)*
-- **#923**: docs: correct the live references to the retired standalone gate-level SDF run *(curated)*
+- **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/ *(curated)*
+- **#942**: Resubmit a batch point whose Spot instance was reclaimed instead of writing an error record *(curated)*
+- **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met` *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -103,6 +111,9 @@ Issues carrying `loom:curated`.
 - **#897**: Remove the custom ABC script from encoder synthesis: the retime step it drops is a no-op *(hermit)* *(held)*
 - **#910**: Submit a batch record leg as one swept klt sim request instead of one fleet job per point *(hermit)* *(held)*
 - **#912**: Remove the sim harness --solver-method flag: no bench, record or run uses it *(hermit)* *(held)*
+- **#928**: Remove the three device-level evidence writers from sim/harness/report.py: no caller since run_mc.py was retired *(hermit)* *(held)*
+- **#944**: Remove the seven call-count tests from the pex request generator's suite: they fail only when its output is unchanged *(hermit)* *(held)*
+- **#945**: Remove the .txt twins of the layout DRC/LVS reports: one guard rule reads them, and two are JSON copies *(hermit)*
 
 ## Epics
 
@@ -112,15 +123,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 4 |
+| Operator merge-risk holds | 5 |
 | Very important | 2 |
-| Important | 9 |
+| Important | 10 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 8 |
-| Held, no other bucket | 5 |
+| In Progress (`loom:building`) | 10 |
+| Held, no other bucket | 4 |
 | PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 4 |
-| Curated | 8 |
-| Architect / Hermit proposals | 6 |
+| Approved PRs awaiting merge | 5 |
+| Curated | 11 |
+| Architect / Hermit proposals | 9 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
