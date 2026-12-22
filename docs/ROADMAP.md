@@ -155,7 +155,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   metrics. Which method that is waits on #900: gear is not established,
   #900's remedy is an engine correction rather than a solver setting, and
   #222's own acceptance criteria, which still name gear, follow its
-  outcome. The pd2nw C-V record is on file
+  outcome. #900 is itself `loom:blocked` on that correction, requested of
+  the fleet in 2AMLogic/2am#10063 (open). The pd2nw C-V record is on file
   (see Where it stands). Closing #222 does not by itself remove the row 10
   gap in item 5: the C-V bench's only check is a 50 pF probe sanity ceiling
   (`sim/esd-diode-clamp-cv/testbench/tb.json`), not the 2 pF pad budget,
@@ -214,7 +215,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   `loom:building` on a worker that can submit to the batch fleet since
   2026-12-22 16:46 UTC. The composite DUT is in place (#820, #842 closed)
   and regenerated from the #851 re-signed-off mux. It returns to this list
-  on another `capacity:batch` refusal, the cause of its two earlier parks.
+  if it is parked again on `capacity:batch`, as it was twice before. One
+  refused submit does not park it: the harness resubmits a refused point
+  (`sim/README.md`, "A capacity refusal is resubmitted, then stops the
+  leg").
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   waits on an operator decision, below. Its baseline is in: between fixed
   ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
