@@ -33,6 +33,13 @@ from _harness_fixtures import init_git_repo, run_cli  # noqa: E402
 MISMATCH_RECORD = "sim/cml-driver-mismatch/records/20260815-044555-9e8a33a.md"
 EYE_RECORD = "sim/cml-driver-eye/records/20260810-041436-a2c358b.md"
 
+#: Tracked Markdown that is not an evidence record: its `records/` directory
+#: sits one level deeper under the bench than the documented layout.
+DEEP_NOTE = "sim/cml-driver-eye/notes/records/reference-notes.md"
+
+#: Tracked Markdown one level *under* a real `records/` directory.
+NESTED_FILE = "sim/cml-driver-eye/records/archive/20260810-041436-a2c358b.md"
+
 #: Verbatim from `measurements/characterization.md` §3 item 3 as it stood at
 #: `88e758f` -- the text that denied the record above existed. Reproduced here
 #: (rather than read out of git history) so the test does not depend on the
@@ -113,6 +120,35 @@ class CoverageCheckTests(unittest.TestCase):
         scratch = root / MISMATCH_RECORD
         scratch.parent.mkdir(parents=True, exist_ok=True)
         scratch.write_text("# uncommitted scratch record\n", encoding="utf-8")
+        records, uncited, _ = crc.check(root)
+        self.assertEqual(records, [EYE_RECORD])
+        self.assertEqual(uncited, [])
+
+    def test_note_in_a_deeper_records_dir_is_not_a_record(self) -> None:
+        """The regression issue #879 exists for.
+
+        Git's plain pathspec lets a ``*`` span a directory separator, so
+        ``sim/*/records/*.md`` also selected a bench's reference note. The
+        citation parser accepts only the flat shape, so even a report naming
+        the note was told to cite it -- a failure no edit to the report could
+        clear, and one the format lint never raised, its inventory holding
+        only the real record.
+        """
+        body = f"cites [one](../{EYE_RECORD}) and [the note](../{DEEP_NOTE}).\n"
+        root = self._seed_repo([EYE_RECORD, DEEP_NOTE], body)
+        records, uncited, dangling = crc.check(root)
+        self.assertEqual(records, [EYE_RECORD])
+        self.assertEqual(uncited, [])
+        self.assertEqual(dangling, [])
+
+    def test_file_in_a_nested_records_subdir_is_not_a_record(self) -> None:
+        """The trailing ``*`` spans separators too.
+
+        A file under ``records/<dir>/`` breaks the flat layout the format
+        lint reports; it is not a record this check demands a citation for.
+        """
+        body = f"cites [one](../{EYE_RECORD}).\n"
+        root = self._seed_repo([EYE_RECORD, NESTED_FILE], body)
         records, uncited, _ = crc.check(root)
         self.assertEqual(records, [EYE_RECORD])
         self.assertEqual(uncited, [])
