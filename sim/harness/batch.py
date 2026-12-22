@@ -25,12 +25,11 @@ missing measurement) becomes a non-``ok`` ``PointResult``; ``assemble``
 additionally refuses a result list that does not cover the grid exactly once.
 A record built from such results has status ``error`` -- never ``pass``.
 
-One failure is not final on its first submit (issue #899): a fleet capacity
-refusal started nothing, so ``run_point`` submits the point again, up to
-``CAPACITY_RESUBMITS`` times. A point still refused after that stops the leg
--- ``run_grid`` submits nothing further and raises ``CapacityRefused`` -- so a
-busy fleet makes a leg slower, or ends it with nothing recorded, and never
-leaves a record with capacity holes.
+A fleet capacity refusal started nothing, so ``run_point`` submits the point
+again, up to ``CAPACITY_RESUBMITS`` times (issue #899). A point still refused
+after that stops the leg. ``run_grid`` raises ``CapacityRefused`` before the leg
+writes its record. A reclaimed Spot job gets one receipt-aware resume before
+its point is recorded (issue #942).
 """
 
 from __future__ import annotations
@@ -85,6 +84,7 @@ CAPACITY_RESUBMITS = 3
 #: ``klt sim``'s verdict exit for a corner or measurement that failed its
 #: limits with nothing errored; exit 4 is its errored / inconclusive verdict.
 LIMIT_FAILED_EXIT = 3
+INTERRUPTED_CODE = "batch_job_interrupted"
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -702,7 +702,7 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
 
 
 def _exec_klt(
-    request_path: Path, out_dir: Path, *, klt: str | None = None
+    request_path: Path, out_dir: Path, *, klt: str | None = None, resume: bool = False
 ) -> tuple[subprocess.CompletedProcess, str]:
     """Submit one ``klt sim`` request file to the batch fleet; return
     ``(proc, transcript)``.
@@ -719,6 +719,8 @@ def _exec_klt(
         klt, "sim", str(request_path), "--backend", "batch",
         "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json", "-o", str(out_dir),
     ]
+    if resume:
+        cmd.append("--resume")
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     transcript = (
         f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n"
@@ -775,6 +777,15 @@ def _resubmit_count(count: int) -> str:
     return f"{count} resubmit" + ("" if count == 1 else "s")
 
 
+def _job_interrupted(report: dict) -> bool:
+    """Whether this per-point report's single corner names a reclaimed job."""
+    corners = report.get("corners")
+    return isinstance(corners, list) and len(corners) == 1 and any(
+        isinstance(diagnostic, dict) and diagnostic.get("code") == INTERRUPTED_CODE
+        for diagnostic in corners[0].get("diagnostics") or []
+    )
+
+
 def _no_json_message(proc: subprocess.CompletedProcess) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
     exit status and the reason klt gave on stderr -- a JSON error envelope's
@@ -828,11 +839,10 @@ def run_point(
     A submit the fleet refuses for capacity (:func:`_capacity_refusal`) is
     made again, up to :data:`CAPACITY_RESUBMITS` times (issue #899): each is
     a fresh ``klt sim`` run of the same request, with its own capacity wait
-    and its own job id. The log keeps every submit's transcript, a ``===
-    resubmit`` line before each one after the first, so a refused launch
-    stays visible beside the report that followed it. No other failure is
-    resubmitted. A point still refused when its submits end is an ``error``
-    with no measurements. ``leg`` is the state the points of one grid share:
+    and its own job id. A reclaimed job gets one ``--resume`` on its original
+    request and output directory, so klt can recover or replace that job.
+    The log keeps every attempt. A point still refused when its submits end
+    is an ``error`` with no measurements. ``leg`` is the state the points of one grid share:
     such a point is entered in it, and a point of a leg that has already
     stopped is not resubmitted again.
     """
@@ -850,23 +860,35 @@ def run_point(
     log_name = f"{point.corner_id}.log"
     log_text = ""
     resubmits = 0
+    resume = False
+    resume_used = False
     try:
         while True:
-            proc, transcript = _exec_klt(request_path, out_dir, klt=klt)
+            proc, transcript = _exec_klt(request_path, out_dir, klt=klt, resume=resume)
             log_text += transcript
             (log_dir / log_name).write_text(log_text)
             refusal = _capacity_refusal(proc)
-            if (
-                not refusal
-                or resubmits == CAPACITY_RESUBMITS
-                or (leg is not None and leg.stopped)
-            ):
-                break
-            resubmits += 1
-            log_text += (
-                f"=== resubmit {resubmits} of {CAPACITY_RESUBMITS} after capacity "
-                f"refusal [{refusal}] ===\n"
+            try:
+                report = json.loads(proc.stdout)
+            except ValueError:
+                report = None
+            interrupted = (
+                proc.returncode == 4 and isinstance(report, dict) and _job_interrupted(report)
             )
+            if leg is not None and leg.stopped:
+                break
+            if interrupted and not resume_used:
+                resume = resume_used = True
+                log_text += f"=== resume after [{INTERRUPTED_CODE}] ===\n"
+            elif refusal and resubmits < CAPACITY_RESUBMITS:
+                resume = False
+                resubmits += 1
+                log_text += (
+                    f"=== resubmit {resubmits} of {CAPACITY_RESUBMITS} after capacity "
+                    f"refusal [{refusal}] ===\n"
+                )
+            else:
+                break
     except FileNotFoundError:
         result = _failed(
             point,
@@ -874,9 +896,7 @@ def run_point(
             f"{klt!r} not found on PATH; batch backend needs klt (no local fallback)",
         )
     else:
-        try:
-            report = json.loads(proc.stdout)
-        except ValueError:
+        if not isinstance(report, dict):
             message = _no_json_message(proc)
             if refusal:
                 message += f"; still refused after {_resubmit_count(resubmits)}"
@@ -887,6 +907,10 @@ def run_point(
             result = _failed(point, "error", message, log=log_name)
         else:
             result = _parse_report(point, tb, report, log_name)
+            if interrupted:
+                result.status = "error"
+                if INTERRUPTED_CODE not in result.message:
+                    result.message = f"[{INTERRUPTED_CODE}] {result.message}"
             limit_verdict = proc.returncode == LIMIT_FAILED_EXIT and report.get("status") == "fail"
             if proc.returncode != 0 and result.status == "ok" and not limit_verdict:
                 result.status = "error"

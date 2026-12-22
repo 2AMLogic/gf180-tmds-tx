@@ -103,6 +103,12 @@ if mode == "nostagedfield": env["remote"]["worker_environment"] = {{"pdk": {{}}}
 if mode == "legacypath": env["remote"]["pdk"] = {{"models_staged": True}}
 if mode == "nojob": env["remote"].pop("job_id")
 if mode == "shared": env["remote"]["job_id"] = "job-shared"
+if mode.startswith("diagnostic:"):
+    code = mode.split(":", 1)[1]
+    failed = corner("error", drop=names)
+    failed["diagnostics"] = [{{"code": code, "message": "no result from worker"}}]
+    print(json.dumps({{"status": "error", "corners": [failed], "environment": env}}))
+    sys.exit(4)
 print(json.dumps({{"status": "pass", "corners": corners, "environment": env}}))
 '''
 
@@ -163,7 +169,7 @@ def stubbed_submit():
     request with its own measurement names; yields the requests seen."""
     seen = []
 
-    def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+    def fake_exec(request_path, out_dir, *, resume=False, klt=None):
         request = json.loads(Path(request_path).read_text())
         seen.append(request)
         corner = {
@@ -206,7 +212,7 @@ def verdict_exec(
     ``code``. Shapes ``klt sim``'s completed verdicts -- exit 3, a corner or
     measurement failed; exit 4, errored or inconclusive -- beside exits
     that disagree with the report they accompany."""
-    def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+    def fake_exec(request_path, out_dir, *, resume=False, klt=None):
         request = json.loads(Path(request_path).read_text())
         names = [m["name"] for m in request["measurements"]]
         corner = {
@@ -1248,6 +1254,8 @@ class CapacityResubmitTests(unittest.TestCase):
         runs on to an ordinary result list."""
         b = self.ids[1]
         for mode, status, message in (
+            ("diagnostic:batch_poll_timeout", "error", "no result from worker"),
+            ("diagnostic:engine_failed", "error", "no result from worker"),
             ("jsoncode:batch_submit_failed", "error", "[batch_submit_failed]"),
             ("jsonerr", "error", f"no JSON report: {BATCH_FAULT}"),
             ("nojson", "error", "no JSON report: batch_no_capacity: fleet is full"),
@@ -1264,6 +1272,49 @@ class CapacityResubmitTests(unittest.TestCase):
                 self.assertNotIn("resubmit", results[1].message)
         self.assertTrue(results[1].missing)
 
+    def test_reclaimed_point_is_resumed_once_before_recording_the_leg(self):
+        tb = per_rate_testbench(self)
+        ids = self.cli_grid(tb)
+        cid = ids[1]
+        interrupted = "diagnostic:batch_job_interrupted"
+        for answer, status, exit_code in (
+            ("ok", "pass", cli_mod.EXIT_OK),
+            (interrupted, "error", cli_mod.EXIT_SIM_ERROR),
+        ):
+            with self.subTest(answer=answer):
+                self.set_modes({cid: [interrupted, answer]})
+                run = batch_cli(self.klt, self.tmp / "scratch", tb, "--subset-reason", self.REASON)
+                self.assertEqual([self.submits(i) for i in ids], [1, 2, 1, 1, 1, 1])
+                self.assertEqual(run["code"], exit_code, run["err"])
+                record = run["record"]
+                self.assertEqual(record["status"], status)
+                self.assertEqual(record["grid"]["points_ok"], 6 if answer == "ok" else 5)
+                row = record["points"][1]
+                self.assertEqual(row["batch_job_id"], f"job-{cid}-submit2")
+                if answer == "ok":
+                    self.assertEqual(row["measurements"], {"x": 1.0e-13})
+                else:
+                    self.assertIn("batch_job_interrupted", row["message"])
+                    self.assertIn("no result from worker", row["message"])
+                log = (run["stored_logs"] / row["log"]).read_text()
+                first, second = [line for line in log.splitlines() if line.startswith("$ ")]
+                self.assertNotIn("--resume", first)
+                self.assertEqual(second, first + " --resume")
+                self.assertIn(f'"job_id": "job-{cid}-submit1"', log)
+                self.assertIn(f'"job_id": "job-{cid}-submit2"', log)
+
+    def test_capacity_resubmits_and_interruption_resume_have_separate_bounds(self):
+        cid = self.ids[1]
+        interrupted = "diagnostic:batch_job_interrupted"
+        self.set_modes({cid: [self.REFUSED, self.REFUSED, interrupted, self.REFUSED, interrupted]})
+        results = self.grid()
+        self.assertEqual([self.submits(i) for i in self.ids], [1, 5, 1])
+        self.assertEqual([r.status for r in results], ["ok", "error", "ok"])
+        self.assertIn("batch_job_interrupted", results[1].message)
+        log = (self.tmp / "logs" / f"{cid}.log").read_text()
+        commands = [line for line in log.splitlines() if line.startswith("$ ")]
+        self.assertEqual(["--resume" in c for c in commands], [False, False, False, True, False])
+
     def test_a_stopped_leg_spends_no_further_submit_on_the_point_in_flight(self):
         """Two submits are in flight. The first point's resubmits run out
         while the second point's first submit is still waiting on the
@@ -1275,7 +1326,7 @@ class CapacityResubmitTests(unittest.TestCase):
         envelope = {"schema_version": 1, "error": {
             "command": "sim", "message": BATCH_FAULT, "code": "batch_no_capacity"}}
 
-        def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+        def fake_exec(request_path, out_dir, *, resume=False, klt=None):
             cid = Path(request_path).name[: -len(".request.json")]
             submits[cid] += 1
             if cid == a:

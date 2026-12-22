@@ -405,6 +405,15 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   transcripts stay in the scratch directory the message names. Run the leg
   again when the fleet has capacity; a stopped leg does not resume from the
   points it measured.
+- **A reclaimed Spot job gets one resume attempt.** If the fleet's relaunch
+  grace expires and the point reports `batch_job_interrupted`, the harness
+  runs `klt sim --resume` with the same request and output directory. This
+  lets klt consult the receipt to collect a result or launch a replacement.
+  The harness resumes once because a later fleet relaunch of the old job
+  could incur a second charge. The log keeps both attempts. The record uses
+  the answering job's ID and measurements. A second interruption leaves one
+  error naming `batch_job_interrupted`, and the leg finishes its other points.
+  A poll timeout can mean the job is still running and gets no resume.
 - **No local fallback.** Any other submit failure, an unparseable report, a
   missing or duplicate corner, or a missing measurement makes that point
   `error`/`failed` on its first submit, so the record's status is `error`
