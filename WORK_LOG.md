@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-22
 
+- **PR #898**: feat(sim): re-record pad-clamp grid with 3.135 V sink and both legs
+- **Issue #894** (closed): Re-record the sink-powered pad-clamp grid on the current extraction and add a 3.135 V sink point
 - **PR #891**: chore(loom): resync installed Loom to v0.20.165
 - **PR #889**: fix: re-sign off the analog layouts under the pinned klt release
 - **PR #885**: chore(loom): resync installed Loom to v0.20.164

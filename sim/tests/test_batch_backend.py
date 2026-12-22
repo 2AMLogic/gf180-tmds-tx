@@ -7,6 +7,9 @@ standing in for ``klt``; it reads the request ``klt sim`` is given and answers
 with a canned ``klt sim`` JSON envelope (or a failure) per point. Like ``klt
 sim``, every canned corner echoes the request's process corner name and
 temperature, which the batch reader checks against the point (issue #819).
+A point's mode is one answer for every submit, or a list with one answer per
+submit (the last repeats), whose job ids then name the submit that answered;
+the stub counts each point's submits beside the modes file (issue #899).
 """
 
 from __future__ import annotations
@@ -65,7 +68,11 @@ assert argv[0] == "sim" and "--backend" in argv and argv[argv.index("--backend")
 assert "--wait-for-capacity" in argv and argv[argv.index("--wait-for-capacity") + 1] == "600"
 req_path = argv[1]
 cid = req_path.rsplit("/", 1)[-1][: -len(".request.json")]
+with open({modes!r} + "." + cid + ".submits", "a") as counter: counter.write("x")
+submit = len(open({modes!r} + "." + cid + ".submits").read())
 mode = json.load(open({modes!r})).get(cid, "ok")
+per_submit = isinstance(mode, list)
+if per_submit: mode = mode[min(submit, len(mode)) - 1]
 if mode == "nojson":
     sys.stderr.write("batch_no_capacity: fleet is full\\n"); sys.exit(4)
 if mode == "jsonerr":
@@ -89,6 +96,7 @@ if mode == "missing": corners = []
 if mode == "duplicate": corners = [corner(), corner()]
 if mode == "failed": corners = [corner("error", drop=names[:1])]
 env = {{"engine_version": "46", "remote": {{"job_id": "job-" + cid}}}}
+if per_submit: env["remote"]["job_id"] += "-submit%d" % submit
 if mode == "staged": env["remote"]["worker_environment"] = {{"pdk": {{"models_staged": True}}}}
 if mode == "image": env["remote"]["worker_environment"] = {{"pdk": {{"models_staged": False}}}}
 if mode == "noworkerenv": env["remote"]["worker_environment"] = None
@@ -528,13 +536,13 @@ class BatchBackendTests(unittest.TestCase):
         """The same fault text under two of klt's batch classifications: the
         code klt computed is the one thing separating the two records (issue
         #807)."""
-        self.set_modes({"tt_-40c_3.30v": "jsoncode:batch_no_capacity",
+        self.set_modes({"tt_-40c_3.30v": "jsoncode:batch_poll_timeout",
                         "tt_27c_3.30v": "jsoncode:batch_submit_failed"})
         results = self.grid()
         self.assertEqual([r.status for r in results], ["error", "error", "ok"])
         self.assertEqual([r.message for r in results[:2]], [
             f"klt sim exit 1, no JSON report: [{code}] {BATCH_FAULT}"
-            for code in ("batch_no_capacity", "batch_submit_failed")
+            for code in ("batch_poll_timeout", "batch_submit_failed")
         ])
         log = (self.tmp / "logs" / "tt_27c_3.30v.log").read_text()
         self.assertIn(f'"code": "batch_submit_failed"\n  }}\n}}\n', log)
@@ -1022,6 +1030,55 @@ class PointIdentityTests(unittest.TestCase):
                 self.assertEqual(result.measurements, {})
 
 
+def batch_cli(klt: Path, scratch: Path, tb: tb_mod.Testbench, *extra: str) -> dict:
+    """The real CLI on ``tb``'s own directory: ``--backend batch`` on the
+    six-point ``--corners tt --temps 27`` grid (three supplies x two
+    rates), submitted point by point by the real ``batch.run_grid`` to
+    the stub ``klt``. The PDK lookup, the evidence preflight and store
+    and the record writers are stubbed, and the run's work and staging
+    directories sit inside ``scratch``. Returns the exit code, captured
+    output, the ``engine_summary`` spy, the record handed to
+    ``write_record`` (``None`` when none was), whether the evidence
+    preflight, the evidence store and the netlist snapshot writer ran, and
+    the log directory handed to the store (``None`` when nothing was
+    stored)."""
+    out, err = io.StringIO(), io.StringIO()
+    with (
+        mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+        mock.patch.object(cli_mod, "WORK_DIR", scratch / "work"),
+        mock.patch.object(evidence_store_mod, "STAGE_ROOT", scratch / "stage"),
+        mock.patch.object(batch_mod, "KLT", str(klt)),
+        mock.patch.object(
+            batch_mod, "engine_summary", wraps=batch_mod.engine_summary
+        ) as engines,
+        mock.patch.object(evidence_store_mod, "preflight") as preflight,
+        mock.patch.object(
+            evidence_store_mod, "store_run", return_value={"manifest": "m"}
+        ) as store,
+        mock.patch.object(
+            report_mod, "write_netlist_snapshot", return_value=Path("s")
+        ) as snapshot,
+        mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+    ):
+        code = cli_mod.main(
+            [str(tb.directory), "--backend", "batch", "--corners", "tt", "--temps", "27"]
+            + list(extra)
+        )
+    return {
+        "code": code,
+        "out": out.getvalue(),
+        "err": err.getvalue(),
+        "engines": engines,
+        "record": write.call_args.args[0] if write.called else None,
+        "preflighted": preflight.called,
+        "stored": store.called,
+        "snapshotted": snapshot.called,
+        "stored_logs": store.call_args.args[2] if store.called else None,
+    }
+
+
 class BatchCliEngineSummaryTests(unittest.TestCase):
     """Issue #685: the corner CLI summarizes the batch workers' ngspice
     versions for its record only.
@@ -1045,46 +1102,7 @@ class BatchCliEngineSummaryTests(unittest.TestCase):
         self.scratch = tmp / "scratch"
 
     def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
-        """The real CLI on ``tb``'s own directory: ``--backend batch`` on the
-        six-point ``--corners tt --temps 27`` grid (three supplies x two
-        rates), submitted point by point by the real ``batch.run_grid`` to
-        the stub ``klt``. The PDK lookup, the evidence preflight and store
-        and the record writers are stubbed, and the run's work and staging
-        directories sit inside this case's temporary directory. Returns the
-        exit code, captured output, the ``engine_summary`` spy, the record
-        handed to ``write_record`` (``None`` when none was), and whether the
-        evidence preflight and store ran."""
-        out, err = io.StringIO(), io.StringIO()
-        with (
-            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-            mock.patch.object(cli_mod, "WORK_DIR", self.scratch / "work"),
-            mock.patch.object(evidence_store_mod, "STAGE_ROOT", self.scratch / "stage"),
-            mock.patch.object(batch_mod, "KLT", str(self.klt)),
-            mock.patch.object(
-                batch_mod, "engine_summary", wraps=batch_mod.engine_summary
-            ) as engines,
-            mock.patch.object(evidence_store_mod, "preflight") as preflight,
-            mock.patch.object(
-                evidence_store_mod, "store_run", return_value={"manifest": "m"}
-            ) as store,
-            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
-            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-        ):
-            code = cli_mod.main(
-                [str(tb.directory), "--backend", "batch", "--corners", "tt", "--temps", "27"]
-                + list(extra)
-            )
-        return {
-            "code": code,
-            "out": out.getvalue(),
-            "err": err.getvalue(),
-            "engines": engines,
-            "record": write.call_args.args[0] if write.called else None,
-            "preflighted": preflight.called,
-            "stored": store.called,
-        }
+        return batch_cli(self.klt, self.scratch, tb, *extra)
 
     def test_a_no_write_run_summarizes_no_worker_engine_versions(self):
         run = self._cli(per_rate_testbench(self), "--no-write")
@@ -1108,6 +1126,265 @@ class BatchCliEngineSummaryTests(unittest.TestCase):
         self.assertEqual(record["subset_reason"], self.REASON)
         self.assertTrue(run["preflighted"])
         self.assertTrue(run["stored"])
+
+
+class CapacityResubmitTests(unittest.TestCase):
+    """Issue #899: a point the fleet refuses for capacity is submitted again,
+    up to ``batch.CAPACITY_RESUBMITS`` times, and a leg left with a refused
+    point stops and records nothing.
+
+    A capacity refusal is ``klt sim``'s exit-1 error envelope whose
+    ``error.code`` is ``batch_no_capacity`` or ``batch_concurrency_cap``.
+    The stub ``klt`` answers every submit at once and the harness waits
+    for nothing between submits, so no case here waits either.
+    """
+
+    REFUSED = "jsoncode:batch_no_capacity"
+    REASON = "six points to reach the record; not a full-matrix claim"
+
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+        self.tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
+        self.points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
+        self.ids = [p.corner_id for p in self.points]
+        self.modes = self.tmp / "modes.json"
+        self.set_modes({})
+        self.klt = self.tmp / "klt-stub"
+        self.klt.write_text(STUB.format(python=sys.executable, modes=str(self.modes), fault=BATCH_FAULT))
+        self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
+
+    def set_modes(self, modes):
+        """Install ``modes`` and forget the submits counted so far."""
+        self.modes.write_text(json.dumps(modes))
+        for counter in self.tmp.glob("modes.json.*.submits"):
+            counter.unlink()
+
+    def submits(self, corner_id: str) -> int:
+        """How many times the stub was asked to run ``corner_id``'s request."""
+        counter = Path(f"{self.modes}.{corner_id}.submits")
+        return len(counter.read_text()) if counter.exists() else 0
+
+    def grid(self, jobs=1, on_result=None):
+        return batch_mod.run_grid(
+            self.tb, fake_pdk(), self.points, self.tmp / "work", jobs=jobs,
+            klt=str(self.klt), log_dir=self.tmp / "logs", on_result=on_result,
+        )
+
+    def cli_grid(self, tb: tb_mod.Testbench) -> list[str]:
+        """The corner ids of the six-point grid :func:`batch_cli` runs."""
+        return [
+            p.corner_id
+            for p in corners_mod.build_grid(
+                corners_mod.resolve_corners(["tt"]), [27.0],
+                corners_mod.supply_points(tb.nominal_supply_v, tb.supply_tolerance),
+                list(tb.rates_mbps),
+            )
+        ]
+
+    def test_a_refused_point_is_resubmitted_and_measured_by_the_submit_that_launches(self):
+        """Refused under each capacity code, then launched: the point is
+        ``ok`` with the measurements and job id of the submit that ran, its
+        log keeps both refusals, and every submit went to the fleet with
+        the capacity wait."""
+        a, b, c = self.ids
+        self.set_modes({b: [self.REFUSED, "jsoncode:batch_concurrency_cap", "ok"]})
+        with mock.patch("subprocess.run", wraps=subprocess.run) as run:
+            results = self.grid(jobs=2)
+        self.assertEqual([r.status for r in results], ["ok"] * 3)
+        self.assertEqual([self.submits(cid) for cid in self.ids], [1, 3, 1])
+        self.assertEqual(len(run.call_args_list), 5)
+        for call in run.call_args_list:
+            argv = call.args[0]
+            self.assertEqual(argv[:2], [str(self.klt), "sim"])
+            self.assertEqual(argv[argv.index("--backend") + 1], "batch")
+            self.assertEqual(argv[argv.index("--wait-for-capacity") + 1], "600")
+        measured = results[1]
+        self.assertEqual(measured.job_id, f"job-{b}-submit3")
+        self.assertEqual(set(measured.measurements), set(self.tb.measure))
+        self.assertEqual((measured.message, measured.log), ("", f"{b}.log"))
+        log = (self.tmp / "logs" / f"{b}.log").read_text()
+        marks = [
+            '"code": "batch_no_capacity"',
+            "\n=== resubmit 1 of 3 after capacity refusal [batch_no_capacity] ===\n$ ",
+            '"code": "batch_concurrency_cap"',
+            "\n=== resubmit 2 of 3 after capacity refusal [batch_concurrency_cap] ===\n$ ",
+            f'"job_id": "job-{b}-submit3"',
+        ]
+        found = [log.find(mark) for mark in marks]
+        self.assertNotIn(-1, found, log)
+        self.assertEqual(found, sorted(found))
+        self.assertEqual(log.count("\nexit="), 3)
+        # A point the fleet launched at once keeps the one-transcript log.
+        self.assertNotIn("resubmit", (self.tmp / "logs" / f"{a}.log").read_text())
+
+    def test_a_point_still_refused_after_its_resubmits_stops_the_leg(self):
+        """The refused point stays an ``error`` with no measurements, the
+        points after it are never submitted, and the grid raises instead of
+        returning results a record could be built from."""
+        a, b, c = self.ids
+        self.set_modes({b: self.REFUSED})
+        reported = []
+        with self.assertRaises(batch_mod.CapacityRefused) as caught:
+            self.grid(on_result=reported.append)
+        self.assertEqual(batch_mod.CAPACITY_RESUBMITS, 3)
+        self.assertEqual([self.submits(cid) for cid in self.ids], [1, 4, 0])
+        # Only the submitted points are reported as progress.
+        self.assertEqual(
+            [(r.point.corner_id, r.status) for r in reported], [(a, "ok"), (b, "error")]
+        )
+        refused = reported[1]
+        self.assertEqual(
+            refused.message,
+            f"klt sim exit 1, no JSON report: [batch_no_capacity] {BATCH_FAULT}; "
+            "still refused after 3 resubmits",
+        )
+        self.assertEqual((refused.measurements, refused.job_id), ({}, ""))
+        self.assertEqual(
+            str(caught.exception),
+            "batch leg stopped on a fleet capacity refusal: "
+            f"{b} [batch_no_capacity] after 3 resubmits "
+            "(limit 3, each submit waiting up to 600 s for capacity). "
+            "1 of 3 points measured, 2 not measured "
+            "(1 refused for capacity, 0 failed otherwise, 1 never submitted)",
+        )
+        log = (self.tmp / "logs" / f"{b}.log").read_text()
+        self.assertEqual(log.count('"code": "batch_no_capacity"'), 4)
+        self.assertIn("=== resubmit 3 of 3 after capacity refusal [batch_no_capacity] ===", log)
+        self.assertFalse((self.tmp / "logs" / f"{c}.log").exists())
+
+    def test_a_standalone_point_spends_the_one_named_count_and_stays_an_error(self):
+        point = self.points[1]
+        for count in (0, 1, 3):
+            with self.subTest(count=count), mock.patch.object(
+                batch_mod, "CAPACITY_RESUBMITS", count
+            ):
+                self.set_modes({point.corner_id: self.REFUSED})
+                result = batch_mod.run_point(
+                    self.tb, fake_pdk(), point, self.tmp / "work", klt=str(self.klt)
+                )
+                self.assertEqual(self.submits(point.corner_id), 1 + count)
+                self.assertEqual(
+                    (result.status, result.measurements, result.job_id), ("error", {}, "")
+                )
+                self.assertIn("[batch_no_capacity]", result.message)
+
+    def test_no_other_failure_is_resubmitted(self):
+        """A provisioning fault, an uncoded envelope, a run that printed no
+        report (its bare stderr line naming capacity is not klt's coded
+        refusal), an identity mismatch, a missing point and a missing
+        measurement each end the point on its first submit, and the leg
+        runs on to an ordinary result list."""
+        b = self.ids[1]
+        for mode, status, message in (
+            ("jsoncode:batch_submit_failed", "error", "[batch_submit_failed]"),
+            ("jsonerr", "error", f"no JSON report: {BATCH_FAULT}"),
+            ("nojson", "error", "no JSON report: batch_no_capacity: fleet is full"),
+            ("wrongcorner", "error", "identity mismatch"),
+            ("missing", "error", "missing point"),
+            ("failed", "error", "klt sim corner status 'error'"),
+        ):
+            with self.subTest(mode=mode):
+                self.set_modes({b: mode})
+                results = self.grid(jobs=2)
+                self.assertEqual([self.submits(cid) for cid in self.ids], [1, 1, 1])
+                self.assertEqual([r.status for r in results], ["ok", status, "ok"])
+                self.assertIn(message, results[1].message)
+                self.assertNotIn("resubmit", results[1].message)
+        self.assertTrue(results[1].missing)
+
+    def test_a_stopped_leg_spends_no_further_submit_on_the_point_in_flight(self):
+        """Two submits are in flight. The first point's resubmits run out
+        while the second point's first submit is still waiting on the
+        fleet; when that submit is refused too it is not resubmitted, and
+        the third point is never submitted."""
+        a, b, c = self.ids
+        in_flight, stopped = threading.Event(), threading.Event()
+        submits = {cid: 0 for cid in self.ids}
+        envelope = {"schema_version": 1, "error": {
+            "command": "sim", "message": BATCH_FAULT, "code": "batch_no_capacity"}}
+
+        def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+            cid = Path(request_path).name[: -len(".request.json")]
+            submits[cid] += 1
+            if cid == a:
+                # The first point gives up only once the second is in flight.
+                self.assertTrue(in_flight.wait(timeout=10))
+            if cid == b:
+                in_flight.set()
+                self.assertTrue(stopped.wait(timeout=10))
+            return subprocess.CompletedProcess([], 1, "", json.dumps(envelope) + "\n"), ""
+
+        def on_result(result):
+            if result.point.corner_id == a:
+                stopped.set()
+
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=fake_exec):
+            with self.assertRaises(batch_mod.CapacityRefused) as caught:
+                self.grid(jobs=2, on_result=on_result)
+        self.assertEqual(submits, {a: 4, b: 1, c: 0})
+        self.assertIn(
+            f"{a} [batch_no_capacity] after 3 resubmits; "
+            f"{b} [batch_no_capacity] after 0 resubmits (limit 3, ",
+            str(caught.exception),
+        )
+        self.assertIn(
+            "0 of 3 points measured, 3 not measured "
+            "(2 refused for capacity, 0 failed otherwise, 1 never submitted)",
+            str(caught.exception),
+        )
+
+    def test_a_stopped_leg_exits_nonzero_and_writes_nothing(self):
+        """The CLI on a leg whose second point is refused throughout: no
+        record, netlist snapshot or artifact manifest, a non-zero exit, and
+        a stderr message naming the refusal code and the point counts."""
+        tb = per_rate_testbench(self)
+        ids = self.cli_grid(tb)
+        self.set_modes({ids[1]: self.REFUSED})
+        run = batch_cli(
+            self.klt, self.tmp / "scratch", tb, "-j", "1", "--subset-reason", self.REASON
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["snapshotted"])
+        self.assertFalse(run["stored"])
+        self.assertEqual([self.submits(cid) for cid in ids], [1, 4, 0, 0, 0, 0])
+        self.assertIn(f"error: batch leg stopped on a fleet capacity refusal: {ids[1]} "
+                      "[batch_no_capacity] after 3 resubmits", run["err"])
+        self.assertIn(
+            "1 of 6 points measured, 5 not measured "
+            "(1 refused for capacity, 0 failed otherwise, 4 never submitted)",
+            run["err"],
+        )
+        self.assertIn("nothing recorded", run["err"])
+        self.assertNotIn("summary (", run["out"])
+        self.assertNotIn("record    :", run["out"])
+        # The refusal transcripts stay where the message says they are.
+        [log] = (self.tmp / "scratch" / "stage").rglob(f"{ids[1]}.log")
+        self.assertIn(str(log.parent), run["err"])
+        self.assertEqual(log.read_text().count('"code": "batch_no_capacity"'), 4)
+
+    def test_a_leg_that_recovers_records_every_point_and_stores_the_refusal(self):
+        """The CLI on a leg whose second point is refused once: an ordinary
+        record of six measured points, whose row cites the job that ran,
+        and the log handed to the evidence store keeps the refused launch."""
+        tb = per_rate_testbench(self)
+        ids = self.cli_grid(tb)
+        self.set_modes({ids[1]: [self.REFUSED, "ok"]})
+        run = batch_cli(self.klt, self.tmp / "scratch", tb, "--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual([self.submits(cid) for cid in ids], [1, 2, 1, 1, 1, 1])
+        record = run["record"]
+        self.assertEqual((record["grid"]["points"], record["grid"]["points_ok"]), (6, 6))
+        row = record["points"][1]
+        self.assertEqual(
+            (row["corner_id"], row["status"], row["batch_job_id"]),
+            (ids[1], "ok", f"job-{ids[1]}-submit2"),
+        )
+        self.assertTrue(run["snapshotted"])
+        log = (run["stored_logs"] / row["log"]).read_text()
+        self.assertIn('"code": "batch_no_capacity"', log)
+        self.assertIn("=== resubmit 1 of 3 after capacity refusal [batch_no_capacity] ===", log)
+        self.assertIn(f'"job_id": "job-{ids[1]}-submit2"', log)
 
 
 class PerRateAnalysisSelectionTests(unittest.TestCase):
@@ -2829,7 +3106,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
             stage_model_inputs=False, measurements=None, analysis=None, pdk_version=None,
-            options=None, dut=None,
+            options=None, dut=None, leg=None,
         ):
             seen_calls.append((point.corner_id, timeout_s, log_dir, klt, stage_model_inputs))
             seen_measurements.append(measurements)
@@ -2900,7 +3177,7 @@ class BatchGridWorkerCollectionTests(unittest.TestCase):
         def fake_run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt, *,
             stage_model_inputs=False, measurements=None, analysis=None, pdk_version=None,
-            options=None, dut=None,
+            options=None, dut=None, leg=None,
         ):
             return runner_mod.PointResult(point=point, status="ok")
 
