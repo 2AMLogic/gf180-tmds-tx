@@ -26,11 +26,11 @@ Takes the routed DEF issue #84 already produced and committed
   6. Write an append-only evidence record:
        flow/tmds_encoder/records/<record-id>.md
 
-PDK resolution reuses ``sim/harness/pdk.py`` (via ``flow/synth_tmds_encoder.py``,
-imported for its already-reviewed ``record_id``/``_git``/``working_tree_dirty``
-helpers), and standard-cell LEF/liberty resolution reuses
-``flow/pnr_tmds_encoder.py``'s ``lef_paths`` -- same PDK-pinning convention as
-both those scripts.
+PDK resolution reuses ``sim/harness/pdk.py``'s ``find_pdk``, the record ID and
+the append-only record writer are ``flow/synth_tmds_encoder.py``'s
+(``record_id``, ``write_flow_record``), and standard-cell LEF/liberty
+resolution reuses ``flow/pnr_tmds_encoder.py``'s ``lef_paths`` -- same
+PDK-pinning convention as both those scripts.
 
 ## No SDC
 
@@ -86,7 +86,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id/_git/working_tree_dirty)
+import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record)
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB/CORNER, run_openroad, openroad_version)
 
 TOP = "tmds_encoder"

@@ -1,163 +1,102 @@
 #!/usr/bin/env python3
 """OpenROAD place-and-route driver for `tmds_encoder` (issue #84).
 
-Takes the gate-level netlist issue #82 already produced and committed
-(``flow/tmds_encoder/netlist/tmds_encoder.synth.v``) as-is -- this script
-never re-synthesizes it -- and place-and-routes it against the gf180mcu
-``gf180mcu_fd_sc_mcu9t5v0`` standard-cell library at the same
-``tt_025C_3v30`` corner #82 used (spec/tmds-tx.md DR-0003), producing:
+A command reference: inputs, invocation, outputs, and the reason for each
+decision that the generated script, the evidence records and the layout
+guide send readers here for. The commands themselves are in `build_tcl` and
+in each run's saved `.pnr.tcl`, and are not restated here.
 
-  - the routed DEF:            flow/tmds_encoder/pnr/tmds_encoder.def
-  - the block-level digital GDS: layout/gds/tmds_encoder.gds
-  - the exact OpenROAD script run, and its full log:
-        flow/tmds_encoder/reports/<record-id>.pnr.tcl
-        flow/tmds_encoder/reports/<record-id>.pnr.log
-  - an append-only evidence record: flow/tmds_encoder/records/<record-id>.md
+## Required inputs
 
-Scope (per issue #84, extended by #100): place-and-route, now including
-clock-tree synthesis and post-CTS hold repair -- floorplan, tap/endcap
-insertion, power distribution network (PDN), placement, clock-tree
-synthesis, hold repair, routing, and filler insertion. No standalone static
-timing analysis and no timing-closure *verdict* is made here -- that remains
-`flow/sta_tmds_encoder.py`'s job, re-run against this script's output -- but
-`repair_timing -hold` here does actively fix any hold violation CTS itself
-introduces. See "Clock-tree synthesis" below for the full recipe and why #84
-originally skipped it.
+  flow/tmds_encoder/netlist/tmds_encoder.synth.v   netlist, used as committed
+  flow/tmds_encoder/pnr/tracks.tcl, pdn.tcl        routing tracks, power grid
 
-PDK resolution reuses ``sim/harness/pdk.py`` (via ``flow/synth_tmds_encoder.py``,
-imported for its already-reviewed ``record_id``/``_git``/``working_tree_dirty``
-helpers rather than re-implementing them -- same PDK-pinning convention as
-that script and as ``sim/``).
+Plus the gf180mcu PDK (its `gf180mcu_fd_sc_mcu9t5v0` standard cells), the
+`klayout` PyPI package and OpenROAD on `PATH`, run in the pinned
+`openroad/orfs` image, whose gf180 KLayout technology file and layer map the
+GDS merge reads ("Pinned toolchain" in `flow/README.md`).
+
+## Invocation
+
+    python3 flow/pnr_tmds_encoder.py [--no-record] [--skip-gds]
+
+Floorplan, tap/endcap, power grid, placement, clock-tree synthesis, setup
+repair, hold repair, routing and filler insertion in OpenROAD, then the
+DEF->GDS merge. No timing-closure verdict is made here: that is
+`flow/sta_tmds_encoder.py`'s, re-run against the routed DEF this writes.
+
+## Outputs
+
+  flow/tmds_encoder/pnr/tmds_encoder.def        routed DEF
+  layout/gds/tmds_encoder.gds                   block-level GDS
+  flow/tmds_encoder/reports/<record-id>.pnr.tcl, .pnr.log, .gds_merge.log
+                                                exact OpenROAD script, the logs
+  flow/tmds_encoder/records/<record-id>.md      append-only evidence record
 
 ## Two mechanical, zero-semantic-impact Verilog preprocessing steps
 
-OpenROAD's built-in Verilog reader (a simplified structural-Verilog parser,
-not a full HDL frontend like Yosys) rejects two constructs present in the
-committed, unmodified ``tmds_encoder.synth.v`` netlist. Both are fixed in an
-in-memory/`flow/build/`-scratch copy only -- the committed netlist file
-itself is never touched, and both deltas are re-verified (not just assumed)
-every run:
+OpenROAD's Verilog reader is a simplified structural parser and cannot take
+two constructs in the committed netlist. `preprocess_netlist_for_openroad`
+fixes both in a `flow/build/` scratch copy; the committed file is never
+touched.
 
-1. ``wire signed [N:0] <net>;`` -> ``wire [N:0] <net>;`` -- a type-only
-   annotation OpenROAD's reader's grammar does not accept
-   (``STA-0171 syntax error``, confirmed against this exact construct while
-   building this driver, and re-confirmed against DR-0009's netlist). Purely
-   cosmetic: nothing downstream reads the *signedness* of a `wire` (only
-   `reg`/behavioral arithmetic cares, and this is already a fully gate-level,
-   structural netlist). Applied to every signed net, not one name: the
-   pre-DR-0009 netlist had exactly one (``cnt``); DR-0009's four-stage
-   encoder also carries the two candidate accumulator deltas as signed nets.
-2. Dead ties such as ``assign cnt[0] = 1'h0;`` are dropped rather than fed
-   through. Every bit such an assign drives has zero fanout in the
-   synthesized netlist (verified by re-searching the written netlist with
-   the assigns removed, not assumed -- see the shared validator's
-   ``live_assign_targets`` in ``flow/synth_assign_check.py``, which since
-   issue #384 the synth-mode LVS reference generator runs too): Yosys's
-   own `opt`/`abc` folded whatever used to read those bits to a constant (the
-   running-disparity accumulator's LSB, the two deltas' LSBs -- all three are
-   structurally even -- and the candidate output words' two bits that do not
-   depend on the inversion decision) and left the leftover top-level
-   continuous assignments behind, which nothing reads. OpenROAD's reader
-   accepts the lines syntactically, but represents a literal-0 driver as
-   an implicit, deck-wide ``zero_`` net of ``SignalType GROUND`` -- which
-   TritonRoute then refuses to route (``DRT-0305 ... is not routable ...
-   Move to special nets``), even though the net drives nothing. Dropping the
-   dead assigns (rather than trying to tie them off with a real
-   ``gf180mcu_fd_sc_mcu9t5v0__tiel`` cell via `repair_tie_fanout`, which
-   this script tried first and confirmed is a no-op here -- OpenROAD's
-   constant-fanout repair does not fire on a zero-fanout net) reflects
-   exactly what P&R actually builds: no tie cell, no dead net, because
-   nothing in the real circuit needs one. A *live* top-level assign, or one
-   whose syntax this step does not recognize, raises instead of being
-   silently dropped.
+1. ``wire signed [N:0] <net>;`` loses ``signed``: the reader rejects it
+   (``STA-0171 syntax error``), and nothing reads the signedness of a wire
+   in a gate-level netlist.
+2. Dead ties such as ``assign cnt[0] = 1'h0;`` are dropped: the reader turns
+   the literal-0 driver into a ``zero_`` net of ``SignalType GROUND`` that
+   TritonRoute refuses to route (``DRT-0305``), and `repair_tie_fanout` does
+   not fire on a zero-fanout net. Yosys folded every reader of those bits to
+   a constant (the running-disparity accumulator's LSB and both deltas'
+   LSBs, all structurally even, and the two candidate-word bits that do not
+   depend on the inversion decision), so each has zero fanout; the function
+   proves that every run, and raises on a live assign or on one in a form it
+   does not recognize.
 
 ## Clock-tree synthesis (issue #100)
 
-Clock-tree synthesis now runs. #84 (this script's original form) deliberately
-skipped it "for want of a clock period" -- #82's synthesis applied no
-clock-period constraint at the time, so any period this script picked would
-have looked like an unearned timing commitment. Issue #100's timing-driven
-resynthesis (`flow/synth_tmds_encoder.py`) now targets a real period
-(`spec/tmds-tx.md` §2's 720p60 74.25 MHz pixel clock, `synth.TARGET_PERIOD_NS`),
-so this script uses that same period for `clock_tree_synthesis`, balancing
-the clock net's insertion delay/skew rather than leaving it as an ordinary,
-unbuffered signal net.
+Runs between placement and routing, at the period synthesis targets
+(`CTS_PERIOD_NS`). #84 skipped it for want of a clock period; #100's
+timing-driven resynthesis set one, so the clock is balanced rather than
+routed as a signal net.
 
-Recipe (after placement, before routing -- the conventional CTS point):
-`create_clock` (same period as synthesis), `estimate_parasitics -placement`,
-`clock_tree_synthesis -buf_list <clkbuf_* cells> -sink_clustering_enable`,
-`set_propagated_clock [all_clocks]`, then `detailed_placement` to legalize
-the CTS-inserted buffers. Per issue #100's own scope item 2, hold is
-re-checked and repaired after CTS: `repair_timing -hold` (CTS-inserted clock
-buffers change insertion delay per register, which can turn a passing hold
-path into a violation even though hold was clock-period-independent and
-passed at every corner pre-CTS -- see #83's record), followed by another
-`detailed_placement` to legalize whatever `repair_timing` itself inserts.
-The constraint set (`set_input_delay 0` / `set_output_delay 0` /
-`set_driving_cell`/`set_load`) mirrors `flow/sta_tmds_encoder.py`'s own SDC
-assumptions exactly, so `repair_timing`'s view of the design's I/O boundary
-is not looser than what the post-route STA record checks against.
-
-This still does not by itself constitute a timing-closure claim -- that
-remains `flow/sta_tmds_encoder.py`'s job, re-run against this script's routed
-DEF and post-CTS parasitics.
-
-## Clock insertion delay is a setup-timing term here, not just a skew term (issue #115)
-
-`clock_tree_synthesis`'s `-buf_list` is a *candidate* list; the buffer
-TritonCTS actually instantiates for the tree's root and internal levels, when
-not told otherwise, is the **first entry** of that list -- which for the
-drive-strength-ordered list above is the weakest cell the library ships,
-`clkbuf_1`. On this design that produced a clock tree whose root buffer was
-driving a load it had no business driving, and the resulting insertion delay
-was not merely large but *unbalanced*: the launching register's clock
-arrived measurably later than the capturing register's, which is a direct,
-one-for-one subtraction from setup slack on every register-to-register path.
-
-`CTS_ROOT_BUF`/`CTS_TREE_BUF` therefore name the buffers explicitly
-(`clkbuf_16` at the root, `clkbuf_8` internally) rather than letting the
-list order decide. Measured, not guessed: naming them was worth 0.2148 ns of
-worst-corner setup slack on this design (-0.5397 ns -> -0.3249 ns at
-`ss_125C_3v00`) with no other change in the same run. The candidate list is
-left as-is, so CTS still picks per-level sizes for the leaves.
+  - Hold is repaired after the tree is built: the inserted buffers change
+    each register's clock insertion delay, which can turn a passing hold
+    path into a violation.
+  - The boundary constraints mirror the SDC `flow/sta_tmds_encoder.py`
+    generates, so the resizer's view of the I/O boundary is no looser than
+    the one the post-route timing record checks.
+  - The root and internal tree buffers are named (`CTS_ROOT_BUF`,
+    `CTS_TREE_BUF`, issue #115). Clock insertion delay is a setup-timing
+    term here, not just a skew term: with TritonCTS's default root buffer
+    the launching register's clock arrived later than the capturing
+    register's on this design, a one-for-one subtraction from setup slack.
+    The default and the measured gain are at `CTS_ROOT_BUF`.
 
 ## Two-corner optimization: setup at the slow corner, hold at the nominal one (issue #115)
 
-Every earlier revision of this driver read a single liberty
-(`STD_CELL_CORNER`, the `tt_025C_3v30` nominal corner), so `repair_timing`
-optimized against the nominal corner's timing -- which has multiple
-nanoseconds of setup slack on this design and therefore gives a setup
-resizer nothing to do, while the corner 720p60 setup actually has to close
-at (`ss_125C_3v00`, the same corner `flow/synth_tmds_encoder.py`'s ABC
-mapping already targets) went unmodelled.
+`define_corners` declares two liberty corners, one per `repair_timing` pass:
 
-`define_corners` now declares both, and each `repair_timing` pass is aimed
-where it belongs:
+  - **Setup** at `SETUP_CORNER` (`ss_125C_3v00`), the worst setup corner
+    `flow/sta_tmds_encoder.py` signs off against and the one synthesis maps
+    against. The nominal corner has nanoseconds of setup slack on this
+    design, which gives a resizer nothing to do. Setup runs before hold:
+    there is no point protecting a hold path that setup repair is about to
+    restructure.
+  - **Hold** at `HOLD_CORNER` (`tt_025C_3v30`), the single corner every
+    earlier revision of this driver read, so the hold side is unchanged.
 
-  - **setup** is repaired against `SETUP_CORNER` (`ss_125C_3v00`), before
-    hold. Setup repair restructures/upsizes; there is no point protecting a
-    hold path that setup repair is about to change underneath.
-  - **hold** is repaired against `HOLD_CORNER` (`tt_025C_3v30`) exactly as
-    before, so this change is strictly additive on the hold side rather
-    than a re-tuning of an already-passing check.
+Both passes run before routing, against a placement-stage estimate that is
+optimistic relative to the post-route extraction timing signs off against.
+`SETUP_MARGIN_NS` and `HOLD_MARGIN_NS` pad the repair targets for that gap;
+each constant carries the measurement that sized it.
 
-Both passes run pre-route, against `estimate_parasitics -placement`, and
-that estimate is optimistic relative to the post-route OpenRCX extraction
-`flow/sta_tmds_encoder.py` signs off against. `SETUP_MARGIN_NS` exists for
-exactly the reason `HOLD_MARGIN_NS` does, and was sized the same way --
-measured, not guessed: with no margin, `repair_timing -setup` reported
-`RSZ-0098 No setup violations found` and did nothing at all, while the
-post-route re-check on that same layout came back at -0.0706 ns.
-
-**Setup repair works by upsizing existing instances**, which means the
-routed DEF this driver writes can name a different drive strength for an
-instance than the committed netlist does (`..._oai21_1` -> `..._oai21_2`).
-That is a real, disclosed netlist-vs-layout difference, and
-`flow/sta_tmds_encoder.py`'s `assert_def_matches_netlist` is what decides
-whether it is acceptable -- it accepts a drive-strength-only difference,
-still rejects any change of logic function, and enumerates every resized
-instance by name in the evidence record. See that function's docstring for
-why that is the right notch to relax and no further.
+Setup repair upsizes instances, so the routed DEF can name a different drive
+strength than the committed netlist. `assert_def_matches_netlist` in
+`flow/sta_tmds_encoder.py` accepts a drive-strength-only difference, rejects
+any change of logic function, and names every resized instance in the
+evidence record; its docstring says why the check relaxes that far and no
+further.
 
 ## GDS streamout: DEF+LEF -> GDS, and a DBU mismatch that dropped most vias
 
@@ -214,12 +153,6 @@ investigation behind this section, including the ``mim.space.1`` result an
 earlier revision of this layout produced and the upstream issue filed for
 it, see the evidence record
 ``flow/tmds_encoder/records/20260817-105608-049c240.md``.
-
-Cold-start invocation (requires OpenROAD on `PATH`, run via the pinned
-`openroad/orfs` Docker image -- see "Pinned toolchain" in `flow/README.md`
--- plus the `klayout` PyPI package for the GDS merge step):
-
-    python3 flow/pnr_tmds_encoder.py
 """
 
 from __future__ import annotations
@@ -236,7 +169,7 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 import synth_assign_check  # noqa: E402  (shared dead-tie validation, issue #384)
-import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id/_git/working_tree_dirty)
+import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
 
 TOP = "tmds_encoder"
 NETLIST_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / "tmds_encoder.synth.v"
@@ -252,14 +185,10 @@ FINAL_GDS = LAYOUT_GDS_DIR / "tmds_encoder.gds"
 
 STD_CELL_LIB = "gf180mcu_fd_sc_mcu9t5v0"
 STD_CELL_CORNER = "tt_025C_3v30"
-# Two-corner timing view for the resizer (issue #115) -- see this module's
-# docstring, "Two-corner optimization: setup at the slow corner, hold at the
-# nominal one". `SETUP_CORNER` is the worst setup corner of the five
-# `flow/sta_tmds_encoder.py` signs off against (and the same corner
-# `flow/synth_tmds_encoder.py`'s ABC mapping already targets); `HOLD_CORNER`
-# is the nominal corner every earlier revision of this driver used as its
-# single corner, kept as the hold-repair corner so this change is
-# strictly additive on the hold side.
+# Two-corner timing view for the resizer (issue #115). Which `repair_timing`
+# pass is aimed at which corner, and why, is in this module's docstring,
+# "Two-corner optimization: setup at the slow corner, hold at the nominal
+# one".
 SETUP_CORNER = synth.TIMING_CORNER  # ss_125C_3v00
 HOLD_CORNER = STD_CELL_CORNER  # tt_025C_3v30
 SITE = "GF018hv5v_green_sc9"
@@ -275,10 +204,14 @@ CTS_PERIOD_NS = synth.TARGET_PERIOD_NS
 # ships, so OpenROAD's CTS engine can pick the size each level of the tree
 # needs rather than being limited to one.
 CTS_BUF_LIST = [f"{STD_CELL_LIB}__clkbuf_{d}" for d in (1, 2, 3, 4, 8, 12, 16, 20)]
-# Root/internal clock-tree buffer, named explicitly rather than left to
-# TritonCTS's default (which is the *first* entry of `-buf_list`, i.e. the
-# weakest `clkbuf_1`). See this module's docstring, "Clock insertion delay
-# is a setup-timing term here, not just a skew term (issue #115)".
+# Root/internal clock-tree buffers (issue #115), named explicitly rather than
+# left to TritonCTS's default, which is the *first* entry of `-buf_list`,
+# i.e. the weakest `clkbuf_1`. Why that costs setup slack is in this module's
+# docstring, "Clock-tree synthesis". Measured, not guessed: naming them was
+# worth 0.2148 ns of worst-corner setup slack on this design (-0.5397 ns ->
+# -0.3249 ns at `ss_125C_3v00`) with no other change in the same run.
+# `CTS_BUF_LIST` is left as-is, so CTS still picks per-level sizes for the
+# leaves.
 CTS_ROOT_BUF = f"{STD_CELL_LIB}__clkbuf_16"
 CTS_TREE_BUF = f"{STD_CELL_LIB}__clkbuf_8"
 
@@ -305,15 +238,14 @@ WIRE_RC_LAYERS = {
 }
 WIRE_RC_SIGNAL_LAYER = "Metal2"  # ORFS gf180's own choice for signal nets
 WIRE_RC_CLOCK_LAYER = "Metal5"  # ...and for clock nets
-# `repair_timing -hold` here runs pre-route, against `estimate_parasitics
-# -placement`'s rough RC estimate (the EST-0018 "wire capacitance ... is
-# zero" warnings in this driver's own log are literal -- no `set_wire_rc` is
-# configured, so the estimate is effectively zero-wire-load). The real
+# Hold-repair margin (issue #100). `repair_timing -hold` runs pre-route,
+# against `estimate_parasitics -placement`'s RC estimate; the real
 # post-route parasitics `flow/sdf_tmds_encoder.py` later extracts (OpenRCX,
 # actual routed geometry) are not yet available at this point in the flow.
-# Found directly (not assumed): a first `repair_timing -hold` run with no
-# margin closed hold to +0.003 ns WNS against the placement-stage estimate,
-# but the post-route multi-corner STA re-check (`flow/sta_tmds_encoder.py`)
+# Found directly (not assumed), before `WIRE_RC_LAYERS` above was configured
+# and that estimate still had no wire load: a first `repair_timing -hold`
+# run with no margin closed hold to +0.003 ns WNS against the estimate, but
+# the post-route multi-corner STA re-check (`flow/sta_tmds_encoder.py`)
 # still found small hold violations at 4/5 corners (worst -0.1401 ns,
 # `ss_n40C_3v00`) once real extracted parasitics were used -- the
 # estimate-vs-extracted gap, not a cross-corner issue (even `tt_025C_3v30`,
@@ -342,7 +274,6 @@ ORFS_KLAYOUT_LYT = ORFS_ROOT / "flow" / "platforms" / "gf180" / "KLayout" / "gf1
 ORFS_LAYER_MAP = (
     ORFS_ROOT / "flow" / "platforms" / "gf180" / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_edi2gds.layermap"
 )
-ORFS_DEF2STREAM = ORFS_ROOT / "flow" / "util" / "def2stream.py"  # kept for provenance only; no longer invoked
 
 _DATABASE_MICRONS_RE = re.compile(r"DATABASE\s+MICRONS\s+(\d+)")
 _LYT_DBU_RE = re.compile(r"<dbu>[^<]*</dbu>")
@@ -529,11 +460,11 @@ def write_dbu_corrected_lyt(src_lyt: Path, dst_lyt: Path, database_microns: int)
 def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_path: Path) -> None:
     """DEF->GDS merge, in-process via the `klayout` PyPI package's
     `klayout.db` module (never a `klayout` subprocess) -- ported from
-    OpenROAD-flow-scripts' `flow/util/def2stream.py` (`ORFS_DEF2STREAM`),
-    the same source `klt place-and-route`'s own in-process merge step was
-    ported from. See this module's docstring's "GDS streamout" section for
-    why this reimplements that step instead of shelling out to it, and for
-    the DBU-mismatch defect this function's `write_dbu_corrected_lyt` call
+    OpenROAD-flow-scripts' `flow/util/def2stream.py`, the same source
+    `klt place-and-route`'s own in-process merge step was ported from. See
+    this module's docstring's "GDS streamout" section for why this
+    reimplements that step instead of shelling out to it, and for the
+    DBU-mismatch defect this function's `write_dbu_corrected_lyt` call
     fixes. Raises `PnrError` on any merge failure (bad DEF, unmatched
     macro/LEF cell, etc.) -- never a silent empty/partial GDS."""
     import klayout.db as kdb  # local import -- only needed for this step
@@ -647,7 +578,12 @@ def parse_utilization(log_text: str) -> dict[str, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--no-record", action="store_true")
+    parser.add_argument(
+        "--no-record",
+        action="store_true",
+        help="skip the Markdown evidence record; the routed DEF, the GDS, the "
+        "OpenROAD script and the logs are still written (for iterating on the recipe)",
+    )
     parser.add_argument(
         "--skip-gds",
         action="store_true",
