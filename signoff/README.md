@@ -446,15 +446,16 @@ their 0.15 UI bound). Three things a reader of these envelopes should know:
   10.305 mA against 10.327 mA).
 
 **Item 6 — the mismatch campaign as a sized, self-checked Monte Carlo.**
-`python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses
-`run_mc.py`'s deck (same DUT, fragment, `sw_stat_mismatch` switch and
-sample seeds; the mismatch-off reference reproduces record
+`python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses the
+deck of the Markdown mismatch records (same DUT, fragment,
+`sw_stat_mismatch` switch and sample seeds; the mismatch-off reference
+reproduces record
 `20261118-172641-0900d2d`'s tt point exactly: swing 0.470169 V, vcm
 3.064914 V) as one 200-sample `klt sim` Monte Carlo request per process
 corner, plus a 200-sample **negative-control campaign** per corner — the
-same seeded defect `run_mc.py` uses (`par_tail_val=1e-4`, an artificially
-tiny Pelgrom area term on the tail mirror through gf180mcu's own unmodified
-mismatch mechanism), drawn from an independent seed offset — plus one
+seeded defect those records' control point used (`par_tail_val=1e-4`, an
+artificially tiny Pelgrom area term on the tail mirror through gf180mcu's
+own unmodified mismatch mechanism), drawn from an independent seed offset — plus one
 five-corner mismatch-off reference. `derive` then runs `klt yield-samples`
 and `klt yield` per corner and refuses any report that would not grade.
 
@@ -489,8 +490,8 @@ Each nominal draw is 200/200 inside its limits (Clopper-Pearson lower bound
 call is `sf` `vcm_dc`, control [89.8 %, 96.9 %]. The campaign is per corner,
 not pooled, so item 6's claim is combined with the deterministic corner
 matrix of item 5 rather than instead of it; temperature and supply are held
-at nominal for the reason `run_mc.py`'s records state (the full PVT × rate
-matrix is `cml-driver-eye`'s deterministic evidence). Disclosed limits: no
+at nominal for the reason the Markdown mismatch records state (the full
+PVT × rate matrix is `cml-driver-eye`'s deterministic evidence). Disclosed limits: no
 `target_yield` is declared, because the ratified spec states none — so the
 reports read `reported`, and nothing in them could fail on yield. That is
 also why the item stays `partial_coverage` under the pinned 0.10.0 grader:
@@ -504,6 +505,39 @@ is the PDK's own Pelgrom injection on the four driver devices, which says
 nothing about the pad ring. `sim/tests/test_run_yield.py` fails the build
 when a cited report stops grading, its pinned samples document moves, or
 the campaign no longer regenerates from its driver.
+
+**What a `klt yield` report does not carry.** `run_yield.py` is this
+campaign's only driver. `run_mc.py`, which wrote records
+`20260815-044555-9e8a33a` and `20261118-172641-0900d2d`, is retired (#865),
+so no new Markdown mismatch record is minted. To re-run one, check out the
+commit that added it (`7ca6af3d` and `011a9364`), not the commit it names:
+both ran from a dirty tree, and `9e8a33a` predates the driver. Against
+those records, a `klt yield` report states its limits, the observed
+`distribution.min` / `max`, the first seed and the draw count, and leaves
+out the rest:
+
+- **A verdict on the observed extremes.** Its `status` is `reported`, not a
+  pass or fail over min/max. The grade is the source `klt sim` report's
+  (`mc_<corner>.json`: `status`, `passed` / `failed`, each measurement's
+  `worst_case`), and `derive` and `sim/tests/test_run_yield.py` re-apply it
+  to `distribution.min` / `max`.
+- **Engine and model-staging provenance.** No ngspice version or build and
+  no `models_staged`. Both are in the source `klt sim` reports
+  (`environment.engine_version`, `engine_build`,
+  `environment.remote.worker_environment.pdk.models_staged`), with the fleet
+  job id (`environment.remote.job_id`), the body, DUT and fragment digests
+  (`environment.netlist_closure`) and the PDK version (`provenance.pdk`).
+  The samples document pins each source report by content hash.
+- **Commit, author and time.** The campaign id carries the short commit at
+  `write` time and the source reports carry the fleet's timestamps; no
+  branch, dirty flag or author is recorded anywhere.
+- **Raw per-sample logs.** The requests set `keep_artifacts: false`, so
+  there is no artifact-store manifest, and no `netlist-snapshots/` copy of
+  the fragment.
+
+The mismatch-off reference (`nominal.json`) is committed, but no `klt yield`
+report derives from it. A yield report's `stddev` is the sample standard
+deviation; the records state the population one.
 
 ## Why some genuinely-passed work grades unmet
 
