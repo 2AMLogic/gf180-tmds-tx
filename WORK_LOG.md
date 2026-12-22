@@ -15,6 +15,10 @@ selected.
 
 ### 2026-12-22
 
+- **PR #917**: docs: refresh roadmap tracker pointers for the analog campaigns
+- **PR #913**: perf(sim): store a run's logs with one klt artifact put call
+- **Issue #916** (closed): docs: docs/ROADMAP.md still lists #222 as unblocked on the gear method; it is blocked on #900
+- **Issue #908** (closed): Store a run's logs with one klt artifact put call instead of one per log
 - **PR #914**: docs: correct clamp-diode timestep abort and timeout evidence
 - **PR #909**: fix(sim): prefer ~/.ciel over ~/.volare and warn on shadowed PDKs
 - **PR #905**: feat(sim): diagnose the clamped-DUT eye abort as an ngspice diode charge step
