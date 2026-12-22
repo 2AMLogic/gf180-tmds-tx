@@ -15,6 +15,10 @@ selected.
 
 ### 2026-12-22
 
+- **PR #958**: docs: fix signoff guide's item-7 pex row and init-warning attribution
+- **PR #954**: fix: make the P&R driver's --skip-gds imply --no-record
+- **Issue #956** (closed): docs: signoff/README.md's item-7 analog row denies the committed extract-only klt pex report, and pins the init-unverified warning to the 0.9.0 runner
+- **Issue #946** (closed): A P&R run with --skip-gds still mints a record that claims a merged GDS and links a merge log that was never written
 - **PR #953**: docs: scope signoff guide's item 7 gap to the analog partition and correct item-5/6 producer versions
 - **PR #947**: fix: resume a reclaimed Spot point once before recording the batch leg
 - **Issue #949** (closed): docs: signoff/README.md still says T1 item 7 reads `no_evidence` on the digital partition
