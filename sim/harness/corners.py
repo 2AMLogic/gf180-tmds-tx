@@ -195,10 +195,9 @@ def format_corner_id(process: str, temp_c: float, vdd: float) -> str:
     The one rule for these three fields: every writer of a corner id over a
     numeric supply rail calls it, so the temperature and supply fields
     cannot drift between writers. ``process`` is the id's whole process
-    field, underscore-separated tokens included. ``PvtPoint.corner_id``
-    builds on it and appends the optional ``<rate>`` field; the Monte Carlo
-    mapper (``sim/cml-driver-mismatch/run_mc.py``) calls it directly with
-    the sample label already inside ``process`` (``tt_mc001``).
+    field, underscore-separated tokens included (a Monte Carlo sample label
+    rides there: ``tt_mc001``). ``PvtPoint.corner_id`` builds on it and
+    appends the optional ``<rate>`` field.
     """
     return f"{process}_{temp_c:g}c_{vdd:.2f}v"
 

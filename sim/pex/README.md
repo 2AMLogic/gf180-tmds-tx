@@ -13,8 +13,9 @@ multi-corner fleet run (issue #371, the same split #312 made for #222):
    below (the leg `klt pex` swaps) and the `--reference-netlist` of the
    committed extract-only report
    (`layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`).
-2. **`requests/`** — committed `klt sim` request JSONs (one per bench ×
-   supply × rate) plus their SPICE bodies under `requests/bodies/`, all
+2. **`requests/`** — committed `klt sim` request JSONs (one per bench, or
+   one per rate for a bench whose transient window differs by rate: three
+   in all) plus their SPICE bodies under `requests/bodies/`, all
    **generated** by `gen_requests.py` from the existing bench definitions —
    never hand-edited:
 
@@ -23,14 +24,35 @@ multi-corner fleet run (issue #371, the same split #312 made for #222):
    python3 sim/pex/gen_requests.py --check  # offline freshness check (npm run lint)
    ```
 
-Each request runs the full mandated PVT matrix *inside* the request (5 process
-corners × 3 temperatures = 15 units; supply ±10 % and the two rates are baked
-into the body as `.param`s, one request per point, because the benches' PWL
-stimuli expand `{tbit_s}`-style expressions at deck-parse time). Each body
-carries exactly one `.include` (the schematic DUT — `klt pex`'s swap point),
-the shared six-pin `cml_driver` wrapper wiring the assembly positionally in
-its declared seven-pin order, and the bench's netlist fragment inlined
-verbatim. The request sets `models.pdk`/`models.lib`/`models.param_file`,
+Each request runs its bench's mandated PVT matrix *inside* the request, over
+one body: 5 process corners × 3 temperatures × a zipped (supply, rate)
+`corners.params` axis — supply ±10 % outer, rate inner, the harness's grid
+order. The body declares `vdd_val` and `rate_val` once, at the nominal supply
+and the first swept rate, and `klt sim` overrides both per unit with
+`alterparam` + `reset`. The `reset` re-parses the deck, so the benches' PWL
+stimuli, written in `{tbit_s}`-style expressions, are re-timed with the rate
+(the item 5 envelopes sweep the same axis over one body, and their `ui_ref`
+follows the rate on every corner).
+
+| Request | Sweeps | Units |
+|---|---|---|
+| `cml-driver-eye.json` | 3 supplies × 2 rates | 90 |
+| `cml-driver-eye-mask_742.5mbps.json` | 3 supplies at 742.5 Mbps (205 ns window) | 45 |
+| `cml-driver-eye-mask_270mbps.json` | 3 supplies at 270 Mbps (560 ns window) | 45 |
+
+The mask bench has one request per rate because a request carries one
+analysis and its transient window differs by rate. A unit's corner id carries
+its point as a suffix, e.g. `tt/novdd/27C/params:rate_val=270,vdd_val=3.63`.
+Until issue #838 the same 180 units were 12 requests and 12 bodies, one per
+(supply, rate) point, on the mistaken ground that an `alterparam` could not
+re-time the stimuli. One point can no longer be re-submitted as its own
+file: `klt sim` splits a request into batch jobs of at most 11 units, and
+`--resume` resubmits only the jobs that did not finish.
+
+Each body carries exactly one `.include` (the schematic DUT — `klt pex`'s
+swap point), the shared six-pin `cml_driver` wrapper wiring the assembly
+positionally in its declared seven-pin order, and the bench's netlist
+fragment inlined verbatim. The request sets `models.pdk`/`models.lib`/`models.param_file`,
 `options.ngspice_init` (`set wnflag=1` — the PDK's models bin on per-finger
 width; without it the batch fleet's ngspice dies with "could not find a valid
 modelname" — and `set num_threads=1`), and `batch.capacity_wait_s` per the
@@ -102,8 +124,12 @@ committed extract-only report's netlist.
 
 ## Validation (issue #371 step 4)
 
-- **All 12 requests pass `klt pex … --dry-run`** (structure, one-include
-  rule, pin-order preflight, unit/job split; run 2026-11-20, klt
+The first three entries were run on the per-point request set that issue
+#838 replaced; the named request files no longer exist. The last entry is
+the swept set's own.
+
+- **All 12 per-point requests passed `klt pex … --dry-run`** (structure,
+  one-include rule, pin-order preflight, unit/job split; run 2026-11-20, klt
   `0.9.3.dev2575+g6bd18bbc8637`).
 - **One single-unit schematic-leg `klt sim` run executed** at the named
   validation point `tt / 27 °C / 3.30 V / 742.5 Mbps`
@@ -124,23 +150,50 @@ committed extract-only report's netlist.
   ceiling, `itail_dc` (its expression divides by a hard-coded 50 Ω) above
   12 mA, and at 2 pF `trise_ui_c2`/`tfall_ui_c2` above 0.2 UI and `lvspan_c2`
   above 1 mV — out of 101 measurements: a completed limit failure, not a
-  run error. All 12 regenerated requests pass `klt sim --dry-run` and
-  `klt pex --dry-run` (180 units per leg). The two-leg `klt pex` run is
-  #230's.
+  run error. All 12 regenerated requests passed `klt sim --dry-run` and
+  `klt pex --dry-run` (180 units per leg).
+- **The swept set (issue #838)**, run 2026-12-22 with klt
+  `0.10.11.dev396+gade847473ac6`:
+  - `klt pex … --dry-run` on the three requests, with the flags of the
+    command below: `status: valid`, no warnings, 90 + 45 + 45 units with
+    180 distinct corner ids, split into 9 + 5 + 5 batch jobs, published
+    runner check `match`. A dry run does not extract.
+  - One off-nominal point per request, `tt / 27 °C`, single unit on
+    `backend: local` (ngspice 47, gf180mcuD from open_pdks `f6eeac7d`): the
+    per-point body of the parent commit against the swept request narrowed
+    to that one unit. Every measurement value and status is identical.
+
+    | Request | Point | Per-point body | Swept request | Identical |
+    |---|---|---|---|---|
+    | `cml-driver-eye` | 3.63 V, 270 Mbps | pass | pass, `ui_ref` 3.7037 ns | 101 of 101 |
+    | `cml-driver-eye-mask_742.5mbps` | 3.63 V, 742.5 Mbps | pass | pass | 31 of 31 |
+    | `cml-driver-eye-mask_270mbps` | 3.63 V, 270 Mbps | pass | pass, `ui_ref` 3.7037 ns | 31 of 31 |
+
+    The swept values reach the deck: against the same body at its defaults
+    (3.3 V, 742.5 Mbps) the swept eye unit differs in 99 of 101
+    measurements and the swept mask unit in 30 of 31.
+  - Not run: a fleet job, the extracted leg, or any unit other than
+    `tt / 27 °C`. The mask bench's 2.97 V, 742.5 Mbps unit at `tt / 27 °C`
+    was killed at the 300 s unit timeout in both forms on this host, where
+    its 3.3 V and 3.63 V units finish in about a second. Both forms behave
+    the same, so it is not a difference between them; #900 tracks ngspice 47
+    aborts and timeouts on this assembly DUT.
+
+  The two-leg `klt pex` run is #230's.
 
 ## DR-0013 row coverage (this table is PEX-specific; #372 owns the canonical row-to-measure map and row-5 grading)
 
 | DR-0013 row | In these requests? | Measurements |
 |---|---|---|
-| 1 — single-ended swing | `cml-driver-eye_*` | `swing_c0/c1/c2/cmis`, `swing_avcclo/avcchi` |
-| 2 — common mode | `cml-driver-eye_*` | `vcm_c0/c1/c2`, `vcm_avcclo/avcchi` |
+| 1 — single-ended swing | `cml-driver-eye` | `swing_c0/c1/c2/cmis`, `swing_avcclo/avcchi` |
+| 2 — common mode | `cml-driver-eye` | `vcm_c0/c1/c2`, `vcm_avcclo/avcchi` |
 | 3 — total TMDS jitter | out of scope here | system-level (needs the PLL side); this block's contribution is row 4 |
-| 4 — this block's jitter contribution | `cml-driver-eye_*` | `dj_ui_c0/c1/c2/cmis` — raw `ui_ref`/`spa_*`/`spb_*` TRIG/TARG cards emitted first, then one `.meas … PARAM='…'` per load reading those named results (the fixture-verified dependency pattern) |
-| 5 — 10–90 % rise/fall | `cml-driver-eye_*` | `trise_c0…c2`, `tfall_c0…c2` — level-relative (#827): ordered `expr` results from the bench's `transitions` block (levels `lv_*`, thresholds `v10_*`/`v90_*`, crossings `t10_*`/`t90_*`), graded as `trise_ui_*`/`tfall_ui_*` = time / `ui_tr`. The fixed ±0.4 V interval on the same edges is carried as raw cards `trise_fix_*`/`tfall_fix_*` (grading: #372) |
+| 4 — this block's jitter contribution | `cml-driver-eye` | `dj_ui_c0/c1/c2/cmis` — raw `ui_ref`/`spa_*`/`spb_*` TRIG/TARG cards emitted first, then one `.meas … PARAM='…'` per load reading those named results (the fixture-verified dependency pattern) |
+| 5 — 10–90 % rise/fall | `cml-driver-eye` | `trise_c0…c2`, `tfall_c0…c2` — level-relative (#827): ordered `expr` results from the bench's `transitions` block (levels `lv_*`, thresholds `v10_*`/`v90_*`, crossings `t10_*`/`t90_*`), graded as `trise_ui_*`/`tfall_ui_*` = time / `ui_tr`. The fixed ±0.4 V interval on the same edges is carried as raw cards `trise_fix_*`/`tfall_fix_*` (grading: #372) |
 | 6 — passing-eye criterion | `cml-driver-eye-mask_*` | per load: 8 `height_<load>_<bin>` expressions, then `eyeh_max_<load>`, then `eyemask_margin_<load>` — ordered `expr` results resolved by name, dependencies preserved from the bench manifest |
 | 7 — output impedance / return loss | N/A by design | DR-0013 records the row N/A (current-mode open-drain); `ro_leg` is still carried by the eye requests as an informative measurement |
-| 8 — device voltage stress | `cml-driver-eye_*` | `vgs_sw_max`, `vgd_sw_max`, `vds_sw_max`, `vgs_tail_max`, `vds_tail_max`; the three tail-node probes rewritten through the wrapper (see above), all five resolve on both legs |
-| 9 — tail current | `cml-driver-eye_*` | `itail_dc`, `icell_dc`, `ioff_dc` |
+| 8 — device voltage stress | `cml-driver-eye` | `vgs_sw_max`, `vgd_sw_max`, `vds_sw_max`, `vgs_tail_max`, `vds_tail_max`; the three tail-node probes rewritten through the wrapper (see above), all five resolve on both legs |
+| 9 — tail current | `cml-driver-eye` | `itail_dc`, `icell_dc`, `ioff_dc` |
 | 10 — pad capacitance budget | out of scope here | the pad/C–V work (`sim/esd-*-cv`) owns it |
 | 11 — ESD HBM/CDM | out of scope here | DR-0015: accepted pre-silicon limitation |
 
@@ -155,7 +208,7 @@ coverage. The one tool-behaviour finding of this issue — the Linux-ngspice
 ```sh
 pex_dir=$(mktemp -d) &&
 klt pex layout/gds/gf180_tmds_pad_ring_assembly.gds \
-  sim/pex/requests/cml-driver-eye_*.json sim/pex/requests/cml-driver-eye-mask_*.json \
+  sim/pex/requests/cml-driver-eye.json sim/pex/requests/cml-driver-eye-mask_*.json \
   --deck gf180mcu --pdk gf180mcuD --top gf180_tmds_pad_ring_assembly \
   -o "$pex_dir/gf180_tmds_pad_ring_assembly.spice" \
   --pins IBIAS,INN,INP,OUTN,OUTP,VDD,VSS --wait-for-capacity 600

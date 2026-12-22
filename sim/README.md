@@ -425,8 +425,7 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   reported (not this host's). Otherwise the record format is unchanged, so
   `check_records.py` and `check_record_citations.py` apply as before.
 - **`--stage-models`** sets `options.stage_model_inputs: true` on every
-  request (per-point and Monte Carlo; `sim/cml-driver-mismatch/run_mc.py`
-  takes the same flag), so the submitter's `models.lib` and its full
+  per-point request, so the submitter's `models.lib` and its full
   `.include`/`.lib` closure ship with the job and the fleet executes this
   client's own models. By default the worker uses the fleet image's PDK. A
   batch record notes what the *worker* reported (`environment.models_staged`,

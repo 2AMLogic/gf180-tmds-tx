@@ -347,8 +347,9 @@ def build_mc_request(
     """A ``klt sim`` request for a Monte Carlo (or, with ``n=None``, a plain
     multi-corner deterministic) run of an already-written circuit body.
 
-    The one request builder for all ``klt sim`` request callers: ``run_mc.py``
-    and ``sim/pex/gen_requests.py`` call it directly, ``build_request`` calls
+    The one request builder for all ``klt sim`` request callers: the yield
+    campaign (``sim/cml-driver-mismatch/run_yield.py``) and
+    ``sim/pex/gen_requests.py`` call it directly, ``build_request`` calls
     it for one PVT point, and the whole-grid envelope writer
     (``klt_envelope.build_request``) calls it for a bench's resolved grid,
     so a change to the engine, common options, process-corner serialization
@@ -570,11 +571,9 @@ def engine_version_from_report(report: dict) -> str:
 def job_id_from_report(report: dict) -> str:
     """The fleet job id one ``klt sim`` report's worker receipt names:
     ``environment.remote.job_id``, or ``""`` when the report has no
-    environment, no (or a null) ``remote`` receipt, or no (or a null) id. The
-    one reader behind both fleet paths, so a receipt layout change is one
-    edit: batch PVT (:func:`_parse_report`, where an empty id is a point
-    error) and the Monte Carlo runner (``run_mc.run_all``, which keeps the
-    staging row and leaves the empty id out of its summary)."""
+    environment, no (or a null) ``remote`` receipt, or no (or a null) id.
+    The one reader of the receipt's layout; batch PVT (:func:`_parse_report`)
+    makes an empty id a point error."""
     remote = (report.get("environment") or {}).get("remote") or {}
     return str(remote.get("job_id") or "")
 
@@ -703,25 +702,23 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
 
 
 def _exec_klt(
-    request_path: Path, out_dir: Path, *, backend: str = "batch", klt: str | None = None
+    request_path: Path, out_dir: Path, *, klt: str | None = None
 ) -> tuple[subprocess.CompletedProcess, str]:
-    """Run one ``klt sim`` request file; return ``(proc, transcript)``.
+    """Submit one ``klt sim`` request file to the batch fleet; return
+    ``(proc, transcript)``.
 
-    The one place the ``klt sim`` command line lives for both submit paths
-    (``run_point`` per PVT point, ``submit_request`` for the Monte Carlo
-    bench), so every batch submit carries the host-mandated
-    ``--wait-for-capacity`` and both render the same ``$ cmd`` / ``exit=`` /
-    ``--- stdout ---`` / ``--- stderr ---`` transcript. ``local`` is for a
-    single-unit run only and has no fleet capacity to wait for.
-    ``FileNotFoundError`` (no ``klt`` on PATH) propagates; parsing
-    ``proc.stdout`` is left to the caller, which maps a missing klt and a run
-    that printed no JSON to its own failure contract.
+    The one place the ``klt sim`` command line lives, so every submit
+    carries the host-mandated ``--wait-for-capacity`` and renders the same
+    ``$ cmd`` / ``exit=`` / ``--- stdout ---`` / ``--- stderr ---``
+    transcript. ``FileNotFoundError`` (no ``klt`` on PATH) propagates;
+    parsing ``proc.stdout`` is left to the caller, which maps a missing klt
+    and a run that printed no JSON to its own failure contract.
     """
     klt = klt or KLT
-    cmd = [klt, "sim", str(request_path), "--backend", backend]
-    if backend == "batch":
-        cmd += ["--wait-for-capacity", str(CAPACITY_WAIT_S)]
-    cmd += ["--format", "json", "-o", str(out_dir)]
+    cmd = [
+        klt, "sim", str(request_path), "--backend", "batch",
+        "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json", "-o", str(out_dir),
+    ]
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     transcript = (
         f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n"
@@ -898,37 +895,12 @@ def run_point(
     return result
 
 
-def submit_request(
-    request_path: Path, out_dir: Path, *, backend: str = "batch", klt: str | None = None
-) -> tuple[dict, str]:
-    """Run one prepared ``klt sim`` request file and return ``(report, transcript)``.
-
-    The single submit path for requests this module did not build point-by-point
-    (the Monte Carlo bench). ``backend`` ``batch`` always passes
-    ``--wait-for-capacity``; ``local`` is for a single-unit run only. Raises
-    ``BatchError`` when klt is missing or prints no JSON report -- a failed
-    submit is never papered over with a local grid.
-    """
-    klt = klt or KLT
-    try:
-        proc, transcript = _exec_klt(request_path, out_dir, backend=backend, klt=klt)
-    except FileNotFoundError as exc:
-        raise BatchError(f"{klt!r} not found on PATH; no local fallback") from exc
-    try:
-        report = json.loads(proc.stdout)
-    except ValueError as exc:
-        raise BatchError(_no_json_message(proc)) from exc
-    return report, transcript
-
-
 def corner_values(corner: dict) -> dict[str, float]:
     """Numeric measurement values of one ``klt sim`` report corner entry.
 
     The one numeric decoder: a measurement whose ``value`` is null, a
     boolean or absent is not a value. :func:`corner_coverage` builds on it
-    for the two PVT corner readers, and a caller that grades its own keys
-    -- the Monte Carlo report reader, ``run_mc._samples_from_report`` --
-    calls it directly.
+    for the two PVT corner readers.
     """
     out: dict[str, float] = {}
     for m in corner.get("measurements") or []:

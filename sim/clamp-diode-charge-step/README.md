@@ -7,9 +7,10 @@ and it writes nothing under `sim/*/records/`.
 ## The finding
 
 `sim/cml-driver-eye` against the assembly DUT with its VDD-side clamps
-(`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice`, issue #210) ends
-`timestep too small` at the first switching edge. The cause is a defect in
-ngspice-47's diode model, not the integration method:
+(`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice`, issue #210) reports
+`timestep too small` at the first switching edge in the nominal 742.5 Mbps
+run at the bench's specified tolerances. The cause is a defect in
+ngspice-47's diode model.
 
 - Above the sidewall junction's forward-bias boundary `fcs * php`, the model
   adds the **bottom** junction's constant `F1` to the **sidewall** depletion
@@ -17,10 +18,9 @@ ngspice-47's diode model, not the integration method:
   `deplchargeSW = czeroSW*here->DIOtF1 + ...`). The clamp models' sidewall
   and bottom parameters differ, so the stored charge steps at that bias by
   about 1.5e-16 C per diode while the capacitance stays continuous.
-- A transient in which a clamp passes that bias must move a finite charge at
-  one junction voltage. Newton flips between the two sides, every retry
-  shortens the step, and the run stops at `delmin`. No integration method,
-  tolerance or linear solver changes that.
+- At the charge step, Newton iteration can alternate between the two sides
+  of the boundary until the timestep reaches `delmin`. Raising `abstol`
+  let the nominal run pass the first edge, but it aborted later.
 - The eye bench reaches the boundary because it holds the DUT's VDD ring at
   the core rail (`vdd_val`) and its pads at the receiver's termination rail
   (3.3 V, and 3.63 V on the `avcc` +10 % copy). A pad above the ring
@@ -145,12 +145,15 @@ sha256 `96bf3045...`), one `ngspice` at a time. None is a record.
 2. **One diode is enough.** A single `diode_pd2nw_06v0`, its bias ramped
    from 0.35 V to 0.15 V over 2 ns by an ideal source (1 ps maximum step),
    reaches 0.24997 V and is still there when a 60 s limit ends the run.
-3. **No solver setting moves it.** The same point aborts at 12.179 ns on
-   the fleet with `method=gear` (#900), and stalls at 12.1790 ns here with
-   the KLU solver, with `itl4=100` and with `trtol=1`. `abstol=1e-7` let a
-   run shortened to 13.5 ns pass the first edge. Whether it would carry a
-   full run was not tried: it loosens the bench's own tolerance and leaves
-   the cause in place.
+3. **A looser `abstol` moves the abort past the first edge.** At
+   `tt_27c_3.30v_742p5mbps`, the fleet run with `method=gear` aborted at
+   12.179 ns (#900). Separate local probes with the KLU solver, `itl4=100`
+   and `trtol=1` each stalled at 12.1790 ns. With `abstol=1e-7`, a run
+   shortened to 13.5 ns passed the first edge. In one local run of the
+   intact 61 ns deck on stock ngspice-47, the reviewer changed only
+   `abstol` from `1e-9` to `1e-7`. The run passed the 12.179 ns edge and
+   stopped at 20.3554 ns with `Timestep too small`.
+   [Approval comment on PR #905](https://github.com/2AMLogic/gf180-tmds-tx/pull/905#issuecomment-7958014311)
 4. **Where no clamp reaches the boundary, the stock engine completes.**
    `tt_27c_3.63v_742p5mbps` puts no pad above the ring. It completes on the
    stock engine under the default rule: 101 of 101 measurements, 44 s.

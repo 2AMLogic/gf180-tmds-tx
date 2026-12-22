@@ -15,6 +15,17 @@ selected.
 
 ### 2026-12-22
 
+- **PR #917**: docs: refresh roadmap tracker pointers for the analog campaigns
+- **PR #913**: perf(sim): store a run's logs with one klt artifact put call
+- **Issue #916** (closed): docs: docs/ROADMAP.md still lists #222 as unblocked on the gear method; it is blocked on #900
+- **Issue #908** (closed): Store a run's logs with one klt artifact put call instead of one per log
+- **PR #914**: docs: correct clamp-diode timestep abort and timeout evidence
+- **PR #909**: fix(sim): prefer ~/.ciel over ~/.volare and warn on shadowed PDKs
+- **PR #905**: feat(sim): diagnose the clamped-DUT eye abort as an ngspice diode charge step
+- **PR #903**: fix(sim): resubmit capacity-refused batch points, stop a refused leg
+- **Issue #911** (closed): clamp-diode-charge-step docs: "no tolerance moves the abort" and "seven aborts" overstate the evidence (follow-on from PR #905)
+- **Issue #906** (closed): sim harness and klt resolve different open_pdks revisions of gf180mcuD on a worker that has both ~/.volare and ~/.ciel
+- **Issue #899** (closed): Per-point batch grids lose points to fleet capacity refusals and cannot finish a leg on a busy fleet
 - **PR #898**: feat(sim): re-record pad-clamp grid with 3.135 V sink and both legs
 - **Issue #894** (closed): Re-record the sink-powered pad-clamp grid on the current extraction and add a 3.135 V sink point
 - **PR #891**: chore(loom): resync installed Loom to v0.20.165

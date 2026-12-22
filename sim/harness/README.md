@@ -163,17 +163,23 @@ python3 sim/run_corners.py smoke-cml-pair --corners tt --temps 27 \
 
 ## Monte Carlo requests (`batch.build_mc_request`)
 
-The PVT grid above is deterministic. A statistical (Monte Carlo) bench -- today
-only `sim/cml-driver-mismatch/run_mc.py` -- does not run its own ngspice pool:
-it builds `klt sim` requests with `monte_carlo` through
-`batch.build_mc_request` and submits them through `batch.submit_request`, the
-same boundary (and the same `--wait-for-capacity 600`, no local fallback) as
-the PVT benches. Pin the per-sample seeds with `seed_mode: sequential`
-(sample `j` runs `.options seed=` `seed + j`) so a `base + draw_index`
-campaign is reproducible; a single-unit run (one corner, `n=1`) may use
-`backend="local"`. Statistics from the fleet are not bit-identical to an
-older locally-run record, so a migrated run mints a new record that states
-its seeding.
+The PVT grid above is deterministic. A statistical (Monte Carlo) campaign --
+today only `sim/cml-driver-mismatch/run_yield.py`, described below -- does
+not run its own ngspice pool: it builds `klt sim` requests with `monte_carlo`
+through `batch.build_mc_request` and commits them, and each one is run on the
+batch fleet with `klt sim --backend batch --wait-for-capacity 600` (no local
+fallback), its report landing beside the request. Pin the per-sample seeds
+with `seed_mode: sequential` (sample `j` runs `.options seed=` `seed + j`) so
+a `base + draw_index` campaign is reproducible; a single-unit run (one
+corner, `n=1`) may use `backend="local"`. Statistics from the fleet are not
+bit-identical to an older locally-run record, so compare distributions, not
+individual samples.
+
+The earlier driver, `sim/cml-driver-mismatch/run_mc.py`, submitted such
+requests itself and minted a Markdown record per run. It was retired in
+issue #865. Its two records under `sim/cml-driver-mismatch/records/` stay
+as they are; `signoff/README.md` (item 6) says where the driver is in git
+history and what the `klt yield` reports do not carry.
 
 ## `klt sim` envelopes and `klt yield` reports (`klt_envelope.py`)
 
@@ -206,8 +212,8 @@ minting a record:
   parameter's deck default in `params`. The envelope writer includes every
   combination at every PVT and rate. Verification requires complete PVT
   coverage for each combination. Ordinary corner runs use the defaults.
-- `python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses
-  `run_mc.py`'s deck as a sized Monte Carlo campaign (a nominal and a
+- `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
+  deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
   reference); `derive <ID>` runs `klt yield-samples` and `klt yield` per
   corner and refuses a report that would not grade.
@@ -231,9 +237,8 @@ model inputs"): the submitter's `models.lib` and its full `.include`/`.lib`
 closure ship with the job, so the fleet executes the client's own models.
 
 `run_corners.py --backend batch --stage-models` sets it on every per-point
-request; `sim/cml-driver-mismatch/run_mc.py --stage-models` sets it on the
-fleet Monte Carlo and reference requests (a local single-unit request never
-stages — it already runs this host's own models). Default off: without the
+request (`build_mc_request` never sets it on a local single-unit request,
+which already runs this host's own models). Default off: without the
 flag the built requests and the `--dry-run` output are unchanged, and both
 `build_request` and `build_mc_request` omit the option entirely.
 
@@ -358,14 +363,18 @@ testbench includes. That final card takes precedence even when an included
 netlist sets a different method. A batch dry run reports the selection on
 stderr because the request JSON references the body that carries it.
 
-The flag was added for issue #796: `cml-driver-eye` against the post-clamp
-assembly DUT aborts under the default rule (`timestep too small` at the
-first switching edge). Gear does not cure that. Seven fleet probes with the
-flag aborted the same way, and the job #796 cited as a gear pass ran the
-default rule on a DUT with its VDD-side clamps removed (issue #900). The
-cause is a charge discontinuity in ngspice-47's diode model, which no
-integration method steps over; `sim/clamp-diode-charge-step/README.md` has
-the diagnosis and the remedy. The flag stays as a general selection for a
+The flag was added for issue #796. At the bench's specified tolerances,
+`cml-driver-eye` on the post-clamp assembly DUT aborted at the first
+switching edge under the default trapezoidal rule. Of seven fleet probes
+with `method=gear`, six aborted with `timestep too small` and one timed out
+at 300 s (`klt-sim-aca4fc840394`). The job #796 cited as a Gear pass used
+the default rule on a DUT with its VDD-side clamps removed.
+[#900 job table and staged inputs](https://github.com/2AMLogic/gf180-tmds-tx/issues/900)
+
+The timestep aborts trace to a charge discontinuity in ngspice-47's diode
+model. [Diagnosis and remedy](../clamp-diode-charge-step/README.md)
+
+The flag remains available to select the same integration method for a
 matched pair of runs.
 
 Two selections are refused at manifest load, before any point runs (exit 3):
@@ -569,15 +578,16 @@ records differential swing, common-mode level, and 10-90 % rise/fall time.
 ## Stored evidence
 
 `run_corners.py` does not commit raw logs. It writes them to the git-ignored
-`sim/.work/.stage/<experiment>/<record-id>/`, stores each with
-`klt artifact put` (`sim/harness/evidence_store.py`), and commits only
+`sim/.work/.stage/<experiment>/<record-id>/`, stores them with one
+`klt artifact put` call (`sim/harness/evidence_store.py`), and commits only
 `manifests/artifacts/<experiment>-<record-id>.manifest.json` plus the record,
 whose **Links** cite the manifest and whose "Stored evidence" table lists name,
 size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
-or a `klt` lacking `artifact put`, it exits 3 before simulating; a broker
-failure after the grid exits 3 with the staged bytes kept and no manifest or
-record written. `--no-write` debugging runs touch neither the store nor the
-evidence tree. Layout and rules: `manifests/artifacts/README.md`.
+or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
+before simulating; a broker failure after the grid exits 3 with the staged
+bytes kept and no manifest or record written. `--no-write` debugging runs
+touch neither the store nor the evidence tree. Layout and rules:
+`manifests/artifacts/README.md`.
 
 ## Spot campaigns (`sim/run_spot_campaign.py`)
 

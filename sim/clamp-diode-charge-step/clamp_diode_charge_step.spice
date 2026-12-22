@@ -13,10 +13,9 @@
 * tolerance involved. Both are functions of the JUNCTION voltage (@d1[vd]),
 * which sits below the forced bias by the drop in the model's series
 * resistance once the diode conducts, so that is the abscissa the script
-* uses. A charge that is a function of it must move by capacitance x step
-* between neighbouring points; where it moves by more, the model's charge is
-* discontinuous and no transient can cross that bias with the junction
-* voltage as a continuous unknown.
+* uses. For continuous charge, capacitance x junction-voltage step
+* approximates the charge change between neighbouring points. A jump in
+* charge at the boundary can stall a transient there.
 
 .include "@@DESIGN_INCLUDE@@"
 @@LIB_LINES@@

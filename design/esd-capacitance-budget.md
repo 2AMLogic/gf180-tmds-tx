@@ -1247,7 +1247,9 @@ intact DUT aborted or timed out.
 The cause is in the simulator. ngspice-47's diode model steps the stored
 charge at the sidewall junction's forward-bias boundary (0.25 V at 27 °C for
 `diode_pd2nw_06v0`), and a VDD-side clamp whose pad sits above the ring
-crosses that boundary on every bit. No integration method steps over it.
+crosses that boundary on every bit. At the eye bench's specified tolerances,
+both the default trapezoidal rule and gear produced timestep aborts at the
+first switching edge on the intact DUT.
 `sim/clamp-diode-charge-step/README.md` has the measurement and the evidence
 chain. The ringing hypothesis about the ideal `vvdd_rail` source is
 withdrawn: with the model defect fixed, the intact DUT completes under the
