@@ -118,9 +118,11 @@ jobs:
         # library (a register-to-register floor violation, not an
         # elaboration problem), but the RTL must still elaborate cleanly --
         # the same smoke check the encoder job runs, applied to both cells
-        # `tmds_tx_chain.v` wraps.
+        # `tmds_tx_chain.v` wraps. The bench-only mux model
+        # (`final_mux_model.v`, DR-0022) is read too because the chain
+        # wrapper instantiates it.
         run: |
-          yosys -p "read_verilog rtl/tmds_encoder.v rtl/tmds_serializer.v rtl/tmds_tx_lane.v verification/tmds_serializer/tmds_tx_chain.v; hierarchy -check -top tmds_tx_chain; check"
+          yosys -p "read_verilog rtl/tmds_encoder.v rtl/tmds_serializer.v rtl/tmds_tx_lane.v verification/tmds_serializer/tmds_tx_chain.v verification/tmds_serializer/final_mux_model.v; hierarchy -check -top tmds_tx_chain; check"
 
       - name: Run verification bench (real DUT) and negative control (broken DUT)
         # runner.py asserts BOTH legs against tmds_tx_chain.v (the real

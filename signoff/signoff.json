@@ -702,13 +702,13 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:6bde1911cba16fde530363af19e2ce14ccec61acde0198f0254f119b5825c067",
+        "content_hash": "sha256:440496dc3374c819f4767bde7dd4f4b75edcaf4b79e264d471349743f09a8496",
         "input_verified": true,
         "exit_status": 0,
         "artifact_binding": {
           "t1_item": 1,
           "path": null,
-          "content_hash": "sha256:6bde1911cba16fde530363af19e2ce14ccec61acde0198f0254f119b5825c067",
+          "content_hash": "sha256:440496dc3374c819f4767bde7dd4f4b75edcaf4b79e264d471349743f09a8496",
           "input_verified": true,
           "members": [
             {
@@ -756,7 +756,7 @@
                 "path": "rtl/tmds_serializer.v",
                 "scope": "repo"
               },
-              "content_hash": "sha256:c02a76dbaec3a27089233eb2d933f112de37ec5a5d46e0bd0380adbb51c9324c",
+              "content_hash": "sha256:d5ab6c456d4bfcd46f6adb566fce1967b4bbd7f106be1812e8f6237466b80a70",
               "status": "verified"
             },
             {
@@ -764,7 +764,7 @@
                 "path": "rtl/tmds_tx_lane.v",
                 "scope": "repo"
               },
-              "content_hash": "sha256:4426d20899f0abeef40e0e7af3a15bd5745b5124acc7f202634305a253db0c6a",
+              "content_hash": "sha256:81ddd7878945a5ab8b50bad7fe3e58f2c9efe7a730add34f888c692684c75d0f",
               "status": "verified"
             },
             {
@@ -1504,7 +1504,7 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:982315ab82bc1c0d8fe1b9bfce4f807ffd43d42325a53c2823ee9e3abdbc9f28",
+        "content_hash": "sha256:dceb480e6c22cf5dad952a469ba6f4c2ca43e04ef2452e90c67c596acd3d7616",
         "input_verified": true,
         "exit_status": 0,
         "artifact_binding": {
@@ -1513,15 +1513,15 @@
             "path": "signoff/attest/item9-digital.json",
             "scope": "repo"
           },
-          "content_hash": "sha256:982315ab82bc1c0d8fe1b9bfce4f807ffd43d42325a53c2823ee9e3abdbc9f28",
+          "content_hash": "sha256:dceb480e6c22cf5dad952a469ba6f4c2ca43e04ef2452e90c67c596acd3d7616",
           "input_verified": true,
-          "summary": "T1 item 9 (Testbenches shipped): 25/25 attestation checks passed (klt signoff --attest)",
+          "summary": "T1 item 9 (Testbenches shipped): 27/27 attestation checks passed (klt signoff --attest)",
           "source": "signoff/attest/item9-digital.json",
           "attestation": {
             "producer": "klt signoff --attest",
             "inventory_schema_version": 1,
-            "check_count": 25,
-            "passed_count": 25,
+            "check_count": 27,
+            "passed_count": 27,
             "description": "Digital partition: the cocotb benches, their negative controls, and the shared three-leg runner skeleton (verification/_bench_runner.py) both benches delegate to. cold_start runs both verification/*/runner.py cold-start entry points (good DUT must pass, broken DUT must fail)."
           }
         }

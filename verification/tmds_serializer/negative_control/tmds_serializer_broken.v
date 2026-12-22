@@ -14,10 +14,13 @@
 // self-consistent -- every bit is still present, exactly once, in a
 // plausible order -- so only a check that pairs the stream against the
 // encoder's own bit indices can catch it. That is the check
-// `test_ser_word_pairs_are_lsb_first` exists for.
+// `test_ser_word_pairs_are_lsb_first` exists for, and the DR-0022 mux-model
+// tests catch it a second way: through the behavioural 2:1 mux, every
+// character's first bit arrives on a low half-period instead of a high one.
 //
-// Nothing else differs from rtl/tmds_serializer.v. Regenerate by applying
-// that one substitution to the real RTL if the source changes.
+// Nothing else differs from rtl/tmds_serializer.v: the phase of the two
+// registers (DR-0022) is the real RTL's. Regenerate by applying that one
+// substitution to the real RTL if the source changes.
 // -----------------------------------------------------------------------
 
 module tmds_serializer (
@@ -58,24 +61,38 @@ module tmds_serializer (
   // character or shifts right by two. Zeros are shifted in; they are never
   // observed, because the load happens every fifth cycle, exactly when the
   // fifth pair has been consumed.
+  //
+  // The output register is split across the two edges of `clk_half`
+  // (DR-0022). On the rising edge, with the shift, `ser_q1` takes the bit
+  // the multiplexer passes on the low half that follows. On the falling
+  // edge `ser_q0` takes the bit it passes on the high half that follows,
+  // so that bit is already settled when its half-period opens. Both read
+  // the pair `sh[1:0]` held over that period: `sh` does not move between
+  // the two edges.
   // -----------------------------------------------------------------
   reg [9:0] sh;
-  reg [1:0] ser_q;
+  reg ser_q1;
+  reg ser_q0;
 
   always @(posedge clk_half or posedge rst) begin
     if (rst) begin
       pix_d  <= 1'b0;
       pix_dd <= 1'b0;
       sh     <= 10'd0;
-      ser_q  <= 2'd0;
+      ser_q1 <= 1'b0;
     end else begin
       pix_d  <= clk_pix;
       pix_dd <= pix_d;
       sh     <= pix_edge ? tmds : {2'b00, sh[9:2]};
-      ser_q  <= {sh[0], sh[1]};  // NEGATIVE CONTROL: bit pair swapped
+      ser_q1 <= sh[1];
     end
   end
 
-  assign ser = ser_q;
+  always @(negedge clk_half or posedge rst) begin
+    if (rst) ser_q0 <= 1'b0;
+    else ser_q0 <= sh[0];
+  end
+
+  assign ser = {ser_q0, ser_q1};  // NEGATIVE CONTROL: bit pair swapped
 
 endmodule

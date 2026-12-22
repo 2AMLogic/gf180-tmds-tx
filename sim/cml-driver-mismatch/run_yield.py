@@ -164,7 +164,7 @@ def compose_body(*, sw_stat_mismatch: int, par_tail: float, dut_rel: str, fragme
     )
 
 
-def _request(pdk, body_name: str, corners, *, n, seed, sw_stat_mismatch) -> dict:
+def _request(pdk, body_name: str, corners, *, n, seed) -> dict:
     request = batch.build_mc_request(
         pdk, corners, body_name, measurements=MEASUREMENTS, temp_c=TEMP_C,
         n=n, seed=seed, backend="batch", ngspice_init=NGSPICE_INIT, timeout_s=TIMEOUT_S,
@@ -192,16 +192,16 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
         "nominal": compose_body(sw_stat_mismatch=0, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel),
     }
     requests = [
-        (f"mc_{corner.name}", "mc", [corner], n, _seed(k, control=False), 1)
+        (f"mc_{corner.name}", "mc", [corner], n, _seed(k, control=False))
         for k, corner in enumerate(PROCESS_CORNERS)
     ] + [
-        (f"negctl_{corner.name}", "negctl", [corner], n, _seed(k, control=True), 1)
+        (f"negctl_{corner.name}", "negctl", [corner], n, _seed(k, control=True))
         for k, corner in enumerate(PROCESS_CORNERS)
-    ] + [("nominal", "nominal", PROCESS_CORNERS, None, None, 0)]
+    ] + [("nominal", "nominal", PROCESS_CORNERS, None, None)]
     files = {f"{name}.body.spice": body for name, body in bodies.items()}
-    for name, body, corners, samples, seed, switch in requests:
+    for name, body, corners, samples, seed in requests:
         files[f"{name}.request.json"] = json.dumps(
-            _request(pdk, f"{body}.body.spice", corners, n=samples, seed=seed, sw_stat_mismatch=switch),
+            _request(pdk, f"{body}.body.spice", corners, n=samples, seed=seed),
             indent=2,
         ) + "\n"
     return files

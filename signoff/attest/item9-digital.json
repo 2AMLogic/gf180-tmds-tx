@@ -10,6 +10,7 @@
     "verification/tmds_encoder/runner.py",
     "verification/tmds_encoder/test_tmds_encoder.py",
     "verification/tmds_encoder/tmds_model.py",
+    "verification/tmds_serializer/final_mux_model.v",
     "verification/tmds_serializer/negative_control/tmds_serializer_broken.v",
     "verification/tmds_serializer/runner.py",
     "verification/tmds_serializer/serializer_model.py",

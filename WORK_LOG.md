@@ -13,8 +13,23 @@ selected.
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #854**: refactor: drop never-read parameters from the yield request writer and record lint
+- **Issue #830** (closed): Drop two never-read parameters from the yield request writer and the evidence record lint
+- **PR #882**: docs: refresh stale tracker pointers in the roadmap
+- **PR #864**: fix(rtl): stagger the serializer's two output bits by half a clock
+- **PR #881**: fix: limit record-citation inventory to flat evidence records
+- **Issue #836** (closed): docs: refresh the stale tracker references in docs/ROADMAP.md
+- **Issue #849** (closed): Stagger the serializer's two output bits by half a clock period for the final mux
+- **Issue #879** (closed): Limit characterization citation inventory to flat evidence records
+
 ### 2026-12-21
 
+- **PR #828**: fix: verify a batch receipt's process and temperature per point
+- **PR #875**: refactor: fold pex measurement translation into the graded helper
+- **Issue #819** (closed): Verify the reported process and temperature before labeling a batch PVT point
+- **Issue #871** (closed): Use one PEX measurement helper for node rewrites and limits
 - **PR #877**: docs: correct serializer and final-mux maturity in Chipalooza brief
 - **PR #876**: feat(sim): record the 180-point clock-duty grid and its controls
 - **PR #872**: refactor(lvs): drop the utility-cell pre-filter from gate-level LVS
@@ -590,9 +605,4 @@ selected.
 
 - **PR #258**: refactor: share gf180mcu layer table and _box across layout generators
 - **Issue #255** (closed): Consolidate duplicated gf180mcu layer table and _box helper across layout generators
-
-### 2026-10-22
-
-- **PR #252**: refactor: import shared pad-fold geometry from pad_pitch_fit_study
-- **Issue #242** (closed): Consolidate duplicated pad-fold geometry: gen_pad_ring_assembly.py vs pad_pitch_fit_study.py
 

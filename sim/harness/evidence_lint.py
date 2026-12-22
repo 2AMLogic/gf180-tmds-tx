@@ -729,7 +729,6 @@ def _log_names(records: dict, record_id: str) -> list:
 
 
 def check_record(
-    root: Path,
     experiment: Experiment,
     record_id: str,
     records: dict,
@@ -891,7 +890,7 @@ def check_experiments(root: Path, experiments: dict) -> list:
         records = _read_records(root, experiment)
         superseded_ids = _superseded_record_ids(records)
         for record_id in sorted(experiment.records):
-            problems += check_record(root, experiment, record_id, records, superseded_ids)
+            problems += check_record(experiment, record_id, records, superseded_ids)
         # Orphans: evidence with no record is evidence nobody can cite.
         for record_id in sorted(experiment.snapshots):
             if record_id not in experiment.records:

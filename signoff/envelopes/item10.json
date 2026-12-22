@@ -17,7 +17,7 @@
         "role": "hygiene",
         "path": ".github/workflows/ci.yml",
         "passed": true,
-        "content_hash": "sha256:5e48dd1b677094d064c5c6c966b62722b5bc2ca571e700d76daa052ae3c1e297"
+        "content_hash": "sha256:e90bbbc5817f5bb5a0b92b07806df9ed59e7edb47be5b72bfcffa7a39330d945"
       },
       {
         "check": "present",
@@ -38,7 +38,7 @@
         "role": "hygiene",
         "path": "spec/tmds-tx.md",
         "passed": true,
-        "content_hash": "sha256:027f4f97aa138f9ef83e33102ab32c372f792aef3068081d622b398bc10742a4"
+        "content_hash": "sha256:29eaf7c4fb66bb93a12fab09d6225ab4104c2f35410433b5daf1810c286d1b51"
       },
       {
         "check": "command",

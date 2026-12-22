@@ -36,7 +36,13 @@ DR-0014 10:1→2:1 reduction stage plus DR-0012 Decision 1's internal
 divide-by-two), elaborated together with `rtl/tmds_encoder.v` through
 `rtl/tmds_tx_lane.v` (DR-0018; all three `SEL_MODE` values) via
 `tmds_tx_chain.v` so the reduction is checked against the encoder's own real
-output rather than hand-written stimulus.
+output rather than hand-written stimulus. That wrapper also attaches one
+bench-only behavioural model to `ser`: `final_mux_model.v`, a 2:1
+multiplexer with a non-zero delay on `ser` and none on its clock, standing
+in for the custom final stage the serializer feeds. Through it the bench
+holds DR-0022's phase contract at both operating points — the wire bit may
+change only at a `clk_half` edge, and carries the encoder's characters LSB
+first — which a once-per-period read of `ser` cannot see.
 
 ## The three-leg verification plan
 
