@@ -2,7 +2,7 @@
 
     python3 -m unittest sim.tests.test_pex_gen_requests -v
 
-Pins ``sim/pex/gen_requests.py::_translate_measurements``'s emission
+Pins ``sim/pex/gen_requests.py::_graded_measurements``'s emission
 contract (issue #382): raw ``.meas`` cards first, ``PARAM`` cards after the
 raw cards they read, ``expr`` entries in dependency-respecting order, the
 ``xvhi.tail`` -> ``xvhi.xcore.tail`` wrapper-node rewrite holding for every
@@ -33,7 +33,11 @@ limits (issue #847): every request carries its source bench's per-point
 ``min``/``max`` as its measurements' ``limits`` -- the shared tagger's, so a
 post-layout swing outside the ratified window can no longer be reported as
 passing -- added to the node-rewritten translation and nothing else, with
-the grid-level and diagnostic measures left ungraded.
+the grid-level and diagnostic measures left ungraded. That combined helper
+is the generator's only measurement entry point (issue #871): the
+translation alone is the shared translator's, reached with the generator's
+own node rewrites wherever a test needs the ungraded entries to compare
+against.
 
 Also pins the translator's dependency handling (issue #591): the round-based
 ``expr`` emission order, an unknown reference and a dependency cycle refused
@@ -79,8 +83,11 @@ from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 
 def _tb(measure: dict[str, str]) -> SimpleNamespace:
-    """A minimal bench stand-in: the translator reads ``name`` + ``measure``."""
-    return SimpleNamespace(name="unit-bench", measure=measure)
+    """A minimal bench stand-in for the translation-shaped tests: the
+    translator reads ``name`` + ``measure``; ``checks`` is empty, so the
+    grading step the generator's combined helper applies on top tags no
+    ``limits`` and the entries stay the bare translation."""
+    return SimpleNamespace(name="unit-bench", measure=measure, checks={})
 
 
 RAW_UI = "TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 RISE=1"
@@ -105,7 +112,7 @@ class EmissionOrderTests(unittest.TestCase):
     """Raw cards, then PARAM cards, then dependency-ordered expr entries."""
 
     def test_forms_and_order(self):
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "ui_ref": RAW_UI,
             "trise_c0": RAW_TRISE,
             # PARAM form: every m_ dep is a raw card result (the shape of
@@ -150,7 +157,7 @@ class EmissionOrderTests(unittest.TestCase):
         # All three are admitted in one round, and a formula may reference
         # a name admitted earlier in the same round, so an order that
         # already works is emitted exactly as declared.
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "amplitude": "vecmax(v(outp))",
             "height": "m_amplitude*2",
             "vcm": "vecmin(v(outp))",
@@ -165,7 +172,7 @@ class EmissionOrderTests(unittest.TestCase):
         # declared order: swing and vcm are admitted together, and margin
         # -- which missed that round -- follows both, although vcm is
         # declared after it.
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "margin": "m_swing*0.3",
             "swing": "vecmax(v(outp))",
             "vcm": "vecmin(v(outp))",
@@ -178,7 +185,7 @@ class EmissionOrderTests(unittest.TestCase):
         # A chain declared back to front: each round admits only the next
         # input, so a deferred formula is re-visited on every round until
         # its inputs are emitted.
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "margin": "m_height*0.3",
             "height": "m_amplitude*2",
             "amplitude": "vecmax(v(outp))",
@@ -202,7 +209,7 @@ class EmissionOrderTests(unittest.TestCase):
             "height_c0_0": "vecmin(v(vd_c0))",
             "height_c0_1": "vecmax(v(vd_c0))",
         }
-        entries = gen._translate_measurements(_tb(measures))
+        entries = gen._graded_measurements(_tb(measures))
         self.assertEqual(
             sorted(entry["name"] for entry in entries), sorted(measures)
         )
@@ -214,7 +221,7 @@ class NodeRewriteTests(unittest.TestCase):
     too, not just expr entries."""
 
     def test_rewrite_applied_to_expr_and_param_entries(self):
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "ui_ref": RAW_UI,
             "vds_tail_max": "vecmax(v(xvhi.tail)*v(win))",  # expr form
             "scaled": "m_ui_ref*v(xvhi.tail)",               # PARAM form
@@ -240,7 +247,7 @@ class NodeRewriteTests(unittest.TestCase):
         # here instead of emitting a card that dies on an unknown node at
         # run time.
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "tail_rise": (
                     "TRIG v(xvhi.tail) VAL=0 FALL=1"
@@ -253,7 +260,7 @@ class NodeRewriteTests(unittest.TestCase):
     def test_uppercase_node_spelling_rewritten_in_expr_and_param(self):
         # SPICE node names are case-insensitive: the hidden node spelled
         # in uppercase is the same node and must be rewritten too.
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "ui_ref": RAW_UI,
             "vds_tail_max": "vecmax(v(XVHI.TAIL)*v(win))",  # expr form
             "scaled": "m_ui_ref*v(XVHI.TAIL)",               # PARAM form
@@ -270,7 +277,7 @@ class NodeRewriteTests(unittest.TestCase):
 
     def test_uppercase_raw_card_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "tail_rise": (
                     "TRIG v(XVHI.TAIL) VAL=0.5 RISE=1"
                     " TARG v(XVHI.TAIL) VAL=0.5 FALL=1"
@@ -282,7 +289,7 @@ class NodeRewriteTests(unittest.TestCase):
         # xxvhi.tail is a different instance's node: a verbatim raw card
         # probing it is preserved, and an expr probing it is not rewritten.
         raw = "TRIG v(xxvhi.tail) VAL=0.5 RISE=1 TARG v(xxvhi.tail) VAL=0.5 FALL=1"
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "tail_w": raw,
             "other": "vecmax(v(xxvhi.tail)) + vecmax(v(xvhi.tail))",
         }))
@@ -302,7 +309,7 @@ class MixedDependencyRejectionTests(unittest.TestCase):
 
     def test_raw_and_expr_deps_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "height_c0_0": "vecmin(v(vd_c0))",
                 "bad": "m_ui_ref*m_height_c0_0",
@@ -316,7 +323,7 @@ class MixedDependencyRejectionTests(unittest.TestCase):
         # trise_ui_c0 lands in PARAM form; an expr reading BOTH it and an
         # expr result is the same unreadable-vector failure.
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "trise_c0": RAW_TRISE,
                 "trise_ui_c0": "m_trise_c0/m_ui_ref",  # -> PARAM form
@@ -334,7 +341,7 @@ class MixedDependencyRejectionTests(unittest.TestCase):
         # vector. An expr left in expr form must have all its deps among
         # expr-form names.
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "trise_c0": RAW_TRISE,
                 "trise_ui_c0": "m_trise_c0/m_ui_ref",  # -> PARAM form
@@ -352,7 +359,7 @@ class DependencyRejectionTests(unittest.TestCase):
 
     def test_unknown_reference_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "trise_ui_c0": "m_trise_c0/m_ui_ref",  # trise_c0 never declared
             }))
@@ -361,7 +368,7 @@ class DependencyRejectionTests(unittest.TestCase):
 
     def test_dependency_cycle_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "a": "m_b*2",
                 "b": "m_a + 1",
             }))
@@ -371,14 +378,14 @@ class DependencyRejectionTests(unittest.TestCase):
 
     def test_self_reference_rejected_as_a_cycle(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({"a": "m_a*2"}))
+            gen._graded_measurements(_tb({"a": "m_a*2"}))
         self.assertIn(
             "cyclic measurement dependencies among ['a']", str(ctx.exception)
         )
 
     def test_cycle_found_after_an_admitted_round_names_only_the_deferred(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "z": "m_y*2",
                 "amplitude": "vecmax(v(outp))",
                 "y": "m_z + m_amplitude",
@@ -411,7 +418,7 @@ class DependencyParseTests(unittest.TestCase):
                 with mock.patch.object(
                     envelope_mod, "measurement_refs", wraps=envelope_mod.measurement_refs
                 ) as spy:
-                    gen._translate_measurements(tb)
+                    gen._graded_measurements(tb)
                 self.assertEqual(spy.call_count, non_raw)
 
 
@@ -1383,11 +1390,17 @@ class GradedLimitsTests(unittest.TestCase):
         ``limits`` added and nothing else: the same names in the same order
         and the same ``spice``/``expr`` form, the wrapper rewrite still
         holding on a bounded row-8 probe, and no ``spec_row`` (those grade an
-        item 5 envelope, not a pex leg)."""
+        item 5 envelope, not a pex leg). The ungraded side is the shared
+        translator called directly with the generator's own rewrites: since
+        issue #871 the generator offers no ungraded helper, so this is also
+        the one place pinning that its combined helper passes exactly
+        ``NODE_REWRITES`` through."""
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
             with self.subTest(slug=slug):
-                plain = gen._translate_measurements(tb)
+                plain = envelope_mod.translate_measurements(
+                    tb, node_rewrites=gen.NODE_REWRITES
+                )
                 graded = gen._graded_measurements(tb)
                 self.assertEqual(
                     [entry["name"] for entry in graded],
@@ -1515,7 +1528,7 @@ class RealManifestSmokeTests(unittest.TestCase):
         for slug in gen.BENCHES:
             with self.subTest(slug=slug):
                 tb = tb_mod.load(SIM_DIR / slug)
-                entries = gen._translate_measurements(tb)
+                entries = gen._graded_measurements(tb)
                 self.assertEqual(
                     sorted(entry["name"] for entry in entries),
                     sorted(tb.measure),

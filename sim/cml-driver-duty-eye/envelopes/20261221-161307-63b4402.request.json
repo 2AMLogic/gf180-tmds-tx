@@ -1,0 +1,234 @@
+{
+  "netlist": "20261221-161307-63b4402.body.spice",
+  "engine": "ngspice",
+  "backend": "batch",
+  "models": {
+    "pdk": "gf180mcuD",
+    "lib": "libs.tech/ngspice/sm141064.ngspice",
+    "param_file": "libs.tech/ngspice/design.ngspice"
+  },
+  "corners": {
+    "process": [
+      {
+        "name": "tt",
+        "sections": [
+          "typical",
+          "res_typical",
+          "bjt_typical",
+          "diode_typical",
+          "moscap_typical",
+          "mimcap_typical"
+        ]
+      },
+      {
+        "name": "ff",
+        "sections": [
+          "ff",
+          "res_ff",
+          "bjt_ff",
+          "diode_ff",
+          "moscap_ff",
+          "mimcap_ff"
+        ]
+      },
+      {
+        "name": "ss",
+        "sections": [
+          "ss",
+          "res_ss",
+          "bjt_ss",
+          "diode_ss",
+          "moscap_ss",
+          "mimcap_ss"
+        ]
+      },
+      {
+        "name": "fs",
+        "sections": [
+          "fs",
+          "res_typical",
+          "bjt_typical",
+          "diode_typical",
+          "moscap_typical",
+          "mimcap_typical"
+        ]
+      },
+      {
+        "name": "sf",
+        "sections": [
+          "sf",
+          "res_typical",
+          "bjt_typical",
+          "diode_typical",
+          "moscap_typical",
+          "mimcap_typical"
+        ]
+      }
+    ],
+    "temperature_c": [
+      -40.0,
+      27.0,
+      125.0
+    ],
+    "params": {
+      "vdd_val": [
+        2.97,
+        2.97,
+        2.97,
+        2.97,
+        3.3,
+        3.3,
+        3.3,
+        3.3,
+        3.63,
+        3.63,
+        3.63,
+        3.63
+      ],
+      "rate_val": [
+        270.0,
+        270.0,
+        270.0,
+        270.0,
+        270.0,
+        270.0,
+        270.0,
+        270.0,
+        270.0,
+        270.0,
+        270.0,
+        270.0
+      ],
+      "duty_pct": [
+        50,
+        45,
+        55,
+        44.375,
+        50,
+        45,
+        55,
+        44.375,
+        50,
+        45,
+        55,
+        44.375
+      ]
+    },
+    "temperature_param": "temp_c"
+  },
+  "analysis": {
+    "kind": "tran",
+    "args": "10e-12 61e-9 0 20e-12"
+  },
+  "measurements": [
+    {
+      "name": "ideal_ui",
+      "spice": ".meas tran ideal_ui TRIG v(grid) VAL=0.5 RISE=2 TARG v(grid) VAL=0.5 FALL=2"
+    },
+    {
+      "name": "ui_ref",
+      "spice": ".meas tran ui_ref TRIG v(ckref) VAL=0 FALL=5 TARG v(ckref) VAL=0 RISE=5"
+    },
+    {
+      "name": "spa_in",
+      "spice": ".meas tran spa_in TRIG v(ckref) VAL=0 FALL=5 TARG v(ckref) VAL=0 FALL=7"
+    },
+    {
+      "name": "spb_in",
+      "spice": ".meas tran spb_in TRIG v(ckref) VAL=0 FALL=5 TARG v(ckref) VAL=0 RISE=6"
+    },
+    {
+      "name": "spa_c0",
+      "spice": ".meas tran spa_c0 TRIG v(vd_c0) VAL=0 FALL=1 TARG v(vd_c0) VAL=0 FALL=3"
+    },
+    {
+      "name": "spb_c0",
+      "spice": ".meas tran spb_c0 TRIG v(vd_c0) VAL=0 FALL=1 TARG v(vd_c0) VAL=0 RISE=2"
+    },
+    {
+      "name": "spa_c1",
+      "spice": ".meas tran spa_c1 TRIG v(vd_c1) VAL=0 FALL=1 TARG v(vd_c1) VAL=0 FALL=3"
+    },
+    {
+      "name": "spb_c1",
+      "spice": ".meas tran spb_c1 TRIG v(vd_c1) VAL=0 FALL=1 TARG v(vd_c1) VAL=0 RISE=2"
+    },
+    {
+      "name": "spa_c2",
+      "spice": ".meas tran spa_c2 TRIG v(vd_c2) VAL=0 FALL=1 TARG v(vd_c2) VAL=0 FALL=3"
+    },
+    {
+      "name": "spb_c2",
+      "spice": ".meas tran spb_c2 TRIG v(vd_c2) VAL=0 FALL=1 TARG v(vd_c2) VAL=0 RISE=2"
+    },
+    {
+      "name": "spa_cmis",
+      "spice": ".meas tran spa_cmis TRIG v(vd_cmis) VAL=0 FALL=1 TARG v(vd_cmis) VAL=0 FALL=3"
+    },
+    {
+      "name": "spb_cmis",
+      "spice": ".meas tran spb_cmis TRIG v(vd_cmis) VAL=0 FALL=1 TARG v(vd_cmis) VAL=0 RISE=2"
+    },
+    {
+      "name": "dj_ui_c0",
+      "spice": ".meas tran dj_ui_c0 PARAM='(max(max(spa_c0-spa_in,spb_c0-spb_in),0)-min(min(spa_c0-spa_in,spb_c0-spb_in),0))/ui_ref'"
+    },
+    {
+      "name": "grid_dj_ui_c0",
+      "spice": ".meas tran grid_dj_ui_c0 PARAM='(max(max(spa_c0-4*ideal_ui,spb_c0-3*ideal_ui),0)-min(min(spa_c0-4*ideal_ui,spb_c0-3*ideal_ui),0))/ideal_ui'",
+      "limits": {
+        "max": 0.15
+      },
+      "spec_row": "4"
+    },
+    {
+      "name": "dj_ui_c1",
+      "spice": ".meas tran dj_ui_c1 PARAM='(max(max(spa_c1-spa_in,spb_c1-spb_in),0)-min(min(spa_c1-spa_in,spb_c1-spb_in),0))/ui_ref'"
+    },
+    {
+      "name": "grid_dj_ui_c1",
+      "spice": ".meas tran grid_dj_ui_c1 PARAM='(max(max(spa_c1-4*ideal_ui,spb_c1-3*ideal_ui),0)-min(min(spa_c1-4*ideal_ui,spb_c1-3*ideal_ui),0))/ideal_ui'",
+      "limits": {
+        "max": 0.15
+      },
+      "spec_row": "4"
+    },
+    {
+      "name": "dj_ui_c2",
+      "spice": ".meas tran dj_ui_c2 PARAM='(max(max(spa_c2-spa_in,spb_c2-spb_in),0)-min(min(spa_c2-spa_in,spb_c2-spb_in),0))/ui_ref'"
+    },
+    {
+      "name": "grid_dj_ui_c2",
+      "spice": ".meas tran grid_dj_ui_c2 PARAM='(max(max(spa_c2-4*ideal_ui,spb_c2-3*ideal_ui),0)-min(min(spa_c2-4*ideal_ui,spb_c2-3*ideal_ui),0))/ideal_ui'",
+      "limits": {
+        "max": 0.15
+      },
+      "spec_row": "4"
+    },
+    {
+      "name": "dj_ui_cmis",
+      "spice": ".meas tran dj_ui_cmis PARAM='(max(max(spa_cmis-spa_in,spb_cmis-spb_in),0)-min(min(spa_cmis-spa_in,spb_cmis-spb_in),0))/ui_ref'"
+    },
+    {
+      "name": "grid_dj_ui_cmis",
+      "spice": ".meas tran grid_dj_ui_cmis PARAM='(max(max(spa_cmis-4*ideal_ui,spb_cmis-3*ideal_ui),0)-min(min(spa_cmis-4*ideal_ui,spb_cmis-3*ideal_ui),0))/ideal_ui'",
+      "limits": {
+        "max": 0.15
+      },
+      "spec_row": "4"
+    }
+  ],
+  "options": {
+    "timeout_s": 60,
+    "keep_artifacts": false,
+    "ngspice_init": [
+      "set wnflag=1",
+      "set num_threads=1"
+    ]
+  },
+  "batch": {
+    "capacity_wait_s": 600,
+    "job_ceiling_check": "split"
+  },
+  "netlist_source": "schematic"
+}
