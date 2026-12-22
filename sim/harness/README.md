@@ -163,17 +163,23 @@ python3 sim/run_corners.py smoke-cml-pair --corners tt --temps 27 \
 
 ## Monte Carlo requests (`batch.build_mc_request`)
 
-The PVT grid above is deterministic. A statistical (Monte Carlo) bench -- today
-only `sim/cml-driver-mismatch/run_mc.py` -- does not run its own ngspice pool:
-it builds `klt sim` requests with `monte_carlo` through
-`batch.build_mc_request` and submits them through `batch.submit_request`, the
-same boundary (and the same `--wait-for-capacity 600`, no local fallback) as
-the PVT benches. Pin the per-sample seeds with `seed_mode: sequential`
-(sample `j` runs `.options seed=` `seed + j`) so a `base + draw_index`
-campaign is reproducible; a single-unit run (one corner, `n=1`) may use
-`backend="local"`. Statistics from the fleet are not bit-identical to an
-older locally-run record, so a migrated run mints a new record that states
-its seeding.
+The PVT grid above is deterministic. A statistical (Monte Carlo) campaign --
+today only `sim/cml-driver-mismatch/run_yield.py`, described below -- does
+not run its own ngspice pool: it builds `klt sim` requests with `monte_carlo`
+through `batch.build_mc_request` and commits them, and each one is run on the
+batch fleet with `klt sim --backend batch --wait-for-capacity 600` (no local
+fallback), its report landing beside the request. Pin the per-sample seeds
+with `seed_mode: sequential` (sample `j` runs `.options seed=` `seed + j`) so
+a `base + draw_index` campaign is reproducible; a single-unit run (one
+corner, `n=1`) may use `backend="local"`. Statistics from the fleet are not
+bit-identical to an older locally-run record, so compare distributions, not
+individual samples.
+
+The earlier driver, `sim/cml-driver-mismatch/run_mc.py`, submitted such
+requests itself and minted a Markdown record per run. It was retired in
+issue #865. Its two records under `sim/cml-driver-mismatch/records/` stay
+as they are; `signoff/README.md` (item 6) says where the driver is in git
+history and what the `klt yield` reports do not carry.
 
 ## `klt sim` envelopes and `klt yield` reports (`klt_envelope.py`)
 
@@ -206,8 +212,8 @@ minting a record:
   parameter's deck default in `params`. The envelope writer includes every
   combination at every PVT and rate. Verification requires complete PVT
   coverage for each combination. Ordinary corner runs use the defaults.
-- `python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses
-  `run_mc.py`'s deck as a sized Monte Carlo campaign (a nominal and a
+- `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
+  deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
   reference); `derive <ID>` runs `klt yield-samples` and `klt yield` per
   corner and refuses a report that would not grade.
@@ -231,9 +237,8 @@ model inputs"): the submitter's `models.lib` and its full `.include`/`.lib`
 closure ship with the job, so the fleet executes the client's own models.
 
 `run_corners.py --backend batch --stage-models` sets it on every per-point
-request; `sim/cml-driver-mismatch/run_mc.py --stage-models` sets it on the
-fleet Monte Carlo and reference requests (a local single-unit request never
-stages — it already runs this host's own models). Default off: without the
+request (`build_mc_request` never sets it on a local single-unit request,
+which already runs this host's own models). Default off: without the
 flag the built requests and the `--dry-run` output are unchanged, and both
 `build_request` and `build_mc_request` omit the option entirely.
 

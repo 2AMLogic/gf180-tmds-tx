@@ -5,18 +5,14 @@ live here so a fix lands once -- the same call ``_dut_netlist.py`` already
 made for the extracted-DUT suites. ``unittest discover``'s ``test*.py``
 pattern ignores this module, so it is never collected as a test of its own.
 
-Per-caller state stays isolated by construction: ``load_run_mc`` registers
-each caller's module under its own ``sys.modules`` alias (a caller like
-``test_evidence_store.py`` monkeypatches module globals and must not share
-state with a sibling suite's copy), and the temporary-directory helpers
-register cleanup on the calling case's own ``addCleanup``.
+Per-caller state stays isolated by construction: the temporary-directory
+helpers register cleanup on the calling case's own ``addCleanup``.
 """
 
 from __future__ import annotations
 
 import contextlib
 import datetime as _dt
-import importlib.util
 import io
 import json
 import os
@@ -40,8 +36,6 @@ from harness import corners as corners_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
-
-RUN_MC_PATH = SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
 
 
 def make_temp_dir(case: unittest.TestCase) -> Path:
@@ -181,23 +175,6 @@ def make_point(
     return corners_mod.PvtPoint(
         corner=corners_mod.CORNERS[corner], temp_c=temp_c, vdd=vdd, rate_mbps=rate_mbps
     )
-
-
-def load_run_mc(alias: str):
-    """Load ``sim/cml-driver-mismatch/run_mc.py`` as a module object.
-
-    The directory name contains a hyphen, so Python cannot import it by
-    dotted path, and ``@dataclass`` processing resolves annotations through
-    ``sys.modules`` -- the module must be registered there before
-    ``exec_module``. Each caller passes its own ``alias`` so two test
-    modules never share module state. Loading runs only imports and
-    constant definitions -- no PDK discovery, ngspice probe or sweep.
-    """
-    spec = importlib.util.spec_from_file_location(alias, RUN_MC_PATH)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[alias] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 def init_git_repo(
@@ -426,8 +403,8 @@ def fake_klt(path: Path) -> Path:
 def install_fake_klt(case: unittest.TestCase, directory: Path) -> Path:
     """The ``klt`` stub (:data:`FAKE_KLT`) as ``directory/klt``, ``directory`` first on ``PATH``.
 
-    For the suites whose code resolves a plain ``klt`` (``run_mc.py``, the
-    Spot campaign); the previous ``PATH`` is put back on ``case``'s cleanup.
+    For the suites whose code resolves a plain ``klt`` (the Spot
+    campaign); the previous ``PATH`` is put back on ``case``'s cleanup.
     Fails with :class:`FixtureError` unless ``shutil.which("klt")`` resolves
     to the stub, before the case can run an artifact command: a temp
     directory that cannot execute it makes the lookup skip the stub and

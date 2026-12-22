@@ -51,7 +51,6 @@ from _harness_fixtures import (  # noqa: E402
     fake_pdk,
     frozen_clock,
     init_git_repo,
-    load_run_mc,
     load_testbench,
     make_point,
     make_temp_dir,
@@ -1190,8 +1189,8 @@ class PdkConfigRefusalTests(unittest.TestCase):
     the Spot campaign, never a traceback.
 
     The resolver names that failure ``PdkConfigError`` (#738) and the Spot
-    campaign maps it to exit 3, but the corner CLI and the mismatch sweep
-    caught ``PdkNotFound`` alone -- so a typo in the hand-edited,
+    campaign maps it to exit 3, but the corner CLI caught ``PdkNotFound``
+    alone -- so a typo in the hand-edited,
     git-ignored ``sim/pdk.local.json`` escaped ``main()`` as exit 1 and a
     traceback. The resolver's ``SIM_DIR`` is pointed at a temporary ``sim``
     directory holding a malformed ``pdk.local.json``; ngspice is stubbed
@@ -1252,16 +1251,6 @@ class PdkConfigRefusalTests(unittest.TestCase):
         ngspice.assert_not_called()
         grid.assert_not_called()
         batch_grid.assert_not_called()
-
-    def test_run_mc_refuses_a_malformed_local_config_by_name(self):
-        run_mc = load_run_mc("cml_driver_mismatch_run_mc_pdk_config")
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = run_mc.main(["--n-samples", "2", "--no-write"])
-        self.assertEqual(code, 3, err.getvalue())
-        self.assertTrue(err.getvalue().startswith(self.diagnostic), err.getvalue())
-        self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
-        self.assertEqual(out.getvalue(), "")
 
     def test_print_env_run_as_a_script_emits_no_traceback(self):
         """The way ``sim/run_corners.py`` runs it -- ``raise SystemExit(main())``
@@ -2682,10 +2671,10 @@ class SolverMethodCliTests(unittest.TestCase):
 
 class DeviceCornerLogTraceFilterTests(unittest.TestCase):
     """Issue #317: ``write_device_corner_log`` applies the same shared
-    filter, so the Monte Carlo path (its one non-test caller,
-    ``cml-driver-mismatch/run_mc.py``, which passes the raw ``s.log``) is
+    filter, so a device-level bench that passes it a raw ngspice log is
     covered before it can regress -- with ``keep_progress_trace=True``
-    returning the log verbatim for a device-level debug run.
+    returning the log verbatim for a device-level debug run. The writer has
+    no caller in this repo since the Monte Carlo record driver was retired.
 
     Issue #345: the writer takes a *flat* destination directory -- a
     manifest-forward bench passes ``evidence_store.stage_dir(...)`` (whose

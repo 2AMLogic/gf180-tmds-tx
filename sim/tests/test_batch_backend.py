@@ -44,7 +44,6 @@ from _harness_fixtures import (  # noqa: E402
     counted_sources_reads,
     dut_testbench,
     fake_pdk,
-    load_run_mc,
     make_point,
     make_temp_dir,
     metadata_pdk,
@@ -635,7 +634,7 @@ class BatchBackendTests(unittest.TestCase):
         mc = _mc_request(n=3, seed=1, stage_model_inputs=True)
         self.assertIs(mc["options"]["stage_model_inputs"], True)
         # A local single-unit request never stages: it already runs this
-        # host's own models (run_mc.py's negative control).
+        # host's own models.
         local = _mc_request(n=1, seed=7, backend="local", stage_model_inputs=True)
         self.assertNotIn("stage_model_inputs", local["options"])
 
@@ -780,33 +779,6 @@ class BatchBackendTests(unittest.TestCase):
                 f"  - batch job `job-shared`: `{pts[2]}`",
             ],
         )
-
-    def test_run_mc_passes_stage_models_to_the_fleet_requests(self):
-        run_mc = load_run_mc("cml_driver_mismatch_run_mc_batch")
-        seen = []
-
-        def fake_submit(request_path, _out_dir, *, backend="batch"):
-            seen.append((json.loads(Path(request_path).read_text()), backend))
-            return {"corners": [], "environment": {}}, ""
-
-        workdir = self.tmp / "mcwork"
-        with mock.patch.object(batch_mod, "submit_request", fake_submit):
-            run_mc._run(
-                fake_pdk(), workdir, "mc_tt", [corners_mod.CORNERS["tt"]],
-                sw_stat_mismatch=1, par_tail=run_mc.PAR_TAIL_NOMINAL,
-                n=3, seed=1, backend="batch", stage_model_inputs=True,
-            )
-            run_mc._run(
-                fake_pdk(), workdir, "mcneg", [corners_mod.CORNERS["tt"]],
-                sw_stat_mismatch=1, par_tail=run_mc.NEG_CTRL_PAR_TAIL,
-                n=1, seed=7, backend="local", stage_model_inputs=True,
-            )
-        fleet_request, backend = seen[0]
-        self.assertEqual(backend, "batch")
-        self.assertIs(fleet_request["options"]["stage_model_inputs"], True)
-        local_request, _ = seen[1]
-        self.assertEqual(local_request["backend"], "local")
-        self.assertNotIn("stage_model_inputs", local_request["options"])
 
 
 class PointIdentityTests(unittest.TestCase):
@@ -2908,14 +2880,11 @@ class McRequestTests(unittest.TestCase):
             self.assertEqual(batch_mod.diagnostic_summary(corner), "")
 
 
-class SubmitRequestTests(unittest.TestCase):
-    """``submit_request`` -- the ``klt sim`` invocation for a request this
-    module did not build point by point (the Monte Carlo bench, ``run_mc.py``).
-
-    Its failure contract differs from ``run_point`` on purpose: there is no
-    per-point ``PointResult`` to carry a failure, so a missing klt or a run
-    that printed no JSON report raises ``BatchError`` -- never a local grid.
-    ``subprocess.run`` is stubbed; no klt, PDK or network is used.
+class KltSubmitTests(unittest.TestCase):
+    """``_exec_klt`` -- the one ``klt sim`` command line -- and
+    ``_no_json_message``, the diagnosis ``run_point`` records for a submit
+    that printed no JSON report. ``subprocess.run`` is stubbed; no klt, PDK
+    or network is used.
     """
 
     REPORT = {"status": "pass", "corners": []}
@@ -2923,25 +2892,25 @@ class SubmitRequestTests(unittest.TestCase):
     def setUp(self):
         tmp = make_temp_dir(self)
         self.klt = str(tmp / "klt-stub")
-        self.request_path = tmp / "mc_tt.request.json"
+        self.request_path = tmp / "tt_27c_3.30v.request.json"
         self.request_path.write_text(json.dumps(self.REPORT))
-        self.out_dir = tmp / "mc_tt.out"
+        self.out_dir = tmp / "tt_27c_3.30v.out"
         self.cmd = [self.klt, "sim", str(self.request_path), "--backend", "batch",
                     "--wait-for-capacity", "600", "--format", "json", "-o", str(self.out_dir)]
 
-    def submit(self, proc, **kw):
-        """``submit_request`` with ``subprocess.run`` answering ``proc``;
-        returns ``(result, run mock)``."""
-        with mock.patch("subprocess.run", return_value=proc) as run:
-            result = batch_mod.submit_request(self.request_path, self.out_dir, klt=self.klt, **kw)
-        return result, run
+    def diagnosis(self, code, stderr):
+        """``_no_json_message`` for a run that exited ``code`` with empty
+        stdout and ``stderr``."""
+        proc = subprocess.CompletedProcess(self.cmd, code, stdout="", stderr=stderr)
+        return batch_mod._no_json_message(proc)
 
-    def test_batch_submit_waits_for_capacity_and_returns_report_and_transcript(self):
+    def test_submit_waits_for_capacity_and_returns_process_and_transcript(self):
         proc = subprocess.CompletedProcess(
             self.cmd, 0, stdout=json.dumps(self.REPORT), stderr="warn"
         )
-        (report, transcript), run = self.submit(proc)
-        self.assertEqual(report, self.REPORT)
+        with mock.patch("subprocess.run", return_value=proc) as run:
+            got, transcript = batch_mod._exec_klt(self.request_path, self.out_dir, klt=self.klt)
+        self.assertIs(got, proc)
         run.assert_called_once_with(self.cmd, capture_output=True, text=True, check=False)
         self.assertEqual(
             transcript,
@@ -2949,28 +2918,7 @@ class SubmitRequestTests(unittest.TestCase):
             "--- stderr ---\nwarn\n",
         )
 
-    def test_local_submit_omits_wait_for_capacity(self):
-        # A single-unit local run is the one exception host rules allow, and
-        # it has no fleet capacity to wait for.
-        proc = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.REPORT), stderr="")
-        _, run = self.submit(proc, backend="local")
-        cmd = run.call_args.args[0]
-        self.assertEqual(cmd[cmd.index("--backend") + 1], "local")
-        self.assertNotIn("--wait-for-capacity", cmd)
-        self.assertEqual(cmd[-4:], ["--format", "json", "-o", str(self.out_dir)])
-
-    def test_missing_klt_raises_batch_error_never_a_local_run(self):
-        with mock.patch("subprocess.run", side_effect=FileNotFoundError("klt")) as run:
-            with self.assertRaises(batch_mod.BatchError) as caught:
-                batch_mod.submit_request(self.request_path, self.out_dir, klt=self.klt)
-        self.assertIn(f"{self.klt!r} not found on PATH", str(caught.exception))
-        self.assertIn("no local fallback", str(caught.exception))
-        self.assertIsInstance(caught.exception.__cause__, FileNotFoundError)
-        # Exactly one process was launched and it was klt -- never ngspice.
-        self.assertEqual(run.call_count, 1)
-        self.assertEqual(run.call_args.args[0][0], self.klt)
-
-    def test_no_json_report_raises_batch_error_naming_the_last_stderr_line(self):
+    def test_no_json_report_names_the_last_stderr_line(self):
         # The diagnosis is the exit status plus the last stderr line -- the
         # line a ``batch_no_capacity`` refusal lands on -- or ``no output``
         # when klt said nothing at all.
@@ -2979,27 +2927,18 @@ class SubmitRequestTests(unittest.TestCase):
             ("", "no output"),
         ):
             with self.subTest(stderr=stderr):
-                proc = subprocess.CompletedProcess(self.cmd, 4, stdout="", stderr=stderr)
-                with mock.patch("subprocess.run", return_value=proc):
-                    with self.assertRaises(batch_mod.BatchError) as caught:
-                        batch_mod.submit_request(self.request_path, self.out_dir, klt=self.klt)
                 self.assertEqual(
-                    str(caught.exception), f"klt sim exit 4, no JSON report: {expected}"
+                    self.diagnosis(4, stderr), f"klt sim exit 4, no JSON report: {expected}"
                 )
-                self.assertIsInstance(caught.exception.__cause__, ValueError)
 
     def test_no_json_report_names_the_json_error_envelopes_message(self):
         envelope = {"schema_version": 1, "error": {"command": "sim", "message": BATCH_FAULT}}
         for prefix in ("", 'INFO submitting job\nINFO {"attempt": 1}\n'):
             with self.subTest(prefix=prefix):
                 stderr = prefix + json.dumps(envelope, indent=2) + "\n"
-                proc = subprocess.CompletedProcess(self.cmd, 1, stdout="", stderr=stderr)
-                with self.assertRaises(batch_mod.BatchError) as caught:
-                    self.submit(proc)
                 self.assertEqual(
-                    str(caught.exception), f"klt sim exit 1, no JSON report: {BATCH_FAULT}"
+                    self.diagnosis(1, stderr), f"klt sim exit 1, no JSON report: {BATCH_FAULT}"
                 )
-                self.assertIsInstance(caught.exception.__cause__, ValueError)
 
     def test_no_json_report_names_the_json_error_envelopes_code_and_message(self):
         # klt classifies a fault in ``error.code`` beside the prose, and the
@@ -3014,16 +2953,10 @@ class SubmitRequestTests(unittest.TestCase):
                 with self.subTest(code=code, prefix=prefix):
                     error = {"command": "sim", "message": BATCH_FAULT, "code": code}
                     envelope = json.dumps({"schema_version": 1, "error": error}, indent=2)
-                    proc = subprocess.CompletedProcess(
-                        self.cmd, 1, stdout="", stderr=prefix + envelope + "\n"
-                    )
-                    with self.assertRaises(batch_mod.BatchError) as caught:
-                        self.submit(proc)
                     self.assertEqual(
-                        str(caught.exception),
+                        self.diagnosis(1, prefix + envelope + "\n"),
                         f"klt sim exit 1, no JSON report: [{recorded}] {BATCH_FAULT}",
                     )
-                    self.assertIsInstance(caught.exception.__cause__, ValueError)
 
     def test_a_blank_or_non_string_code_keeps_the_message_only_diagnosis(self):
         # Only a nonempty string ``error.code`` is a classification; anything
@@ -3034,11 +2967,9 @@ class SubmitRequestTests(unittest.TestCase):
                 if code is not ...:
                     error["code"] = code
                 envelope = json.dumps({"schema_version": 1, "error": error}, indent=2)
-                proc = subprocess.CompletedProcess(self.cmd, 1, stdout="", stderr=envelope + "\n")
-                with self.assertRaises(batch_mod.BatchError) as caught:
-                    self.submit(proc)
                 self.assertEqual(
-                    str(caught.exception), f"klt sim exit 1, no JSON report: {BATCH_FAULT}"
+                    self.diagnosis(1, envelope + "\n"),
+                    f"klt sim exit 1, no JSON report: {BATCH_FAULT}",
                 )
 
     def test_stderr_json_without_an_error_message_keeps_the_last_line_diagnosis(self):
@@ -3049,11 +2980,8 @@ class SubmitRequestTests(unittest.TestCase):
             ('{"error": "batch backend failed"}\n', '{"error": "batch backend failed"}'),
         ):
             with self.subTest(stderr=stderr):
-                proc = subprocess.CompletedProcess(self.cmd, 1, stdout="", stderr=stderr)
-                with self.assertRaises(batch_mod.BatchError) as caught:
-                    self.submit(proc)
                 self.assertEqual(
-                    str(caught.exception), f"klt sim exit 1, no JSON report: {expected}"
+                    self.diagnosis(1, stderr), f"klt sim exit 1, no JSON report: {expected}"
                 )
 
     def test_only_the_final_top_level_stderr_diagnostic_supplies_the_reason(self):
@@ -3071,10 +2999,87 @@ class SubmitRequestTests(unittest.TestCase):
             (f"INFO last retry: {retry}", f"INFO last retry: {retry}"),
         ):
             with self.subTest(stderr=stderr):
-                proc = subprocess.CompletedProcess(self.cmd, 1, stdout="", stderr=stderr + "\n")
-                with self.assertRaises(batch_mod.BatchError) as caught:
-                    self.submit(proc)
-                self.assertEqual(str(caught.exception), f"klt sim exit 1, no JSON report: {expected}")
+                self.assertEqual(
+                    self.diagnosis(1, stderr + "\n"), f"klt sim exit 1, no JSON report: {expected}"
+                )
+
+
+class EngineVersionTests(unittest.TestCase):
+    """The record's engine line has one rendering rule (issue #381); the
+    per-report field read is ``engine_version_from_report`` (issue #578)."""
+
+    MIXED = ("ngspice-48", "47", "46", "47", "")
+
+    @staticmethod
+    def _results(versions):
+        return [
+            runner_mod.PointResult(point=make_point(), status="ok", engine_version=v)
+            for v in versions
+        ]
+
+    def test_reads_a_reports_version(self):
+        self.assertEqual(
+            batch_mod.engine_version_from_report({"environment": {"engine_version": "47"}}), "47"
+        )
+        self.assertEqual(
+            batch_mod.engine_version_from_report({"environment": {"engine_version": "ngspice-48"}}),
+            "ngspice-48",
+        )
+
+    def test_absent_null_and_empty_fields_read_as_empty(self):
+        reports = (
+            {},
+            {"environment": None},
+            {"environment": {}},
+            {"environment": {"engine_version": None}},
+            {"environment": {"engine_version": ""}},
+        )
+        for report in reports:
+            with self.subTest(report=report):
+                self.assertEqual(batch_mod.engine_version_from_report(report), "")
+
+    def test_mixed_versions_render_identically(self):
+        expected = "ngspice-46, ngspice-47, ngspice-48"
+        self.assertEqual(batch_mod.engine_summary(self._results(self.MIXED)), expected)
+        self.assertEqual(batch_mod.engine_from_versions(self.MIXED), expected)
+
+    def test_unreported_through_every_entry_point(self):
+        self.assertEqual(
+            batch_mod.engine_summary(self._results(("", ""))), "unreported (batch)"
+        )
+        self.assertEqual(batch_mod.engine_from_versions(("", "")), "unreported (batch)")
+        self.assertEqual(batch_mod.engine_from_versions([]), "unreported (batch)")
+
+
+class JobIdTests(unittest.TestCase):
+    """The job id of a ``klt sim`` receipt is read through the one
+    ``job_id_from_report`` reader (issue #660), so a receipt layout change
+    is one edit."""
+
+    def test_reads_the_receipts_job_id(self):
+        self.assertEqual(
+            batch_mod.job_id_from_report({"environment": {"remote": {"job_id": "job-a"}}}), "job-a"
+        )
+
+    def test_numeric_job_id_reads_as_a_string(self):
+        self.assertEqual(
+            batch_mod.job_id_from_report({"environment": {"remote": {"job_id": 20261214001}}}),
+            "20261214001",
+        )
+
+    def test_absent_and_null_fields_read_as_empty(self):
+        reports = (
+            {},
+            {"environment": None},
+            {"environment": {}},
+            {"environment": {"remote": None}},
+            {"environment": {"remote": {}}},
+            {"environment": {"remote": {"job_id": None}}},
+            {"environment": {"remote": {"job_id": ""}}},
+        )
+        for report in reports:
+            with self.subTest(report=report):
+                self.assertEqual(batch_mod.job_id_from_report(report), "")
 
 
 class BatchGridWorkerCollectionTests(unittest.TestCase):
