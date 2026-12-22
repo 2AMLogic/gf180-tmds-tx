@@ -71,13 +71,13 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 - The custom final 2:1 multiplexer is laid out and DRC/LVS-matched, and its
   extracted netlist exists (`layout/sim/tmds_final_mux_dut.spice`, #311),
   its poly resistors bound to the PDK's geometry-parameterized model (#842).
-  That file defines the mux only. `sim/tmds-final-mux-eye` and
-  `sim/cml-driver-eye-realmux` also instantiate `cml_driver`, so the DUT
-  both run is the composite #820 delivered,
-  `layout/sim/tmds_output_stage_dut.spice`: the extracted mux plus the
-  schematic driver. No record under either bench is taken against the
-  extracted mux yet: the mux's simulation evidence is still schematic-level,
-  and the two measurement campaigns are #846 (see Next).
+  Both `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` default to
+  the schematic output stage (`sim/dut/tmds_output_stage.spice`). All 20
+  committed records across the two benches identify that DUT. In a separate
+  [270 Mbps diagnostic](../layout/README.md) for #842, the final-mux bench
+  measured `vswing_m` at 0.831007 V and `vswing_s` at 0.836135 V on the
+  extracted mux (`ss`, 125 °C, 2.97 V). The full campaigns on both benches
+  remain open under #846.
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
   leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
   record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with
@@ -98,12 +98,11 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 1. **Post-clamp eye records and the matched gear baseline (#222).** The
    pd2nw C-V record that #222 also asked for is on file (see Where it
-   stands). What remains is the 5-corner `mos` eye matrix on the current
-   assembly, 90 points run with `--solver-method gear`, the same 90 points
-   on the pre-clamp DUT, and the per-corner comparison. #796 closed with the
-   opt-in `--solver-method` flag (PR #837), which was #222's last declared
-   blocker; #222 is unblocked and needs the `batch-runner-submit` profile.
-   See Next.
+   stands). Compare the pre- and post-clamp assemblies across the same
+   90-point, 5-corner `mos` eye matrix using `--solver-method gear`. A
+   separate nominal pair isolates the effect of `.GLOBAL vsubs`. PR #837
+   closed #796 by adding the opt-in solver flag. #222 is unblocked and
+   needs the `batch-runner-submit` profile.
 2. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
    38-of-90 failure was the measure pairing crossings from different
    transitions. PR #817 corrected it on a windowed probe and re-ran the grid,
@@ -124,11 +123,12 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   append-only records exist for the 5-corner eye matrix on the current
   assembly and for the same 90 points on the pre-clamp DUT, both taken with
   `--solver-method gear` (`sim/README.md`, "Match the integration method"),
-  and `measurements/characterization.md` states the per-corner deltas. The
-  pd2nw C-V record that shared this bullet is on file (see Where it stands),
-  and #796's opt-in `--solver-method` (PR #837) removed the last declared
-  blocker. Closing #222 does not by itself remove the row 10 gap in item 5:
-  the C-V bench's only check is a 50 pF probe sanity ceiling
+  and `measurements/characterization.md` states the per-corner deltas.
+  It must also cite both job IDs for a converged pair on the post-clamp DUT
+  at the nominal point, with and without `.GLOBAL vsubs`, and report how
+  that declaration affects the eye metrics. The pd2nw C-V record is on file
+  (see Where it stands). Closing #222 does not by itself remove the row 10
+  gap in item 5: the C-V bench's only check is a 50 pF probe sanity ceiling
   (`sim/esd-diode-clamp-cv/testbench/tb.json`), not the 2 pF pad budget,
   which is a separate design-document computation. `signoff/manifest.json`
   declares row 10 as "No graded bench check" and also names the assembly's
@@ -144,16 +144,14 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   `7.analog` is cited. The requests and the extract-only report are in
   place (#371). Blocked on #222.
 - **Final-mux post-layout re-simulation (#846).** Done when
-  `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` have records
-  against the composite DUT `layout/sim/tmds_output_stage_dut.spice`: the
-  extracted mux of `layout/sim/tmds_final_mux_dut.spice` together with the
-  schematic `cml_driver` both benches instantiate. #820 (PR #824) delivered
-  that composite and #842 (PR #867) bound its poly resistors to the PDK
-  model; both are circuit inputs only. The two measurement campaigns are
-  #846, which pairs each result with a matched schematic baseline and
-  measures row 5 by #827's level-relative definition. #846 is
-  `loom:blocked`, parked on a worker that can submit to the batch fleet.
-  The README lists the re-simulation as open.
+  `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` each have
+  full-grid records paired with a matched schematic baseline. For extracted
+  runs, pass `--dut layout/sim/tmds_output_stage_dut.spice` to select the
+  composite that #820 (PR #824) delivered. It combines the extracted mux
+  with the schematic `cml_driver` and uses the PDK poly resistor model
+  from #842 (PR #867). Both sides of the driver comparison use #827's
+  level-relative row 5 measure. #846 is `loom:blocked` pending a worker
+  that can submit to the batch fleet.
 
 ## Later
 
