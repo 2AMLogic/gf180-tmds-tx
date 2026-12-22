@@ -9,12 +9,14 @@ No PDK, ngspice, klt or broker required: a fake ``klt`` stands in for
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -72,6 +74,21 @@ class StoreCase(unittest.TestCase):
             "bench", RECORD_ID, self.stage, self.root, klt=str(self.klt)
         )
 
+    @contextlib.contextmanager
+    def recorded_puts(self):
+        """The argv of each ``klt artifact put`` launched inside the block
+        (the ``--help`` probe included), in launch order."""
+        puts = []
+        real_run = subprocess.run
+
+        def run(argv, *args, **kwargs):
+            if list(argv[1:3]) == ["artifact", "put"]:
+                puts.append([str(arg) for arg in argv])
+            return real_run(argv, *args, **kwargs)
+
+        with mock.patch.object(evidence_store.subprocess, "run", run):
+            yield puts
+
     def lint_experiment(self, slug: str) -> list:
         """Stage the tree and lint ``sim/<slug>/`` through the manifest-backed form."""
         self.git("add", "-A")
@@ -99,12 +116,68 @@ class StoreRunTests(StoreCase):
         )
         self.assertTrue(all(e["uri"].startswith("artifact:") for e in manifest["entries"]))
         self.assertEqual(
+            {e["media_type"] for e in manifest["entries"]}, {evidence_store.LOG_MEDIA_TYPE}
+        )
+        self.assertEqual(
             manifest["entries"][1]["sha256"], hashlib.sha256(b"log one\n").hexdigest()
+        )
+
+    def test_one_artifact_put_stores_every_staged_log(self):
+        """The whole run goes to ``klt`` in one process (issue #908): a launch
+        per log paid ``klt``'s start-up once per corner. ``klt`` names each
+        entry from the shared prefix and the log's path under the stage
+        directory, so no ``--name`` is passed."""
+        with self.recorded_puts() as puts:
+            self.store()
+        self.assertEqual(len(puts), 1, puts)
+        (argv,) = puts
+        self.assertEqual(
+            argv[argv.index("--name-prefix") + 1], f"sim/bench/corners/{RECORD_ID}/"
+        )
+        self.assertEqual(argv[argv.index("--name-root") + 1], str(self.stage))
+        self.assertNotIn("--name", argv)
+        self.assertEqual(
+            argv[-2:],
+            [str(self.stage / "ss_-40c_2.97v.log"), str(self.stage / "tt_27c_3.30v.log")],
         )
 
     def test_broker_failure_keeps_staged_bytes_and_writes_nothing(self):
         os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
-        with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "broker unreachable"):
+        with self.assertRaisesRegex(
+            evidence_store.EvidenceStoreError, "broker unreachable"
+        ) as raised:
+            self.store()
+        # The message carries klt's own stderr and where the bytes still are.
+        self.assertIn(str(self.stage), str(raised.exception))
+        self.assertFalse((self.root / "manifests").exists())
+        self.assertEqual(len(list(self.stage.glob("*.log"))), 2)
+
+    def test_a_leftover_pending_manifest_never_reaches_the_final_one(self):
+        """An interrupted attempt can leave entries beside the stage; the next
+        store starts from an empty pending manifest."""
+        pending = self.stage.parent / f"bench-{RECORD_ID}.manifest.json.pending"
+        stale = {"name": "sim/bench/corners/older/stale.log", "sha256": "0" * 64, "size": 1}
+        pending.write_text(json.dumps({"schema_version": 1, "entries": [stale]}))
+        stored = self.store()
+        self.assertEqual(
+            [e["name"] for e in stored["entries"]],
+            [
+                f"sim/bench/corners/{RECORD_ID}/ss_-40c_2.97v.log",
+                f"sim/bench/corners/{RECORD_ID}/tt_27c_3.30v.log",
+            ],
+        )
+        self.assertFalse(pending.exists())
+
+    def test_a_log_klt_names_after_its_symlink_target_is_refused(self):
+        """``klt`` names an entry by the file's real path under the stage
+        directory, so a staged symlink is stored under its target's name.
+        The manifest has one entry per staged log all the same; it must also
+        name each log as the record and the linter will, so it is refused."""
+        (self.stage / "tt_27c_3.30v.log").unlink()
+        (self.stage / "kept").mkdir()
+        (self.stage / "kept" / "elsewhere.log").write_text("log one\n")
+        (self.stage / "tt_27c_3.30v.log").symlink_to(self.stage / "kept" / "elsewhere.log")
+        with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "kept/elsewhere.log"):
             self.store()
         self.assertFalse((self.root / "manifests").exists())
         self.assertEqual(len(list(self.stage.glob("*.log"))), 2)
@@ -150,10 +223,18 @@ class SharedPathContractTests(StoreCase):
             )
 
             os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
-            with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "broker unreachable"):
-                self.store()
+            with self.recorded_puts() as puts:
+                with self.assertRaisesRegex(
+                    evidence_store.EvidenceStoreError, "broker unreachable"
+                ):
+                    self.store()
             pending = self.stage.parent / f"{Path(expected_manifest).name}.pending"
-            self.assertTrue(pending.is_file(), list(self.stage.parent.iterdir()))
+            (put,) = puts
+            self.assertEqual(put[put.index("--manifest") + 1], str(pending))
+            self.assertEqual(put[put.index("--name-prefix") + 1], expected_prefix)
+            # klt writes the manifest once every log is stored, so a failed
+            # put leaves no pending file behind.
+            self.assertFalse(pending.exists(), list(self.stage.parent.iterdir()))
 
             del os.environ["FAKE_KLT_FAIL_ON"]
             stored = self.store()
@@ -189,6 +270,17 @@ class PreflightTests(StoreCase):
     def test_klt_without_artifact_put_fails_closed(self):
         os.environ["FAKE_KLT_HELP_RC"] = "2"
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "artifact put"):
+            evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
+
+    def test_klt_older_than_the_name_prefix_options_fails_closed(self):
+        """``store_run`` names every entry with ``--name-prefix`` and
+        ``--name-root`` (klayout-tools 0.10.1 on). A ``klt`` whose help lacks
+        them -- the 0.10.0 grading pin is one -- is refused here, before a
+        grid is simulated, not at the store after it."""
+        os.environ["FAKE_KLT_NO_NAME_PREFIX"] = "1"
+        with self.assertRaisesRegex(
+            evidence_store.EvidenceStoreError, r"--name-prefix, --name-root.*0\.10\.1"
+        ):
             evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
 
     def test_configured_host_with_ignored_stage_passes(self):
@@ -594,6 +686,13 @@ class RunMcEvidencePathTests(StoreCase):
 
     def test_unset_broker_aborts_before_the_sweep(self):
         del os.environ[evidence_store.ENV_BROKER]
+        rc = self.run_mc.main(["--n-samples", "2"])
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.sweep_calls, 0)
+        self._assert_nothing_written()
+
+    def test_a_klt_without_the_name_prefix_options_aborts_before_the_sweep(self):
+        os.environ["FAKE_KLT_NO_NAME_PREFIX"] = "1"
         rc = self.run_mc.main(["--n-samples", "2"])
         self.assertEqual(rc, 3)
         self.assertEqual(self.sweep_calls, 0)

@@ -546,15 +546,16 @@ records differential swing, common-mode level, and 10-90 % rise/fall time.
 ## Stored evidence
 
 `run_corners.py` does not commit raw logs. It writes them to the git-ignored
-`sim/.work/.stage/<experiment>/<record-id>/`, stores each with
-`klt artifact put` (`sim/harness/evidence_store.py`), and commits only
+`sim/.work/.stage/<experiment>/<record-id>/`, stores them with one
+`klt artifact put` call (`sim/harness/evidence_store.py`), and commits only
 `manifests/artifacts/<experiment>-<record-id>.manifest.json` plus the record,
 whose **Links** cite the manifest and whose "Stored evidence" table lists name,
 size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
-or a `klt` lacking `artifact put`, it exits 3 before simulating; a broker
-failure after the grid exits 3 with the staged bytes kept and no manifest or
-record written. `--no-write` debugging runs touch neither the store nor the
-evidence tree. Layout and rules: `manifests/artifacts/README.md`.
+or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
+before simulating; a broker failure after the grid exits 3 with the staged
+bytes kept and no manifest or record written. `--no-write` debugging runs
+touch neither the store nor the evidence tree. Layout and rules:
+`manifests/artifacts/README.md`.
 
 ## Spot campaigns (`sim/run_spot_campaign.py`)
 
