@@ -1,5 +1,5 @@
 {
-  "netlist": "bodies/cml-driver-eye-mask_3.63v_742.5mbps.spice",
+  "netlist": "bodies/cml-driver-eye-mask_742.5mbps.spice",
   "engine": "ngspice",
   "backend": "batch",
   "models": {
@@ -69,7 +69,19 @@
       -40.0,
       27.0,
       125.0
-    ]
+    ],
+    "params": {
+      "vdd_val": [
+        2.97,
+        3.3,
+        3.63
+      ],
+      "rate_val": [
+        742.5,
+        742.5,
+        742.5
+      ]
+    }
   },
   "analysis": {
     "kind": "tran",
