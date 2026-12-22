@@ -414,20 +414,31 @@ def grid_points(tb: Testbench, rate: float | None = None, *, slice_rate: bool = 
     return list(_resolve_grid(tb, rate, slice_rate).points)
 
 
-def _swept_axes(grid: ResolvedGrid, tb: Testbench) -> dict:
-    """The envelope's own ``corners`` fields, on top of the process and
-    temperature axes :func:`batch.build_mc_request` serializes from the same
-    grid: its (supply, rate) and envelope sweep points as one zipped ``params`` axis -- supply
-    outer, rate inner, the harness's own grid order -- and the parameter
-    that axis's temperature binds to."""
+def swept_params(
+    grid: ResolvedGrid, extra_axes: dict[str, tuple[float, ...]] | None = None
+) -> dict[str, list[float]]:
+    """``grid``'s (supply, rate) points as one zipped ``corners.params``
+    axis -- supply outer, rate inner, the harness's own grid order -- crossed
+    with any ``extra_axes``, innermost.
+
+    Shared with ``sim/pex/gen_requests.py``, whose requests sweep the same
+    two harness parameters over one body and pass no extra axis."""
     axes = {SUPPLY_PARAM: grid.supplies}
     if grid.rates_mbps is not None:
         axes[RATE_PARAM] = grid.rates_mbps
-    axes.update(tb.envelope_sweeps)
+    axes.update(extra_axes or {})
     rows = list(itertools.product(*axes.values()))
-    params = {name: [row[i] for row in rows] for i, name in enumerate(axes)}
+    return {name: [row[i] for row in rows] for i, name in enumerate(axes)}
+
+
+def _swept_axes(grid: ResolvedGrid, tb: Testbench) -> dict:
+    """The envelope's own ``corners`` fields, on top of the process and
+    temperature axes :func:`batch.build_mc_request` serializes from the same
+    grid: its (supply, rate) and envelope sweep points as one zipped
+    ``params`` axis (:func:`swept_params`) and the parameter that axis's
+    temperature binds to."""
     return {
-        "params": params,
+        "params": swept_params(grid, tb.envelope_sweeps),
         # The harness hands every deck `.param temp_c=<T>`; bind it to the
         # grid's temperature so an envelope deck carries the same parameter.
         "temperature_param": TEMP_PARAM,
