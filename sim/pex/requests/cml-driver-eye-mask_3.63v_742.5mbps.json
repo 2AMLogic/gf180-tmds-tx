@@ -118,7 +118,10 @@
     },
     {
       "name": "eyemask_margin_c0",
-      "expr": "max(max(min(min(min(min(min(height_c0_0,height_c0_1),height_c0_2),height_c0_3),height_c0_4),height_c0_5),min(min(min(min(min(height_c0_1,height_c0_2),height_c0_3),height_c0_4),height_c0_5),height_c0_6)),min(min(min(min(min(height_c0_2,height_c0_3),height_c0_4),height_c0_5),height_c0_6),height_c0_7))"
+      "expr": "max(max(min(min(min(min(min(height_c0_0,height_c0_1),height_c0_2),height_c0_3),height_c0_4),height_c0_5),min(min(min(min(min(height_c0_1,height_c0_2),height_c0_3),height_c0_4),height_c0_5),height_c0_6)),min(min(min(min(min(height_c0_2,height_c0_3),height_c0_4),height_c0_5),height_c0_6),height_c0_7))",
+      "limits": {
+        "min": 0.2
+      }
     },
     {
       "name": "height_c1_0",
@@ -158,7 +161,10 @@
     },
     {
       "name": "eyemask_margin_c1",
-      "expr": "max(max(min(min(min(min(min(height_c1_0,height_c1_1),height_c1_2),height_c1_3),height_c1_4),height_c1_5),min(min(min(min(min(height_c1_1,height_c1_2),height_c1_3),height_c1_4),height_c1_5),height_c1_6)),min(min(min(min(min(height_c1_2,height_c1_3),height_c1_4),height_c1_5),height_c1_6),height_c1_7))"
+      "expr": "max(max(min(min(min(min(min(height_c1_0,height_c1_1),height_c1_2),height_c1_3),height_c1_4),height_c1_5),min(min(min(min(min(height_c1_1,height_c1_2),height_c1_3),height_c1_4),height_c1_5),height_c1_6)),min(min(min(min(min(height_c1_2,height_c1_3),height_c1_4),height_c1_5),height_c1_6),height_c1_7))",
+      "limits": {
+        "min": 0.2
+      }
     },
     {
       "name": "height_c2_0",
@@ -198,7 +204,10 @@
     },
     {
       "name": "eyemask_margin_c2",
-      "expr": "max(max(min(min(min(min(min(height_c2_0,height_c2_1),height_c2_2),height_c2_3),height_c2_4),height_c2_5),min(min(min(min(min(height_c2_1,height_c2_2),height_c2_3),height_c2_4),height_c2_5),height_c2_6)),min(min(min(min(min(height_c2_2,height_c2_3),height_c2_4),height_c2_5),height_c2_6),height_c2_7))"
+      "expr": "max(max(min(min(min(min(min(height_c2_0,height_c2_1),height_c2_2),height_c2_3),height_c2_4),height_c2_5),min(min(min(min(min(height_c2_1,height_c2_2),height_c2_3),height_c2_4),height_c2_5),height_c2_6)),min(min(min(min(min(height_c2_2,height_c2_3),height_c2_4),height_c2_5),height_c2_6),height_c2_7))",
+      "limits": {
+        "min": 0.2
+      }
     }
   ],
   "options": {

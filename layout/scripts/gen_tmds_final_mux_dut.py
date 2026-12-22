@@ -1,107 +1,143 @@
 #!/usr/bin/env python3
-"""Derive a simulatable DUT fragment from the LVS-signed-off extracted mux.
+"""Derive a simulatable DUT fragment from the PDK-bound extraction of the
+final mux.
 
-`klt extract --deck gf180mcu` writes `layout/gds/tmds_final_mux.spice`: the
-device-level, LVS-verified extraction of `layout/gds/tmds_final_mux.gds`
-(issue #177). That file is the LVS signoff artifact and is **not** directly
-simulatable. This script -- and only this script -- mechanically resolves
-the four reasons why. Nothing here is a hand edit: run it and diff.
+`layout/gds/tmds_final_mux_pdk.spice` is `klt extract --deck gf180mcu --pdk
+gf180mcuD` run on `layout/gds/tmds_final_mux.gds`: the same
+schematic-equivalent, LVS-verified cell the deck-only extraction
+`layout/gds/tmds_final_mux.spice` (issue #177) describes, with every device
+already bound to the gf180mcu PDK subcircuit it simulates as. The deck-only
+file is not touched -- it stays the LVS signoff artifact -- but it is no
+longer the simulation input, because of one difference between the two forms
+(issue #842):
 
-1. **MOS model binding.** Every extracted transistor is an `M`-card naming
-   the bare class label `nfet`:
+    # klt extract --deck gf180mcu                (LVS signoff artifact)
+    R$659 OUTP TOP vsubs 103.25 ppolyf_u
+    # klt extract --deck gf180mcu --pdk gf180mcuD   (this script's input)
+    X$659 OUTP TOP vsubs ppolyf_u r_length=5.9U r_width=20U
 
-       M$1 OUTP D0P SA vsubs nfet L=0.28U W=2U AS=1P AD=0.58P PS=5U PD=2.58U
+The deck-only form prices each drawn poly body at the deck's own sheet
+resistance (`rsh = 350 ohm/sq`, `res_typical`) and reports ohms alone, so a
+DUT built from it -- `layout/sim/tmds_final_mux_dut.spice` as issue #311
+wrote it -- holds `RC`/`RLP`/`RLN`/`RREF` at their typical-corner value in
+every corner. That is not a neutral simplification for this cell:
+`design/tmds-final-mux-sizing.md` section 3's process-invariance argument
+(that the output levels are `rsh`-invariant because the load and the bias
+reference share one `rsh_ppolyf_u`) only holds while all four resistors move
+together, and a fixed-resistor DUT decouples them from the PDK's
+`res_typical`/`res_ss`/`res_ff` sections (350/420/280 ohm/sq). Measured at
+the 270 Mbps fallback rate, `ss`, 125 C, 2.97 V, the fixed-resistor DUT read
+both `sim/tmds-final-mux-eye` swing checks below the 0.8 V floor while the
+schematic and the PDK-bound extraction read above it (issue #842;
+`layout/README.md`'s final-mux section records the repeat on this
+toolchain). The PDK-bound form carries each body's drawn `r_length` and
+`r_width`, which is all the geometry-parameterized `ppolyf_u` subcircuit
+needs to track `rsh_ppolyf_u` across corners.
 
-   `nfet` is klt's own extraction-deck device class, not a model any PDK
-   ships -- gf180mcu ships its primitive MOS as a `.subckt nfet_03v3`, so
-   ngspice would reject the deck outright. Each `M`-card is rewritten as the
-   corresponding `X`-subcircuit call against the real PDK device, carrying
-   every extracted parameter -- including the AS/AD/PS/PD junction geometry
-   -- through unchanged. This is the identical binding
-   `gen_cml_driver_core_dut.py` performs for the driver core; see that
-   script's header for why the AS/AD/PS/PD-bearing deck-class form is
-   translated here rather than taking `klt extract --pdk`'s own binding.
+This script -- and only this script -- turns that extraction into the
+simulatable fragment. Nothing here is a hand edit: run it and diff.
 
-2. **Poly resistors.** Unlike the driver core, this cell contains four drawn
-   `ppolyf_u` bodies, which the deck reports as ohms-valued `R`-cards with a
-   body terminal and a trailing class label:
+1. **MOS cards pass through, checked.** The PDK-bound extraction already
+    names `nfet_03v3` on every `X`-card:
 
-       R$659 OUTP TOP vsubs 103.25 ppolyf_u
+        X$1 OUTP D0P SA vsubs nfet_03v3 L=0.28U W=2U AS=1P AD=0.58P PS=5U
+        + PD=2.58U
 
-   These are emitted as plain ngspice `R` elements carrying the extraction's
-   own ohms and dropping the body terminal (`R$659 OUTP TOP 103.25`) -- the
-   same convention `layout/lvs/tmds_final_mux.ref.spice` already adopted for
-   LVS signoff (see `layout/README.md`'s signoff note). The deck gives ohms
-   only, with no `r_width`/`r_length`, and `R = rsh * r_length/r_width` fixes
-   only the ratio, so the drawn geometry is not uniquely recoverable from the
-   extraction -- binding these to the PDK's geometry-parameterized resistor
-   subcircuit would mean importing geometry from the *schematic*, making this
-   DUT a reconstruction that papers over any drawn-vs-schematic resistor
-   difference. It stays a pure translation of the extraction instead.
+    Each card is carried through unchanged apart from having its `+`
+    continuation folded, after two checks. The body must be the
+    deck-synthesized `vsubs` net (3 below). And the card must state
+    `L`/`W`/`AS`/`AD`/`PS`/`PD` explicitly and positively: `--pdk` binding
+    used to drop the junction geometry that the deck-class `M`-card form
+    carries (klayout-tools#695, `layout/README.md`'s driver-core section),
+    and `nfet_03v3` defaults those parameters to zero -- a card without them
+    simulates with no drain-junction capacitance and still converges. The
+    build this extraction was taken on carries them; a build that does not
+    is refused here rather than recorded.
 
-   **This has a real cost, and it lands on whoever runs this DUT, not here.**
-   `design/tmds-final-mux-sizing.md` section 3 argues that `RC`/`RLP`/`RLN`/
-   `RREF` track one another across process corners precisely *because* they
-   share one `rsh_ppolyf_u`, which is what makes this cell's output levels
-   `rsh`-invariant. Fixed-ohms `R` elements are corner-invariant, so a
-   multi-corner run against this DUT does not sweep the poly sheet-rho axis
-   at all. That is stated in the generated header so a later re-simulation
-   inherits the caveat rather than misreading the resulting
-   schematic-vs-extracted difference as a layout effect.
+2. **Poly resistors pass through, checked.** Each `ppolyf_u` body is an
+    `X`-card against the PDK subcircuit with exactly `r_length` and
+    `r_width` (both positive), body on `vsubs`. Anything else -- ohms with no
+    geometry, an extra parameter, another resistor class -- is an error: a
+    card that silently stopped tracking `rsh_ppolyf_u` is the defect this
+    input exists to remove.
 
 3. **Body/bulk net.** gf180mcu has no distinct substrate-tap layer, so klt's
-   extraction deck ties every NMOS body to one deck-synthesized global net,
-   `vsubs`, and exposes it as an extra pin -- the same documented tool
-   limitation `layout/lvs/tmds_final_mux.ref.spice` works around for LVS
-   (there it surfaces as klt's `device.body_unverified` warning). The
-   physically-intended tie is VSS: this is an NMOS-only cell in the common
-   p-substrate and the sized schematic (`design/netlist/tmds_final_mux.spice`)
-   wires B=VSS throughout. The wrapper below ties `vsubs` to `VSS`
-   **explicitly, in one place**.
+    extraction deck ties every NMOS body and every resistor bulk terminal to
+    one deck-synthesized global net, `vsubs`, and exposes it as an extra
+    pin -- the same documented tool limitation `layout/lvs/
+    tmds_final_mux.ref.spice` works around for LVS (there it surfaces as
+    klt's `device.body_unverified` warning). The physically-intended tie is
+    VSS: this is an NMOS-only cell in the common p-substrate and the sized
+    schematic (`design/netlist/tmds_final_mux.spice`) wires every body and
+    every poly body terminal to VSS. The wrapper below ties `vsubs` to `VSS`
+    **explicitly, in one place**.
 
 4. **Cell boundary, and a name collision the driver core does not have.**
-   The extracted subcircuit is `tmds_final_mux CLKN CLKP D0N D0P D1N D1P
-   IBIAS OUTN OUTP SA SB TAIL TOP VDD VSS vsubs` -- 16 pins in alphabetical
-   order, comprising the schematic's 10 plus the internal nodes that carry a
-   label in the layout and so promote to pins (`IBIAS`/`SA`/`SB`/`TAIL`/
-   `TOP`) and the body net. The schematic cell boundary is
-   `tmds_final_mux OUTP OUTN D0P D0N D1P D1N CLKP CLKN VDD VSS`.
+    The extracted subcircuit is `tmds_final_mux CLKN CLKP D0N D0P D1N D1P
+    IBIAS OUTN OUTP SA SB TAIL TOP VDD VSS vsubs` -- 16 pins in alphabetical
+    order, comprising the schematic's 10 plus the internal nodes that carry a
+    label in the layout and so promote to pins (`IBIAS`/`SA`/`SB`/`TAIL`/
+    `TOP`) and the body net. The schematic cell boundary is
+    `tmds_final_mux OUTP OUTN D0P D0N D1P D1N CLKP CLKN VDD VSS`.
 
-   Here the extracted cell and the schematic cell **share one name** -- where
-   the driver core's two (`cml_driver_core` extracted, `cml_driver` wrapper)
-   differ. Emitting a wrapper that kept both would put two
-   `.subckt tmds_final_mux` definitions in one deck, which ngspice resolves
-   silently rather than erroring. The inner extracted subcircuit is
-   therefore renamed to `tmds_final_mux_extracted`, so this fragment defines
-   `tmds_final_mux` exactly once.
+    Here the extracted cell and the schematic cell **share one name** -- where
+    the driver core's two (`cml_driver_core` extracted, `cml_driver`
+    wrapper) differ. Emitting a wrapper that kept both would put two
+    `.subckt tmds_final_mux` definitions in one deck, which ngspice resolves
+    silently rather than erroring. The inner extracted subcircuit is
+    therefore renamed to `tmds_final_mux_extracted`, so this fragment defines
+    `tmds_final_mux` exactly once.
 
-   `SA`, `SB`, `TAIL`, `TOP` and `IBIAS` stay wrapper-internal nodes of
-   unchanged name, which is what makes `sim/tmds-final-mux-eye`'s
-   `v(xmux_m.sa)` / `v(xmux_m.tail)` measurements resolve unchanged.
+    `SA`, `SB`, `TAIL`, `TOP` and `IBIAS` stay wrapper-internal nodes of
+    unchanged name, which is what makes `sim/tmds-final-mux-eye`'s
+    `v(xmux_m.sa)` / `v(xmux_m.tail)` measurements resolve unchanged.
 
-What this does NOT add, and the record must say so (`sim/README.md`,
-`measurements/characterization.md`'s coverage-honesty requirement):
+Handing this script the deck-only extraction is an error, not a fallback:
+that input would reintroduce the fixed resistors through the same path that
+now removes them.
 
-- **No parasitic RC.** `layout/gds/tmds_final_mux.spice` is a
-  schematic-equivalent (device + connectivity) extraction; `klt extract`'s
-  `--parasitics` flag was not used for it. Interconnect resistance and
-  capacitance inside the cell are absent from this DUT.
+What the fragment does and does not model (the record must say so;
+`sim/README.md`, `measurements/characterization.md`'s coverage-honesty
+requirement):
+
+- **Poly sheet-rho corner dependence is modelled.** The four bodies are the
+  PDK's `ppolyf_u`, so `RC`/`RLP`/`RLN`/`RREF` move together with
+  `rsh_ppolyf_u` and the multi-corner run exercises sizing section 3's
+  cancellation argument rather than assuming its conclusion. The model is
+  not `rsh * r_length / r_width`: it applies a width delta, two end
+  resistances and a temperature coefficient, so a body stands 4-13 % above
+  the deck's ohms at `res_typical`, 25 C (most on the shortest body, where
+  the end resistances weigh most) and 24-31 % above them at `res_ss`,
+  125 C. The sized schematic's `ppolyf_u` calls are the same model on the
+  same geometry and read the same; the deck's ohms are the outlier. That is
+  the model, not a layout change.
+- **No parasitic RC.** The source extraction is schematic-equivalent
+  (devices + connectivity); `klt extract --parasitics` was not used for it.
+  Interconnect resistance and capacitance inside the cell are absent.
 - **No NRD/NRS.** The extraction carries AS/AD/PS/PD but no diffusion sheet
   counts, so `nfet_03v3`'s defaults (0) apply. This is a real
   schematic-vs-extracted difference, not a translation choice.
-- **No poly sheet-rho corner dependence**, per 2 above.
+- **No drawn body-tap geometry.** `vsubs` is the deck's synthesized global,
+  not a net read off the taps (3 above), so substrate resistance between
+  taps is not modelled.
+
+The tool version and deck the committed extraction was taken with are in its
+report, `layout/drc_reports/tmds_final_mux_pdk.extract.json`, and in
+`layout/README.md`'s final-mux section; `sim/tests/test_tmds_final_mux_dut.py`
+asserts that report names the committed netlist and the committed GDS.
 
 This fragment is **not** a drop-in `--dut` for `sim/tmds-final-mux-eye`:
-that testbench's `tb.json` points at `sim/dut/tmds_output_stage.spice`, a
-composite defining both `tmds_final_mux` and `cml_driver` because the deck
-instantiates a real driver alongside the mux. Building that composite, and
-running it, are deliberately out of scope here (issue #311).
+that testbench's `tb.json` consumes the composite
+`layout/sim/tmds_output_stage_dut.spice` (`gen_tmds_output_stage_dut.py`),
+which inlines this file beside the schematic `cml_driver`. This fragment is
+the mux half only.
 
 Usage (from the repo root, or `cd layout` and drop the `layout/` prefixes):
 
-    python3 layout/scripts/gen_tmds_final_mux_dut.py \
-        -i layout/gds/tmds_final_mux.spice \
-        -o layout/sim/tmds_final_mux_dut.spice
+    klt extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux \
+        --pdk gf180mcuD -o gds/tmds_final_mux_pdk.spice --format json \
+        > drc_reports/tmds_final_mux_pdk.extract.json
+    python3 layout/scripts/gen_tmds_final_mux_dut.py
 
 The committed output is checked against a fresh regeneration by
 `sim/tests/test_tmds_final_mux_dut.py` and by `.github/scripts/lint.sh`, so
@@ -115,7 +151,6 @@ from pathlib import Path
 
 from _dut_translator_cli import (
     TranslationError,
-    bind_mos_card,
     ends_card,
     run_cli,
     subckt_header,
@@ -123,19 +158,30 @@ from _dut_translator_cli import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-DEFAULT_INPUT = REPO_ROOT / "layout" / "gds" / "tmds_final_mux.spice"
+DEFAULT_INPUT = REPO_ROOT / "layout" / "gds" / "tmds_final_mux_pdk.spice"
 DEFAULT_OUTPUT = REPO_ROOT / "layout" / "sim" / "tmds_final_mux_dut.spice"
 
-#: The klt extraction-deck MOS class this script binds, and the gf180mcu PDK
-#: subcircuit it binds to. Any other class is an error -- silently passing an
-#: unknown device through would produce a deck that either fails to parse or,
-#: worse, simulates the wrong device.
-DEVICE_CLASS = "nfet"
-PDK_SUBCKT = "nfet_03v3"
+#: The gf180mcu PDK subcircuits the PDK-bound extraction names, one per
+#: device class this cell contains. Any other model is an error -- silently
+#: passing an unknown device through would produce a deck that either fails
+#: to parse or, worse, simulates the wrong device.
+FET_PDK_SUBCKT = "nfet_03v3"
+RESISTOR_PDK_SUBCKT = "ppolyf_u"
 
-#: The klt extraction-deck resistor class this script knows how to emit as a
-#: plain ngspice R element. See the module header, point 2.
-RESISTOR_CLASS = "ppolyf_u"
+#: The junction geometry every MOS card must state (header, 1), and the
+#: drawn geometry every resistor card must state and nothing more (2).
+FET_REQUIRED_PARAMS = ("l", "w", "as", "ad", "ps", "pd")
+RESISTOR_PARAMS = ("r_length", "r_width")
+
+#: The klt extraction-deck class labels the deck-only extraction carries:
+#: `M$1 ... nfet ...` and `R$659 ... ppolyf_u`. Either on a card means the
+#: deck-only extraction was handed to this script (module docstring).
+_DECK_MOS_RE = re.compile(
+    r"^M\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(?P<cls>\S+)", re.IGNORECASE
+)
+_DECK_RES_RE = re.compile(
+    r"^R\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(?P<cls>\S+)\s*$", re.IGNORECASE
+)
 
 #: The extracted cell, the name it is renamed to so the schematic-level name
 #: is defined exactly once, and the schematic cell boundary the wrapper
@@ -159,22 +205,72 @@ WRAPPER_PINS = (
 #: The deck-synthesized body net the extraction exposes as an extra pin.
 BODY_NET = "vsubs"
 
-#: `R<name> <n1> <n2> <body> <ohms> <class>`
-_RES_RE = re.compile(
-    r"^R(?P<name>\S+)\s+"
-    r"(?P<n1>\S+)\s+(?P<n2>\S+)\s+(?P<b>\S+)\s+"
-    r"(?P<ohms>\S+)\s+(?P<cls>\S+)\s*$"
+#: `X<name> <nets...> <model> <params...>` -- the two device kinds differ in
+#: arity (a MOS card has four nets, a resistor three), so the model is the
+#: last non-parameter token rather than a counted position.
+_X_RE = re.compile(r"^X(?P<name>\S+)\s+(?P<rest>.*)$", re.IGNORECASE)
+
+#: Nets before the model token, per PDK subcircuit: `d g s b` and `a b w`.
+_ARITY = {FET_PDK_SUBCKT.lower(): 4, RESISTOR_PDK_SUBCKT.lower(): 3}
+
+_SCALAR_RE = re.compile(
+    r"^(?P<number>[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?P<suffix>[a-zA-Z]*)$"
 )
+#: SPICE scale suffixes by first letter. `meg` is 1e6 where bare `m` is 1e-3.
+_SCALE = {
+    "t": 1e12,
+    "g": 1e9,
+    "k": 1e3,
+    "m": 1e-3,
+    "u": 1e-6,
+    "n": 1e-9,
+    "p": 1e-12,
+    "f": 1e-15,
+}
+
+
+def _value(text: str) -> float:
+    """SPICE scalar -> float ('5.9U' -> 5.9e-6, '1P' -> 1e-12).
+
+    A number this parser cannot read is a `TranslationError`: the checks
+    below must not pass on a parameter they skipped.
+    """
+    match = _SCALAR_RE.match(text.strip())
+    if match is None:
+        raise TranslationError(f"cannot read SPICE scalar {text!r}")
+    value = float(match.group("number"))
+    suffix = match.group("suffix").lower()
+    if suffix.startswith("meg"):
+        return value * 1e6
+    if suffix:
+        scale = _SCALE.get(suffix[0])
+        if scale is None:
+            raise TranslationError(f"unknown scale suffix in SPICE scalar {text!r}")
+        value *= scale
+    return value
+
+
+def _params(text: str) -> dict[str, str]:
+    """`L=0.28U W=2U` -> `{'l': '0.28U', 'w': '2U'}`; a token without `=`
+    does not parse and is an error rather than a silently dropped word."""
+    out: dict[str, str] = {}
+    for token in text.split():
+        key, sep, value = token.partition("=")
+        if not sep or not key or not value:
+            raise TranslationError(f"cannot read parameter token {token!r}")
+        out[key.lower()] = value
+    return out
 
 
 def _fold_continuations(text: str) -> list[str]:
     """Join SPICE `+` continuation lines onto the card they continue.
 
-    The extraction wraps the 16-pin `.SUBCKT` line (`+ VDD VSS vsubs`), which
-    `gen_cml_driver_core_dut.py` never has to handle -- the driver core's
-    boundary fits on one line. Folding here keeps the main loop working in
-    whole logical cards. Comments are passed through untouched; a `+` with no
-    card to continue is an error rather than a silent drop.
+    The PDK-bound extraction wraps both the 16-pin `.SUBCKT` line (`+ VDD
+    VSS vsubs`) and every MOS card that runs past the writer's line length
+    (`+ PD=2.58U`). Folding here keeps the main loop working in whole
+    logical cards and gives the DUT one line per card. Comments are passed
+    through untouched; a `+` with no card to continue is an error rather
+    than a silent drop.
     """
     folded: list[str] = []
     last_card: int | None = None
@@ -202,8 +298,79 @@ def _fold_continuations(text: str) -> list[str]:
     return folded
 
 
+def _deck_only_input(card: str, cls: str, what: str) -> TranslationError:
+    """The error for a deck-only card: `card` is the whole card, `cls` the
+    extraction-deck class it names, `what` the card kind."""
+    return TranslationError(
+        f"{what} {card!r} names the klt extraction-deck class {cls!r}: that is "
+        "the deck-only extraction (klt extract --deck gf180mcu with no --pdk), "
+        "whose poly bodies are ohms with no r_length/r_width and so cannot "
+        "track rsh_ppolyf_u across corners (issue #842). This script's input "
+        "is the PDK-bound extraction; re-read its header before adding a "
+        "fixed-resistor branch back."
+    )
+
+
+def _body_error(kind: str, stripped: str, body: str) -> TranslationError:
+    return TranslationError(
+        f"{kind} card {stripped!r} has body terminal {body!r}, not the "
+        f"deck-synthesized {BODY_NET!r} this wrapper ties to VSS"
+    )
+
+
+def _fet(nets: list[str], params_text: str, stripped: str) -> str:
+    """Validate one PDK-bound MOS card (header, 1); return it unchanged."""
+    body = nets[3]
+    if body.upper() != BODY_NET.upper():
+        raise _body_error("MOS", stripped, body)
+    params = _params(params_text)
+    for key in FET_REQUIRED_PARAMS:
+        if key not in params:
+            raise TranslationError(
+                f"MOS card {stripped!r} states no {key.upper()}: the PDK binding "
+                "dropped the junction geometry this cell's post-layout loading "
+                "rests on (klayout-tools#695); nfet_03v3 would default it to 0"
+            )
+        if _value(params[key]) <= 0.0:
+            raise TranslationError(
+                f"MOS card {stripped!r} states non-positive "
+                f"{key.upper()}={params[key]}"
+            )
+    return stripped
+
+
+def _resistor(nets: list[str], params_text: str, stripped: str) -> str:
+    """Validate one PDK-bound poly-resistor card (header, 2); return it unchanged."""
+    body = nets[2]
+    if body.upper() != BODY_NET.upper():
+        raise _body_error("resistor", stripped, body)
+    params = _params(params_text)
+    missing = [key for key in RESISTOR_PARAMS if key not in params]
+    if missing:
+        raise TranslationError(
+            f"resistor card {stripped!r} states no "
+            f"{'/'.join(k.upper() for k in missing)}: the PDK's "
+            f"{RESISTOR_PDK_SUBCKT} needs the drawn geometry to track "
+            "rsh_ppolyf_u across corners, and an ohms-only body is the "
+            "fixed-resistor form issue #842 removed"
+        )
+    extra = sorted(set(params) - set(RESISTOR_PARAMS))
+    if extra:
+        raise TranslationError(
+            f"resistor card {stripped!r} states parameter(s) {extra} this script "
+            f"does not know; it only passes {list(RESISTOR_PARAMS)}"
+        )
+    for key in RESISTOR_PARAMS:
+        if _value(params[key]) <= 0.0:
+            raise TranslationError(
+                f"resistor card {stripped!r} states non-positive "
+                f"{key.upper()}={params[key]}"
+            )
+    return stripped
+
+
 def translate(text: str, source_label: str, source_sha256: str) -> str:
-    """Return the DUT fragment for one extracted `tmds_final_mux` netlist."""
+    """Return the DUT fragment for one PDK-bound `tmds_final_mux` extraction."""
     core_pins: list[str] | None = None
     body: list[str] = []
     devices = 0
@@ -230,34 +397,42 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
             body.append(ends)
             continue
 
-        xm = bind_mos_card(stripped, DEVICE_CLASS, PDK_SUBCKT)
-        if xm is not None:
-            body.append(xm)
-            devices += 1
-            continue
+        deck_mos = _DECK_MOS_RE.match(stripped)
+        if deck_mos:
+            raise _deck_only_input(stripped, deck_mos.group("cls"), "MOS card")
+        deck_res = _DECK_RES_RE.match(stripped)
+        if deck_res:
+            raise _deck_only_input(stripped, deck_res.group("cls"), "resistor card")
 
-        res = _RES_RE.match(stripped)
-        if res:
-            if res.group("cls") != RESISTOR_CLASS:
-                raise TranslationError(
-                    f"unknown resistor class {res.group('cls')!r} on card "
-                    f"{stripped!r}; this script only emits {RESISTOR_CLASS!r} "
-                    "bodies as plain ngspice R elements"
-                )
-            if res.group("b") != BODY_NET:
-                raise TranslationError(
-                    f"resistor card {stripped!r} has body terminal "
-                    f"{res.group('b')!r}, not the deck-synthesized "
-                    f"{BODY_NET!r} this translation drops"
-                )
-            # Plain ngspice R element: the extraction's own ohms, body
-            # terminal dropped (header, 2 -- same convention as
-            # layout/lvs/tmds_final_mux.ref.spice).
-            body.append(
-                f"R{res.group('name')} {res.group('n1')} {res.group('n2')} "
-                f"{res.group('ohms')}"
+        x = _X_RE.match(stripped)
+        if x:
+            tokens = x.group("rest").split()
+            # The model is the last token that is not a `key=value` parameter:
+            # nets never carry `=`, every parameter does, and the model sits
+            # between them.
+            at = max(
+                (i for i in range(3, len(tokens)) if "=" not in tokens[i]), default=None
             )
-            resistors += 1
+            if at is None or tokens[at].lower() not in _ARITY:
+                named = tokens[at] if at is not None else x.group("rest")
+                raise TranslationError(
+                    f"unknown X-card model {named!r} on card {stripped!r}; this "
+                    f"script only passes {FET_PDK_SUBCKT!r} and "
+                    f"{RESISTOR_PDK_SUBCKT!r}"
+                )
+            model = tokens[at].lower()
+            nets, params_text = tokens[:at], " ".join(tokens[at + 1 :])
+            if len(nets) != _ARITY[model]:
+                raise TranslationError(
+                    f"X-card {stripped!r} names {tokens[at]!r} with {len(nets)} "
+                    f"terminal(s); expected {_ARITY[model]}"
+                )
+            if model == FET_PDK_SUBCKT.lower():
+                body.append(_fet(nets, params_text, stripped))
+                devices += 1
+            else:
+                body.append(_resistor(nets, params_text, stripped))
+                resistors += 1
             continue
 
         raise TranslationError(f"unhandled card in extracted netlist: {stripped!r}")
@@ -270,9 +445,9 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
         raise TranslationError("no devices found in the input netlist")
     if resistors == 0:
         raise TranslationError(
-            f"no {RESISTOR_CLASS!r} resistors found in the input netlist -- this "
-            "cell's load network and bias reference are drawn poly bodies; an "
-            "extraction without them is not this cell"
+            f"no {RESISTOR_PDK_SUBCKT!r} resistors found in the input netlist -- "
+            "this cell's load network and bias reference are drawn poly bodies; "
+            "an extraction without them is not this cell"
         )
     missing = [pin for pin in WRAPPER_PINS if pin not in core_pins]
     if missing:
@@ -298,64 +473,61 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
 
     header = [
         f"* {DEFAULT_OUTPUT.name} -- post-layout DUT fragment for "
-        f"{WRAPPER_SUBCKT} (issue #311)",
+        f"{WRAPPER_SUBCKT} (issues #311, #842)",
         "*",
         "* GENERATED by layout/scripts/gen_tmds_final_mux_dut.py -- do not edit.",
         f"* source        : {source_label}",
         f"* source sha256 : {source_sha256}",
-        f"* devices       : {devices} extracted per-finger {DEVICE_CLASS} devices, "
-        f"bound to {PDK_SUBCKT}",
-        f"* resistors     : {resistors} extracted {RESISTOR_CLASS} bodies, emitted "
-        "as plain ngspice R elements",
+        f"* source form   : klt extract --deck gf180mcu --pdk gf180mcuD, devices",
+        "*                 already bound to their PDK subcircuits",
+        f"* devices       : {devices} extracted per-finger nfet devices bound to "
+        f"{FET_PDK_SUBCKT},",
+        "*                 each carrying its drawn L/W/AS/AD/PS/PD",
+        f"* resistors     : {resistors} extracted {RESISTOR_PDK_SUBCKT} bodies bound "
+        f"to the PDK's",
+        f"*                 geometry-parameterized {RESISTOR_PDK_SUBCKT} "
+        "(r_length/r_width)",
         "*",
-        "* Four mechanical translations, all documented in the generator's header:",
-        f"*   1. MOS class {DEVICE_CLASS!r} -> PDK subcircuit {PDK_SUBCKT!r} "
-        "(M-card -> X-card),",
-        "*      carrying the extracted AS/AD/PS/PD junction geometry through"
-        " unchanged;",
-        f"*   2. {RESISTOR_CLASS} R-cards -> plain ngspice R elements carrying the",
-        "*      extraction's own ohms, body terminal dropped (the same convention",
-        "*      layout/lvs/tmds_final_mux.ref.spice uses for LVS signoff);",
+        "* Checked and carried through unchanged, all documented in the generator's",
+        "* header:",
+        f"*   1. {FET_PDK_SUBCKT} MOS X-cards, junction geometry required on every",
+        "*      card (a PDK binding that dropped AS/AD/PS/PD is refused);",
+        f"*   2. {RESISTOR_PDK_SUBCKT} resistor X-cards, drawn r_length/r_width",
+        "*      required and nothing more;",
         f"*   3. the deck-synthesized body net {BODY_NET!r} tied to VSS in the"
         " wrapper below",
         "*      (NMOS-only cell in the common p-substrate -- the sized schematic's",
-        "*      own B=VSS);",
+        "*      own body tie for the devices and the poly resistors);",
         f"*   4. the extracted cell renamed {EXTRACTED_SUBCKT} -> {CORE_SUBCKT}, so"
         " that the",
         f"*      schematic-level name {WRAPPER_SUBCKT} is defined exactly once by"
         " the wrapper",
-        "*      below -- two same-named .subckt definitions in one deck are"
-        " resolved",
-        "*      silently by ngspice rather than reported.",
+        "*      below -- two same-named .subckt definitions in one deck are",
+        "*      resolved silently by ngspice rather than reported.",
         "*",
-        "* NOT modelled here (state this in any record taken against this netlist):",
+        "* Modelled (state this in any record taken against this netlist):",
+        f"*   - POLY SHEET-RHO CORNER DEPENDENCE. The {RESISTOR_PDK_SUBCKT} bodies",
+        "*     follow the PDK's rsh_ppolyf_u (res_typical/res_ss/res_ff =",
+        "*     350/420/280 ohm/sq), so RC/RLP/RLN/RREF move",
+        "*     together across corners and design/tmds-final-mux-sizing.md section",
+        "*     3's cancellation is exercised, not assumed. The earlier DUT built",
+        "*     from the deck-only extraction (issue #311) held them at fixed ohms",
+        "*     and did not (issue #842). The model applies its own width delta,",
+        "*     end resistances and temperature coefficient, so a body does not",
+        "*     read the deck's rsh*r_length/r_width; the schematic's ppolyf_u",
+        "*     calls are the same model on the same geometry and read the same.",
+        "*",
+        "* NOT modelled here (state this too):",
         "*   - no parasitic RC: the source extraction is schematic-equivalent",
         "*     (devices + connectivity); klt extract --parasitics was not used;",
         "*   - no NRD/NRS: the extraction carries no diffusion sheet counts, so",
         "*     nfet_03v3's defaults (0) apply, unlike the schematic DUT;",
-        f"*   - NO POLY SHEET-RHO CORNER DEPENDENCE. The {RESISTOR_CLASS} bodies are",
-        "*     fixed-ohms R elements (translation 2), because the extraction reports",
-        "*     ohms with no r_width/r_length and R = rsh*(r_length/r_width) fixes",
-        "*     only the ratio. They therefore do NOT move with the",
-        "*     res_typical/res_ss/res_ff corner (350/420/280 ohm/sq, a +/-20%",
-        "*     spread). design/tmds-final-mux-sizing.md section 3's",
-        "*     process-invariance argument -- that RC/RLP/RLN/RREF cancel because",
-        "*     they share one rsh_ppolyf_u -- is NOT exercised by a multi-corner run",
-        "*     against this DUT: the resistor sheet-rho axis is absent, not swept.",
-        "*     Do not attribute the resulting schematic-vs-extracted difference to",
-        "*     a layout effect.",
-        "*     This is a property of the INPUT, not a klt limitation: klt's --pdk",
-        "*     binding is geometry-parameterized for gf180mcu ppolyf_u (r_length/",
-        "*     r_width, read off the extracted device), so the way to recover the",
-        "*     corner dependence is a --pdk-bound re-extraction feeding a variant of",
-        "*     this translator -- NOT a change to the resistor branch below, which",
-        "*     has only ohms to work from. Re-verify what that form carries on the",
-        "*     MOS side before switching: the committed input is the --deck form",
-        "*     precisely because it carries per-device AS/AD/PS/PD.",
+        f"*   - no drawn body-tap geometry: {BODY_NET!r} is the deck's synthesized",
+        "*     global net, tied to VSS in the wrapper rather than read off the taps.",
         "*",
         "* Not a drop-in --dut for sim/tmds-final-mux-eye: that testbench consumes",
-        "*   the composite sim/dut/tmds_output_stage.spice (mux + a real cml_driver).",
-        "*   This fragment is the mux half only.",
+        "*   the composite layout/sim/tmds_output_stage_dut.spice (this mux + a real",
+        "*   cml_driver). This fragment is the mux half only.",
         "",
         f".subckt {WRAPPER_SUBCKT} {' '.join(WRAPPER_PINS)}",
         f"* {CORE_SUBCKT} pin order is the extraction's own (alphabetical: the",

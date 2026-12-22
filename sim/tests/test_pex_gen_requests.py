@@ -2,7 +2,7 @@
 
     python3 -m unittest sim.tests.test_pex_gen_requests -v
 
-Pins ``sim/pex/gen_requests.py::_translate_measurements``'s emission
+Pins ``sim/pex/gen_requests.py::_graded_measurements``'s emission
 contract (issue #382): raw ``.meas`` cards first, ``PARAM`` cards after the
 raw cards they read, ``expr`` entries in dependency-respecting order, the
 ``xvhi.tail`` -> ``xvhi.xcore.tail`` wrapper-node rewrite holding for every
@@ -28,7 +28,16 @@ with the manifest's own ``reltol`` filtered out -- and handed to every
 point's body renderer, which reads no options itself. And the DUT adapter
 block (issue #739): prepared once per generation, after the DUT header is
 validated, and handed to every point's body renderer, which renders no
-wrapper itself -- one shared-renderer call per ``generate_all``.
+wrapper itself -- one shared-renderer call per ``generate_all``. And the
+limits (issue #847): every request carries its source bench's per-point
+``min``/``max`` as its measurements' ``limits`` -- the shared tagger's, so a
+post-layout swing outside the ratified window can no longer be reported as
+passing -- added to the node-rewritten translation and nothing else, with
+the grid-level and diagnostic measures left ungraded. That combined helper
+is the generator's only measurement entry point (issue #871): the
+translation alone is the shared translator's, reached with the generator's
+own node rewrites wherever a test needs the ungraded entries to compare
+against.
 
 Also pins the translator's dependency handling (issue #591): the round-based
 ``expr`` emission order, an unknown reference and a dependency cycle refused
@@ -74,8 +83,11 @@ from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 
 def _tb(measure: dict[str, str]) -> SimpleNamespace:
-    """A minimal bench stand-in: the translator reads ``name`` + ``measure``."""
-    return SimpleNamespace(name="unit-bench", measure=measure)
+    """A minimal bench stand-in for the translation-shaped tests: the
+    translator reads ``name`` + ``measure``; ``checks`` is empty, so the
+    grading step the generator's combined helper applies on top tags no
+    ``limits`` and the entries stay the bare translation."""
+    return SimpleNamespace(name="unit-bench", measure=measure, checks={})
 
 
 RAW_UI = "TRIG v(inref) VAL=0 FALL=1 TARG v(inref) VAL=0 RISE=1"
@@ -100,7 +112,7 @@ class EmissionOrderTests(unittest.TestCase):
     """Raw cards, then PARAM cards, then dependency-ordered expr entries."""
 
     def test_forms_and_order(self):
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "ui_ref": RAW_UI,
             "trise_c0": RAW_TRISE,
             # PARAM form: every m_ dep is a raw card result (the shape of
@@ -145,7 +157,7 @@ class EmissionOrderTests(unittest.TestCase):
         # All three are admitted in one round, and a formula may reference
         # a name admitted earlier in the same round, so an order that
         # already works is emitted exactly as declared.
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "amplitude": "vecmax(v(outp))",
             "height": "m_amplitude*2",
             "vcm": "vecmin(v(outp))",
@@ -160,7 +172,7 @@ class EmissionOrderTests(unittest.TestCase):
         # declared order: swing and vcm are admitted together, and margin
         # -- which missed that round -- follows both, although vcm is
         # declared after it.
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "margin": "m_swing*0.3",
             "swing": "vecmax(v(outp))",
             "vcm": "vecmin(v(outp))",
@@ -173,7 +185,7 @@ class EmissionOrderTests(unittest.TestCase):
         # A chain declared back to front: each round admits only the next
         # input, so a deferred formula is re-visited on every round until
         # its inputs are emitted.
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "margin": "m_height*0.3",
             "height": "m_amplitude*2",
             "amplitude": "vecmax(v(outp))",
@@ -197,7 +209,7 @@ class EmissionOrderTests(unittest.TestCase):
             "height_c0_0": "vecmin(v(vd_c0))",
             "height_c0_1": "vecmax(v(vd_c0))",
         }
-        entries = gen._translate_measurements(_tb(measures))
+        entries = gen._graded_measurements(_tb(measures))
         self.assertEqual(
             sorted(entry["name"] for entry in entries), sorted(measures)
         )
@@ -209,7 +221,7 @@ class NodeRewriteTests(unittest.TestCase):
     too, not just expr entries."""
 
     def test_rewrite_applied_to_expr_and_param_entries(self):
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "ui_ref": RAW_UI,
             "vds_tail_max": "vecmax(v(xvhi.tail)*v(win))",  # expr form
             "scaled": "m_ui_ref*v(xvhi.tail)",               # PARAM form
@@ -235,7 +247,7 @@ class NodeRewriteTests(unittest.TestCase):
         # here instead of emitting a card that dies on an unknown node at
         # run time.
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "tail_rise": (
                     "TRIG v(xvhi.tail) VAL=0 FALL=1"
@@ -248,7 +260,7 @@ class NodeRewriteTests(unittest.TestCase):
     def test_uppercase_node_spelling_rewritten_in_expr_and_param(self):
         # SPICE node names are case-insensitive: the hidden node spelled
         # in uppercase is the same node and must be rewritten too.
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "ui_ref": RAW_UI,
             "vds_tail_max": "vecmax(v(XVHI.TAIL)*v(win))",  # expr form
             "scaled": "m_ui_ref*v(XVHI.TAIL)",               # PARAM form
@@ -265,7 +277,7 @@ class NodeRewriteTests(unittest.TestCase):
 
     def test_uppercase_raw_card_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "tail_rise": (
                     "TRIG v(XVHI.TAIL) VAL=0.5 RISE=1"
                     " TARG v(XVHI.TAIL) VAL=0.5 FALL=1"
@@ -277,7 +289,7 @@ class NodeRewriteTests(unittest.TestCase):
         # xxvhi.tail is a different instance's node: a verbatim raw card
         # probing it is preserved, and an expr probing it is not rewritten.
         raw = "TRIG v(xxvhi.tail) VAL=0.5 RISE=1 TARG v(xxvhi.tail) VAL=0.5 FALL=1"
-        entries = gen._translate_measurements(_tb({
+        entries = gen._graded_measurements(_tb({
             "tail_w": raw,
             "other": "vecmax(v(xxvhi.tail)) + vecmax(v(xvhi.tail))",
         }))
@@ -297,7 +309,7 @@ class MixedDependencyRejectionTests(unittest.TestCase):
 
     def test_raw_and_expr_deps_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "height_c0_0": "vecmin(v(vd_c0))",
                 "bad": "m_ui_ref*m_height_c0_0",
@@ -311,7 +323,7 @@ class MixedDependencyRejectionTests(unittest.TestCase):
         # trise_ui_c0 lands in PARAM form; an expr reading BOTH it and an
         # expr result is the same unreadable-vector failure.
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "trise_c0": RAW_TRISE,
                 "trise_ui_c0": "m_trise_c0/m_ui_ref",  # -> PARAM form
@@ -329,7 +341,7 @@ class MixedDependencyRejectionTests(unittest.TestCase):
         # vector. An expr left in expr form must have all its deps among
         # expr-form names.
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "trise_c0": RAW_TRISE,
                 "trise_ui_c0": "m_trise_c0/m_ui_ref",  # -> PARAM form
@@ -347,7 +359,7 @@ class DependencyRejectionTests(unittest.TestCase):
 
     def test_unknown_reference_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "ui_ref": RAW_UI,
                 "trise_ui_c0": "m_trise_c0/m_ui_ref",  # trise_c0 never declared
             }))
@@ -356,7 +368,7 @@ class DependencyRejectionTests(unittest.TestCase):
 
     def test_dependency_cycle_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "a": "m_b*2",
                 "b": "m_a + 1",
             }))
@@ -366,14 +378,14 @@ class DependencyRejectionTests(unittest.TestCase):
 
     def test_self_reference_rejected_as_a_cycle(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({"a": "m_a*2"}))
+            gen._graded_measurements(_tb({"a": "m_a*2"}))
         self.assertIn(
             "cyclic measurement dependencies among ['a']", str(ctx.exception)
         )
 
     def test_cycle_found_after_an_admitted_round_names_only_the_deferred(self):
         with self.assertRaises(SystemExit) as ctx:
-            gen._translate_measurements(_tb({
+            gen._graded_measurements(_tb({
                 "z": "m_y*2",
                 "amplitude": "vecmax(v(outp))",
                 "y": "m_z + m_amplitude",
@@ -406,7 +418,7 @@ class DependencyParseTests(unittest.TestCase):
                 with mock.patch.object(
                     envelope_mod, "measurement_refs", wraps=envelope_mod.measurement_refs
                 ) as spy:
-                    gen._translate_measurements(tb)
+                    gen._graded_measurements(tb)
                 self.assertEqual(spy.call_count, non_raw)
 
 
@@ -1323,6 +1335,189 @@ class SharedRequestTests(unittest.TestCase):
         self.assertEqual(list(files), expected)
 
 
+class GradedLimitsTests(unittest.TestCase):
+    """Issue #847: a request's measurements carry the ``limits`` of their
+    source bench's ``checks`` entries -- the same per-point ``min``/``max``
+    ``harness.klt_envelope.tag_measurements`` puts on the item 5 envelopes
+    and the per-point batch path -- so ``klt sim``, and so each ``klt pex``
+    leg, grades a completed measurement outside its window as a failed limit
+    instead of reporting it as a pass.
+
+    The generator used to call the translator alone, which renders every
+    measurement ungraded: a post-layout ``swing_c0`` above DR-0002's
+    ratified 600 mV ceiling came back ``pass`` with exit 0 (the issue's
+    one-corner 65 ohm negative control)."""
+
+    EYE = "cml-driver-eye"
+    MASK = "cml-driver-eye-mask"
+
+    #: How many measurements each bench bounds: the eye bench's 30 ``min``/
+    #: ``max`` checks and the mask bench's three ``eyemask_margin_*``.
+    LIMITED = {EYE: 30, MASK: 3}
+
+    def test_every_bench_bound_is_a_limit_in_every_committed_request(self):
+        """Each bench's six requests, as committed: every ``checks`` entry
+        with a ``min`` or a ``max`` is its measurement's ``limits`` exactly,
+        nothing else carries one, and the regenerated set is what is on
+        disk."""
+        files = gen.generate_all()
+        for slug in gen.BENCHES:
+            tb = tb_mod.load(SIM_DIR / slug)
+            bounded = {
+                name: envelope_mod.limits_of(check)
+                for name, check in tb.checks.items()
+                if envelope_mod.limits_of(check) is not None
+            }
+            self.assertEqual(len(bounded), self.LIMITED[slug], slug)
+            requests = [
+                (path, text)
+                for path, text in files.items()
+                if path.suffix == ".json" and path.name.startswith(f"{slug}_")
+            ]
+            self.assertEqual(len(requests), 6, slug)
+            for path, text in requests:
+                self.assertEqual(path.read_text(), text, path.name)
+                measurements = json.loads(text)["measurements"]
+                self.assertEqual(len(measurements), len(tb.measure), path.name)
+                self.assertEqual(
+                    {m["name"]: m["limits"] for m in measurements if "limits" in m},
+                    bounded,
+                    path.name,
+                )
+
+    def test_limits_are_added_to_the_translation_and_nothing_else(self):
+        """The graded entries are the node-rewritten translation with
+        ``limits`` added and nothing else: the same names in the same order
+        and the same ``spice``/``expr`` form, the wrapper rewrite still
+        holding on a bounded row-8 probe, and no ``spec_row`` (those grade an
+        item 5 envelope, not a pex leg). The ungraded side is the shared
+        translator called directly with the generator's own rewrites: since
+        issue #871 the generator offers no ungraded helper, so this is also
+        the one place pinning that its combined helper passes exactly
+        ``NODE_REWRITES`` through."""
+        for slug in gen.BENCHES:
+            tb = tb_mod.load(SIM_DIR / slug)
+            with self.subTest(slug=slug):
+                plain = envelope_mod.translate_measurements(
+                    tb, node_rewrites=gen.NODE_REWRITES
+                )
+                graded = gen._graded_measurements(tb)
+                self.assertEqual(
+                    [entry["name"] for entry in graded],
+                    [entry["name"] for entry in plain],
+                )
+                for plain_entry, graded_entry in zip(plain, graded):
+                    self.assertEqual(
+                        {
+                            key: value
+                            for key, value in graded_entry.items()
+                            if key != "limits"
+                        },
+                        plain_entry,
+                        graded_entry["name"],
+                    )
+                    self.assertNotIn("spec_row", graded_entry, graded_entry["name"])
+        eye = {
+            entry["name"]: entry
+            for entry in gen._graded_measurements(tb_mod.load(SIM_DIR / self.EYE))
+        }
+        self.assertEqual(
+            eye["swing_c0"],
+            {
+                "name": "swing_c0",
+                "expr": "vecmax(v(outp_c0)*v(winc))-vecmin(v(outp_c0)+10*(1-v(winc)))",
+                "limits": {"min": 0.4, "max": 0.6},
+            },
+        )
+        self.assertEqual(
+            eye["vds_tail_max"]["expr"], "vecmax(v(xvhi.xcore.tail)*v(win))"
+        )
+        self.assertEqual(eye["vds_tail_max"]["limits"], {"max": 3.63})
+        self.assertEqual(
+            eye["dj_ui_c0"]["spice"],
+            ".meas tran dj_ui_c0 PARAM='(max(max(spa_c0-spa_in,spb_c0-spb_in),0)"
+            "-min(min(spa_c0-spa_in,spb_c0-spb_in),0))/ui_ref'",
+        )
+        self.assertEqual(eye["dj_ui_c0"]["limits"], {"max": 0.15})
+
+    def test_diagnostic_and_grid_level_checks_stay_ungraded(self):
+        """``ui_ref``'s ``min_spread_pct`` compares corners with each other
+        and has no per-unit meaning; the diagnostic measures declare no check
+        at all. Neither takes a limit: both are reported only, their meaning
+        on the pex legs unchanged."""
+        eye = {
+            entry["name"]: entry
+            for entry in gen._graded_measurements(tb_mod.load(SIM_DIR / self.EYE))
+        }
+        for name in (
+            "ui_ref",
+            "spa_in",
+            "trise_c0",
+            "vpp_c0",
+            "swing_avcclo",
+            "vcm_avcchi",
+            "swing_dc",
+            "ioff_dc",
+            "icell_dc",
+            "ro_leg",
+        ):
+            self.assertNotIn("limits", eye[name], name)
+        mask = {
+            entry["name"]: entry
+            for entry in gen._graded_measurements(tb_mod.load(SIM_DIR / self.MASK))
+        }
+        for name in ("ui_ref", "height_c0_0", "eyeh_max_c0"):
+            self.assertNotIn("limits", mask[name], name)
+        self.assertEqual(mask["eyemask_margin_c2"]["limits"], {"min": 0.2})
+
+    def test_check_naming_no_measurement_fails_generation_before_writing(self):
+        """A ``checks`` entry that names no translated measurement would
+        silently drop a bound from every request, so the shared tagger
+        refuses it; the generator surfaces that as its own ``SystemExit``,
+        naming the bench and the check, before any file is written."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        tb.checks = {**tb.checks, "no_such_measure": {"max": 1.0}}
+        out_dir = make_temp_dir(self) / "requests"
+        out_dir.mkdir()
+        with _patched_loader(self.EYE, tb), mock.patch.multiple(
+            gen,
+            BENCHES=(self.MASK, self.EYE),
+            REPO_ROOT=out_dir.parent,
+            REQUESTS_DIR=out_dir,
+            BODIES_DIR=out_dir / "bodies",
+        ), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                gen.main([])
+        self.assertIn(self.EYE, str(ctx.exception))
+        self.assertIn("no_such_measure", str(ctx.exception))
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_check_mode_fails_on_a_committed_request_that_lost_a_limit(self):
+        """``--check`` (the lint's freshness gate) reports a committed
+        request stripped of its limits as stale, so the bounds cannot be
+        hand-removed without a regeneration."""
+        committed = {
+            path for path, text in gen.generate_all().items() if path.suffix == ".json"
+        }
+        real_read_text = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            text = real_read_text(self, *args, **kwargs)
+            if self in committed:
+                request = json.loads(text)
+                for measurement in request["measurements"]:
+                    measurement.pop("limits", None)
+                return json.dumps(request, indent=2) + "\n"
+            return text
+
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = gen.main(["--check"])
+        self.assertEqual(status, 1)
+        self.assertEqual(out.getvalue().count("STALE:"), len(committed))
+
+
 class RealManifestSmokeTests(unittest.TestCase):
     """The guards reject nothing in today's bench manifests: both benches
     still translate, with every declared measurement present exactly once
@@ -1333,7 +1528,7 @@ class RealManifestSmokeTests(unittest.TestCase):
         for slug in gen.BENCHES:
             with self.subTest(slug=slug):
                 tb = tb_mod.load(SIM_DIR / slug)
-                entries = gen._translate_measurements(tb)
+                entries = gen._graded_measurements(tb)
                 self.assertEqual(
                     sorted(entry["name"] for entry in entries),
                     sorted(tb.measure),

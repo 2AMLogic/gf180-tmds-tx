@@ -18,6 +18,8 @@ The toplevel elaborated in both legs is `tmds_tx_chain`, not the serializer
 alone: issue #159's acceptance criterion is specifically correctness "against
 `tmds_encoder`'s output", which needs both cells in one elaboration. The
 encoder source is identical in both legs; only the serializer source differs.
+The chain wrapper also instantiates the bench-only `final_mux_model.v`
+(DR-0022's phase check); it is the same model in both legs.
 
 Exit status is 0 only if both legs behave as expected; this is what CI gates
 on (see .github/workflows/ci.yml).
@@ -49,6 +51,9 @@ RTL_DIR = HERE.parent.parent / "rtl"
 ENCODER = RTL_DIR / "tmds_encoder.v"
 LANE = RTL_DIR / "tmds_tx_lane.v"
 CHAIN = HERE / "tmds_tx_chain.v"
+#: Bench-only behavioural model of the custom final 2:1 multiplexer that
+#: `tmds_tx_chain.v` attaches to `ser` (DR-0022 phase check).
+MUX_MODEL = HERE / "final_mux_model.v"
 GOOD_DUT = RTL_DIR / "tmds_serializer.v"
 BROKEN_DUT = HERE / "negative_control" / "tmds_serializer_broken.v"
 TEST_MODULE = "test_tmds_serializer"
@@ -66,7 +71,7 @@ def run_leg(serializer_source: Path, build_subdir: str, sel_mode: int = 2) -> tu
     build_dir = HERE / "sim_build" / build_subdir
     runner = get_runner("icarus")
     runner.build(
-        verilog_sources=[ENCODER, serializer_source, LANE, CHAIN],
+        verilog_sources=[ENCODER, serializer_source, LANE, CHAIN, MUX_MODEL],
         parameters={"SEL_MODE": sel_mode},
         hdl_toplevel=TOPLEVEL,
         build_dir=build_dir,

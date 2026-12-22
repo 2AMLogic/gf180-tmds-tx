@@ -13,8 +13,55 @@ selected.
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #854**: refactor: drop never-read parameters from the yield request writer and record lint
+- **Issue #830** (closed): Drop two never-read parameters from the yield request writer and the evidence record lint
+- **PR #882**: docs: refresh stale tracker pointers in the roadmap
+- **PR #864**: fix(rtl): stagger the serializer's two output bits by half a clock
+- **PR #881**: fix: limit record-citation inventory to flat evidence records
+- **Issue #836** (closed): docs: refresh the stale tracker references in docs/ROADMAP.md
+- **Issue #849** (closed): Stagger the serializer's two output bits by half a clock period for the final mux
+- **Issue #879** (closed): Limit characterization citation inventory to flat evidence records
+
 ### 2026-12-21
 
+- **PR #828**: fix: verify a batch receipt's process and temperature per point
+- **PR #875**: refactor: fold pex measurement translation into the graded helper
+- **Issue #819** (closed): Verify the reported process and temperature before labeling a batch PVT point
+- **Issue #871** (closed): Use one PEX measurement helper for node rewrites and limits
+- **PR #877**: docs: correct serializer and final-mux maturity in Chipalooza brief
+- **PR #876**: feat(sim): record the 180-point clock-duty grid and its controls
+- **PR #872**: refactor(lvs): drop the utility-cell pre-filter from gate-level LVS
+- **PR #867**: fix: build the final mux simulation DUT from a PDK-bound extraction
+- **Issue #866** (closed): Brief's maturity claims: serializer and final mux exist, and §4's ESD cross-reference points at §7
+- **Issue #869** (closed): Drop the gate-level LVS utility-cell pre-filter now that klt prunes the reference side
+- **Issue #842** (closed): Use layout-derived poly resistor models for the final mux swing check
+- **PR #833**: docs: correct the proposed 480p clock hookup in the Chipalooza brief
+- **Issue #829** (closed): Correct the PLL hookup in the Chipalooza submission brief
+- **PR #861**: feat(sim): measure both clamp legs across the HBM sizing window
+- **Issue #850** (closed): Re-measure the 2 pF pad budget across the HBM sizing window with both clamp legs
+- **PR #835**: feat: measure clock-duty jitter at the TMDS pads
+- **PR #823**: feat(sim): report usable corner pairs beside each record delta
+- **PR #855**: fix: grade the pex requests against the source benches' limits
+- **PR #837**: feat: add opt-in --solver-method to the sim harness
+- **PR #853**: fix: measure row-5 rise/fall against each edge's own levels
+- **PR #852**: feat(sim): add pad-clamp-sink-powered DC bench for the pad clamps
+- **PR #844**: fix: require the five named MOS corners for a full PVT grid
+- **PR #845**: fix: reject zero capacitance on every pad-clamp probe
+- **PR #821**: docs: refresh the roadmap to 2026-12-21
+- **Issue #822** (closed): Show how many corner pairs contributed to each reported measurement delta
+- **Issue #847** (closed): Carry eye-bench limits into the post-layout PEX verdict
+- **Issue #857** (closed): DR-0013 row 5's evidence column still quotes the fixed-threshold rise/fall numbers
+- **Issue #796** (closed): cml-driver-eye does not converge on the post-#210 assembly DUT: trapezoidal abort at the first switching edge, method=gear needed
+- **Issue #827** (closed): Measure row 5 transition times between 10% and 90% of each observed output swing
+- **Issue #848** (closed): Measure the output pads' clamp current when the sink is powered and this block is not
+- **Issue #832** (closed): Require the five named MOS corners before labeling a PVT grid complete
+- **Issue #826** (closed): Reject zero readings from the pad-clamp capacitance probes
+- **Issue #820** (closed): Make the extracted final mux usable by both output-stage eye benches
+- **PR #824**: feat: assemble the extracted final mux and schematic driver for eye benches
+- **Issue #404** (closed): cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform
+- **PR #817**: fix: measure realmux row-5 rise/fall on a windowed probe
 - **PR #813**: docs: cite the landed pd2nw clamp C-V record on four stale surfaces
 - **Issue #800** (closed): Batch fleet cannot provision: unresolved subnets, missing launch template, and credential/S3 denials lost 20 of 45 C-V points
 - **Issue #810** (closed): Four surfaces still say the pd2nw clamp C-V is unmeasured after PR #797 committed its record
@@ -558,9 +605,4 @@ selected.
 
 - **PR #258**: refactor: share gf180mcu layer table and _box across layout generators
 - **Issue #255** (closed): Consolidate duplicated gf180mcu layer table and _box helper across layout generators
-
-### 2026-10-22
-
-- **PR #252**: refactor: import shared pad-fold geometry from pad_pitch_fit_study
-- **Issue #242** (closed): Consolidate duplicated pad-fold geometry: gen_pad_ring_assembly.py vs pad_pitch_fit_study.py
 

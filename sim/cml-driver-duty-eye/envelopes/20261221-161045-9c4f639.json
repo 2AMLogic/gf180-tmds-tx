@@ -1,0 +1,1347 @@
+{
+  "schema_version": 3,
+  "netlist": {
+    "path": "sim/cml-driver-duty-eye/envelopes/20261221-161045-9c4f639.body.spice",
+    "scope": "repo"
+  },
+  "status": "fail",
+  "corner_count": 4,
+  "passed": 2,
+  "failed": 2,
+  "errored": 0,
+  "inconclusive": 0,
+  "diagnostic_counts": {
+    "by_code": {},
+    "by_severity": {},
+    "corners_with_diagnostics": 0
+  },
+  "metrics": {
+    "sim__corner__count": 4,
+    "sim__corner__passed_count": 2,
+    "sim__corner__failed_count": 2,
+    "sim__corner__errored_count": 0,
+    "sim__corner__inconclusive_count": 0
+  },
+  "environment": {
+    "engine": "ngspice",
+    "engine_version": "47",
+    "ngspice_binary": "/usr/local/bin/ngspice",
+    "engine_build": {
+      "version_banner": "******\n** ngspice-47 : Circuit level simulation program\n** Compiled with KLU Direct Linear Solver\n** The U. C. Berkeley CAD Group\n** Copyright 1985-1994, Regents of the University of California.\n** Copyright 2001-2026, The ngspice team.\n** Please get your ngspice manual from https://ngspice.sourceforge.io/docs.html\n** Please file your bug-reports at http://ngspice.sourceforge.net/bugrep.html\n** Creation Date: Mon Dec  7 11:16:27 UTC 2026\n******",
+      "binary_sha256": "ac0358a190b4e7349223b0d49eb2e090a5a832275146ff7fa679e878e9ad39eb",
+      "probe": "ok",
+      "reason": null
+    },
+    "models_lib": {
+      "path": null,
+      "scope": "external"
+    },
+    "models_lib_sha256": "f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24",
+    "models_lib_sha256_scope": "local",
+    "netlist_sha256": "0ff2db411c24163dcae1f02fa9a2334c035995233707234536f7644643cd03a0",
+    "models_param_file": {
+      "path": null,
+      "scope": "external"
+    },
+    "models_param_file_sha256": "7e222f050318388f37543a64fbd0be55cc15e4b93f57501a09f7c159c4c9e561",
+    "netlist_closure": [
+      {
+        "path": "sim/cml-driver-duty-eye/envelopes/20261221-161045-9c4f639.body.spice",
+        "scope": "repo",
+        "sha256": "0ff2db411c24163dcae1f02fa9a2334c035995233707234536f7644643cd03a0"
+      },
+      {
+        "path": "sim/dut/tmds_output_stage.spice",
+        "scope": "repo",
+        "sha256": "afa79028fa54dbb05b4bf37178752e7b58ccddab40413bd1ae2b3226b94ba301"
+      },
+      {
+        "path": "sim/cml-driver-duty-eye/testbench/duty_eye.spice",
+        "scope": "repo",
+        "sha256": "1cbe2f7cfc613323b9c62ee70a1f45ab394cce3561b8ad6d138fb720b449b2b6"
+      }
+    ],
+    "netlist_identity": "sha256:bc05a39dc025b8ddd0a2a7a90bc08b6839d7f0bb77c3c0e9eb3e789ad0d807f2",
+    "netlist_source": "schematic",
+    "engine_host": "local",
+    "backend": {
+      "resolved": "local",
+      "source": "request",
+      "requested": "local"
+    },
+    "timeout_preflight_warning": "options.timeout_s (60s) looks implausible for a tran analysis with ~6.1e+03 timepoints (10e-12 step, 61e-9 window) -- even 50 timepoints/s (a generous floor, not a real engine-rate estimate) would need 122s per corner. This is only a coarse, advisory pre-grid heuristic -- it does not block the sweep, and a plausible-looking budget can still turn out to be too short in practice."
+  },
+  "coverage": {
+    "corners_simulated": 4,
+    "measurements_declared": 20,
+    "measurements_with_limits": 4,
+    "unrecognized_limit_keys": [],
+    "schema_version": 1,
+    "known": true,
+    "checked": [
+      "limit:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c0\",\"max\"]",
+      "limit:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c1\",\"max\"]",
+      "limit:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c2\",\"max\"]",
+      "limit:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_cmis\",\"max\"]",
+      "limit:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c0\",\"max\"]",
+      "limit:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c1\",\"max\"]",
+      "limit:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c2\",\"max\"]",
+      "limit:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_cmis\",\"max\"]",
+      "limit:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c0\",\"max\"]",
+      "limit:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c1\",\"max\"]",
+      "limit:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c2\",\"max\"]",
+      "limit:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_cmis\",\"max\"]",
+      "limit:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c0\",\"max\"]",
+      "limit:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c1\",\"max\"]",
+      "limit:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_c2\",\"max\"]",
+      "limit:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"grid_dj_ui_cmis\",\"max\"]",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c0\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c1\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c2\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_cmis\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"ideal_ui\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c0\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c1\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c2\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_cmis\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_in\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c0\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c1\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c2\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_cmis\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_in\"]/observation",
+      "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"ui_ref\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c0\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c1\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c2\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_cmis\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"ideal_ui\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c0\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c1\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c2\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_cmis\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_in\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c0\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c1\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c2\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_cmis\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_in\"]/observation",
+      "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"ui_ref\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c0\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c1\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c2\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_cmis\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"ideal_ui\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c0\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c1\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c2\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_cmis\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_in\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c0\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c1\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c2\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_cmis\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_in\"]/observation",
+      "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"ui_ref\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c0\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c1\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c2\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_cmis\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"ideal_ui\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c0\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c1\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c2\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_cmis\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_in\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c0\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c1\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c2\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_cmis\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_in\"]/observation",
+      "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"ui_ref\"]/observation"
+    ],
+    "skipped": [],
+    "inapplicable": [
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"ideal_ui\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_in\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_in\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[0,\"tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3\",\"ui_ref\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"ideal_ui\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_in\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_in\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[1,\"tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3\",\"ui_ref\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"ideal_ui\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_in\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_in\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[2,\"tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3\",\"ui_ref\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"dj_ui_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"ideal_ui\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spa_in\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c0\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c1\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_c2\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_cmis\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"spb_in\"]/limits",
+        "reason": "characterization_without_limits"
+      },
+      {
+        "id": "measurement:[3,\"tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3\",\"ui_ref\"]/limits",
+        "reason": "characterization_without_limits"
+      }
+    ],
+    "unknown": [],
+    "nothing_checked": false,
+    "nothing_checked_reasons": []
+  },
+  "provenance": {
+    "klt_version": "0.9.2.dev111+g978f7464fae1",
+    "klt_git_commit": "978f7464fae1eb23946929da55afd088736602ae",
+    "klt_reinstall_spec": "klayout-tools @ git+https://github.com/2AMLogic/klayout-tools@978f7464fae1eb23946929da55afd088736602ae",
+    "klayout_version": "0.30.14",
+    "pdk": {
+      "name": "gf180mcuD",
+      "source": "search root: ~/.ciel",
+      "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+    },
+    "deck": {
+      "name": "sm141064.ngspice",
+      "content_hash": "sha256:f6f4a96e18fc5ad11270ad3451aaecc7ac37fc81eb61e15b0d7d94c7bc594a24",
+      "released": false
+    },
+    "input": {
+      "content_hash": "sha256:0ff2db411c24163dcae1f02fa9a2334c035995233707234536f7644643cd03a0",
+      "role": "netlist"
+    }
+  },
+  "measurements": [
+    {
+      "name": "ideal_ui",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 3.7037e-09,
+        "margin": null
+      }
+    },
+    {
+      "name": "ui_ref",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 3.7037e-09,
+        "margin": null
+      }
+    },
+    {
+      "name": "spa_in",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.48148e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spb_in",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.11111e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spa_c0",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.48148e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spb_c0",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.11111e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spa_c1",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.48148e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spb_c1",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.11111e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spa_c2",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.48148e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spb_c2",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.11111e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spa_cmis",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.48148e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "spb_cmis",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.11106e-08,
+        "margin": null
+      }
+    },
+    {
+      "name": "dj_ui_c0",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 4.67898e-06,
+        "margin": null
+      }
+    },
+    {
+      "name": "grid_dj_ui_c0",
+      "unit": null,
+      "limits": {
+        "max": 0.15
+      },
+      "status": "fail",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.00071,
+        "margin": -0.85071
+      },
+      "spec_row": "4"
+    },
+    {
+      "name": "dj_ui_c1",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 3.03201e-06,
+        "margin": null
+      }
+    },
+    {
+      "name": "grid_dj_ui_c1",
+      "unit": null,
+      "limits": {
+        "max": 0.15
+      },
+      "status": "fail",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.00053,
+        "margin": -0.8505299999999999
+      },
+      "spec_row": "4"
+    },
+    {
+      "name": "dj_ui_c2",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 6.37525e-06,
+        "margin": null
+      }
+    },
+    {
+      "name": "grid_dj_ui_c2",
+      "unit": null,
+      "limits": {
+        "max": 0.15
+      },
+      "status": "fail",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 0.999967,
+        "margin": -0.849967
+      },
+      "spec_row": "4"
+    },
+    {
+      "name": "dj_ui_cmis",
+      "unit": null,
+      "limits": null,
+      "status": "pass",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 0.000139698,
+        "margin": null
+      }
+    },
+    {
+      "name": "grid_dj_ui_cmis",
+      "unit": null,
+      "limits": {
+        "max": 0.15
+      },
+      "status": "fail",
+      "worst_case": {
+        "corner_id": "tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3",
+        "value": 1.00026,
+        "margin": -0.8502599999999999
+      },
+      "spec_row": "4"
+    }
+  ],
+  "corners": [
+    {
+      "corner_id": "tt/novdd/27C/params:duty_pct=50,rate_val=270,temp_c=27,vdd_val=3.3",
+      "process": "tt",
+      "supply_v": {},
+      "temperature_c": 27.0,
+      "params": {
+        "duty_pct": 50,
+        "rate_val": 270,
+        "temp_c": 27,
+        "vdd_val": 3.3
+      },
+      "status": "pass",
+      "runtime_s": 0.717,
+      "peak_rss_bytes": 63340544,
+      "engine_exit_code": 0,
+      "engine_killed_by_signal": null,
+      "measurements": [
+        {
+          "name": "ideal_ui",
+          "value": 3.7037e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "ui_ref",
+          "value": 3.7037e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_in",
+          "value": 1.48148e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_in",
+          "value": 1.11111e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c0",
+          "value": 1.48148e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c0",
+          "value": 1.11111e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c1",
+          "value": 1.48148e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c1",
+          "value": 1.11111e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c2",
+          "value": 1.48148e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c2",
+          "value": 1.11111e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_cmis",
+          "value": 1.48148e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_cmis",
+          "value": 1.11106e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "dj_ui_c0",
+          "value": 4.67898e-06,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c0",
+          "value": 4.67898e-06,
+          "unit": null,
+          "status": "pass",
+          "margin": 0.14999532102
+        },
+        {
+          "name": "dj_ui_c1",
+          "value": 3.03201e-06,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c1",
+          "value": 3.03201e-06,
+          "unit": null,
+          "status": "pass",
+          "margin": 0.14999696799
+        },
+        {
+          "name": "dj_ui_c2",
+          "value": 6.37525e-06,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c2",
+          "value": 6.37525e-06,
+          "unit": null,
+          "status": "pass",
+          "margin": 0.14999362475
+        },
+        {
+          "name": "dj_ui_cmis",
+          "value": 0.000139698,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_cmis",
+          "value": 0.000139698,
+          "unit": null,
+          "status": "pass",
+          "margin": 0.149860302
+        }
+      ],
+      "diagnostics": [],
+      "artifacts": {
+        "log": null,
+        "raw": null,
+        "waveform": null,
+        "deck": null
+      },
+      "monte_carlo": null
+    },
+    {
+      "corner_id": "tt/novdd/27C/params:duty_pct=45,rate_val=270,temp_c=27,vdd_val=3.3",
+      "process": "tt",
+      "supply_v": {},
+      "temperature_c": 27.0,
+      "params": {
+        "duty_pct": 45,
+        "rate_val": 270,
+        "temp_c": 27,
+        "vdd_val": 3.3
+      },
+      "status": "fail",
+      "runtime_s": 0.767,
+      "engine_exit_code": 0,
+      "engine_killed_by_signal": null,
+      "measurements": [
+        {
+          "name": "ideal_ui",
+          "value": 3.7037e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "ui_ref",
+          "value": 4.07407e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_in",
+          "value": 1.48148e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_in",
+          "value": 1.14815e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c0",
+          "value": 1.11085e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c0",
+          "value": 7.77525e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c1",
+          "value": 1.11092e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c1",
+          "value": 7.77598e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c2",
+          "value": 1.11112e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c2",
+          "value": 7.77804e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_cmis",
+          "value": 1.11102e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_cmis",
+          "value": 7.77643e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "dj_ui_c0",
+          "value": 0.90974,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c0",
+          "value": 1.00071,
+          "unit": null,
+          "status": "fail",
+          "margin": -0.85071
+        },
+        {
+          "name": "dj_ui_c1",
+          "value": 0.909565,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c1",
+          "value": 1.00052,
+          "unit": null,
+          "status": "fail",
+          "margin": -0.85052
+        },
+        {
+          "name": "dj_ui_c2",
+          "value": 0.909061,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c2",
+          "value": 0.999967,
+          "unit": null,
+          "status": "fail",
+          "margin": -0.849967
+        },
+        {
+          "name": "dj_ui_cmis",
+          "value": 0.909423,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_cmis",
+          "value": 1.00026,
+          "unit": null,
+          "status": "fail",
+          "margin": -0.8502599999999999
+        }
+      ],
+      "diagnostics": [],
+      "artifacts": {
+        "log": null,
+        "raw": null,
+        "waveform": null,
+        "deck": null
+      },
+      "monte_carlo": null
+    },
+    {
+      "corner_id": "tt/novdd/27C/params:duty_pct=55,rate_val=270,temp_c=27,vdd_val=3.3",
+      "process": "tt",
+      "supply_v": {},
+      "temperature_c": 27.0,
+      "params": {
+        "duty_pct": 55,
+        "rate_val": 270,
+        "temp_c": 27,
+        "vdd_val": 3.3
+      },
+      "status": "pass",
+      "runtime_s": 0.717,
+      "engine_exit_code": 0,
+      "engine_killed_by_signal": null,
+      "measurements": [
+        {
+          "name": "ideal_ui",
+          "value": 3.7037e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "ui_ref",
+          "value": 3.33333e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_in",
+          "value": 1.48148e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_in",
+          "value": 1.07407e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c0",
+          "value": 1.48149e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c0",
+          "value": 1.07407e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c1",
+          "value": 1.48149e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c1",
+          "value": 1.07407e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c2",
+          "value": 1.48149e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c2",
+          "value": 1.07407e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_cmis",
+          "value": 1.48149e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_cmis",
+          "value": 1.07401e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "dj_ui_c0",
+          "value": 3.38157e-05,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c0",
+          "value": 0.10003,
+          "unit": null,
+          "status": "pass",
+          "margin": 0.04997
+        },
+        {
+          "name": "dj_ui_c1",
+          "value": 4.01783e-05,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c1",
+          "value": 0.100036,
+          "unit": null,
+          "status": "pass",
+          "margin": 0.049963999999999995
+        },
+        {
+          "name": "dj_ui_c2",
+          "value": 3.95354e-05,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c2",
+          "value": 0.100036,
+          "unit": null,
+          "status": "pass",
+          "margin": 0.049963999999999995
+        },
+        {
+          "name": "dj_ui_cmis",
+          "value": 0.000195056,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_cmis",
+          "value": 0.100176,
+          "unit": null,
+          "status": "pass",
+          "margin": 0.04982399999999999
+        }
+      ],
+      "diagnostics": [],
+      "artifacts": {
+        "log": null,
+        "raw": null,
+        "waveform": null,
+        "deck": null
+      },
+      "monte_carlo": null
+    },
+    {
+      "corner_id": "tt/novdd/27C/params:duty_pct=44.375,rate_val=270,temp_c=27,vdd_val=3.3",
+      "process": "tt",
+      "supply_v": {},
+      "temperature_c": 27.0,
+      "params": {
+        "duty_pct": 44.375,
+        "rate_val": 270,
+        "temp_c": 27,
+        "vdd_val": 3.3
+      },
+      "status": "fail",
+      "runtime_s": 0.867,
+      "engine_exit_code": 0,
+      "engine_killed_by_signal": null,
+      "measurements": [
+        {
+          "name": "ideal_ui",
+          "value": 3.7037e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "ui_ref",
+          "value": 4.12037e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_in",
+          "value": 1.48148e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_in",
+          "value": 1.15278e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c0",
+          "value": 1.11085e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c0",
+          "value": 7.82156e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c1",
+          "value": 1.11092e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c1",
+          "value": 7.82227e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_c2",
+          "value": 1.11112e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_c2",
+          "value": 7.82435e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spa_cmis",
+          "value": 1.11102e-08,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "spb_cmis",
+          "value": 7.82274e-09,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "dj_ui_c0",
+          "value": 0.899518,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c0",
+          "value": 1.00071,
+          "unit": null,
+          "status": "fail",
+          "margin": -0.85071
+        },
+        {
+          "name": "dj_ui_c1",
+          "value": 0.899349,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c1",
+          "value": 1.00053,
+          "unit": null,
+          "status": "fail",
+          "margin": -0.8505299999999999
+        },
+        {
+          "name": "dj_ui_c2",
+          "value": 0.898846,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_c2",
+          "value": 0.999966,
+          "unit": null,
+          "status": "fail",
+          "margin": -0.849966
+        },
+        {
+          "name": "dj_ui_cmis",
+          "value": 0.899199,
+          "unit": null,
+          "status": "pass",
+          "margin": null
+        },
+        {
+          "name": "grid_dj_ui_cmis",
+          "value": 1.00026,
+          "unit": null,
+          "status": "fail",
+          "margin": -0.8502599999999999
+        }
+      ],
+      "diagnostics": [],
+      "artifacts": {
+        "log": null,
+        "raw": null,
+        "waveform": null,
+        "deck": null
+      },
+      "monte_carlo": null
+    }
+  ]
+}
