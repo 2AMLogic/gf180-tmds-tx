@@ -85,8 +85,8 @@ request = json.load(open(req_path))
 names = [m["name"] for m in request["measurements"]]
 identity = {{"process": request["corners"]["process"][0]["name"],
             "temperature_c": request["corners"]["temperature_c"][0]}}
-if mode == "wrongcorner": identity = {{"process": "ss", "temperature_c": 125.0}}
-if mode == "noidentity": identity = {{}}
+if mode.endswith("wrongcorner"): identity = {{"process": "ss", "temperature_c": 125.0}}
+if mode.endswith("noidentity"): identity = {{}}
 def corner(status="pass", drop=()):
     return {{"corner_id": cid, **identity, "status": status, "runtime_s": 1.5, "diagnostics": [],
             "measurements": [{{"name": n, "value": 1.0e-13, "status": "pass"}} for n in names if n not in drop]}}
@@ -104,7 +104,7 @@ if mode == "legacypath": env["remote"]["pdk"] = {{"models_staged": True}}
 if mode == "nojob": env["remote"].pop("job_id")
 if mode == "shared": env["remote"]["job_id"] = "job-shared"
 if mode.startswith("diagnostic:"):
-    code = mode.split(":", 1)[1]
+    code = mode.split(":")[1]
     failed = corner("error", drop=names)
     failed["diagnostics"] = [{{"code": code, "message": "no result from worker"}}]
     print(json.dumps({{"status": "error", "corners": [failed], "environment": env}}))
@@ -1302,6 +1302,41 @@ class CapacityResubmitTests(unittest.TestCase):
                 self.assertEqual(second, first + " --resume")
                 self.assertIn(f'"job_id": "job-{cid}-submit1"', log)
                 self.assertIn(f'"job_id": "job-{cid}-submit2"', log)
+
+    def test_an_interruption_the_receipt_does_not_confirm_spends_no_resume(self):
+        """The interruption report names another corner, or none: the resume
+        is not spent on it, though a valid answer is waiting. The point keeps
+        its first job id, its one-transcript log and the identity error."""
+        tb = per_rate_testbench(self)
+        ids = self.cli_grid(tb)
+        cid = ids[1]
+        requested = "process='tt', temperature_c=27.0"
+        for echo, problem in (
+            ("wrongcorner",
+             f"identity mismatch: requested {requested}; "
+             "report returned process='ss', temperature_c=125.0"),
+            ("noidentity",
+             "identity unverified: report corner names no process, temperature_c "
+             f"(requested {requested})"),
+        ):
+            with self.subTest(echo=echo):
+                self.set_modes({cid: [f"diagnostic:batch_job_interrupted:{echo}", "ok"]})
+                run = batch_cli(self.klt, self.tmp / "scratch", tb, "--subset-reason", self.REASON)
+                self.assertEqual([self.submits(i) for i in ids], [1] * 6)
+                self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+                record = run["record"]
+                self.assertEqual(record["status"], "error")
+                self.assertEqual(record["grid"]["points_ok"], 5)
+                row = record["points"][1]
+                self.assertEqual(row["message"], f"no result from worker; {problem}")
+                self.assertEqual(row["batch_job_id"], f"job-{cid}-submit1")
+                self.assertEqual(row["measurements"], {})
+                log = (run["stored_logs"] / row["log"]).read_text()
+                [command] = [line for line in log.splitlines() if line.startswith("$ ")]
+                self.assertNotIn("--resume", command)
+                self.assertNotIn("=== resume", log)
+                self.assertIn('"code": "batch_job_interrupted"', log)
+                self.assertIn(f'"job_id": "job-{cid}-submit1"', log)
 
     def test_capacity_resubmits_and_interruption_resume_have_separate_bounds(self):
         cid = self.ids[1]

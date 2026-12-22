@@ -29,7 +29,8 @@ A fleet capacity refusal started nothing, so ``run_point`` submits the point
 again, up to ``CAPACITY_RESUBMITS`` times (issue #899). A point still refused
 after that stops the leg. ``run_grid`` raises ``CapacityRefused`` before the leg
 writes its record. A reclaimed Spot job gets one receipt-aware resume before
-its point is recorded (issue #942).
+its point is recorded (issue #942), when the interruption report's corner is
+confirmed as that point's own.
 """
 
 from __future__ import annotations
@@ -777,13 +778,23 @@ def _resubmit_count(count: int) -> str:
     return f"{count} resubmit" + ("" if count == 1 else "s")
 
 
-def _job_interrupted(report: dict) -> bool:
-    """Whether this per-point report's single corner names a reclaimed job."""
+def _job_interrupted(point: PvtPoint, report: dict) -> bool:
+    """Whether ``report`` says ``point``'s own job was reclaimed: its single
+    corner carries the :data:`INTERRUPTED_CODE` diagnostic and the receipt
+    confirms that corner as ``point`` (:func:`_identity_problem`).
+
+    An interruption reported for another corner, or for one the receipt does
+    not name, is no ground to resume ``point``: the report stays the identity
+    error :func:`_parse_report` makes of it, under the job that answered.
+    """
     corners = report.get("corners")
-    return isinstance(corners, list) and len(corners) == 1 and any(
+    if not isinstance(corners, list) or len(corners) != 1:
+        return False
+    corner = corners[0]
+    return any(
         isinstance(diagnostic, dict) and diagnostic.get("code") == INTERRUPTED_CODE
-        for diagnostic in corners[0].get("diagnostics") or []
-    )
+        for diagnostic in corner.get("diagnostics") or []
+    ) and not _identity_problem(point, corner)
 
 
 def _no_json_message(proc: subprocess.CompletedProcess) -> str:
@@ -841,7 +852,11 @@ def run_point(
     a fresh ``klt sim`` run of the same request, with its own capacity wait
     and its own job id. A reclaimed job gets one ``--resume`` on its original
     request and output directory, so klt can recover or replace that job.
-    The log keeps every attempt. A point still refused when its submits end
+    The resume is spent only on an interruption whose report corner the
+    receipt confirms as this point (:func:`_job_interrupted`); one that
+    names another corner, or none, ends the point on that submit as its
+    identity error. The log keeps every attempt. A point still refused when
+    its submits end
     is an ``error`` with no measurements. ``leg`` is the state the points of one grid share:
     such a point is entered in it, and a point of a leg that has already
     stopped is not resubmitted again.
@@ -873,7 +888,9 @@ def run_point(
             except ValueError:
                 report = None
             interrupted = (
-                proc.returncode == 4 and isinstance(report, dict) and _job_interrupted(report)
+                proc.returncode == 4
+                and isinstance(report, dict)
+                and _job_interrupted(point, report)
             )
             if leg is not None and leg.stopped:
                 break
