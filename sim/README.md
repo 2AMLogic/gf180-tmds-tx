@@ -381,10 +381,28 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   finger. For the `w=222u nf=111` clamp, ngspice looks up the bin at 2 µm.
   `set num_threads=1` runs the solver single-threaded. These settings apply
   with either staged or image models.
-- **No local fallback.** A submit failure, an unparseable report, a missing
-  or duplicate corner, or a missing measurement makes that point `error`/
-  `failed`, so the record's status is `error` and never `pass`. A grid that
-  is not accounted for exactly once is refused (`batch.assemble`).
+- **A capacity refusal is resubmitted, then stops the leg.** A submit that
+  `klt sim` ends with `error.code` `batch_no_capacity` or
+  `batch_concurrency_cap` launched nothing, so the point is submitted again:
+  up to 3 resubmits (`batch.CAPACITY_RESUBMITS`), each a fresh `klt sim` run
+  with its own 600 s capacity wait and its own job id. A resubmit that runs
+  makes the point `ok` like any other. Its log keeps every submit's
+  transcript, with a `=== resubmit N of 3 after capacity refusal [code] ===`
+  line before each resubmit, so the refused launches are stored with the
+  record. Worst case, a point the fleet keeps refusing adds 30 minutes
+  (3 × 600 s) to the 600 s its first submit waited. A point still refused
+  after that stops the leg: no further point is submitted, a point in flight
+  is not resubmitted again, and `run_corners.py` exits 2 with a message
+  naming the refusal code and how many points were and were not measured. It
+  writes no record, netlist snapshot or artifact manifest, and the
+  transcripts stay in the scratch directory the message names. Run the leg
+  again when the fleet has capacity; a stopped leg does not resume from the
+  points it measured.
+- **No local fallback.** Any other submit failure, an unparseable report, a
+  missing or duplicate corner, or a missing measurement makes that point
+  `error`/`failed` on its first submit, so the record's status is `error`
+  and never `pass`. A grid that is not accounted for exactly once is refused
+  (`batch.assemble`).
 - **Receipt identity.** A point takes its receipt's measurements only when
   the report corner's `process` and `temperature_c` name the corner and
   temperature the point requested. A corner that names another is an
