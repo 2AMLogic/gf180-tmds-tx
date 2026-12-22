@@ -30,6 +30,8 @@ rather than copy (issues #242/#262/#350/#445).
 from __future__ import annotations
 
 import collections
+import contextlib
+import io
 import json
 import re
 import sys
@@ -153,6 +155,79 @@ class ClampSizeTest(unittest.TestCase):
         # gen_pad_v2.py's own N_FINGERS -- this driver's actual clamp size,
         # not yet the final HBM-qualified one (see module docstring).
         self.assertEqual(gen.N_FINGERS, 20)
+
+
+class _StubLayout:
+    """What `main()` touches on the layout `build()` returns."""
+
+    dbu = layers.DBU
+
+    def __init__(self):
+        self.written = []
+
+    def write(self, path):
+        self.written.append(path)
+
+    def top_cell(self):
+        return types.SimpleNamespace(name="stub", bbox=lambda: types.SimpleNamespace(to_dtype=lambda dbu: "bbox"))
+
+
+class CandidateClampSizeCliTest(unittest.TestCase):
+    """Issue #859: `--n-fingers` draws a clamp-size candidate from the same
+    generator. The committed 20-finger streams must not move: the default is
+    `N_FINGERS`, and only another size gets its own cell name, so a
+    candidate's reports name a top cell no committed report does."""
+
+    def _main(self, argv):
+        layout = _StubLayout()
+        # The slot measurement needs a real layout; it has its own test.
+        with mock.patch.object(gen, "pad_structure_bbox_um", return_value=(0.0, 16.0, 1.0, 17.0)):
+            with mock.patch.object(sys, "argv", ["gen_pad_ring_assembly.py", *argv]):
+                with mock.patch.object(gen, "build", return_value=layout) as build, contextlib.redirect_stdout(io.StringIO()):
+                    gen.main()
+        return build.call_args.kwargs, layout
+
+    def test_cli_defaults_to_the_committed_clamp_size(self):
+        kwargs, layout = self._main(["-o", "out.gds"])
+        self.assertEqual(kwargs["n_fingers"], gen.N_FINGERS)
+        self.assertFalse(kwargs["shorted"])
+        self.assertEqual(layout.written, ["out.gds"])
+
+    def test_cli_passes_n_fingers_through_to_build(self):
+        kwargs, _ = self._main(["-o", "out.gds", "--n-fingers", "222", "--shorted"])
+        self.assertEqual(kwargs["n_fingers"], 222)
+        self.assertTrue(kwargs["shorted"])
+
+    def test_cli_rejects_a_non_positive_clamp_size(self):
+        for bad in ("0", "-3"):
+            with self.subTest(n_fingers=bad):
+                with self.assertRaises(SystemExit) as raised:
+                    self._main(["-o", "out.gds", "--n-fingers", bad])
+                self.assertEqual(raised.exception.code, 2)
+
+    def test_cell_name_separates_a_candidate_from_the_committed_streams(self):
+        self.assertEqual(gen.cell_name(gen.N_FINGERS), "gf180_tmds_pad_ring_assembly")
+        self.assertEqual(gen.cell_name(gen.N_FINGERS, shorted=True), "gf180_tmds_pad_ring_assembly_shorted")
+        self.assertEqual(gen.cell_name(222), "gf180_tmds_pad_ring_assembly_n222")
+        self.assertEqual(gen.cell_name(222, shorted=True), "gf180_tmds_pad_ring_assembly_n222_shorted")
+
+    @unittest.skipIf(gen.db is None, "drawn geometry needs klayout")
+    def test_two_leg_candidate_sits_inside_its_slot(self):
+        # Issue #859's pitch check is on the whole two-leg structure, not
+        # `require_fits_pad_pitch`'s VSS-leg-only width: the Nwell tap west of
+        # the array and the Nwell margin add to it. Both pads are measured.
+        layout = gen.build(str(LAYOUT / "gds/cml_driver_core.gds"), n_fingers=222)
+        self.assertEqual(layout.top_cell().name, "gf180_tmds_pad_ring_assembly_n222")
+        for slot in (0, 1):
+            x0, y0, x1, y1 = gen.pad_structure_bbox_um(layout, slot)
+            with self.subTest(slot=slot):
+                slot_x0 = slot * gen.PAD_PITCH_UM
+                self.assertGreaterEqual(x0, slot_x0)
+                self.assertLessEqual(x1, slot_x0 + gen.PAD_PITCH_UM)
+                # Wider than the one-leg arithmetic, and above the straps.
+                self.assertGreater(x1 - x0, gen.require_fits_pad_pitch(222) - 1e-9)
+                self.assertGreaterEqual(y0, gen.DVDD_BAND[1])
+                self.assertLessEqual(y1, gen.RING_DEPTH_UM)
 
 
 class ClampRowsTest(unittest.TestCase):
