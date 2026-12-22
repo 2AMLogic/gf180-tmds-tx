@@ -1236,16 +1236,29 @@ reached its 300 s timeout. Comparing abort times requires a matched nominal
 trapezoidal fleet run with `.GLOBAL vsubs` present.
 The declaration's effect on convergence and eye metrics remains open.
 
-At the nominal point, the committed DUT with `.options method=gear` completed
-all 52 measurements with the ideal rail still present (job
-`klt-sim-07b8b3fa5115`, 66 s). Ringing involving the ideal `vvdd_rail` source
-and `CVDD` under trapezoidal integration remains a hypothesis. The committed
-eye records for this assembly (`sim/cml-driver-eye/records/20260905-*`) use
-the pre-#210 VDD-less DUT and trapezoidal integration. Setting `method=gear`
-in the testbench manifest would stale its cited T1 envelope and change the
-solver for the comparison.
-The convergence remedy and matched post-clamp comparison are tracked in
-[#796](https://github.com/2AMLogic/gf180-tmds-tx/issues/796).
+The job first cited here as a gear pass at the nominal point
+(`klt-sim-07b8b3fa5115`, 66 s, 52 measurements) ran the default trapezoidal
+rule on a DUT with its 40 `diode_pd2nw_06v0` cards removed
+([#900](https://github.com/2AMLogic/gf180-tmds-tx/issues/900) read the job's
+staged inputs). It shows that the abort needs the VDD-side clamps. It does
+not show that gear cures it: seven fleet probes with `method=gear` on the
+intact DUT aborted or timed out.
+
+The cause is in the simulator. ngspice-47's diode model steps the stored
+charge at the sidewall junction's forward-bias boundary (0.25 V at 27 °C for
+`diode_pd2nw_06v0`), and a VDD-side clamp whose pad sits above the ring
+crosses that boundary on every bit. No integration method steps over it.
+`sim/clamp-diode-charge-step/README.md` has the measurement and the evidence
+chain. The ringing hypothesis about the ideal `vvdd_rail` source is
+withdrawn: with the model defect fixed, the intact DUT completes under the
+trapezoidal rule with the ideal rail and `.GLOBAL vsubs` both present.
+
+The committed eye records for this assembly
+(`sim/cml-driver-eye/records/20260905-*`) use the pre-#210 VDD-less DUT and
+trapezoidal integration. The remedy is an engine fix on the fleet
+(2AMLogic/2am#10063). The post-clamp eye records wait on it and are tracked
+in #900 and
+[#222](https://github.com/2AMLogic/gf180-tmds-tx/issues/222).
 
 Artifacts: `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json`;
 junction capacitance `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`

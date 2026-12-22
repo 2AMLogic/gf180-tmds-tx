@@ -80,11 +80,13 @@ and a publication refuses to record when the DUT no longer hashes to it
 An eighth adaptation, added for issue #796: ``_prepare_options`` renders the
 run's ``--solver-method`` selection (``Testbench.solver_method``) as one
 ``.options method=<m>`` line after the DUT and testbench includes. The reported
-need is the post-clamp assembly DUT, whose ``cml-driver-eye`` transient
-aborts under ngspice's default trapezoidal rule; gear completed the one
-nominal point probed. Because it is the shared preparation, the local deck,
-the batch body and the envelope body name the same method for every point,
-and a pre-/post-layout pair run with the same flag is a matched comparison.
+need was the post-clamp assembly DUT, whose ``cml-driver-eye`` transient
+aborts under ngspice's default trapezoidal rule; gear does not cure that
+abort (issue #900, ``sim/clamp-diode-charge-step/README.md``), and the
+selection stays as a general one. Because it is the shared preparation, the
+local deck, the batch body and the envelope body name the same method for
+every point, and a pre-/post-layout pair run with the same flag is a matched
+comparison.
 With no selection the options block is byte for byte what it was, so the
 cited schematic envelopes need no re-run. See ``_prepare_options``.
 """

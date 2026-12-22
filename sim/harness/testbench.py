@@ -131,12 +131,14 @@ REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
 
 #: The ngspice transient integration methods ``--solver-method`` may select,
 #: each rendered as one ``.options method=<m>`` line: the trapezoidal rule
-#: (ngspice's built-in default) and Gear's method. Issue #796: the
-#: post-clamp assembly DUT's ``cml-driver-eye`` transient aborts under the
-#: trapezoidal rule, and the one nominal point probed under gear completed
-#: -- a workaround that far, not an established root cause. A matched
-#: pre-/post-layout pair passes the same flag, so their comparison isolates
-#: the DUT and leaves the schematic signoff envelope untouched. A bench may
+#: (ngspice's built-in default) and Gear's method. Added for issue #796,
+#: whose post-clamp assembly DUT aborts ``cml-driver-eye`` under the
+#: trapezoidal rule. Gear does not cure that abort (issue #900: it is a
+#: charge discontinuity in ngspice-47's diode model, see
+#: ``sim/clamp-diode-charge-step/README.md``); the flag stays as a general
+#: selection. A matched pre-/post-layout pair passes the same flag, so
+#: their comparison isolates the DUT and leaves the schematic signoff
+#: envelope untouched. A bench may
 #: instead name the method in its manifest ``options`` -- the flag is for
 #: one that does not (``validate_solver_method``).
 SOLVER_METHODS = ("trap", "gear")

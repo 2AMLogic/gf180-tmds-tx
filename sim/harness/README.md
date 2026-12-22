@@ -338,12 +338,15 @@ testbench includes. That final card takes precedence even when an included
 netlist sets a different method. A batch dry run reports the selection on
 stderr because the request JSON references the body that carries it.
 
-The need is issue #796: `cml-driver-eye` against the post-clamp assembly
-DUT aborts under the default rule (`timestep too small` at the first
-switching edge), and the one nominal point probed with gear completed. That
-is a workaround for a DUT whose transient aborts, not a settled account of
-why it aborts — the fleet re-run of the grid is what establishes how far the
-workaround carries.
+The flag was added for issue #796: `cml-driver-eye` against the post-clamp
+assembly DUT aborts under the default rule (`timestep too small` at the
+first switching edge). Gear does not cure that. Seven fleet probes with the
+flag aborted the same way, and the job #796 cited as a gear pass ran the
+default rule on a DUT with its VDD-side clamps removed (issue #900). The
+cause is a charge discontinuity in ngspice-47's diode model, which no
+integration method steps over; `sim/clamp-diode-charge-step/README.md` has
+the diagnosis and the remedy. The flag stays as a general selection for a
+matched pair of runs.
 
 Two selections are refused at manifest load, before any point runs (exit 3):
 
