@@ -58,12 +58,25 @@ Why the three analog items are still unmet, per `signoff/README.md`:
 - **Item 7.** No `klt pex` report with a schematic-versus-extracted
   comparison exists. #371 committed the `klt pex`-shaped requests in
   [`sim/pex/`](../sim/pex/README.md) and an extract-only report on the
-  post-#210 assembly
+  assembly
   (`layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`:
-  `status` `not_checked`, no corners, no delta rows). What is outstanding is
+  `status` `not_checked`, no corners, no delta rows; regenerated on the
+  #851 re-signed-off assembly). What is outstanding is
   the per-corner comparison on both legs, which is #230's deliverable. The
   post-layout eye records predate the VDD-side clamp of #210 and have not
   been re-run on the current assembly (#222).
+- **The analog layouts are signed off under the pin (issue #851).** The
+  driver core, the final mux and the pad-ring assembly were regenerated and
+  re-checked under `klayout-tools==0.10.0` on 2026-12-22, after the pinned
+  deck reported 74 / 4 / 24 violations on streams whose committed reports
+  said `clean`. All six streams are DRC-clean against the released deck,
+  LVS matches on every intact cell, and the four analog signoff citations
+  pin the new assembly
+  ([`layout/README.md`](../layout/README.md), "The analog streams are
+  signed off under one release"). Every post-layout record that cites a
+  `layout/sim/` DUT predates it and describes a superseded layout; the old
+  streams stay reproducible from the recorded generator pins. #222, #230
+  and #846 take their measurements on the corrected geometry.
 
 On the README's maturity ladder the block sits at "assembly PVT-verified" for
 the pre-#210 assembly only; later rungs are open. Other state that matters:
@@ -102,7 +115,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    90-point, 5-corner `mos` eye matrix using `--solver-method gear`. A
    separate nominal pair isolates the effect of `.GLOBAL vsubs`. PR #837
    closed #796 by adding the opt-in solver flag. #222 is unblocked and
-   needs the `batch-runner-submit` profile.
+   needs the `batch-runner-submit` profile. Take the matrix on the #851
+   re-signed-off assembly (`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice`
+   regenerated from it): its DRC-clean stream is the geometry every later
+   analog record is to describe.
 2. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
    38-of-90 failure was the measure pairing crossings from different
    transitions. PR #817 corrected it on a windowed probe and re-ran the grid,
@@ -175,10 +191,11 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 ## Blocked and waiting
 
 - #230: blocked on #222. #834: blocked on #222. #222 itself is no longer
-  blocked (#796 closed).
+  blocked (#796 closed). None of them waits on the layout any more: the
+  #851 re-sign-off landed the corrected analog streams.
 - Final-mux post-layout records (#846): the composite DUT is in place
-  (#820, #842 closed); it waits on a worker that can submit to the batch
-  fleet.
+  (#820, #842 closed) and regenerated from the #851 re-signed-off mux; it
+  waits on a worker that can submit to the batch fleet.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   waits on an operator decision, below. Its baseline is in: between fixed
   ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);

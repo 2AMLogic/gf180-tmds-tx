@@ -163,6 +163,9 @@ Each request's own `--pins`-matching DUT include is the swap point; the
 extracted leg re-points only that one line. The extract-only structural
 preflight of the same layout/pins/reference combination is already committed
 as `layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`
-(content hash `sha256:136ec1a3…` = the manifest's GDS citation;
-`body_bias.status: biased`, 0 unbiased device bodies; headers identical —
-see `layout/README.md`).
+(content hash `sha256:375d3fe2…` = the manifest's GDS citation, regenerated
+under the pinned build at the #851 re-sign-off; `body_bias.status: biased`,
+0 unbiased device bodies; headers identical — see `layout/README.md`). Note
+that `klt pex` under `klayout-tools==0.10.0` writes its own extracted
+netlist to `<layout>.spice` unless `-o` names another path; pass one, or
+the run overwrites the signoff extraction.
