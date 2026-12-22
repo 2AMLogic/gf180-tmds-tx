@@ -129,6 +129,12 @@ sim/
 > `klt yield` evidence lives the same way under
 > `sim/cml-driver-mismatch/yield/<record-id>/` (`run_yield.py`).
 
+> **`sim/serializer-output-phase/` is a diagnostic, not an experiment.** It
+> has no `tb.json` and no `records/`: `diagnose.py` runs one corner locally
+> for the number `spec/decisions/0022-serializer-output-phase.md` quotes (the
+> serializer's output phase, read at the final mux's pad), and nothing under
+> it is evidence of record. See its README.
+
 > **What a per-corner log contains (issue #305).** From this point on the
 > harness emits `.options noinit`, so ngspice no longer prints its
 > operating-point node table ("Initial Transient Solution" -- one line per

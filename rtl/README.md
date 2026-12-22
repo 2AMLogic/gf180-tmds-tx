@@ -18,7 +18,13 @@ DVI-mode TMDS transmitter component, not an HDMI part -- see `CLAUDE.md`,
   interface/behavior description, are in the file's own header.
 
 - `tmds_serializer.v` -- the 10:1->2:1 half-rate reduction (DR-0012, DR-0014);
-  verified by `verification/tmds_serializer/`.
+  verified by `verification/tmds_serializer/`. Its two output bits launch
+  half a `clk_half` period apart (DR-0022): `ser[1]` on the rising edge,
+  `ser[0]` on the falling edge, so each is stable throughout the half-period
+  the custom final multiplexer passes it in. That costs one half-period
+  register transfer (`sh[0]` -> `ser_q0`), which
+  `flow/serializer_rate_feasibility.py` checks against the library arcs at
+  480p.
 - `tmds_tx_lane.v` -- one TMDS lane (DR-0018): `tmds_encoder`, a registered
   2:1 character-source select, and `tmds_serializer`. Per lane it admits an
   external 10-bit character `ext_tmds` and a select `ext_sel` (parameter
@@ -82,8 +88,11 @@ library-delay **lower bound** on any synthesized netlist's period in this
 library, not an STA result. At 480p the bound sits comfortably inside the
 135 MHz period; at 720p60 it already exceeds the 371.25 MHz period, so the
 reduction cannot be synthesized on this library at that rate and DR-0014
-moves it to the custom domain. **No synthesis, place-and-route or STA run
-of `rtl/tmds_serializer.v` has been recorded** at either rate. The
+moves it to the custom domain. The same script checks the one half-period
+path DR-0022 adds (`sh[0]` -> `ser_q0`, rising edge to falling edge): at
+480p it closes across the clock's 45-55 % duty band, with +0.21 ns to spare
+at 45 % against the post-route floor. **No synthesis, place-and-route or
+STA run of `rtl/tmds_serializer.v` has been recorded** at either rate. The
 serializer's status is therefore: at 480p, a synthesizable implementation
 of DR-0003; at 720p60, an executable reference model for the custom stage.
 
