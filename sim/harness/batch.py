@@ -19,10 +19,11 @@ and the model library / process sections / temperature / analysis go into the
 request fields.
 
 Loud failure: every problem (klt missing, submit refused, unparseable report,
-a point with no corner, several corners for one point, a missing measurement)
-becomes a non-``ok`` ``PointResult``; ``assemble`` additionally refuses a
-result list that does not cover the grid exactly once. A record built from
-such results has status ``error`` -- never ``pass``.
+a point with no corner, several corners for one point, a corner that names
+another process or temperature than the point requested or names none, a
+missing measurement) becomes a non-``ok`` ``PointResult``; ``assemble``
+additionally refuses a result list that does not cover the grid exactly once.
+A record built from such results has status ``error`` -- never ``pass``.
 """
 
 from __future__ import annotations
@@ -535,7 +536,85 @@ def job_id_from_report(report: dict) -> str:
     return str(remote.get("job_id") or "")
 
 
+def _identity_value(value):
+    """One identity value as it is compared and quoted: a real number as a
+    float, so an integer echo of a requested ``27.0`` is that value and reads
+    like it. Anything else -- a boolean included -- comes back as it is, and
+    so is no number of degrees, volts or Mbps."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return value
+
+
+def _identity_text(values: dict) -> str:
+    return ", ".join(f"{name}={value!r}" for name, value in values.items())
+
+
+def _identity_problem(point: PvtPoint, corner: dict) -> str:
+    """Why ``corner`` cannot be taken as ``point``'s own result, or ``""``
+    when the receipt confirms it (issue #819).
+
+    ``klt sim`` echoes the request's process corner name and temperature on
+    every report corner, as the structured ``process`` and ``temperature_c``
+    fields. Both are compared with the point in their native units -- the
+    name as a string, the temperature as a number of degrees C -- rather
+    than through a formatted corner id:
+
+    - an echo that differs is an ``identity mismatch``, quoting what the
+      point requested and what the report returned;
+    - a field the corner leaves out or states as null, with no other echo
+      differing, is ``identity unverified``, naming the fields left out.
+
+    Either way the caller records the point as an error, so a point counts
+    as covered only when its receipt names it.
+
+    Supply and rate are different. A per-point request writes them into the
+    SPICE body (``runner._param_lines``), where ``klt sim`` cannot see them,
+    so its receipt echoes neither and they cannot be checked here. They are
+    compared only when the corner does echo them, under the ``params`` names
+    the whole-grid requests sweep (``klt_envelope.SUPPLY_PARAM`` and
+    ``RATE_PARAM``, imported here because that module imports this one); a
+    rateless point is not the point of a receipt that echoes a rate.
+    """
+    from .klt_envelope import RATE_PARAM, SUPPLY_PARAM
+
+    requested = {"process": point.corner.name, "temperature_c": _identity_value(point.temp_c)}
+    returned = {name: _identity_value(corner.get(name)) for name in requested}
+    params = corner.get("params")
+    for name, value in ((SUPPLY_PARAM, point.vdd), (RATE_PARAM, point.rate_mbps)):
+        echo = params.get(name) if isinstance(params, dict) else None
+        if echo is not None:
+            requested[name], returned[name] = _identity_value(value), _identity_value(echo)
+    absent = [name for name, echo in returned.items() if echo is None]
+    differs = any(
+        echo is not None and (type(echo) is not type(requested[name]) or echo != requested[name])
+        for name, echo in returned.items()
+    )
+    if differs:
+        return (
+            f"identity mismatch: requested {_identity_text(requested)}; "
+            f"report returned {_identity_text(returned)}"
+        )
+    if absent:
+        return (
+            f"identity unverified: report corner names no {', '.join(absent)} "
+            f"(requested {_identity_text(requested)})"
+        )
+    return ""
+
+
 def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -> PointResult:
+    """``report``'s one corner as ``point``'s result.
+
+    The corner's measurements are taken only when its identity is confirmed
+    (:func:`_identity_problem`, issue #819). Otherwise the requested point
+    stays in the grid as an ``error`` whose message names the problem after
+    the corner's own diagnosis, with no measurements: values that belong to
+    another corner, or that no receipt field ties to this one, are never
+    recorded under the requested point. The job id, engine version, staging
+    state and log name the receipt gives are kept, so the job that answered
+    can still be traced.
+    """
     corners = report.get("corners")
     if not isinstance(corners, list):
         return _failed(point, "error", "klt sim report has no corners list")
@@ -558,6 +637,10 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
         status = "failed" if status == "ok" else status
     if status != "ok":
         message = diagnostic_summary(corner) or f"klt sim corner status {corner.get('status')!r}"
+    identity = _identity_problem(point, corner)
+    if identity:
+        status, values, missing = "error", {}, []
+        message = (message + "; " if message else "") + identity
     if job_id == "":
         status, message = "error", (message + "; " if message else "") + "report names no batch job_id"
     result = PointResult(

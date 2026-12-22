@@ -62,9 +62,9 @@ install looked up) and PEX's three fields (``models.param_file`` for the PDK
 design include, the bench's full ``temperatures_c`` list, and
 ``batch.max_units_per_job``), plus its
 transient analysis and ``measure`` map translated into ``klt sim``
-measurement entries -- see ``_translate_measurements`` for the dependency
-rules -- each carrying its ``checks`` entry's per-point ``min``/``max`` as
-``limits`` (``_graded_measurements``, issue #847), so a pex leg grades the
+measurement entries and graded -- see ``_graded_measurements`` for the
+dependency rules -- each entry carrying its ``checks`` entry's per-point
+``min``/``max`` as ``limits`` (issue #847), so a pex leg grades the
 same bounds the bench's records do. The envelope is built once per bench
 and rate (issue #642): every field is fixed by the bench, the rate's
 analysis and the batch defaults, so within a rate the three supply points
@@ -212,37 +212,40 @@ def _wrapper_block() -> list[str]:
     ]
 
 
-def _translate_measurements(tb) -> list[dict]:
-    """The bench's ``measure`` map as ``klt sim`` measurement entries --
-    ``harness.klt_envelope.translate_measurements`` (raw ``.meas`` cards,
-    then ``PARAM`` cards over raw-card results, then dependency-ordered
-    ``expr`` entries) with this generator's wrapper node rewrites. A
-    ``SystemExit``, like every other generation failure here."""
-    try:
-        return _translate(tb, node_rewrites=NODE_REWRITES)
-    except EnvelopeError as exc:
-        raise SystemExit(str(exc)) from exc
-
-
 def _graded_measurements(tb) -> list[dict]:
-    """The bench's measurements for a request: ``_translate_measurements``
-    with each entry carrying the ``limits`` of its ``checks`` entry (issue
-    #847) -- ``harness.klt_envelope.tag_measurements``, the same per-point
-    ``min``/``max`` the item 5 envelopes and the per-point batch path attach,
-    so ``klt sim`` grades a completed measurement outside its window as a
-    failed limit on every unit of each pex leg instead of reporting it as a
-    pass. A 65 ohm termination drove ``swing_c0`` to 658 mV, above DR-0002's
-    600 mV ceiling, and the ungraded request returned exit 0.
+    """The bench's measurements for a request: the shared translator's
+    ``klt sim`` measurement entries
+    (``harness.klt_envelope.translate_measurements``: raw ``.meas`` cards,
+    then ``PARAM`` cards over raw-card results, then dependency-ordered
+    ``expr`` entries) with this generator's wrapper node rewrites
+    (``NODE_REWRITES``), each entry then carrying the ``limits`` of its
+    ``checks`` entry (issue #847): ``harness.klt_envelope.tag_measurements``,
+    the same per-point ``min``/``max`` the item 5 envelopes and the
+    per-point batch path attach, so ``klt sim`` grades a completed
+    measurement outside its window as a failed limit on every unit of each
+    pex leg instead of reporting it as a pass. A 65 ohm termination drove
+    ``swing_c0`` to 658 mV, above DR-0002's 600 mV ceiling, and the ungraded
+    request returned exit 0.
+
+    This is the generator's one PEX measurement helper (issue #871): the
+    translation is folded in and never offered alone, so a caller reaching
+    for the generator's measurement entries gets the grading by
+    construction. Before #847 the translation-only wrapper was an entry
+    point too, and that negative control passed. Callers and tests that
+    need the translation alone use the shared translator with
+    ``NODE_REWRITES``. Either step's ``EnvelopeError`` -- an un-rewritten
+    node, an unknown reference, a dependency cycle, a check naming no
+    translated measurement (which would silently drop a bound from every
+    request) -- is a ``SystemExit``, like every other generation failure
+    here.
 
     Only ``min``/``max`` are carried: a grid-level ``*_spread_pct`` check
     and a diagnostic measurement (no check) take no ``limits`` and keep
     their reported-only meaning. No ``spec_row`` tags -- those grade an item
-    5 envelope. A check naming no translated measurement would silently
-    drop a bound from every request, so the shared tagger's refusal is a
-    ``SystemExit`` like every other generation failure here.
+    5 envelope.
     """
     try:
-        return tag_measurements(_translate_measurements(tb), tb)
+        return tag_measurements(_translate(tb, node_rewrites=NODE_REWRITES), tb)
     except EnvelopeError as exc:
         raise SystemExit(str(exc)) from exc
 
