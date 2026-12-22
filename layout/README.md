@@ -164,15 +164,15 @@ release:
 uv venv /tmp/klt-pin --python 3.12 && uv pip install --python /tmp/klt-pin/bin/python klayout-tools==0.10.0
 cd layout && K=/tmp/klt-pin/bin/klt
 python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core.gds --pdk gf180mcuD --klt "$K"            # and --shorted
-/tmp/klt-pin/bin/python scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"   # and --shorted; needs klayout.db for its merge step
+python3 scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"               # and --shorted
 /tmp/klt-pin/bin/python scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly.gds --driver-gds gds/cml_driver_core.gds   # and --shorted
 ```
 
-The driver-core pair is byte-stable across runs (`klt gen-compose` writes
-it and does not stamp the header); the mux pair and the assembly pair are
-written through `klayout.db`, which stamps the GDS header, so their sha256
-moves on every regeneration while the geometry does not — compare with
-`klt diff`, not a hash.
+`klt gen-compose` writes byte-stable GDS for both the driver core and the
+final mux. The committed mux pair still carries the previous generator's
+stamped headers. Until that pair is regenerated, use `klt diff` to compare
+new mux streams with the signed-off geometry. Use `klt diff` for the
+assembly pair as well, because `klayout.db` stamps its headers on each run.
 
 ## `gf180_tmds_pad_min` — minimal custom pad cell (issue #2)
 
@@ -713,16 +713,14 @@ schematic NMOS (`gate_contact=True`, folded `nf`/`m` into a single strapped
 device) — extended here with `res_array` for this cell's four `ppolyf_u`
 poly resistors, the first use of that generator family in this repo
 (`gf180-rcosc`'s `layout/build_cells.py` is the sibling-repo precedent for
-`res_array` on gf180mcu; see `scripts/gen_tmds_final_mux.py`'s own module
-docstring for the full device mapping, the `MT` m=20 tiling-choice
-rationale, and why this cell needs two `klt gen-compose` passes merged by
-hand — its net graph is provably non-planar, filed generically as
-[klayout-tools#1655](https://github.com/2AMLogic/klayout-tools/issues/1655)
-and
-[klayout-tools#1656](https://github.com/2AMLogic/klayout-tools/issues/1656)).
+`res_array` on gf180mcu). The generator docstring explains the device
+mapping, the `MT` m=20 tiling choice and why the net graph needs two routing
+layers. One `klt gen-compose` call routes eight nets on Metal1 and `IBIAS`
+on Metal2. The shorted variant also routes its `OUTP`-to-`VSS` jumper on
+Metal2.
 
 ```
-scripts/gen_tmds_final_mux.py           generator (klt gen + klt gen-compose, subprocess-driven, two-pass merge)
+scripts/gen_tmds_final_mux.py           generator (klt gen + klt gen-compose)
 gds/tmds_final_mux.gds                  the composed cell
 gds/tmds_final_mux_shorted.gds          LVS negative control (OUTP shorted to VSS via a Metal2 jumper)
 gds/tmds_final_mux.spice                klt extract's schematic-equivalent netlist (deck-only: the LVS reference)
@@ -738,16 +736,14 @@ scripts/gen_tmds_final_mux_dut.py       PDK-bound netlist -> simulatable DUT fra
 sim/tmds_final_mux_dut.spice            the DUT fragment post-layout re-simulation of this cell uses
 ```
 
-Regenerate and re-run signoff (under `klayout-tools==0.10.0`; the merge
-step needs `klayout.db`, so run the generator with that build's Python, and
-`--klt` names its `klt` when it is not on `$PATH`):
+Regenerate with system Python and use the pinned `klayout-tools==0.10.0`
+executable for generation and signoff.
 
 ```bash
 cd layout
-PY=/tmp/klt-pin/bin/python
 K=/tmp/klt-pin/bin/klt
-"$PY" scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"
-"$PY" scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
+python3 scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"
+python3 scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
 "$K" drc gds/tmds_final_mux.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux.drc.json
 "$K" drc gds/tmds_final_mux.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux.drc.txt
 "$K" drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux_shorted.drc.json
@@ -929,21 +925,11 @@ python3 layout/scripts/gen_tmds_output_stage_dut.py
 python3 layout/scripts/gen_tmds_output_stage_dut.py --check
 ```
 
-**Friction filed (CLAUDE.md's friction protocol)**: this cell's net graph
-(`OUTP`/`OUTN`/`TAIL` on one side, `SA`/`SB`/`TOP` on the other, joined
-pairwise through the switch/commutation devices plus the `IBIAS` reference
-path) is a K3,3 subdivision — non-planar by Kuratowski's theorem — so no
-single-layer `gen-compose` call can route it without a crossing. Filed
-generically (no design-specific detail, per CLAUDE.md) as
-[klayout-tools#1655](https://github.com/2AMLogic/klayout-tools/issues/1655)
-(`gen-compose`'s `routing.layer_role` is one value per whole composition,
-with no per-net/per-leg override, so a non-planar graph needs N separate
-`gen-compose` calls over the same blocks plus a caller-side GDS merge) and
-[klayout-tools#1656](https://github.com/2AMLogic/klayout-tools/issues/1656)
-(the obstacle-overlap check that motivates routing the second pass on a
-different metal layer is itself layer-agnostic — it rejects a route for
-crossing a block's bounding box even when that block draws nothing at all
-on the route's own layer and cannot physically short to it).
+The original two-pass generator worked around two upstream routing limits.
+The pinned release supports per-net layer and width overrides and checks
+obstacles on the routing layer. The generator uses the overrides with the
+original floorplan and waypoints. [Per-net routing (#1655)](https://github.com/2AMLogic/klayout-tools/issues/1655),
+[layer-aware obstacle checks (#1656)](https://github.com/2AMLogic/klayout-tools/issues/1656).
 
 ## `gf180_tmds_pad_ring_assembly` — block-level layout with pad-ring/ESD integration (issue #86)
 

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "sha256": "077b5dacd4011e4c34f846b11b0e0fb1162707f47a6280b8c9965311ac05bf4a",
+      "size": 96120,
+      "kind": "evidence",
+      "producer": {
+        "tool": "klt",
+        "version": "0.10.11.dev396+gade847473ac6",
+        "loom.repo": "2AMLogic/gf180-tmds-tx",
+        "commit": "6c83668c9f065e8855c7986499e3669efa5cedf7"
+      },
+      "uri": "artifact:evidence/2AMLogic__gf180-tmds-tx/07/077b5dacd4011e4c34f846b11b0e0fb1162707f47a6280b8c9965311ac05bf4a",
+      "name": "sim/cml-driver-eye-realmux/corners/20261222-184152-6c83668/res_ff_125c_3.63v_742p5mbps.log",
+      "media_type": "text/plain"
+    }
+  ]
+}
