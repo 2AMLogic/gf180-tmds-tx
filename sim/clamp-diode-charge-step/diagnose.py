@@ -3,13 +3,13 @@
 
 `sim/cml-driver-eye` aborts with `timestep too small` on the assembly DUT
 that carries the VDD-side `diode_pd2nw_06v0` clamps (issues #796, #900),
-under the trapezoidal rule and under gear alike. The abort is not an
-integration-method problem. On ngspice-47 the diode model adds the bottom
+under both the default trapezoidal rule and gear at the bench's specified
+tolerances. On ngspice-47 the diode model adds the bottom
 junction's constant F1 to the SIDEWALL depletion charge once the bias passes
 `fcs * php`, so the stored charge steps there while the capacitance stays
-continuous. A transient whose clamp swings through that bias has to move a
-finite charge at one voltage: Newton flips between the two sides and the
-step size collapses, whatever the method or tolerances.
+continuous. Newton iteration can alternate across the charge step until
+the timestep collapses. Raising `abstol` let the nominal 742.5 Mbps run
+pass the first edge before it aborted later in the transient.
 
 This script reads that step directly, with no transient at all. For each
 (model, temperature) it sweeps the forced bias of ONE diode instance at DC --
