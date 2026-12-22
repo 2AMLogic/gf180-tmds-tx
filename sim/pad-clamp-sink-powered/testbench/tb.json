@@ -1,7 +1,7 @@
 {
   "name": "pad-clamp-sink-powered",
-  "description": "Issue #848: report-only DC operating-point bench on the extracted driver + pad ring + ESD assembly (gf180_tmds_pad_ring_assembly from layout/sim/gf180_tmds_pad_ring_assembly_dut.spice, instantiated directly so the bench drives the assembly's own VDD ring instead of the cml_driver wrapper's ideal vdd_val source), measuring what each output pad's 20-finger diode_pd2nw_06v0 VDD-side clamp (issue #210) does while a powered sink holds the pads up through 50 ohm/leg and this block's own rail is not there to hold them. Seven copies of the assembly in one deck: block powered with the bias off (biasoff, the supply-present / outputs-off reading of standby); block rail held at 0 V (rail0); block rail open with nothing connected (railopen); and the block driving a static level with the sink rail equal to the block rail (drv_eq, the control), then fixed at 3.30 V, 3.465 V and 3.63 V (drv_avcc330, drv_avcc3465, drv_avcc363). Each copy reports the pad voltage below the sink rail (vdrop_<state>_p and _n; the high-level pad only, vdrop_<state>_hi, in the driving copies) and the current the clamps put into the VDD ring (ivdd_<state>); railopen also reports the ring's own voltage below the sink rail (vrail_railopen). The harness supply axis drives both rails in biasoff and drv_eq, and the sink rail alone in rail0 and railopen. Carries no compliance limit: DR-0013 has no row for any of these states, so every value is reported and not graded, and the one check (ivdd_rail0) is a sanity band that catches a dead probe. Not HBM/CDM qualification (DR-0015) and not an AC result.",
-  "claim": "spec/decisions/0011-pad-esd-strategy.md -- where the VDD-side diode_pd2nw_06v0 clamp (implementation note, issue #210) returns, under a condition no DR-0013 row covers: a powered sink pulling the pads up through 50 ohm/leg while this block's own VDD rail is off, at 0 V, open, or driving. Report-only: no spec row is graded here (issue #848); whether the block must tolerate a powered sink with its own rail down is an operator ruling this bench gives the numbers for.",
+  "description": "Issues #848, #894: report-only DC operating-point bench on the extracted driver + pad ring + ESD assembly (gf180_tmds_pad_ring_assembly from layout/sim/gf180_tmds_pad_ring_assembly_dut.spice, instantiated directly so the bench drives the assembly's own VDD ring instead of the cml_driver wrapper's ideal vdd_val source), measuring what each output pad's 20-finger diode_pd2nw_06v0 VDD-side clamp (issue #210) does while a powered sink holds the pads up through 50 ohm/leg and this block's own rail is not there to hold them. Thirteen copies of the assembly in one deck: block powered with the bias off (biasoff, the supply-present / outputs-off reading of standby); block rail held at 0 V (rail0); block rail open with nothing connected (railopen); and the block driving a static level with the sink rail equal to the block rail (drv_eq, the control), then fixed at 3.135 V, 3.30 V, 3.465 V and 3.63 V (drv_avcc3135, drv_avcc330, drv_avcc3465, drv_avcc363), each of those five rail pairs taken twice (issue #894): drv_<rail> steers the pair so OUTN is the pad driven high, as issue #848 recorded it, and drvp_<rail> reverses the two input levels so OUTP is. Each copy reports the pad voltage below the sink rail (vdrop_<state>_p and _n; the high-level pad only, vdrop_<state>_hi, in the driving copies: OUTN in drv_<rail>, OUTP in drvp_<rail>) and the current the clamps put into the VDD ring (ivdd_<state>); railopen also reports the ring's own voltage below the sink rail (vrail_railopen). The harness supply axis drives both rails in biasoff, drv_eq and drvp_eq, the sink rail alone in rail0 and railopen, and the block rail alone under a fixed sink. Carries no compliance limit: DR-0013 has no row for any of these states, so every value is reported and not graded, and the one check (ivdd_rail0) is a sanity band that catches a dead probe. Not HBM/CDM qualification (DR-0015) and not an AC result.",
+  "claim": "spec/decisions/0011-pad-esd-strategy.md -- where the VDD-side diode_pd2nw_06v0 clamp (implementation note, issue #210) returns, under a condition no DR-0013 row covers: a powered sink pulling the pads up through 50 ohm/leg while this block's own VDD rail is off, at 0 V, open, or driving. Report-only: no spec row is graded here (issues #848, #894); whether the block must tolerate a powered sink with its own rail down is an operator ruling this bench gives the numbers for. In the driving columns drv_<rail> has OUTN driven high and drvp_<rail> has OUTP driven high, at the same two rails.",
   "netlist": "pad_clamp_sink_powered.spice",
   "dut": "layout/sim/gf180_tmds_pad_ring_assembly_dut.spice",
   "corners": ["mos"],
@@ -25,14 +25,32 @@
     "vdrop_drv_eq_hi": "v(avcc_drv_eq)-v(outn_drv_eq)",
     "ivdd_drv_eq": "i(vsense_drv_eq)",
 
+    "vdrop_drvp_eq_hi": "v(avcc_drvp_eq)-v(outp_drvp_eq)",
+    "ivdd_drvp_eq": "i(vsense_drvp_eq)",
+
+    "vdrop_drv_avcc3135_hi": "v(avcc_drv_avcc3135)-v(outn_drv_avcc3135)",
+    "ivdd_drv_avcc3135": "i(vsense_drv_avcc3135)",
+
+    "vdrop_drvp_avcc3135_hi": "v(avcc_drvp_avcc3135)-v(outp_drvp_avcc3135)",
+    "ivdd_drvp_avcc3135": "i(vsense_drvp_avcc3135)",
+
     "vdrop_drv_avcc330_hi": "v(avcc_drv_avcc330)-v(outn_drv_avcc330)",
     "ivdd_drv_avcc330": "i(vsense_drv_avcc330)",
+
+    "vdrop_drvp_avcc330_hi": "v(avcc_drvp_avcc330)-v(outp_drvp_avcc330)",
+    "ivdd_drvp_avcc330": "i(vsense_drvp_avcc330)",
 
     "vdrop_drv_avcc3465_hi": "v(avcc_drv_avcc3465)-v(outn_drv_avcc3465)",
     "ivdd_drv_avcc3465": "i(vsense_drv_avcc3465)",
 
+    "vdrop_drvp_avcc3465_hi": "v(avcc_drvp_avcc3465)-v(outp_drvp_avcc3465)",
+    "ivdd_drvp_avcc3465": "i(vsense_drvp_avcc3465)",
+
     "vdrop_drv_avcc363_hi": "v(avcc_drv_avcc363)-v(outn_drv_avcc363)",
-    "ivdd_drv_avcc363": "i(vsense_drv_avcc363)"
+    "ivdd_drv_avcc363": "i(vsense_drv_avcc363)",
+
+    "vdrop_drvp_avcc363_hi": "v(avcc_drvp_avcc363)-v(outp_drvp_avcc363)",
+    "ivdd_drvp_avcc363": "i(vsense_drvp_avcc363)"
   },
   "checks": {
     "ivdd_rail0": {
