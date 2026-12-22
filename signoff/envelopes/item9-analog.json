@@ -122,7 +122,7 @@
         "role": "testbench",
         "path": "sim/pdk.json",
         "passed": true,
-        "content_hash": "sha256:12928ea21321c153028f3a8b3b6a2c97558a193df58fae1968542e46dd938b2e"
+        "content_hash": "sha256:398346f60d57cacbb42ea78c87bd2cd9ef0e6f17e4c11971f47ec303fc26865b"
       },
       {
         "check": "present",
