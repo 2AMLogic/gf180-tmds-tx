@@ -15,6 +15,14 @@ selected.
 
 ### 2026-12-22
 
+- **PR #922**: refactor(sim): sweep supply and rate inside one pex request per bench
+- **PR #920**: refactor(flow): retire the standalone TMDS encoder SDF run
+- **PR #921**: refactor: retire the run_mc.py mismatch driver and submit_request
+- **PR #918**: docs(sim): keep run status out of the diode clamp C-V testbench
+- **Issue #838** (closed): Generate one swept PEX request per bench instead of one per supply and rate
+- **Issue #863** (closed): Retire the standalone gate-level sim run: it never applies the SDF (reopens #509 on new evidence)
+- **Issue #865** (closed): Retire run_mc.py: keep run_yield.py as the single CML mismatch campaign driver
+- **Issue #839** (closed): Keep record status out of the esd-diode-clamp-cv testbench files
 - **PR #917**: docs: refresh roadmap tracker pointers for the analog campaigns
 - **PR #913**: perf(sim): store a run's logs with one klt artifact put call
 - **Issue #916** (closed): docs: docs/ROADMAP.md still lists #222 as unblocked on the gear method; it is blocked on #900
