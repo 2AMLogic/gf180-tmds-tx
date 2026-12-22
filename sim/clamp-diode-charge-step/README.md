@@ -59,11 +59,13 @@ binary, for example a build that carries the fix. Exit status is 0 when
 every case is continuous, 1 when any case steps and 3 when the PDK or
 ngspice is missing or a sweep fails.
 
-## What it showed (2026-12-22, gf180mcuD `f6eeac7d`)
+## What it showed (2026-12-22, gf180mcuD)
 
 On this worker's `ngspice`, called the stock engine below: the 47 release at
 patch level `p1`, which the worker spec installs from the same artifact the
-Spot `sim` image unpacks.
+Spot `sim` image unpacks. The engine artifact is shared with the fleet. The
+PDK install need not be, and the heading names no open_pdks revision for
+the reason given under "Which PDK revision" below.
 
 | Model | Temp (°C) | Step at junction (V) | Excess charge (C) | Capacitance × step (C) | Ratio | Charge |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -80,6 +82,46 @@ fleet recipe's pin) with `p1` and the three-edit sidewall fix
 continuous: the largest ratio of the six is 4.3e-7. The two engines print
 the same capacitance and junction voltage on all 701 rows of all six sweeps;
 only the charge differs.
+
+### Which PDK revision
+
+`diagnose.py` reads the install `sim/harness/pdk.py` resolves and prints
+that install's open_pdks revision in the banner above its table. The banner
+names a run; no heading here can, because the revision depends on the host.
+Two are in use, and a worker can hold both:
+
+- `c6d73a35` under `~/.volare/gf180mcuD`. `sim/harness/pdk.py` searches
+  `~/.volare` first, so where that install exists the diagnostic reads it.
+- `f6eeac7d` under `~/.ciel/gf180mcuD`, which is what `klt pdk find`
+  resolves, and under `/opt/pdk/gf180mcuD` in the Spot `sim` image
+  (`sim/pad-clamp-sink-powered/records/20261222-134452-bd7da55.md`). The
+  harness has resolved this one on a worker as well
+  (`sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`).
+
+Which of the two the run behind the table read was not kept. It does not
+change the table. The revisions do not share `sm141064.ngspice` byte for
+byte (`f6eeac7d` writes one parameter to a line), but for the two clamp
+models they describe the same devices. Checked 2026-12-22 on a worker that
+holds both installs, on the stock engine:
+
+- Every parameter of the `diode_pd2nw_06v0` card (24) and of the
+  `diode_nd2ps_06v0` card (25) has the same value in both revisions. So
+  have the nine scale parameters of each of `diode_typical`, `diode_ss` and
+  `diode_ff`. `php` and `tphp`, which place the boundary, are among the
+  card parameters.
+- The `diode_pd2nw_06v0` sweep at 27 °C was run once against each install:
+
+  ```bash
+  python3 sim/clamp-diode-charge-step/diagnose.py --models diode_pd2nw_06v0 --temps 27
+  GF180_PDK_PATH=~/.ciel/gf180mcuD \
+      python3 sim/clamp-diode-charge-step/diagnose.py --models diode_pd2nw_06v0 --temps 27
+  ```
+
+  The banners read `c6d73a35` and `f6eeac7d`. Both print the 27 °C row of
+  the table, and the two 701-row sweep files are byte-identical.
+
+The other five rows were not re-read on either revision. For them the
+agreement between the revisions rests on the parameter comparison.
 
 ## From the step to the abort
 
@@ -132,7 +174,8 @@ sha256 `96bf3045...`), one `ngspice` at a time. None is a record.
 A VDD-side clamp passes the boundary when its pad sits more than
 `fcs * php` above the ring at the high level and less than that at the low
 level, 0.5 V lower. The boundary is 0.31 V at −40 °C, 0.25 V at 27 °C and
-0.16 V at 125 °C (the `diode_pd2nw_06v0` rows above).
+0.16 V at 125 °C (the `diode_pd2nw_06v0` rows above). It is set by the
+model card, which is the same in both PDK revisions ("Which PDK revision").
 
 | Core rail (`vdd_val`) | Pad above ring, nominal-`avcc` copies | Pad above ring, `avcc` +10 % copy | Reaches the boundary |
 | ---: | ---: | ---: | --- |
@@ -174,7 +217,12 @@ flag to forget.
 Before spending fleet jobs, check that 2AMLogic/2am#10063 has closed and
 run this diagnostic on the worker. The worker spec and the Spot image pin
 one ngspice artifact, so exit 0 here is the cheap sign that the fleet's
-engine carries the fix; the four fleet jobs are what prove it.
+engine carries the fix. It speaks for the engine only. The worker's run may
+read another open_pdks revision than the image's ("Which PDK revision"),
+and nothing local shows which models a fleet job loaded. The four fleet
+jobs are what prove it, engine and PDK both: each receipt reports the
+worker's PDK stamp and whether it ran staged models or the image's
+(`sim/README.md`, `--stage-models`).
 
 ## What is not affected
 
