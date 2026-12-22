@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T17:20:20Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T18:49:50Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -60,7 +60,8 @@ Issues currently being built (`loom:building`).
 - **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
-- **#908**: Store a run's logs with one klt artifact put call instead of one per log
+- **#923**: docs: correct the live references to the retired standalone gate-level SDF run
+- **#924**: Split sim/tests/test_harness.py by module under test: 5,232 lines covering six harness modules
 
 ## PRs Awaiting Review
 
@@ -69,7 +70,8 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#862**: docs: complete README layout tree and re-attest item 10 envelope *(held)*
 - **#895**: feat(layout): add 444 um two-leg clamp candidate and sizing DRs *(held)*
 - **#907**: feat(signoff): freshness-check the schematic DUT fragments
-- **#913**: perf(sim): store a run's logs with one klt artifact put call
+- **#925**: refactor: split harness tests by module under test
+- **#926**: feat(sim): record the resistor-corner post-layout pairs of the output-stage benches
 
 ## Approved (Awaiting Merge)
 
@@ -91,16 +93,13 @@ Issues carrying `loom:curated`.
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019 *(curated)*
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget *(curated)*
 - **#900**: cml-driver-eye: method=gear aborts on the post-#210 assembly DUT; the #796 gear-pass job ran neither gear nor the committed DUT *(curated)* *(held)*
+- **#923**: docs: correct the live references to the retired standalone gate-level SDF run *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#834**: Grade the post-clamp assembly’s combined pad capacitance against the 2 pF limit *(architect)* *(held)*
 - **#608**: Build klt transcripts only when writing PVT logs *(hermit)* *(held)*
-- **#838**: Generate one swept PEX request per bench instead of one per supply and rate *(hermit)* *(held)*
-- **#839**: Keep record status out of the esd-diode-clamp-cv testbench files *(hermit)* *(held)*
 - **#860**: Retire the single-use Spot campaign runner now that the batch backend records full grids *(hermit)* *(held)*
-- **#863**: Retire the standalone gate-level sim run: it never applies the SDF (reopens #509 on new evidence) *(hermit)* *(held)*
-- **#865**: Retire run_mc.py: keep run_yield.py as the single CML mismatch campaign driver *(hermit)* *(held)*
 - **#897**: Remove the custom ABC script from encoder synthesis: the retime step it drops is a no-op *(hermit)* *(held)*
 - **#910**: Submit a batch record leg as one swept klt sim request instead of one fleet job per point *(hermit)* *(held)*
 - **#912**: Remove the sim harness --solver-method flag: no bench, record or run uses it *(hermit)* *(held)*
@@ -117,11 +116,11 @@ _None._
 | Very important | 2 |
 | Important | 9 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 7 |
+| In Progress (`loom:building`) | 8 |
 | Held, no other bucket | 5 |
-| PRs awaiting review | 4 |
+| PRs awaiting review | 5 |
 | Approved PRs awaiting merge | 4 |
-| Curated | 7 |
-| Architect / Hermit proposals | 10 |
+| Curated | 8 |
+| Architect / Hermit proposals | 6 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
