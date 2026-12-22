@@ -73,7 +73,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id/_git/working_tree_dirty)
+import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_version)
 
 TOP = "tmds_encoder"
