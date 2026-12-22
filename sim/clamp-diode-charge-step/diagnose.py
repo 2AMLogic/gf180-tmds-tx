@@ -34,12 +34,16 @@ can be re-read on any engine:
     python3 sim/clamp-diode-charge-step/diagnose.py --ngspice /path/to/ngspice
 
 Exit status: 0 when every case's charge is continuous, 1 when any case steps,
-3 when the PDK or ngspice cannot be found or a run fails.
+3 when the PDK or ngspice cannot be found, ngspice cannot be started, or a
+run fails or leaves a sweep that is short or holds a value that is not finite.
+1 is a measured step and nothing else.
 """
 
 from __future__ import annotations
 
 import argparse
+import math
+import os
 import re
 import shutil
 import subprocess
@@ -117,7 +121,8 @@ def read_sweep(wrdata: Path) -> tuple[list[float], list[float], list[float]]:
     and it falls behind the forced bias by the series-resistance drop once
     the diode conducts. A sweep that stopped early, or a row that does not
     parse, is refused: an analysis of half a sweep would report "continuous"
-    for a bias range it never reached.
+    for a bias range it never reached. So is a value that is not finite,
+    which `float` reads without complaint: it is not a measurement.
     """
     bias: list[float] = []
     charge: list[float] = []
@@ -128,7 +133,10 @@ def read_sweep(wrdata: Path) -> tuple[list[float], list[float], list[float]]:
         fields = line.split()
         if len(fields) != 6:
             raise RuntimeError(f"{wrdata}:{number}: expected 6 columns, found {len(fields)}")
-        _, vd, _, q, _, c = (float(field) for field in fields)
+        values = [float(field) for field in fields]
+        if not all(math.isfinite(value) for value in values):
+            raise RuntimeError(f"{wrdata}:{number}: a value is not finite: {line.strip()}")
+        _, vd, _, q, _, c = values
         bias.append(vd)
         charge.append(q)
         cap.append(c)
@@ -146,11 +154,20 @@ def largest_excess(bias: list[float], charge: list[float], cap: list[float]) -> 
     for i in range(len(bias) - 1):
         dv = bias[i + 1] - bias[i]
         accounted = 0.5 * (cap[i] + cap[i + 1]) * dv
+        excess = (charge[i + 1] - charge[i]) - accounted
+        # NaN compares false with everything. Ranked, a NaN ratio in the
+        # first interval is never beaten and one anywhere else is passed
+        # over, so a step beside it would read "continuous".
+        if not (math.isfinite(accounted) and math.isfinite(excess)):
+            raise RuntimeError(
+                f"sweep points {i} and {i + 1}: a junction voltage, charge or "
+                "capacitance is not finite: nothing to compare"
+            )
         if accounted == 0.0:
             raise RuntimeError(f"zero capacitance x step at {bias[i]:g} V: nothing to compare with")
         candidate = ChargeStep(
             bias_v=0.5 * (bias[i] + bias[i + 1]),
-            excess_c=(charge[i + 1] - charge[i]) - accounted,
+            excess_c=excess,
             accounted_c=accounted,
         )
         if worst is None or candidate.ratio > worst.ratio:
@@ -183,10 +200,23 @@ def compose_deck(pdk: Pdk, model: str, temp_c: float, out_name: str) -> str:
 
 
 def find_ngspice(explicit: str | None) -> str:
+    """The engine to read, as an absolute path to an executable file.
+
+    `explicit` is a path, relative to the caller's working directory like
+    any other. Each case runs from its own work directory, so the path is
+    anchored here: left relative it would be looked up again from there,
+    and a bare name would be searched on PATH, either way naming a file
+    other than the one checked. Nothing else about it is rewritten. A `..`
+    or a symlink in it is left for the system to follow, as it would have
+    from the caller's directory.
+    """
     path = explicit or shutil.which("ngspice")
-    if not path or not Path(path).exists():
-        raise RuntimeError(f"ngspice not found ({explicit or 'on PATH'})")
-    return str(path)
+    if not path:
+        raise RuntimeError("ngspice not found (on PATH)")
+    path = str(Path(path).absolute())
+    if not os.path.isfile(path) or not os.access(path, os.X_OK):
+        raise RuntimeError(f"ngspice not found, or not an executable file ({path})")
+    return path
 
 
 def engine_banner(ngspice: str) -> str:
@@ -244,18 +274,22 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
 
+    # Every launch of the engine sits in this block. One that cannot be
+    # started (OSError) is exit 3 like any other failed run: left to end
+    # the script it would exit 1, the status of a measured step.
     rows: list[tuple[str, float, ChargeStep]] = []
     try:
+        banner = engine_banner(ngspice)
         for model in args.models:
             for temp_c in args.temps:
                 case_dir = WORK_ROOT / f"{model}_{temp_c:g}c"
                 rows.append((model, temp_c, run_case(case_dir, ngspice, pdk, model, temp_c)))
-    except (RuntimeError, AssertionError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (RuntimeError, AssertionError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
 
     print(
-        f"Clamp diode stored charge against forward bias -- {engine_banner(ngspice)}; "
+        f"Clamp diode stored charge against forward bias -- {banner}; "
         f"{pdk.variant} (open_pdks {pdk.version[:8]}); area={AREA} pj={PJ}; "
         f"DC sweep {V_START:g}..{V_STOP:g} V in {V_STEP * 1e3:g} mV"
     )

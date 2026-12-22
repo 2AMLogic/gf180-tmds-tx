@@ -55,9 +55,11 @@ python3 sim/clamp-diode-charge-step/diagnose.py --ngspice /path/to/ngspice
 One short `ngspice -b` DC sweep per case, sequentially, under the
 git-ignored `sim/.work/clamp-diode-charge-step/`. It needs the PDK
 (`sim/harness/pdk.py`'s resolution) and ngspice. `--ngspice` reads another
-binary, for example a build that carries the fix. Exit status is 0 when
-every case is continuous, 1 when any case steps and 3 when the PDK or
-ngspice is missing or a sweep fails.
+binary, for example a build that carries the fix. It takes a path, which
+may be relative to the directory the command is run from. Exit status is 0
+when every case is continuous and 1 when any case steps. It is 3 when
+nothing was measured: the PDK or ngspice is missing, ngspice cannot be
+started, or a sweep fails, stops early or holds a value that is not finite.
 
 ## What it showed (2026-12-22, gf180mcuD)
 
