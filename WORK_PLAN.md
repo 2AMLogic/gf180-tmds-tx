@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T20:09:02Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T21:22:36Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -17,6 +17,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope *(held)*
 - **#938**: docs: correct SDF re-simulation claims in spec and report *(held)*
+- **#951**: docs: state T1 item 7 per partition in README and re-attest item 10 *(held)*
 
 ## Very Important
 
@@ -63,8 +64,6 @@ Issues currently being built (`loom:building`).
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
 - **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/
-- **#939**: Condense the P&R driver help to a command reference: its rationale is stated up to three times and three statements are stale
-- **#942**: Resubmit a batch point whose Spot instance was reclaimed instead of writing an error record
 - **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met`
 
 ## PRs Awaiting Review
@@ -74,8 +73,6 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#862**: docs: complete README layout tree and re-attest item 10 envelope *(held)*
 - **#895**: feat(layout): add 444 um two-leg clamp candidate and sizing DRs *(held)*
 - **#907**: feat(signoff): freshness-check the schematic DUT fragments
-- **#947**: fix: resume a reclaimed Spot point once before recording the batch leg
-- **#948**: docs: reduce P&R driver help to a command reference and correct three stale statements
 
 ## Approved (Awaiting Merge)
 
@@ -86,6 +83,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 — closes #843 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope — closes #858 *(held)*
 - **#938**: docs: correct SDF re-simulation claims in spec and report — closes #930 *(held)*
+- **#951**: docs: state T1 item 7 per partition in README and re-attest item 10 — closes #943 *(held)*
 
 ## Proposed
 
@@ -100,7 +98,6 @@ Issues carrying `loom:curated`.
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget *(curated)*
 - **#900**: cml-driver-eye: method=gear aborts on the post-#210 assembly DUT; the #796 gear-pass job ran neither gear nor the committed DUT *(curated)* *(held)*
 - **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/ *(curated)*
-- **#942**: Resubmit a batch point whose Spot instance was reclaimed instead of writing an error record *(curated)*
 - **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met` *(curated)*
 
 ## Proposed (Architect / Hermit)
@@ -113,7 +110,8 @@ Issues carrying `loom:curated`.
 - **#912**: Remove the sim harness --solver-method flag: no bench, record or run uses it *(hermit)* *(held)*
 - **#928**: Remove the three device-level evidence writers from sim/harness/report.py: no caller since run_mc.py was retired *(hermit)* *(held)*
 - **#944**: Remove the seven call-count tests from the pex request generator's suite: they fail only when its output is unchanged *(hermit)* *(held)*
-- **#945**: Remove the .txt twins of the layout DRC/LVS reports: one guard rule reads them, and two are JSON copies *(hermit)*
+- **#945**: Remove the .txt twins of the layout DRC/LVS reports: one guard rule reads them, and two are JSON copies *(hermit)* *(held)*
+- **#952**: Replace the README's two status paragraphs with pointers: they draw 92% of README edits and each edit re-attests T1 item 10 *(hermit)* *(held)*
 
 ## Epics
 
@@ -123,15 +121,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 5 |
+| Operator merge-risk holds | 6 |
 | Very important | 2 |
 | Important | 10 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 10 |
+| In Progress (`loom:building`) | 8 |
 | Held, no other bucket | 4 |
-| PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 5 |
-| Curated | 11 |
-| Architect / Hermit proposals | 9 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 6 |
+| Curated | 10 |
+| Architect / Hermit proposals | 10 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
