@@ -2445,7 +2445,7 @@ class GridDutPreparationTests(unittest.TestCase):
     ``klt sim`` opens the included file by path on the fleet, so each result
     carries the digest its body cited (``PointResult.dut_sha256``) whatever
     the point's outcome, and the corner CLI refuses to record when the DUT
-    no longer hashes to it (``test_harness.CliDutDriftTests``).
+    no longer hashes to it (``test_cli.CliDutDriftTests``).
 
     No PDK, no klt: the DUT is a file in a temporary directory and the
     submit is the stubbed canned ``pass`` report; each body the grid wrote

@@ -71,6 +71,27 @@ def load_testbench(
     return tb_mod.load(directory)
 
 
+def _write_manifest(bench: Path, manifest: dict) -> Path:
+    """Write ``manifest`` and its netlist fragment into ``bench``; return the
+    manifest path. The caller creates the directory."""
+    (bench / "frag.spice").write_text("* fragment\n")
+    manifest_path = bench / tb_mod.MANIFEST_NAME
+    manifest_path.write_text(json.dumps(manifest))
+    return manifest_path
+
+
+def _experiment(case: unittest.TestCase, name: str = "exp") -> tuple[Path, Path, Path]:
+    """A standard-layout fixture in a fresh temporary directory.
+
+    Returns ``(<tmp>/<name>, <tmp>/<name>/testbench, <...>/testbench/tb.json)``.
+    """
+    exp = make_temp_dir(case) / name
+    bench = exp / tb_mod.TESTBENCH_DIRNAME
+    bench.mkdir(parents=True)
+    manifest = _write_manifest(bench, {"netlist": "frag.spice", "measure": {"vout": "v(out)"}})
+    return exp, bench, manifest
+
+
 def fake_pdk() -> Pdk:
     """The text-only-composition PDK stand-in.
 
@@ -265,6 +286,15 @@ def options_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
 
 DEFAULT_TRAN_LINE = "tran 2e-12 20e-9"
 SHORT_TRAN_LINE = "tran 2e-12 5e-9"
+
+
+#: A one-rate transient manifest whose options name no integration method:
+#: the shape ``--solver-method`` is for.
+SOLVER_METHOD_TRANSIENT = {
+    "rates_mbps": [742.5],
+    "transient": {"tstep_s": 2e-12, "tstop_s": 5e-9, "reltol": 1e-6},
+    "analyses": [SHORT_TRAN_LINE],
+}
 
 
 def per_rate_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
