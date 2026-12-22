@@ -108,14 +108,14 @@
         "role": "testbench",
         "path": "sim/pad-clamp-sink-powered/testbench/pad_clamp_sink_powered.spice",
         "passed": true,
-        "content_hash": "sha256:530def72dbcd4af7cabce294c6ec44f6ea8728d45f720237421cd6dffe39634f"
+        "content_hash": "sha256:5a48ccfab5a5605023beb91681a1717fdaf35c758c00d68d5634cc658fe0448f"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "sim/pad-clamp-sink-powered/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:62dff7cbca1b681401ad9aa1af6ec6e1c735ced74f158dfbb1006dac4006948b"
+        "content_hash": "sha256:c8bacf183be6a84e48d1ef0a80bf8c8bb44d30ea1f127ac85d6d2acb00605463"
       },
       {
         "check": "present",

@@ -1,9 +1,11 @@
 """The pad-clamp-sink-powered bench contract, read from the committed deck.
 
 No PDK and no ngspice: these read the netlist fragment and its manifest as
-text and hold them to what the bench says it measures (issues #848, #894).
+text and hold them to what the bench says it measures (issues #848, #894),
+then hold the current record to that manifest.
 """
 
+import math
 import re
 import sys
 import unittest
@@ -13,6 +15,7 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 
 from compare_records import load_record, parse_results  # noqa: E402
+from harness.corners import resolve_grid  # noqa: E402
 from harness.testbench import load  # noqa: E402
 
 EXPERIMENT = SIM_DIR / "pad-clamp-sink-powered"
@@ -20,6 +23,10 @@ ASSEMBLY = "gf180_tmds_pad_ring_assembly"
 #: The bench's first record (issue #848). Every later record re-runs the
 #: same copies, so the names it reports must stay readable by name.
 FIRST_RECORD = "20261221-171645-098b891"
+#: The record of the bench as it stands: the grid re-run on the extraction
+#: PR #889 regenerated, with the 3.135 V sink and both pads driven high
+#: (issue #894).
+CURRENT_RECORD = "20261222-134452-bd7da55"
 
 #: Sink rail of each driving configuration, in volts. ``None`` is the
 #: control: the sink tracks the block rail. The fixed ones are DVI 1.0
@@ -203,6 +210,29 @@ class PadClampSinkPoweredBenchTests(unittest.TestCase):
         self.assertEqual(list(self.tb.checks), ["ivdd_rail0"])
         band = self.tb.checks["ivdd_rail0"]
         self.assertEqual((band["min"], band["max"]), (0.001, 0.2))
+
+
+class PadClampSinkPoweredRecordTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tb = load(EXPERIMENT)
+        cls.record = load_record(EXPERIMENT / "records" / f"{CURRENT_RECORD}.md")
+        cls.names, cls.rows, cls.verdicts = parse_results(cls.record)
+
+    def test_record_reports_every_measurement_at_every_grid_point(self):
+        self.assertEqual(self.names, list(self.tb.measure))
+        grid = [point.corner_id for point in resolve_grid(self.tb).points]
+        self.assertEqual(len(grid), 45)
+        self.assertEqual(sorted(self.rows), sorted(grid))
+        for corner in grid:
+            with self.subTest(corner=corner):
+                self.assertEqual(self.verdicts[corner], "PASS")
+                self.assertEqual(sorted(self.rows[corner]), sorted(self.names))
+                for name, value in self.rows[corner].items():
+                    self.assertTrue(math.isfinite(value), name)
+
+    def test_record_supersedes_the_first_record(self):
+        self.assertIn(f"- **Supersedes**: {FIRST_RECORD}\n", self.record.text)
 
 
 if __name__ == "__main__":
