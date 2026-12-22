@@ -354,7 +354,7 @@ is still modelled as an ideal source (`design/tmds-final-mux-sizing.md` §5),
 not the real reduction-stage output. See §3 below for the full accounting
 of what remains, including the `vswing_m` finding.
 
-#### DR-0003, post-layout (extracted) at the resistor corners (issue #846)
+#### DR-0003, post-layout (extracted) at the resistor corners and at `ss`, 125 °C (issue #846)
 
 Two records pair the extracted final mux with its schematic baseline at the
 two isolated resistor corners DR-0013 adds for a resistor-dependent claim
@@ -393,7 +393,7 @@ defaults apply where the schematic DUT carries non-zero values), and no drawn
 substrate-tap geometry (the deck's synthesized body net is tied to `VSS` in
 the wrapper).
 
-**Result: no corner changed verdict.** Both records are 36/36 **PASS**;
+**Result at the resistor corners: no corner changed verdict.** Both records are 36/36 **PASS**;
 `python3 sim/compare_records.py tmds-final-mux-eye 20261222-165126-0fdb8f9
 20261222-165235-0fdb8f9` finds 36/36 finite pairs for every measurement and
 reports no verdict change. The worst `vswing` per pattern and rate, against
@@ -465,13 +465,93 @@ baseline, worst over the 36 shared corners):
    corners, consistent with the slower edges feeding through less of the
    clock-pair transition.
 
-**What this leg does not cover**: the five MOS process corners
-(`tt`/`ff`/`ss`/`fs`/`sf`) are not yet recorded against the extracted DUT
-on this bench — the existing 90-point records above remain
-schematic-level — so the DR-0013 minimum grid is still open post-layout
-(see §3). `bjt_ff`/`bjt_ss` were not run: neither DUT instantiates a BJT,
-and those corners select the typical MOS and resistor sections, so they
-would reproduce `tt` once that corner is recorded.
+**The `ss` MOS corner at 125 °C (second increment of #846).** Two more
+records pair the two DUTs at DR-0013's binding MOS corner, at the
+temperature that holds its lowest drive swing, on the full
+2.97/3.30/3.63 V × 742.5/270 Mbps grid — 6 points each, 6 of 6 completed:
+
+- schematic baseline
+  [`20261222-220315-f5b0f4f`](../sim/tmds-final-mux-eye/records/20261222-220315-f5b0f4f.md)
+  — 6 of 6 points, **PASS**
+- extracted leg
+  [`20261222-221730-598432f`](../sim/tmds-final-mux-eye/records/20261222-221730-598432f.md)
+  — 6 of 6 points, **PASS**, **Supersedes** the baseline
+
+Both legs ran on the batch fleet with `--stage-models` and
+`--solver-method trap` (ngspice-47, `method=trap` under **Transient
+settings**, model inputs staged from the client), the extracted one against
+the DUT digest `117179d8…`. The baseline's tree is `f5b0f4fc` and the
+extracted leg's is `598432fa`, each reported `(clean)`; the second differs
+from the first only in the record, snapshot and manifest files of the three
+legs committed in between — no DUT, testbench, model or harness file.
+
+**Result at `ss`, 125 °C: no corner changed verdict.** `python3
+sim/compare_records.py tmds-final-mux-eye 20261222-220315-f5b0f4f
+20261222-221730-598432f` finds 6/6 finite pairs for all 24 measurements and
+reports no per-corner verdict change. The worst `vswing` per pattern and
+rate, against the 0.8 V floor:
+
+| Pattern | Rate | Schematic worst | Extracted worst | Clearance over 0.8 V (extracted) |
+|---|---|---|---|---|
+| `vswing_m` (clock-alternating) | 742.5 Mbps | 0.835873 V (`ss_125c_2.97v`) | 0.834436 V (`ss_125c_2.97v`) | +34.4 mV |
+| `vswing_m` | 270 Mbps | 0.830797 V (`ss_125c_2.97v`) | 0.831008 V (`ss_125c_2.97v`) | +31.0 mV |
+| `vswing_s` (word-alternating) | 742.5 Mbps | 0.874356 V (`ss_125c_2.97v`) | 0.881430 V (`ss_125c_2.97v`) | +81.4 mV |
+| `vswing_s` | 270 Mbps | 0.834727 V (`ss_125c_2.97v`) | 0.836135 V (`ss_125c_2.97v`) | +36.1 mV |
+
+Two readings tie this pair to evidence already on file. The baseline's
+lowest `vswing_m`, 0.830797 V, is the figure the September `ss` record
+reports for the same point. And the extracted readings at
+`ss_125c_2.97v_270mbps` (`vswing_m` 0.831008 V, `vswing_s` 0.836135 V)
+reproduce #842's single-point diagnostic on the PDK-bound DUT (0.831007 V
+and 0.836135 V, `layout/README.md`).
+
+The three findings of the resistor-corner pair repeat here with the same
+signs. The DC operating point is unchanged (`vswing_dc` within 0.03 mV,
+`icell_dc` within 0.19 µA). The transient swing stays within −0.17 % and
++0.81 % of the schematic: `vswing_m` moves by −1.86 mV to +0.31 mV and
+`vswing_s` rises at all six points, by up to 7.07 mV; at the binding point
+(2.97 V) `vswing_m` loses 1.44 mV at 742.5 Mbps and gains 0.21 mV at
+270 Mbps, where the lowest reading of the extracted leg, 0.831008 V, sits
+31.0 mV over the floor. The mux edges are slower at every point, by up to
+11.3 % (`trise_m` 79.2–98.7 ps on the schematic, 87.2–109.8 ps extracted;
+worst at `ss_125c_2.97v_270mbps`) — the drawn junction capacitance again,
+and the change the driver bench below follows to its output, where it costs
+row 5 its margin at this corner.
+
+**A wider schematic baseline is on file, without an extracted partner.**
+[`20261222-200658-2ea5cfb`](../sim/tmds-final-mux-eye/records/20261222-200658-2ea5cfb.md)
+holds `ss` and `sf` on the full −40/27/125 °C matrix under the same
+settings — 36 of 36 points, **PASS**, clean tree `2ea5cfb1`. Its six
+`ss`, 125 °C points read the same values as the 6-point baseline above. It
+shows that **`ss` is not the lowest-swing MOS corner — `sf` is**: the worst
+`sf` readings are `vswing_m` 0.827729 V (742.5 Mbps) and 0.821563 V
+(270 Mbps) and `vswing_s` 0.857450 V and 0.824519 V, all at
+`sf_125c_2.97v`. The lowest is 21.6 mV over the floor, 9.2 mV less than
+`ss` has. Those are schematic readings: no extracted record holds an `sf`
+point yet, so the smallest post-layout swing margin on the MOS axis is not
+yet measured.
+
+**What was run and is not recorded.** Before the 6-point pair, an 18-point
+extracted `ss` leg (all three temperatures) was run on each bench against
+the 36-point baselines. Those records are not in the repository and nothing
+from them is cited in this report. A record that supersedes another must
+carry at least as many raw per-corner logs as its predecessor
+(`sim/check_records.py`), which an 18-point leg superseding a 36-point
+baseline does not; and a 36-point extracted leg did not fit the session,
+because the batch backend writes a record only after a leg's last point and
+a fleet launch took about 4.5 minutes with two in flight per leg. The
+6-point pairs were sized to that rule. That is a scheduling outcome, not a
+circuit result; the −40 and 27 °C `ss` points on the extracted DUT remain
+to be recorded.
+
+**What this subsection does not cover**: `ss` at −40 and 27 °C and the
+`sf` corner on the extracted DUT (their schematic baseline is recorded
+above), and the `tt`/`ff`/`fs` corners on either DUT under matched
+settings — the September 90-point records above remain schematic-level, ran
+on ngspice-46 and state no `method=` — so the DR-0013 minimum grid is still
+open post-layout (see §3). `bjt_ff`/`bjt_ss` were not run: neither DUT
+instantiates a BJT, and those corners select the typical MOS and resistor
+sections, so they would reproduce `tt` once that corner is recorded.
 
 ### DR-0002 — driver rows re-measured with the real DR-0003 mux (issue #159, process axis extended issue #163, re-verified against issue #169's RL fix by issue #173)
 
@@ -532,7 +612,7 @@ been captured yet") — now across the full `tt`/`ff`/`ss`/`fs`/`sf`
 process-corner grid and the full temperature/supply/rate matrix (issue
 #163, closed).
 
-#### Driver rows with the extracted DR-0003 mux, at the resistor corners (issue #846)
+#### Driver rows with the extracted DR-0003 mux, at the resistor corners and at `ss`, 125 °C (issue #846)
 
 The same pairing as the DR-0003 subsection above, on this bench — 105
 measurements, #827's level-relative row 5 on both sides, on the full
@@ -565,7 +645,7 @@ rate-axis checks (`min_spread_pct=50`) cannot be met by a single-rate leg,
 whose spread is 0 %. Between them the two extracted records measure all 36
 points with no graded row failing.
 
-**Result: no graded verdict changed.** `python3 sim/compare_records.py
+**Result at the resistor corners: no graded verdict changed.** `python3 sim/compare_records.py
 cml-driver-eye-realmux 20261222-165126-0fdb8f9 20261222-165235-0fdb8f9` finds
 35/36 finite pairs for every measurement; its one per-corner verdict change is
 the interrupted point (`PASS` → `ERROR`, no data), and the supplement closes
@@ -614,7 +694,110 @@ it. The driver-output rows, worst over the leg on each side:
    extracted reading is 4.99×10⁻⁵ UI on a 0/1/2 pF row and 8.71×10⁻⁴ UI on
    the mismatch copy.
 
-**What this leg does not cover**: the five MOS corners on the extracted DUT
+**The `ss` MOS corner at 125 °C (second increment of #846).** Two more
+records pair the two DUTs at DR-0013's binding MOS corner, at the
+temperature where row 5 has its least schematic margin, on the full
+2.97/3.30/3.63 V × 742.5/270 Mbps grid and with the same 105 measurements —
+6 points each, 6 of 6 measured:
+
+- schematic baseline
+  [`20261222-220307-f5b0f4f`](../sim/cml-driver-eye-realmux/records/20261222-220307-f5b0f4f.md)
+  — 6 of 6 points, **PASS**
+- extracted leg
+  [`20261222-220344-f5b0f4f`](../sim/cml-driver-eye-realmux/records/20261222-220344-f5b0f4f.md)
+  — **Supersedes** the baseline; 5 points **PASS** and one **FAIL**, so the
+  record reads **Overall: FAIL**
+
+Both legs ran on the batch fleet from the clean tree at `f5b0f4fc` (both
+records report `(clean)`) with `--stage-models` and `--solver-method trap`:
+ngspice-47, `method=trap` under **Transient settings**, model inputs staged
+from the client, and on the extracted side the DUT digest `117179d8…` the
+resistor-corner records cite. The baseline reproduces the figure already on
+file for this corner: `trise_ui_c2` reads 0.197366 UI at
+`ss_125c_2.97v_742p5mbps`, where `signoff/README.md` quotes 0.1974 UI.
+
+**One graded verdict changed: row 5 at the 2 pF pad load, `ss`, 125 °C,
+2.97 V, 742.5 Mbps.** `python3 sim/compare_records.py cml-driver-eye-realmux
+20261222-220307-f5b0f4f 20261222-220344-f5b0f4f` finds 6/6 finite pairs for
+all 105 measurements and reports one per-corner verdict change:
+
+| Corner | Row | Limit | Schematic | Extracted | Δ |
+|---|---|---|---|---|---|
+| `ss_125c_2.97v_742p5mbps` | `trise_ui_c2` (row 5, 2 pF, rising) | ≤ 0.2 UI | 0.197366 UI, **PASS** | 0.20341 UI, **FAIL** (0.00341 UI over) | +0.006044 UI (+3.06 %) |
+| `ss_125c_2.97v_742p5mbps` | `tfall_ui_c2` (row 5, 2 pF, falling) | ≤ 0.2 UI | 0.197365 UI, **PASS** | 0.20341 UI, **FAIL** (0.00341 UI over) | +0.006045 UI (+3.06 %) |
+
+No other graded row fails at any of the six points on either DUT, and no
+other verdict differs between them. The same row at the same supply reads
+0.0743 UI at 270 Mbps, and the next-highest extracted reading is
+0.191357 UI (`ss_125c_3.30v_742p5mbps`, schematic 0.187222 UI), so the
+failure is confined to the one point where the schematic already had the
+least margin (0.0026 UI). In absolute terms the level-relative 10–90 % rise
+there is 273.95 ps on the extracted leg against 265.81 ps on the schematic,
+8.14 ps longer, in a 1346.80 ps UI. Row 5's bound is Proposed
+(`ratified: false` in `signoff/analog-spec.json`), and the 2 pF / 742.5 Mbps
+margin at the two slow corners is the open operator decision #816. This
+record changes neither the bound, the measurement definition nor `tb.json`;
+it adds a measurement to that decision: with the drawn mux in front of the
+schematic driver, the schematic's margin at `ss`, 125 °C, 2.97 V is gone.
+The row's two measurement-integrity guards hold at the failing point
+(`lvspan_c2` 0.628 mV against 1 mV, `xbrk_c2` 17.92 ps inside its 21 ps
+bound), so the reading is a settled-level, single-crossing edge time, not a
+measurement artefact.
+
+The driver-output rows over the six points, worst on each side:
+
+| Row (driver output) | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.4695–0.5049 V | 0.4692–0.5054 V | +0.52 mV (+0.10 %) at 0 pF | `ss_125c_3.63v_742p5mbps` |
+| `swing_cmis` (1 pF leg mismatch) | 0.4–0.6 V | 0.4695–0.5033 V | 0.4691–0.5035 V | −0.33 mV (−0.07 %) | `ss_125c_2.97v_742p5mbps` |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04746–3.05354 V | 3.04719–3.05353 V | −0.27 mV (−0.009 %) | `ss_125c_3.63v_742p5mbps` |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 4.70×10⁻⁵ UI | ≤ 5.83×10⁻⁵ UI | +1.32×10⁻⁵ UI at 2 pF | `ss_125c_2.97v_742p5mbps` |
+| `dj_ui_cmis` | ≤ 0.15 UI | ≤ 1.00×10⁻³ UI | ≤ 9.83×10⁻⁴ UI | +3.3×10⁻⁵ UI | `ss_125c_3.30v_742p5mbps` |
+| `trise_ui_c0` / `tfall_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0876 UI | ≤ 0.0971 UI | +0.0095 UI (+10.9 %) | `ss_125c_2.97v_742p5mbps` |
+| `trise_ui_c1` / `tfall_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.1310 UI | ≤ 0.1384 UI | +0.0074 UI (+5.6 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1974 UI | ≤ 0.2034 UI, **FAIL** | +0.0060 UI (+3.1 %) | same |
+| `lvspan_c0` / `c1` / `c2` (row-5 level guard) | ≤ 1 mV | ≤ 0.477 mV | ≤ 0.628 mV | +0.151 mV at 2 pF | same |
+| `xbrk_ref` / `c0` / `c1` / `c2` (row-5 crossing guard) | 0–21 ps | ≤ 20.0 ps | ≤ 20.0 ps | +8.96 ps at 2 pF | same |
+| `itail_dc` | 8–12 mA | 9.853–10.046 mA | 9.853–10.046 mA | −10 nA (−0.0001 %) | same |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.662 V | ≤ 2.664 V | +6.9 mV (+0.31 %) | `ss_125c_3.63v_742p5mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 1.88010 / 1.71941 V | ≤ 1.88052 / 1.71672 V | +0.49 / −2.69 mV | `ss_125c_3.30v_742p5mbps` / `ss_125c_3.63v_270mbps` |
+| `vgs_tail_max` / `vds_tail_max` | ≤ 3.63 V | ≤ 1.27065 / 1.45150 V | ≤ 1.27034 / 1.44941 V | −0.32 / −3.54 mV | `ss_125c_2.97v_742p5mbps` |
+
+1. **Swing, common mode and tail current: unchanged, as at the resistor
+   corners.** The three pad loads move by at most 0.52 mV, the common mode
+   by 0.27 mV and the tail current by 10 nA. The lowest swing of the pair is
+   0.4691 V (extracted, `swing_cmis` at `ss_125c_2.97v_742p5mbps`), 69 mV
+   above the 0.4 V bound. The mux-side rows this bench carries agree with
+   that: `spa_mux`/`spb_mux` move by 10 fs and `vmux_dc` by 30 µV.
+2. **The edge-rate change is larger at `ss` than at the resistor corners.**
+   At `ss_125c_2.97v_742p5mbps` the driver-output rise time grows by 10.9 %
+   at 0 pF, 5.6 % at 1 pF and 3.1 % at 2 pF (+0.0095, +0.0074 and
+   +0.0060 UI), against at most 10.4 % at 0 pF and 2.0 % at 2 pF
+   (+0.0071 and +0.0037 UI) at the resistor corners above. The dilution
+   with pad load is the same mechanism — a fixed added junction capacitance
+   at the mux output is a shrinking share of the loaded edge — but at the
+   slow MOS corner more of it survives to the 2 pF row, which is what takes
+   the row past its bound.
+3. **Jitter: three orders below the budget.** The 0/1/2 pF rows read at
+   most 5.83×10⁻⁵ UI and the leg-mismatch copy 9.83×10⁻⁴ UI on the
+   extracted leg, against 0.15 UI.
+
+**A wider schematic baseline is on file, without an extracted partner.**
+[`20261222-200705-2ea5cfb`](../sim/cml-driver-eye-realmux/records/20261222-200705-2ea5cfb.md)
+holds `ss` and `sf` on the full −40/27/125 °C matrix under the same
+settings — 36 of 36 points, **PASS**, clean tree `2ea5cfb1`. Its six
+`ss`, 125 °C points read the same values as the 6-point baseline above.
+Every graded row passes at all 36 points; the tightest is row 5 at 2 pF,
+0.197366 UI at `ss_125c_2.97v_742p5mbps` and 0.191343 UI at
+`sf_125c_2.97v_742p5mbps` (the 0.1974 and 0.1913 UI already on file). No
+extracted record holds an `sf` point, or an `ss` point at −40 or 27 °C,
+yet: the 18-point extracted `ss` leg that was run against this baseline is
+not recorded, for the reason given under DR-0003 above ("What was run and
+is not recorded"), and nothing from it is cited here.
+
+**What this subsection does not cover**: `ss` at −40 and 27 °C and the
+`sf` corner on the extracted DUT (their schematic baseline is recorded
+above), the `tt`/`ff`/`fs` corners on either DUT under matched settings
 (see §3), and `bjt_ff`/`bjt_ss`, for the reason given under DR-0003 above.
 
 ### DR-0013 row 6 — passing-eye criterion (combined swing+jitter eye mask)
@@ -1100,14 +1283,24 @@ following gaps are stated by name rather than left as silent omissions:
 
    **What is not yet covered**: no Monte Carlo/mismatch claim on this cell
    (out of scope for a corner-matrix bench); **the post-layout
-   re-simulation is recorded at the resistor corners only** — issue #846
-   paired `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` against
+   re-simulation is recorded at the resistor corners and at one
+   temperature of one of the five MOS corners** — issue #846 paired
+   `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` against
    `layout/sim/tmds_output_stage_dut.spice` at `res_ff`/`res_ss` on the full
-   temperature/supply/rate matrix (§1's two issue-#846 subsections above; no
-   graded verdict changed), so every number in the five-corner tables of
-   this section is still schematic-level and the DR-0013 minimum grid —
+   temperature/supply/rate matrix (no graded verdict changed) and at `ss`,
+   125 °C on the full supply/rate grid (§1's two issue-#846 subsections
+   above). At `ss`, 125 °C the mux swing clears the 0.8 V floor on both DUTs
+   (lowest extracted reading 0.831008 V) and **one graded verdict changes
+   at the driver output**: row 5 at the 2 pF pad load reads 0.20341 UI on
+   the extracted leg against 0.197366 UI on the schematic at 2.97 V,
+   742.5 Mbps, over the Proposed 0.2 UI bound that #816 holds for an
+   operator decision. `ss` at −40 and 27 °C and the `sf` corner have a
+   matched schematic baseline on both benches and no extracted record yet —
+   and `sf`, not `ss`, is the lowest-swing MOS corner on the mux bench — and
+   `tt`/`ff`/`fs` have neither, so every number in the five-corner tables
+   of this section is still schematic-level and the DR-0013 minimum grid —
    `tt`/`ff`/`ss`/`fs`/`sf` — remains open against the extracted DUT on both
-   benches; no isolated
+   benches everywhere but those six `ss` points; no isolated
    clock-pair commutation sweep in isolation from the end-to-end
    measurement; and the 10:1→2:1 reduction stage upstream of this cell's
    `D0`/`D1` inputs is still modelled as an ideal source (the reduction
