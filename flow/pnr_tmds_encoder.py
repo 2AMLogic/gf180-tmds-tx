@@ -584,8 +584,14 @@ def main() -> int:
         help="skip the Markdown evidence record; the routed DEF, the GDS, the "
         "OpenROAD script and the logs are still written (for iterating on the recipe)",
     )
-    parser.add_argument("--skip-gds", action="store_true", help="run P&R only, skip the KLayout GDS merge step")
+    parser.add_argument(
+        "--skip-gds",
+        action="store_true",
+        help="run P&R only, skip the KLayout GDS merge step (implies --no-record: the evidence "
+        "record claims a merged GDS, so none is written)",
+    )
     args = parser.parse_args()
+    args.no_record = args.no_record or args.skip_gds
 
     try:
         pdk = find_pdk()
@@ -626,7 +632,9 @@ def main() -> int:
     print(f"OK: routed DEF written to {FINAL_DEF} ({metrics})")
 
     gds_log = REPORTS_DIR / f"{rid}.gds_merge.log"
-    if not args.skip_gds:
+    if args.skip_gds:
+        print("OK: GDS merge skipped (--skip-gds); no evidence record written")
+    else:
         try:
             merge_gds(FINAL_DEF, tech_lef, sc_lef, cell_gds, gds_log)
         except PnrError as exc:
