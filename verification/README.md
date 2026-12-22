@@ -310,12 +310,13 @@ python3 flow/klt_fv_tmds_encoder.py --only sdf
 
 The signoff grader reads the resulting
 [`flow/tmds_encoder/klt_fv_sdf.json`](../flow/tmds_encoder/klt_fv_sdf.json)
-envelope. To regenerate the historical Markdown flow record from the
-synthesized netlist without `klt`, run `python3 flow/gate_level_sim_tmds_encoder.py`
-from the repository root.
+envelope. This is the one SDF simulation path: the standalone driver in
+`flow/gate_level_sim_tmds_encoder.py` never applied the SDF and is retired
+(issue #863), and that module now only supplies the filtered vendor library
+and the clock period this run uses.
 
-The three CI legs use the bench's default clock period of 10 ns. Both SDF
-drivers set `TMDS_SIM_CLOCK_PERIOD_NS` to `50` so signals have time to
+The three CI legs use the bench's default clock period of 10 ns. The SDF
+driver sets `TMDS_SIM_CLOCK_PERIOD_NS` to `50` so signals have time to
 settle before the bench samples them. The 50 ns period is a functional
 simulation setting. Item 5's static timing analysis checks the operating
 clock targets.
