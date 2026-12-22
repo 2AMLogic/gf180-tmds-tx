@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-22
 
+- **PR #854**: refactor: drop never-read parameters from the yield request writer and record lint
+- **Issue #830** (closed): Drop two never-read parameters from the yield request writer and the evidence record lint
 - **PR #882**: docs: refresh stale tracker pointers in the roadmap
 - **PR #864**: fix(rtl): stagger the serializer's two output bits by half a clock
 - **PR #881**: fix: limit record-citation inventory to flat evidence records

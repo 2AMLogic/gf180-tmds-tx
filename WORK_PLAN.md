@@ -7,13 +7,14 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T23:44:18Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T02:12:58Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
 - **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target *(held: champion merge-risk hold)*
+- **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope *(held)*
 
 ## Very Important
@@ -31,6 +32,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10
 - **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
 - **#834**: Grade the post-clamp assembly’s combined pad capacitance against the 2 pF limit *(held)*
+- **#841**: Grade the row 6 eye mask using the voltage opening shared across its full width *(held)*
 - **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(held)*
 - **#851**: Re-sign off the three analog layouts under the pinned release before post-layout evidence is taken on them *(held)*
@@ -40,7 +42,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#879**: Limit characterization citation inventory to flat evidence records
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -53,22 +55,15 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 Issues currently being built (`loom:building`).
 
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10
-- **#819**: Verify the reported process and temperature before labeling a batch PVT point
-- **#830**: Drop two never-read parameters from the yield request writer and the evidence record lint
 - **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
 - **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
-- **#849**: Stagger the serializer's two output bits by half a clock period for the final mux
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019
-- **#871**: Use one PEX measurement helper for node rewrites and limits
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#828**: fix: verify a batch receipt's process and temperature per point
-- **#854**: refactor: drop never-read parameters from the yield request writer and record lint
 - **#862**: docs: complete README layout tree and re-attest item 10 envelope *(held)*
-- **#875**: refactor: fold pex measurement translation into the graded helper
 
 ## Approved (Awaiting Merge)
 
@@ -76,7 +71,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest — closes #306 *(held)*
 - **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target — closes #831 *(held: champion merge-risk hold)*
-- **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 — closes #843
+- **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 — closes #843 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope — closes #858 *(held)*
 
 ## Proposed
@@ -108,13 +103,13 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 3 |
+| Operator merge-risk holds | 4 |
 | Very important | 1 |
-| Important | 9 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 8 |
-| Held, no other bucket | 3 |
-| PRs awaiting review | 4 |
+| Important | 10 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 4 |
+| Held, no other bucket | 2 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 4 |
 | Curated | 5 |
 | Architect / Hermit proposals | 8 |
