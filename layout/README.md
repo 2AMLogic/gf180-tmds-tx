@@ -21,6 +21,13 @@ klayout-tools --force`) to regenerate correctly — the same requirement
 Filed generically at
 [klayout-tools#1209](https://github.com/2AMLogic/klayout-tools/issues/1209).
 
+That was the state at `klt 0.2.0`. The release every analog stream is
+now signed off under, `klayout-tools==0.10.0` (next section), recognises
+both diodes and carries `gate_contact`, so the "current checkout" the
+paragraphs below ask for is that release; where a cell's own text still
+names a `0.x.y+g<sha>` build, it is the build that produced the report
+*before* #851, kept as the record of that report.
+
 ## Every LVS signoff is a pair, and the pair is enforced
 
 Each drawn cell below is signed off with **two** `klt lvs` runs: the intact
@@ -44,6 +51,128 @@ why: an upstream extraction-deck drift silently flipped one negative control
 to `match` — a defeated control, reported by the tool as good news — and
 nothing in this repo noticed. The full episode is written up in the
 `gf180_tmds_pad_v2` section below.
+
+## The analog streams are signed off under one release (issue #851)
+
+Since 2026-12-22 every analog layout in this directory — the
+`cml_driver_core` pair, the `tmds_final_mux` pair and the
+`gf180_tmds_pad_ring_assembly` pair — is generated, checked and cited
+under **`klayout-tools==0.10.0`**, the pinned grading build
+(`signoff/README.md`): PyPI tag `v0.10.0`, commit `9152898a2cde`, engine
+klayout 0.30.14 as the pin resolves it (every report carries
+`klayout_version_mismatch: true` against the 0.30.13 the build was tested
+with; the two engines give identical marker sets), PDK `gf180mcuD` at
+open_pdks `f6eeac7dad08`, deck `gf180mcu`
+`sha256:09232d1d451d53937b8796d243788049c5f3b124531b0d089f9e37b1fe1c5ea9`
+(`released: true`).
+
+**Why.** Until then the committed reports said `clean` on decks the pinned
+release does not reproduce. `drc-deck-drift-assembly.md` (#729) and
+`gds-reproducibility.md` (#720) ran the pinned deck on the committed streams
+and found real violations of the rule text, and open work was about to take
+post-layout evidence on those exact streams. The attended `/fleet:decide --yolo`
+round on #851 selected option `both` automatically. It calls for recording
+the historical builds first (below), then fixing and re-signing off the
+replacement layouts under the pin before any new post-layout measurement.
+
+| stream | superseded sha256 | pinned deck | sha256 now | pinned deck |
+| --- | --- | ---: | --- | ---: |
+| `cml_driver_core{,_shorted}.gds` | `6edcd0c3…1961b`, `070f60f3…bdbc2` | 4 `comp.coverage.1` each | `68de358e…e5533`, `2528b009…bea25` | clean |
+| `tmds_final_mux{,_shorted}.gds` | `8291810613…1c139`, `4221266f2…eb3c4` | 24 each: 8 `comp.tap_distance.psub.lv.1`, 8 `poly2.enclosing.sab.1`, 8 `sab.separation.contact.1` | `8db92864…c0102`, `01f91e83…b7f83` | clean |
+| `gf180_tmds_pad_ring_assembly{,_shorted}.gds` | `136ec1a3…f3fb2`, `a15ffbfb…dd383f` | 74 each: 4 `comp.coverage.1`, 30 `comp.tap_distance.nwell.mv.1`, 40 `comp.tap_distance.psub.mv.1` | `375d3fe2…d9fc7`, `6c6058c9…a2ab9` | clean |
+
+The "superseded" column is this repository's streams at `1cdb4c00` re-run
+under `klt 0.10.0 drc --deck gf180mcu`; every row exits 3. Every "now"
+row exits 0 and is the committed `drc_reports/<cell>.drc.json`.
+
+**What changed in the geometry.** Three things, none of them a design
+change:
+
+- **The driver core's transistors carry implants again.** The superseded
+  `cml_driver_core.gds` drew nothing on 31/0 or 32/0 (klayout-tools#1577
+  fixed the `mos_array` unit after that stream was produced); the pinned
+  build draws the implants and a tap pad per unit, and the assembly, which
+  imports the core, inherits them. The four `comp.coverage.1` findings on
+  both the standalone core and the assembly are those four active strips.
+- **The final mux's resistors and arrays pick up the upstream generator
+  fixes** — klayout-tools#3504 (silicide block clear of the contacts and
+  poly body) and #3675 (tap pads on a ring-less `mos_array`) — which is
+  what the 16 resistor and 8 tap-distance findings were.
+- **The assembly's clamp rows carry distributed taps** (`gen_pad_ring_assembly.py`,
+  `TAP_ROW_GAP_UM`), the remedy `gen_pad_v2.py` has applied to the
+  standalone pad since #422 and that the assembly never picked up. Each
+  VSS-side `diode_nd2ps_06v0` row has a Pplus substrate row below it and
+  each VDD-side `diode_pd2nw_06v0` row an Nplus row above it inside the
+  same Nwell. The taps land on the 5 nm manufacturing grid. The substrate
+  row clears the lower of the fingers and their Metal1 gather bus. Both
+  rows use the farthest folded finger edge to set the maximum tap pitch.
+  Folds deeper than one tap row can cover within 15 µm raise a placement
+  error. On the committed 20-finger assembly the worst clamp finger sits
+  9.75 µm from its nearest tap. Each row is one Metal1 bar landed on its
+  supply strap through via1 / Metal2 / via2
+  like the one-end taps it joins — a label alone is not a tie here, see the
+  ERC section.
+
+The pad pair (`gf180_tmds_pad_v2`) is unchanged: its streams re-hash to
+their pins, and its generator is `LayoutDiff`-identical after the tap
+arithmetic moved into `pad_ring_cells.py`.
+
+**What else was re-run under the same build.** LVS: `status: match` on each
+intact cell and the committed mismatch on each shorted control, with the
+same error-severity findings as before (`check_lvs_signoff.py`, lint step
+6). ERC on the assembly: clean, `VDD` and `VSS` one island each, both ties
+checked and nothing skipped; the three negative controls each still raise
+only their intended finding. The extract-only PEX prep report, the
+parasitics extraction and the four `layout/sim/` DUT fragments are
+regenerated from the new streams. `signoff/manifest.json` pins
+`375d3fe2…d9fc7` on `2.analog`, `3.analog`, `4.analog` and `11.analog`, and
+`signoff/signoff.json` is regraded under the pin: 18 of 22 `met` as before,
+with every analog citation now `input_verified: true`.
+
+Every committed analog report passes its own drift check under the pin —
+`klt drc --check` on all six DRC reports, `klt lvs --check` on all six LVS
+reports, `klt extract --check` and `klt erc --check` on the assembly's —
+each printing `[OK]` for its input and deck (or spec) content hash. That is
+the check the superseded reports failed: under the same build
+`klt drc --check` on the old `3.analog` report printed `provenance.deck.
+content_hash` **DRIFTED**, because the grader reads the committed verdict
+and never re-runs the deck (`drc-deck-drift-assembly.md` §3.2).
+
+**Evidence taken on the superseded streams.** No committed evidence record
+is edited; `sim/*/records` are append-only. Every post-layout record that
+cites a `layout/sim/` DUT, and the pad-node capacitance figures the assembly
+section carried before this change, describe a superseded layout. The
+superseded streams stay reproducible from the pins in the next table, so
+that evidence can be re-read against the geometry it was taken on.
+
+### Reproducing a superseded stream (the historical generator pins)
+
+| superseded stream | sha256 | reproduces under | engine | PDK revision |
+| --- | --- | --- | --- | --- |
+| `cml_driver_core{,_shorted}.gds` | `6edcd0c3…1961b`, `070f60f3…bdbc2` | PyPI `klayout-tools==0.4.0` (tag `v0.4.0`, `34548dc1353c`), byte-for-byte | `klayout==0.30.10` | `gf180mcuD` @ open_pdks `f6eeac7dad08` |
+| `tmds_final_mux{,_shorted}.gds` | `8291810613…1c139`, `4221266f2…eb3c4` | PyPI `klayout-tools==0.5.0` (tag `v0.5.0`, `6bf5610939a0`), `LayoutDiff` identical (the GDS header timestamp differs) | `klayout==0.30.12` | same |
+| `gf180_tmds_pad_ring_assembly{,_shorted}.gds` | `136ec1a3…f3fb2`, `a15ffbfb…dd383f` | `layout/scripts/gen_pad_ring_assembly.py` as of `1cdb4c00` (no distributed taps), importing the `klayout-tools==0.4.0` `cml_driver_core.gds` above; `LayoutDiff` identical | `klayout==0.30.14` | none (the generator draws with `klayout.db`) |
+| `gf180_tmds_pad_v2{,_shorted}.gds` | `a21ae4f1…2df34`, `d0b058e7…1bd23` | current `gen_pad_v2.py`; `LayoutDiff` identical | `klayout==0.30.14` (also 0.30.13) | none |
+
+The two pairs cannot share one pin: `klayout-tools==0.4.0` cannot route the
+final mux and `0.5.0` does not reproduce the driver core (`gds-reproducibility.md`
+§4.3). The pin proof is that record's; the commands are its §4.3, with the
+generators at the commit named. For the current streams, use the pinned
+release:
+
+```bash
+uv venv /tmp/klt-pin --python 3.12 && uv pip install --python /tmp/klt-pin/bin/python klayout-tools==0.10.0
+cd layout && K=/tmp/klt-pin/bin/klt
+python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core.gds --pdk gf180mcuD --klt "$K"            # and --shorted
+/tmp/klt-pin/bin/python scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"   # and --shorted; needs klayout.db for its merge step
+/tmp/klt-pin/bin/python scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly.gds --driver-gds gds/cml_driver_core.gds   # and --shorted
+```
+
+The driver-core pair is byte-stable across runs (`klt gen-compose` writes
+it and does not stamp the header); the mux pair and the assembly pair are
+written through `klayout.db`, which stamps the GDS header, so their sha256
+moves on every regeneration while the geometry does not — compare with
+`klt diff`, not a hash.
 
 ## `gf180_tmds_pad_min` — minimal custom pad cell (issue #2)
 
@@ -442,11 +571,12 @@ directly and integrates it with a drawn ESD/pad-ring structure.
 **Toolchain note**: `mos_array`'s `gate_contact` param this generator relies
 on landed in klayout-tools after the `v0.2.0` PyPI tag (klayout-tools#497) —
 a `klt` built only from the released `v0.2.0` package (`klt gen mos_array
---list` shows no `gate_contact` param) cannot regenerate this cell.
-Reproducing the commands below needs a `klt` built from a post-`v0.2.0`
-klayout-tools checkout (`uv tool install --from <checkout path>
-klayout-tools --force` against a `klayout-tools` clone at or after that
-commit) until the next PyPI release picks it up.
+--list` shows no `gate_contact` param) cannot regenerate this cell. The
+committed pair is generated under **`klayout-tools==0.10.0`** (the pinned
+release; see "The analog streams are signed off under one release" above).
+The stream before #851 is reproduced exactly by PyPI
+`klayout-tools==0.4.0` with `klayout==0.30.10`; that section's table lists
+that build beside every other superseded stream.
 
 ```
 scripts/gen_cml_driver_core.py          generator (klt gen + klt gen-compose, subprocess-driven)
@@ -462,17 +592,19 @@ scripts/gen_cml_driver_core_dut.py      extracted netlist -> simulatable DUT fra
 sim/cml_driver_core_dut.spice           the DUT fragment sim/cml-driver-eye's post-layout records use
 ```
 
-Regenerate and re-run signoff:
+Regenerate and re-run signoff (under `klayout-tools==0.10.0`; `--klt` names
+that build's `klt` when it is not the one on `$PATH`):
 
 ```bash
 cd layout
-python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core.gds
-python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core_shorted.gds --shorted
-klt drc gds/cml_driver_core.gds --deck gf180mcu
-klt extract gds/cml_driver_core.gds --deck gf180mcu --top cml_driver_core -o gds/cml_driver_core.spice
-klt lvs lvs/cml_driver_core.lvs_request.json          # options.combine_devices folds the per-finger
+K=/tmp/klt-pin/bin/klt
+python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core.gds --pdk gf180mcuD --klt "$K"
+python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
+"$K" drc gds/cml_driver_core.gds --deck gf180mcu
+"$K" extract gds/cml_driver_core.gds --deck gf180mcu --top cml_driver_core -o gds/cml_driver_core.spice
+"$K" lvs lvs/cml_driver_core.lvs_request.json          # options.combine_devices folds the per-finger
                                                        # extraction back into one device per schematic line
-klt lvs lvs/cml_driver_core.lvs_request_shorted.json  # expect status: mismatch (negative control)
+"$K" lvs lvs/cml_driver_core.lvs_request_shorted.json  # expect status: mismatch (negative control)
 ```
 
 Current signoff status: **DRC-clean** and **LVS `status: match`** (3
@@ -489,6 +621,17 @@ wired directly to VSS instead of left independent) correctly reports
 `status: mismatch` (a `net.merged` finding) against the same reference,
 confirming the LVS check actually distinguishes connected from
 disconnected.
+
+**Re-signed off under the pinned release (issue #851).** The committed
+streams are `68de358e…e5533` and `2528b009…bea25`, DRC `clean` on 30 rules
+against deck `09232d1d…`, LVS as above. What changed in the geometry: the
+four `mos_array` units now draw their source/drain implants and a tap pad
+each, where the superseded stream (`6edcd0c3…1961b`) drew none — the four
+`comp.coverage.1` findings the pinned deck reports on it. The extracted
+devices' junction geometry moved with the unit (`AS`/`AD` `0.58P`,
+`PS`/`PD` `2.58U` per finger, against `0.42P`/`2.42U` before), so
+`layout/sim/cml_driver_core_dut.spice` and every post-layout record taken
+on it before #851 describe a superseded layout.
 
 **Re-signed-off against `gf180mcuD` (issue #127, DR-0010's amendment):**
 `DEFAULT_PDK` in `scripts/gen_cml_driver_core.py` now reads `"gf180mcuD"`
@@ -595,39 +738,50 @@ scripts/gen_tmds_final_mux_dut.py       PDK-bound netlist -> simulatable DUT fra
 sim/tmds_final_mux_dut.spice            the DUT fragment post-layout re-simulation of this cell uses
 ```
 
-Regenerate and re-run signoff:
+Regenerate and re-run signoff (under `klayout-tools==0.10.0`; the merge
+step needs `klayout.db`, so run the generator with that build's Python, and
+`--klt` names its `klt` when it is not on `$PATH`):
 
 ```bash
 cd layout
-python3 scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds
-python3 scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux_shorted.gds --shorted
-klt drc gds/tmds_final_mux.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux.drc.json
-klt drc gds/tmds_final_mux.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux.drc.txt
-klt drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux_shorted.drc.json
-klt drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux_shorted.drc.txt
-klt extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux \
+PY=/tmp/klt-pin/bin/python
+K=/tmp/klt-pin/bin/klt
+"$PY" scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"
+"$PY" scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
+"$K" drc gds/tmds_final_mux.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux.drc.json
+"$K" drc gds/tmds_final_mux.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux.drc.txt
+"$K" drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux_shorted.drc.json
+"$K" drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux_shorted.drc.txt
+"$K" extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux \
   -o gds/tmds_final_mux.spice --format json > drc_reports/tmds_final_mux.extract.json
-klt extract gds/tmds_final_mux_shorted.gds --deck gf180mcu --top tmds_final_mux_shorted \
+"$K" extract gds/tmds_final_mux_shorted.gds --deck gf180mcu --top tmds_final_mux_shorted \
   -o gds/tmds_final_mux_shorted.spice --format json > drc_reports/tmds_final_mux_shorted.extract.json
-klt lvs lvs/tmds_final_mux.lvs_request.json --format json > lvs_reports/tmds_final_mux.lvs.json
-klt lvs lvs/tmds_final_mux.lvs_request.json --format text > lvs_reports/tmds_final_mux.lvs.txt
-klt lvs lvs/tmds_final_mux.lvs_request_shorted.json --format json > lvs_reports/tmds_final_mux_shorted.lvs.json   # expect status: mismatch
-klt lvs lvs/tmds_final_mux.lvs_request_shorted.json --format text > lvs_reports/tmds_final_mux_shorted.lvs.txt    # expect status: mismatch
+"$K" lvs lvs/tmds_final_mux.lvs_request.json --format json > lvs_reports/tmds_final_mux.lvs.json
+"$K" lvs lvs/tmds_final_mux.lvs_request.json --format text > lvs_reports/tmds_final_mux.lvs.txt
+"$K" lvs lvs/tmds_final_mux.lvs_request_shorted.json --format json > lvs_reports/tmds_final_mux_shorted.lvs.json   # expect status: mismatch
+"$K" lvs lvs/tmds_final_mux.lvs_request_shorted.json --format text > lvs_reports/tmds_final_mux_shorted.lvs.txt    # expect status: mismatch
 python3 scripts/check_lvs_signoff.py --list
 # The simulation input, separate from the LVS artifacts above (#842): the
 # same GDS, extracted PDK-bound, then translated into the simulatable DUT.
-klt extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux --pdk gf180mcuD \
+"$K" extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux --pdk gf180mcuD \
   -o gds/tmds_final_mux_pdk.spice --format json > drc_reports/tmds_final_mux_pdk.extract.json
 python3 scripts/gen_tmds_final_mux_dut.py
 python3 scripts/gen_tmds_output_stage_dut.py
 ```
 
-**Toolchain**: regenerated and signed off against `klt 0.4.0+g916a843903ff`
-(a build from a current `klayout-tools` checkout, on `$PATH` at
-`~/.local/bin/klt` — already at or beyond the "Which `klt` build" note
-above's requirement, so no rebuild was needed for this cell), deck
-`gf180mcu` `content_hash sha256:79e71a1e7d84be3cfc82e4c70afbdf7b743ac1f361fb8e981f57831014d2e8b0`,
-KLayout engine `0.30.12`, `--pdk gf180mcuD` per DR-0010.
+**Toolchain**: regenerated and signed off for issue #851 under the pinned
+release, `klayout-tools==0.10.0` (PyPI `v0.10.0`, KLayout engine
+`0.30.14`), deck `gf180mcu` `content_hash
+sha256:09232d1d451d53937b8796d243788049c5f3b124531b0d089f9e37b1fe1c5ea9`
+(`released: true`), `--pdk gf180mcuD` per DR-0010. The committed streams
+are `8db92864…c0102` and `01f91e83…b7f83`. The streams before #851
+(`8291810613…1c139`, `4221266f2…eb3c4`) were produced by `klt
+0.4.0+g916a843903ff` on the deck `79e71a1e…` and are reproduced by PyPI
+`klayout-tools==0.5.0` with `klayout==0.30.12` ("Reproducing a superseded
+stream", above); under the pinned deck they carry 24 violations each — 16
+on the four poly resistors (klayout-tools#3504's silicide-block fix) and 8
+`comp.tap_distance.psub.lv.1` (#3675's tap pads), which the pinned build
+draws clear.
 
 **Current signoff status**: **DRC-clean** (0 violations, both cells) and
 **LVS `status: match`** for the intact cell (nets 16/16, devices 12/12,
@@ -641,11 +795,16 @@ see that file's own header for the three required, documented
 translations: folded `nf`/`m` into a single per-device `W`, `ppolyf_u`
 resistors as plain `R`-elements carrying the deck's own `rsh`-derived
 ohms value rather than `r_width`/`r_length`, and bulk = `vsubs` not `VSS`
-— the same convention `lvs/cml_driver_core.ref.spice` established). 3
+— the same convention `lvs/cml_driver_core.ref.spice` established). 4
 `severity: warning` findings only (identical shape to `cml_driver_core`'s
-own three: one `device.body_unverified` — the deck-synthesized-substrate-
-net finding, since gf180mcu has no distinct substrate-tap layer — and two
-unused-device-class `topology` notes). The `_shorted` negative control
+own three — one `device.body_unverified`, the deck-synthesized-substrate-
+net finding, since gf180mcu has no distinct substrate-tap layer, and two
+unused-device-class `topology` notes — plus, since the #851 re-sign-off
+under the 0.10.0 deck, one `device.geometry_not_compared`: the resistors'
+`A`/`L`/`P`/`W` are secondary parameters the comparer leaves aside, so the
+`match` verifies each body's ohms and not its drawn geometry; the geometry
+is what `klt drc` and `gen_tmds_final_mux_dut.py`'s own check against the
+PDK-bound extraction pin). The `_shorted` negative control
 (the `MB`-`VSS`-to-`RLP`-`OUTP` Metal2 jumper the generator draws for
 `--shorted`, per its module docstring's routing-corridor rationale)
 correctly reports `status: mismatch` (a `net.merged` finding plus three
@@ -738,17 +897,22 @@ exercised, not assumed. The generator's header states all of this so a later
 re-simulation does not misread the remaining schematic-vs-extracted
 difference as a layout effect.
 
-**Toolchain of the PDK-bound extraction**: `klt
-0.10.10.dev246+gee6e74a21e78` on the KLayout `0.30.14` engine, deck
+**Toolchain of the PDK-bound extraction**: regenerated for issue #851 under
+the pinned release, `klt 0.10.0` on the KLayout `0.30.14` engine, deck
 `gf180mcu` `content_hash
-sha256:7c0dac6079468624089ff27ed55de0b45b9718653d7798c26fff1833df1f848c`
-(unreleased, and not the `v0.4.0` deck `79e71a1e…` the LVS signoff above was
-taken under — `layout/gds-reproducibility.md`), PDK `gf180mcuD` at open_pdks
+sha256:09232d1d451d53937b8796d243788049c5f3b124531b0d089f9e37b1fe1c5ea9`
+(`released: true`, the same deck as every other analog report), PDK
+`gf180mcuD` at open_pdks
 `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`, install sha256
 `307fa030469edc6d1f7b3b8fa42d10dc41d19525bad49cb26a8572bf45fa4918`. Both
-extract reports' input hash is the committed GDS's (`829181061300…1c139`),
-and `klt extract --check drc_reports/tmds_final_mux_pdk.extract.json` (from
-the repo root) re-hashes `match`. The driver-core caveat above — that
+extract reports' input hash is the committed GDS's (`8db92864…c0102`), and
+`klt extract --check layout/drc_reports/tmds_final_mux_pdk.extract.json`
+(from the repo root) re-hashes `match` under the pin. One
+spelling change from the 0.10.0 deck: the deck-only extraction now writes
+each `ppolyf_u` body PDK-bound (`X$659 OUTP TOP vsubs ppolyf_u r=103.25
+L=5.9U W=20U`) where it wrote an `R`-card before; the ohms, the terminals
+and the four bodies are the same, and `lvs/tmds_final_mux.ref.spice` keeps
+its `R`-cards. The driver-core caveat above — that
 `--pdk` binding drops `AS`/`AD`/`PS`/`PD` (klayout-tools#695) — does not
 apply at this build: every MOS card carries its junction geometry, and the
 generator refuses a card that does not.
@@ -824,6 +988,19 @@ Structure, per DR-0011 (`spec/decisions/0011-pad-esd-strategy.md`):
   body terminal reports `VSS` directly (no separate `vsubs` net exists in
   the extracted netlist at all), closing the `device.body_unverified`-class
   gap DR-0011 left open for "the eventual driver-integrated pad."
+- **Distributed taps on every clamp row (issue #851)**: the single
+  substrate tap at the pad-pair gap left all 40 VSS-side clamp fingers
+  beyond DRM DF.14_MV's 15 µm reach, and the one west-end Nwell tap 30 of
+  the 40 VDD-side fingers beyond DF.13_MV's — the tap-distance findings the
+  pinned deck reports on the pre-#851 stream
+  (`drc-deck-drift-assembly.md`). Each VSS-side row now has a Pplus
+  substrate row `TAP_ROW_GAP_UM` below it and each VDD-side row an Nplus row
+  above it inside the same Nwell, placed by `pad_ring_cells.tap_positions`
+  (the `gen_pad_v2.py` arithmetic, #422). Each row is one Metal1 bar landed
+  on its supply strap through via1 / Metal2 / via2, the way the gap tap and
+  the west Nwell tap already were, so `VSS` and `VDD` each stay a single
+  electrical island. The worst clamp finger sits 9.75 µm from its nearest
+  tap.
 
 **Scope, deliberately bounded** (see `scripts/gen_pad_ring_assembly.py`'s
 own module docstring for the full reasoning): two pads only (this driver's
@@ -869,23 +1046,40 @@ lvs/gf180_tmds_pad_ring_assembly*.ref.spice           hand-written reference net
 lvs/gf180_tmds_pad_ring_assembly*.lvs_request.json    klt lvs request documents
 ```
 
-Regenerate and re-run signoff:
+Regenerate and re-run signoff (under `klayout-tools==0.10.0`; the
+generator draws with `klayout.db`, so run it with that build's Python; the
+ERC and PEX steps run from the repo root so their report paths resolve, see
+the two sections at the end of this file):
 
 ```bash
 cd layout
-python3 scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly.gds --driver-gds gds/cml_driver_core.gds
-python3 scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly_shorted.gds --driver-gds gds/cml_driver_core.gds --shorted
-klt drc --deck gf180mcu gds/gf180_tmds_pad_ring_assembly.gds
-klt extract --deck gf180mcu gds/gf180_tmds_pad_ring_assembly.gds --top gf180_tmds_pad_ring_assembly -o gds/gf180_tmds_pad_ring_assembly.spice
-klt lvs lvs/gf180_tmds_pad_ring_assembly.lvs_request.json                   # expect status: match
-klt lvs lvs/gf180_tmds_pad_ring_assembly_shorted.lvs_request.json           # expect status: mismatch (negative control)
-klt extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_ring_assembly.gds \
+PY=<pinned venv>/bin/python; K=<pinned venv>/bin/klt
+$PY scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly.gds --driver-gds gds/cml_driver_core.gds
+$PY scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly_shorted.gds --driver-gds gds/cml_driver_core.gds --shorted
+$K drc --deck gf180mcu gds/gf180_tmds_pad_ring_assembly.gds --format json > drc_reports/gf180_tmds_pad_ring_assembly.drc.json
+$K drc --deck gf180mcu gds/gf180_tmds_pad_ring_assembly.gds --format text > drc_reports/gf180_tmds_pad_ring_assembly.drc.txt
+# the committed .spice is the parasitics extraction the DUT fragment is derived from
+$K extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_ring_assembly.gds \
+    --top gf180_tmds_pad_ring_assembly -o gds/gf180_tmds_pad_ring_assembly.spice --format json > drc_reports/gf180_tmds_pad_ring_assembly.extract.json
+$K lvs lvs/gf180_tmds_pad_ring_assembly.lvs_request.json --format json > lvs_reports/gf180_tmds_pad_ring_assembly.lvs.json   # expect status: match
+$K lvs lvs/gf180_tmds_pad_ring_assembly.lvs_request.json --format text > lvs_reports/gf180_tmds_pad_ring_assembly.lvs.txt
+$K lvs lvs/gf180_tmds_pad_ring_assembly_shorted.lvs_request.json --format json > lvs_reports/gf180_tmds_pad_ring_assembly_shorted.lvs.json   # expect status: mismatch (negative control)
+$K lvs lvs/gf180_tmds_pad_ring_assembly_shorted.lvs_request.json --format text > lvs_reports/gf180_tmds_pad_ring_assembly_shorted.lvs.txt
+$K extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_ring_assembly.gds \
     --top gf180_tmds_pad_ring_assembly --format json > drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json
+$PY scripts/gen_pad_ring_assembly_dut.py
 ```
 
-**Current signoff status**: **DRC-clean** (0 violations, both the clean
-assembly and its `_shorted` negative control) and **LVS `status: match`** (2
-`severity: warning` `topology` findings only — the same "unused device
+The shorted twin's DRC, extraction and parasitics reports are produced the
+same way with `_shorted` and `--top gf180_tmds_pad_ring_assembly_shorted`.
+
+**Current signoff status** (re-signed off under the pinned release for issue
+#851): **DRC-clean** — 0 violations on both the clean assembly and its
+`_shorted` negative control, `clean` on 76 rules against the released deck
+`09232d1d…`, where the superseded streams (`136ec1a3…f3fb2`,
+`a15ffbfb…dd383f`) carry 74 each — and **LVS `status: match`** (nets 8/8,
+devices 8/8, pins 8/8; 2 `severity: warning` `topology` findings only — the
+same "unused device
 class" informational notes every other cell's own clean LVS run already
 carries) against a hand-written schematic-equivalent reference
 (`lvs/gf180_tmds_pad_ring_assembly.ref.spice`, `design/netlist/cml_driver.spice`
@@ -904,19 +1098,24 @@ each) and
 
 **Pad-node capacitance vs. DR-0005's ≤ 2 pF budget (issue #149)**: `klt
 extract --parasitics --pdk gf180mcuD` against the landed assembly measures
-each output net's own interconnect capacitance — **48.733 fF (`OUTP`)** and
-**30.453 fF (`OUTN`)** — which, unlike `pad_pitch_fit_study.py`'s idealized
+each output net's own interconnect capacitance — on the #851 re-signed-off
+assembly (`375d3fe2…d9fc7`), **56.893 fF (`OUTP`)** and **35.595 fF
+(`OUTN`)** (the superseded `136ec1a3…` stream measured 54.548 fF /
+36.268 fF, and the pre-#210 assembly this paragraph first described
+48.733 fF / 30.453 fF) — which, unlike `pad_pitch_fit_study.py`'s idealized
 two-slot tile (§ below, `OUTP`/`OUTN` measure identically there), also
 includes `cml_driver_core`'s own internal M1/M2 output routing on that net,
-not just the bond pad and its own via stack: the two pads' routes to the
-driver differ in length, so the two nets are no longer symmetric. Adding
-`design/esd-capacitance-budget.md` §9.4's PVT-swept 20-finger clamp
-capacitance (45.03 fF, `ss_125c_2.97v` binding corner, operating bias) gives
-a **total pad-node capacitance of 93.76 fF (`OUTP`) / 75.48 fF (`OUTN`) —
-0.094 pF / 0.075 pF, ≥ 95 % headroom against the 2 pF budget.** This is a
-confirmation, not an open question: issue #143's standalone-tile study
-already established the whole HBM-sizing window (up to 0.735 pF) fits: see
-`design/esd-capacitance-budget.md` §10 for the full accounting.
+as well as the bond pad and its via stack. The routes differ in length.
+At `ss`, 125 °C, with the pad at the 2.97 V supply, the 20-finger
+junctions add 45.030 fF per pad on the VSS side and 64.759 fF on the
+VDD side. Including both legs gives **166.682 fF on OUTP and 145.384 fF
+on OUTN**, leaving **91.7% and 92.7%** of the 2 pF budget, respectively.
+
+Across the HBM sizing window, the two-leg estimate fits through 444 µm
+per leg. At 668 µm per leg with the pad at the 3.3 V receiver rail, even
+the lower-bound totals exceed the budget at 2.223 pF on OUTP and 2.205 pF
+on OUTN. The junction measurements, bias conditions and metal estimates
+are in [the capacitance budget, §10.5b](../design/esd-capacitance-budget.md#105b-issue-850-the-two-leg-pad-across-the-hbm-sizing-window).
 
 **The block-level LVS signoff regression (issue #143 finding) is resolved
 (issue #149).** The redraw below was blocked on a `klt lvs`
@@ -1936,14 +2135,13 @@ and `provenance.pin_order_sources` the hashed 229-cell
 
 ### T1 item 11 (analog): `klt erc` supply read of the pad-ring assembly (issues #207, #210)
 
-Producing build: `klt 0.7.1.dev524+g2dd587bd4185` (KLayout 0.30.12) for the
-ERC reports -- the pinned grading build `e8ca621a6961` cannot *produce* them
-because it rejects `ties[].well_layer: null` (`must be
-'<layer>/<datatype>'`; the undrawn-substrate form, klayout-tools#2255, is in
-0.6.0 and newer). It *can read* the committed reports: the pin is **not**
-moved. The DRC/extract/LVS reports and the parasitic netlist were regenerated
-with the pinned build (`0.5.0+ge8ca621a6961`). Reproduce (from the repo root,
-so the report's `file`/`spec` paths resolve for `klt signoff`):
+Producing build: the pinned grading build, `klt 0.10.0` (KLayout 0.30.14),
+since the #851 re-sign-off — the same build produces and reads the ERC
+reports, and every other analog report beside them. (Before that the reports
+came from `klt 0.7.1.dev524+g2dd587bd4185`, because the then-pinned
+`e8ca621a6961` rejected `ties[].well_layer: null`; the undrawn-substrate
+form, klayout-tools#2255, is in 0.6.0 and newer.) Reproduce (from the repo
+root, so the report's `file`/`spec` paths resolve for `klt signoff`):
 
 ```
 klt erc layout/gds/gf180_tmds_pad_ring_assembly.gds layout/erc-supply-spec.pad-ring.json \
@@ -1960,35 +2158,60 @@ Note: 0.6.0+ rejects unknown spec keys, so the pad-ring specs carry no
 `_comment` (the digital `erc-supply-spec.json` does and is read by the pinned
 build only; filed upstream as klayout-tools#2822). Rationale lives here.
 
+**`common_native_substrate` (issue #851).** The four pad-ring specs declare
+`"common_native_substrate": true`. The 0.10.0 `erc` adds a substrate-path
+`erc.supply_short` pass, and it decides that pass only when isolation is
+derived from the deck, asserted with `ties[].isolation_boxes`, or declared
+this way; otherwise it reports the rule `inapplicable` with reason
+`substrate_isolation_undecidable`, and `klt signoff` grades an undecided
+question `unmet` — the first #851 regrade read `11.analog` exactly so. The
+declaration states what is drawn: gf180mcu has no isolation layer in this
+deck, and the block is NMOS in the shared native P-substrate with no
+isolated well (`design/cml-driver-sizing.md` §0); the Nwells here are the
+VDD-side clamps' cathodes, not isolation. It conflicts with nothing in the
+spec (the substrate tie's `well_boxes` is a different field) and changes no
+finding.
+
 **History.** Issue #207 produced the first read of the assembly: one finding,
 `erc.unconnected_net` on `VDD` (the DVDD strap carried no label and touched no
 device), and `11.analog` rendered `unmet` / `supply_not_continuous`. Issue #210
 (owner ruling: complete DVDD integration per DR-0011, no exemption, no weakened
 assertion) drew the VDD-side clamp and Nwell taps; the numbers below are the
 re-read against the new GDS. The #207 report is superseded in this tree, not
-edited by hand; it remains in git history.
+edited by hand; it remains in git history. Issue #851 added the distributed
+tap rows and re-produced all four reports under the pin.
 
 **Inventory (measured from the GDS, flat single cell).** Routing layers
 Poly2 30/0, Metal1-Metal5 (34, 36, 42, 46, 81 /0) and Contact/Via1-Via4
 (33, 35, 38, 40, 41 /0) -- the stackup/vias in the spec. Labels: Metal1 34/10
-`VSS`x2 `VDD`x2 `OUTP`x2 `OUTN`x2 `TAIL`x2 `IBIAS`x2 `INP` `INN`; Metal5 81/10
+`VSS`x8 `VDD`x8 `OUTP`x2 `OUTN`x2 `TAIL`x2 `IBIAS`x2 `INP` `INN`; Metal5 81/10
 `OUTP`, `OUTN`. Straps: DVSS at y 2-6 um and DVDD at y 12-16 um, each x 0-700 um
-on Metal3/4/5. Taps: one Comp&Pplus substrate tap (349.5,2)-(350.5,3) wired to
-the DVSS strap, and one Comp&Nplus Nwell tap per pad, each inside that pad's
-own Nwell and wired by Metal1/Metal2/via2 to the DVDD strap. No resistors/caps
+on Metal3/4/5. Taps: the Comp&Pplus substrate tap (349.5,2)-(350.5,3) at the
+pad-pair gap, wired to the DVSS strap; per pad, a row of three Pplus
+substrate taps (y 27-29 um) below the VSS-side clamp, one Metal1 bar landed
+on the DVSS strap through via1/Metal2/via2; and inside each pad's Nwell a
+row of four Comp&Nplus taps (y 40-42 um) above the VDD-side clamp, one bar
+landed on the DVDD strap the same way (`gen_pad_ring_assembly.py`,
+`TAP_ROW_GAP_UM`). No resistors/caps
 on conductor layers (`provenance.devices: []`). Intentionally ungraded: Nplus
 32/0 is now a tie layer; Nwell 21/0 is the `nwell_vdd_tap` well layer; Dualgate
 55/0, 37/0, 115/5 are reported under `layers_in_stream_without_declaration`.
 
 **Result: 0 findings.** `VDD` and `VSS` each resolve to exactly one island, no
-`erc.supply_short`, and both `erc.missing_tie:["nwell_vdd_tap"]` and
+`erc.supply_short` — and since #851 the substrate-path `erc.supply_short.substrate`
+is *evaluated* rather than disclosed undecidable — and both
+`erc.missing_tie:["nwell_vdd_tap"]` and
 `erc.missing_tie:["substrate_vss_tap"]` are in `erc_coverage.checked`
-(`skipped: []`). `provenance.input.content_hash` is `sha256:136ec1a3...`, the
-committed GDS. The substrate tie's `well_boxes` (230,-31)-(470,5) um is a
-caller assertion covering the driver devices and the tap; a box spanning the
-whole die is graded degenerate by the tool, so the substrate cannot honestly be
-asserted die-wide. That is the coverage boundary: the tie proves the tap
-reaches `VSS` inside that region, not that the whole die substrate is biased.
+(`skipped: []`, `inapplicable: []`). `provenance.input.content_hash` is
+`sha256:375d3fe2...`, the committed GDS. The substrate tie's `well_boxes`
+(230,-31)-(470,5) um is a caller assertion covering the driver devices and the
+gap tap; a box spanning the whole die is graded degenerate by the tool, so the
+substrate cannot honestly be asserted die-wide. That is the coverage boundary:
+the tie proves the tap reaches `VSS` inside that region, not that the whole die
+substrate is biased — the clamp rows' own taps sit outside the box, which the
+report's `well_assertion_coverage` discloses (39 % of the drawn tap area
+uncovered, against 22 % before #851 added the rows). DRC's
+`comp.tap_distance.*.mv.1`, not this tie, is what bounds those rows.
 The `VDD` assertion is unchanged from #207 (still a declared supply); only the
 `nwell_vdd_tap` tie was added.
 
@@ -2000,7 +2223,13 @@ of the compare (not `lvs_supply_unproven`).
 from the cited evidence (`signoff/signoff.json`, not edited by hand);
 `t1_met_count` 7 -> 8. The record also now lists `nwell.space.1` and
 `nwell.enclosing.comp.1` among the DRC rules actually checked on the analog
-layout (they were skipped while the layout had no Nwell).
+layout (they were skipped while the layout had no Nwell). Since the #851
+regrade the citation's `power_delivery` block carries
+`substrate_continuity: {checked: true, by_assertion: true}` and
+`ties_checked_by_assertion: ["erc.supply_short.substrate"]` — the common-
+native-substrate declaration is a caller assertion, named as such in the
+verdict of record — where the #210 record had no substrate-path entry at
+all.
 
 **Negative controls (separate envelopes, each otherwise as clean as the
 positive).** (1) `negctl-tie`: substrate tie net set to declared signal net
@@ -2021,21 +2250,28 @@ connected from disconnected on this reference.
 ### T1 item 7 prep (issue #371): the extract-only PEX report of the assembly
 
 `layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json` is the
-committed `klt pex --extract-only` report for the post-#210 assembly GDS,
-produced by klt `0.9.3.dev2575+g6bd18bbc8637` (klayout 0.30.12, PDK
-gf180mcuD, deck gf180mcu) against the new simulatable schematic DUT
+committed `klt pex --extract-only` report for the #851 re-signed-off assembly
+GDS, regenerated under the pinned build, klt `0.10.0` (klayout 0.30.14, PDK
+gf180mcuD, deck gf180mcu `09232d1d…`, `released: true`) against the
+simulatable schematic DUT
 `sim/pex/gf180_tmds_pad_ring_assembly.spice` as `--reference-netlist`
 (`--pins IBIAS,INN,INP,OUTN,OUTP,VDD,VSS`). It exits 4 / `status:
 "not_checked"` / `measurement.mode: "extract-only"` with empty `delta` and
 `testbenches`, exactly as extract-only mode defines. `provenance.input.
-content_hash` is `sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2`
-— the same GDS content hash `signoff/manifest.json` already cites for items
-2-4 analog — and `reference_netlist_sha256` is
+content_hash` is `sha256:375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7`
+— the same GDS content hash `signoff/manifest.json` cites for items
+2-4 and 11 analog — and `reference_netlist_sha256` is
 `sha256:581c87aebd4293b488912cd3bd3163c332b17916d5aee00933ed3c872885902e`,
-the committed DUT. The extracted `.SUBCKT` header and the DUT's are
-identical, `gf180_tmds_pad_ring_assembly IBIAS INN INP OUTN OUTP VDD VSS` —
-same seven names in the same order (compare directly; extract-only mode
-checks neither the bench instance nor pin order itself).
+the committed DUT (unchanged by #851: it is the schematic leg). The extracted
+`.SUBCKT` header and the DUT's are identical,
+`gf180_tmds_pad_ring_assembly IBIAS INN INP OUTN OUTP VDD VSS` — same seven
+names in the same order (compare directly; extract-only mode checks neither
+the bench instance nor pin order itself). Regenerate from the repo root with
+`-o` naming a scratch path: under 0.10.0 `klt pex` writes its own extracted
+netlist to `<layout>.spice` by default, which would overwrite the signoff
+extraction above and, restricted to the seven `--pins`, drop the promoted
+`TAIL` pin it carries. (The report before #851 was produced by klt
+`0.9.3.dev2575+g6bd18bbc8637`, which wrote no netlist into the tree.)
 
 **Body bias — every device body lands on a biased net.** The report's
 `body_bias` block, verbatim:

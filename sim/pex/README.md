@@ -153,9 +153,11 @@ coverage. The one tool-behaviour finding of this issue — the Linux-ngspice
 ## What #230 runs (step 8 of the issue)
 
 ```sh
+pex_dir=$(mktemp -d) &&
 klt pex layout/gds/gf180_tmds_pad_ring_assembly.gds \
   sim/pex/requests/cml-driver-eye_*.json sim/pex/requests/cml-driver-eye-mask_*.json \
   --deck gf180mcu --pdk gf180mcuD --top gf180_tmds_pad_ring_assembly \
+  -o "$pex_dir/gf180_tmds_pad_ring_assembly.spice" \
   --pins IBIAS,INN,INP,OUTN,OUTP,VDD,VSS --wait-for-capacity 600
 ```
 
@@ -163,6 +165,8 @@ Each request's own `--pins`-matching DUT include is the swap point; the
 extracted leg re-points only that one line. The extract-only structural
 preflight of the same layout/pins/reference combination is already committed
 as `layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`
-(content hash `sha256:136ec1a3…` = the manifest's GDS citation;
-`body_bias.status: biased`, 0 unbiased device bodies; headers identical —
-see `layout/README.md`).
+(content hash `sha256:375d3fe2…` = the manifest's GDS citation, regenerated
+under the pinned build at the #851 re-sign-off; `body_bias.status: biased`,
+0 unbiased device bodies; headers identical — see `layout/README.md`). The `-o` path puts
+the seven-pin PEX netlist in the scratch directory. This preserves the
+eight-pin signoff extraction beside the GDS, including the `TAIL` pin.
