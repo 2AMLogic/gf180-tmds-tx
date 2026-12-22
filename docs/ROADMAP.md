@@ -95,8 +95,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   `measurements/characterization.md` §1): no graded verdict changed, the
   worst mux swing clears the 0.8 V floor at `res_ff_125c_2.97v` on both
   DUTs, and the drawn junction geometry slows the mux edge by 11–12 %,
-  which reaches the driver output as +10.4 % of a UI at 0 pF and +2.0 %
-  at 2 pF. The five MOS corners remain open under #846.
+  with driver-output rise times up to 0.0071 UI longer at 0 pF and
+  0.0037 UI longer at 2 pF (10.4 % and 2.0 % of the respective schematic
+  rise times at the corner of largest change). The five MOS corners remain
+  open under #846.
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
   leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
   record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with

@@ -442,14 +442,16 @@ baseline, worst over the 36 shared corners):
    swing claim rests on is a property of the drawn geometry. The poly
    resistors read the same PDK model on the same geometry on both sides,
    which is why the resistor-corner behaviour above is the same on both.
-2. **Transient swing: within ±0.9 %.** `vswing_m` moves by at most
-   −2.7 mV (−0.22 %) and `vswing_s` by at most +7.7 mV (+0.85 %). Every
-   `res_ff` point — the resistor corner that binds — reads higher on the
-   extracted leg, at the binding point `res_ff_125c_2.97v` by +45 µV
-   (`vswing_m`, 742.5 Mbps) to +695 µV (`vswing_s`, 270 Mbps), and
-   `vswing_s` rises at all 36 points. The decreases in `vswing_m` are all
-   at `res_ss`, where the swing is at least 0.915 V: the extraction does
-   not erode the 0.8 V margin at any point in this leg.
+2. **Transient swing stays within ±0.9 % of the schematic.** `vswing_s`
+   rises at all 36 points, by up to 7.66 mV (+0.85 %). `vswing_m` rises
+   at 26 points, including the binding corner (`res_ff`, 125 °C, 2.97 V)
+   at both rates, by 45 µV at 742.5 Mbps and 139 µV at 270 Mbps. Of the
+   ten decreases, eight occur at `res_ss`, including the largest drop of
+   2.7 mV (0.22 %). The two at `res_ff` both occur at 125 °C and
+   742.5 Mbps, with drops of 159 µV at 3.30 V and 590 µV at 3.63 V.
+   The lowest extracted `vswing_m` among those ten points is 0.907132 V.
+   Across all 36 points and both patterns, the minimum is 0.826294 V,
+   26.3 mV above the 0.8 V floor.
 3. **Edge rate: 11–12 % slower, from the per-finger junction geometry.**
    `trise_m`/`tfall_m` rise from 53.3–81.3 ps (schematic) to 56.8–87.9 ps
    (extracted) across the leg, with the unloaded copy's `trise_n` moving the
@@ -572,15 +574,15 @@ it. The driver-output rows, worst over the leg on each side:
 | Row (driver output) | Limit | Schematic | Extracted | Worst Δ | at corner |
 |---|---|---|---|---|---|
 | `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.4867–0.5129 V | 0.4866–0.5135 V | +1.19 mV (+0.23 %) at 0 pF | `res_ss_125c_3.63v_742p5mbps` |
-| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.0436–3.0501 V | 3.0433–3.0501 V | −0.59 mV (−0.019 %) | same |
-| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 5.41×10⁻⁵ UI | ≤ 4.99×10⁻⁵ UI | +2.1×10⁻⁵ UI | `res_ff_-40c_3.63v_742p5mbps` |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04362–3.05030 V | 3.04329–3.05026 V | −0.59 mV (−0.019 %) | same |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 5.41×10⁻⁵ UI | ≤ 4.99×10⁻⁵ UI | +2.15181×10⁻⁵ UI at 1 pF | `res_ss_125c_2.97v_742p5mbps` |
 | `dj_ui_cmis` (1 pF leg mismatch) | ≤ 0.15 UI | ≤ 8.32×10⁻⁴ UI | ≤ 8.71×10⁻⁴ UI | +9.5×10⁻⁵ UI | `res_ss_-40c_3.63v_742p5mbps` |
 | `trise_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0681 UI | ≤ 0.0752 UI | +0.0071 UI (+10.4 %) | `res_ss_125c_2.97v_742p5mbps` |
 | `trise_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.1144 UI | ≤ 0.1198 UI | +0.0054 UI (+4.7 %) | same |
 | `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1849 UI | ≤ 0.1884 UI | +0.0037 UI (+2.0 %) | same |
 | `itail_dc` | 8–12 mA | 9.977–10.188 mA | 9.977–10.188 mA | −10 nA (−0.0001 %) | `res_ss_27c_2.97v_270mbps` |
 | `vds_sw_max` | ≤ 3.63 V | ≤ 2.557 V | ≤ 2.561 V | −9.3 mV (−0.41 %) | `res_ff_-40c_3.30v_270mbps` |
-| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 2.007 / 1.560 V | ≤ 2.008 / 1.555 V | +2.2 / −3.0 mV | `res_ff_-40c_3.30v` / `res_ss_-40c_2.97v` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | 2.00687 / 1.56139 V | 2.00805 / 1.55910 V | +2.2 / −3.0 mV | `res_ff_-40c_3.30v` / `res_ss_-40c_2.97v` |
 
 **What reaches the driver output, and what does not.**
 
@@ -594,18 +596,19 @@ it. The driver-output rows, worst over the leg on each side:
    moves by 3.6×10⁻⁶ UI.
 2. **The mux's slower edges reach the output, diluted by the pad load.** The
    11–12 % slower mux edge measured on `tmds-final-mux-eye` above arrives at
-   the driver output as +10.4 % of a UI at 0 pF, +4.7 % at 1 pF and +2.0 %
-   at 2 pF — the drawn junction capacitance is a fixed share of an
-   unloaded node and a shrinking share as the pad capacitance grows. The
+   the driver output as a rise-time increase over the schematic of 10.4 %
+   at 0 pF, 4.7 % at 1 pF and 2.0 % at 2 pF. The drawn junction capacitance
+   is a fixed share of an unloaded node and a shrinking share as the pad
+   capacitance grows. The
    change is largest at `res_ss_125c_2.97v`, 742.5 Mbps, where row 5 at the
-   full 2 pF budget reads 0.1849 UI (schematic) and 0.1884 UI (extracted)
+   full 2 pF budget reads 0.1847 UI (schematic) and 0.1884 UI (extracted)
    against the Proposed 0.2 UI bound — 0.0116 UI of margin on the extracted
    leg. Row 5's bound is `ratified: false`
    (`signoff/analog-spec.json`), and the 2 pF / 742.5 Mbps margin is already
    an open operator decision (#816); this leg does not change that row's
    status, it measures it against the extracted mux.
 3. **Jitter: absolute changes three orders below the budget.** The 0/1/2 pF
-   jitter rows move by at most 2.1×10⁻⁵ UI and the leg-mismatch copy by
+   jitter rows move by at most 2.15181×10⁻⁵ UI and the leg-mismatch copy by
    9.5×10⁻⁵ UI, against 0.15 UI; their relative changes (tens to hundreds
    of percent off a near-zero base) carry no information. The worst
    extracted reading is 4.99×10⁻⁵ UI on a 0/1/2 pF row and 8.71×10⁻⁴ UI on
