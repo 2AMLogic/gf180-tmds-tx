@@ -15,6 +15,12 @@ selected.
 
 ### 2026-12-22
 
+- **PR #948**: docs: reduce P&R driver help to a command reference and correct three stale statements
+- **PR #940**: chore: add characterization envelope freshness step to lint.sh
+- **PR #937**: chore: remove stale transistor-level tmds_encoder netlist
+- **Issue #939** (closed): Condense the P&R driver help to a command reference: its rationale is stated up to three times and three statements are stale
+- **Issue #936** (closed): Run the characterization envelope freshness check in lint.sh, not only in CI
+- **Issue #935** (closed): Remove layout/gds/tmds_encoder.spice: it is a netlist of the August encoder layout, and nothing reads it
 - **PR #933**: test: remove unread klt report fixtures left by run_mc.py retirement
 - **PR #926**: feat(sim): record the resistor-corner post-layout pairs of the output-stage benches
 - **PR #934**: refactor: route both final mux layers in one gen-compose call
