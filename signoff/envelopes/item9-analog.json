@@ -94,14 +94,14 @@
         "role": "testbench",
         "path": "sim/esd-diode-clamp-cv/testbench/esd_diode_clamp_cv.spice",
         "passed": true,
-        "content_hash": "sha256:611a27bd932b64b09f852c0ba6a927a42cd38fb28da1be5765ef011eee7584d6"
+        "content_hash": "sha256:88db8cacca9fd1a05c9b01ebfa5e182631efc5c5ee464fbcd7ceac973835ade0"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "sim/esd-diode-clamp-cv/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:4f52354a1545fda4d7fe48bd46710f1e28eac60bee07f5f4ce22214b040dab80"
+        "content_hash": "sha256:ebd9b41d6e375dcb261a5bd883c3ce76cecc042df61220c033e31334be2ff716"
       },
       {
         "check": "present",
