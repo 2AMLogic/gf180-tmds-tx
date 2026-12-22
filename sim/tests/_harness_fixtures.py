@@ -330,22 +330,43 @@ FAKE_KLT = textwrap.dedent(
     args = sys.argv[1:]
     assert args[:2] == ["artifact", "put"], args
     if "--help" in args:
+        many = "[--name-prefix PREFIX] [--name-root DIR] "
+        if os.environ.get("FAKE_KLT_NO_NAME_PREFIX"):
+            many = ""
+        print("usage: klt artifact put [-h] [--manifest PATH] [--name NAME] "
+              + many + "[--media-type MEDIA_TYPE] FILE [FILE ...]")
         sys.exit(int(os.environ.get("FAKE_KLT_HELP_RC", "0")))
-    if os.environ.get("FAKE_KLT_FAIL_ON") and os.environ["FAKE_KLT_FAIL_ON"] in args[-1]:
-        print("broker unreachable", file=sys.stderr)
-        sys.exit(1)
-    manifest = args[args.index("--manifest") + 1]
-    name = args[args.index("--name") + 1]
-    data = open(args[-1], "rb").read()
-    sha = hashlib.sha256(data).hexdigest()
+    opts, files = {}, []
+    rest = iter(args[2:])
+    for arg in rest:
+        if arg.startswith("--"):
+            opts[arg] = next(rest)
+        else:
+            files.append(arg)
+    assert "--name-prefix" in opts and "--name" not in opts, args
+    head = opts["--name-prefix"].rstrip("/")
+    root = os.path.realpath(opts["--name-root"])
+    fail_on = os.environ.get("FAKE_KLT_FAIL_ON")
+    entries = []
+    for path in files:
+        if fail_on and fail_on in os.path.basename(path):
+            print("broker unreachable", file=sys.stderr)
+            sys.exit(1)
+        data = open(path, "rb").read()
+        sha = hashlib.sha256(data).hexdigest()
+        relative = os.path.relpath(os.path.realpath(path), root)
+        entries.append({
+            "sha256": sha, "size": len(data), "kind": "evidence",
+            "producer": {"tool": "klt", "version": "0", "loom.repo": "o/r", "commit": None},
+            "uri": "artifact:evidence/o__r/" + sha,
+            "name": head + "/" + relative.replace(os.sep, "/"),
+            "media_type": opts["--media-type"],
+        })
+    manifest = opts["--manifest"]
     doc = {"schema_version": 1, "entries": []}
     if os.path.exists(manifest):
         doc = json.load(open(manifest))
-    doc["entries"].append({
-        "sha256": sha, "size": len(data), "kind": "evidence",
-        "producer": {"tool": "klt", "version": "0", "loom.repo": "o/r", "commit": None},
-        "uri": "artifact:evidence/o__r/" + sha, "name": name, "media_type": "text/plain",
-    })
+    doc["entries"] += entries
     json.dump(doc, open(manifest, "w"))
     '''
 )
@@ -384,9 +405,13 @@ def _write_fake_klt(path: Path) -> Path:
 def fake_klt(path: Path) -> Path:
     """Write the ``klt`` artifact-command stub (:data:`FAKE_KLT`) to ``path``.
 
-    The stub stands in for ``klt artifact put``: it checks the subcommand,
-    honours the ``FAKE_KLT_HELP_RC`` and ``FAKE_KLT_FAIL_ON`` simulated
-    failures and appends the manifest entry the real one does. Returns
+    The stub stands in for ``klt artifact put`` storing a run in one call:
+    it checks the subcommand, names each file ``--name-prefix`` plus its real
+    path under ``--name-root`` and, like the real one, writes the manifest
+    only once every file is stored. Simulated failures: ``FAKE_KLT_HELP_RC``
+    (no ``artifact put``), ``FAKE_KLT_NO_NAME_PREFIX`` (the help of a ``klt``
+    before 0.10.1, without the two naming options) and ``FAKE_KLT_FAIL_ON``
+    (the broker fails on the file whose name contains it). Returns
     ``path`` for a caller that hands the stub to ``evidence_store``
     explicitly (``klt=str(path)``); the file lives in the caller's own
     fixture directory, so it registers no cleanup. Raises
