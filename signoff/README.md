@@ -545,13 +545,19 @@ The grader only recognizes `klt`-native JSON envelopes. Through #229 the
 analog corner and Monte Carlo evidence also exists in that form (above),
 derived from the same benches as the `sim/*/records/*.md` records, which
 stay the append-only evidence trail `sim/README.md` defines and remain
-uncited by the manifest. What still reads `no_evidence` is item 7 (analog
-and digital): the post-layout evidence is Markdown or a `klt` report of the
-wrong kind. That is a gap being named, not a verdict that the evidence is
+uncited by the manifest. What still reads `no_evidence` is item 7 on the
+analog partition only: its post-layout evidence is Markdown or a `klt`
+report of the wrong kind (the assembly's committed `klt pex` output is
+extract-only, `status: "not_checked"` over zero corners, not the
+schematic-versus-extracted comparison the grader reads). Item 7 on the
+digital partition is `met` on the SDF-annotated
+`flow/tmds_encoder/klt_fv_sdf.json`; the "#7 post-layout — digital" row of
+the verdict table above carries that envelope's scope and limits. The
+analog row is a gap being named, not a verdict that the evidence is
 unsound — the record says "no `klt` envelope backs this item", which is
-true. Closing those rows in *this* artifact means producing the missing
-envelope kinds (a `klt pex` run for item 7), separately scoped work in the
-tracker, not a manifest edit.
+true. Closing that row in *this* artifact means producing the missing
+envelope kind (a `klt pex` comparison run for item 7, open under #230),
+separately scoped work in the tracker, not a manifest edit.
 
 ## Provenance notes for the reader
 
@@ -606,10 +612,11 @@ tracker, not a manifest edit.
   suppress it (klayout-tools#7381, open). Nothing else in them names a
   host: netlists and includes are repo-relative, the PDK is identified by
   its stamp (`open_pdks f6eeac7d…`, the same revision this repo's records
-  cite), and artifacts were not kept, so no scratch path appears. They
-  were produced by a 0.9-line `klt` (the batch runner is 0.9.0) and are
-  graded by the 0.8.0 pin — the grader validates shape, not producer
-  version, and every citation reads `input_verified: true`.
+  cite), and artifacts were not kept, so no scratch path appears. Their
+  producer builds differ from run to run and from the grading pin:
+  "Regenerating the record" above distinguishes the older item-5 runs, the
+  newer runs and the pin that grades them all. The grader validates shape,
+  not producer version, and every citation reads `input_verified: true`.
 - **Two warnings inside those envelopes are expected.** Each item-5
   envelope carries a `timeout_preflight_warning` (the 60 s per-corner
   budget "looks implausible" against a 50 timepoints/s floor) and a
