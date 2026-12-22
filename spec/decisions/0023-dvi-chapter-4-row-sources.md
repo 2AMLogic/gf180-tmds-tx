@@ -163,16 +163,16 @@ accepts this record.
 | DR-0013 | In the repo today | DVI 1.0 chapter 4 | Proposal |
 |---|---|---|---|
 | §2, receiver rail `AVCC` | 3.3 V ± 10 %, `Proposed`: "no external receiver specification is cited" | Table 4-2: `AVcc` 3.3 V ± 5 %, termination 50 Ω ± 10 %, 0 to 70 °C | Cite Table 4-2, keep ± 10 % (below) |
-| Row 1, single-ended swing | 400–600 mV, DR-0002 | Table 4-3: `V_swing` 400–600 mV | Cite Table 4-3 for swing at TP2. Pad evidence uses nominal 50 Ω per leg |
+| Row 1, single-ended swing | 400–600 mV, DR-0002 | Table 4-3: `V_swing` 400–600 mV | Retain the ratified die-pad check into nominal 50 Ω per leg. Cite Table 4-3 for a separate TP2 requirement and qualify the operating tolerance (below) |
 | none, absolute low level | No graded check relative to the sink rail | Table 4-3: AVcc − 600 mV ≤ `V_L` ≤ AVcc − 400 mV | A separate check is owed on each line (§8) |
-| Row 2, common mode | 2.8–3.3 V at nominal `AVCC`, DR-0002 and DR-0006 | No transmitter row. Table 4-5 bounds the receiver's input common mode at TP3, 3.000–3.263 V at AVcc = 3.3 V, which contains the 3.041–3.054 V on record | No change |
+| Row 2, common mode | 2.8–3.3 V at nominal `AVCC`, DR-0002 and DR-0006 | No transmitter row. Table 4-5 bounds receiver input common mode at TP3 to AVcc − 300 through AVcc − 37 mV | Retain the local DR-0006 nominal-plus-tracking envelope, subject to the simultaneous DC constraints and receiver compatibility discussed below |
 | Row 3, total jitter | ≤ 0.25 UI p-p, informative, "at the pad", no bandwidth | Table 4-4: clock jitter ≤ 0.25 `T_bit`, a "shall"; Table 4-9: 0.25 UI at TP2; §4.7.3 and §4.7.7 fix the measure | §4 below |
-| Row 4, this block's own jitter | ≤ 0.15 UI p-p, DR-0004 | No counterpart: the standard allocates nothing per block | No change to the row; it no longer sums into proposed row 3 (§4) |
+| Row 4, this block's own jitter | ≤ 0.15 UI p-p, DR-0004 | No counterpart: the standard allocates nothing per block | Retain as a local design constraint, retiring its role as a share of row 3 if §4 is adopted. A new joint budget needs a separate decision (§4) |
 | Row 5, rise/fall | 10–90 %, ≤ 0.20 UI, no floor | Table 4-4: 20–80 %, 75 ps ≤ t ≤ 0.4 `T_bit`; §4.7.4 | §2 below |
 | Row 6, passing eye | ≥ 200 mV and ≥ 0.75 UI, differential, absolute | Figure 4-6: normalized hexagon, 15 % overshoot, 25 % undershoot; §4.7.6 | §3 below |
 | Row 7, output impedance / return loss | "N/A by design"; disposition recorded as undecided (`signoff/analog-spec.json`) | No transmitter requirement. Table 4-7 is the receiver's, at TP3 | §5 below |
 | Row 8, device stress | ≤ 3.63 V rated, DR-0002 | No counterpart. Table 4-1 bounds the interface, not the devices | No change |
-| Row 9, tail current | 8–12 mA | Internal design target | Retain the current range. Its correspondence to row 1 assumes nominal termination |
+| Row 9, tail current | 8–12 mA | Internal design target | Retain the internal current range for nominal termination. A tighter range or load-dependent current control is needed to guarantee row 1 across 45–55 Ω (below) |
 | Row 10, pad capacitance | ≤ 2 pF per pad, DR-0005/0011 | No counterpart: the load is resistive, and pad and package parasitics are inside the transmitter network that TP2 includes | No change |
 | Row 11, ESD | HBM ≥ 2 kV, CDM ≥ 500 V | No counterpart | No change |
 | none | — | Table 4-3: `V_H` = AVcc ± 10 mV | New row 12, §6 below |
@@ -180,15 +180,56 @@ accepts this record.
 | none | — | Table 4-4: intra-pair skew ≤ 0.15 `T_bit` | New row 14, §6 below |
 | none | — | Table 4-4: inter-pair skew ≤ 0.20 `T_pixel` | New row 15, §6 below |
 
-**Termination and DC levels.** With ideal current steering, 8–12 mA into
-50 Ω gives 400–600 mV. Across Table 4-2's 45–55 Ω operating range, the
-same current endpoints give 360–660 mV. The driver benches fix `rterm`
-at 50 Ω. A row 9 pass alone therefore cannot establish row 1 across the
-termination tolerance. For a TP2 measurement use Figure 4-5's 50 Ω ± 1 %
-fixture. The `swing_c0/c1/c2` measures in
-`sim/cml-driver-eye/testbench/tb.json` subtract the pad minimum from its
-maximum. A high level of AVcc − 10 mV and a swing of 600 mV satisfy rows
-12 and 1 while putting the low level at AVcc − 610 mV, outside Table 4-3.
+**Termination and DC levels.** With ideal current steering and negligible
+off-leg leakage, `V_swing ≈ I_tail × R_leg`. The existing 8–12 mA range
+gives 400–600 mV into nominal 50 Ω, but 360–660 mV across Table 4-2's
+45–55 Ω operating range. To guarantee 400–600 mV with a load-independent
+tail current in that ideal model would require
+`400 mV / 45 Ω ≤ I_tail ≤ 600 mV / 55 Ω`, or approximately
+**8.889–10.909 mA**, before reserving margin for leakage and other
+nonidealities. DR-0013's recorded 9.822–10.327 mA at nominal termination
+lies inside that interval (an estimated 442–568 mV over 45–55 Ω), but
+the benches fix `rterm` at 50 Ω and do not establish that the current
+stays there when the load varies.
+
+Proposed: keep row 1's existing 400–600 mV grade explicitly tied to the
+nominal 50 Ω die-pad load and row 9's 8–12 mA as the internal current
+constraint for that load. The DVI swing limit applies independently at
+TP2 with the Figure 4-5 50 Ω ± 1 % fixture. The full 45–55 Ω operating
+tolerance also needs qualification, including each leg at its tolerance
+endpoints. A row 9 pass does not guarantee it. If the current varies
+outside the tighter interval and the swing misses at an allowed load,
+the operator must decide on a tighter current specification or driver
+design changes, with new evidence, before declaring the operating
+range covered.
+
+The `swing_c0/c1/c2` measures in `sim/cml-driver-eye/testbench/tb.json`
+subtract the pad minimum from its maximum. A high level of AVcc − 10 mV
+and a swing of 600 mV satisfy rows 12 and 1 while putting the low level
+at AVcc − 610 mV, outside Table 4-3. Each line needs its own absolute
+low-level check at TP2.
+
+**Common mode.** For settled levels on a balanced pair,
+`V_CM = V_H − V_swing / 2`. At AVcc = 3.3 V, the ideal 8–12 mA and
+45–55 Ω extremes give 2.970–3.120 V (AVcc − 330 through AVcc − 180 mV).
+Both endpoints satisfy the local row 2, although the 12 mA / 55 Ω case
+is 30 mV below Table 4-5's receiver minimum at TP3, even before allowing
+for high-level droop or the channel. With rows 1 and 12 satisfied
+simultaneously, the settled common mode is constrained to AVcc − 310
+through AVcc − 190 mV (2.990–3.110 V at nominal AVcc). Enforcing the
+absolute low-level limit as well gives AVcc − 305 through AVcc − 195 mV.
+Even these ranges do not by themselves guarantee the receiver minimum.
+
+In particular, row 2's nominal endpoints of 2.8 V and 3.3 V would imply
+1.0 V and zero swing respectively with an ideal high level of 3.3 V,
+outside row 1. Row 2 is a wider local common-mode/headroom envelope
+(DR-0006 tracks it with the sink rail), whose endpoints are not
+independently achievable DVI targets. The measured 3.041–3.054 V at
+nominal AVcc falls within both row 2 and the receiver's input range.
+Keep that design check and assess the high, low and swing limits
+together at TP2 across the declared rails and loads. Receiver common
+mode needs its own channel/TP3 assessment against Table 4-5; a pass
+against row 2 provides no such guarantee.
 
 **The receiver rail.** DR-0013 §2's `AVCC` row is `Proposed` for want of a
 receiver specification; Table 4-2 is one. Proposed: the row cites Table 4-2
@@ -199,8 +240,9 @@ varying the block supply. Keep DR-0013 §1's −40 to 125 °C matrix as well.
 Table 4-2 specifies 0 to 70 °C. The sibling sky130 transmitter's proposed
 target uses Table 4-2's `AVCC` window of 3.3 V ± 5 %.
 [sky130 target spec, E1](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L159)
-Keeping ± 10 % is what exposes the 24.93 mV row 12 miss; at a sink rail
-inside ± 5 % the largest sampled drop is 5.24 mV (§6). The sibling's rows are
+The wider ± 10 % grid includes the rail-skew combination that produces
+the 24.93 mV row 12 miss; at the sampled sink rails inside ± 5 % the
+largest drop is 5.24 mV (§6). The sibling's rows are
 not ratified, and it states that its electrical values are README targets,
 not transcriptions of the DVI text, so agreement with them is not
 corroboration. For row 12 the pad-to-`VDD` clamp responds to the rail skew
@@ -247,16 +289,29 @@ differential output at the die pad, into 50 Ω per leg to `AVCC`):
   a plausible estimate at that load and puts both fast edges below 75 ps.
   At 2 pF the same estimate gives 139 to 141 ps.
 
-No bench measures 20–80 %, so the floor is unmeasured. The 0 pF point is
-one end of this repo's own capacitance sweep, not a load the standard
-defines: at TP2 the pad, package and connector are always present. Whether
-the present driver meets the floor at TP2 depends on that network. Before
-ratifying the replacement, measure the settled differential 20–80 % rise
-and fall times across PVT and both rates. Grade both limits on both edges,
-including the 75 ps floor at 0 and 1 pF and the 0.4 UI ceiling at 2 pF.
-Keep those pad results distinct from TP2 compliance (§8). The sky130
-transmitter's E4 uses the same light-load check with a 1.5 pF maximum.
+No bench measures 20–80 %, so the floor is unmeasured. The 0 and 1 pF
+schematic points are useful sensitivity probes. Their times do not grade
+the DVI floor at TP2, where the pad, package, board and connector are
+always present. Whether the present driver meets the floor at TP2 depends
+on that network. The sibling sky130 transmitter's E4 bounds its local
+total pad load at 1.5 pF; its light-load case includes intrinsic/extracted
+on-chip capacitance even when no external capacitor is added (§3.1).
 [sky130 target spec, E4](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L162)
+· [Test load, §3.1](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L373)
+
+This block has its own 2 pF on-chip pad/ESD budget (row 10) and no
+qualified minimum or maximum package/board load. Before ratifying the
+replacement, define the supported lightest and heaviest TP2 networks
+from the actual extracted pad and the intended package, board and
+connector tolerances with the Figure 4-5 termination. Count the extracted
+pad capacitance once. The 2 pF pad budget is neither a minimum load nor a
+total connector load; importing E4's 1.5 pF total would change that
+budget. Measure the settled differential 20–80 % rise and fall times
+across PVT and both rates. Apply both bounds on both polarities over the
+supported TP2 networks, including the minimum load for the floor and
+maximum load for the ceiling. Keep the existing die-pad sweep as design
+evidence; a zero-added-capacitance schematic case alone cannot supply
+a TP2 pass or fail (§8).
 
 ### 3. Row 6 becomes the Figure 4-6 mask
 
@@ -296,6 +351,15 @@ present 200 mV at ± 0.10, over a narrower time, 0.36 UI against 0.75 UI.
 Adopting the mask tightens the height and loosens the width; which one binds
 is for the measurement to say. Keep the rectangle graded at the die pad as
 an internal design margin while the TP2 mask awaits its own evidence.
+The sibling sky130 transmitter's proposed E7 carries a 0.75 UI minimum
+width at zero differential voltage and a 400 mV minimum height at UI
+centre, graded separately at the pad. Its rationale identifies it as
+an adaptation of this block's existing row 6, which grades the 200 mV
+by 0.75 UI opening simultaneously. E7 is a local pad criterion; the
+normalized TP2 mask proposed here needs its own recovered-clock and
+statistical measurements.
+[sky130 target spec, E7](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L165)
+· [E7 rationale](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L180)
 
 On record: the eye-mask envelopes `20261124-052138-d358846` at 742.5 Mbps
 and `20261124-052139-d358846` at 270 Mbps put the smallest per-window
@@ -362,8 +426,15 @@ and measured at TP2. Row 4 and the levy stay unfiltered peak-to-peak
 figures. **Under this proposal 0.10 + 0.15 = 0.25 no longer holds as a
 budget for row 3**: meeting both shares would not show that row 3 is met, and
 missing either would not show that it is failed. Both shares would stand as
-this repository's internal allocations. This record proposes no restated
-numbers; a later record has to state them in the new measure.
+independent internal design constraints. In particular, retaining row 4
+would explicitly retire its original purpose as this block's contribution
+to the ratified total-jitter requirement; the 0.15 UI deterministic
+die-pad grade would remain a local design check. The operator must
+accept that disposition alongside the new row 3, or defer adoption until
+a coordinated successor decision can allocate the TP2 total between
+the PLL and this block in a common reference, bandwidth and confidence.
+That decision must account for both deterministic and random components
+and their composition. This record proposes no new allocation figures.
 
 Present row 6 depends on the same total: its 0.75 UI width is DR-0013's
 1 − row 3's 0.25 UI. Adopting §4 without §3 would leave that width with no
@@ -471,13 +542,28 @@ readings row 13 covers, and records what each choice costs:
   allowance above. The current limit applies whatever definition the
   operator chooses for row 13.
 
+The powered, tracking-rail standby case is the only evidenced candidate
+for normal standby. Before ratification the operator must decide whether
+the system can enforce a sequence that keeps the block powered whenever
+a powered sink is connected, or isolates the outputs from the sink before
+the block supply collapses, including startup/shutdown transients. If
+sink-powered rail-off is required, the pad-ring design must change and
+be qualified in that state. A powered-standby-only specification would
+leave support for the DVI §2.4 power states with the transmitter genuinely
+powered down open.
+
 The Architect's comment on #843 reported one unrecorded probe of the same
 effect. The #848 record is the recorded evidence; it postdates the comment
 and agrees with it in sign and order of magnitude.
 
 **Row 14 — intra-pair skew at the transmitter connector: ≤ 0.15 UI**
 (Table 4-4; §4.7.5). 555.6 ps at 270 Mbps, 202.0 ps at 742.5 Mbps.
-No bench reports it. TI lists 50 ps in the **typical** column for
+No bench reports it. The sky130 transmitter's E5 specifies the same
+0.15 UI limit in its local pad simulation (200 ps rounded at 742.5 Mbps)
+and a 0.10 UI stretch target. This record uses the DVI connector
+reference plane; the unratified sibling target supplies no TP2 evidence.
+[sky130 target spec, E5](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L163)
+TI lists 50 ps in the **typical** column for
 `tsk(D)` on the TFP410, measured at the 50 % crossing. At a 165 MHz
 pixel clock this is 0.0825 UI, about 55 % of the proposed ceiling.
 The datasheet leaves the maximum blank. Row 14 retains Table 4-4's
@@ -501,8 +587,11 @@ marked `ratified: true` in `signoff/analog-spec.json`. For row 3, adopting
 §4 would make the informative 0.25 UI figure a TP2 clock-jitter requirement
 with a 4 MHz recovered-clock reference and a 10⁻⁹ pixel error rate. Its
 end-to-end measurement gap would remain. The 40/60 split behind row 4 and
-the PLL levy would no longer add up to row 3, and present row 6's width would
-lose its derivation unless §3 is adopted too (§4). For row 7, adopting §5 would
+the PLL levy would no longer add up to row 3. Adopting §4 requires the
+operator to accept row 4 as a standalone allocation in place of its
+original budget role, or first re-derive the allocations together.
+Present row 6's width would lose its derivation unless §3 is adopted
+too (§4). For row 7, adopting §5 would
 withdraw the impedance row and remove its declared item 5 gap from the
 manifest. The citation alone authorizes neither change.
 
@@ -522,7 +611,8 @@ For proposed row 5, ratification would change both bounds and the measure.
 - **The floor is new, and nothing measures it.** The present row has no
   lower bound. At 0 pF even the wider 10–90 % interval falls below 75 ps.
   At 1 pF the RC estimate puts both benches' fastest edges below the floor
-  (§2). Directly grade both polarities at light load before ratification.
+  (§2). Directly grade both polarities at the lightest supported TP2
+  network before ratification.
 - **The measure changes.** 20–80 % of the settled levels, differential, per
   §4.7.4. Retain the existing 90-corner 10–90 % grades as driver evidence
   alongside the new measure. A TP2 verdict requires its own measurements.
@@ -550,18 +640,20 @@ schematic and extracted circuits requested in `sim/pex/` (#230) are still owed.
 | Row | Can the die-pad benches grade it? | What a conforming measurement needs |
 |---|---|---|
 | 1, swing | The driver bench grades the pad maximum minus minimum into nominal 50 Ω | Measure swing at TP2 with the Figure 4-5 fixture and Table 4-2 supplies. Qualify operation across the termination tolerance (§1) |
-| Absolute low level | Owed. Row 1's swing is insufficient to infer either line's low level relative to AVcc | Check each low level against AVcc − 600 to AVcc − 400 mV at TP2 |
+| 2, common mode | The die-pad grade covers the nominal local window with separate AVcc tracking measurements | Check simultaneous high, low and swing levels across the declared rails/loads at TP2 and receiver common mode at TP3 (§1) |
+| Absolute low level | Owed. Row 1's swing is insufficient to infer either line's low level relative to AVcc | Grade each absolute low level against AVcc − 600 to AVcc − 400 mV at TP2 across the declared operating range |
 | 12, high level | #848 reads the active high pad on the post-#210 assembly | Measure at TP2 across the declared rail combinations, including the missing 3.135 V sink point |
 | 13, standby | #848 measures tracking supplies in powered standby, and open and grounded block rails separately | Define the supported standby state and rail skew (§6), then measure at TP2 |
-| 5, rise/fall | No. The die-pad time bounds the driver's own contribution; package and board reshape the edge, and the 75 ps floor depends on how | A package and board model between the pad and the 50 Ω load, then the §4.7.4 measure at TP2 |
+| 5, rise/fall | The die-pad times characterize the driver's own edges at the stated loads | Extracted pad plus the supported lightest through heaviest package/board/connector networks, then both §4.7.4 bounds at TP2 (§2) |
 | 6, eye mask | No: same reason, and the bench has neither a recovered clock nor noise | A package and board model, a §4.7.3 clock-recovery filter, and a noise model or silicon for the sigma |
 | 3, clock jitter | No. It needs the PLL, which is outside this repository (DR-0017) | The PLL, the package and board model, the §4.7.7 measure at TP2 |
 | 14, intra-pair skew | In principle, on one pair, once a bench reports it; the package's pair mismatch is unmodelled | The §4.7.5 measure at the 50 % crossover, every pair, at TP2 |
 | 15, inter-pair skew | No. The benches drive one lane from an ideal source | Every lane driven from the block's own clock and serializer, at TP2 |
 
 **Proposed verification sequence.** Keep grading the 10–90 % edge limit
-and the 200 mV × 0.75 UI eye at the die pad. Add the light-load and
-full-load 20–80 % checks before replacing row 5. Record TP2 rows 3, 5
+and the 200 mV × 0.75 UI eye at the die pad. Add the 20–80 % checks at
+the lightest through heaviest supported TP2 networks before replacing
+row 5. Record TP2 rows 3, 5
 and 6 as gaps wherever the connector measurement is unavailable. For
 T1 item 5, each needs the package/board path and its specified stimulus
 and reference. Rows 3 and 6 also need recovered-clock statistics at the
@@ -627,9 +719,10 @@ when the TP2 results are added.
     standby state when the §8 evidence exists.
   - #816's decision is then taken against 0.4 UI and the 75 ps floor. The
     floor may open work at light load that the present row does not show.
-- For the PLL, a later record decides whether `spec/tmds-tx.md` §2's levy is
-  restated with a bandwidth and an error rate. Until then DR-0017's finding
-  stands: the allocation is not shown to be met.
+- For the PLL and row 4, a later joint budget decision must define the
+  contribution measures and composition before either can serve as a
+  share of the new TP2 limit. Until then DR-0017's finding stands: the
+  existing PLL allocation is not shown to be met.
 - `signoff/README.md`'s item 5 paragraph and `docs/ROADMAP.md` describe rows
   5 and 6 as `Proposed`. That stays correct until ratification and needs no
   edit now.
