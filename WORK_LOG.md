@@ -15,6 +15,11 @@ selected.
 
 ### 2026-12-22
 
+- **PR #953**: docs: scope signoff guide's item 7 gap to the analog partition and correct item-5/6 producer versions
+- **PR #947**: fix: resume a reclaimed Spot point once before recording the batch leg
+- **Issue #949** (closed): docs: signoff/README.md still says T1 item 7 reads `no_evidence` on the digital partition
+- **Issue #955** (closed): Per-point batch leg drops --resume when a resumed submit is refused for capacity
+- **Issue #942** (closed): Resubmit a batch point whose Spot instance was reclaimed instead of writing an error record
 - **PR #948**: docs: reduce P&R driver help to a command reference and correct three stale statements
 - **PR #940**: chore: add characterization envelope freshness step to lint.sh
 - **PR #937**: chore: remove stale transistor-level tmds_encoder netlist
