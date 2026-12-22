@@ -38,6 +38,19 @@ page 37, Figure 4-6 shows the two tips of the hexagon at (0.15, 0) and
 The outer limits are at ±0.65. §4.7.6 gives the sampling procedure.
 [DVI 1.0, Figure 4-6](https://glenwing.github.io/docs/DVI-1.0.pdf#page=37)
 
+**The copy this record cites.** The PDF is copyrighted and is not committed.
+It is pinned by content, so a later reader can tell whether they hold the
+same bytes:
+
+- URL: <https://glenwing.github.io/docs/DVI-1.0.pdf>, retrieved 2026-12-22
+- Size: 1306373 bytes; 76 pages
+- SHA-256: `4a4575086567487c9942fc50cb1f2f1a0b74ec92662e40810f7875ee7eb6a07d`
+
+This is a third-party copy, not a file obtained from the DDWG. Its PDF
+metadata carries a 1999-04-02 creation date, the creator "PDFescape
+Desktop" and a 2017-08-19 modification date. The hash identifies the copy
+read; it does not authenticate it against the original release.
+
 §4.6 says Table 4-9 marks normative values in bold. The numerical entries
 in this copy do not clearly show that distinction. The transmitter clock
 limit is also explicit in Table 4-4. Bold in the summary below marks this
@@ -162,7 +175,7 @@ accepts this record.
 
 | DR-0013 | In the repo today | DVI 1.0 chapter 4 | Proposal |
 |---|---|---|---|
-| §2, receiver rail `AVCC` | 3.3 V ± 10 %, `Proposed`: "no external receiver specification is cited" | Table 4-2: `AVcc` 3.3 V ± 5 %, termination 50 Ω ± 10 %, 0 to 70 °C | Cite Table 4-2, keep ± 10 % (below) |
+| §2, receiver rail `AVCC` | 3.3 V ± 10 %, `Proposed`: "no external receiver specification is cited" | Table 4-2: `AVcc` 3.3 V ± 5 %, termination 50 Ω ± 10 %, 0 to 70 °C | Cite Table 4-2 (which states ± 5 %); keep ± 10 % as a local widening (below) |
 | Row 1, single-ended swing | 400–600 mV, DR-0002 | Table 4-3: `V_swing` 400–600 mV | Retain the ratified die-pad check into nominal 50 Ω per leg. Cite Table 4-3 for a separate TP2 requirement and qualify the operating tolerance (below) |
 | none, absolute low level | No graded check relative to the sink rail | Table 4-3: AVcc − 600 mV ≤ `V_L` ≤ AVcc − 400 mV | A separate check is owed on each line (§8) |
 | Row 2, common mode | 2.8–3.3 V at nominal `AVCC`, DR-0002 and DR-0006 | No transmitter row. Table 4-5 bounds receiver input common mode at TP3 to AVcc − 300 through AVcc − 37 mV | Retain the local DR-0006 nominal-plus-tracking envelope, subject to the simultaneous DC constraints and receiver compatibility discussed below |
@@ -232,8 +245,10 @@ mode needs its own channel/TP3 assessment against Table 4-5; a pass
 against row 2 provides no such guarantee.
 
 **The receiver rail.** DR-0013 §2's `AVCC` row is `Proposed` for want of a
-receiver specification; Table 4-2 is one. Proposed: the row cites Table 4-2
-and keeps ± 10 %. The eye bench's `avcclo` and `avcchi` copies exercise
+receiver specification; Table 4-2 is one, and it states 3.3 V **± 5 %**.
+Proposed: the row cites Table 4-2 for that window and keeps ± 10 % as this
+block's own, wider, qualification range. The ± 10 % figure is a local
+widening and not a value Table 4-2 states or supports. The eye bench's `avcclo` and `avcchi` copies exercise
 the wider endpoints used in DR-0006's derating. The #848 active-drive bench
 also fixes the sink at 3.30 V, 3.465 V (+5 %) and 3.63 V (+10 %) while
 varying the block supply. Keep DR-0013 §1's −40 to 125 °C matrix as well.
@@ -296,6 +311,12 @@ always present. Whether the present driver meets the floor at TP2 depends
 on that network. The sibling sky130 transmitter's E4 bounds its local
 total pad load at 1.5 pF; its light-load case includes intrinsic/extracted
 on-chip capacitance even when no external capacitor is added (§3.1).
+E4 already carries the same limits proposed here, 75 ps ≤ t_r, t_f ≤ 0.40 UI
+at 20–80 %, marked as a README target with no DVI citation. The two blocks
+would then state the same numbers at different reference planes: E4 at the
+die pad with `C_load` ≤ 1.5 pF, this row at TP2 over networks still to be
+defined. That agreement is not independent corroboration of the DVI text,
+and a pass against E4 would not be a pass against this row.
 [sky130 target spec, E4](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L162)
 · [Test load, §3.1](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L373)
 
@@ -374,11 +395,24 @@ simulates no noise, so there is no sigma to take off.
 Proposed text: **Total TMDS clock jitter — the differential clock's rising
 edge (`clk+` minus `clk−`) at TP2, against a clock recovered through a
 20 dB/decade low-pass with its −3 dB point at 4 MHz, shall not exceed
-0.25 UI peak to peak at ±6 sigma for a 10⁻⁹ pixel error rate.** Source:
-DVI 1.0 §4.6, Table 4-4, Table 4-9, §4.7.3 and §4.7.7. If all the jitter
-is Gaussian random jitter, the ±6 sigma span corresponds to a standard
-deviation of 0.0208 UI (77 ps at 270 Mbps and 28 ps at 742.5 Mbps).
-Any deterministic contribution also counts toward the 0.25 UI total.
+0.25 UI peak to peak, taken as the deterministic peak-to-peak jitter plus
+the random jitter at ±6 sigma (12 sigma) for a 10⁻⁹ pixel error rate.**
+
+What is the standard's and what is this record's:
+
+- **The standard's.** The 0.25 UI limit on total clock jitter (Table 4-4;
+  Table 4-9 at TP2; §4.6), the recovered-clock reference (§4.7.3), and
+  random jitter read as ±6 sigma of the 50 % crossings (§4.7.7).
+- **This record's proposal.** The linear sum of the deterministic and random
+  parts. §4.7.7 gives no rule for combining them. It warns that systematic
+  components in the measured distribution overestimate sigma and so the
+  jitter figure. The sum is a local convention, not a DVI citation, and the
+  operator can rule a different one. Applying it requires a measurement
+  that separates the two parts before sigma is taken.
+
+If all the jitter is Gaussian random jitter, the ±6 sigma span corresponds
+to a standard deviation of 0.0208 UI (77 ps at 270 Mbps and 28 ps at
+742.5 Mbps).
 
 The row's "informative" mark and its "not independently re-derived" caveat
 then lose their reason: the figure is the standard's and §4.6 makes it a
@@ -436,6 +470,15 @@ the PLL and this block in a common reference, bandwidth and confidence.
 That decision must account for both deterministic and random components
 and their composition. This record proposes no new allocation figures.
 
+The sibling sky130 transmitter's proposed E8 carries the same split: 0.25 UI
+peak to peak at the pad, 0.10 UI for the clock source (its C4) and 0.15 UI
+for the block, informative. Its provenance note says it took the split from
+this repository's DR-0004, so it is not independent support for it. Adopting
+§4 here would leave E8 a local pad criterion whose 0.25 UI total no longer
+corresponds to this block's row 3. This record changes nothing in that
+repository; the successor allocation decision should be put to it as well.
+[sky130 target spec, E8](https://github.com/2AMLogic/sky130-tmds-tx/blob/e954fc892d8c52742254929e11eb0e6dbef94cb5/spec/target-spec.md#L166)
+
 Present row 6 depends on the same total: its 0.75 UI width is DR-0013's
 1 − row 3's 0.25 UI. Adopting §4 without §3 would leave that width with no
 derivation, so the operator should take the two together or restate the
@@ -449,11 +492,21 @@ impedance table is Table 4-7, the receiver's, at TP3.
 Proposed: row 7 is withdrawn as a spec row. Its rationale in DR-0013 stays
 true and stays where it is, as a statement about the design: the output is
 current-mode and open-drain, deliberately not source-matched, and `ro_leg`
-measures at least 220× the termination. With the row gone, the question
-`signoff/analog-spec.json` records as undecided (whether a row no tool can
-evidence is a gap or a third disposition) has nothing left to decide, and
-the row 7 `gap` in `signoff/manifest.json` goes when the manifest is next
-regenerated.
+measures at least 220× the termination.
+
+**The ground for withdrawal.** "No chapter-4 counterpart" is not enough by
+itself: rows 4 and 8–11 have none either and are retained. Those rows each
+state a limit the block is designed to. Row 7 states none ("N/A by design"),
+and chapter 4 supplies none for a transmitter.
+
+**The effect on the grade, to be judged separately.** Withdrawal removes a
+declared T1 item 5 gap: row 7's `gap` at `spec_rows` → `5.analog[6]` in
+`signoff/manifest.json` goes when the manifest is next regenerated. No new
+measurement closes it. The question `signoff/analog-spec.json` records as
+undecided (whether a row no tool can evidence is a gap or a third
+disposition) would no longer need an answer for this row. The operator
+should accept the withdrawal only if the ground above holds without that
+grade effect.
 
 ### 6. New rows for what chapter 4 requires and DR-0013 does not list
 
@@ -522,8 +575,14 @@ current per COMP contact. Even with equal sharing, the 40 contacts allow
 **Continuous operation with a powered sink and the block rail held at 0 V
 violates the contact limit on this layout.** This operating condition
 must be excluded by system power sequencing or addressed by a pad-ring
-change before it can be supported. The diode junction's continuous rating
-is still unknown. DR-0015 sizes the clamp for an HBM pulse.
+change before it can be supported.
+
+The contact limit is the only continuous-current limit checked here. Two
+others are **unassessed**: electromigration in the `VDD`-ring metal (and
+vias) that would carry the scaled 290 to 410 mA, and the clamp junction's
+continuous current rating. DR-0015 sizes the clamp for an HBM pulse. A
+pad-ring change sized to the contacts alone may therefore not suffice; any
+remedy has to assess all three.
 [GF180 design manual, Table 14.4](https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_14_2.html#id2)
 · [Recorded lane currents](../../sim/pad-clamp-sink-powered/records/20261221-171645-098b891.md)
 
