@@ -5,7 +5,9 @@ its rise/fall row (row 5), passing-eye row (row 6) and total-jitter row
 (row 3), and lists what DVI 1.0 chapter 4 requires that DR-0013 has no row
 for. The operator rules on the proposed changes, including a new measure
 for ratified row 3, a looser ceiling and a new floor for row 5, and the
-withdrawal of ratified row 7 (Decision §7).
+withdrawal of ratified row 7 (Decision §7). Accepting the record adopts the
+citations and the scope decisions only. Each TP2 row is adopted separately,
+once the evidence it needs is on record (Decision §9).
 Numbered 0023 because 0021 is reserved by #831 (PR #856) and
 0022 by #849 (PR #864) at the time of drafting.
 
@@ -168,8 +170,10 @@ Three notes on the table:
 
 ## Decision
 
-Proposed for ratification. Nothing below takes effect until the operator
-accepts this record.
+Proposed. Nothing below takes effect until the operator accepts this
+record, and acceptance does not adopt every row at once. §2 to §6 give the
+text each row would take. §9 says which parts acceptance adopts and what
+evidence each TP2 row waits for.
 
 ### 1. Row by row against DR-0013
 
@@ -513,7 +517,8 @@ grade effect.
 
 ### 6. New rows for what chapter 4 requires and DR-0013 does not list
 
-Each is `Proposed`. None is graded by a bench today.
+Each is `Proposed`. None is graded by a bench today, and none is adopted
+before the evidence §9 lists for it.
 
 **Row 12 — single-ended high level at TP2: AVcc ± 10 mV** (Table 4-3). The
 row is a leakage budget: 10 mV across 50 Ω is 0.2 mA per line. The
@@ -533,8 +538,9 @@ all five process corners exceed 10 mV at 125 °C. At the same sink voltage
 all five are within 10 mV at 0.33 V skew and with tracking rails. At the
 two sampled sink voltages inside the standard's window, 3.465 V and
 3.30 V, the largest drops are 5.24 and 5.02 mV respectively (both `ss`,
-125 °C, block rail 2.97 V). The grid omits the 3.135 V endpoint and
-measures at the die pad. Before claiming row 12, the operator must specify
+125 °C, block rail 2.97 V). The grid omits the 3.135 V endpoint,
+measures at the die pad, and was taken on the extraction that preceded
+#889 (§8). Before claiming row 12, the operator must specify
 the supported rail combinations, and both legs of each pair must be
 verified across them at TP2, each driven high in turn. The sampled 0.33 V pass
 and 0.66 V miss do not establish a maximum allowable skew between them.
@@ -714,9 +720,23 @@ Five `cml-driver-eye` records (one per process corner) and one
 VDD-side clamp. The #848 DC record uses the **post-#210** assembly, as it
 stood before #889 changed the clamp taps and regenerated the layout; its
 voltages and currents have not been re-simulated on the newer one. The 20
-anode contacts per pad counted in §6 are the same before and after. The
-updated assembly eye runs (#222) and the per-corner comparison between
-schematic and extracted circuits requested in `sim/pex/` (#230) are still owed.
+anode contacts per pad counted in §6 are the same before and after.
+
+The two extractions differ by content. The #848 record names its DUT by
+SHA-256 `7274e8b969881c47630507aeb5e900305b6ef3984ebedeebbad2c5d076ec0e99`.
+`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice` after #889 is
+`b3bc0ef3c17b36a275a0cb834c3b544224beba34faf335561489a78e98290d1f`. Every
+row 12 and row 13 figure in §6 is therefore stale in provenance. Two
+single points re-run on the newer DUT with `--no-write` agree with the
+record: 90.56 mA against 90.58 mA at `ff`, 125 °C, a 3.30 V sink and the
+rail at 0 V (#893), and 24.93 mV against 24.93 mV at `ff`, 125 °C, a
+3.63 V sink and a 2.97 V block rail. They are probes, not records.
+Re-recording the grid on the current extraction, with a 3.135 V sink point
+added, is part of the evidence §9 lists for both rows (#894).
+
+The updated assembly eye runs (#222) and the per-corner comparison between
+schematic and extracted circuits requested in `sim/pex/` (#230) are still
+owed.
 [Five-corner eye record sequence](../../sim/cml-driver-eye/records/20260905-232931-a2b1051.md)
 · [Assembly eye-mask record](../../sim/cml-driver-eye-mask/records/20260905-222646-a2b1051.md)
 
@@ -745,6 +765,53 @@ rows 1, 2 and 9. They provide no distribution for clock jitter or eye
 closure. Closing those statistical gaps needs noise-aware measurements
 or silicon data. Retain each die-pad grade under its original measure
 when the TP2 results are added.
+
+### 9. What acceptance adopts, and what each row waits for
+
+§2 to §6 word the rows as chapter 4 states them. No TP2 row has a
+measurement behind it (§8), and for rows 12 and 13 the evidence on record
+shows misses. CLAUDE.md allows no claim without a testbench. This record
+therefore asks the operator for two things, and the first can be granted
+without the second.
+
+**Adopted when the operator accepts this record.** These rest on the
+citation or on a scope argument and need no new measurement:
+
+- "What chapter 4 says" is the recorded reading of the standard for each
+  quantity. DR-0013 §2's `AVCC` row cites Table 4-2 for 3.3 V ± 5 %, with
+  ± 10 % marked as a local widening (§1).
+- Row 7 is withdrawn (§5). No measured pass is credited for it.
+- Rows 1, 2, 4 and 9 are unchanged and keep their die-pad grades into the
+  nominal 50 Ω load (§1). Row 4 stays a share of present row 3 until §4's
+  row is adopted.
+- The requirements in §2, §3, §4 and §6 are on record as targets this
+  block has not evidenced. Rows 5 and 6 keep their present text and stay
+  `ratified: false`. Row 3 keeps its present text, its informative mark
+  and its declared gap. Rows 12 to 16 are `Proposed`.
+
+**Adopted row by row, each by a later operator ruling.** A row below
+replaces the present one, or joins the table, when the evidence in its
+line is committed with its PVT matrix. Until then the present row is
+unchanged and stays graded as it is today.
+
+| Row | Evidence before adoption |
+|---|---|
+| 5, as Table 4-4's row (§2) | The lightest and heaviest supported TP2 networks defined. 20–80 % rise and fall on both polarities across PVT and both rates, the floor at the lightest network and the ceiling at the heaviest |
+| 6, as the Figure 4-6 mask (§3) | The §4.7.6 procedure at TP2: recovered-clock trigger, the (2^23 − 1) pattern, noise, and the means and standard deviations at all eight locations |
+| 3, as TP2 clock jitter (§4) | A joint budget ruling for the PLL and this block. A PLL-to-TP2 measurement of the clock crossings against the 4 MHz recovered clock that separates deterministic jitter from random sigma |
+| 12, high level (§6) | The supported rail combinations ruled. Both legs, each driven high in turn, re-recorded on the current extraction across those combinations with a 3.135 V sink point, then measured at TP2 |
+| 13, standby (§6) | The #893 ruling. Standby re-recorded on the current extraction across the supported rail skew and through start-up and shutdown, or a redesigned ring qualified with the rail off |
+| 14 and 15, skew (§6) | A committed TP2 bench: both transition directions, every pair for row 14, every two unpaired data signals with aligned launches for row 15 |
+| 16, low level, and the 45–55 Ω range of rows 1 and 9 (§1, §6) | High, low and swing graded together on each leg across the termination tolerance and the rail endpoints |
+
+The 0.20 UI die-pad edge check, the 200 mV by 0.75 UI rectangle, row 4's
+0.15 UI and the 0.10 UI levy stay graded under their present measures
+before and after each adoption.
+
+None of these measurements is in this record's change: #843 puts new
+benches and re-run grids out of scope. Most need a package and board
+model, and row 3 needs the PLL (§8). Only two have an issue today: #893
+for row 13's decision and #894 for the re-recorded clamp grid.
 
 ## Alternatives considered
 
@@ -777,6 +844,14 @@ when the TP2 results are added.
   with a cited requirement behind it.
 - **Apply the proposals in this record's own change.** Rejected. Agents do
   not relax the ratified spec; ratification is the operator's.
+- **Adopt every row on acceptance and measure afterwards.** This is the
+  order #843 was written in: take the standard's text now and carry each
+  row as a declared gap, as rows 3, 10 and 11 are carried today. Not
+  recommended, and the operator's to choose; §2 to §6 serve it unchanged.
+  For row 5 it would replace a row the driver is graded against with one
+  nothing measures, at a ceiling about three times looser (§7). For rows
+  12 and 13 the evidence on record shows misses, which a declared gap
+  would understate (§6). §9 gives the order this record recommends.
 
 ## Consequences
 
@@ -789,19 +864,34 @@ when the TP2 results are added.
 - No bench, no grid, no DR-0013 row, no `signoff/analog-spec.json` entry and
   no `signoff/signoff.json` changes. The T1 grade does not move on this
   record: rows 5 and 6 stay `ratified: false` until the operator ratifies.
-- On ratification, as follow-up work and not in this record:
+- On acceptance (§9), as follow-up work and not in this record:
   - DR-0013 gains a Status-line note pointing here, per its own "Status
     lines only" convention.
-  - `signoff/analog-spec.json` re-points rows 3, 5 and 6 at the ratified
-    text, drops row 7, and adds rows 12 to 16; `signoff/manifest.json` and
-    `signoff/signoff.json` are regenerated with it. The new rows are
-    declared gaps until a bench grades them.
+  - `signoff/analog-spec.json` drops row 7 and adds rows 12 to 16 as
+    `ratified: false`; `signoff/manifest.json` and `signoff/signoff.json`
+    are regenerated with it. Rows 3, 5 and 6 are not re-pointed at that
+    step, and rows 5 and 6 stay `ratified: false`.
+- As the operator adopts each §9 row, with its evidence, and not in this
+  record:
+  - `signoff/analog-spec.json` takes that row's text from §2 to §6 and the
+    manifest and signoff record are regenerated.
   - Retain the graded die-pad checks and the pre-ratification 20–80 %
     measurements under their stated loads. Grade the TP2 mask, clock
     jitter, edge times, both skews, high and absolute low levels, and
     standby state when the §8 evidence exists.
-  - #816's decision is then taken against 0.4 UI and the 75 ps floor. The
-    floor may open work at light load that the present row does not show.
+  - Once row 5 is adopted, #816's decision is taken against 0.4 UI and the
+    75 ps floor. Until then it stays framed against the present bound,
+    which is this repository's own figure (§7). The floor may open work
+    at light load that the present row does not show.
+- The rail-at-0 V state with a powered sink exceeds the anode contacts'
+  continuous allowance on the committed layout (§6). That holds whatever
+  row 13 is ruled to cover. #893 carries the operator's choice between a
+  sequencing or isolation contract and a ring change. A `Proposed` record
+  binds no integrator, so once #893 is ruled the constraint belongs in
+  `spec/tmds-tx.md`'s integration contract. No spec, design or roadmap
+  document on `main` states a power sequence today.
+- The #848 grid behind rows 12 and 13 predates the current extraction
+  (§8). #894 tracks re-recording it there with a 3.135 V sink point.
 - For the PLL and row 4, a later joint budget decision must define the
   contribution measures and composition before either can serve as a
   share of the new TP2 limit. Until then DR-0017's finding stands: the
