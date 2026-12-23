@@ -159,7 +159,7 @@
     },
     "9.analog": {
       "file": "signoff/envelopes/item9-analog.json",
-      "content_hash": "sha256:5a5c40b080d60c194f31b5f799540bad0d0c15ce41ff0cf7246d1a83a24c498c"
+      "content_hash": "sha256:d5fb0e3c3d100e056a636e8fc44052f58a9a41abd7f360f981adef3100c062df"
     },
     "9.digital": {
       "file": "signoff/envelopes/item9-digital.json",
