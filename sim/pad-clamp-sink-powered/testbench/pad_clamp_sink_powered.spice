@@ -1,0 +1,267 @@
+* pad-clamp-sink-powered -- the output pads' VDD-side clamp while a powered
+* sink holds the pads up and this block's own rail does not (issues #848,
+* #894)
+*
+* Netlist FRAGMENT. The harness supplies the title, the .include of the
+* gf180mcu models, the corner .lib sections, .temp, the .include of the DUT
+* (layout/sim/gf180_tmds_pad_ring_assembly_dut.spice, named by tb.json's
+* "dut" key), the .control block (the op analysis + measurements) and .end.
+* Parameters provided by the harness (sim/harness/README.md): vdd_val,
+* vdd_nom and temp_c.
+*
+* ---------------------------------------------------------------------------
+* WHAT IS UNDER TEST
+* ---------------------------------------------------------------------------
+* gf180_tmds_pad_ring_assembly, the extracted driver + pad ring + ESD
+* assembly, instantiated directly in its extraction's own pin order
+* (IBIAS INN INP OUTN OUTP TAIL VDD VSS). The cml_driver wrapper in the same
+* DUT file is NOT used: it holds the VDD ring at vdd_val through an ideal
+* source (layout/scripts/pad_ring_wrapper.py, wrapper_cards) because the
+* schematic cell has no VDD pin, and this bench exists to move that rail.
+* Driving the assembly's own VDD pin is the whole point, so the DUT file is
+* taken as committed and nothing in it is edited.
+*
+* Each output pad carries a 20-finger diode_pd2nw_06v0 array (issue #210),
+* anode on the pad net, cathode on this block's VDD ring: cards D$379..D$418
+* of the DUT, each cathode 1.28-1.70 ohm from the VDD pin through its
+* RVDD_t* strap (1.06-1.40 ohm in the extraction issue #848 recorded
+* against, before #889 regenerated the assembly). In the extracted
+* subcircuit the ring reaches those 40
+* cathodes and parasitic capacitance only; nothing else draws DC current
+* from it (spec/decisions/0011-pad-esd-strategy.md, implementation note:
+* "the driver still has no VDD pin").
+*
+* Every pad is pulled up through 50 ohm/leg to the RECEIVER's termination
+* rail, "a different power domain in a different device"
+* (sim/cml-driver-eye/testbench/cml_driver_eye.spice header), as the eye
+* bench pulls it up. Nothing ties that rail to this block's. Whenever the
+* sink's rail sits above this block's, the clamp is forward biased and the
+* pad feeds the block's VDD ring from the sink. sim/cml-driver-eye cannot
+* see this: its wrapper fixes the ring at the core rail, so the clamp never
+* conducts there and its envelope is cited T1 item 5 evidence that must
+* regenerate byte for byte. This bench is a separate, report-only DC
+* experiment on the same assembly.
+*
+* ---------------------------------------------------------------------------
+* WHICH RAIL THE HARNESS SUPPLY AXIS IS APPLIED TO
+* ---------------------------------------------------------------------------
+* Two distinct 3.3 V rails touch this experiment and they are NOT the same
+* rail. The harness hands every grid point vdd_val (2.97 / 3.30 / 3.63 V,
+* DR-0013's +/-10 % axis) and each state spends it on a different rail:
+*
+*   state         block VDD rail    sink rail        vdd_val drives
+*   biasoff       vdd_val           vdd_val          both, tracking
+*   rail0         0 V               vdd_val          the sink only
+*   railopen      open              vdd_val          the sink only
+*   drv_eq        vdd_val           vdd_val          both, tracking (control)
+*   drv_avcc3135  vdd_val           3.135 V fixed    the block only
+*   drv_avcc330   vdd_val           3.30 V fixed     the block only
+*   drv_avcc3465  vdd_val           3.465 V fixed    the block only
+*   drv_avcc363   vdd_val           3.63 V fixed     the block only
+*
+* Each drv_<rail> row has a drvp_<rail> twin at the same two rails with the
+* other pad driven high (THE THIRTEEN COPIES, below).
+*
+* The four fixed sink rails are DVI 1.0 Table 4-2's AVcc window, 3.3 V
+* +/- 5 % (3.135 V, 3.30 V, 3.465 V; issue #894 added the 3.135 V minimum
+* issue #848 left unsampled), plus this repo's own Proposed +10 % (3.63 V,
+* spec/decisions/0013-operating-conditions.md). They are absolute, like
+* DR-0002's common-mode window, so they do not follow vdd_val: the 3.135 V
+* sink sits above the block rail at the 2.97 V grid point and below it at
+* 3.30 V and 3.63 V. At the 3.30 V grid point drv_avcc330 duplicates drv_eq
+* by construction (and drvp_avcc330 drvp_eq), which is the check that the
+* two copies agree.
+*
+* ---------------------------------------------------------------------------
+* THE THIRTEEN COPIES
+* ---------------------------------------------------------------------------
+* Every copy is the SAME gf180_tmds_pad_ring_assembly, at the same PVT point
+* in one ngspice invocation; they differ only in the two rails and the bias,
+* so a difference between two copies is a difference caused by that. The
+* VDD pin of each copy goes through its own 0 V sense source (vsense_<state>)
+* so `i(vsense_<state>)` is the current the clamps put INTO the ring and out
+* through the pin: positive when the pad feeds the rail, as in rail0.
+*
+* -- biasoff: block powered, bias current off, inputs at 0. The "supply
+*    present, outputs off" reading of standby: with IBIAS at 0 V the tail
+*    device is off, so no input level on the steering pair carries current
+*    and both pads rest on their terminations.
+* -- rail0: block rail held at 0 V, inputs and bias at 0. The clamp sees the
+*    whole sink rail across it and conducts.
+* -- railopen: block rail open, nothing connected, inputs and bias at 0. The
+*    ring has no return path, so no DC current can flow: the rail floats up
+*    to whatever the pads hold it at, and its VOLTAGE is the reading. The
+*    current is zero by construction (KCL at the open node) and is carried
+*    only so every state reports the same three quantities.
+* -- drv_eq, drv_avcc3135, drv_avcc330, drv_avcc3465, drv_avcc363: block
+*    powered and driving a static level, the same ideal stimulus the eye
+*    bench's DC copies use -- bias iref = 500 uA, steered permanently to
+*    the INP side (vinp = vih, vinn = vil) so OUTP is the conducting, LOW
+*    leg and OUTN the HIGH one. The high pad is the one that speaks to the
+*    clamp: the low pad sits one tail current x 50 ohm below the sink by
+*    design, so only the high pad's drop is measured in these copies.
+* -- drvp_eq, drvp_avcc3135, drvp_avcc330, drvp_avcc3465, drvp_avcc363
+*    (issue #894): the same five rail pairs with the steering reversed
+*    (vinp = vil, vinn = vih), so OUTN is the conducting, LOW leg and OUTP
+*    the HIGH one. Each pad has its own clamp array and its own route to
+*    the ring, so one leg's high level does not stand in for the other's.
+*    A drvp_<rail> copy differs from the drv_<rail> copy beside it in the
+*    two input levels and nothing else: vdrop_drvp_<rail>_hi (read on
+*    OUTP) against vdrop_drv_<rail>_hi (read on OUTN) is the two legs of
+*    one pair at identical rails and PVT.
+
+.param rterm  = 50
+.param iref   = 500u
+.param vih    = '0.85*vdd_val'
+.param vil    = '0.55*vdd_val'
+.param avcc3135 = 3.135
+.param avcc330  = 3.30
+.param avcc3465 = 3.465
+.param avcc363  = 3.63
+
+* ---- state 1: block powered, bias off; both rails vdd_val ----------------
+vavcc_biasoff   avcc_biasoff  0            dc {vdd_val}
+vrail_biasoff   rail_biasoff  0            dc {vdd_val}
+vsense_biasoff  dvdd_biasoff  rail_biasoff dc 0
+vinp_biasoff    inp_biasoff   0            dc 0
+vinn_biasoff    inn_biasoff   0            dc 0
+vbias_biasoff   ib_biasoff    0            dc 0
+rp_biasoff      avcc_biasoff  outp_biasoff {rterm}
+rn_biasoff      avcc_biasoff  outn_biasoff {rterm}
+xasm_biasoff ib_biasoff inn_biasoff inp_biasoff outn_biasoff outp_biasoff tail_biasoff dvdd_biasoff 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 2: block rail held at 0 V; sink at vdd_val --------------------
+vavcc_rail0     avcc_rail0    0            dc {vdd_val}
+vrail_rail0     rail_rail0    0            dc 0
+vsense_rail0    dvdd_rail0    rail_rail0   dc 0
+vinp_rail0      inp_rail0     0            dc 0
+vinn_rail0      inn_rail0     0            dc 0
+vbias_rail0     ib_rail0      0            dc 0
+rp_rail0        avcc_rail0    outp_rail0   {rterm}
+rn_rail0        avcc_rail0    outn_rail0   {rterm}
+xasm_rail0 ib_rail0 inn_rail0 inp_rail0 outn_rail0 outp_rail0 tail_rail0 dvdd_rail0 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 3: block rail open, nothing connected; sink at vdd_val -------
+* rail_railopen has no other connection: that is the open circuit.
+vavcc_railopen  avcc_railopen 0            dc {vdd_val}
+vsense_railopen dvdd_railopen rail_railopen dc 0
+vinp_railopen   inp_railopen  0            dc 0
+vinn_railopen   inn_railopen  0            dc 0
+vbias_railopen  ib_railopen   0            dc 0
+rp_railopen     avcc_railopen outp_railopen {rterm}
+rn_railopen     avcc_railopen outn_railopen {rterm}
+xasm_railopen ib_railopen inn_railopen inp_railopen outn_railopen outp_railopen tail_railopen dvdd_railopen 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 4a (control): driving, sink rail = block rail = vdd_val -------
+vavcc_drv_eq    avcc_drv_eq   0            dc {vdd_val}
+vrail_drv_eq    rail_drv_eq   0            dc {vdd_val}
+vsense_drv_eq   dvdd_drv_eq   rail_drv_eq  dc 0
+vinp_drv_eq     inp_drv_eq    0            dc {vih}
+vinn_drv_eq     inn_drv_eq    0            dc {vil}
+ibsrc_drv_eq    0             ib_drv_eq    dc {iref}
+rp_drv_eq       avcc_drv_eq   outp_drv_eq  {rterm}
+rn_drv_eq       avcc_drv_eq   outn_drv_eq  {rterm}
+xasm_drv_eq ib_drv_eq inn_drv_eq inp_drv_eq outn_drv_eq outp_drv_eq tail_drv_eq dvdd_drv_eq 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 4b: driving, sink rail fixed at 3.135 V -----------------------
+vavcc_drv_avcc3135  avcc_drv_avcc3135 0                 dc {avcc3135}
+vrail_drv_avcc3135  rail_drv_avcc3135 0                 dc {vdd_val}
+vsense_drv_avcc3135 dvdd_drv_avcc3135 rail_drv_avcc3135 dc 0
+vinp_drv_avcc3135   inp_drv_avcc3135  0                 dc {vih}
+vinn_drv_avcc3135   inn_drv_avcc3135  0                 dc {vil}
+ibsrc_drv_avcc3135  0                 ib_drv_avcc3135   dc {iref}
+rp_drv_avcc3135     avcc_drv_avcc3135 outp_drv_avcc3135 {rterm}
+rn_drv_avcc3135     avcc_drv_avcc3135 outn_drv_avcc3135 {rterm}
+xasm_drv_avcc3135 ib_drv_avcc3135 inn_drv_avcc3135 inp_drv_avcc3135 outn_drv_avcc3135 outp_drv_avcc3135 tail_drv_avcc3135 dvdd_drv_avcc3135 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 4c: driving, sink rail fixed at 3.30 V ------------------------
+vavcc_drv_avcc330   avcc_drv_avcc330   0            dc {avcc330}
+vrail_drv_avcc330   rail_drv_avcc330   0            dc {vdd_val}
+vsense_drv_avcc330  dvdd_drv_avcc330   rail_drv_avcc330 dc 0
+vinp_drv_avcc330    inp_drv_avcc330    0            dc {vih}
+vinn_drv_avcc330    inn_drv_avcc330    0            dc {vil}
+ibsrc_drv_avcc330   0                  ib_drv_avcc330 dc {iref}
+rp_drv_avcc330      avcc_drv_avcc330   outp_drv_avcc330 {rterm}
+rn_drv_avcc330      avcc_drv_avcc330   outn_drv_avcc330 {rterm}
+xasm_drv_avcc330 ib_drv_avcc330 inn_drv_avcc330 inp_drv_avcc330 outn_drv_avcc330 outp_drv_avcc330 tail_drv_avcc330 dvdd_drv_avcc330 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 4d: driving, sink rail fixed at 3.465 V -----------------------
+vavcc_drv_avcc3465  avcc_drv_avcc3465  0            dc {avcc3465}
+vrail_drv_avcc3465  rail_drv_avcc3465  0            dc {vdd_val}
+vsense_drv_avcc3465 dvdd_drv_avcc3465  rail_drv_avcc3465 dc 0
+vinp_drv_avcc3465   inp_drv_avcc3465   0            dc {vih}
+vinn_drv_avcc3465   inn_drv_avcc3465   0            dc {vil}
+ibsrc_drv_avcc3465  0                  ib_drv_avcc3465 dc {iref}
+rp_drv_avcc3465     avcc_drv_avcc3465  outp_drv_avcc3465 {rterm}
+rn_drv_avcc3465     avcc_drv_avcc3465  outn_drv_avcc3465 {rterm}
+xasm_drv_avcc3465 ib_drv_avcc3465 inn_drv_avcc3465 inp_drv_avcc3465 outn_drv_avcc3465 outp_drv_avcc3465 tail_drv_avcc3465 dvdd_drv_avcc3465 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 4e: driving, sink rail fixed at 3.63 V ------------------------
+vavcc_drv_avcc363   avcc_drv_avcc363   0            dc {avcc363}
+vrail_drv_avcc363   rail_drv_avcc363   0            dc {vdd_val}
+vsense_drv_avcc363  dvdd_drv_avcc363   rail_drv_avcc363 dc 0
+vinp_drv_avcc363    inp_drv_avcc363    0            dc {vih}
+vinn_drv_avcc363    inn_drv_avcc363    0            dc {vil}
+ibsrc_drv_avcc363   0                  ib_drv_avcc363 dc {iref}
+rp_drv_avcc363      avcc_drv_avcc363   outp_drv_avcc363 {rterm}
+rn_drv_avcc363      avcc_drv_avcc363   outn_drv_avcc363 {rterm}
+xasm_drv_avcc363 ib_drv_avcc363 inn_drv_avcc363 inp_drv_avcc363 outn_drv_avcc363 outp_drv_avcc363 tail_drv_avcc363 dvdd_drv_avcc363 0 gf180_tmds_pad_ring_assembly
+
+* ---- states 5a-5e (issue #894): states 4a-4e with the steering reversed --
+* vinp = vil and vinn = vih, so OUTP is the pad driven high. Rails, bias and
+* terminations are those of the 4x copy at the same sink rail.
+
+* ---- state 5a (control): OUTP high, sink rail = block rail = vdd_val -----
+vavcc_drvp_eq       avcc_drvp_eq 0            dc {vdd_val}
+vrail_drvp_eq       rail_drvp_eq 0            dc {vdd_val}
+vsense_drvp_eq      dvdd_drvp_eq rail_drvp_eq dc 0
+vinp_drvp_eq        inp_drvp_eq  0            dc {vil}
+vinn_drvp_eq        inn_drvp_eq  0            dc {vih}
+ibsrc_drvp_eq       0            ib_drvp_eq   dc {iref}
+rp_drvp_eq          avcc_drvp_eq outp_drvp_eq {rterm}
+rn_drvp_eq          avcc_drvp_eq outn_drvp_eq {rterm}
+xasm_drvp_eq ib_drvp_eq inn_drvp_eq inp_drvp_eq outn_drvp_eq outp_drvp_eq tail_drvp_eq dvdd_drvp_eq 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 5b: OUTP high, sink rail fixed at 3.135 V ---------------------
+vavcc_drvp_avcc3135  avcc_drvp_avcc3135 0                  dc {avcc3135}
+vrail_drvp_avcc3135  rail_drvp_avcc3135 0                  dc {vdd_val}
+vsense_drvp_avcc3135 dvdd_drvp_avcc3135 rail_drvp_avcc3135 dc 0
+vinp_drvp_avcc3135   inp_drvp_avcc3135  0                  dc {vil}
+vinn_drvp_avcc3135   inn_drvp_avcc3135  0                  dc {vih}
+ibsrc_drvp_avcc3135  0                  ib_drvp_avcc3135   dc {iref}
+rp_drvp_avcc3135     avcc_drvp_avcc3135 outp_drvp_avcc3135 {rterm}
+rn_drvp_avcc3135     avcc_drvp_avcc3135 outn_drvp_avcc3135 {rterm}
+xasm_drvp_avcc3135 ib_drvp_avcc3135 inn_drvp_avcc3135 inp_drvp_avcc3135 outn_drvp_avcc3135 outp_drvp_avcc3135 tail_drvp_avcc3135 dvdd_drvp_avcc3135 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 5c: OUTP high, sink rail fixed at 3.30 V ----------------------
+vavcc_drvp_avcc330  avcc_drvp_avcc330 0                 dc {avcc330}
+vrail_drvp_avcc330  rail_drvp_avcc330 0                 dc {vdd_val}
+vsense_drvp_avcc330 dvdd_drvp_avcc330 rail_drvp_avcc330 dc 0
+vinp_drvp_avcc330   inp_drvp_avcc330  0                 dc {vil}
+vinn_drvp_avcc330   inn_drvp_avcc330  0                 dc {vih}
+ibsrc_drvp_avcc330  0                 ib_drvp_avcc330   dc {iref}
+rp_drvp_avcc330     avcc_drvp_avcc330 outp_drvp_avcc330 {rterm}
+rn_drvp_avcc330     avcc_drvp_avcc330 outn_drvp_avcc330 {rterm}
+xasm_drvp_avcc330 ib_drvp_avcc330 inn_drvp_avcc330 inp_drvp_avcc330 outn_drvp_avcc330 outp_drvp_avcc330 tail_drvp_avcc330 dvdd_drvp_avcc330 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 5d: OUTP high, sink rail fixed at 3.465 V ---------------------
+vavcc_drvp_avcc3465  avcc_drvp_avcc3465 0                  dc {avcc3465}
+vrail_drvp_avcc3465  rail_drvp_avcc3465 0                  dc {vdd_val}
+vsense_drvp_avcc3465 dvdd_drvp_avcc3465 rail_drvp_avcc3465 dc 0
+vinp_drvp_avcc3465   inp_drvp_avcc3465  0                  dc {vil}
+vinn_drvp_avcc3465   inn_drvp_avcc3465  0                  dc {vih}
+ibsrc_drvp_avcc3465  0                  ib_drvp_avcc3465   dc {iref}
+rp_drvp_avcc3465     avcc_drvp_avcc3465 outp_drvp_avcc3465 {rterm}
+rn_drvp_avcc3465     avcc_drvp_avcc3465 outn_drvp_avcc3465 {rterm}
+xasm_drvp_avcc3465 ib_drvp_avcc3465 inn_drvp_avcc3465 inp_drvp_avcc3465 outn_drvp_avcc3465 outp_drvp_avcc3465 tail_drvp_avcc3465 dvdd_drvp_avcc3465 0 gf180_tmds_pad_ring_assembly
+
+* ---- state 5e: OUTP high, sink rail fixed at 3.63 V ----------------------
+vavcc_drvp_avcc363  avcc_drvp_avcc363 0                 dc {avcc363}
+vrail_drvp_avcc363  rail_drvp_avcc363 0                 dc {vdd_val}
+vsense_drvp_avcc363 dvdd_drvp_avcc363 rail_drvp_avcc363 dc 0
+vinp_drvp_avcc363   inp_drvp_avcc363  0                 dc {vil}
+vinn_drvp_avcc363   inn_drvp_avcc363  0                 dc {vih}
+ibsrc_drvp_avcc363  0                 ib_drvp_avcc363   dc {iref}
+rp_drvp_avcc363     avcc_drvp_avcc363 outp_drvp_avcc363 {rterm}
+rn_drvp_avcc363     avcc_drvp_avcc363 outn_drvp_avcc363 {rterm}
+xasm_drvp_avcc363 ib_drvp_avcc363 inn_drvp_avcc363 inp_drvp_avcc363 outn_drvp_avcc363 outp_drvp_avcc363 tail_drvp_avcc363 dvdd_drvp_avcc363 0 gf180_tmds_pad_ring_assembly

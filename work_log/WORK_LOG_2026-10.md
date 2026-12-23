@@ -2,6 +2,16 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-23
+
+- **PR #258**: refactor: share gf180mcu layer table and _box across layout generators
+- **Issue #255** (closed): Consolidate duplicated gf180mcu layer table and _box helper across layout generators
+
+### 2026-10-22
+
+- **PR #252**: refactor: import shared pad-fold geometry from pad_pitch_fit_study
+- **Issue #242** (closed): Consolidate duplicated pad-fold geometry: gen_pad_ring_assembly.py vs pad_pitch_fit_study.py
+
 ### 2026-10-21
 
 - **PR #249**: Bump Repo Skills 0.24.3 -> 0.24.7

@@ -52,12 +52,9 @@ def ser_words_to_bitstream(pairs: list[tuple[int, int]]) -> list[int]:
 def find_alignment(observed: list[int], expected: list[int], probe_len: int = 60) -> int:
     """Index in `observed` where `expected` starts, or -1.
 
-    The DUT has a fixed but deliberately-unspecified pipeline latency (the
-    RTL header states three `clk_half` cycles; the bench does not hard-code
-    that, so a latency change is not a bench change). The alignment is found
-    by searching for a probe taken from the middle of `expected` -- not from
-    its start, because the very first character out of reset is emitted
-    while the shift register still holds reset zeros.
+    The divider phase after reset affects the elapsed time from the pixel
+    edge to the first bit. Match the prefix of `expected` in `observed`
+    so the stream check can compare bit order in either phase.
     """
     if len(expected) < probe_len:
         raise ValueError("expected stream shorter than the alignment probe")

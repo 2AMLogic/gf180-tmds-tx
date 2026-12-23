@@ -18,10 +18,12 @@ git. One manifest per simulation run:
 - **Append-only**: a manifest is never edited or deleted; a re-run mints a new
   record-id and manifest.
 - **Writing**: `python3 sim/run_corners.py <bench>` stages logs under the
-  git-ignored `sim/.work/.stage/` and stores them with `klt artifact put`. It
-  needs `KLT_ARTIFACT_BROKER` set and a `klt` with `artifact put`, and exits
-  nonzero before simulating otherwise. There is no flag that commits the bytes
-  instead.
+  git-ignored `sim/.work/.stage/` and stores them with one `klt artifact put`
+  call. It needs `KLT_ARTIFACT_BROKER` set and a `klt` 0.10.1 or later (the
+  first with `artifact put --name-prefix`), and exits nonzero before
+  simulating otherwise. The `klayout-tools==0.10.0` build CI pins for signoff
+  grading (`signoff/README.md`) is older than that; CI never stores a run.
+  There is no flag that commits the bytes instead.
 - **Checking against the store**: `klt artifact verify <manifest>` (needs the
   broker, so CI does not run it).
 - **Spot campaigns**: a record produced by `sim/run_spot_campaign.py` (the

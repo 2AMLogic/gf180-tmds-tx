@@ -1,0 +1,189 @@
+{
+  "netlist": "20261223-085436-b183dbc.body.spice",
+  "engine": "ngspice",
+  "backend": "batch",
+  "models": {
+    "pdk": "gf180mcuD",
+    "lib": "libs.tech/ngspice/sm141064.ngspice",
+    "param_file": "libs.tech/ngspice/design.ngspice"
+  },
+  "corners": {
+    "process": [
+      {
+        "name": "tt",
+        "sections": [
+          "typical",
+          "res_typical",
+          "bjt_typical",
+          "diode_typical",
+          "moscap_typical",
+          "mimcap_typical"
+        ]
+      },
+      {
+        "name": "ff",
+        "sections": [
+          "ff",
+          "res_ff",
+          "bjt_ff",
+          "diode_ff",
+          "moscap_ff",
+          "mimcap_ff"
+        ]
+      },
+      {
+        "name": "ss",
+        "sections": [
+          "ss",
+          "res_ss",
+          "bjt_ss",
+          "diode_ss",
+          "moscap_ss",
+          "mimcap_ss"
+        ]
+      },
+      {
+        "name": "fs",
+        "sections": [
+          "fs",
+          "res_typical",
+          "bjt_typical",
+          "diode_typical",
+          "moscap_typical",
+          "mimcap_typical"
+        ]
+      },
+      {
+        "name": "sf",
+        "sections": [
+          "sf",
+          "res_typical",
+          "bjt_typical",
+          "diode_typical",
+          "moscap_typical",
+          "mimcap_typical"
+        ]
+      }
+    ],
+    "temperature_c": [
+      -40.0,
+      27.0,
+      125.0
+    ],
+    "params": {
+      "vdd_val": [
+        2.97,
+        3.3,
+        3.63
+      ]
+    },
+    "temperature_param": "temp_c"
+  },
+  "analysis": {
+    "kind": "ac",
+    "args": "lin 1 100meg 100meg"
+  },
+  "measurements": [
+    {
+      "name": "cap_outp_padopv_total",
+      "expr": "abs(imag(i(vpad_outp_padopv)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324,
+        "max": 2e-12
+      }
+    },
+    {
+      "name": "cap_outp_padopv_nd2ps",
+      "expr": "abs(imag(i(vnd2ps_outp_padopv)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324
+      }
+    },
+    {
+      "name": "cap_outp_padopv_pd2nw",
+      "expr": "abs(imag(i(vpd2nw_outp_padopv)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324
+      }
+    },
+    {
+      "name": "cap_outp_padnom_total",
+      "expr": "abs(imag(i(vpad_outp_padnom)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324,
+        "max": 2e-12
+      }
+    },
+    {
+      "name": "cap_outp_padnom_nd2ps",
+      "expr": "abs(imag(i(vnd2ps_outp_padnom)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324
+      }
+    },
+    {
+      "name": "cap_outp_padnom_pd2nw",
+      "expr": "abs(imag(i(vpd2nw_outp_padnom)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324
+      }
+    },
+    {
+      "name": "cap_outn_padopv_total",
+      "expr": "abs(imag(i(vpad_outn_padopv)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324,
+        "max": 2e-12
+      }
+    },
+    {
+      "name": "cap_outn_padopv_nd2ps",
+      "expr": "abs(imag(i(vnd2ps_outn_padopv)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324
+      }
+    },
+    {
+      "name": "cap_outn_padopv_pd2nw",
+      "expr": "abs(imag(i(vpd2nw_outn_padopv)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324
+      }
+    },
+    {
+      "name": "cap_outn_padnom_total",
+      "expr": "abs(imag(i(vpad_outn_padnom)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324,
+        "max": 2e-12
+      }
+    },
+    {
+      "name": "cap_outn_padnom_nd2ps",
+      "expr": "abs(imag(i(vnd2ps_outn_padnom)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324
+      }
+    },
+    {
+      "name": "cap_outn_padnom_pd2nw",
+      "expr": "abs(imag(i(vpd2nw_outn_padnom)))/(2*3.14159265358979*100meg)",
+      "limits": {
+        "min": 5e-324
+      }
+    }
+  ],
+  "options": {
+    "timeout_s": 60,
+    "keep_artifacts": false,
+    "ngspice_init": [
+      "set wnflag=1",
+      "set num_threads=1"
+    ]
+  },
+  "batch": {
+    "capacity_wait_s": 600,
+    "job_ceiling_check": "split"
+  },
+  "netlist_source": "schematic"
+}

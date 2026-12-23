@@ -1,19 +1,23 @@
-layout: ../gds/tmds_final_mux.gds
-reference: tmds_final_mux.ref.spice
+layout: layout/gds/tmds_final_mux.gds
+reference: layout/lvs/tmds_final_mux.ref.spice
 top: tmds_final_mux
 reference top: TMDS_FINAL_MUX
 engine: klayout
 status: match
-mismatches: 3
+mismatches: 4
 errors: 0
   nets: layout=16  reference=16  matched=16
   devices: layout=12  reference=12  matched=12
   pins: layout=16  reference=11  matched=16
+power_connectivity: unchecked
+  (reference.form is 'plain-element', whose reference netlist carries its own power/ground pins and nets -- they take part in the ordinary compare, so this check (which exists to cover the signal-only 'gate-level-verilog' form) does not apply)
 
 category_counts:
   device.body_unverified: 1
+  device.geometry_not_compared: 1
   topology: 2
 
-[warning] device.body_unverified  (layout)  8 NMOS device body terminal(s) were compared against the 'vsubs' deck-synthesized substrate net, not a real schematic net -- no drawn substrate-tap geometry resolved these device(s)' body terminal to a real net (see docs/cli/extract.md, "Coverage")
-[warning] topology  (layout)  device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch
-[warning] topology  (layout)  device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch
+[warning] device.body_unverified  (layout)  8 NMOS device body terminal(s) were compared against the 'vsubs' deck-synthesized substrate net, not a real schematic net -- either no substrate-tap geometry is drawn, or the drawn tap's net carries no name label (a body resolves only to a *named* net; label the tap-connected conductor, e.g. VSS, to resolve it; see docs/cli/extract.md, "Coverage")
+[warning] device.geometry_not_compared  (both)  device class 'ppolyf_u' is a resistor class, whose ['A', 'L', 'P', 'W'] parameter(s) KLayout declares *secondary*: kdb.NetlistComparer compares primary parameters only, so none of them took part in this compare and each is NOT verified -- this resistor's geometry could differ between the two sides by any amount and this run would still report 'match'. The compared parameter(s) were ['R']. Name them in options.compare_parameters to compare them (see docs/cli/lvs.md, 'device.geometry_not_compared')
+[warning] topology  (layout)  device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch: 'pfet'
+[warning] topology  (layout)  device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch: 'bjt'

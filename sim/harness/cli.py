@@ -161,6 +161,17 @@ def build_parser() -> argparse.ArgumentParser:
         "frozen copy, or a post-layout extracted netlist)",
     )
     parser.add_argument(
+        "--solver-method",
+        choices=tb_mod.SOLVER_METHODS,
+        default=None,
+        help="ngspice transient integration method for every point of the run "
+        "(.options method=... after the DUT and testbench includes). Pass the "
+        "same value to pre- and post-layout runs for a matched comparison. "
+        "Refused for a bench "
+        "whose manifest 'options' already name method=, or that runs no 'tran' "
+        "analysis; the method is recorded in the record's Transient settings",
+    )
+    parser.add_argument(
         "--claim",
         default="",
         help="spec line this run substantiates, e.g. 'spec/tmds-tx.md#dr-0002' "
@@ -258,7 +269,7 @@ def cmd_print_env() -> int:
 
 def run(args: argparse.Namespace) -> int:
     tb_path = _resolve_tb_path(args.testbench)
-    tb = tb_mod.load(tb_path, dut=args.dut)
+    tb = tb_mod.load(tb_path, dut=args.dut, solver_method=args.solver_method)
 
     if args.dry_run and args.backend != "batch":
         print("error: --dry-run is only meaningful with --backend batch", file=sys.stderr)
@@ -297,6 +308,15 @@ def run(args: argparse.Namespace) -> int:
         except batch_mod.BatchError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
+        if tb.solver_method:
+            # The method rides in each point's circuit body, which a preview
+            # does not compose; say so, or the flag would look to be ignored.
+            print(
+                f"# solver method={tb.solver_method} (--solver-method): one .options "
+                f"method={tb.solver_method} line in every point's circuit body, which "
+                "this preview does not compose",
+                file=sys.stderr,
+            )
         print(f"# {len(points)} request(s); nothing submitted", file=sys.stderr)
         return EXIT_OK
 
@@ -354,6 +374,10 @@ def run(args: argparse.Namespace) -> int:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
             print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
+        method = tb.effective_solver_method
+        if method:
+            source = "--solver-method, every point" if tb.solver_method else "manifest options"
+            print(f"solver    : method={method}  ({source})")
         for line in report.console_grid_lines(grid, jobs):
             print(line)
         print(f"record id : {record_id}")
@@ -386,6 +410,17 @@ def run(args: argparse.Namespace) -> int:
     except NgspiceMissing as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
+    except batch_mod.CapacityRefused as exc:
+        # The fleet was still refusing a point after its resubmits, so the
+        # leg stopped with points that never ran (issue #899). Nothing is
+        # recorded from it; the refused launches' transcripts stay in scratch.
+        print(
+            f"error: {exc}\nnothing recorded: no record, netlist snapshot or artifact "
+            "manifest was written. Submit the leg again when the fleet has capacity; "
+            f"the per-point klt transcripts are in {workdir if log_dir is None else log_dir}",
+            file=sys.stderr,
+        )
+        return EXIT_SIM_ERROR
     except batch_mod.BatchError as exc:
         # Never fall back to a local run: report and stop.
         print(f"error: {exc}", file=sys.stderr)

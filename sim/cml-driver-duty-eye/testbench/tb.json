@@ -1,0 +1,76 @@
+{
+  "name": "cml-driver-duty-eye",
+  "description": "270 Mbps schematic real mux and driver, DR-0017 differential clock duty sweep. Compare pad DJ against the ideal bit grid and the driven clock in the same transient.",
+  "claim": "DR-0013 row 4, deterministic component of the 0.15 UI p-p allocation at the selected duty. DR-0017 is Proposed.",
+  "netlist": "duty_eye.spice",
+  "dut": "sim/dut/tmds_output_stage.spice",
+  "corners": [
+    "mos"
+  ],
+  "rates_mbps": [
+    270.0
+  ],
+  "params": {
+    "duty_pct": 50
+  },
+  "envelope_sweeps": {
+    "duty_pct": [
+      50,
+      45,
+      55,
+      44.375
+    ]
+  },
+  "transient": {
+    "tstep_s": 1e-11,
+    "tstop_s": 6.1e-08,
+    "tmax_s": 2e-11,
+    "reltol": 1e-06,
+    "abstol": 1e-09,
+    "vntol": 1e-06,
+    "pattern": "mixed-run-length-16b (1111111110101010, MSB first at t=0) -- the same output pattern sim/cml-driver-eye drives, synthesised through the half-rate DDR mux from a constant D0 word and a single-transition D1 word"
+  },
+  "analyses": [
+    "tran 10e-12 61e-9 0 20e-12"
+  ],
+  "measure": {
+    "ideal_ui": "TRIG v(grid) VAL=0.5 RISE=2 TARG v(grid) VAL=0.5 FALL=2",
+    "ui_ref": "TRIG v(ckref) VAL=0 FALL=5 TARG v(ckref) VAL=0 RISE=5",
+    "spa_in": "TRIG v(ckref) VAL=0 FALL=5 TARG v(ckref) VAL=0 FALL=7",
+    "spb_in": "TRIG v(ckref) VAL=0 FALL=5 TARG v(ckref) VAL=0 RISE=6",
+    "spa_c0": "TRIG v(vd_c0) VAL=0 FALL=1 TARG v(vd_c0) VAL=0 FALL=3",
+    "spb_c0": "TRIG v(vd_c0) VAL=0 FALL=1 TARG v(vd_c0) VAL=0 RISE=2",
+    "dj_ui_c0": "(max(max(m_spa_c0-m_spa_in,m_spb_c0-m_spb_in),0)-min(min(m_spa_c0-m_spa_in,m_spb_c0-m_spb_in),0))/m_ui_ref",
+    "grid_dj_ui_c0": "(max(max(m_spa_c0-4*m_ideal_ui,m_spb_c0-3*m_ideal_ui),0)-min(min(m_spa_c0-4*m_ideal_ui,m_spb_c0-3*m_ideal_ui),0))/m_ideal_ui",
+    "spa_c1": "TRIG v(vd_c1) VAL=0 FALL=1 TARG v(vd_c1) VAL=0 FALL=3",
+    "spb_c1": "TRIG v(vd_c1) VAL=0 FALL=1 TARG v(vd_c1) VAL=0 RISE=2",
+    "dj_ui_c1": "(max(max(m_spa_c1-m_spa_in,m_spb_c1-m_spb_in),0)-min(min(m_spa_c1-m_spa_in,m_spb_c1-m_spb_in),0))/m_ui_ref",
+    "grid_dj_ui_c1": "(max(max(m_spa_c1-4*m_ideal_ui,m_spb_c1-3*m_ideal_ui),0)-min(min(m_spa_c1-4*m_ideal_ui,m_spb_c1-3*m_ideal_ui),0))/m_ideal_ui",
+    "spa_c2": "TRIG v(vd_c2) VAL=0 FALL=1 TARG v(vd_c2) VAL=0 FALL=3",
+    "spb_c2": "TRIG v(vd_c2) VAL=0 FALL=1 TARG v(vd_c2) VAL=0 RISE=2",
+    "dj_ui_c2": "(max(max(m_spa_c2-m_spa_in,m_spb_c2-m_spb_in),0)-min(min(m_spa_c2-m_spa_in,m_spb_c2-m_spb_in),0))/m_ui_ref",
+    "grid_dj_ui_c2": "(max(max(m_spa_c2-4*m_ideal_ui,m_spb_c2-3*m_ideal_ui),0)-min(min(m_spa_c2-4*m_ideal_ui,m_spb_c2-3*m_ideal_ui),0))/m_ideal_ui",
+    "spa_cmis": "TRIG v(vd_cmis) VAL=0 FALL=1 TARG v(vd_cmis) VAL=0 FALL=3",
+    "spb_cmis": "TRIG v(vd_cmis) VAL=0 FALL=1 TARG v(vd_cmis) VAL=0 RISE=2",
+    "dj_ui_cmis": "(max(max(m_spa_cmis-m_spa_in,m_spb_cmis-m_spb_in),0)-min(min(m_spa_cmis-m_spa_in,m_spb_cmis-m_spb_in),0))/m_ui_ref",
+    "grid_dj_ui_cmis": "(max(max(m_spa_cmis-4*m_ideal_ui,m_spb_cmis-3*m_ideal_ui),0)-min(min(m_spa_cmis-4*m_ideal_ui,m_spb_cmis-3*m_ideal_ui),0))/m_ideal_ui"
+  },
+  "checks": {
+    "grid_dj_ui_c0": {
+      "max": 0.15,
+      "description": "DR-0013 row 4: peak-to-peak pad DJ in ideal UI, 0 pF."
+    },
+    "grid_dj_ui_c1": {
+      "max": 0.15,
+      "description": "DR-0013 row 4: peak-to-peak pad DJ in ideal UI, 1 pF."
+    },
+    "grid_dj_ui_c2": {
+      "max": 0.15,
+      "description": "DR-0013 row 4: peak-to-peak pad DJ in ideal UI, 2 pF."
+    },
+    "grid_dj_ui_cmis": {
+      "max": 0.15,
+      "description": "DR-0013 row 4: peak-to-peak pad DJ in ideal UI, 2/1 pF mismatch."
+    }
+  }
+}

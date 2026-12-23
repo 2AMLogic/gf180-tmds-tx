@@ -3,9 +3,7 @@
 
 Stdlib ``unittest``, no PDK, no ``klt``, no KLayout -- run by ``python3 -m
 unittest discover -s layout/tests`` locally and by CI's PDK-free ``test``
-job (same convention `test_gen_pad_ring_assembly.py` establishes;
-`gen_tmds_final_mux.py` keeps its own `klayout.db` import optional and
-lazy, inside `_merge_top_shapes`, for exactly this reason).
+job.
 
 **What is worth testing here, and what is not.** The drawn geometry itself
 is checked by the strongest tool available: `klt drc --deck gf180mcu`

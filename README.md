@@ -75,7 +75,16 @@ the LVS reference carries `VDD`, and T1 item 11 analog grades `met` from the
 regenerated [ERC report](layout/erc_reports/gf180_tmds_pad_ring_assembly.erc.json)
 (zero findings, `VDD` one island, both ties checked). The post-layout eye
 records below were taken on the earlier, VDD-less revision of the assembly and
-have not been re-run on this one.
+have not been re-run on this one. **Re-signed off under the pin (issue #851):**
+the driver core, the final mux and the pad-ring assembly were regenerated and
+re-checked under `klayout-tools==0.10.0`, the release the signoff record is
+graded with, after the pinned deck reported 74 / 4 / 24 violations on the
+streams the committed reports called clean. All six streams are DRC-clean
+now, each clamp row carries a distributed tap row, and all four analog
+signoff citations pin the new assembly. Every post-layout record that cites a
+`layout/sim/` DUT predates this and describes a superseded layout; the old
+streams stay reproducible from the pins in
+[`layout/README.md`](layout/README.md).
 See
 `measurements/characterization.md`
 for the full, per-row accounting, and

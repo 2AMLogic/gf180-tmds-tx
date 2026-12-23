@@ -1,7 +1,7 @@
 {
   "layout": {"netlist": "../gds/tmds_encoder.lvs_extracted.spice", "top": "tmds_encoder"},
   "reference": {
-    "netlist": "../lvs/tmds_encoder.pnr_signal_only.v",
+    "netlist": "../../flow/tmds_encoder/netlist/tmds_encoder.pnr.v",
     "top": "tmds_encoder",
     "form": "gate-level-verilog",
     "library": "gf180mcu_fd_sc_mcu9t5v0",

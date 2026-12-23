@@ -49,6 +49,7 @@ prove a cited envelope still matches its bench.
 from __future__ import annotations
 
 import itertools
+import math
 import os
 import re
 from collections import Counter
@@ -413,19 +414,31 @@ def grid_points(tb: Testbench, rate: float | None = None, *, slice_rate: bool = 
     return list(_resolve_grid(tb, rate, slice_rate).points)
 
 
-def _swept_axes(grid: ResolvedGrid) -> dict:
+def swept_params(
+    grid: ResolvedGrid, extra_axes: dict[str, tuple[float, ...]] | None = None
+) -> dict[str, list[float]]:
+    """``grid``'s (supply, rate) points as one zipped ``corners.params``
+    axis -- supply outer, rate inner, the harness's own grid order -- crossed
+    with any ``extra_axes``, innermost.
+
+    Shared with ``sim/pex/gen_requests.py``, whose requests sweep the same
+    two harness parameters over one body and pass no extra axis."""
+    axes = {SUPPLY_PARAM: grid.supplies}
+    if grid.rates_mbps is not None:
+        axes[RATE_PARAM] = grid.rates_mbps
+    axes.update(extra_axes or {})
+    rows = list(itertools.product(*axes.values()))
+    return {name: [row[i] for row in rows] for i, name in enumerate(axes)}
+
+
+def _swept_axes(grid: ResolvedGrid, tb: Testbench) -> dict:
     """The envelope's own ``corners`` fields, on top of the process and
     temperature axes :func:`batch.build_mc_request` serializes from the same
-    grid: its (supply, rate) points as one zipped ``params`` axis -- supply
-    outer, rate inner, the harness's own grid order -- and the parameter
-    that axis's temperature binds to."""
-    rates = _rates_of(grid)
-    rows = list(itertools.product(grid.supplies, rates))
-    params = {SUPPLY_PARAM: [row[0] for row in rows]}
-    if grid.rates_mbps is not None:
-        params[RATE_PARAM] = [row[1] for row in rows]
+    grid: its (supply, rate) and envelope sweep points as one zipped
+    ``params`` axis (:func:`swept_params`) and the parameter that axis's
+    temperature binds to."""
     return {
-        "params": params,
+        "params": swept_params(grid, tb.envelope_sweeps),
         # The harness hands every deck `.param temp_c=<T>`; bind it to the
         # grid's temperature so an envelope deck carries the same parameter.
         "temperature_param": TEMP_PARAM,
@@ -467,6 +480,12 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
         if slice_rate
         else f" x {len(rates)} rates = {len(grid.points)} corners,"
     )
+    if tb.envelope_sweeps:
+        combinations = math.prod(len(v) for v in tb.envelope_sweeps.values())
+        grid_note = (
+            f" x {len(rates)} rates x {combinations} parameter combinations"
+            f" = {len(grid.points) * combinations} corners,"
+        )
     default_note = "the rate above" if slice_rate else "the first declared rate"
     lines = [
         f"* {tb.name} -- whole-grid klt sim body (T1 item 5 envelope)",
@@ -482,9 +501,11 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
     lines += _param_lines(tb, nominal)
-    lines += _prepare_options(tb).lines
+    options = _prepare_options(tb)
+    lines += options.lines
     lines.append(f'.include "{dut_rel}"')
     lines.append(f'.include "{netlist_rel}"')
+    lines += options.after_includes
     return "\n".join(lines) + "\n"
 
 
@@ -538,7 +559,7 @@ def build_request(
         timeout_s=timeout_s,
         param_file=MODELS_PARAM_FILE,
     )
-    request["corners"].update(_swept_axes(grid))
+    request["corners"].update(_swept_axes(grid, tb))
     # Artifacts name the collecting host's scratch directory; the committed
     # envelope stays free of it (debug a failing corner with a separate
     # keep_artifacts run).
@@ -620,6 +641,23 @@ def _report_grid(report: dict, tb: Testbench, rate: float | None) -> tuple[list[
     return problems, ordered
 
 
+def _parameter_slices(report: dict, tb: Testbench):
+    """Verify each combination against its own full PVT grid, even if absent."""
+    if not tb.envelope_sweeps:
+        yield "", report
+        return
+    groups = {key: [] for key in itertools.product(*tb.envelope_sweeps.values())}
+    for entry in report.get("corners") or []:
+        params = entry.get("params") or {}
+        key = tuple(params.get(name) for name in tb.envelope_sweeps)
+        if not all(type(v) in (float, int) for v in key) or key not in groups:
+            raise EnvelopeError(f"unexpected swept parameters at {entry.get('corner_id')}: {key}")
+        groups[key].append(entry)
+    for key, entries in groups.items():
+        label = ", ".join(f"{name}={v}" for name, v in zip(tb.envelope_sweeps, key))
+        yield f"{label}: ", {**report, "corners": entries}
+
+
 def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> list[str]:
     """Verify the complete bench, including checks that span rate slices.
 
@@ -638,9 +676,13 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
         if rate not in expected:
             problems.append(f"unexpected report rate {rate!r}")
             continue
-        errors, ordered = _report_grid(report, tb, rate)
-        problems.extend(errors)
-        points.extend(ordered)
+        try:
+            for label, subset in _parameter_slices(report, tb):
+                errors, ordered = _report_grid(subset, tb, rate)
+                problems.extend(label + error for error in errors)
+                points.extend(ordered)
+        except EnvelopeError as exc:
+            problems.append(str(exc))
     if problems:
         return problems
     verdict = evaluate_results(tb, points, expected_points=len(points))

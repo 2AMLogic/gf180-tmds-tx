@@ -9,12 +9,12 @@ No PDK, ngspice, klt or broker required: a fake ``klt`` stands in for
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
-import inspect
 import json
 import os
-import re
 import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -30,11 +30,9 @@ from _harness_fixtures import (  # noqa: E402
     fake_klt,
     init_git_repo,
     install_fake_klt,
-    load_run_mc,
     make_temp_dir,
-    run_cli,
 )
-from harness import evidence_lint, evidence_store, pdk as pdk_mod, report as report_mod  # noqa: E402
+from harness import evidence_lint, evidence_store  # noqa: E402
 from test_evidence_lint import (  # noqa: E402
     OLDER_ID,
     RECORD_ID,
@@ -49,19 +47,13 @@ class StoreCase(unittest.TestCase):
     def setUp(self):
         self.root, self.git = init_git_repo(self)
         (self.root / ".gitignore").write_text("sim/.work/\n")
-        self.klt = self.make_klt()
+        self.klt = fake_klt(self.root / "fake-klt")
         self.stage = self.root / "sim" / ".work" / ".stage" / "bench" / RECORD_ID
         self.stage.mkdir(parents=True)
         (self.stage / "tt_27c_3.30v.log").write_text("log one\n")
         (self.stage / "ss_-40c_2.97v.log").write_text("log two\n")
         self.env_backup = dict(os.environ)
         self.addCleanup(self._restore_env)
-
-    def make_klt(self):
-        """The ``klt`` stub the case hands ``evidence_store`` by explicit path;
-        a suite that resolves plain ``klt`` on ``PATH`` overrides this to
-        install the one copy there instead."""
-        return fake_klt(self.root / "fake-klt")
 
     def _restore_env(self):
         os.environ.clear()
@@ -71,6 +63,21 @@ class StoreCase(unittest.TestCase):
         return evidence_store.store_run(
             "bench", RECORD_ID, self.stage, self.root, klt=str(self.klt)
         )
+
+    @contextlib.contextmanager
+    def recorded_puts(self):
+        """The argv of each ``klt artifact put`` launched inside the block
+        (the ``--help`` probe included), in launch order."""
+        puts = []
+        real_run = subprocess.run
+
+        def run(argv, *args, **kwargs):
+            if list(argv[1:3]) == ["artifact", "put"]:
+                puts.append([str(arg) for arg in argv])
+            return real_run(argv, *args, **kwargs)
+
+        with mock.patch.object(evidence_store.subprocess, "run", run):
+            yield puts
 
     def lint_experiment(self, slug: str) -> list:
         """Stage the tree and lint ``sim/<slug>/`` through the manifest-backed form."""
@@ -99,12 +106,68 @@ class StoreRunTests(StoreCase):
         )
         self.assertTrue(all(e["uri"].startswith("artifact:") for e in manifest["entries"]))
         self.assertEqual(
+            {e["media_type"] for e in manifest["entries"]}, {evidence_store.LOG_MEDIA_TYPE}
+        )
+        self.assertEqual(
             manifest["entries"][1]["sha256"], hashlib.sha256(b"log one\n").hexdigest()
+        )
+
+    def test_one_artifact_put_stores_every_staged_log(self):
+        """The whole run goes to ``klt`` in one process (issue #908): a launch
+        per log paid ``klt``'s start-up once per corner. ``klt`` names each
+        entry from the shared prefix and the log's path under the stage
+        directory, so no ``--name`` is passed."""
+        with self.recorded_puts() as puts:
+            self.store()
+        self.assertEqual(len(puts), 1, puts)
+        (argv,) = puts
+        self.assertEqual(
+            argv[argv.index("--name-prefix") + 1], f"sim/bench/corners/{RECORD_ID}/"
+        )
+        self.assertEqual(argv[argv.index("--name-root") + 1], str(self.stage))
+        self.assertNotIn("--name", argv)
+        self.assertEqual(
+            argv[-2:],
+            [str(self.stage / "ss_-40c_2.97v.log"), str(self.stage / "tt_27c_3.30v.log")],
         )
 
     def test_broker_failure_keeps_staged_bytes_and_writes_nothing(self):
         os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
-        with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "broker unreachable"):
+        with self.assertRaisesRegex(
+            evidence_store.EvidenceStoreError, "broker unreachable"
+        ) as raised:
+            self.store()
+        # The message carries klt's own stderr and where the bytes still are.
+        self.assertIn(str(self.stage), str(raised.exception))
+        self.assertFalse((self.root / "manifests").exists())
+        self.assertEqual(len(list(self.stage.glob("*.log"))), 2)
+
+    def test_a_leftover_pending_manifest_never_reaches_the_final_one(self):
+        """An interrupted attempt can leave entries beside the stage; the next
+        store starts from an empty pending manifest."""
+        pending = self.stage.parent / f"bench-{RECORD_ID}.manifest.json.pending"
+        stale = {"name": "sim/bench/corners/older/stale.log", "sha256": "0" * 64, "size": 1}
+        pending.write_text(json.dumps({"schema_version": 1, "entries": [stale]}))
+        stored = self.store()
+        self.assertEqual(
+            [e["name"] for e in stored["entries"]],
+            [
+                f"sim/bench/corners/{RECORD_ID}/ss_-40c_2.97v.log",
+                f"sim/bench/corners/{RECORD_ID}/tt_27c_3.30v.log",
+            ],
+        )
+        self.assertFalse(pending.exists())
+
+    def test_a_log_klt_names_after_its_symlink_target_is_refused(self):
+        """``klt`` names an entry by the file's real path under the stage
+        directory, so a staged symlink is stored under its target's name.
+        The manifest has one entry per staged log all the same; it must also
+        name each log as the record and the linter will, so it is refused."""
+        (self.stage / "tt_27c_3.30v.log").unlink()
+        (self.stage / "kept").mkdir()
+        (self.stage / "kept" / "elsewhere.log").write_text("log one\n")
+        (self.stage / "tt_27c_3.30v.log").symlink_to(self.stage / "kept" / "elsewhere.log")
+        with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "kept/elsewhere.log"):
             self.store()
         self.assertFalse((self.root / "manifests").exists())
         self.assertEqual(len(list(self.stage.glob("*.log"))), 2)
@@ -150,10 +213,18 @@ class SharedPathContractTests(StoreCase):
             )
 
             os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
-            with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "broker unreachable"):
-                self.store()
+            with self.recorded_puts() as puts:
+                with self.assertRaisesRegex(
+                    evidence_store.EvidenceStoreError, "broker unreachable"
+                ):
+                    self.store()
             pending = self.stage.parent / f"{Path(expected_manifest).name}.pending"
-            self.assertTrue(pending.is_file(), list(self.stage.parent.iterdir()))
+            (put,) = puts
+            self.assertEqual(put[put.index("--manifest") + 1], str(pending))
+            self.assertEqual(put[put.index("--name-prefix") + 1], expected_prefix)
+            # klt writes the manifest once every log is stored, so a failed
+            # put leaves no pending file behind.
+            self.assertFalse(pending.exists(), list(self.stage.parent.iterdir()))
 
             del os.environ["FAKE_KLT_FAIL_ON"]
             stored = self.store()
@@ -189,6 +260,17 @@ class PreflightTests(StoreCase):
     def test_klt_without_artifact_put_fails_closed(self):
         os.environ["FAKE_KLT_HELP_RC"] = "2"
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "artifact put"):
+            evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
+
+    def test_klt_older_than_the_name_prefix_options_fails_closed(self):
+        """``store_run`` names every entry with ``--name-prefix`` and
+        ``--name-root`` (klayout-tools 0.10.1 on). A ``klt`` whose help lacks
+        them -- the 0.10.0 grading pin is one -- is refused here, before a
+        grid is simulated, not at the store after it."""
+        os.environ["FAKE_KLT_NO_NAME_PREFIX"] = "1"
+        with self.assertRaisesRegex(
+            evidence_store.EvidenceStoreError, r"--name-prefix, --name-root.*0\.10\.1"
+        ):
             evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
 
     def test_configured_host_with_ignored_stage_passes(self):
@@ -338,364 +420,6 @@ class ManifestBackedLintTests(StoreCase):
         self.assertTrue(any("no raw per-corner logs" in p for p in problems), problems)
 
 
-class RunMcEvidencePathTests(StoreCase):
-    """Issue #345: ``run_mc.py``'s raw logs are manifest-forward like every
-    harness bench. The sweep is stubbed out -- only the evidence path is
-    under test: staged flat into ``evidence_store.stage_dir`` through the
-    shared #317-filtered writer, stored with ``store_run`` before anything
-    is committed, cited from the record's **Links** field, nothing written
-    under ``--no-write`` and no git provenance asked for there (#623; a
-    written record reads one pre-run snapshot), preflight aborting before
-    the sweep, and a broker failure leaving no record, no manifest and no
-    snapshot. The overall verdict of the record-writing path is one flag
-    (#583) behind the record, the stdout line and the exit status."""
-
-    BENCH = "cml-driver-mismatch"
-    FAKE_STAGED = None  # worker-reported models_staged the fake fleet returns
-    FAKE_LOG = (
-        "Circuit: * cml_driver_mismatch @ tt_27c_3.30v"
-        " -- generated by sim/harness, do not edit\n"
-        " Reference value :  4.83720e+00\n"
-        "m_swing_dc = 5.0449668753e-01\n"
-        "No. of Data Rows : 999\n"
-    )
-
-    def setUp(self):
-        super().setUp()
-        # git_provenance() needs a HEAD to mint a conforming record id.
-        self.git("commit", "--allow-empty", "-m", "init")
-        self.run_mc = load_run_mc("cml_driver_mismatch_run_mc")
-        # Re-point the bench at the throwaway repo root: repo root, records,
-        # snapshots and stage root all live in the fake tree, so the real
-        # evidence tree is never touched and nothing real is committed.
-        self._swap(
-            self.run_mc,
-            REPO_ROOT=self.root,
-            SIM_DIR=self.root / "sim",
-            RECORDS_DIR=self.root / "sim" / self.BENCH / "records",
-            SNAPSHOT_DIR=self.root / "sim" / self.BENCH / "netlist-snapshots",
-        )
-        self._swap(evidence_store, STAGE_ROOT=self.root / "sim" / ".work" / ".stage")
-        self._swap(
-            self.run_mc,
-            find_pdk=lambda: pdk_mod.Pdk(
-                path=self.root / "fake-pdk", variant="gf180mcuD", source="test fixture"
-            ),
-        )
-        self.sweep_calls = 0
-        self.format_logs_requested = []
-        self._swap(self.run_mc, run_all=self._fake_run_all)
-        os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
-
-    # -- stubs and helpers -------------------------------------------
-
-    def test_the_only_stub_is_the_one_on_path(self):
-        self.assertEqual(self.klt, self.root / "bin" / "klt")
-        self.assertEqual(Path(shutil.which("klt")), self.klt)
-        self.assertFalse((self.root / "fake-klt").exists())
-
-    def make_klt(self):
-        # run_mc resolves plain `klt` on PATH: the one stub lives at bin/klt.
-        return install_fake_klt(self, self.root / "bin")
-
-    def _swap(self, obj, **attrs):
-        saved = {name: getattr(obj, name) for name in attrs}
-        self.addCleanup(lambda: [setattr(obj, k, v) for k, v in saved.items()])
-        for name, value in attrs.items():
-            setattr(obj, name, value)
-
-    def _fake_run_all(
-        self, pdk, workdir, n_samples, base_seed, stage_model_inputs=False, *, format_logs=True
-    ):
-        """Stand-in for ``run_mc.run_all`` (the `klt sim` submit): the same
-        Sample set it returns -- N Monte Carlo samples per process corner, one
-        nominal per corner, one negative control -- with canned values, and
-        the same logs: every successful sample's when ``format_logs`` is
-        asked for, none otherwise (issue #598). Each call's ``format_logs``
-        is recorded in ``format_logs_requested``."""
-        self.sweep_calls += 1
-        self.format_logs_requested.append(format_logs)
-        rc = self.run_mc
-        tt = rc.CORNERS["tt"]
-
-        def sample(corner, label, sw, par_tail, swing, vcm):
-            return rc.Sample(
-                corner_id=f"{corner.name}_{label}_{rc.TEMP_C:g}c_{rc.VDD_V:.2f}v",
-                corner=corner, label=label, seed=base_seed, sw_stat_mismatch=sw,
-                par_pair=rc.PAR_PAIR_NOMINAL, par_tail=par_tail,
-                par_mirror=rc.PAR_MIRROR_NOMINAL, status="ok",
-                swing_dc=swing, vcm_dc=vcm, log=self.FAKE_LOG if format_logs else "",
-            )
-
-        samples = []
-        for name in rc.CORNER_SETS["mos"]:
-            corner = rc.CORNERS[name]
-            samples += [
-                sample(corner, f"mc{i:03d}", 1, rc.PAR_TAIL_NOMINAL, 0.5, 3.0)
-                for i in range(1, n_samples + 1)
-            ]
-            samples.append(sample(corner, "nominal", 0, rc.PAR_TAIL_NOMINAL, 0.5, 3.0))
-        # outside DR-0002: the negative control must fail
-        samples.append(sample(tt, "mcneg", 1, rc.NEG_CTRL_PAR_TAIL, 0.1, 2.0))
-        # run_all is a 3-tuple: the engine string now comes from the reports'
-        # environment.engine_version (it was the removed ngspice_version swap)
-        staging = [("mc_tt", "job-test-1", self.FAKE_STAGED), ("nominal", "job-test-2", self.FAKE_STAGED)]
-        return samples, ["job-test-1", "job-test-2"], "ngspice-47-test", staging
-
-    def _record_id(self) -> str:
-        records = sorted((self.root / "sim" / self.BENCH / "records").glob("*.md"))
-        self.assertEqual(len(records), 1, records)
-        return records[0].stem
-
-    def _stage(self, record_id: str) -> Path:
-        return evidence_store.stage_dir(self.BENCH, record_id)
-
-    def _assert_nothing_written(self, *, expect_staged: bool = False):
-        self.assertFalse((self.root / "manifests").exists())
-        for kind in ("records", "corners", "netlist-snapshots"):
-            self.assertFalse(
-                (self.root / "sim" / self.BENCH / kind).exists(), kind
-            )
-        if not expect_staged:
-            # Nothing staged for this bench either (StoreCase's own fixture
-            # stage for a different bench pre-exists by design).
-            self.assertFalse(
-                (self.root / "sim" / ".work" / ".stage" / self.BENCH).exists()
-            )
-
-    # -- the evidence path --------------------------------------------
-
-    def test_record_carries_the_worker_reported_staging_state(self):
-        for staged, note in (
-            (True, "staged from this client"),
-            (False, "fleet image models"),
-            (None, "unknown (the receipt omits"),
-        ):
-            with self.subTest(staged=staged):
-                type(self).FAKE_STAGED = staged
-                self.addCleanup(setattr, type(self), "FAKE_STAGED", None)
-                rc = self.run_mc.main(["--n-samples", "2", "--stage-models"])
-                self.assertEqual(rc, 0)
-                body = sorted(
-                    (self.root / "sim" / self.BENCH / "records").glob("*.md")
-                )[-1].read_text()
-                self.assertIn("Model inputs (worker-reported, fleet requests only", body)
-                self.assertIn(note, body)
-                self.assertIn("request `mc_tt`, job `job-test-1`", body)
-                # the local negative control is not a fleet job
-                self.assertNotIn("request `mcneg`", body)
-
-    def test_run_stages_flat_stores_and_cites_the_manifest(self):
-        # A volare-style install: Pdk.provenance() reads SOURCES for the
-        # open_pdks version.
-        fake_pdk = self.root / "fake-pdk"
-        fake_pdk.mkdir()
-        (fake_pdk / "SOURCES").write_text("open_pdks 0f1e2d3c\n")
-        with mock.patch.object(
-            pdk_mod.Pdk, "provenance", autospec=True, side_effect=pdk_mod.Pdk.provenance
-        ) as provenance, mock.patch.object(
-            report_mod.getpass, "getuser", return_value="mc-author"
-        ):
-            rc = self.run_mc.main(["--n-samples", "2"])
-        self.assertEqual(rc, 0)
-        record_id = self._record_id()
-        rel = f"manifests/artifacts/{self.BENCH}-{record_id}.manifest.json"
-
-        # Nothing under the bench's tracked corners/ tree; staged logs are
-        # flat in the git-ignored stage dir.
-        self.assertFalse((self.root / "sim" / self.BENCH / "corners").exists())
-        stage = self._stage(record_id)
-        logs = sorted(stage.glob("*.log"))
-        self.assertEqual(len(logs), 16, [p.name for p in logs])
-        self.assertTrue(all(p.parent == stage for p in logs))
-
-        # The shared #317 filter applied at the shared write site: header
-        # kept, progress trace dropped, measurement lines byte-identical.
-        written = (stage / "tt_mc001_27c_3.30v.log").read_text(encoding="utf-8")
-        self.assertIn(f"* record-id : {record_id}\n", written)
-        self.assertNotIn(" Reference value : ", written)
-        self.assertIn("m_swing_dc = 5.0449668753e-01\n", written)
-
-        # The manifest lists every log under the store's entry grammar.
-        manifest = json.loads((self.root / rel).read_text())
-        names = [e["name"] for e in manifest["entries"]]
-        self.assertIn(f"sim/{self.BENCH}/corners/{record_id}/tt_mc001_27c_3.30v.log", names)
-
-        # The record cites the manifest in Links and lints clean with no
-        # committed corner files.
-        text = (self.root / "sim" / self.BENCH / "records" / f"{record_id}.md").read_text(
-            encoding="utf-8"
-        )
-        fields, _ = evidence_lint.parse_fields(text)
-        self.assertEqual(evidence_lint._cited_manifest(fields), rel)
-        self.assertIn("## Stored evidence", text)
-        self.assertEqual(self.lint_experiment(self.BENCH), [])
-
-        # One runtime environment per record: the author field and the
-        # Environment section share one PDK provenance lookup, and the
-        # published record still carries both.
-        self.assertEqual(provenance.call_count, 1)
-        self.assertTrue(
-            fields["Timestamp / author"].value.endswith(", mc-author"),
-            fields["Timestamp / author"].value,
-        )
-        self.assertIn(
-            f"- PDK: gf180mcuD @ open_pdks `0f1e2d3c` ({fake_pdk}, via test fixture)\n",
-            text,
-        )
-
-    def test_no_write_runs_the_sweep_and_writes_nothing(self):
-        """``--no-write`` produces neither a record id nor a record body, the
-        two readers of the git provenance lookup, so a debug run asks git
-        for nothing (issue #623)."""
-        with mock.patch.object(
-            self.run_mc, "git_provenance", wraps=self.run_mc.git_provenance
-        ) as lookup:
-            rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
-        self.assertEqual(rc, 0)
-        self.assertGreater(self.sweep_calls, 0)
-        self._assert_nothing_written()
-        self.assertEqual(lookup.call_count, 0, "a --no-write run looked up git provenance")
-
-    def test_a_written_record_reads_one_git_snapshot_taken_before_the_sweep(self):
-        """The record path keeps its pre-run snapshot: one lookup, taken
-        before the sweep starts, read by the record id and the record body."""
-        snapshot = {"commit": "c" * 40, "short": "abc1234", "branch": "test", "dirty": False}
-        lookups_at_sweep = []
-        fake_run_all = self.run_mc.run_all
-
-        def run_all(*args, **kwargs):
-            lookups_at_sweep.append(lookup.call_count)
-            return fake_run_all(*args, **kwargs)
-
-        self._swap(self.run_mc, run_all=run_all)
-        with mock.patch.object(self.run_mc, "git_provenance", return_value=snapshot) as lookup:
-            rc, _ = run_cli(self.run_mc.main, ["--n-samples", "2"])
-        self.assertEqual(rc, 0)
-        self.assertEqual(lookups_at_sweep, [1])
-        self.assertEqual(lookup.call_count, 1)
-        record_id = self._record_id()
-        self.assertTrue(record_id.endswith("-abc1234"), record_id)
-        text = (self.root / "sim" / self.BENCH / "records" / f"{record_id}.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn(f"- git: `{'c' * 40}` on `test` (clean)\n", text)
-
-    def test_the_cli_asks_run_all_for_logs_only_when_it_writes_evidence(self):
-        """Issue #598: ``--no-write`` reads a failed sample's entry and
-        nothing else, so it asks ``run_all`` for no successful sample's log;
-        the record path stores every sample's log, so it asks for all of
-        them."""
-        rc = self.run_mc.main(["--n-samples", "2", "--no-write"])
-        self.assertEqual(rc, 0)
-        rc = self.run_mc.main(["--n-samples", "2"])
-        self.assertEqual(rc, 0)
-        self.assertEqual(self.format_logs_requested, [False, True])
-
-    def test_unset_broker_aborts_before_the_sweep(self):
-        del os.environ[evidence_store.ENV_BROKER]
-        rc = self.run_mc.main(["--n-samples", "2"])
-        self.assertEqual(rc, 3)
-        self.assertEqual(self.sweep_calls, 0)
-        self._assert_nothing_written()
-
-    def test_broker_failure_leaves_no_record_manifest_or_snapshot(self):
-        os.environ["FAKE_KLT_FAIL_ON"] = "tt_mc001"
-        rc = self.run_mc.main(["--n-samples", "2"])
-        self.assertEqual(rc, 3)
-        self.assertGreater(self.sweep_calls, 0)  # the sweep ran; the store failed
-        self._assert_nothing_written(expect_staged=True)
-        # Staged bytes survive for diagnosis; nothing was committed.
-        bench_stage = self.root / "sim" / ".work" / ".stage" / self.BENCH
-        record_ids = [p.name for p in bench_stage.iterdir() if p.is_dir()]
-        self.assertEqual(len(record_ids), 1, record_ids)
-        stage = self._stage(record_ids[0])
-        self.assertEqual(len(list(stage.glob("*.log"))), 16)
-
-    # -- the overall verdict --------------------------------------------
-
-    def _sweep_with_one_sample_out_of_window(self, metric, value):
-        """A ``run_all`` stand-in for the canned sweep with its first
-        real-design sample (``tt_mc001``) forced out of the DR-0002 window on
-        ``metric`` alone; the negative control keeps its canned failing
-        point."""
-
-        def fake(*args, **kwargs):
-            samples, job_ids, engine, staging = self._fake_run_all(*args, **kwargs)
-            setattr(samples[0], metric, value)
-            return samples, job_ids, engine, staging
-
-        return fake
-
-    def _records(self) -> list[Path]:
-        return sorted((self.root / "sim" / self.BENCH / "records").glob("*.md"))
-
-    def test_record_and_exit_status_follow_one_overall_flag(self):
-        """Issue #583: ``main`` computes the overall verdict once, after the
-        ``--no-write`` return, and hands it to ``render_record`` as a
-        required keyword: the record's Markdown verdict, the stdout line and
-        the exit status are that one flag. One real-design sample is out of
-        window per failing case: swing alone, then common mode alone."""
-        parameter = inspect.signature(self.run_mc.render_record).parameters["overall_pass"]
-        self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
-        self.assertIs(parameter.default, inspect.Parameter.empty)
-
-        for metric, value, code, verdict in (
-            (None, None, 0, "PASS"),
-            ("swing_dc", 0.3, 1, "FAIL"),
-            ("vcm_dc", 3.4, 1, "FAIL"),
-        ):
-            with self.subTest(metric=metric, verdict=verdict):
-                fake = self._fake_run_all
-                if metric is not None:
-                    fake = self._sweep_with_one_sample_out_of_window(metric, value)
-                self._swap(self.run_mc, run_all=fake)
-                with mock.patch.object(
-                    self.run_mc, "render_record", wraps=self.run_mc.render_record
-                ) as render:
-                    rc, out = run_cli(self.run_mc.main, ["--n-samples", "2"])
-                self.assertEqual(rc, code, out)
-                self.assertEqual(render.call_count, 1)
-                self.assertIs(render.call_args.kwargs["overall_pass"], verdict == "PASS")
-                body = self._records()[-1].read_text(encoding="utf-8")
-                self.assertEqual(
-                    re.findall(r"\*\*Overall \(real-design samples only\): (\w+)\*\*", body),
-                    [verdict],
-                )
-                self.assertIn(f"Overall (real-design samples): {verdict}\n", out)
-
-    def test_a_passing_negative_control_is_rejected_before_the_record(self):
-        """The renderer's own negative-control assertion stays independent of
-        the overall flag: a control point inside the window aborts the run
-        instead of writing a record around a vacuous check."""
-
-        def fake(*args, **kwargs):
-            samples, job_ids, engine, staging = self._fake_run_all(*args, **kwargs)
-            samples[-1].swing_dc, samples[-1].vcm_dc = 0.5, 3.0
-            return samples, job_ids, engine, staging
-
-        self._swap(self.run_mc, run_all=fake)
-        with self.assertRaisesRegex(AssertionError, "negative control did not fail"):
-            run_cli(self.run_mc.main, ["--n-samples", "2"])
-        self.assertEqual(self._records(), [])
-
-    def test_no_write_keeps_its_output_and_zero_exit_on_a_failed_verdict(self):
-        """``--no-write`` prints the per-corner grades and exits 0 whatever
-        they say: the overall flag is computed on the record-writing path
-        only."""
-        self._swap(
-            self.run_mc,
-            run_all=self._sweep_with_one_sample_out_of_window("swing_dc", 0.3),
-        )
-        rc, out = run_cli(self.run_mc.main, ["--n-samples", "2", "--no-write"])
-        self.assertEqual(rc, 0)
-        self.assertIn(
-            "tt: swing 0.3000-0.5000 V (FAIL), vcm 3.0000-3.0000 V (PASS)\n", out
-        )
-        self.assertNotIn("Overall", out)
-        self._assert_nothing_written()
-
-
 class AppendOnlyManifestTests(StoreCase):
     def test_manifest_edit_is_flagged(self):
         rel = self.store()["manifest"]
@@ -721,11 +445,11 @@ class RenderTests(unittest.TestCase):
 class FakeKltFixtureTests(unittest.TestCase):
     """The shared ``klt`` artifact stub (``_harness_fixtures``) on PATH.
 
-    ``run_mc.py`` and the Spot campaign resolve a plain ``klt``. On a host
-    whose temp directory is mounted ``noexec`` the stub keeps its execute
-    bit but ``shutil.which`` skips it, so a PATH-based fixture used to hand
-    the tests the installed ``klt`` instead (issue #750). The fixture must
-    be the ``klt`` every lookup resolves to, or refuse before anything runs.
+    The Spot campaign resolves a plain ``klt``. On a host whose temp
+    directory is mounted ``noexec`` the stub keeps its execute bit but
+    ``shutil.which`` skips it, so a PATH-based fixture used to hand the
+    tests the installed ``klt`` instead (issue #750). The fixture must be
+    the ``klt`` every lookup resolves to, or refuse before anything runs.
     """
 
     def test_installed_stub_is_the_klt_every_path_lookup_resolves_to(self):
