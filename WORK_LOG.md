@@ -15,6 +15,16 @@ selected.
 
 ### 2026-12-23
 
+- **PR #978**: docs: explain each T1 grade once in signoff/README.md
+- **PR #975**: fix(signoff): list the duty-eye bench in the item 9 inventory
+- **PR #973**: docs: point roadmap row 10 at the HBM-sized pad and refresh holds
+- **PR #972**: test: drop the bench count from the Spot default-grid check
+- **PR #966**: feat: grade each output pad's total capacitance against 2 pF
+- **Issue #977** (closed): Explain each T1 grade once in signoff/README.md: the repeated explanations needed two fix PRs, and three are wrong today
+- **Issue #969** (closed): T1 item 9 (analog) attests 49/49 over an inventory missing sim/cml-driver-duty-eye's two testbench files
+- **Issue #970** (closed): docs: docs/ROADMAP.md still says row 10 waits on #222 and #834; #834 is closed and #859 owns the gap
+- **Issue #971** (closed): Remove the bench count from the Spot default-grid test: adding a bench fails it even when its grids agree
+- **Issue #834** (closed): Grade the post-clamp assembly’s combined pad capacitance against the 2 pF limit
 - **PR #963**: feat(sim): record the ss and sf extracted legs on both benches
 
 ### 2026-12-22
