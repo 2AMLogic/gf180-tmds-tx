@@ -3,15 +3,29 @@
   "kind": "generic",
   "status": "pass",
   "t1_item": 9,
-  "summary": "T1 item 9 (Testbenches shipped): 49/49 attestation checks passed (klt signoff --attest)",
+  "summary": "T1 item 9 (Testbenches shipped): 53/53 attestation checks passed (klt signoff --attest)",
   "source": "signoff/attest/item9-analog.json",
   "attestation": {
     "producer": "klt signoff --attest",
     "inventory_schema_version": 1,
     "hash_algorithm": "sha256-raw-bytes",
-    "check_count": 49,
-    "passed_count": 49,
+    "check_count": 53,
+    "passed_count": 53,
     "checks": [
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/cml-driver-duty-eye/testbench/duty_eye.spice",
+        "passed": true,
+        "content_hash": "sha256:e4a38a5507c1329b0cbf500a62f177d61969c212c961c23c64d4f79e2b868aa5"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/cml-driver-duty-eye/testbench/tb.json",
+        "passed": true,
+        "content_hash": "sha256:041e3134920e53e4c2b7544a9bd031d85491cdb6d79aba2c036fcb57b9ca37a3"
+      },
       {
         "check": "present",
         "role": "testbench",
@@ -183,6 +197,20 @@
         ],
         "cwd": ".",
         "exit_status": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "sim/cml-driver-duty-eye/testbench/duty_eye.spice",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "sim/cml-driver-duty-eye/testbench/tb.json",
+        "declared": 0,
         "passed": true
       },
       {
@@ -379,7 +407,7 @@
         "path": "signoff/attest/item9-analog.json",
         "scope": "repo"
       },
-      "content_hash": "sha256:5a5c40b080d60c194f31b5f799540bad0d0c15ce41ff0cf7246d1a83a24c498c"
+      "content_hash": "sha256:d5fb0e3c3d100e056a636e8fc44052f58a9a41abd7f360f981adef3100c062df"
     }
   }
 }
