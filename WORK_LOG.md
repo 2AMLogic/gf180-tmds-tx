@@ -13,8 +13,13 @@ selected.
 
 ## Entries
 
+### 2026-12-23
+
+- **PR #963**: feat(sim): record the ss and sf extracted legs on both benches
+
 ### 2026-12-22
 
+- **PR #962**: feat(sim): pair the extracted final mux with its schematic at ss, 125 C on both benches
 - **PR #958**: docs: fix signoff guide's item-7 pex row and init-warning attribution
 - **PR #954**: fix: make the P&R driver's --skip-gds imply --no-record
 - **Issue #956** (closed): docs: signoff/README.md's item-7 analog row denies the committed extract-only klt pex report, and pins the init-unverified warning to the 0.9.0 runner
@@ -649,9 +654,4 @@ selected.
 - **Issue #262** (closed): Dedupe pad drawing helpers shared by pad_pitch_fit_study and gen_pad_ring_assembly
 - **PR #231**: feat(signoff): artifact-anchored evidence for T1 items 1, 2, 9, 10
 - **Issue #227** (closed): T1 items 1, 2, 9, 10: bump the signoff grading pin and attest with artifact-anchored envelopes (klt signoff --attest)
-
-### 2026-10-23
-
-- **PR #258**: refactor: share gf180mcu layer table and _box across layout generators
-- **Issue #255** (closed): Consolidate duplicated gf180mcu layer table and _box helper across layout generators
 
