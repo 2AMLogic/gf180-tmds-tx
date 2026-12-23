@@ -3,14 +3,14 @@
   "kind": "generic",
   "status": "pass",
   "t1_item": 9,
-  "summary": "T1 item 9 (Testbenches shipped): 43/43 attestation checks passed (klt signoff --attest)",
+  "summary": "T1 item 9 (Testbenches shipped): 49/49 attestation checks passed (klt signoff --attest)",
   "source": "signoff/attest/item9-analog.json",
   "attestation": {
     "producer": "klt signoff --attest",
     "inventory_schema_version": 1,
     "hash_algorithm": "sha256-raw-bytes",
-    "check_count": 43,
-    "passed_count": 43,
+    "check_count": 49,
+    "passed_count": 49,
     "checks": [
       {
         "check": "present",
@@ -102,6 +102,27 @@
         "path": "sim/esd-diode-clamp-cv/testbench/tb.json",
         "passed": true,
         "content_hash": "sha256:ebd9b41d6e375dcb261a5bd883c3ce76cecc042df61220c033e31334be2ff716"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/pad-cap-budget/testbench/pad_cap_budget.spice",
+        "passed": true,
+        "content_hash": "sha256:c5ce8846c60f930fad762d23fc087392c273b98642007eed2f69f2731f4dacbb"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/pad-cap-budget/testbench/pad_cap_dut.spice",
+        "passed": true,
+        "content_hash": "sha256:c00447e1f53a99f872a72c1588c5c1195e797c7be83f231c659a72683d3c9d4b"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/pad-cap-budget/testbench/tb.json",
+        "passed": true,
+        "content_hash": "sha256:b08d6ab6b55b54e826cf9c1b8d6b12ad13d87022756d13c3dfc971c625118c8a"
       },
       {
         "check": "present",
@@ -258,6 +279,27 @@
       {
         "check": "dependency_binding",
         "role": "testbench",
+        "testbench": "sim/pad-cap-budget/testbench/pad_cap_budget.spice",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "sim/pad-cap-budget/testbench/pad_cap_dut.spice",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "sim/pad-cap-budget/testbench/tb.json",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
         "testbench": "sim/pad-clamp-sink-powered/testbench/pad_clamp_sink_powered.spice",
         "declared": 0,
         "passed": true
@@ -337,7 +379,7 @@
         "path": "signoff/attest/item9-analog.json",
         "scope": "repo"
       },
-      "content_hash": "sha256:0201d553b09d1872a626444a32181d1f4d4c4776f0db94731fd3ab02bec48cb9"
+      "content_hash": "sha256:5a5c40b080d60c194f31b5f799540bad0d0c15ce41ff0cf7246d1a83a24c498c"
     }
   }
 }
