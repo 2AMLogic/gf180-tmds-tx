@@ -60,6 +60,7 @@ ALL_BENCHES = BENCHES + (
     "esd-clamp-cv",
     "esd-diode-clamp-cv",
     "pad-clamp-sink-powered",
+    "pad-cap-budget",
     "smoke-cml-pair",
 )
 

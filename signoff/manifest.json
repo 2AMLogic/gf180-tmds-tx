@@ -159,7 +159,7 @@
     },
     "9.analog": {
       "file": "signoff/envelopes/item9-analog.json",
-      "content_hash": "sha256:0201d553b09d1872a626444a32181d1f4d4c4776f0db94731fd3ab02bec48cb9"
+      "content_hash": "sha256:5a5c40b080d60c194f31b5f799540bad0d0c15ce41ff0cf7246d1a83a24c498c"
     },
     "9.digital": {
       "file": "signoff/envelopes/item9-digital.json",
@@ -229,7 +229,7 @@
       },
       {
         "id": "10",
-        "gap": "No graded bench check: the <= 2 pF pad-capacitance budget is a design-document computation (design/esd-capacitance-budget.md) over measured clamp C-V; the VDD-side pd2nw clamp C-V and the assembly's pad geometry are open under #222."
+        "gap": "The drawn pad (20 fingers per clamp leg) is graded and passes 2 pF at all 45 PVT points: sim/pad-cap-budget/envelopes/20261223-085436-b183dbc.json, worst total 181.8 fF. It is not cited for this row because its clamps are not HBM-sized. Open under #859: an HBM-sized pad in the signed-off assembly."
       },
       {
         "id": "11",
