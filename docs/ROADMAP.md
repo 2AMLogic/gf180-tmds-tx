@@ -97,15 +97,16 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   DUTs, and the drawn junction geometry slows the mux edge by 11–12 %,
   with driver-output rise times up to 0.0071 UI longer at 0 pF and
   0.0037 UI longer at 2 pF (10.4 % and 2.0 % of the respective schematic
-  rise times at the corner of largest change). One MOS-corner slice is
-  paired on both benches too: `ss` at 125 °C, six points. There the mux
-  swing clears the floor on both DUTs (lowest extracted reading 0.831008 V,
-  2.97 V, 270 Mbps), and one graded verdict changes at the driver output:
-  row 5 at the 2 pF pad load reads 0.2034 UI on the extracted leg against
-  0.1974 UI on the schematic at `ss`, 125 °C, 2.97 V, 742.5 Mbps, over the
-  Proposed 0.2 UI bound (#816). `ss` at −40 and 27 °C and the `sf` corner
-  have matched schematic baselines on both benches and no extracted record;
-  those extracted legs and the `tt`/`ff`/`fs` pairs remain open under #846.
+  rise times at the corner of largest change). Two MOS corners are paired
+  on both benches too: `ss` and `sf`, each on the full
+  temperature/supply/rate matrix, 36 points per leg. There the mux swing
+  clears the floor on both DUTs at every point (lowest extracted reading
+  0.821723 V at `sf`, 125 °C, 2.97 V, 270 Mbps), and one graded verdict
+  changes at the driver output: row 5 at the 2 pF pad load reads 0.2034 UI
+  on the extracted leg against 0.1974 UI on the schematic at `ss`, 125 °C,
+  2.97 V, 742.5 Mbps, over the Proposed 0.2 UI bound (#816); at `sf` the
+  same row reads 0.1958 UI and passes. The `tt`/`ff`/`fs` pairs remain open
+  under #846.
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
   leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
   record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with
@@ -197,13 +198,13 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   composite that #820 (PR #824) delivered. It combines the extracted mux
   with the schematic `cml_driver` and uses the PDK poly resistor model
   from #842 (PR #867). Both sides of the driver comparison use #827's
-  level-relative row 5 measure. The resistor-corner pairs and the `ss`,
-  125 °C pairs are recorded on both benches, with 36-point `ss`/`sf`
-  schematic baselines; the rest of `ss`, `sf` and the `tt`/`ff`/`fs` pairs
-  are not. The batch backend writes a record only after a leg's last point,
-  and an extracted record must hold as many raw logs as the baseline it
-  supersedes (`sim/check_records.py`), so each pair is sized to finish
-  inside one session.
+  level-relative row 5 measure. The resistor-corner pairs and the `ss`/`sf`
+  pairs are recorded on both benches, each on the full
+  temperature/supply/rate matrix; the `tt`/`ff`/`fs` pairs are not. The
+  batch backend writes a record only after a leg's last point, and an
+  extracted record must hold as many raw logs as the baseline it supersedes
+  (`sim/check_records.py`), so each pair is sized to finish inside one
+  session.
 
 ## Later
 
@@ -233,24 +234,26 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   re-sign-off landed the corrected analog streams.
 - Final-mux post-layout records (#846): the composite DUT is in place
   (#820, #842 closed) and regenerated from the #851 re-signed-off mux. The
-  resistor-corner pairs (`res_ff`/`res_ss`) and the `ss`, 125 °C pairs are
-  recorded on both benches, with 36-point `ss`/`sf` schematic baselines;
-  the extracted legs for the rest of `ss` and for `sf`, and the
-  `tt`/`ff`/`fs` legs, remain. They are paced by the fleet's launch path,
-  not by simulation time: on 2026-12-22 a launch took about 4.5 minutes and
-  the fleet admitted about six at a time, so with eight submits in flight a
-  refused one took 6 to 14 minutes to launch and a 36-point leg did not fit
-  a session next to three others. Six-point legs, six submits in flight in
-  all, each finished in about 15 minutes. One refused submit does not park
-  the issue: the harness resubmits a refused point (`sim/README.md`, "A
-  capacity refusal is resubmitted, then stops the leg").
+  resistor-corner pairs (`res_ff`/`res_ss`) and the `ss`/`sf` pairs are
+  recorded on both benches, each on the full temperature/supply/rate
+  matrix; the `tt`/`ff`/`fs` legs remain. They are paced by the fleet's
+  launch path, not by simulation time: on 2026-12-22 a launch took about
+  4.5 minutes and the fleet admitted about six at a time, so with eight
+  submits in flight a refused one took 6 to 14 minutes to launch and a
+  36-point leg did not fit a session next to three others. Six-point legs,
+  six submits in flight in all, each finished in about 15 minutes. On an
+  idle fleet later that day the two 36-point `ss`/`sf` extracted legs ran
+  side by side, two submits in flight each, in 36 and 45 minutes with no
+  refusal. One refused submit does not park the issue: the harness
+  resubmits a refused point (`sim/README.md`, "A capacity refusal is
+  resubmitted, then stops the leg").
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   waits on an operator decision, below. Its baseline is in: between fixed
   ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
   between 10 % and 90 % of their own levels they read 0.1974 and 0.1913 UI
   (#827). With the device-only extracted mux in front of the schematic
   driver (#846) the `ss` corner reads 0.2034 UI, over the Proposed bound by
-  0.0034 UI; the `sf` corner is not yet measured on the extracted DUT.
+  0.0034 UI, and the `sf` corner 0.1958 UI, 0.0042 UI under it.
 - #608 (transcript allocation in the harness): deferred by operator ruling,
   2026-12-19.
 - PR #368: waits on operator approval (#306).
