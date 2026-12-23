@@ -1437,8 +1437,9 @@ junction reading, peak at `ss_125c_2.97v`:
 
 The 3.3 V case binds because it puts the pd2nw junction 0.33 V forward at
 the 2.97 V corner (§10.5b, item 2). Read the worst totals from the report's
-`max` field: its `worst_case` is the reading nearest either limit, and for
-these totals that is the near-zero floor that catches a dead probe.
+`max` field. Its `worst_case` field gives the reading closest to any limit,
+which here is the smallest one, next to the near-zero floor that catches a
+dead probe.
 
 **This replaces §10.5a's totals.** Its 164.337 fF (`OUTP`) and 146.057 fF
 (`OUTN`) used the metal extracted before PR #889 re-signed off the assembly:
