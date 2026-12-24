@@ -27,9 +27,9 @@ FIRST_RECORD = "20261221-171645-098b891"
 #: sink and both pads driven high (issue #894). Its thirteen copies keep
 #: their measurement names in every later record.
 PREVIOUS_RECORD = "20261222-134452-bd7da55"
-#: The record of the bench as it stands: those thirteen copies re-run beside
-#: the skewed-standby and rail-transition copies issue #893 added.
-CURRENT_RECORD = "20261222-134452-bd7da55"
+#: The record of the bench as it stands (issue #893): those thirteen copies
+#: re-run beside the skewed-standby and rail-transition copies.
+CURRENT_RECORD = "20261224-022738-3a5c979"
 
 #: Sink rail of each driving configuration, in volts. ``None`` is the
 #: control: the sink tracks the block rail. The fixed ones are DVI 1.0
@@ -389,9 +389,11 @@ class PadClampSinkPoweredRecordTests(unittest.TestCase):
                     CONTACT_ALLOWANCE_A,
                     f"ivdd_{state} at {corner} (skew {skew:.3f} V)",
                 )
-        # Every copy at every point but biasoff_avcc363 at the 2.97 V
-        # supply: 45 x 13 - 15.
-        self.assertEqual(checked, 45 * 13 - 15)
+        # 45 points x (biasoff, four skewed copies, seven transition copies),
+        # less the 3.63 V sink over a 2.97 V block rail (15) and the six
+        # transition copies from an eighth to three quarters of the rail
+        # (270): 255.
+        self.assertEqual(checked, 45 * 12 - 15 - 6 * 45)
 
 
 if __name__ == "__main__":

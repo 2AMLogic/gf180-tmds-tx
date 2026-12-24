@@ -1,0 +1,63 @@
+{
+ "args": [
+  "run",
+  "pad-clamp-sink-powered"
+ ],
+ "args_verified": true,
+ "campaign": {
+  "experiment": "pad-clamp-sink-powered",
+  "grid_wall_seconds": 20.62,
+  "image": {
+   "built_at": "2026-12-15T03:25:41Z",
+   "gf180mcu_open_pdks": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+   "pin_digest": "e100670f5f37837a7df69b15422b6c8ef5a9852a32fdc17c668011f97677d898",
+   "tools": {
+    "klt": "0.10.0",
+    "ngspice": "ngspice-47"
+   }
+  },
+  "ngspice": "ngspice-47 : Circuit level simulation program",
+  "open_pdks_version": "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7",
+  "pdk_variant": "gf180mcuD",
+  "points": 45,
+  "points_ok": 45,
+  "record_id": "20261224-022738-3a5c979",
+  "workers": 8
+ },
+ "capacity": "spot",
+ "commit": "3a5c97903ba7cc467b15364e03384e0afc014b63",
+ "cpu_busy_fraction": "0.4194",
+ "exit_code": 0,
+ "failure_reason": null,
+ "group": "rs-20261224T020900Z-3a5c9790",
+ "image_id": "ami-001472b34c8e75632",
+ "image_pin_digest": "e100670f5f37837a7df69b15422b6c8ef5a9852a32fdc17c668011f97677d898",
+ "image_profile": "sim",
+ "instance_type": "c7i.4xlarge",
+ "issue": 893,
+ "job": "rs-20261224T020900Z-3a5c9790-s00",
+ "kind": "repo-script",
+ "outputs": {
+  "found": [
+   "sim/.work/spot-campaign/pad-clamp-sink-powered"
+  ],
+  "missing": []
+ },
+ "physical_cores": "8",
+ "repo": "2AMLogic/gf180-tmds-tx",
+ "requirements_exit_code": 0,
+ "retry_count": 0,
+ "runner_sha256": "5ee4780af7ce886b1faf87b5e15d9bb95a073d186185d0f80f633e6ca84bd356",
+ "schema_version": 1,
+ "script": "sim/run_spot_campaign.py",
+ "shard": "s00",
+ "shard_ok": true,
+ "source_sha256": "4c38cc496992999e63cc806f6c81cebfae0ee1b74b97035397d4574327bdd438",
+ "spend": null,
+ "spot": true,
+ "started_at": "2026-12-24T02:27:37Z",
+ "state": "done",
+ "timeout_seconds": 3600,
+ "vcpus": "16",
+ "wall_seconds": 21
+}
