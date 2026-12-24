@@ -950,6 +950,15 @@ above).
 |---|---|---|---|
 | DR-0013 row 6: eye height >= 200 mV AND eye width >= 0.75 UI, simultaneously, at the eye's widest opening | **PASS** | same record | Full PVT (5 process corners x 3 temperatures x 3 supply points) x both rates x 0/1/2 pF pad cap (90 points). Worst-case per-window (0.75 UI) minimum vertical opening ("eyemask_margin"): **0.871–1.033 V** at 2 pF pad (the tightest load), **0.958–1.033 V** at 1 pF, **0.962–1.033 V** at 0 pF — every measured point clears the 0.2 V floor by >= 4x. Worst single corner: `ss_125c_2.97v_742p5mbps` at 2 pF pad, 0.871 V (still 4.4x the floor). |
 
+**Measure note (issue #841).** The `eyemask_margin` in this record and in
+the post-layout subsection below was taken with the earlier expression: the
+smallest per-bin height over each 0.75 UI window, which lets every bin of
+the window place the box at a different height. The corrected measure — the
+opening shared by every bin of the window — is recorded under "measure
+corrected" below. On the schematic grid it reproduces every value of this
+record to the reported precision and changes no verdict; the post-layout
+record has not been re-measured with it (#230).
+
 **Methodology, briefly** (full derivation in
 `sim/cml-driver-eye-mask/gen_testbench.py`'s module docstring). Each of the
 127 measured PRBS7 bits is preceded by a 20-bit rolling-history prefix (the
@@ -1030,6 +1039,65 @@ does not cover:**
 - **Same `mos` corner set, no Monte Carlo eye-mask claim, same 8-phase-bin
   resolution** as the schematic-level record — none of those scope limits
   are narrowed or widened by this re-run.
+- **Earlier expression.** The margins in this subsection are per-bin heights
+  minimised over the window, not the opening shared across it (issue #841;
+  see "measure corrected" below). The extracted assembly has not been
+  re-measured with the corrected measure; #230's comparison re-runs it.
+
+#### DR-0013 row 6, measure corrected: the opening shared across the window
+
+Issue #841 corrected the expression behind the two subsections above and
+re-measured the schematic driver with it. The earlier expression formed
+each bin's height on its own — lowest "1" level less highest "0" level in
+that bin — and then took the smallest height over each six-bin window.
+Nothing held the box to one vertical position across its width: a window
+whose bins alternate between two placements reports the taller per-bin
+height although no box of that height spans it. Alternating the pair
+(lowest "1", highest "0") (+0.25 V, −0.05 V) with (+0.05 V, −0.25 V) across
+the eight bins reads 0.30 V under that expression, where the opening common
+to every six-bin window is 0.10 V — under the 0.2 V floor.
+
+**What changed.** `sim/cml-driver-eye-mask/gen_testbench.py` keeps the two
+rails as measurements of their own, `one_min_<load>_<bin>` and
+`zero_max_<load>_<bin>`; over each six-bin window the margin is the lowest
+`one_min` less the highest `zero_max`, and the best window is reported.
+`height_<load>_<bin>` (now `one_min` − `zero_max`) and the informative
+`eyeh_max_<load>` are unchanged. The phase grid (8 bins), the window (6
+bins = 0.75 UI), the three pad loads, the three window positions and the
+row 6 limits are not touched. `sim/tests/test_eye_mask.py` runs the
+generated expressions on synthetic ngspice vectors: the alternating case
+reads 0.30 V peak and 0.10 V shared and fails, a constant 0.20 V opening
+passes, and a window that wins only at the last six bins is found. The
+`klt pex` requests for the #230 assembly comparison
+(`sim/pex/requests/cml-driver-eye-mask_{270mbps,742.5mbps}.json`) are
+regenerated from the same bench, so that comparison grades the corrected
+measure when it runs; it has not been run.
+
+| Sub-claim | Verdict | Evidence | Notes |
+|---|---|---|---|
+| DR-0013 row 6 under the corrected measure — a 200 mV x 0.75 UI box at one vertical position — schematic driver, complete `mos` grid | **PASS** | `sim/cml-driver-eye-mask/envelopes/20261221-165706-62f5951.json` (742.5 Mbps), `sim/cml-driver-eye-mask/envelopes/20261221-165707-62f5951.json` (270 Mbps) | Full PVT (5 process corners x 3 temperatures x 3 supplies) x both rates x 0/1/2 pF pad cap (90 points), as one 45-point `klt sim` request per rate on the Spot batch fleet (fleet jobs `klt-sim-fb573f68b92a` and `klt-sim-c3124d59c762`; ngspice-47; `gf180mcuD` @ open_pdks `f6eeac7d…` on the worker): 45/45 and 45/45 pass, no errored or inconclusive point. `python3 sim/run_envelope.py verify cml-driver-eye-mask 20261221-165706-62f5951 20261221-165707-62f5951` passes: the 90-point union covers the grid exactly once, and `ui_ref` spreads 93.33 % across the two rates against the 50 % minimum. Worst `eyemask_margin_c2` (2 pF) **0.871 V** at `ss_125c_2.97v_742p5mbps`, 4.36x the floor; over the 90 points the margin spans 0.962–1.033 V at 0 pF, 0.958–1.033 V at 1 pF and 0.871–1.033 V at 2 pF. Both reports are cited for row 6 in `signoff/manifest.json`. |
+
+**The correction changes no measured value on this grid.** Both
+expressions were evaluated on the rails of each cited report: at all 270
+points (90 corners x 3 loads) they agree to the reports' precision. The
+differential eye is symmetric about 0 V — the lowest "1" level and the
+highest "0" level of the best window fall in the same bin and are equal and
+opposite to within 0.05 mV — so the box does not move between bins.
+The false pass the correction closes is one the constructed input exposed,
+not one this driver's grid contains. The superseded
+`20261124-052138-d358846` and `20261124-052139-d358846` slices, cited for
+row 6 until this change, stay committed and uncited.
+
+**What this does not cover**:
+
+- **The post-layout record above is still an earlier-expression
+  measurement.** The extracted assembly has not been re-measured with the
+  corrected measure; #230's comparison re-runs it on both legs with the
+  regenerated requests. The symmetry that makes the two expressions agree
+  on the schematic grid is an observation there, not a property the
+  extracted leg can borrow.
+- **`mos` corner set, no Monte Carlo eye-mask claim, 8 phase bins** — the
+  schematic record's scope limits above, unchanged.
 
 ### DR-0005 — pad cell and ESD strategy (clamp capacitance)
 
@@ -1299,7 +1367,13 @@ following gaps are stated by name rather than left as silent omissions:
    `sim/cml-driver-eye-mask/records/20260905-222646-a2b1051.md` — same
    PASS verdict, same 90-point PVT × rate × pad-cap grid, worst-case margin
    0.859 V (still >= 4.29x the 0.2 V floor); see §1's new "post-layout
-   (extracted) corroboration" subsection for the full delta. **What this
+   (extracted) corroboration" subsection for the full delta. **Since
+   issue #841 the margin is the opening shared by every bin of the
+   window, not the smallest per-bin height.** The schematic grid was
+   re-measured with the corrected expression as two `klt sim` envelopes,
+   one per rate, and reads the same 0.871 V worst case (§1's "measure
+   corrected" subsection); the post-layout 0.859 V is still the earlier
+   expression's reading. **What this
    does not cover**: no Monte Carlo/mismatch eye-mask claim (the driver's
    Monte Carlo evidence, item 3 above, covers swing/common mode only, not a
    combined eye construction), and the post-layout record does not model

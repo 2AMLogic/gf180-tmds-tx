@@ -2199,30 +2199,52 @@ class MeasurementTranslationTests(unittest.TestCase):
             self.assertIsNone(re.search(r"\bm_[A-Za-z_]", text), entry["name"])
 
     def test_eye_mask_expressions_reference_bare_names_after_dependencies(self):
-        """The eye-mask chain ``height_*`` -> ``eyeh_max_*``/``eyemask_margin_*``
-        is ``expr`` over ``expr``: bare names, every input emitted first."""
+        """The eye-mask chains ``one_min_*``/``zero_max_*`` -> ``height_*`` ->
+        ``eyeh_max_*`` and ``one_min_*``/``zero_max_*`` -> ``eyemask_margin_*``
+        are ``expr`` over ``expr``: bare names, every input emitted first. The
+        margin reads the per-bin rails directly, never a per-bin height, so one
+        window's box keeps a single vertical position across its whole width."""
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
         measurements = self.measurements(tb)
         self.assertCountEqual([m["name"] for m in measurements], list(tb.measure))
         position = {m["name"]: i for i, m in enumerate(measurements)}
         exprs = {m["name"]: m["expr"] for m in measurements if "expr" in m}
         self.assertEqual(_forms(measurements)[1], [], "no PARAM cards on this bench")
-        self.assertEqual(len(exprs), 30)
+        self.assertEqual(len(exprs), 78)
         self.assertEqual({e["name"] for e in _forms(measurements)[0]}, {"ui_ref"})
+        leaves = {n for n in exprs if n.startswith(("one_min_", "zero_max_"))}
+        heights = {n for n in exprs if n.startswith("height_")}
         chains = {n for n in exprs if n.startswith(("eyeh_max_", "eyemask_margin_"))}
-        self.assertEqual(len(chains), 6)
+        self.assertEqual((len(leaves), len(heights), len(chains)), (48, 24, 6))
+        name_ref = re.compile(r"\b(one_min|zero_max|height)_(c[0-2])_(\d)\b")
         for name, expr in exprs.items():
             self.assertIsNone(re.search(r"\bm_", expr), name)
-            refs = set(re.findall(r"\bheight_c[0-2]_\d\b", expr))
-            self.assertEqual(len(refs), 8 if name in chains else 0, name)
+            refs = set(name_ref.findall(expr))
+            if name in leaves:
+                self.assertEqual(refs, set(), name)
+            elif name in heights:
+                _, load, bin_ = name.split("_")
+                self.assertEqual(refs, {("one_min", load, bin_), ("zero_max", load, bin_)}, name)
+            elif name in chains:
+                prefix = "height" if name.startswith("eyeh_max_") else "one_min"
+                kinds = {prefix} if prefix == "height" else {"one_min", "zero_max"}
+                self.assertEqual({kind for kind, _, _ in refs}, kinds, name)
+                self.assertEqual(len(refs), 8 * len(kinds), name)
+            else:
+                self.fail(f"unexpected eye-mask expr {name}")
             for ref in refs:
-                self.assertLess(position[ref], position[name], f"{name} before its input {ref}")
+                self.assertLess(position["_".join(ref)], position[name], f"{name} before its input {ref}")
+        self.assertEqual(exprs["height_c0_3"], "one_min_c0_3-zero_max_c0_3")
         self.assertEqual(
             exprs["eyemask_margin_c0"],
-            "max(max(min(min(min(min(min(height_c0_0,height_c0_1),height_c0_2),height_c0_3),height_c0_4),"
-            "height_c0_5),min(min(min(min(min(height_c0_1,height_c0_2),height_c0_3),height_c0_4),"
-            "height_c0_5),height_c0_6)),min(min(min(min(min(height_c0_2,height_c0_3),height_c0_4),"
-            "height_c0_5),height_c0_6),height_c0_7))",
+            "max(max((min(min(min(min(min(one_min_c0_0,one_min_c0_1),one_min_c0_2),one_min_c0_3),one_min_c0_4),"
+            "one_min_c0_5)-max(max(max(max(max(zero_max_c0_0,zero_max_c0_1),zero_max_c0_2),zero_max_c0_3),"
+            "zero_max_c0_4),zero_max_c0_5)),(min(min(min(min(min(one_min_c0_1,one_min_c0_2),one_min_c0_3),"
+            "one_min_c0_4),one_min_c0_5),one_min_c0_6)-max(max(max(max(max(zero_max_c0_1,zero_max_c0_2),"
+            "zero_max_c0_3),zero_max_c0_4),zero_max_c0_5),zero_max_c0_6))),(min(min(min(min(min("
+            "one_min_c0_2,one_min_c0_3),one_min_c0_4),one_min_c0_5),one_min_c0_6),one_min_c0_7)-"
+            "max(max(max(max(max(zero_max_c0_2,zero_max_c0_3),zero_max_c0_4),zero_max_c0_5),"
+            "zero_max_c0_6),zero_max_c0_7)))",
         )
 
     def test_limits_come_from_min_max_checks_only(self):
