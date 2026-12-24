@@ -255,7 +255,7 @@ All measurements below use only the pads/lines in §2.2 — `clk`, `rst`,
    see §8 item 3.
 6. **Standby and power-sequence check (DR-0027).** With both rails up
    and `IBIAS` at 0, confirm `OUTP`/`OUTN` rest at `AVCC`: in simulation
-   they stay within 0.51 mV of it with `AVCC` up to 0.495 V above the
+   they stay within 0.52 mV of it with `AVCC` up to 0.495 V above the
    block's rail, the largest skew the contract permits. Confirm that no
    powered receiver is on the pads at any point while the block's rail is
    down or rising: a receiver at 3.3 V against a grounded block rail puts

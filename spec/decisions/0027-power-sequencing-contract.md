@@ -100,10 +100,10 @@ at 125 °C.
 
 | `AVCC − VDD` | measured with (sink over block) | each pad below `AVCC` | lane current into the ring |
 |---|---|---|---|
-| 0 | 2.97, 3.30 and 3.63 V, tracking | ≤ 0.41 µV | within ±33 fA |
-| +0.165 V | 3.135 V over 2.97 V; 3.465 V over 3.30 V | ≤ 0.45 µV | ≤ 1.6 nA |
-| +0.33 V | 3.30 V over 2.97 V; 3.63 V over 3.30 V | ≤ 5.2 µV | ≤ 0.19 µA |
-| **+0.495 V, the bound** | 3.465 V over 2.97 V | **≤ 0.51 mV** | **≤ 20.6 µA** |
+| 0 | 2.97, 3.30 and 3.63 V, tracking | 0.41 µV | within ±33 fA |
+| +0.165 V | 3.135 V over 2.97 V; 3.465 V over 3.30 V | ≤ 0.45 µV | 1.6 nA |
+| +0.33 V | 3.30 V over 2.97 V; 3.63 V over 3.30 V | 5.2 µV | ≤ 0.19 µA |
+| **+0.495 V, the bound** | 3.465 V over 2.97 V | **0.51 mV** | **≤ 20.6 µA** |
 | +0.66 V, outside the bound | 3.63 V over 2.97 V | ≤ 24.4 mV | ≤ 0.98 mA |
 | −0.165 V to −0.495 V | 3.135, 3.30 and 3.465 V under 3.30 and 3.63 V | ≤ 0.41 µV | ≤ 34 pA, out of the ring |
 
@@ -112,7 +112,7 @@ The two pads of a lane agree within 0.04 % wherever the drop exceeds
 +0.495 V it is 12–16 nA at 27 °C and 0.02 nA at −40 °C, against 15–21 µA
 at 125 °C; at +0.66 V, 6.2–8.3 µA at 27 °C.
 
-**What the bound buys.** Inside it the standby pads stay within 0.51 mV
+**What the bound buys.** Inside it the standby pads stay within 0.52 mV
 of `AVCC`, and the lane puts at most 20.6 µA into the ring, 0.3 % of the
 7.2 mA contact allowance. DVI 1.0 Table 4-3 gives the standby output as
 `AVCC ± 10 mV`. No ratified row of this spec carries that figure
@@ -143,7 +143,7 @@ block's rail is down:
   contact allowance at every grid point up to half the rail and at 40 of
   45 at five eighths. At three quarters it is 0.62 µA to 7.34 mA: within
   the allowance at every point but `ff`, 125 °C, 3.63 V, and on it
-  (6.9–7.3 mA) at the 125 °C points of the 3.63 V supply. From seven
+  (6.9–7.34 mA) at the 125 °C points of the 3.63 V supply. From seven
   eighths it is at most 6.5 µA.
 - **Rail open.** No DC current can flow, by KCL at the open node, and the
   ring floats to within 0.37 mV of the sink rail: whatever else is
@@ -159,7 +159,7 @@ block's rail is down:
 | 1/2 | 1.65 V | 19.1–38.0 mA | 0.48–0.95 V | 45 of 45 |
 | 5/8 | 1.24 V | 6.46–22.3 mA | 0.16–0.56 V | 40 of 45 (the five −40 °C points at 2.97 V are under) |
 | 3/4 | 0.83 V | 0.62 µA–7.34 mA | 15.5 µV–0.18 V | 1 of 45 (`ff`, 125 °C, 3.63 V) |
-| 7/8 | 0.41 V | 15 fA–6.5 µA | 13 nV–0.16 mV | 0 of 45 |
+| 7/8 | 0.41 V | 15 pA–6.5 µA | 13 nV–0.16 mV | 0 of 45 |
 | 1 | 0 | within ±33 fA | 12 nV–0.41 µV | 0 of 45 |
 
 The current falls steeply only in the last quarter of the rise. The

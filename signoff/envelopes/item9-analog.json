@@ -38,7 +38,7 @@
         "role": "testbench",
         "path": "sim/cml-driver-eye-mask/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:14a0baea506a4281a65692a8a60164af578ba9f24c82c88e55e7daa6320088ce"
+        "content_hash": "sha256:cdb99facbd44d9aff14aa2426397685282e14b51a7d6eb88f2fb5b755059d48b"
       },
       {
         "check": "present",
