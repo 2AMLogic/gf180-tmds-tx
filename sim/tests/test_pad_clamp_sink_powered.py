@@ -1,8 +1,8 @@
 """The pad-clamp-sink-powered bench contract, read from the committed deck.
 
 No PDK and no ngspice: these read the netlist fragment and its manifest as
-text and hold them to what the bench says it measures (issues #848, #894),
-then hold the current record to that manifest.
+text and hold them to what the bench says it measures (issues #848, #894,
+#893), then hold the current record to that manifest.
 """
 
 import math
@@ -23,9 +23,12 @@ ASSEMBLY = "gf180_tmds_pad_ring_assembly"
 #: The bench's first record (issue #848). Every later record re-runs the
 #: same copies, so the names it reports must stay readable by name.
 FIRST_RECORD = "20261221-171645-098b891"
-#: The record of the bench as it stands: the grid re-run on the extraction
-#: PR #889 regenerated, with the 3.135 V sink and both pads driven high
-#: (issue #894).
+#: The grid re-run on the extraction PR #889 regenerated, with the 3.135 V
+#: sink and both pads driven high (issue #894). Its thirteen copies keep
+#: their measurement names in every later record.
+PREVIOUS_RECORD = "20261222-134452-bd7da55"
+#: The record of the bench as it stands: those thirteen copies re-run beside
+#: the skewed-standby and rail-transition copies issue #893 added.
 CURRENT_RECORD = "20261222-134452-bd7da55"
 
 #: Sink rail of each driving configuration, in volts. ``None`` is the
@@ -48,7 +51,37 @@ STEERING = {
 #: held at 0 V, and open.
 RESTING = {"biasoff": "{vdd_val}", "rail0": "0", "railopen": None}
 
+#: The standby copies with the rails skewed (issue #893): the bias off and
+#: the block rail at vdd_val, the sink at the same four fixed rails as the
+#: driving copies.
+SKEWED = [f"biasoff_{rail}" for rail in SINK_RAILS if rail != "eq"]
+
+#: The rail-transition copies (issue #893): the block rail at this fraction
+#: of vdd_val, the sink at vdd_val, the bias off. With ``rail0`` (0) and
+#: ``biasoff`` (1) they are nine points at eighths of the block rail.
+TRANSITIONS = {
+    "rail12p5": 0.125,
+    "rail25": 0.25,
+    "rail37p5": 0.375,
+    "rail50": 0.5,
+    "rail62p5": 0.625,
+    "rail75": 0.75,
+    "rail87p5": 0.875,
+}
+
 DRIVING = [f"{prefix}_{rail}" for prefix in STEERING for rail in SINK_RAILS]
+
+#: DR-0027's permitted skew, in volts: the sink's rail may sit this far above
+#: the block's. It is the most two in-spec rails differ by, DVI 1.0
+#: Table 4-2's 3.465 V against DR-0013's 2.97 V.
+PERMITTED_SKEW_V = 0.495
+#: The continuous current the 40 anode contacts of one lane allow at
+#: 125 °C: 40 x 0.18 mA (GF180 design manual, Table 14.4).
+CONTACT_ALLOWANCE_A = 0.0072
+#: DVI 1.0 Table 4-3's standby output figure, ``AVcc +/- 10 mV``. Not a
+#: ratified row of this spec (DR-0023 row 13 proposes it): the contract's
+#: evidence is read against it here, not graded by it.
+STANDBY_TOLERANCE_V = 0.010
 
 
 def _parse(text):
@@ -67,6 +100,28 @@ def _parse(text):
         assert designator.lower() not in cards, designator
         cards[designator.lower()] = rest
     return cards, params
+
+
+def _supply_v(corner_id):
+    """The block rail of one grid point, read from its corner-id."""
+    match = re.fullmatch(r"[a-z]+_-?\d+c_(\d+\.\d+)v", corner_id)
+    assert match, corner_id
+    return float(match.group(1))
+
+
+def _skew_v(corner_id, state):
+    """Sink rail minus block rail, in volts, of one copy at one grid point.
+
+    A skewed standby copy holds the block rail at the grid's supply and the
+    sink at its fixed rail; a transition copy holds the sink at the grid's
+    supply and the block rail at a fraction of it. ``biasoff`` tracks.
+    """
+    supply = _supply_v(corner_id)
+    if state == "biasoff":
+        return 0.0
+    if state in SKEWED:
+        return SINK_RAILS[state.removeprefix("biasoff_")] - supply
+    return supply * (1.0 - TRANSITIONS[state])
 
 
 class PadClampSinkPoweredBenchTests(unittest.TestCase):
@@ -109,14 +164,28 @@ class PadClampSinkPoweredBenchTests(unittest.TestCase):
         )
         self.assertEqual(self.tb.measure[f"ivdd_{state}"], f"i(vsense_{state})")
 
+    def _assert_unbiased(self, state):
+        """Inputs and bias at 0: nothing is steered, both pads rest high."""
+        for node, source in (("inp", "vinp"), ("inn", "vinn"), ("ib", "vbias")):
+            self.assertEqual(
+                self._source(f"{source}_{state}"),
+                (f"{node}_{state}", "0", "0"),
+            )
+        for leg in ("p", "n"):
+            self.assertEqual(
+                self.tb.measure[f"vdrop_{state}_{leg}"],
+                f"v(avcc_{state})-v(out{leg}_{state})",
+            )
+
     def test_one_assembly_copy_per_state(self):
         copies = sorted(
             name for name, rest in self.cards.items() if rest[-1] == ASSEMBLY
         )
         self.assertEqual(
-            copies, sorted(f"xasm_{state}" for state in [*RESTING, *DRIVING])
+            copies,
+            sorted(f"xasm_{state}" for state in [*RESTING, *DRIVING, *SKEWED, *TRANSITIONS]),
         )
-        self.assertEqual(len(copies), 13)
+        self.assertEqual(len(copies), 24)
 
     def test_each_sink_rail_is_driven_with_each_pad_high_in_turn(self):
         levels = {}
@@ -165,11 +234,7 @@ class PadClampSinkPoweredBenchTests(unittest.TestCase):
         for state, rail in RESTING.items():
             with self.subTest(state=state):
                 self._assert_copy(state)
-                for node, source in (("inp", "vinp"), ("inn", "vinn"), ("ib", "vbias")):
-                    self.assertEqual(
-                        self._source(f"{source}_{state}"),
-                        (f"{node}_{state}", "0", "0"),
-                    )
+                self._assert_unbiased(state)
                 self.assertEqual(
                     self._source(f"vavcc_{state}"),
                     (f"avcc_{state}", "0", "{vdd_val}"),
@@ -180,15 +245,45 @@ class PadClampSinkPoweredBenchTests(unittest.TestCase):
                     self.assertEqual(
                         self._source(f"vrail_{state}"), (f"rail_{state}", "0", rail)
                     )
-                for leg in ("p", "n"):
-                    self.assertEqual(
-                        self.tb.measure[f"vdrop_{state}_{leg}"],
-                        f"v(avcc_{state})-v(out{leg}_{state})",
-                    )
         self.assertEqual(
             self.tb.measure["vrail_railopen"],
             "v(avcc_railopen)-v(dvdd_railopen)",
         )
+
+    def test_skewed_standby_copies_hold_the_block_rail_and_fix_the_sink(self):
+        for rail, volts in SINK_RAILS.items():
+            if rail == "eq":
+                continue
+            state = f"biasoff_{rail}"
+            with self.subTest(state=state):
+                self._assert_copy(state)
+                self._assert_unbiased(state)
+                # The block rail takes the harness supply axis and the sink
+                # is a constant, as under a driving copy at the same rail.
+                self.assertEqual(
+                    self._source(f"vrail_{state}"), (f"rail_{state}", "0", "{vdd_val}")
+                )
+                self.assertEqual(
+                    self._source(f"vavcc_{state}"),
+                    (f"avcc_{state}", "0", f"{{{rail}}}"),
+                )
+                self.assertEqual(float(self.params[rail]), volts)
+
+    def test_transition_copies_hold_the_rail_at_eighths_of_its_supply(self):
+        for state, fraction in TRANSITIONS.items():
+            with self.subTest(state=state):
+                self._assert_copy(state)
+                self._assert_unbiased(state)
+                # Wired as rail0 is: the sink takes the harness supply axis
+                # and the block rail sits at a fraction of it.
+                self.assertEqual(
+                    self._source(f"vavcc_{state}"),
+                    (f"avcc_{state}", "0", "{vdd_val}"),
+                )
+                self.assertEqual(
+                    self._source(f"vrail_{state}"),
+                    (f"rail_{state}", "0", "{%r*vdd_val}" % fraction),
+                )
 
     def test_measurements_are_exactly_the_declared_readings(self):
         expected = {"vrail_railopen"}
@@ -196,20 +291,15 @@ class PadClampSinkPoweredBenchTests(unittest.TestCase):
             expected |= {f"vdrop_{state}_p", f"vdrop_{state}_n", f"ivdd_{state}"}
         for state in DRIVING:
             expected |= {f"vdrop_{state}_hi", f"ivdd_{state}"}
+        for state in [*SKEWED, *TRANSITIONS]:
+            expected |= {f"vdrop_{state}_p", f"vdrop_{state}_n", f"ivdd_{state}"}
         self.assertEqual(set(self.tb.measure), expected)
-        self.assertEqual(len(self.tb.measure), 30)
+        self.assertEqual(len(self.tb.measure), 63)
 
-    def test_first_record_names_are_still_measured(self):
-        names, _, _ = parse_results(
-            load_record(EXPERIMENT / "records" / f"{FIRST_RECORD}.md")
-        )
-        self.assertEqual(len(names), 18)
-        self.assertEqual(sorted(set(names) - set(self.tb.measure)), [])
-
-    def test_only_the_dead_probe_band_is_graded(self):
-        self.assertEqual(list(self.tb.checks), ["ivdd_rail0"])
-        band = self.tb.checks["ivdd_rail0"]
-        self.assertEqual((band["min"], band["max"]), (0.001, 0.2))
+    def test_only_the_dead_probe_bands_are_graded(self):
+        self.assertEqual(list(self.tb.checks), ["ivdd_rail0", "ivdd_rail25"])
+        for band in self.tb.checks.values():
+            self.assertEqual((band["min"], band["max"]), (0.001, 0.2))
 
 
 class PadClampSinkPoweredRecordTests(unittest.TestCase):
@@ -229,10 +319,79 @@ class PadClampSinkPoweredRecordTests(unittest.TestCase):
                 self.assertEqual(self.verdicts[corner], "PASS")
                 self.assertEqual(sorted(self.rows[corner]), sorted(self.names))
                 for name, value in self.rows[corner].items():
-                    self.assertTrue(math.isfinite(value), name)
+                    self.assertTrue(math.isfinite(value), f"{name} at {corner}")
 
-    def test_record_supersedes_the_first_record(self):
-        self.assertIn(f"- **Supersedes**: {FIRST_RECORD}\n", self.record.text)
+    def test_earlier_record_names_are_still_measured(self):
+        for record_id, count in ((FIRST_RECORD, 18), (PREVIOUS_RECORD, 30)):
+            names, _, _ = parse_results(
+                load_record(EXPERIMENT / "records" / f"{record_id}.md")
+            )
+            self.assertEqual(len(names), count)
+            self.assertEqual(sorted(set(names) - set(self.tb.measure)), [])
+
+    def test_record_supersedes_the_previous_record(self):
+        self.assertIn(f"- **Supersedes**: {PREVIOUS_RECORD}\n", self.record.text)
+
+    def test_the_tracking_sink_copy_duplicates_biasoff(self):
+        """``biasoff_avcc330`` is ``biasoff`` with its sink at 3.30 V: the
+        same operating point wherever the supply axis is 3.30 V."""
+        checked = 0
+        for corner, row in self.rows.items():
+            if _supply_v(corner) != 3.30:
+                continue
+            checked += 1
+            for leg in ("p", "n"):
+                self.assertAlmostEqual(
+                    row[f"vdrop_biasoff_avcc330_{leg}"],
+                    row[f"vdrop_biasoff_{leg}"],
+                    delta=1e-9,
+                    msg=corner,
+                )
+            self.assertAlmostEqual(
+                row["ivdd_biasoff_avcc330"], row["ivdd_biasoff"], delta=1e-12, msg=corner
+            )
+        self.assertEqual(checked, 15)
+
+    def test_the_lane_current_falls_as_the_block_rail_rises(self):
+        """Nine points at eighths of the block rail, the sink up throughout:
+        every step up the rail lowers both the current into the ring and the
+        drop of each pad below the sink rail."""
+        ladder = ["rail0", *TRANSITIONS, "biasoff"]
+        for corner, row in self.rows.items():
+            for reading in ("ivdd", "vdrop"):
+                values = [
+                    row[f"ivdd_{state}"] if reading == "ivdd" else row[f"vdrop_{state}_p"]
+                    for state in ladder
+                ]
+                self.assertEqual(values, sorted(values, reverse=True), (corner, reading))
+
+    def test_standby_within_the_permitted_skew_rests_on_the_termination(self):
+        """DR-0027 permits the sink's rail up to ``PERMITTED_SKEW_V`` above
+        the block's with the bias off. At every measured point inside that
+        bound each pad sits within the DVI standby figure of the sink rail,
+        and the lane puts less current into the ring than the anode contacts
+        allow. The states beyond the bound are the record's to report."""
+        states = ["biasoff", *SKEWED, *TRANSITIONS]
+        checked = 0
+        for corner, row in self.rows.items():
+            for state in states:
+                skew = _skew_v(corner, state)
+                if skew > PERMITTED_SKEW_V + 1e-9:
+                    continue
+                checked += 1
+                for leg in ("p", "n"):
+                    name = f"vdrop_{state}_{leg}"
+                    self.assertLessEqual(
+                        row[name], STANDBY_TOLERANCE_V, f"{name} at {corner} (skew {skew:.3f} V)"
+                    )
+                self.assertLessEqual(
+                    row[f"ivdd_{state}"],
+                    CONTACT_ALLOWANCE_A,
+                    f"ivdd_{state} at {corner} (skew {skew:.3f} V)",
+                )
+        # Every copy at every point but biasoff_avcc363 at the 2.97 V
+        # supply: 45 x 13 - 15.
+        self.assertEqual(checked, 45 * 13 - 15)
 
 
 if __name__ == "__main__":
