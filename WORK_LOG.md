@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-24
 
+- **PR #984**: feat(spec): add the power-sequencing contract and its PVT evidence
+- **Issue #893** (closed): Resolve powered-sink standby when the transmitter rail is grounded
 - **PR #983**: fix: grade the row 6 eye mask by the opening shared across its width
 - **Issue #841** (closed): Grade the row 6 eye mask using the voltage opening shared across its full width
 
