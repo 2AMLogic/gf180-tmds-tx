@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-24T03:04:12Z (snapshot; compare against live labels)_
+_Generated: 2026-12-24T04:17:56Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -37,7 +37,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(held)*
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
-- **#893**: Resolve powered-sink standby when the transmitter rail is grounded
 
 ## Ready
 
@@ -60,7 +59,6 @@ Issues currently being built (`loom:building`).
 - **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
-- **#893**: Resolve powered-sink standby when the transmitter rail is grounded
 - **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/
 - **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met`
 
@@ -70,7 +68,6 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#862**: docs: complete README layout tree and re-attest item 10 envelope *(held)*
 - **#895**: feat(layout): add 444 um two-leg clamp candidate and sizing DRs *(held)*
-- **#984**: feat(spec): add the power-sequencing contract and its PVT evidence
 
 ## Approved (Awaiting Merge)
 
@@ -94,7 +91,6 @@ Issues carrying `loom:curated`.
 - **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(curated)* *(held)*
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019 *(curated)*
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget *(curated)*
-- **#893**: Resolve powered-sink standby when the transmitter rail is grounded *(curated)*
 - **#900**: cml-driver-eye: method=gear aborts on the post-#210 assembly DUT; the #796 gear-pass job ran neither gear nor the committed DUT *(curated)* *(held)*
 - **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/ *(curated)*
 - **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met` *(curated)*
@@ -117,6 +113,7 @@ Issues carrying `loom:curated`.
 - **#976**: Remove the pre-route input mode from the encoder LVS reference generator: its output cannot match the layout, and only its own tests run it *(hermit)* *(held)*
 - **#979**: Stop committing the generated klt pex requests: eye bench edits must regenerate them, and they cause all six merge conflicts on #841 *(hermit)* *(held)*
 - **#981**: Retire the pad-pitch fit-study generator: its tiles now fail DRC under the pinned deck and only tests import it *(hermit)* *(held)*
+- **#989**: Retire the diode-clamp draft pad cell: pad_v2 now proves the same extraction, and nothing runs the draft *(hermit)* *(held)*
 
 ## Epics
 
@@ -128,13 +125,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 6 |
 | Very important | 2 |
-| Important | 8 |
+| Important | 7 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 8 |
+| In Progress (`loom:building`) | 7 |
 | Held, no other bucket | 4 |
-| PRs awaiting review | 3 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 6 |
-| Curated | 11 |
-| Architect / Hermit proposals | 16 |
+| Curated | 10 |
+| Architect / Hermit proposals | 17 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
