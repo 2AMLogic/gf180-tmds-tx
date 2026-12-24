@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-24
 
+- **PR #868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6
+- **Issue #843** (closed): Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **PR #992**: chore(loom): resync installed Loom to v0.20.176
 - **PR #988**: chore: install ngspice in the harness job so gated suites run
 - **Issue #985** (closed): CI skips the ngspice-gated harness tests, so the row 6 measure regression test never runs
