@@ -38,7 +38,7 @@
         "role": "hygiene",
         "path": "spec/tmds-tx.md",
         "passed": true,
-        "content_hash": "sha256:7ca7c075488a7da5a880eb2f92bc87eaffd7333b4246d257c62a85377802f1b4"
+        "content_hash": "sha256:eb0969c69974957d47ea4da3650f5bd8784b3f8182661c8e55f2e993e1eb7393"
       },
       {
         "check": "command",

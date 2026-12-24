@@ -225,10 +225,13 @@ All measurements below use only the pads/lines in §2.2 — `clk`, `rst`,
    pixel clock on the §2.2 test input. Drive `rst`/`data`/`ctrl`/`de` per
    `verification/tmds_encoder/`'s test vectors and compare `tmds[9:0]`
    against the golden model. This check can run independently of the PLL.
-2. **Analog DC bring-up.** Power the digital 3.3 V rail and apply a static
-   differential level on `INP`/`INN` through the shared analog mux; confirm
-   `OUTP`/`OUTN`'s DC swing and common mode against §5's `swing_dc`/`vcm_dc`
-   rows.
+2. **Analog DC bring-up.** Apply power in the order DR-0027
+   requires: the block's 3.3 V rail first, with the receiver's `AVCC`
+   off or the `OUTP`/`OUTN` lines isolated; then `AVCC`, with `IBIAS`
+   still at 0; and `IBIAS` last. Then apply a static
+   differential level on `INP`/`INN` through the shared analog mux and
+   confirm `OUTP`/`OUTN`'s DC swing and common mode against §5's
+   `swing_dc`/`vcm_dc` rows.
 3. **AC eye/jitter characterization.** Drive `INP`/`INN` at rate (bypassing
    the mux, or using the mux only if its added parasitic loading is
    confirmed negligible at 742.5 Mbps — an open bench question, not
@@ -250,7 +253,18 @@ All measurements below use only the pads/lines in §2.2 — `clk`, `rst`,
    HBM/CDM qualification (JEDEC JS-001/JS-002 pulse testing) is a
    dedicated-fixture measurement this document does not plan in detail —
    see §8 item 3.
-6. **Repeat steps 2–4 across the daughterboard's available supply/
+6. **Standby and power-sequence check (DR-0027).** With both rails up
+   and `IBIAS` at 0, confirm `OUTP`/`OUTN` rest at `AVCC`: in simulation
+   they stay within 0.51 mV of it with `AVCC` up to 0.495 V above the
+   block's rail, the largest skew the contract permits. Confirm that no
+   powered receiver is on the pads at any point while the block's rail is
+   down or rising: a receiver at 3.3 V against a grounded block rail puts
+   72–102 mA per lane into the block's VDD ring in simulation, 10–14 times
+   what the clamp's contacts allow continuously. On shut-down remove
+   `IBIAS` first, then `AVCC` or the line connection, and the block's rail
+   last. A receiver that must stay powered across this block's power cycle
+   is outside the contract.
+7. **Repeat steps 2–4 and 6 across the daughterboard's available supply/
    temperature range** and record any deviation from §5's simulated PVT
    grid as a genuine silicon finding requiring a new, dated `sim/` record —
    not folded silently into this document, per this repository's
