@@ -311,10 +311,13 @@ from its bench or stops passing.
 
 What the cited envelopes show (all on the batch fleet: ngspice-47, worker
 PDK `open_pdks f6eeac7d…`, one or two jobs per envelope; runner klt 0.9.0
-and client klt 0.9.3.dev4954 for the `20261124-*` envelopes, runner klt
+and client klt 0.9.3.dev4954 for the `20261124-*` envelope, runner klt
 0.10.0 and client klt 0.10.10.dev239 for the two `20261221-172854-912c5fd`
-ones — fleet jobs `klt-sim-681c88ef9eeb`, `klt-sim-160e8940ef9f` and
-`klt-sim-47d68f839bf6`, `klt-sim-4d3184e7f8de`):
+ones, runner klt 0.10.0 and client klt 0.10.11.dev938 and 0.10.11.dev996
+for the two eye-mask slices `20261221-165706-62f5951` (742.5 Mbps) and
+`20261221-165707-62f5951` (270 Mbps) — fleet jobs `klt-sim-681c88ef9eeb`,
+`klt-sim-160e8940ef9f`, `klt-sim-47d68f839bf6`, `klt-sim-4d3184e7f8de`,
+`klt-sim-fb573f68b92a` and `klt-sim-c3124d59c762`):
 
 | envelope | corners | worst row-tagged value | binding corner |
 | --- | --- | --- | --- |
@@ -399,7 +402,7 @@ this change does not touch differ from the superseded `20261124-052134-d358846`
 envelope in the fourth or fifth significant figure (largest: `vpp_c0`, by
 0.05 %; the deterministic-jitter figures, a difference of picosecond-scale
 crossing times, sit at a 10⁻⁶-UI noise floor, five orders of magnitude under
-their 0.15 UI bound). Three things a reader of these envelopes should know:
+their 0.15 UI bound). Four things a reader of these envelopes should know:
 
 - **`options.ngspice_init: ["set wnflag=1", "set num_threads=1"]` is
   load-bearing.** The driver's `w=128u nf=64` devices resolve a model bin
@@ -449,6 +452,18 @@ their 0.15 UI bound). Three things a reader of these envelopes should know:
   and tail-current rows, where it agrees with the ideal-source bench's
   diagnostic-free value at the same corner (3.0408 V against 3.0405 V;
   10.305 mA against 10.327 mA).
+- **The eye-mask margin is the opening shared across the window (#841).**
+  `eyemask_margin_<load>` is the lowest `one_min_<load>_<bin>` less the
+  highest `zero_max_<load>_<bin>` over each six-bin window, best window:
+  the tallest box that keeps one vertical position for 0.75 UI. The
+  expression it replaces minimised the per-bin heights, which let every
+  bin of the window place the box at a different height; on an eye that
+  alternates two placements it reads 0.30 V where 0.10 V is shared
+  (`sim/tests/test_eye_mask.py`). On this driver's grid the two
+  expressions agree at every point, because the differential eye is
+  symmetric about 0 V, so the cited value is unchanged. The superseded
+  `20261124-052138-d358846` and `20261124-052139-d358846` slices stay
+  committed, uncited.
 
 **Item 6 — the mismatch campaign as a sized, self-checked Monte Carlo.**
 `python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses the
