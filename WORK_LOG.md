@@ -15,6 +15,8 @@ selected.
 
 ### 2026-12-24
 
+- **PR #988**: chore: install ngspice in the harness job so gated suites run
+- **Issue #985** (closed): CI skips the ngspice-gated harness tests, so the row 6 measure regression test never runs
 - **PR #984**: feat(spec): add the power-sequencing contract and its PVT evidence
 - **Issue #893** (closed): Resolve powered-sink standby when the transmitter rail is grounded
 - **PR #983**: fix: grade the row 6 eye mask by the opening shared across its width
