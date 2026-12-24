@@ -493,6 +493,17 @@ width.
 
 ### 5. Row 7 is withdrawn
 
+**Not accepted: row 7 stays ratified and in force** (see "Status"). The
+text below is the proposal.
+
+**§4.5, "Cable Assembly Specifications"** (page 39 of the pinned copy,
+read 2026-12-24) is a requirement on the cable assembly. Driven by a
+waveform meeting Figure 4-6, the assembly must deliver one meeting the
+receiver's Figure 4-7 mask, and it must meet the skew figures of Table 4-8
+(0.25 `T_bit` intra-pair, 0.4 `T_pixel` inter-pair; the table is captioned
+informative). The clause states no impedance or return-loss figure and
+places no requirement on the transmitter's output.
+
 Chapter 4 has no transmitter impedance or return-loss requirement. Its only
 impedance table is Table 4-7, the receiver's, at TP3.
 
@@ -780,7 +791,8 @@ citation or on a scope argument and need no new measurement:
 - "What chapter 4 says" is the recorded reading of the standard for each
   quantity. DR-0013 §2's `AVCC` row cites Table 4-2 for 3.3 V ± 5 %, with
   ± 10 % marked as a local widening (§1).
-- Row 7 is withdrawn (§5). No measured pass is credited for it.
+- Row 7 is withdrawn (§5). No measured pass is credited for it. **This
+  item is excepted from the 2026-12-23 acceptance** ("Status").
 - Rows 1, 2, 4 and 9 are unchanged and keep their die-pad grades into the
   nominal 50 Ω load (§1). Row 4 stays a share of present row 3 until §4's
   row is adopted.
@@ -867,8 +879,8 @@ for row 13's decision and #894 for the re-recorded clamp grid.
 - On acceptance (§9), as follow-up work and not in this record:
   - DR-0013 gains a Status-line note pointing here, per its own "Status
     lines only" convention.
-  - `signoff/analog-spec.json` drops row 7 and adds rows 12 to 16 as
-    `ratified: false`; `signoff/manifest.json` and `signoff/signoff.json`
+  - `signoff/analog-spec.json` adds rows 12 to 16 as `ratified: false`,
+    and drops row 7 only once its exception is cleared ("Status"); `signoff/manifest.json` and `signoff/signoff.json`
     are regenerated with it. Rows 3, 5 and 6 are not re-pointed at that
     step, and rows 5 and 6 stay `ratified: false`.
 - As the operator adopts each §9 row, with its evidence, and not in this
@@ -910,3 +922,16 @@ for row 13's decision and #894 for the re-recorded clamp grid.
 ## Status
 
 **Proposed.**
+
+**Operator ruling, 2026-12-23** (`/fleet:decide` round `20261223-r49`,
+`r48-p02`, recorded on PR
+[#868](https://github.com/2AMLogic/gf180-tmds-tx/pull/868)): this record is
+accepted **except section 5**. Ratified row 7 is not withdrawn until the
+record names DVI 1.0 section 4.5 and its content. §5 now does so. That
+text is new since the ruling, so this record does not treat the exception
+as cleared: row 7 stays in force until the operator says otherwise.
+
+**Since drafting.** `main` now carries DR-0027 (Proposed), which writes down
+the #893 ruling on power sequencing, and #894's re-record of the clamp
+grid. The statements in §6, §8, §9 and "Consequences" about those two
+issues are as of drafting and are not revised here.

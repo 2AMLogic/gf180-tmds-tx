@@ -60,14 +60,14 @@
         ]
       },
       {
-        "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+        "file": "sim/cml-driver-eye-mask/envelopes/20261221-165706-62f5951.json",
         "content_hash": "sha256:e4f00199e8f623236d7f4f43e9b61b634e6554ed58efaa77e587fa2c359e7f01",
         "rows": [
           "6"
         ]
       },
       {
-        "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+        "file": "sim/cml-driver-eye-mask/envelopes/20261221-165707-62f5951.json",
         "content_hash": "sha256:da580b6b5f4199b7c0cb7284d103a00a70e80b1cd7abcfa618787ec1d8e03999",
         "rows": [
           "6"
@@ -155,11 +155,11 @@
     },
     "8": {
       "file": "signoff/characterization-envelope.json",
-      "content_hash": "sha256:002b9e9f9dafdeb0ed90bf55d342ed5e8dcbb5d5e4f7dfe2517e701d5c91eb0b"
+      "content_hash": "sha256:68e0d5c7902ffaf222ac6339db811e8a14d9d1d4d054d58e9724b0b7f79747ed"
     },
     "9.analog": {
       "file": "signoff/envelopes/item9-analog.json",
-      "content_hash": "sha256:0201d553b09d1872a626444a32181d1f4d4c4776f0db94731fd3ab02bec48cb9"
+      "content_hash": "sha256:d5fb0e3c3d100e056a636e8fc44052f58a9a41abd7f360f981adef3100c062df"
     },
     "9.digital": {
       "file": "signoff/envelopes/item9-digital.json",
@@ -229,7 +229,7 @@
       },
       {
         "id": "10",
-        "gap": "No graded bench check: the <= 2 pF pad-capacitance budget is a design-document computation (design/esd-capacitance-budget.md) over measured clamp C-V; the VDD-side pd2nw clamp C-V and the assembly's pad geometry are open under #222."
+        "gap": "The drawn pad (20 fingers per clamp leg) is graded and passes 2 pF at all 45 PVT points: sim/pad-cap-budget/envelopes/20261223-085436-b183dbc.json, worst total 181.8 fF. It is not cited for this row because its clamps are not HBM-sized. Open under #859: an HBM-sized pad in the signed-off assembly."
       },
       {
         "id": "11",

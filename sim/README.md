@@ -135,6 +135,13 @@ sim/
 > serializer's output phase, read at the final mux's pad), and nothing under
 > it is evidence of record. See its README.
 
+> **`sim/clamp-diode-charge-step/` is a diagnostic, not an experiment.** It
+> has no `tb.json` and no `records/` either: `diagnose.py` sweeps one
+> pad-clamp diode at DC and reports whether the engine's stored charge is
+> continuous in bias. On ngspice-47 it is not, which is why `cml-driver-eye`
+> aborts on the assembly DUT with its VDD-side clamps (issue #900). See its
+> README for the cause, the grid points it reaches and the remedy.
+
 > **What a per-corner log contains (issue #305).** From this point on the
 > harness emits `.options noinit`, so ngspice no longer prints its
 > operating-point node table ("Initial Transient Solution" -- one line per
@@ -381,10 +388,45 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   finger. For the `w=222u nf=111` clamp, ngspice looks up the bin at 2 µm.
   `set num_threads=1` runs the solver single-threaded. These settings apply
   with either staged or image models.
-- **No local fallback.** A submit failure, an unparseable report, a missing
-  or duplicate corner, or a missing measurement makes that point `error`/
-  `failed`, so the record's status is `error` and never `pass`. A grid that
-  is not accounted for exactly once is refused (`batch.assemble`).
+- **A capacity refusal is resubmitted, then stops the leg.** A submit that
+  `klt sim` ends with `error.code` `batch_no_capacity` or
+  `batch_concurrency_cap` launched nothing, so the point is submitted again:
+  up to 3 resubmits (`batch.CAPACITY_RESUBMITS`), each a fresh `klt sim` run
+  with its own 600 s capacity wait and its own job id. A resubmit that runs
+  makes the point `ok` like any other. Its log keeps every submit's
+  transcript, with a `=== resubmit N of 3 after capacity refusal [code] ===`
+  line before each resubmit, so the refused launches are stored with the
+  record. Worst case, a point the fleet keeps refusing adds 30 minutes
+  (3 × 600 s) to the 600 s its first submit waited. A point still refused
+  after that stops the leg: no further point is submitted, a point in flight
+  is not resubmitted again, and `run_corners.py` exits 2 with a message
+  naming the refusal code and how many points were and were not measured. It
+  writes no record, netlist snapshot or artifact manifest, and the
+  transcripts stay in the scratch directory the message names. Run the leg
+  again when the fleet has capacity; a stopped leg does not resume from the
+  points it measured.
+- **A reclaimed Spot job gets one resume attempt.** If the fleet's relaunch
+  grace expires and the point reports `batch_job_interrupted`, the harness
+  runs `klt sim --resume` with the same request and output directory. This
+  lets klt consult the receipt to collect a result or launch a replacement.
+  The harness resumes once because a later fleet relaunch of the old job
+  could incur a second charge. The log keeps both attempts. The record uses
+  the answering job's ID and measurements. A second interruption leaves one
+  error naming `batch_job_interrupted`, and the leg finishes its other points.
+  A poll timeout can mean the job is still running and gets no resume. Neither
+  does an interruption report whose corner names another process or
+  temperature, or leaves either out: the point ends on that submit as the
+  `identity mismatch` or `identity unverified` error described under
+  **Receipt identity** below, with that job's ID and log. The receipt lookup
+  is the single-job `--resume` contract klt documents in `docs/cli/sim.md`
+  as of `0.10.11.dev396+gade847473ac6`, the client that produced the #942
+  evidence. The harness does not check the client's version, so confirm that
+  contract on an older klt before relying on this rule.
+- **No local fallback.** Any other submit failure, an unparseable report, a
+  missing or duplicate corner, or a missing measurement makes that point
+  `error`/`failed` on its first submit, so the record's status is `error`
+  and never `pass`. A grid that is not accounted for exactly once is refused
+  (`batch.assemble`).
 - **Receipt identity.** A point takes its receipt's measurements only when
   the report corner's `process` and `temperature_c` name the corner and
   temperature the point requested. A corner that names another is an
@@ -400,8 +442,7 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   reported (not this host's). Otherwise the record format is unchanged, so
   `check_records.py` and `check_record_citations.py` apply as before.
 - **`--stage-models`** sets `options.stage_model_inputs: true` on every
-  request (per-point and Monte Carlo; `sim/cml-driver-mismatch/run_mc.py`
-  takes the same flag), so the submitter's `models.lib` and its full
+  per-point request, so the submitter's `models.lib` and its full
   `.include`/`.lib` closure ship with the job and the fleet executes this
   client's own models. By default the worker uses the fleet image's PDK. A
   batch record notes what the *worker* reported (`environment.models_staged`,
@@ -630,14 +671,19 @@ record's author, not the harness:
   `measurements/characterization.md`.
 - **Match the integration method.** The transient integration method is a
   solver setting, not part of the testbench, so `--dut` alone does not make
-  two runs like-for-like. A post-layout run that needs `--solver-method
-  gear` to converge must be compared against a schematic run taken with the
-  same flag: re-run the schematic side with it, and do not read a delta
-  against a trapezoidal baseline as a DUT effect. Both records state their
-  method in **Transient settings** (`method=<m>`); a pair whose records
-  disagree, or name it on one side only, carries an integration-method
-  confound and must be described that way. For a value marked
-  `(manifest options)`, verify that both included netlists preserve it.
+  two runs like-for-like. A post-layout run taken with `--solver-method`
+  must be compared against a schematic run taken with the same flag: re-run
+  the schematic side with it, and do not read a delta against a trapezoidal
+  baseline as a DUT effect. Both records state their method in **Transient
+  settings** (`method=<m>`); a pair whose records disagree, or name it on
+  one side only, carries an integration-method confound and must be
+  described that way. For a value marked `(manifest options)`, verify that
+  both included netlists preserve it. No run here needs the flag to
+  converge. The `cml-driver-eye` aborts on the clamped assembly DUT, which
+  the flag was added for (issue #796), come from an engine defect that gear
+  does not cure (`sim/clamp-diode-charge-step/README.md`, issue #900). Once
+  the engine is fixed, the matched pair for that DUT is two default-method
+  runs.
 
 The worked example is `sim/cml-driver-eye`'s record
 `20260815-072956-34e5253` (issue #34) against its schematic-level

@@ -25,7 +25,7 @@ As of this commit the grade is **18/22 T1 items met** (per-partition rows,
 
 | met | why (the record's own reason, where unmet) |
 | --- | --- |
-| #3 DRC clean — analog + digital | `klt drc` `status: clean`, layout hash pinned, on both partitions. The analog citation was re-signed off under the pin for issue #851: the cited report's deck is the pinned release's own (`09232d1d…`, `released: true`), 76 rules checked, and the grader re-hashes the stream (`input_verified: true`, where the superseded citation read `null` because its deck predated the pin) |
+| #3 DRC clean — analog + digital | `klt drc` `status: clean`, layout hash pinned, on both partitions. The analog citation was re-signed off under the pin for issue #851 (`../layout/README.md`, "The analog streams are signed off under one release"): the cited report's deck is the pinned release's own (`09232d1d…`, `released: true`), 76 rules checked, and the grader re-hashes the stream (`input_verified: true`). The digital citation reads `input_verified: null`: its klt 0.2.0 report names the layout as `gds/tmds_encoder.gds`, relative to `layout/`, which the grader cannot resolve from the repo root or the report's own directory, so it re-hashed nothing. The committed stream still matches the pin (`sha256sum layout/gds/tmds_encoder.gds`) |
 | #4 LVS clean — analog + digital | `klt lvs` `status: match` (regenerated 2026-09-21 under the pinned build; identical 0-error verdicts; the analog pair re-signed off 2026-12-22 for #851 with the same verdicts), layout-hash pinned, `input_verified: true` |
 | #8 characterization report — analog + digital | the hand-rolled `kind: "generic"` wrapper over `measurements/characterization.md`, its `content_hash` pinned in both the manifest and the envelope |
 | #11 power delivery — analog | **`met`** (issue #210, after #207's `unmet` / `supply_not_continuous`). `11.analog` = `layout/erc_reports/gf180_tmds_pad_ring_assembly.erc.json` + the item-4 LVS report, both pinned to the assembly GDS hash. The DVDD ring strap now carries a `VDD` label at two Nwell taps and is tied to real devices (a `diode_pd2nw_06v0` VDD-side clamp per output pad); the ERC report has zero findings, `VDD` and `VSS` each one island, and both `nwell_vdd_tap` and `substrate_vss_tap` checked (none skipped); the LVS reference carries `VDD` and the report pairs it in `net_correspondence`. `VDD` stayed declared throughout — it was neither omitted nor relabelled to turn the row green; the row moved because the geometry and the reference now carry the supply. Since issue #851 the four ERC reports are produced by the pinned build itself, each clamp row carries a distributed tap row landed on its strap (so `VDD` and `VSS` stay one island), and the pad-ring specs declare `common_native_substrate` so the 0.10.0 substrate-path `erc.supply_short` is evaluated (`substrate_continuity: checked`) rather than disclosed undecidable; see `../layout/README.md`, "T1 item 11 (analog)" |
@@ -35,11 +35,11 @@ As of this commit the grade is **18/22 T1 items met** (per-partition rows,
 | #9 testbenches — analog + digital | **`met`** via `klt signoff --attest 9` (`envelopes/item9-{analog,digital}.json`): every `sim/*/testbench` fragment (resp. `verification/*` bench and negative control) is present, the cold-start command exits 0, and the PDK (`gf180mcuD` @ open_pdks `c6d73a35…`) and tool versions are pinned. The analog cold start is `sim/run_corners.py --list` (manifests load); the PVT sweeps need the PDK and ngspice and are **not** re-run — their results are the append-only `sim/*/records/` |
 | #10 repo hygiene — analog + digital | **`met`** via `klt signoff --attest 10` (`envelopes/item10.json`, cited for both partitions): README, spec, LICENSE and CI workflow present; `lint.sh` (shellcheck + append-only required) and the two unit-test suites exit 0 |
 | #5 corner verification — digital | **`met`** (issue #228). `flow/tmds_encoder/klt_sta.json` is one `klt sta` response over the committed routed DEF + post-route SPEF at all five 3.3 V corners (`pdk.corners`), 720p60 clock (13.4680 ns), zero I/O delay: every corner `timing_status: "constrained"`, setup WNS from +0.281 ns (`ss_125C_3v00`) up, hold WNS from +0.403 ns (`ff_n40C_3v60`) up, `input_verified: true`. Regenerate with `flow/klt_sta_tmds_encoder.py` (its docstring states the one path normalisation applied). Three disclosed limits: (1) `klt sta` cannot express `set_propagated_clock`, `set_driving_cell` or `set_load`, so it does not reproduce `flow/sta_tmds_encoder.py`'s full SDC; the slowest-corner setup slack nonetheless lands within 2 ps of that flow's record (+0.2799 ns); (2) its `spef_annotation` reports `annotation_complete: false` (0 of 377 design nets matched by name) — read the numbers with that in mind; (3) under `klt` 0.8.0 and 0.10.0 alike the grader takes several citations for item 5 and requires both kinds, so the zero-delay functional run (`flow/tmds_encoder/klt_fv_zero_delay.json`, 3/3 pass, generated by `flow/klt_fv_tmds_encoder.py`) is now cited alongside the `sta` report (it records no input hash, so the manifest pins its file only). Tool gaps filed as klayout-tools#3741 (one citation) and #3742 (sta constraints / annotation) |
-| #7 post-layout — digital | **`met`** (issue #228). `flow/tmds_encoder/klt_fv_sdf.json` is one `klt functional-verification` response (`klt` 0.10.0) of the unmodified `verification/tmds_encoder/` bench against the routed gate-level netlist `flow/tmds_encoder/netlist/tmds_encoder.pnr.v` with the committed post-route SDF back-annotated through `options.sdf` (corner `typ`): 3/3 pass, `environment.sdf.annotated: true`. Regenerate with `flow/klt_fv_tmds_encoder.py --only sdf`. It reads the routed netlist, not `tmds_encoder.synth.v`, because the SDF's INTERCONNECT entries name the instances place-and-route inserted (CTS and hold buffers, fillers, taps); on the synthesized netlist `klt` 0.10.0 refuses before compiling with a named diagnostic (132 unresolvable endpoints across 27 instances), and the builds this repo tried before it aborted `vvp` (`NULL handle passed to vpi_scan`; klayout-tools#3740, #5002). Three disclosed limits: (1) the annotation is **partial** (`environment.sdf.partial: true`) — `klt` dropped, and counted under `environment.sdf.dropped`, 357 conditional IOPATH entries whose `COND` is an operator expression Icarus rejects (the state-dependent arcs of the `aoi*`/`oai*`/`xor3_1` cells; their state-dependent delay detail is not represented in the run), all 77 TIMINGCHECK sections (Icarus does not implement SDF timing checks), and 187 INTERCONNECT entries Icarus cannot bind that model no delay at any corner (26 on bit-selected top-level ports, 161 on internal bus nets); (2) the bench clock is 50 ns, a functional-equivalence convenience and not a timing claim (`flow/gate_level_sim_tmds_encoder.py`, "Test clock period") — timing closure is item 5's STA; (3) the grader does not re-verify this envelope's inputs (`input_verified: null`): it records the filtered vendor library under `flow/build/`, a gitignored build product, and the PDK `primitives.v` only as an external content hash. The repo's own `$sdf_annotate` run (`flow/gate_level_sim_tmds_encoder.py`) stays a separate, non-`klt` record |
+| #7 post-layout — digital | **`met`** (issue #228). `flow/tmds_encoder/klt_fv_sdf.json` is one `klt functional-verification` response (`klt` 0.10.0) of the unmodified `verification/tmds_encoder/` bench against the routed gate-level netlist `flow/tmds_encoder/netlist/tmds_encoder.pnr.v` with the committed post-route SDF back-annotated through `options.sdf` (corner `typ`): 3/3 pass, `environment.sdf.annotated: true`. Regenerate with `flow/klt_fv_tmds_encoder.py --only sdf`. It reads the routed netlist, not `tmds_encoder.synth.v`, because the SDF's INTERCONNECT entries name the instances place-and-route inserted (CTS and hold buffers, fillers, taps); on the synthesized netlist `klt` 0.10.0 refuses before compiling with a named diagnostic (132 unresolvable endpoints across 27 instances), and the builds this repo tried before it aborted `vvp` (`NULL handle passed to vpi_scan`; klayout-tools#3740, #5002). Three disclosed limits: (1) the annotation is **partial** (`environment.sdf.partial: true`) — `klt` dropped, and counted under `environment.sdf.dropped`, 357 conditional IOPATH entries whose `COND` is an operator expression Icarus rejects (the state-dependent arcs of the `aoi*`/`oai*`/`xor3_1` cells; their state-dependent delay detail is not represented in the run), all 77 TIMINGCHECK sections (Icarus does not implement SDF timing checks), and 187 INTERCONNECT entries Icarus cannot bind that model no delay at any corner (26 on bit-selected top-level ports, 161 on internal bus nets); (2) the bench clock is 50 ns, a functional-equivalence convenience and not a timing claim (`flow/gate_level_sim_tmds_encoder.py`, "Test clock period") — timing closure is item 5's STA; (3) the grader does not re-verify this envelope's inputs (`input_verified: null`): it records the filtered vendor library under `flow/build/`, a gitignored build product, and the PDK `primitives.v` only as an external content hash. This envelope is the only SDF-annotated result: the standalone `$sdf_annotate` driver `flow/gate_level_sim_tmds_encoder.py` used to carry never read the SDF and is retired (issue #863), so its committed records under `flow/tmds_encoder/records/` are not a second SDF result |
 | #6 statistical claims — digital | **`not_applicable`** (issue #296), not `met`: the digital partition has no statistical spec row. `klt` 0.8.0's recorded `not_applicable` form cites `signoff/digital-spec.json` (ratified rows from `spec/tmds-tx.md` §1, DR-0003, DR-0008/DR-0009 and DR-0016) and the statement `signoff/item6-digital-na.json` (one `{id, class, reason}` entry per row), both content-hash pinned in the manifest's `6.digital` entry. The grader's statistical scan passed without any row being reworded. Corner-bounded rows point at item 5.digital; functional rows at `verification/tmds_encoder`. Counted as `t1_not_applicable_count: 1`; `t1_met_count` unchanged |
-| #5 corner verification — analog | `unmet` / `partial_coverage` (issue #229), no longer `no_evidence`. Five `klt sim` envelopes are cited and every one grades `met` with `input_verified: true`; the grader derives their row coverage from the envelopes' own `spec_row` tags, so every DR-0013 row that is not a declared gap is covered: rows 1, 2, 4, 5, 8, 9 by `sim/cml-driver-eye/envelopes/20261221-172854-912c5fd.json` (90 corners) and again, with the real DR-0003 multiplexer driving the cell, by `sim/cml-driver-eye-realmux/envelopes/20261221-172854-912c5fd.json` (90 corners), row 6 by the two `sim/cml-driver-eye-mask/envelopes/20261124-0521{38,39}-d358846.json` rate slices (45 + 45), row 8 again by `sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json`. The item stays unmet because `spec_rows."5.analog"` declares the four gaps — row 3 (total jitter needs the PLL, DR-0017), row 7 (N/A by design, DR-0013), row 10 (pad capacitance, open under #222), row 11 (ESD, DR-0015) — and because rows 5 and 6 are Proposed (`ratified: false`). Row 5 is graded on the 10–90 % time between each edge's own measured levels (#827); the real-mux bench passes it at all 90 corners with 0.0026 UI to spare at the worst. See "T1 items 5 and 6 (analog)" below |
+| #5 corner verification — analog | `unmet` / `partial_coverage` (issue #229), no longer `no_evidence`. Five `klt sim` envelopes are cited and every one grades `met` with `input_verified: true`; the grader derives their row coverage from the envelopes' own `spec_row` tags, so every DR-0013 row that is not a declared gap is covered: rows 1, 2, 4, 5, 8, 9 by `sim/cml-driver-eye/envelopes/20261221-172854-912c5fd.json` (90 corners) and again, with the real DR-0003 multiplexer driving the cell, by `sim/cml-driver-eye-realmux/envelopes/20261221-172854-912c5fd.json` (90 corners), row 6 by the two `sim/cml-driver-eye-mask/envelopes/20261124-0521{38,39}-d358846.json` rate slices (45 + 45), row 8 again by `sim/tmds-final-mux-eye/envelopes/20261124-052135-d358846.json`. The item stays unmet because `spec_rows."5.analog"` declares the four gaps — row 3 (total jitter needs the PLL, DR-0017), row 7 (N/A by design, DR-0013), row 10 (pad capacitance: the drawn 20-finger pad passes 2 pF in `sim/pad-cap-budget/envelopes/20261223-085436-b183dbc.json`, which is not cited; an HBM-sized pad in the assembly is open under #859), row 11 (ESD, DR-0015) — and because rows 5 and 6 are Proposed (`ratified: false`). Row 5 is graded on the 10–90 % time between each edge's own measured levels (#827); the real-mux bench passes it at all 90 corners with 0.0026 UI to spare at the worst. See "T1 items 5 and 6 (analog)" below |
 | #6 statistical claims — analog | `unmet` / `partial_coverage` (#229). Five fresh per-corner `klt yield` reports in `sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/` are cited for rows 1, 2 and 9 and every one grades `met` with `input_verified: true` (n = 200, `sample_size` `sufficient`, negative control `detected`; fleet jobs `klt-sim-a16ce0b73ef3`, `klt-sim-8bc488956d76`, `klt-sim-5e47b27fa7cb`, `klt-sim-79807ee6d607`, `klt-sim-5dcda28316fd`). Row 9 now measures the sum of the two 50 Ω load currents, not the shared ground return the superseded, no-longer-cited `20261124-052148-d358846` reports read. The item stays unmet under the pinned 0.10.0 grader because of its derived-coverage rule for `klt yield` envelopes (klayout-tools#5490): a `spec_row`-tagged measurement whose status is `reported` — the token for a campaign that declares no `target_yield`, as here, because DR-0013 states none — does not cover a ratified row. The superseded reports would still grade `met` only because they carry no tags, so the manifest's word is all the grader has. A ratified yield target is a spec decision, not something this evidence supplies. See "T1 items 5 and 6 (analog)" below |
-| #7 post-layout — analog | `no_evidence`. No `klt pex` report exists yet: the post-layout eye records under `sim/` are Markdown evidence the grader does not read, and the `klt pex`-shaped requests `sim/pex/` prepares for the pad-ring assembly (#371) have not been run on both legs (#230). Nothing fabricated to fill the row |
+| #7 post-layout — analog | `no_evidence`. A `klt pex` report is committed — `layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json` — but it is extract-only (`status: "not_checked"` over zero corners) and the manifest does not cite it. What is missing is the schematic-versus-extracted comparison, open under #230: the post-layout eye records under `sim/` are Markdown evidence the grader does not read, and the `klt pex`-shaped requests `sim/pex/` prepares for the pad-ring assembly (#371) have not been run on both legs. The row names a gap; it does not say the Markdown evidence is unsound. Nothing fabricated to fill the row |
 
 ## Partition boundary (the `kind: "mixed-signal"` declaration)
 
@@ -96,7 +96,7 @@ to state which committed evidence covers which silicon.
 | `sim/<bench>/envelopes/<ID>.{body.spice,request.json,json}` | **Tool-produced** item-5 evidence (#229): the whole-grid `klt sim` request, its circuit body, and the report the batch fleet run wrote with `--report-out`. Append-only like `records/`; `sim/run_envelope.py verify` is the offline check. Never hand-edit |
 | `sim/cml-driver-mismatch/yield/<ID>/` | **Tool-produced** item-6 evidence (#229): per process corner the nominal and negative-control `klt sim` Monte Carlo reports, the `klt yield-samples` document derived from both, and the `klt yield` report (`yield_<corner>.json` is what the manifest cites). Never hand-edit |
 | `check_gap_issues.py` | Read-only `closes_with` liveness check (#383), below |
-| `../layout/erc-supply-spec.json`, `../layout/drc_reports/`, `../layout/lvs_reports/`, `../layout/erc_reports/` | The cited envelopes. Every manifest citation pins the envelope's own recorded input `content_hash`, and the grader re-hashes the artifact where the envelope names a path (`input_verified: true` on the regenerated LVS citations) |
+| `../layout/erc-supply-spec.json`, `../layout/drc_reports/`, `../layout/lvs_reports/`, `../layout/erc_reports/` | The cited envelopes. Every manifest citation pins the envelope's own recorded input `content_hash`, and the grader re-hashes the artifact where the envelope names a path it can resolve (`input_verified: true` on the regenerated LVS citations) |
 
 ## The pinned grading build
 
@@ -311,10 +311,13 @@ from its bench or stops passing.
 
 What the cited envelopes show (all on the batch fleet: ngspice-47, worker
 PDK `open_pdks f6eeac7d…`, one or two jobs per envelope; runner klt 0.9.0
-and client klt 0.9.3.dev4954 for the `20261124-*` envelopes, runner klt
+and client klt 0.9.3.dev4954 for the `20261124-*` envelope, runner klt
 0.10.0 and client klt 0.10.10.dev239 for the two `20261221-172854-912c5fd`
-ones — fleet jobs `klt-sim-681c88ef9eeb`, `klt-sim-160e8940ef9f` and
-`klt-sim-47d68f839bf6`, `klt-sim-4d3184e7f8de`):
+ones, runner klt 0.10.0 and client klt 0.10.11.dev938 and 0.10.11.dev996
+for the two eye-mask slices `20261221-165706-62f5951` (742.5 Mbps) and
+`20261221-165707-62f5951` (270 Mbps) — fleet jobs `klt-sim-681c88ef9eeb`,
+`klt-sim-160e8940ef9f`, `klt-sim-47d68f839bf6`, `klt-sim-4d3184e7f8de`,
+`klt-sim-fb573f68b92a` and `klt-sim-c3124d59c762`):
 
 | envelope | corners | worst row-tagged value | binding corner |
 | --- | --- | --- | --- |
@@ -399,7 +402,7 @@ this change does not touch differ from the superseded `20261124-052134-d358846`
 envelope in the fourth or fifth significant figure (largest: `vpp_c0`, by
 0.05 %; the deterministic-jitter figures, a difference of picosecond-scale
 crossing times, sit at a 10⁻⁶-UI noise floor, five orders of magnitude under
-their 0.15 UI bound). Three things a reader of these envelopes should know:
+their 0.15 UI bound). Four things a reader of these envelopes should know:
 
 - **`options.ngspice_init: ["set wnflag=1", "set num_threads=1"]` is
   load-bearing.** The driver's `w=128u nf=64` devices resolve a model bin
@@ -409,8 +412,13 @@ their 0.15 UI bound). Three things a reader of these envelopes should know:
   init (job `klt-sim-972e8242a4a0`) and passes with it
   (`klt-sim-fbb03bc8fb56`). That abort is what parked this issue from
   2026-10-27 to 2026-11-24 (klayout-tools#5593, #7590: the fleet-side fix
-  is the diagnostic; the remedy is the client's init line). The fleet's runner (klt 0.9.0)
-  does not report the init it applied, so each envelope carries a
+  is the diagnostic; the remedy is the client's init line). The fleet's
+  runner does not report the init it applied, under klt 0.9.0 (the
+  `20261124-*` envelopes) and under 0.10.0 (the two
+  `20261221-172854-912c5fd` ones) alike: the warning's
+  `simulator_application` is `"unverified"` in every one, and the 0.10.0
+  workers report only the init the request asked for
+  (`request_identity: "digest_reported"`). So each envelope carries a
   `batch_ngspice_init_unverified` warning; the paired probe above is the
   evidence that it took effect.
 - **The cited mask bench's 742.5 Mbps slice covers a 300 ns window.**
@@ -444,17 +452,30 @@ their 0.15 UI bound). Three things a reader of these envelopes should know:
   and tail-current rows, where it agrees with the ideal-source bench's
   diagnostic-free value at the same corner (3.0408 V against 3.0405 V;
   10.305 mA against 10.327 mA).
+- **The eye-mask margin is the opening shared across the window (#841).**
+  `eyemask_margin_<load>` is the lowest `one_min_<load>_<bin>` less the
+  highest `zero_max_<load>_<bin>` over each six-bin window, best window:
+  the tallest box that keeps one vertical position for 0.75 UI. The
+  expression it replaces minimised the per-bin heights, which let every
+  bin of the window place the box at a different height; on an eye that
+  alternates two placements it reads 0.30 V where 0.10 V is shared
+  (`sim/tests/test_eye_mask.py`). On this driver's grid the two
+  expressions agree at every point, because the differential eye is
+  symmetric about 0 V, so the cited value is unchanged. The superseded
+  `20261124-052138-d358846` and `20261124-052139-d358846` slices stay
+  committed, uncited.
 
 **Item 6 — the mismatch campaign as a sized, self-checked Monte Carlo.**
-`python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses
-`run_mc.py`'s deck (same DUT, fragment, `sw_stat_mismatch` switch and
-sample seeds; the mismatch-off reference reproduces record
+`python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses the
+deck of the Markdown mismatch records (same DUT, fragment,
+`sw_stat_mismatch` switch and sample seeds; the mismatch-off reference
+reproduces record
 `20261118-172641-0900d2d`'s tt point exactly: swing 0.470169 V, vcm
 3.064914 V) as one 200-sample `klt sim` Monte Carlo request per process
 corner, plus a 200-sample **negative-control campaign** per corner — the
-same seeded defect `run_mc.py` uses (`par_tail_val=1e-4`, an artificially
-tiny Pelgrom area term on the tail mirror through gf180mcu's own unmodified
-mismatch mechanism), drawn from an independent seed offset — plus one
+seeded defect those records' control point used (`par_tail_val=1e-4`, an
+artificially tiny Pelgrom area term on the tail mirror through gf180mcu's
+own unmodified mismatch mechanism), drawn from an independent seed offset — plus one
 five-corner mismatch-off reference. `derive` then runs `klt yield-samples`
 and `klt yield` per corner and refuses any report that would not grade.
 
@@ -489,8 +510,8 @@ Each nominal draw is 200/200 inside its limits (Clopper-Pearson lower bound
 call is `sf` `vcm_dc`, control [89.8 %, 96.9 %]. The campaign is per corner,
 not pooled, so item 6's claim is combined with the deterministic corner
 matrix of item 5 rather than instead of it; temperature and supply are held
-at nominal for the reason `run_mc.py`'s records state (the full PVT × rate
-matrix is `cml-driver-eye`'s deterministic evidence). Disclosed limits: no
+at nominal for the reason the Markdown mismatch records state (the full
+PVT × rate matrix is `cml-driver-eye`'s deterministic evidence). Disclosed limits: no
 `target_yield` is declared, because the ratified spec states none — so the
 reports read `reported`, and nothing in them could fail on yield. That is
 also why the item stays `partial_coverage` under the pinned 0.10.0 grader:
@@ -505,66 +526,41 @@ nothing about the pad ring. `sim/tests/test_run_yield.py` fails the build
 when a cited report stops grading, its pinned samples document moves, or
 the campaign no longer regenerates from its driver.
 
-## Why some genuinely-passed work grades unmet
+**What a `klt yield` report does not carry.** `run_yield.py` is this
+campaign's only driver. `run_mc.py`, which wrote records
+`20260815-044555-9e8a33a` and `20261118-172641-0900d2d`, is retired (#865),
+so no new Markdown mismatch record is minted. To re-run one, check out the
+commit that added it (`7ca6af3d` and `011a9364`), not the commit it names:
+both ran from a dirty tree, and `9e8a33a` predates the driver. Against
+those records, a `klt yield` report states its limits, the observed
+`distribution.min` / `max`, the first seed and the draw count, and leaves
+out the rest:
 
-The grader only recognizes `klt`-native JSON envelopes. Through #229 the
-analog corner and Monte Carlo evidence also exists in that form (above),
-derived from the same benches as the `sim/*/records/*.md` records, which
-stay the append-only evidence trail `sim/README.md` defines and remain
-uncited by the manifest. What still reads `no_evidence` is item 7 (analog
-and digital): the post-layout evidence is Markdown or a `klt` report of the
-wrong kind. That is a gap being named, not a verdict that the evidence is
-unsound — the record says "no `klt` envelope backs this item", which is
-true. Closing those rows in *this* artifact means producing the missing
-envelope kinds (a `klt pex` run for item 7), separately scoped work in the
-tracker, not a manifest edit.
+- **A verdict on the observed extremes.** Its `status` is `reported`, not a
+  pass or fail over min/max. The grade is the source `klt sim` report's
+  (`mc_<corner>.json`: `status`, `passed` / `failed`, each measurement's
+  `worst_case`), and `derive` and `sim/tests/test_run_yield.py` re-apply it
+  to `distribution.min` / `max`.
+- **Engine and model-staging provenance.** No ngspice version or build and
+  no `models_staged`. Both are in the source `klt sim` reports
+  (`environment.engine_version`, `engine_build`,
+  `environment.remote.worker_environment.pdk.models_staged`), with the fleet
+  job id (`environment.remote.job_id`), the body, DUT and fragment digests
+  (`environment.netlist_closure`) and the PDK version (`provenance.pdk`).
+  The samples document pins each source report by content hash.
+- **Commit, author and time.** The campaign id carries the short commit at
+  `write` time and the source reports carry the fleet's timestamps; no
+  branch, dirty flag or author is recorded anywhere.
+- **Raw per-sample logs.** The requests set `keep_artifacts: false`, so
+  there is no artifact-store manifest, and no `netlist-snapshots/` copy of
+  the fragment.
+
+The mismatch-off reference (`nominal.json`) is committed, but no `klt yield`
+report derives from it. A yield report's `stddev` is the sample standard
+deviation; the records state the population one.
 
 ## Provenance notes for the reader
 
-- **DRC citations show `input_verified: null`.** The committed `klt drc`
-  envelopes were produced by klt 0.2.0/0.3.0-era builds, which recorded the
-  layout `content_hash` in `provenance.input` without a resolvable file
-  path — the grader re-hashes only what an envelope names, so it reports
-  "nothing was re-hashed" (`null`) rather than fabricating verification.
-  The pinned layout hashes were verified against the committed GDS files at
-  manifest-commit time and match (see the manifest pins; re-checkable with
-  `sha256sum layout/gds/*.gds`).
-- **LVS envelopes cited here were regenerated 2026-09-21** under the pinned
-  build, because the previously committed envelopes (klt 0.3.0) recorded
-  their input hash in `environment.layout_sha256` rather than
-  `provenance.input`, which post-#1969 builds (and this manifest's pinned
-  citations) require — a pinned citation against the old shape renders
-  `unverifiable_provenance` no matter how sound the report is. The
-  regeneration reproduced the committed verdicts exactly (`match`, 0 errors,
-  the pad ring's same 2 warning-only topology findings; the encoder side
-  0 findings). Envelope delta vs the committed pair is additive only:
-  `provenance.input`, `power_connectivity` (`unchecked`, plain-element
-  reference — "does not apply" per the grader's own note), `body_verification`,
-  `supply_nets` echo. Deck `content_hash` moved
-  `79e71a1e…` → `95c2eb91…` and the resolved KLayout engine reported
-  `0.30.12` (the pinned build was tested against `0.30.10` — "verdict
-  itself is unaffected" per the tool's own warning); both are tool-side
-  churn, recorded here rather than left for the next reader to rediscover.
-  The `_shorted`/`_negctl` negative-control reports are untouched and
-  still guard the same verdicts via `layout/scripts/check_lvs_signoff.py`.
-- **The four analog citations were re-pinned 2026-12-22 for issue #851** to
-  `sha256:375d3fe2…d9fc7`, the assembly regenerated with its driver core
-  and the final mux under the pinned build itself. Until then `3.analog`
-  graded `met` on a `clean` the pin does not reproduce: the cited report's
-  deck was a 0.6.0-era `95c2eb91…` (40 rules), and `klt drc --check` under
-  the pin reports that deck hash **DRIFTED** and 74 violations on the same
-  stream (`../layout/drc-deck-drift-assembly.md`). The grader never re-ran
-  the deck, so the row was a true record of the deck it named and nothing
-  more. Now the cited DRC, LVS and ERC reports carry the pin's own deck
-  (`09232d1d…`, `released: true`), every one passes `klt <cmd> --check`
-  under the pin, and the regraded record is 18 of 22 `met` with the same
-  three analog rows unmet as before. The analog citations also read
-  `input_verified: true` throughout. The pinned build resolves KLayout
-  `0.30.14` against the `0.30.13` it was tested with, so those reports
-  carry `klayout_version_mismatch: true`; the two engines give identical
-  marker sets. The superseded streams remain reproducible from the
-  generator pins recorded in `../layout/README.md`, "Reproducing a
-  superseded stream".
 - **The item-5 `klt sim` envelopes and item-6 Monte Carlo reports carry one
   submitting-host path each.** `environment.client_ngspice_binary` is the
   client's own ngspice path, an absolute path under the dispatch host's
@@ -572,14 +568,14 @@ tracker, not a manifest edit.
   suppress it (klayout-tools#7381, open). Nothing else in them names a
   host: netlists and includes are repo-relative, the PDK is identified by
   its stamp (`open_pdks f6eeac7d…`, the same revision this repo's records
-  cite), and artifacts were not kept, so no scratch path appears. They
-  were produced by a 0.9-line `klt` (the batch runner is 0.9.0) and are
-  graded by the 0.8.0 pin — the grader validates shape, not producer
-  version, and every citation reads `input_verified: true`.
+  cite), and artifacts were not kept, so no scratch path appears. Their
+  producer builds differ from run to run and from the grading pin:
+  "Regenerating the record" above distinguishes the older item-5 runs, the
+  newer runs and the pin that grades them all. The grader validates shape,
+  not producer version, and every citation reads `input_verified: true`.
 - **Two warnings inside those envelopes are expected.** Each item-5
   envelope carries a `timeout_preflight_warning` (the 60 s per-corner
-  budget "looks implausible" against a 50 timepoints/s floor) and a
-  `batch_ngspice_init_unverified` diagnostic; the measured per-corner
-  `runtime_s` in the same report is 0.07–2.4 s, and the init's effect is
-  established by the paired probe described under "T1 items 5 and 6
-  (analog)" rather than by the runner's receipt, which does not report it.
+  budget "looks implausible" against a 50 timepoints/s floor), although
+  every corner's `runtime_s` in the same report is well inside that budget.
+  Each also carries a `batch_ngspice_init_unverified` diagnostic, explained
+  under "T1 items 5 and 6 (analog)" above.

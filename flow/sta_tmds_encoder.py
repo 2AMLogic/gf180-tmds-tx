@@ -73,7 +73,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id/_git/working_tree_dirty)
+import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_version)
 
 TOP = "tmds_encoder"
@@ -812,13 +812,18 @@ def render_record(
    name a different drive strength than the committed netlist** (issue #115).
    Every such resize is enumerated by name above, and this driver re-checks
    that the logic *function* is identical for each; a function change, a
-   missing instance, or an unexplained component still fails the run. The
-   gate-level re-simulation (`flow/gate_level_sim_tmds_encoder.py`) simulates
-   the committed netlist's cell types with this layout's extracted SDF
-   annotated onto it -- the same additive approximation that flow already
-   makes for CTS/hold-repair-inserted buffers, and a smaller one, since a
-   drive-strength variant has identical pins, identical function, and
-   identical `specify` paths.
+   missing instance, or an unexplained component still fails the run. That
+   comparison of the synthesized netlist against the routed DEF is this
+   driver's own. The post-layout functional run
+   (`flow/klt_fv_tmds_encoder.py --only sdf`, the graded item 7 digital
+   evidence) is a separate check that does not read the synthesized netlist:
+   it simulates the routed netlist
+   (`flow/tmds_encoder/netlist/{TOP}.pnr.v`, which
+   `flow/gen_pnr_netlist.py` writes from the routed DEF), so the resized
+   cells and the CTS/hold-repair insertions are simulated as routed. Its
+   SDF annotation and the limits on it are disclosed in `signoff/README.md`.
+   This driver does not run it, and this record makes no claim about its
+   result.
 
 - **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
 - **Links**:

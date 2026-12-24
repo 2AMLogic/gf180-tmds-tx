@@ -24,8 +24,8 @@ setup-repair resized gates -- so the comparison reported 18 topology
 mismatches that were not defects, and could not have reported anything else.
 Grading the layout against the netlist it was actually built from is what
 LVS is for; whether P&R preserved *synthesis* is a separate question, which
-`flow/gate_level_sim_tmds_encoder.py`'s SDF-back-annotated re-simulation and
-`flow/sta_tmds_encoder.py`'s `assert_def_matches_netlist` answer.
+`flow/klt_fv_tmds_encoder.py`'s SDF run of the RTL bench on the routed
+netlist and `flow/sta_tmds_encoder.py`'s `assert_def_matches_netlist` answer.
 
 Both input formats are still accepted -- the synthesized netlist remains
 translatable (without `--from-pnr`) for anyone who wants that comparison
