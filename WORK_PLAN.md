@@ -7,14 +7,13 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-24T09:49:12Z (snapshot; compare against live labels)_
+_Generated: 2026-12-24T12:31:49Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
 - **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target *(held: champion merge-risk hold)*
-- **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope *(held)*
 - **#938**: docs: correct SDF re-simulation claims in spec and report *(held)*
 - **#951**: docs: state T1 item 7 per partition in README and re-attest item 10 *(held)*
@@ -34,7 +33,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10
 - **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
-- **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(held)*
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
 
@@ -56,7 +54,6 @@ Issues currently being built (`loom:building`).
 
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10
 - **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
-- **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
 - **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/
@@ -75,7 +72,6 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest — closes #306 *(held)*
 - **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target — closes #831 *(held: champion merge-risk hold)*
-- **#868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6 — closes #843 *(held: champion ratification hold)*
 - **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope — closes #858 *(held)*
 - **#938**: docs: correct SDF re-simulation claims in spec and report — closes #930 *(held)*
 - **#951**: docs: state T1 item 7 per partition in README and re-attest item 10 — closes #943 *(held)*
@@ -123,14 +119,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 6 |
+| Operator merge-risk holds | 5 |
 | Very important | 2 |
-| Important | 7 |
+| Important | 6 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 7 |
-| Held, no other bucket | 4 |
+| In Progress (`loom:building`) | 6 |
+| Held, no other bucket | 3 |
 | PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 6 |
+| Approved PRs awaiting merge | 5 |
 | Curated | 10 |
 | Architect / Hermit proposals | 17 |
 | Active epics | 0 |
