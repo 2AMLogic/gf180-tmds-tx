@@ -23,8 +23,10 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   distribution network, placement, and routing via OpenROAD, then an
   in-process (never a `klayout` subprocess) DEF->GDS merge via the
   `klayout` PyPI package. Writes the routed DEF, the merged block-level GDS
-  (`layout/gds/tmds_encoder.gds`), and its own evidence record. See the
-  module's own docstring for the full recipe -- including two real,
+  (`layout/gds/tmds_encoder.gds`), and its own evidence record. The recipe
+  is that module's `build_tcl`, saved with each run as
+  `tmds_encoder/reports/<record-id>.pnr.tcl`. See the module's own docstring
+  for the reason behind each decision -- including two real,
   found-and-fixed upstream DEF->GDS-merge defects (a DBU mismatch that
   silently dropped via-cut geometry, and a related standard-cell-library
   merge scale corruption) -- and `layout/README.md`'s `tmds_encoder`
@@ -61,9 +63,12 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
 - `klt_fv_tmds_encoder.py` -- produces the graded item 7 digital evidence
   by running the unmodified encoder cocotb bench against the routed netlist
   with post-route SDF.
-- `gate_level_sim_tmds_encoder.py` -- runs the same bench against the
-  synthesized netlist to reproduce the historical Markdown flow record
-  without `klt` (issue #85). Its docstring explains the Icarus workarounds.
+- `gate_level_sim_tmds_encoder.py` -- the filtered vendor cell-library
+  models and shared inputs (`SDF_PATH`, `CLOCK_PERIOD_NS`) that
+  `klt_fv_tmds_encoder.py`'s SDF run reads. A library only, with no command
+  line: its standalone SDF driver, which never applied the SDF, is retired
+  (issue #863). Its docstring explains the Icarus limitation it works
+  around.
 - `tmds_encoder/` -- this module's synthesis, place-and-route, and
   post-layout-verification outputs:
   ```
@@ -132,9 +137,12 @@ python3 flow/pnr_tmds_encoder.py
 ```
 
 Takes the netlist `synth_tmds_encoder.py` already wrote, as-is (never
-re-synthesizes it). See the module's own docstring for the full recipe,
-and `layout/README.md`'s `tmds_encoder` section for how to regenerate the
-DRC/LVS reports against the GDS this writes.
+re-synthesizes it). The recipe is the module's `build_tcl`, saved with each
+run as `tmds_encoder/reports/<record-id>.pnr.tcl`; the module's own
+docstring (also its `--help`) gives the inputs, outputs and flags and the
+reason behind each decision. See `layout/README.md`'s `tmds_encoder`
+section for how to regenerate the DRC/LVS reports against the GDS this
+writes.
 
 Back-annotated SDF extraction (requires OpenROAD on `PATH`, same
 `openroad/orfs` Docker image as P&R; requires the routed DEF
@@ -170,16 +178,11 @@ This runs the encoder bench on `flow/tmds_encoder/netlist/tmds_encoder.pnr.v`
 with the committed post-route SDF. The signoff grader reads the resulting
 [`flow/tmds_encoder/klt_fv_sdf.json`](tmds_encoder/klt_fv_sdf.json) envelope.
 
-**Historical synthesized-netlist run.** To regenerate the Markdown flow
-record without `klt`, run the standalone driver from the repository root
-with the same PDK, Icarus Verilog and cocotb.
-
-```bash
-python3 flow/gate_level_sim_tmds_encoder.py
-```
-
-This applies the post-route SDF to `tmds_encoder.synth.v` and writes a new
-Markdown record under [`flow/tmds_encoder/records/`](tmds_encoder/records/).
+This is the one SDF simulation path. The standalone driver in
+`flow/gate_level_sim_tmds_encoder.py` never applied the SDF and is retired
+(issue #863); the module now only supplies the filtered vendor library this
+run reads, and its committed records and logs under `tmds_encoder/` are
+kept unchanged.
 
 ## Evidence record format
 
@@ -216,8 +219,8 @@ the authoritative convention for `flow/`'s own evidence records, mirroring
 | `klayout` PyPI package | `0.30.10` (`klayout.db`, `pnr_tmds_encoder.py`'s GDS merge step only) | `pip install klayout` -- not preinstalled in the `openroad/orfs` image |
 | OpenSTA (bundled in the `openroad` binary above) | `26Q3-1278-g4421880472` for `sdf_tmds_encoder.py`'s SDF/SPEF extraction; `26Q3-1080-gab6fd26351` for `sta_tmds_encoder.py`'s timing analysis (the `openroad/orfs:latest` tag moved between the two runs -- each record cites the build it actually used, which is why the pin mechanism is the record, not this table) | recorded per-record in `tmds_encoder/records/<record-id>.md`; no separate install |
 | `klt` | 0.10.0 for item 7 digital | [Signoff toolchain setup](../signoff/README.md#regenerating-the-record) |
-| Icarus Verilog | 13.0 for both SDF simulations | same pin as `verification/README.md`'s "Pinned toolchain" |
-| cocotb | 2.0.1 for both SDF simulations | same pin as `verification/requirements.txt` |
+| Icarus Verilog | 13.0 for the SDF simulation | same pin as `verification/README.md`'s "Pinned toolchain" |
+| cocotb | 2.0.1 for the SDF simulation | same pin as `verification/requirements.txt` |
 | gf180mcu PDK | `gf180mcuD` (DR-0010, issue #9), open_pdks `c6d73a35f524070e85faff4a6a9eef49553ebc2b` | `sim/pdk.json` (shared pin with the analog side) |
 | Python | 3.11+ | stdlib only -- no venv, no requirements.txt (same rule `sim/harness/README.md` states for the analog harness) |
 
@@ -247,7 +250,7 @@ PR. CI does run a PDK-free Yosys *elaboration* smoke check against
 smoke check". This driver is intended to be run, and its evidence record
 committed, by whoever (human or agent) has the PDK installed, the same
 workflow `sim/`'s corner runner already follows. SDF extraction, STA and
-both SDF simulations also run outside CI because they need the PDK.
+the SDF simulation also run outside CI because they need the PDK.
 The signoff CI job re-grades the committed item 7 digital envelope.
 
 ## Synthesized/custom boundary and what this flow does not answer yet

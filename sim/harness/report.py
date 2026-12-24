@@ -401,8 +401,8 @@ def runtime_metadata() -> dict:
     """The host-probed half of a record's ``environment``.
 
     Which harness, Python, platform, host and user produced a run. Sampled
-    where the run happens: the corner CLI and the Monte Carlo driver call
-    :func:`environment`, and the Spot ``run`` command writes it into
+    where the run happens: the corner CLI calls :func:`environment`, and
+    the Spot ``run`` command writes it into
     ``results.json`` for ``record`` to read back on the submitting worker,
     which never probes its own host for a run that happened elsewhere.
     """

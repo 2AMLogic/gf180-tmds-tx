@@ -410,6 +410,17 @@ def run(args: argparse.Namespace) -> int:
     except NgspiceMissing as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
+    except batch_mod.CapacityRefused as exc:
+        # The fleet was still refusing a point after its resubmits, so the
+        # leg stopped with points that never ran (issue #899). Nothing is
+        # recorded from it; the refused launches' transcripts stay in scratch.
+        print(
+            f"error: {exc}\nnothing recorded: no record, netlist snapshot or artifact "
+            "manifest was written. Submit the leg again when the fleet has capacity; "
+            f"the per-point klt transcripts are in {workdir if log_dir is None else log_dir}",
+            file=sys.stderr,
+        )
+        return EXIT_SIM_ERROR
     except batch_mod.BatchError as exc:
         # Never fall back to a local run: report and stop.
         print(f"error: {exc}", file=sys.stderr)

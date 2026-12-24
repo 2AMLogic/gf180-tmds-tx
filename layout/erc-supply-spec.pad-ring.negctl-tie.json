@@ -114,5 +114,6 @@
       "connect_to": "Metal1",
       "net": "VDD"
     }
-  ]
+  ],
+  "common_native_substrate": true
 }

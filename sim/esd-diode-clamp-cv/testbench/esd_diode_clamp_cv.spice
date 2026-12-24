@@ -112,13 +112,8 @@
 *                             0.33 V forward at the 2.97 V corner, 0 V at
 *                             3.30 V, 0.33 V reverse at 3.63 V
 *
-* -- Record: ../records/20261221-071332-d655221.md (issue #222) measured
-*    the two base-geometry pd2nw branches. cap_pd2nw_base_padopv = 64.759
-*    fF at the binding corner ss_125c_2.97v, and Sec.10.5a carries the
-*    measured value rather than a bound. Coverage is 25 of 45 PVT points,
-*    overall status ERROR (fleet provisioning faults, issue #800). The
-*    f-branches and the padnom bias (issue #850) are measured by the
-*    complete-grid record design/esd-capacitance-budget.md Sec.10.5b cites.
+* -- For measured clamp capacitance and PVT coverage, see the DR-0005
+*    section of measurements/characterization.md and the records it cites.
 *
 
 * -- "base" (20 x 2.0/1.0um fingers, A=40um^2 P=120um total) --

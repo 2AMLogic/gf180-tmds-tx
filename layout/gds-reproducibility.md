@@ -1,5 +1,14 @@
 # GDS reproducibility: can the committed layout streams be regenerated?
 
+> **Resolved (issue #851, 2026-12-22).** Both stages this record recommends
+> landed: the generator pins of §4.3 are recorded for every superseded
+> stream in `layout/README.md` → "Reproducing a superseded stream", and the
+> CML, final-mux and assembly pairs were regenerated and re-signed off under
+> the pinned release `klayout-tools==0.10.0` ("The analog streams are signed
+> off under one release"). The committed streams this record compared against
+> (`6edcd0c3…`, `070f60f3…`, `8291810613…`, `4221266f2…`) are superseded; the
+> findings below are left as written.
+
 Investigation record for issue #720, run 2026-12-16 on `host-fc133512`.
 Nothing under `layout/gds/`, `layout/drc_reports/`, `layout/lvs_reports/` or
 `signoff/` was modified: every regeneration below was written to a temporary

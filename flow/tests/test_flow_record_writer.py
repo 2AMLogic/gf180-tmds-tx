@@ -3,11 +3,10 @@
 
 Stdlib ``unittest``, no PDK, no ``yosys`` -- run by
 ``python3 -m unittest discover -s flow/tests`` locally and by CI's PDK-free
-``test`` job. ``write_flow_record`` is the shared evidence-record tail of all
-five flow drivers (synthesis, P&R, SDF extraction, STA and gate-level
-simulation), so it is exercised directly against a temporary records
-directory with git stubbed; ``main()`` and every tool-touching helper are
-never called.
+``test`` job. ``write_flow_record`` is the shared evidence-record tail of the
+four flow drivers that mint records (synthesis, P&R, SDF extraction and STA),
+so it is exercised directly against a temporary records directory with git
+stubbed; ``main()`` and every tool-touching helper are never called.
 
 The load-bearing regression is the same-ID race. The writer used to look the
 record up and then call ``Path.write_text``: two writers that both passed the

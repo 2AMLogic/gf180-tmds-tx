@@ -16,6 +16,9 @@ The help must stay a short command reference (inputs, outputs, flag), keep
 the boundary assumptions the generated SDC sends readers to (``build_sdc``
 says "See the driver's docstring"), and the help, the record template and
 the flow guide must all scope the reported Fmax to the encoder.
+
+The record template's limitation 5 must also describe the SDF run that
+exists, not the retired standalone driver (issue #923).
 """
 
 from __future__ import annotations
@@ -193,6 +196,37 @@ class FmaxScopeTest(unittest.TestCase):
         bullet = text[start : text.index("The history is preserved", start)]
         self.assertRegex(bullet, SCOPE)
         self.assertIn("only a measurement of the encoder against it", bullet)
+
+
+class PostLayoutRunReferenceTest(unittest.TestCase):
+    """Limitation 5 describes the SDF run that exists (issue #923).
+
+    The standalone driver ``flow/gate_level_sim_tmds_encoder.py`` used to carry
+    is retired (issue #863). Every minted record repeats this template into
+    append-only evidence, so a claim about that driver here cannot be corrected
+    after the fact.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.record = prose(render())
+        start = cls.record.index("5. repair_timing -setup upsizes")
+        cls.limitation = cls.record[start : cls.record.index("- Reproducibility", start)]
+
+    def test_record_makes_no_claim_about_the_retired_driver(self):
+        self.assertNotIn("gate_level_sim_tmds_encoder", self.record)
+        self.assertNotIn("simulates the committed netlist's cell types", self.record)
+
+    def test_limitation_names_the_routed_netlist_run(self):
+        self.assertIn("flow/klt_fv_tmds_encoder.py --only sdf", self.limitation)
+        self.assertIn(f"flow/tmds_encoder/netlist/{sta.TOP}.pnr.v", self.limitation)
+
+    def test_limitation_keeps_the_two_checks_apart(self):
+        # This driver's own check is synthesized netlist against routed DEF;
+        # the functional run reads the routed netlist, and is not run here.
+        self.assertRegex(self.limitation, r"synthesized netlist against the routed DEF.*?this driver's own")
+        self.assertRegex(self.limitation, r"does not read the synthesized netlist")
+        self.assertRegex(self.limitation, r"This driver does not run it")
 
 
 if __name__ == "__main__":

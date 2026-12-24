@@ -114,5 +114,6 @@
       "connect_to": "Metal1",
       "net": "OUTP"
     }
-  ]
+  ],
+  "common_native_substrate": true
 }

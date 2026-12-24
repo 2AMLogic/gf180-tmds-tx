@@ -44,9 +44,9 @@ class CheckTests(unittest.TestCase):
         findings, unavailable = cgi.check(load_spec(), fetch)
         self.assertEqual(findings, [])
         self.assertIsNone(unavailable)
-        # Row 10's 222 is the only non-null closer on the committed map;
+        # Row 10's 859 is the only non-null closer on the committed map;
         # the explicit-null rows (3, 11) must not produce requests.
-        self.assertEqual(calls, [222])
+        self.assertEqual(calls, [859])
 
     def test_explicit_null_makes_no_request(self):
         spec = {
