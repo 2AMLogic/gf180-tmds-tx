@@ -13,6 +13,11 @@ selected.
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #983**: fix: grade the row 6 eye mask by the opening shared across its width
+- **Issue #841** (closed): Grade the row 6 eye mask using the voltage opening shared across its full width
+
 ### 2026-12-23
 
 - **PR #907**: feat(signoff): freshness-check the schematic DUT fragments
