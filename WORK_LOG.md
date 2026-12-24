@@ -15,6 +15,7 @@ selected.
 
 ### 2026-12-23
 
+- **PR #907**: feat(signoff): freshness-check the schematic DUT fragments
 - **PR #978**: docs: explain each T1 grade once in signoff/README.md
 - **PR #975**: fix(signoff): list the duty-eye bench in the item 9 inventory
 - **PR #973**: docs: point roadmap row 10 at the HBM-sized pad and refresh holds

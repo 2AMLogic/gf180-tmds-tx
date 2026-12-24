@@ -7,7 +7,7 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-23T23:04:54Z (snapshot; compare against live labels)_
+_Generated: 2026-12-24T01:48:49Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -36,15 +36,15 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
 - **#841**: Grade the row 6 eye mask using the voltage opening shared across its full width
 - **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
-- **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT
+- **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(held)*
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
-- **#893**: Resolve powered-sink standby when the transmitter rail is grounded *(held)*
+- **#893**: Resolve powered-sink standby when the transmitter rail is grounded
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#841**: Grade the row 6 eye mask using the voltage opening shared across its full width
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -58,8 +58,8 @@ Issues currently being built (`loom:building`).
 
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10
 - **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
+- **#841**: Grade the row 6 eye mask using the voltage opening shared across its full width
 - **#843**: Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
-- **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
 - **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/
@@ -71,7 +71,6 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#862**: docs: complete README layout tree and re-attest item 10 envelope *(held)*
 - **#895**: feat(layout): add 444 um two-leg clamp candidate and sizing DRs *(held)*
-- **#907**: feat(signoff): freshness-check the schematic DUT fragments
 
 ## Approved (Awaiting Merge)
 
@@ -93,9 +92,10 @@ Issues carrying `loom:curated`.
 - **#313**: docs: complete the README repo-layout tree and re-attest item 10 *(curated)*
 - **#825**: Close DR-0017's open duty-cycle jitter term: no bench measures it, and the row-4 DJ checks are blind to clock duty *(curated)* *(held)*
 - **#841**: Grade the row 6 eye mask using the voltage opening shared across its full width *(curated)*
-- **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(curated)*
+- **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(curated)* *(held)*
 - **#858**: spec/tmds-tx.md's decision-record index omits DR-0019 *(curated)*
 - **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget *(curated)*
+- **#893**: Resolve powered-sink standby when the transmitter rail is grounded *(curated)*
 - **#900**: cml-driver-eye: method=gear aborts on the post-#210 assembly DUT; the #796 gear-pass job ran neither gear nor the committed DUT *(curated)* *(held)*
 - **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/ *(curated)*
 - **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met` *(curated)*
@@ -117,6 +117,7 @@ Issues carrying `loom:curated`.
 - **#974**: Stop pinning the netlist driver scripts' hashes in T1 item 1: all four PRs that edited one failed CI, and the recipe never changed *(hermit)* *(held)*
 - **#976**: Remove the pre-route input mode from the encoder LVS reference generator: its output cannot match the layout, and only its own tests run it *(hermit)* *(held)*
 - **#979**: Stop committing the generated klt pex requests: eye bench edits must regenerate them, and they cause all six merge conflicts on #841 *(hermit)* *(held)*
+- **#981**: Retire the pad-pitch fit-study generator: its tiles now fail DRC under the pinned deck and only tests import it *(hermit)* *(held)*
 
 ## Epics
 
@@ -129,12 +130,12 @@ _None._
 | Operator merge-risk holds | 6 |
 | Very important | 2 |
 | Important | 9 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 8 |
 | Held, no other bucket | 4 |
-| PRs awaiting review | 3 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 6 |
-| Curated | 11 |
-| Architect / Hermit proposals | 15 |
+| Curated | 12 |
+| Architect / Hermit proposals | 16 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
