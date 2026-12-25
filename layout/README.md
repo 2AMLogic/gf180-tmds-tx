@@ -862,10 +862,10 @@ spelling change from the 0.10.0 deck: the deck-only extraction now writes
 each `ppolyf_u` body PDK-bound (`X$659 OUTP TOP vsubs ppolyf_u r=103.25
 L=5.9U W=20U`) where it wrote an `R`-card before; the ohms, the terminals
 and the four bodies are the same, and `lvs/tmds_final_mux.ref.spice` keeps
-its `R`-cards. The driver-core caveat above — that
-`--pdk` binding drops `AS`/`AD`/`PS`/`PD` (klayout-tools#695) — does not
-apply at this build: every MOS card carries its junction geometry, and the
-generator refuses a card that does not.
+its `R`-cards. `klt extract --pdk` binding has dropped `AS`/`AD`/`PS`/`PD`
+before (klayout-tools#695, closed upstream); that does not apply at this
+build: every MOS card carries its junction geometry, and the generator
+refuses a card that does not.
 
 For either `tmds-final-mux-eye` or `cml-driver-eye-realmux`, pass
 `--dut layout/sim/tmds_output_stage_dut.spice` to `sim/run_corners.py`.
