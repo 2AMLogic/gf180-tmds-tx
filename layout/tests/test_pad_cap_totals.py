@@ -146,5 +146,25 @@ class CandidateTotalsTest(unittest.TestCase):
         self.assertAlmostEqual(totals.BUDGET_FF - self.table[BINDING]["OUTP_pad_3v3"], 449.427, places=3)
 
 
+class BudgetSectionTableTest(unittest.TestCase):
+    def test_section_10_5c_table_is_the_scripts_output_row_for_row(self):
+        points, sources = totals.read_points_with_sources(
+            REPO_ROOT / "sim" / totals.EXPERIMENT / "records"
+        )
+        metals = totals.metal_ff(
+            REPO_ROOT / "layout" / "drc_reports" / "gf180_tmds_pad_ring_assembly_n222.parasitics.json"
+        )
+        output = totals.render(totals.totals_ff(points, metals, 222), metals, 222, sources)
+        document = (REPO_ROOT / "design" / "esd-capacitance-budget.md").read_text()
+        section = document.split("\n### 10.5c.", 1)[1].split("\n### ", 1)[0]
+
+        def rows(text):
+            # the document bolds the binding corner's figures
+            prefixes = tuple(f"| `{process}_" for process in totals.PROCESSES)
+            return [line.replace("**", "") for line in text.splitlines() if line.startswith(prefixes)]
+
+        self.assertEqual(rows(section), rows(output))
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

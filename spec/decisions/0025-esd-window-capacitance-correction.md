@@ -54,7 +54,7 @@ with it at 3.3 V, at the binding corner, and below 2 pF at all 45 points.
 
 Correct the statement only:
 
-- The HBM clamp sizing is measured against the ≥ 2 pF pad-capacitance
+- The HBM clamp sizing is measured against the ≤ 2 pF pad-capacitance
   budget **with both clamp legs, up to 444 µm per leg** — the 3 mA/µm point
   of §2b's 222–667 µm window — **and not across the full window**. At its
   conservative end (2 mA/µm, 667 µm per leg) the pad does not fit the
