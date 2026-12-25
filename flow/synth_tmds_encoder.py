@@ -270,8 +270,8 @@ def build_yosys_script(timing_liberty: Path, nominal_liberty: Path, constr_path:
     dfflibmap+abc against the *worst-setup-corner* liberty file
     (`timing_liberty`), with an explicit ABC delay target and I/O boundary
     constraint (`-constr`), using Yosys's default ABC recipe for that case
-    -- see this module's docstring "Timing-driven mapping" section for why the worst corner, not the nominal one DR-0003 names,
-    drives the mapping itself. `nominal_liberty` (tt_025C_3v30) is used only
+    -- see this module's docstring "Timing-driven mapping" section for why the
+    worst corner, not the nominal one DR-0003 names, drives the mapping itself. `nominal_liberty` (tt_025C_3v30) is used only
     for the post-mapping `stat` area/cell report, for provenance continuity
     with prior records.
     """
