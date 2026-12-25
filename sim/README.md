@@ -641,7 +641,7 @@ re-runs the existing experiment with the DUT netlist swapped:
 
 ```bash
 python3 sim/run_corners.py cml-driver-eye \
-    --dut layout/sim/cml_driver_core_dut.spice \
+    --dut layout/sim/gf180_tmds_pad_ring_assembly_dut.spice \
     --supersedes <schematic-record-id>
 ```
 

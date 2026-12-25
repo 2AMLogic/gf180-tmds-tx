@@ -29,7 +29,7 @@ from collections.abc import Sequence
 CORE_SUBCKT = "gf180_tmds_pad_ring_assembly"
 
 #: The schematic-level cell the wrapper presents -- same wrapper name and
-#: pin-order convention as gen_cml_driver_core_dut.py, so sim/cml-driver-eye's
+#: pin-order convention as the schematic `cml_driver`, so sim/cml-driver-eye's
 #: testbench (which `.include`s whichever DUT fragment tb.json/--dut names)
 #: runs unchanged against the assembly too.
 WRAPPER_SUBCKT = "cml_driver"
