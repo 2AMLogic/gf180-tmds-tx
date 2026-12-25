@@ -32,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from flow import synth_tmds_encoder as enc  # noqa: E402
+from sim.harness import report as harness  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 TOP = "tmds_serializer"
@@ -106,6 +107,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
     when = _dt.datetime.now(_dt.timezone.utc)
     rid = enc.record_id(when)
     for directory in (REPORTS_DIR, RECORDS_DIR, NETLIST_PATH.parent):
@@ -144,8 +146,6 @@ def main() -> int:
 
     if args.no_record:
         return 0
-    sha = enc._git("rev-parse", "HEAD") or "unknown"
-    dirty = enc._report.working_tree_dirty(REPO_ROOT, ignore=re.compile(r"^flow/tmds_serializer/"))
 
     def listing(items: dict[str, int]) -> str:
         return "\n".join(f"  - `{c}`: {n}" for c, n in sorted(items.items()))
@@ -181,14 +181,14 @@ def main() -> int:
   - "used but has no driver" on `clk_half` / `ser[*]`: each is the `Q` of a mapped flip-flop,
     whose port directions Yosys's `check` does not know (the same quirk the encoder records).
     ABC's notes concern the library's multi-output cells and the flip-flop-free logic cone.
-- **Reproducibility**: working tree {"DIRTY outside flow/tmds_serializer/ (the source hashes above identify what ran)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {"DIRTY (the source hashes above identify what ran)" if git["dirty"] else "clean"} at commit `{git["commit"]}`.
 - **Reports**: `flow/tmds_serializer/reports/{rid}.synth.{{ys,abc,constr,log}}`
 - **Timestamp / author**: {when:%Y-%m-%d %H:%M:%S UTC}, `flow/synth_tmds_serializer.py` (agent-run)
 """
     path = RECORDS_DIR / f"{rid}.md"
     try:
-        enc._report._create_exclusive(path, record, f"ERROR: record {path} already exists")
-    except enc._report.RecordExists as exc:
+        harness._create_exclusive(path, record, f"ERROR: record {path} already exists")
+    except harness.RecordExists as exc:
         print(str(exc), file=sys.stderr)
         return 1
     print(f"Evidence record written to {path}")

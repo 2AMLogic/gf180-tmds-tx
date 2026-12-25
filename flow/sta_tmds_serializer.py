@@ -51,6 +51,7 @@ from flow import serializer_rate_feasibility as floor  # noqa: E402
 from flow import sta_tmds_encoder as encsta  # noqa: E402
 from flow import synth_tmds_encoder as enc  # noqa: E402
 from flow import synth_tmds_serializer as synth  # noqa: E402
+from sim.harness import report as harness  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 CORNERS = [c for c, _ in encsta.CORNERS]
@@ -437,7 +438,7 @@ new run (the 45 / 55 % rows are only indicative of an external clock).
   selects each bit.
 - **Scripts and logs**: `flow/tmds_serializer/reports/{rid}.sta_<corner>.{{tcl,log}}`
   (each holds that corner's SDC and every session).
-- **Reproducibility**: working tree {"DIRTY outside flow/tmds_serializer/ (the hashes above identify what ran)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {"DIRTY (the hashes above identify what ran)" if dirty else "clean"} at commit `{sha}`.
 - **Timestamp / author**: {when:%Y-%m-%d %H:%M:%S UTC}, `flow/sta_tmds_serializer.py` (agent-run)
 """
 
@@ -464,6 +465,7 @@ def main() -> int:
         inst = roles(netlist.read_text())
         mux_ns = floor.mux2_i0_to_z_fall_ns(liberties[enc.TIMING_CORNER].read_text())
 
+        git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
         when = _dt.datetime.now(_dt.timezone.utc)
         rid = enc.record_id(when)
         synth.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -507,8 +509,7 @@ def main() -> int:
         record = render_record(
             rid=rid, when=when, pdk=pdk, results=results, mux_ns=mux_ns, inst=inst,
             hashes=hashes, versions=version,
-            sha=enc._git("rev-parse", "HEAD") or "unknown",
-            dirty=enc._report.working_tree_dirty(REPO_ROOT, ignore=re.compile(r"^flow/tmds_serializer/")),
+            sha=git["commit"], dirty=git["dirty"],
         )
     except (StaError, encsta.StaError, pnr.PnrError, floor.FeasibilityError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -519,8 +520,8 @@ def main() -> int:
         return 0
     path = synth.RECORDS_DIR / f"{rid}.md"
     try:
-        enc._report._create_exclusive(path, record, f"ERROR: record {path} already exists")
-    except enc._report.RecordExists as exc:
+        harness._create_exclusive(path, record, f"ERROR: record {path} already exists")
+    except harness.RecordExists as exc:
         print(str(exc), file=sys.stderr)
         return 1
     print(f"Evidence record written to {path}")
