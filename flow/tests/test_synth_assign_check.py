@@ -9,10 +9,9 @@ every OpenROAD-touching helper are never called.
 
 The load-bearing regression is ``test_live_assign_reader_is_rejected``:
 issue #384 reports a netlist whose cell input reads the assign-driven bit
-``cnt[0]`` sailing through preprocessing. The companion entry point
-(``layout/scripts/gen_tmds_encoder_ref.py`` synth mode) is covered by
-``layout/tests/test_gen_tmds_encoder_ref.py`` -- both must reject the same
-input, from the same shared validator.
+``cnt[0]`` sailing through preprocessing. The validator was shared with the
+LVS reference generator's pre-P&R input mode until issue #976 removed that
+mode; the P&R driver is now its only consumer.
 """
 
 from __future__ import annotations
