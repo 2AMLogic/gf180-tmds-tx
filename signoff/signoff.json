@@ -702,31 +702,15 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:440496dc3374c819f4767bde7dd4f4b75edcaf4b79e264d471349743f09a8496",
+        "content_hash": "sha256:231d8da5cf3f67b5c01376fbeb3b3ec97f39346717bef1ceebcca08f72b29e60",
         "input_verified": true,
         "exit_status": 0,
         "artifact_binding": {
           "t1_item": 1,
           "path": null,
-          "content_hash": "sha256:440496dc3374c819f4767bde7dd4f4b75edcaf4b79e264d471349743f09a8496",
+          "content_hash": "sha256:231d8da5cf3f67b5c01376fbeb3b3ec97f39346717bef1ceebcca08f72b29e60",
           "input_verified": true,
           "members": [
-            {
-              "path": {
-                "path": "flow/gen_pnr_netlist.py",
-                "scope": "repo"
-              },
-              "content_hash": "sha256:78cf41f264c1d7eb633986b6d6e8221eeff82933883abcd6e2b8d8c952d9fad9",
-              "status": "verified"
-            },
-            {
-              "path": {
-                "path": "flow/synth_tmds_encoder.py",
-                "scope": "repo"
-              },
-              "content_hash": "sha256:d8c97ff8f212b763ad5600d24557e773761879f7fa59d8e8195f244a8a8fdb0b",
-              "status": "verified"
-            },
             {
               "path": {
                 "path": "flow/tmds_encoder/netlist/tmds_encoder.pnr.v",
@@ -772,18 +756,18 @@
                 "path": "signoff/attest/item1-digital.json",
                 "scope": "repo"
               },
-              "content_hash": "sha256:8aee0ce99f355adcfd788f80fe02f0c35eba0b9237d255c322a94c3ce962a09a",
+              "content_hash": "sha256:2294bd65c11aaf97c26ab10ab4d0a4a440ae36aabc42a4adac75cc62c7d0ee3d",
               "status": "verified"
             }
           ],
-          "summary": "T1 item 1 (Design sources): 9/9 attestation checks passed (klt signoff --attest)",
+          "summary": "T1 item 1 (Design sources): 7/7 attestation checks passed (klt signoff --attest)",
           "source": "signoff/attest/item1-digital.json",
           "attestation": {
             "producer": "klt signoff --attest",
             "inventory_schema_version": 1,
-            "check_count": 9,
-            "passed_count": 9,
-            "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it. The freshness checks verify file hashes. For issue #745, Yosys reproduced the committed synthesis netlist apart from the version header. OpenROAD regenerated the post-route netlist byte for byte from the committed routed DEF. rtl/tmds_serializer.v and rtl/tmds_tx_lane.v are listed as sources but have no committed synthesized netlist (DR-0014 moves the serializer to the custom domain)."
+            "check_count": 7,
+            "passed_count": 7,
+            "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it. The freshness checks verify file hashes. The netlist driver scripts are named as generators and not hashed; flow/tests/test_netlist_recipe.py compares the recipes they emit. For issue #745, Yosys reproduced the committed synthesis netlist apart from the version header. OpenROAD regenerated the post-route netlist byte for byte from the committed routed DEF. rtl/tmds_serializer.v and rtl/tmds_tx_lane.v are listed as sources but have no committed synthesized netlist (DR-0014 moves the serializer to the custom domain)."
           }
         }
       }
@@ -1469,10 +1453,9 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:1b8909a37004d2789953f26dbeb82da15d30ede5d4d9e8cb7be4ece951fabdc3",
+        "content_hash": null,
         "input_verified": null,
         "exit_status": 0,
-        "input_verified_note": "declared_hash_unbound",
         "attestation": {
           "tool_produced": false
         }
@@ -1493,10 +1476,9 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:1b8909a37004d2789953f26dbeb82da15d30ede5d4d9e8cb7be4ece951fabdc3",
+        "content_hash": null,
         "input_verified": null,
         "exit_status": 0,
-        "input_verified_note": "declared_hash_unbound",
         "attestation": {
           "tool_produced": false
         }

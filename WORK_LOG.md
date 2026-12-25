@@ -13,6 +13,17 @@ selected.
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #951**: docs: state T1 item 7 per partition in README and re-attest item 10
+- **PR #856**: docs(spec): propose DR-0021, a per-corner mismatch yield target
+- **Issue #860** (closed): Retire the single-use Spot campaign runner now that the batch backend records full grids
+- **Issue #912** (closed): Remove the sim harness --solver-method flag: no bench, record or run uses it
+- **Issue #608** (closed): Build klt transcripts only when writing PVT logs
+- **Issue #989** (closed): Retire the diode-clamp draft pad cell: pad_v2 now proves the same extraction, and nothing runs the draft
+- **Issue #943** (closed): docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met`
+- **Issue #831** (closed): Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
+
 ### 2026-12-24
 
 - **Issue #890** (closed): spec: DR-0023 leaves the DVI absolute low level without a row and `spec/tmds-tx.md` §2 out of the adoption list
