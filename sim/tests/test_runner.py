@@ -418,12 +418,11 @@ class NoinitOptionTests(unittest.TestCase):
 class ProgressTraceFilterTests(unittest.TestCase):
     """Issue #317: the log write path drops ngspice's `` Reference value :
     <float>`` transient solver progress trace. It is not suppressible by any
-    netlist directive, so the two write sites through which raw ngspice text
-    reaches a log -- ``runner.run_point`` (local backend) and
-    ``report.write_device_corner_log`` (device-level evidence plumbing) --
-    both go through one shared ``runner.filter_progress_trace``. The batch
-    backend is deliberately uncovered: its log is a klt CLI wrapper around
-    klt's own JSON report, and raw ngspice text never reaches that write.
+    netlist directive, so the write site through which raw ngspice text
+    reaches a log -- ``runner.run_point`` (local backend) -- drops them
+    through ``runner.filter_progress_trace``. The batch backend is
+    deliberately uncovered: its log is a klt CLI wrapper around klt's own
+    JSON report, and raw ngspice text never reaches that write.
 
     Fixture text only, never a live run: the trace is non-deterministic
     run-to-run (the same deck printed 5 lines then 4 at different times,

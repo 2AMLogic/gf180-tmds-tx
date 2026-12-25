@@ -162,10 +162,9 @@ sim/
 > filters out ngspice's ` Reference value :  <float>` lines -- the transient
 > solver's progress trace, one per accepted internal step. No netlist
 > directive suppresses these lines (verified on ngspice-47; `noinit` touches
-> only the node table), so the two write sites through which raw ngspice text
-> reaches a log -- `harness/runner.py`'s local backend and
-> `harness/report.py`'s `write_device_corner_log` -- drop them at write time
-> through the one shared `runner.filter_progress_trace`. They carry no
+> only the node table), so the write site through which raw ngspice text
+> reaches a log -- `harness/runner.py`'s local backend, `run_point` -- drops
+> them at write time through `runner.filter_progress_trace`. They carry no
 > measurement and nothing in the tree reads them; every other line (`m_*`,
 > warnings, `No. of Data Rows`) is preserved byte for byte -- on issue
 > #305's representative log, this takes the post-`noinit` residual from
