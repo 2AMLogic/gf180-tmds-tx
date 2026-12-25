@@ -58,7 +58,7 @@ collect() {
   done < <(git ls-files -z -- "$1" ':!:.loom/**' ':!:.claude/**' ':!:loom.sh')
 }
 
-echo "== 1/8 shellcheck (shell scripts) =="
+echo "== 1/9 shellcheck (shell scripts) =="
 collect '*.sh'
 if [ "${#files[@]}" -eq 0 ]; then
   echo "no shell scripts tracked"
@@ -76,7 +76,7 @@ else
 fi
 
 echo
-echo "== 2/8 python syntax =="
+echo "== 2/9 python syntax =="
 collect '*.py'
 if [ "${#files[@]}" -eq 0 ]; then
   echo "no python files tracked"
@@ -91,7 +91,7 @@ else
 fi
 
 echo
-echo "== 3/8 json well-formedness =="
+echo "== 3/9 json well-formedness =="
 collect '*.json'
 if [ "${#files[@]}" -eq 0 ]; then
   echo "no json files tracked"
@@ -120,7 +120,7 @@ sys.exit(1 if bad else 0)
 fi
 
 echo
-echo "== 4/8 generated DUT freshness (layout/sim) =="
+echo "== 4/9 generated DUT freshness (layout/sim) =="
 # layout/sim/cml_driver_core_dut.spice is mechanically derived from the
 # LVS-signed-off extracted netlist layout/gds/cml_driver_core.spice (model
 # binding, vsubs->VSS body tie, wrapper pin order) and is committed so an
@@ -148,13 +148,18 @@ check_generated layout/scripts/gen_cml_driver_core_dut.py \
 # extracted netlist layout/gds/gf180_tmds_pad_ring_assembly.spice.
 check_generated layout/scripts/gen_pad_ring_assembly_dut.py \
   "layout/sim/gf180_tmds_pad_ring_assembly_dut.spice is stale"
-# Same check for layout/sim/tmds_final_mux_dut.spice (issue #311), mechanically
-# derived from the schematic-equivalent extraction layout/gds/tmds_final_mux.spice.
-# This one also renames the inner extracted subcircuit: the extracted cell and
-# the schematic cell share the name tmds_final_mux, and two same-named .subckt
-# definitions in one deck are resolved silently by ngspice rather than reported.
+# Same check for layout/sim/tmds_final_mux_dut.spice (issues #311, #842),
+# mechanically derived from the PDK-bound extraction
+# layout/gds/tmds_final_mux_pdk.spice. This one also renames the inner
+# extracted subcircuit: the extracted cell and the schematic cell share the
+# name tmds_final_mux, and two same-named .subckt definitions in one deck are
+# resolved silently by ngspice rather than reported.
 check_generated layout/scripts/gen_tmds_final_mux_dut.py \
   "layout/sim/tmds_final_mux_dut.spice is stale"
+# The composite both output-stage eye benches take through --dut: the mux DUT
+# above inlined beside the schematic cml_driver. Stale when either moves.
+check_generated layout/scripts/gen_tmds_output_stage_dut.py \
+  "layout/sim/tmds_output_stage_dut.spice is stale"
 # Same check for the klt pex request set under sim/pex/ (issue #371):
 # requests/bodies are generated from the eye-bench definitions by
 # sim/pex/gen_requests.py, so a bench edit must flow into the pex requests
@@ -165,7 +170,7 @@ check_generated sim/pex/gen_requests.py \
   "sim/pex/requests are stale or structurally invalid"
 
 echo
-echo "== 5/8 evidence records (sim/*/records) =="
+echo "== 5/9 evidence records (sim/*/records) =="
 # The schema in sim/README.md -- required fields (including the
 # conditionally-required Operating point / Transient settings pair for a
 # rate-bearing record), <record-id> naming, the corner-id grammar (including
@@ -181,7 +186,7 @@ if ! python3 sim/check_records.py ${EVIDENCE_ARGS[@]+"${EVIDENCE_ARGS[@]}"}; the
 fi
 
 echo
-echo "== 6/8 LVS signoff verdicts (layout/lvs_reports) =="
+echo "== 6/9 LVS signoff verdicts (layout/lvs_reports) =="
 # Every drawn cell is signed off with a pair of `klt lvs` runs: the intact
 # cell (must `match`) and its deliberately-shorted twin (must `mismatch`).
 # The second is the negative control -- the only evidence the first one's
@@ -198,7 +203,7 @@ if ! python3 layout/scripts/check_lvs_signoff.py; then
 fi
 
 echo
-echo "== 7/8 characterization-report coverage (measurements) =="
+echo "== 7/9 characterization-report coverage (measurements) =="
 # measurements/characterization.md calls itself "the single aggregated,
 # current summary ... citing every evidence record". That completeness claim
 # is the whole value of the artifact: a spec row absent from it is supposed
@@ -215,7 +220,7 @@ if ! python3 sim/check_record_citations.py; then
 fi
 
 echo
-echo "== 8/8 stored-evidence manifests (manifests/artifacts) =="
+echo "== 8/9 stored-evidence manifests (manifests/artifacts) =="
 # Raw run output is stored through `klt artifact`; git keeps only a manifest.
 # Enforced here: manifest schema, logical artifact: URIs only (no bucket or
 # ARN), and no stored object's bytes also committed. Reads committed files
@@ -224,6 +229,26 @@ if ! python3 scripts/check_artifact_manifests.py; then
   echo "FAIL: stored-evidence manifests"
   status=1
 fi
+
+echo
+echo "== 9/9 characterization envelope freshness (signoff) =="
+# signoff/characterization-envelope.json is T1 item 8's generic evidence
+# envelope, mechanically derived from measurements/characterization.md and
+# pinning that report's sha256. `klt signoff` never re-hashes a generic
+# envelope's input, so this --check is what notices a report edit that was
+# not followed by a regeneration. The T1 signoff job in ci.yml runs the same
+# command and keeps doing so; until issue #936 that was the only place it
+# ran, so a report edit could pass every local check and then fail CI on a
+# deterministic, sub-second gate. Stdlib-only, and the same check_generated
+# helper as step 4. Numbered last rather than next to step 4 so the step
+# numbers other documents cite (steps 4 to 7) stay put.
+#
+# Regenerating the envelope is the first move, not the whole fix: the
+# generator's own failure text names the rest (the manifest's item-8 pin and
+# the signoff record), which this script cannot check because grading the
+# manifest needs klt.
+check_generated signoff/gen_characterization_envelope.py \
+  "signoff/characterization-envelope.json is stale against measurements/characterization.md"
 
 echo
 if [ "${status}" -eq 0 ]; then

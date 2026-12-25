@@ -367,7 +367,17 @@ if any).
   levels (§5) — measuring the REAL reduction-stage output against this
   cell's input assumption is future work this record does not perform (the
   720p60 operating point's own reduction stage is custom-domain per
-  DR-0014 and does not exist as a drawn circuit yet).
+  DR-0014 and does not exist as a drawn circuit yet). **Update (issue
+  #849, DR-0022):** the TIMING half of that assumption is now a contract
+  the synthesized serializer delivers: `rtl/tmds_serializer.v` launches
+  `D0` on the falling edge of `clk_half` and `D1` on its rising edge, the
+  stagger this record's benches drive, and the serializer bench holds it
+  through a behavioural mux. A one-corner diagnostic
+  (`sim/serializer-output-phase/`) shows the schematic cell at the pad
+  with same-edge data: 0.40 UI late edges and runt pulses. **Still open**:
+  the levels half, PVT evidence at this boundary from standard-cell-driven
+  inputs, including the complements `D0`/`D1` and `CLKP`/`CLKN` need and
+  their skew, which DR-0022 lists as not included.
 - **Layout, DRC, LVS** for this cell are not addressed here — schematic
   and simulation only, per this issue's own scope. **Update (issue #177):**
   layout now exists (`layout/scripts/gen_tmds_final_mux.py`,

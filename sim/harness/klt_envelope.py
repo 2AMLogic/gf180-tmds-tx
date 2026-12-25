@@ -34,6 +34,11 @@ the bench's records:
   binning the driver's ``w=128u nf=64`` devices need. The batch fleet's
   ngspice reads no ambient init, and without it every corner aborts with
   ``could not find a valid modelname`` (klayout-tools#5593).
+- **One request layout.** The request is ``batch.build_mc_request``'s
+  deterministic branch over the resolved grid -- the builder the per-point
+  and PEX requests come from too -- extended with the envelope's own swept
+  axis and collection fields, so a change to the common request schema
+  reaches the envelopes with every other caller.
 
 The body is composed for ``models.param_file`` (the PDK's design include as
 a request field) and repo-relative ``.include``s, so a committed body carries
@@ -44,37 +49,44 @@ prove a cited envelope still matches its bench.
 from __future__ import annotations
 
 import itertools
+import math
 import os
 import re
 from collections import Counter
 from pathlib import Path
 
-from .batch import CAPACITY_WAIT_S, BatchError
-from .corners import CORNERS, PvtPoint, build_grid, resolve_corners, supply_points
+from .batch import (
+    BatchError,
+    _parse_analysis,
+    build_mc_request,
+    corner_coverage,
+    diagnostic_summary,
+    grid_coverage,
+)
+from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
+from .pdk import (
+    DEFAULT_VARIANT,
+    GF180_NGSPICE_DESIGN_INCLUDE,
+    GF180_NGSPICE_INIT as NGSPICE_INIT,
+    GF180_NGSPICE_MODEL_LIB,
+    PINNED_PDK,
+)
 from .report import evaluate_results
 from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
 from .testbench import Testbench
 
 #: DR-0010 pins the PDK variant for this block; a committed request must not
-#: depend on which PDK install happened to generate it.
-PDK_VARIANT = "gf180mcuD"
-MODELS_LIB = "libs.tech/ngspice/sm141064.ngspice"
+#: depend on which PDK install happened to generate it. The request's
+#: ``models`` block is therefore built against ``harness.pdk``'s offline
+#: ``PINNED_PDK`` -- the PEX generator's and the item 6 yield writer's too, so
+#: no writer looks an install up. The three names below stay as aliases for
+#: this module's callers.
+PDK_VARIANT = DEFAULT_VARIANT
+MODELS_LIB = GF180_NGSPICE_MODEL_LIB
 #: The PDK's design include (the globals its model sections reference) rides
 #: as a request field rather than a body ``.include``, so the body names no
 #: absolute PDK path.
-MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
-
-#: The PDK's ngspice models bin on per-finger width (W/NF): the driver's
-#: W=128u nf=64 devices (2 u/finger) only resolve a model bin when ngspice's
-#: ``wnflag`` is 1. A distro build sets it via ``ngbehavior=hsa``; the batch
-#: fleet's ngspice reads no ambient init, and a request without it aborts
-#: every corner with ``could not find a valid modelname`` (measured
-#: 2026-11-24 on the fleet: the same two-unit request fails without
-#: ``options.ngspice_init`` and passes with it). ``options.ngspice_init``
-#: REPLACES any ``$HOME/.spiceinit``, so the lines must be complete;
-#: ``num_threads=1`` pins the single-threaded determinism this repo's host
-#: init files pin. The same lines ``sim/pex/gen_requests.py`` declares.
-NGSPICE_INIT = ("set wnflag=1", "set num_threads=1")
+MODELS_PARAM_FILE = GF180_NGSPICE_DESIGN_INCLUDE
 
 #: Per-unit wall-clock budget. The fleet's whole-job ceiling is 3600 s and a
 #: job's conservative bound is ``options.timeout_s`` x units + 120 s, so 60 s
@@ -104,7 +116,15 @@ TRANSIENT_WINDOWS = {
     },
 }
 
-_M_REF_RE = re.compile(r"\bm_([A-Za-z_][A-Za-z0-9_]*)\b")
+#: A SPICE probe call -- ``v(node)``, ``i(src)``, ``vdb(a,b)`` ... -- whose
+#: arguments are circuit node / source names, never measurement references:
+#: a node that happens to be called ``m_sense`` is not the ``sense``
+#: measurement. Matched first so its arguments are consumed untouched.
+_PROBE_RE = re.compile(r"(?<![\w.])(?:v|i)(?:m|p|r|i|db|ph)?\s*\([^()]*\)", re.IGNORECASE)
+_REF_OR_PROBE_RE = re.compile(
+    rf"(?P<probe>{_PROBE_RE.pattern})|(?-i:\bm_(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b)",
+    re.IGNORECASE,
+)
 
 
 class EnvelopeError(BatchError):
@@ -112,22 +132,28 @@ class EnvelopeError(BatchError):
 
 
 def analysis_of(tb, rate: float | None = None) -> tuple[str, str]:
-    """``(kind, args)`` of the bench's single analysis line for the rate."""
+    """``(kind, args)`` of the bench's single analysis line for the rate.
+
+    The selected list is validated and split by the batch backend's one
+    parser (:func:`batch._parse_analysis`), exactly as the per-point
+    requests and the PEX generator's are (issue #805), so the accepted
+    analysis syntax is kept in one place. The selection stays the
+    envelope's own: the rate's line when a rate is given, else the default
+    list -- falling back to a bare ``tran`` for a measurement-only fixture
+    object or an empty list, which the batch parser would refuse. Any other
+    length is refused as the :class:`EnvelopeError` callers catch.
+    """
     analyses = (
         tb.analyses_for_rate(rate) if rate is not None
         else getattr(tb, "analyses", ()) or ("tran",)
     )
-    if len(analyses) != 1:
+    try:
+        return _parse_analysis(tb, analyses)
+    except BatchError as exc:
         raise EnvelopeError(
             f"{tb.name}: an envelope request carries exactly one analysis; this "
             f"testbench declares {len(analyses)}"
-        )
-    return _split_analysis(analyses[0])
-
-
-def _split_analysis(line: str) -> tuple[str, str]:
-    parts = line.split(None, 1)
-    return parts[0].lower(), parts[1] if len(parts) > 1 else ""
+        ) from exc
 
 
 def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
@@ -137,52 +163,26 @@ def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
     if exception is None:
         return declared
     expected, collected = exception
-    if declared != _split_analysis(expected):
+    if declared != _parse_analysis(tb, (expected,)):
         raise EnvelopeError(
             f"{tb.name}: {rate:g} Mbps declared analysis changed; "
             f"the {collected!r} envelope window requires {expected!r}, "
             f"found {' '.join(declared)!r}. Re-evaluate the window exception."
         )
-    return _split_analysis(collected)
-
-
-def rates_of(tb) -> list[float | None]:
-    """The bench's rate axis as a list (``[None]`` for a bench without one)."""
-    return list(tb.rates_mbps) or [None]
+    return _parse_analysis(tb, (collected,))
 
 
 def measurement_refs(expr: str) -> set[str]:
     """Harness measurement names an expression references via ``m_<name>``."""
-    return set(_M_REF_RE.findall(expr))
+    return {m["name"] for m in _REF_OR_PROBE_RE.finditer(expr) if m["name"]}
 
 
-def _node_re(node: str) -> re.Pattern[str]:
-    """Match ``node`` as a complete SPICE node name: case-insensitive (SPICE
-    node names are), and not embedded in a longer hierarchical name -- so
-    ``xvhi.tail`` matches ``XVHI.TAIL`` but not ``xxvhi.tail`` (a separate
-    instance's probe) or ``xvhi.tail2``."""
-    return re.compile(rf"(?<![\w.]){re.escape(node)}(?![\w.])", re.IGNORECASE)
-
-
-def rewrite_expr(expr: str, node_rewrites: tuple[tuple[str, str], ...] = ()) -> str:
-    """One harness ``measure`` expression -> a ``klt sim`` expression.
-
-    Two mechanical translations, both dictated by how ``klt sim`` evaluates
-    measurements (the fixture results recorded on klayout-tools#371):
-
-    - ``m_<name>`` -> ``<name>``: the harness prefixes every measurement
-      vector with ``m_``; a ``klt sim`` measurement is declared under its
-      bare name, and both a later ``.meas ... PARAM`` card and a later
-      ``expr`` reference results by that bare name (``m_<name>`` errors as
-      an unknown vector);
-    - the caller's node rewrites, e.g. through a DUT wrapper hierarchy.
-    """
-    for old, new in node_rewrites:
-        expr = _node_re(old).sub(new, expr)
-    return _M_REF_RE.sub(r"\1", expr)
-
-
-def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = ()) -> list[dict]:
+def translate_measurements(
+    tb,
+    *,
+    node_rewrites: tuple[tuple[str, str], ...] = (),
+    kind: str | None = None,
+) -> list[dict]:
     """The bench's ``measure`` map as an ordered ``klt sim`` measurements list.
 
     Three forms, in emission order (order is load-bearing):
@@ -215,9 +215,41 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
     manifest; nothing is renamed except the ``m_`` prefix removal. Shared
     with ``sim/pex/gen_requests.py``, which passes its wrapper node
     rewrites.
+
+    ``kind`` is the analysis kind every ``.meas`` card is emitted for.
+    Omitted, it is the bench's own analysis (:func:`analysis_of`), as the
+    envelope and PEX callers want. The per-point batch path
+    (``batch._measurements``) has already selected the kind its point
+    runs -- a per-rate override may differ from the default -- and passes
+    that, so the cards and the request's ``analysis`` cannot disagree.
     """
-    kind, _args = analysis_of(tb)
-    patterns = tuple((_node_re(old), old, new) for old, new in node_rewrites)
+    if kind is None:
+        kind, _args = analysis_of(tb)
+
+    # The caller's node rewrites, compiled once per translation: the one
+    # ordered set both substitution (rewrite) and the residual
+    # assertion at the end read. Each pattern matches ``old`` as a complete
+    # SPICE node name -- case-insensitive (SPICE node names are), and not
+    # embedded in a longer hierarchical name -- so ``xvhi.tail`` matches
+    # ``XVHI.TAIL`` but not ``xxvhi.tail`` (a separate instance's probe) or
+    # ``xvhi.tail2``.
+    patterns = tuple(
+        (re.compile(rf"(?<![\w.]){re.escape(old)}(?![\w.])", re.IGNORECASE), old, new)
+        for old, new in node_rewrites
+    )
+
+    def rewrite(expr: str) -> str:
+        """One harness ``measure`` expression -> a ``klt sim`` expression:
+        the node rewrites in table order, then ``m_<name>`` -> ``<name>``.
+        The harness prefixes every measurement vector with ``m_``; a ``klt
+        sim`` measurement is declared under its bare name, and both a later
+        ``.meas ... PARAM`` card and a later ``expr`` reference results by
+        that bare name (``m_<name>`` errors as an unknown vector) -- the
+        fixture results recorded on klayout-tools#371. Probe arguments
+        remain literal node or source names."""
+        for pattern, _old, new in patterns:
+            expr = pattern.sub(new, expr)
+        return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
 
     raw: dict[str, str] = {}
     exprs: dict[str, str] = {}
@@ -244,7 +276,7 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw.keys():
-            param_form[name] = rewrite_expr(exprs[name], node_rewrites)
+            param_form[name] = rewrite(exprs[name])
     for name, rewritten in param_form.items():
         entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
         del exprs[name]
@@ -288,7 +320,7 @@ def translate_measurements(tb, *, node_rewrites: tuple[tuple[str, str], ...] = (
             )
         deferred = waiting
     for name in ordered:
-        entries.append({"name": name, "expr": rewrite_expr(exprs[name], node_rewrites)})
+        entries.append({"name": name, "expr": rewrite(exprs[name])})
 
     # A node rewrite must hold for every emitted form that can carry a node
     # reference, not only expr entries: raw cards are emitted verbatim, so a
@@ -360,48 +392,53 @@ def tag_measurements(
     return out
 
 
+def _resolve_grid(tb: Testbench, rate: float | None, slice_rate: bool) -> ResolvedGrid:
+    """The bench's grid -- the same :func:`corners.resolve_grid` the corner
+    runner and the Spot campaigns resolve -- or its ``rate`` slice, passed
+    to the resolver as a singleton rate override."""
+    if slice_rate and rate not in tb.rates_mbps:
+        raise EnvelopeError(f"{tb.name}: {rate!r} is not one of its declared rates")
+    return resolve_grid(tb, rates_mbps=[rate] if slice_rate else None)
+
+
+def _rates_of(grid: ResolvedGrid) -> list[float | None]:
+    """The grid's rate axis as a list (``[None]`` for a grid without one)."""
+    return list(grid.rates_mbps) if grid.rates_mbps is not None else [None]
+
+
 def grid_points(tb: Testbench, rate: float | None = None, *, slice_rate: bool = False) -> list[PvtPoint]:
     """The bench's mandated grid in harness order -- the same points
     ``sim/run_corners.py`` runs for the bench's Markdown records. With
     ``slice_rate`` only the ``rate`` slice (every process corner,
     temperature and supply at that bit rate) is returned."""
-    rates = [rate] if slice_rate else (list(tb.rates_mbps) or None)
-    if slice_rate and rate not in rates_of(tb):
-        raise EnvelopeError(f"{tb.name}: {rate!r} is not one of its declared rates")
-    return build_grid(
-        resolve_corners(list(tb.corners)),
-        list(tb.temperatures_c),
-        supply_points(tb.nominal_supply_v, tb.supply_tolerance),
-        rates,
-    )
+    return list(_resolve_grid(tb, rate, slice_rate).points)
 
 
-def corners_block(tb: Testbench, rate: float | None = None, *, slice_rate: bool = False) -> dict:
-    """The request's ``corners`` block: process bundles, temperatures, and
-    the (supply, rate) rows as one zipped ``params`` axis -- supply outer,
-    rate inner, the harness's own grid order. With ``slice_rate`` the rows
-    cover only ``rate``."""
-    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
-        if name in tb.params:
-            raise EnvelopeError(
-                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
-            )
-    rates = [rate] if slice_rate else rates_of(tb)
-    rows = list(
-        itertools.product(
-            supply_points(tb.nominal_supply_v, tb.supply_tolerance), rates
-        )
-    )
-    params = {SUPPLY_PARAM: [row[0] for row in rows]}
-    if tb.rates_mbps:
-        params[RATE_PARAM] = [row[1] for row in rows]
+def swept_params(
+    grid: ResolvedGrid, extra_axes: dict[str, tuple[float, ...]] | None = None
+) -> dict[str, list[float]]:
+    """``grid``'s (supply, rate) points as one zipped ``corners.params``
+    axis -- supply outer, rate inner, the harness's own grid order -- crossed
+    with any ``extra_axes``, innermost.
+
+    Shared with ``sim/pex/gen_requests.py``, whose requests sweep the same
+    two harness parameters over one body and pass no extra axis."""
+    axes = {SUPPLY_PARAM: grid.supplies}
+    if grid.rates_mbps is not None:
+        axes[RATE_PARAM] = grid.rates_mbps
+    axes.update(extra_axes or {})
+    rows = list(itertools.product(*axes.values()))
+    return {name: [row[i] for row in rows] for i, name in enumerate(axes)}
+
+
+def _swept_axes(grid: ResolvedGrid, tb: Testbench) -> dict:
+    """The envelope's own ``corners`` fields, on top of the process and
+    temperature axes :func:`batch.build_mc_request` serializes from the same
+    grid: its (supply, rate) and envelope sweep points as one zipped
+    ``params`` axis (:func:`swept_params`) and the parameter that axis's
+    temperature binds to."""
     return {
-        "process": [
-            {"name": corner.name, "sections": list(corner.sections)}
-            for corner in resolve_corners(list(tb.corners))
-        ],
-        "temperature_c": [float(t) for t in tb.temperatures_c],
-        "params": params,
+        "params": swept_params(grid, tb.envelope_sweeps),
         # The harness hands every deck `.param temp_c=<T>`; bind it to the
         # grid's temperature so an envelope deck carries the same parameter.
         "temperature_param": TEMP_PARAM,
@@ -418,20 +455,20 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
     ``body_dir`` (the directory the body will live in -- ngspice and every
     ``klt sim`` backend resolve a relative include beside the netlist).
 
-    The ``.param`` block carries the nominal supply (and the first declared
-    rate, or the sliced rate) as the defaults each corner overrides; the
-    options block is the harness's own, so an envelope deck and the harness
-    deck cannot drift into describing different circuits.
+    The ``.param`` block carries the resolved grid's nominal supply, first
+    temperature and first rate (or the sliced rate) as the defaults each
+    corner overrides; the options block is the harness's own, so an envelope
+    deck and the harness deck cannot drift into describing different
+    circuits.
     """
     if tb.dut is None:
         raise EnvelopeError(f"{tb.name}: an envelope request needs the manifest's 'dut'")
-    grid = grid_points(tb, rate, slice_rate=slice_rate)
-    supplies = supply_points(tb.nominal_supply_v, tb.supply_tolerance)
-    rates = [rate] if slice_rate else rates_of(tb)
+    grid = _resolve_grid(tb, rate, slice_rate)
+    rates = _rates_of(grid)
     nominal = PvtPoint(
-        corner=grid[0].corner,
-        temp_c=float(tb.temperatures_c[0]),
-        vdd=tb.nominal_supply_v,
+        corner=grid.corners[0],
+        temp_c=grid.temperatures_c[0],
+        vdd=grid.nominal_supply_v,
         rate_mbps=rates[0],
     )
     dut_rel = _relative_to(tb.dut, body_dir)
@@ -439,16 +476,22 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
     analysis_rate = rates[0] if slice_rate else None
     analysis = analysis_for(tb, analysis_rate)
     grid_note = (
-        f" = {len(grid)} corners at {rate:g} Mbps/lane (one rate slice),"
+        f" = {len(grid.points)} corners at {rate:g} Mbps/lane (one rate slice),"
         if slice_rate
-        else f" x {len(rates)} rates = {len(grid)} corners,"
+        else f" x {len(rates)} rates = {len(grid.points)} corners,"
     )
+    if tb.envelope_sweeps:
+        combinations = math.prod(len(v) for v in tb.envelope_sweeps.values())
+        grid_note = (
+            f" x {len(rates)} rates x {combinations} parameter combinations"
+            f" = {len(grid.points) * combinations} corners,"
+        )
     default_note = "the rate above" if slice_rate else "the first declared rate"
     lines = [
         f"* {tb.name} -- whole-grid klt sim body (T1 item 5 envelope)",
         f"* GENERATED by sim/run_envelope.py from {tb.experiment}/testbench/tb.json, do not edit",
-        f"* grid: {len(resolve_corners(list(tb.corners)))} process corners x"
-        f" {len(tb.temperatures_c)} temperatures x {len(supplies)} supplies" + grid_note,
+        f"* grid: {len(grid.corners)} process corners x"
+        f" {len(grid.temperatures_c)} temperatures x {len(grid.supplies)} supplies" + grid_note,
         "* swept in the request JSON (corners.process / temperature_c / params) over this one",
         "* body; the .param lines below are the defaults each corner overrides with",
         f"* alterparam (nominal supply, {default_note}, first declared temperature).",
@@ -458,9 +501,11 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
     lines += _param_lines(tb, nominal)
-    lines += _prepare_options(tb).lines
+    options = _prepare_options(tb)
+    lines += options.lines
     lines.append(f'.include "{dut_rel}"')
     lines.append(f'.include "{netlist_rel}"')
+    lines += options.after_includes
     return "\n".join(lines) + "\n"
 
 
@@ -475,7 +520,18 @@ def build_request(
 ) -> dict:
     """The ``klt sim`` request document for ``tb``'s grid (or its ``rate``
     slice) over the body file ``body_name`` (resolved by ``klt sim`` beside
-    the request)."""
+    the request).
+
+    Built through :func:`batch.build_mc_request`'s deterministic branch, like
+    the per-point PVT and the PEX requests (issue #536), so the engine,
+    model configuration, process-corner and temperature serialization,
+    options and batch capacity wait are the harness's one request layout
+    rather than a parallel one kept in step by hand (issues #771, #775).
+    The whole-grid envelope adds its own fields on top: the swept (supply,
+    rate) axis and its temperature binding, no kept artifacts, the
+    ``split`` job-ceiling check and the schematic netlist source -- in the
+    key order the committed envelopes were written with.
+    """
     per_rate = bool(tb.analyses_by_rate)
     if per_rate and not slice_rate:
         raise EnvelopeError(
@@ -485,32 +541,32 @@ def build_request(
     if slice_rate and not per_rate:
         raise EnvelopeError(f"{tb.name}: single-request bench; there is no rate slice to build")
     kind, args = analysis_for(tb, rate if slice_rate else None)
-    return {
-        "netlist": body_name,
-        "engine": "ngspice",
-        "backend": "batch",
-        "models": {
-            "pdk": PDK_VARIANT,
-            "lib": MODELS_LIB,
-            "param_file": MODELS_PARAM_FILE,
-        },
-        "corners": corners_block(tb, rate, slice_rate=slice_rate),
-        "analysis": {"kind": kind, "args": args},
-        "measurements": tag_measurements(translate_measurements(tb), tb, spec_rows),
-        "options": {
-            "timeout_s": timeout_s,
-            # Artifacts name the collecting host's scratch directory; the
-            # committed envelope stays free of it (debug a failing corner
-            # with a separate keep_artifacts run).
-            "keep_artifacts": False,
-            "ngspice_init": list(NGSPICE_INIT),
-        },
-        "batch": {
-            "capacity_wait_s": CAPACITY_WAIT_S,
-            "job_ceiling_check": "split",
-        },
-        "netlist_source": "schematic",
-    }
+    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
+        if name in tb.params:
+            raise EnvelopeError(
+                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
+            )
+    grid = _resolve_grid(tb, rate, slice_rate)
+    request = build_mc_request(
+        PINNED_PDK,
+        grid.corners,
+        body_name,
+        measurements=tag_measurements(translate_measurements(tb), tb, spec_rows),
+        temperatures_c=grid.temperatures_c,
+        analysis=(kind, args),
+        ngspice_init=NGSPICE_INIT,
+        backend="batch",
+        timeout_s=timeout_s,
+        param_file=MODELS_PARAM_FILE,
+    )
+    request["corners"].update(_swept_axes(grid, tb))
+    # Artifacts name the collecting host's scratch directory; the committed
+    # envelope stays free of it (debug a failing corner with a separate
+    # keep_artifacts run).
+    request["options"]["keep_artifacts"] = False
+    request["batch"]["job_ceiling_check"] = "split"
+    request["netlist_source"] = "schematic"
+    return request
 
 
 def report_points(report: dict, tb: Testbench) -> list[PointResult]:
@@ -518,7 +574,16 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
 
     Each corner's process, temperature and ``params`` echo map back onto the
     bench's :class:`PvtPoint`; a corner's status is ``ok`` only when ``klt
-    sim`` passed it and it reports every measurement of the bench."""
+    sim`` passed it and it reports every measurement of the bench. Which
+    measurements a corner left out and how its diagnostics read come from
+    the batch module's corner readers -- the ones batch PVT's
+    ``_parse_report`` uses (issue #782) -- while the grading stays here: an
+    envelope point is ``error`` unless ``klt sim`` passed the corner
+    outright, whereas a batch point with ``ok`` status can still be graded
+    into a ``fail`` record.
+    The diagnostic text is kept on every point, for :func:`grid_problems`
+    to quote.
+    """
     results = []
     for entry in report.get("corners") or []:
         name = str(entry.get("process") or "")
@@ -534,12 +599,7 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
             vdd=float(params[SUPPLY_PARAM]),
             rate_mbps=float(rate) if rate is not None else None,
         )
-        values = {}
-        for m in entry.get("measurements") or []:
-            value = m.get("value")
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                values[m.get("name")] = float(value)
-        missing = [n for n in tb.measure if n not in values]
+        values, missing = corner_coverage(entry, tb.measure)
         status = "ok" if entry.get("status") == "pass" and not missing else "error"
         results.append(
             PointResult(
@@ -548,9 +608,7 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
                 measurements=values,
                 missing=missing,
                 seconds=float(entry.get("runtime_s") or 0.0),
-                message="; ".join(
-                    str(d.get("message") or d.get("code")) for d in (entry.get("diagnostics") or [])[:3]
-                ),
+                message=diagnostic_summary(entry),
                 backend="batch",
             )
         )
@@ -567,16 +625,13 @@ def _report_grid(report: dict, tb: Testbench, rate: float | None) -> tuple[list[
     except (EnvelopeError, KeyError, TypeError, ValueError) as exc:
         return problems + [f"a corner entry does not map onto the bench grid: {exc}"], []
     expected = [p.corner_id for p in grid_points(tb, rate, slice_rate=rate is not None)]
-    counts = Counter(r.point.corner_id for r in results)
+    coverage = grid_coverage(expected, results)
     grid = [
-        f"point {cid}: {counts[cid]} report entries, expected exactly 1"
-        for cid in expected
-        if counts[cid] != 1
-    ] + [f"unexpected point {cid}" for cid in sorted(set(counts) - set(expected))]
+        f"point {cid}: {n} report entries, expected exactly 1" for cid, n in coverage.mismatches
+    ] + [f"unexpected point {cid}" for cid in sorted(set(coverage.unexpected))]
     if grid:
         return problems + grid, []
-    by_id = {r.point.corner_id: r for r in results}
-    ordered = [by_id[cid] for cid in expected]
+    ordered = list(coverage.ordered)
     problems += [
         f"corner {r.point.corner_id}: klt sim status not 'pass'"
         + (f" ({r.message})" if r.message else "")
@@ -584,6 +639,23 @@ def _report_grid(report: dict, tb: Testbench, rate: float | None) -> tuple[list[
         if r.status != "ok"
     ]
     return problems, ordered
+
+
+def _parameter_slices(report: dict, tb: Testbench):
+    """Verify each combination against its own full PVT grid, even if absent."""
+    if not tb.envelope_sweeps:
+        yield "", report
+        return
+    groups = {key: [] for key in itertools.product(*tb.envelope_sweeps.values())}
+    for entry in report.get("corners") or []:
+        params = entry.get("params") or {}
+        key = tuple(params.get(name) for name in tb.envelope_sweeps)
+        if not all(type(v) in (float, int) for v in key) or key not in groups:
+            raise EnvelopeError(f"unexpected swept parameters at {entry.get('corner_id')}: {key}")
+        groups[key].append(entry)
+    for key, entries in groups.items():
+        label = ", ".join(f"{name}={v}" for name, v in zip(tb.envelope_sweeps, key))
+        yield f"{label}: ", {**report, "corners": entries}
 
 
 def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> list[str]:
@@ -604,9 +676,13 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
         if rate not in expected:
             problems.append(f"unexpected report rate {rate!r}")
             continue
-        errors, ordered = _report_grid(report, tb, rate)
-        problems.extend(errors)
-        points.extend(ordered)
+        try:
+            for label, subset in _parameter_slices(report, tb):
+                errors, ordered = _report_grid(subset, tb, rate)
+                problems.extend(label + error for error in errors)
+                points.extend(ordered)
+        except EnvelopeError as exc:
+            problems.append(str(exc))
     if problems:
         return problems
     verdict = evaluate_results(tb, points, expected_points=len(points))

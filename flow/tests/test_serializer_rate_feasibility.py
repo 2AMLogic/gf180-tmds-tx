@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Tests for the serializer rate check's flip-flop arc reader (DR-0022).
+
+Stdlib ``unittest`` on a synthetic liberty fragment, no PDK.
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from flow import serializer_rate_feasibility as srf  # noqa: E402
+
+
+def _table(name: str, value: float) -> str:
+    rows = ", ".join(['"%s"' % ", ".join([str(value)] * 3)] * 2)
+    return (
+        f'{name}(t) {{ index_1("0.01, 0.111"); index_2("0.001, 0.005, 0.015"); '
+        f"values({rows}); }}"
+    )
+
+
+def _liberty(ff: srf.FlipFlop, omit: str = "") -> str:
+    def group(timing_type: str, tables: dict[str, float]) -> str:
+        body = " ".join(_table(n, v) for n, v in tables.items() if n != omit)
+        return (
+            f'timing() {{ related_pin : "{ff.clock_pin}"; '
+            f"timing_type : {timing_type}; {body} }}"
+        )
+
+    return (
+        f"cell({ff.cell}) {{ "
+        + group(f"{ff.edge}_edge", {"cell_rise": 2.0, "cell_fall": 1.5})
+        + group(f"setup_{ff.edge}", {"rise_constraint": 0.4, "fall_constraint": 0.7})
+        + " }"
+    )
+
+
+class FlipFlopArcTests(unittest.TestCase):
+    def test_reads_the_worst_of_each_pair_for_both_edges(self):
+        for ff in (srf.RISING_FF, srf.FALLING_FF):
+            with self.subTest(cell=ff.cell):
+                text = _liberty(ff)
+                self.assertEqual(srf.dff_clk_to_q_ns(text, ff)[0], 2.0)
+                self.assertEqual(srf.dff_setup_ns(text, ff)[0], 0.7)
+
+    def test_a_missing_table_is_a_hard_failure(self):
+        for ff in (srf.RISING_FF, srf.FALLING_FF):
+            for omit, read in (
+                ("cell_rise", srf.dff_clk_to_q_ns),
+                ("cell_fall", srf.dff_clk_to_q_ns),
+                ("rise_constraint", srf.dff_setup_ns),
+                ("fall_constraint", srf.dff_setup_ns),
+            ):
+                with self.subTest(cell=ff.cell, omit=omit):
+                    with self.assertRaises(srf.FeasibilityError):
+                        read(_liberty(ff, omit), ff)
+
+
+if __name__ == "__main__":
+    unittest.main()

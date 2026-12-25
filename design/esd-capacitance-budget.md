@@ -9,7 +9,9 @@ spec edits"), this document reports whatever the real, measured numbers say
 and does not revise DR-0005/DR-0011 to make them work; it happens that,
 once a real-size pad and a real DR-0011-ratified diode clamp are actually
 drawn and measured (Sec.9), the numbers close the budget on their own —
-that is a measurement result, not a relaxation.
+that is a measurement result, not a relaxation. **For the pad with both
+clamp legs across the HBM-sizing window, read Sec.10.5b**, which supersedes
+Sec.9.5's and Sec.10.3's window verdicts for that pad (issue #850).
 
 **2026-08-19 (issue #87) headline correction, read this first**: Sec.4b's
 original "realistic 25×25 µm pad" figure below — reported as **6.36–7.13
@@ -869,6 +871,12 @@ inherited by every downstream reference to the 7.95 pF figure, including
 DR-0011's own citation of it as "untouched by this record") does not
 survive the corrected arithmetic or the new measurement.
 
+> **Single-leg reading (issue #850, 2026-12-21).** Every clamp figure in
+> this table is the VSS-side `diode_nd2ps_06v0` leg alone, on the stripe
+> geometry, and the pad has carried an equally sized `diode_pd2nw_06v0` leg
+> since issue #210. With both legs as drawn finger arrays the window does
+> not fit at its conservative end: §10.5b.
+
 ### 9.6. Acceptance criteria and #65 item 5
 
 - **Redesigned pad/ESD structure achieves ≤2 pF at a realistic pad size,
@@ -1082,6 +1090,13 @@ Three readings worth stating rather than leaving implicit:
    rather than PDK-bounded. What §10.3 establishes is that doing so does not
    put the capacitance budget at risk.
 
+> **Single-leg reading (issue #850, 2026-12-21).** The clamp column is
+> §9.4's VSS-side leg alone, extrapolated at 668 µm, and the tiles draw no
+> VDD-side clamp (§10.1), so their interconnect figures omit that leg's
+> metal too. With both legs as drawn finger arrays the window does not fit
+> at its conservative end: §10.5b restates it, and re-uses this section's
+> interconnect figures as the metal lower bound.
+
 ### 10.4. What this section does not establish
 
 - **It is not the block-level assembly.** `pad_pitch_fit_study.py` draws no
@@ -1149,18 +1164,317 @@ nets' own interconnect capacitance:
 | `OUTP` | 48.733 fF | 54.548 fF | +5.815 fF |
 | `OUTN` | 30.453 fF | 36.268 fF | +5.815 fF |
 
-That is the metal only. The new leg's *junction* capacitance is **not
-measured**: `sim/esd-diode-clamp-cv` has only been run for
-`diode_nd2ps_06v0`, and no `diode_pd2nw_06v0` PVT record exists yet. It is
-bounded, not asserted: the nd2ps leg's 45.03 fF (§9.4, `ss_125c_2.97v`) plus the
-metal above leaves `2000 - (54.548 + 45.03) = 1900 fF` of the 2 pF budget for
-the new junction on `OUTP` (1918 fF on `OUTN`), more than 40x the nd2ps leg's own
-junction. If the pd2nw junction equalled the nd2ps one, the totals would be about
-144.6 fF (`OUTP`) / 126.3 fF (`OUTN`), roughly 93 % headroom. The budget is not
-exceeded under any plausible junction value, but the figure itself is an
-open measurement.
+That is the metal only. The new leg's *junction* capacitance is now measured
+rather than bounded: `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`
+(issue #222) runs the two `diode_pd2nw_06v0` branches the testbench already
+carried — same drawn geometry as the VSS-side leg (A = 40 µm², P = 120 µm, 20
+fingers), same AC method (`ac lin 1 100meg 100meg`), both ends of the
+pad-voltage axis — one PVT point per `klt sim` job on the Spot batch fleet
+(`--backend batch --stage-models`, staged models, ngspice-47). The suffixes
+name the **pad** voltage, not the junction bias, because this clamp's anode is
+the pad and its cathode is VDD: its junction bias is inverted relative to
+nd2ps, so this leg is at its *maximum* at the operating end of the axis, where
+the nd2ps leg is at its minimum.
 
-Artifacts: `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json`.
+**PVT coverage.** 25 of 45 points returned measurements. The other 20 failed
+before the capacity wait began. Their logs show subnet resolution failures,
+a missing launch template, and failures to resolve AWS credentials or read
+S3 and EC2 job data ([#800](https://github.com/2AMLogic/gf180-tmds-tx/issues/800)).
+The harness has no local fallback, so those rows have no measured value and
+the record's overall status is `ERROR`. Both pd2nw measurements reach their
+maximum over the returned points at `ss_125c_2.97v`, §9.4's binding corner.
+`cap_pd2nw_base_padopv` is supply-independent by
+construction (pad and cathode both at `vdd_val`, so the junction is at 0 V
+whatever the supply), and the record confirms it: every process × temperature
+pair returned at more than one supply gave bit-identical values.
+
+| `diode_pd2nw_06v0` junction capacitance at the operating bias — `cap_pd2nw_base_padopv`, junction at 0 V, **max C** [fF] | −40 °C | 27 °C | 125 °C |
+|---|---|---|---|
+| `ff` (`diode_ff`) | 45.691 | 48.653 | 52.985 |
+| `tt`, `fs`, `sf` (`diode_typical`) | 50.768 | 54.059 ᵃ | 58.872 |
+| `ss` (`diode_ss`) — binding | 55.845 | 59.465 | **64.759** |
+
+The other end of the axis, `cap_pd2nw_base_pad0v` (pad at 0 V, junction
+reverse-biased by `vdd_val`, minimum C), spans 32.625 fF (`ff_-40c_2.97v`) to
+42.503 fF (`ss_125c_2.97v`) over the returned points — it falls with reverse
+bias at every measured corner, so it is never the binding point. ᵃ Measured for
+`tt`; `fs`/`sf` name the same `diode_typical` library section at the same
+temperature in their request files, so they equal this value by construction,
+not by measurement. Points the fleet did not return are left out, not
+interpolated.
+
+Summed at the operating bias, binding corner `ss_125c_2.97v`, with all three
+terms measured:
+
+| Net | §10.5a metal | nd2ps junction, `cap_base_opv` | pd2nw junction, `cap_pd2nw_base_padopv` | Total | vs. 2 pF budget |
+|---|---|---|---|---|---|
+| `OUTP` | 54.548 fF | 45.030 fF | 64.759 fF | **164.337 fF (0.164 pF)** | **Fits, 1.836 pF headroom (92 %)** |
+| `OUTN` | 36.268 fF | 45.030 fF | 64.759 fF | **146.057 fF (0.146 pF)** | **Fits, 1.854 pF headroom (93 %)** |
+
+The nd2ps term is this record's own reading, not §9.4's carried forward: its
+six nd2ps measurements reproduce `sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md`
+with **zero delta** at every shared corner (`python3 sim/compare_records.py
+esd-diode-clamp-cv 20260819-053140-72b44e8 20261221-071332-d655221`), so the
+fleet run and the two added branches perturb nothing already measured. The
+earlier bound — "about 144.6 fF (`OUTP`) / 126.3 fF (`OUTN`) *if* the pd2nw
+junction equalled the nd2ps one" — is retired: at 0 V junction bias the pd2nw
+junction is 64.76 fF, 1.44× the reverse-biased nd2ps leg at the same geometry
+and corner. The measured totals exceed those estimates by 13.6 % for `OUTP`
+and 15.6 % for `OUTN`, with 92–93 % headroom against DR-0005's budget.
+Once the fleet repairs in #800 pass a single-point probe,
+a complete 45/45 re-run can supersede this record. The 20 missing measurements
+cannot raise the binding figure, which is already the maximum over temperature
+of the slowest diode section at zero junction bias.
+
+**Post-clamp eye probes.** Four trapezoidal `sim/cml-driver-eye` fleet probes
+aborted near the first switching edge after the nine-bit run, across two rates
+(270 and 742.5 Mbps) and two supplies (2.97 and 3.30 V). All four reported
+`timestep too small … trouble with node "v.xzb.vvdd_rail#branch"`. Three used
+the committed DUT. The fourth ran at `tt_27c_3.30v_742p5mbps` with
+`.GLOBAL vsubs` removed. Separately, the local probe at that nominal point
+reached its 300 s timeout. Comparing abort times requires a matched nominal
+trapezoidal fleet run with `.GLOBAL vsubs` present.
+The declaration's effect on convergence and eye metrics remains open.
+
+The job first cited here as a gear pass at the nominal point
+(`klt-sim-07b8b3fa5115`, 66 s, 52 measurements) ran the default trapezoidal
+rule on a DUT with its 40 `diode_pd2nw_06v0` cards removed
+([#900](https://github.com/2AMLogic/gf180-tmds-tx/issues/900) read the job's
+staged inputs). It shows that the abort needs the VDD-side clamps. It does
+not show that gear cures it: seven fleet probes with `method=gear` on the
+intact DUT aborted or timed out.
+
+The cause is in the simulator. ngspice-47's diode model steps the stored
+charge at the sidewall junction's forward-bias boundary (0.25 V at 27 °C for
+`diode_pd2nw_06v0`), and a VDD-side clamp whose pad sits above the ring
+crosses that boundary on every bit. At the eye bench's specified tolerances,
+both the default trapezoidal rule and gear produced timestep aborts at the
+first switching edge on the intact DUT.
+`sim/clamp-diode-charge-step/README.md` has the measurement and the evidence
+chain. The ringing hypothesis about the ideal `vvdd_rail` source is
+withdrawn: with the model defect fixed, the intact DUT completes under the
+trapezoidal rule with the ideal rail and `.GLOBAL vsubs` both present.
+
+The committed eye records for this assembly
+(`sim/cml-driver-eye/records/20260905-*`) use the pre-#210 VDD-less DUT and
+trapezoidal integration. The remedy is an engine fix on the fleet
+(2AMLogic/2am#10063). The post-clamp eye records wait on it and are tracked
+in #900 and
+[#222](https://github.com/2AMLogic/gf180-tmds-tx/issues/222).
+
+Artifacts: `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json`;
+junction capacitance `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`
+(raw logs named by `manifests/artifacts/esd-diode-clamp-cv-20261221-071332-d655221.manifest.json`).
+
+### 10.5b. Issue #850: the two-leg pad across the HBM-sizing window
+
+§9.4, §9.5 and §10.3 state the window verdict for one clamp leg. The sweep
+and the tiles they build on carry the VSS-side `diode_nd2ps_06v0` array
+alone, on a stripe geometry (A = W × 1 µm, P = 2(W + 1 µm)), and their
+667 µm point is extrapolated rather than simulated. Since issue #210 every
+output pad also carries an equally sized `diode_pd2nw_06v0` leg (§10.5a),
+and an HBM-sized clamp would be drawn as folded fingers of the as-drawn
+geometry (§10.2). This section restates the window with both legs on that
+geometry. It changes no limit, clamp or decision record.
+
+**Records**: `sim/esd-diode-clamp-cv/records/20261221-183056-1363542.md` is
+the 45-point `mos` grid, one `klt sim` job per PVT point on the Spot batch
+fleet (`--backend batch --stage-models`,
+staged models, ngspice-47), manifest-forward. 36 of its 45 points
+returned; the fleet refused the other 9 for capacity
+(`batch_no_capacity`, the 600 s wait exhausted), and they stand as `ERROR`
+rows in it. `sim/esd-diode-clamp-cv/records/20261221-194457-1363542.md`
+(the `ss` points at 27 and 125 °C) and
+`sim/esd-diode-clamp-cv/records/20261221-195609-d1d3a61.md` (the `fs`
+points at −40 and 27 °C) re-run the process × temperature groups that
+carry those points, from the same testbench and with each group's full
+three-supply axis, so between them the records measure all 45 points; a
+value below is read from whichever record measured its point. The
+testbench gained fifteen branches,
+electrically independent of the eight already there: `cap_f{111,222,334}_{0v,opv}`
+is the nd2ps leg as N parallel fingers of A = 2 µm², P = 6 µm (222, 444 and
+668 µm of clamp width), and `cap_pd2nw_f{111,222,334}_{pad0v,padopv,padnom}`
+is the pd2nw leg on the same geometry at three pad voltages. `padnom` is the
+new bias point: the pad at `avcc_nom` = 3.3 V, the receiver termination
+rail's nominal (`sim/cml-driver-eye/testbench/cml_driver_eye.spice`), while
+the cathode sits at `vdd_val`. The pre-existing measures keep their names
+and their readings: the six nd2ps probes equal
+`sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md` at all 45
+corners and all eight equal `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`
+at every point the grid record returned, with zero delta
+(`python3 sim/compare_records.py esd-diode-clamp-cv 20260819-053140-72b44e8 20261221-183056-1363542`,
+and likewise from `20261221-071332-d655221`; the subset records agree with
+it bit for bit at the 3 points they share). The grid record supersedes
+that 25/45 one, and with `20261221-194457-1363542` and
+`20261221-195609-d1d3a61` it put the complete-grid pd2nw C-V issue #222
+had open on file. Every window probe is at its maximum over the 45
+measured points at `ss_125c_2.97v`, §9.4's binding corner.
+
+**Junctions, both legs, binding corner.** Measures are `cap_{base,f*}_opv`
+and `cap_pd2nw_{base,f*}_padopv` at `ss_125c_2.97v` unless a note moves
+them.
+
+| Clamp width per leg | Fingers per leg | nd2ps, pad = `vdd_val` | pd2nw, pad = `vdd_val` | Both legs | nd2ps, pad = 3.3 V ᵃ | pd2nw, pad = 3.3 V (`padnom`) | Both legs, pad = 3.3 V |
+|---|---|---|---|---|---|---|---|
+| 40 µm (drawn) | 20 | 45.030 fF | 64.759 fF | 109.8 fF (0.110 pF) | 44.341 fF | not measured ᵇ | — |
+| 222 µm | 111 | 249.919 fF | 359.415 fF | 609.3 fF (0.609 pF) | 246.094 fF | 447.180 fF | 693.3 fF (0.693 pF) |
+| 444 µm | 222 | 499.837 fF | 718.830 fF | 1218.7 fF (1.219 pF) | 492.187 fF | 894.359 fF | 1386.5 fF (1.387 pF) |
+| 668 µm | 334 | 752.008 fF | 1081.484 fF | 1833.5 fF (1.833 pF) | 740.498 fF | 1345.568 fF | **2086.1 fF (2.086 pF)** |
+
+ᵃ The same `cap_f*_opv` read at `ss_125c_3.30v`, where `vdd_val` is itself
+3.3 V. This leg's junction sees only the pad (its anode is VSS), so that
+reading is the pad-at-3.3 V value — by construction, the two points sharing
+a process section and a temperature. ᵇ The receiver-rail bias is measured
+on the window arrays only. A drawn 20-finger array is 20/334 of
+`cap_pd2nw_f334_padnom` by the linearity the record shows (the three
+`padnom` readings stand 1 : 2 : 3.009, the finger counts), about 80.6 fF —
+a scaling, not a recorded reading, so it is left out of the table.
+
+Three things follow.
+
+1. **The window fits on its junctions to 444 µm per leg and not clearly at
+   668 µm.** The two legs are 0.609, 1.219 and 1.833 pF at the three
+   widths with the pad at `vdd_val`. The first two leave 1.39 and 0.78 pF
+   for metal. The last leaves 167 fF, and §10.3's VSS-only tile alone
+   already measures 95.071 fF of pad metal at that width.
+2. **Pad = VDD is not the VDD-side leg's worst case.** §10.5a grades this
+   leg with the pad at `vdd_val`, its junction at 0 V, as its maximum. That
+   holds only while the pad never rises above VDD. The eye benches hold the pad's
+   high level at the receiver's 3.3 V while this block's supply runs its
+   own axis, so at the 2.97 V corner the junction is 0.33 V forward, not at
+   0 V: `cap_pd2nw_f334_padnom` is 1345.568 fF, 1.244× `cap_pd2nw_f334_padopv`.
+   With the pad at 3.3 V the two junctions at 668 µm are 2.086 pF, over
+   the budget before any metal. The same bias at 3.63 V reverses the
+   junction by 0.33 V and lowers the leg (`cap_pd2nw_f334_padnom` 967.133 fF),
+   so the binding point for this bias is the 2.97 V corner too. The nd2ps
+   leg moves the other way and by less: 740.498 fF at 3.3 V against
+   752.008 fF at 2.97 V.
+3. **The stripe figures undercount the drawn fingers.** `cap_f111_opv`
+   reads 249.919 fF where §9.4's `cap_w222_opv` has 213.137 fF (+17.3 %),
+   and `cap_f222_opv` 499.837 fF against `cap_w444_opv`'s 425.939 fF
+   (+17.3 %): a folded finger carries P/A = 3/µm, the stripe 2/µm. §9.4's
+   640.0 fF extrapolation for 667 µm is 752.008 fF as drawn (+17.5 %), now
+   simulated rather than extrapolated.
+
+**Pad totals against the 2 pF budget.** Junctions from the table above;
+metal as noted.
+
+| Clamp width per leg | Metal, lower bound ᶜ (`OUTP` / `OUTN`) | Total, pad = `vdd_val` (`OUTP` / `OUTN`) | vs. 2 pF | Total, pad = 3.3 V (`OUTP` / `OUTN`) | vs. 2 pF |
+|---|---|---|---|---|---|
+| 40 µm (drawn), §10.5a's measured metal | 54.548 / 36.268 fF | 164.3 / 146.1 fF (0.164 / 0.146 pF) | Fits, 92–93 % headroom | — ᵇ | — |
+| 222 µm | 76.6 / 58.3 fF | 685.9 / 667.7 fF (0.686 / 0.668 pF) | Fits, 66–67 % headroom | 769.9 / 751.6 fF (0.770 / 0.752 pF) | Fits, 61–62 % headroom |
+| 444 µm | 108.1 / 89.8 fF | 1326.8 / 1308.5 fF (1.327 / 1.309 pF) | Fits, 34–35 % headroom | 1494.7 / 1476.4 fF (1.495 / 1.476 pF) | Fits, 25–26 % headroom |
+| 668 µm | 137.4 / 119.2 fF | 1970.9 / 1952.6 fF (1.971 / 1.953 pF) | 1.5–2.4 % headroom, on a lower bound | 2223.5 / 2205.2 fF (2.223 / 2.205 pF) | **Exceeds by 10–11 %** |
+| 668 µm with a 4 µm Metal1 gather bus (§10.3) | 238.0 / 219.7 fF | 2071.5 / 2053.2 fF (2.071 / 2.053 pF) | **Exceeds by 3–4 %** | — | — |
+
+ᶜ The metal column is a lower bound, not a measurement of a two-leg pad.
+It adds §10.3's block-level pad + interconnect for the VSS-only tile
+(34.251, 65.752, 95.071 and 195.627 fF) to the increment the drawn assembly
+adds over its own bare pad: §10.5a's 54.548 / 36.268 fF less §10.3's
+12.185 fF, i.e. 42.363 / 24.083 fF of driver routing and the 20-finger
+VDD-side spine. At window size the VDD-side array's own metal — bus, spine
+and well at 111 to 334 fingers — is drawn nowhere, because
+`layout/scripts/pad_pitch_fit_study.py` has no `pd2nw` branch. The 668 µm
+totals are higher than the table's, and the pad-at-`vdd_val` row's 29 fF of
+headroom on `OUTP` is not margin a real pad could count on.
+
+**Verdict: with both legs the pad fits the ≤ 2 pF budget up to 444 µm of
+clamp per leg at either pad voltage — 1.33 pF with the pad at `vdd_val`,
+1.50 pF with it at the receiver rail — and does not fit at the
+conservative end of §2b's window.** At 668 µm per leg the junctions alone
+are 1.833 pF at `vdd_val` and 2.086 pF at 3.3 V. §9.5's "0.652 pF worst
+case, 67 % headroom" and §10.3's "0.735 pF" are VSS-side-leg readings on
+the stripe geometry; they are not the window verdict for the pad issue #210
+made. The drawn pad is unaffected: at 20 fingers per leg §10.5a's 0.164 pF
+total stands, and the receiver-rail bias would add about 16 fF to its pd2nw
+term by the scaling of note ᵇ.
+
+**What this does not establish.**
+
+- **Whether two window-sized arrays fit the slot at all.** §10.2's fold
+  holds one leg to 325.4 µm of the 350 µm pitch with 24.6 µm to spare; a
+  second array of the same size has not been drawn beside it.
+- **The metal of a window-sized two-leg pad** (note ᶜ).
+- **What the receiver-rail bias costs in current.** `padnom` is a
+  small-signal reading at one forward bias, 0.33 V; the DC current that
+  bias drives through the leg is issue #848's question.
+
+**Filed as a design finding, #859.** Per the issue's own step 5,
+the 668 µm end exceeding 2 pF goes to the operator: narrowing the window,
+sizing the two legs differently or changing the clamp topology is a
+DR-0011 question, and this section does not answer it. DR-0015's statement
+that the existing HBM sizing is "already measured against the >=2 pF
+capacitance budget across the full window" rests on §9.5's single-leg
+figures; correcting it takes a correction record, which this section does
+not write.
+
+Artifacts: `sim/esd-diode-clamp-cv/records/20261221-183056-1363542.md`
+(raw logs named by `manifests/artifacts/esd-diode-clamp-cv-20261221-183056-1363542.manifest.json`);
+testbench `sim/esd-diode-clamp-cv/testbench/esd_diode_clamp_cv.spice`,
+`sim/esd-diode-clamp-cv/testbench/tb.json`. Metal terms re-used unchanged
+from §10.3 and §10.5a.
+
+### 10.5d. Issue #834: the drawn pad graded against 2 pF (2026-12-23)
+
+`sim/pad-cap-budget` measures each output pad's total capacitance in one AC
+circuit and limits it to 2 pF (DR-0013 row 10), where the tables above add
+separate readings by hand. **The geometry is the committed assembly's, 20
+fingers per clamp leg.** It is not an HBM-sized pad, so row 10 stays a
+declared gap in `signoff/analog-spec.json`.
+
+**Envelope**: `sim/pad-cap-budget/envelopes/20261223-085436-b183dbc.json`,
+all 45 points of the `mos` grid, every one passing (fleet job
+`klt-sim-b233a955edd5`, ngspice-47). Each pad is biased twice: at `vdd_val`,
+and at the receiver rail's nominal 3.3 V. All four totals, and every
+junction reading, peak at `ss_125c_2.97v`:
+
+| Pad | Pad voltage | Metal | nd2ps leg | pd2nw leg | Worst total | Headroom to 2 pF |
+|---|---|---|---|---|---|---|
+| `OUTP` | `vdd_val` (2.97 V) | 56.893 fF | 45.030 fF | 64.759 fF | 166.683 fF | 1833.3 fF (91.7 %) |
+| `OUTP` | 3.3 V | 56.893 fF | 44.341 fF | 80.573 fF | **181.807 fF** | 1818.2 fF (90.9 %) |
+| `OUTN` | `vdd_val` (2.97 V) | 35.595 fF | 45.030 fF | 64.759 fF | 145.384 fF | 1854.6 fF (92.7 %) |
+| `OUTN` | 3.3 V | 35.595 fF | 44.341 fF | 80.573 fF | **160.509 fF** | 1839.5 fF (92.0 %) |
+
+The 3.3 V case binds because it puts the pd2nw junction 0.33 V forward at
+the 2.97 V corner (§10.5b, item 2). Read the worst totals from the report's
+`max` field. Its `worst_case` field gives the reading closest to any limit,
+which here is the smallest one, next to the near-zero floor that catches a
+dead probe.
+
+**This replaces §10.5a's totals.** Its 164.337 fF (`OUTP`) and 146.057 fF
+(`OUTN`) used the metal extracted before PR #889 re-signed off the assembly:
+54.548 and 36.268 fF, now 56.893 and 35.595 fF. The junction readings have
+not moved. They match the three records of §10.5b within 5e-7 at all 45
+points, with the 334-finger `padnom` reading scaled by 20/334. That scaled
+value, about 80.6 fF in §10.5b's note ᵇ, is now measured at 80.573 fF.
+
+**Left out: net-to-net coupling.** The metal term is the extraction's
+net-to-ground `capacitance_ff`. Naming the two pads as critical nets makes
+the extractor add their same-layer sidewall coupling to the crossover
+coupling it always reports. Run on a copy of the committed GDS (sha256
+`375d3fe2…`), which reproduces both metal terms exactly:
+
+```
+uvx --from "klayout-tools==0.10.0" klt extract --deck gf180mcu --parasitics \
+    --pdk gf180mcuD --critical-net OUTP --critical-net OUTN --format json \
+    -o out.spice gf180_tmds_pad_ring_assembly.gds
+```
+
+| Pad | Crossover only | With sidewall coupling | Largest partner | Share of 2 pF |
+|---|---|---|---|---|
+| `OUTP` | 3.535 fF | 10.780 fF | `TAIL`, 7.988 fF | 0.54 % |
+| `OUTN` | 0.180 fF | 7.424 fF | `TAIL`, 7.228 fF | 0.37 % |
+
+Counted in full as load to ground, it would raise the worst totals to 192.6
+and 167.9 fF.
+
+**Also not covered.** The driver's drain junctions share the pad net but are
+outside row 10's budget. The receiver rail's ±10 % is `Proposed` in DR-0013
+and is not graded.
+
+When the assembly adopts another pad, `sim/tests/test_pad_cap_budget.py`
+fails until `tb.json` carries the new extraction's metal and clamp sizes and
+the grid is re-run.
 
 ### 10.6. Links (issues #143, #149)
 

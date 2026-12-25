@@ -1,9 +1,9 @@
-layout: ../gds/tmds_encoder.lvs_extracted.spice
-reference: ../lvs/tmds_encoder.pnr_signal_only.v
+layout: layout/gds/tmds_encoder.lvs_extracted.spice
+reference: flow/tmds_encoder/netlist/tmds_encoder.pnr.v
 top: TMDS_ENCODER
 engine: klayout
 status: match
-mismatches: 1
+mismatches: 2
 errors: 0
   nets: layout=384  reference=375  matched=587
   devices: layout=0  reference=0  matched=0
@@ -12,5 +12,7 @@ power_connectivity: match
 
 category_counts:
   topology.power_only_pruned: 1
+  topology.top_level_pins_anchored: 1
 
-[warning] topology.power_only_pruned  (layout)  removed layout-side circuit(s) whose every declared pin is a power/ground pin of the reference library (a pin the library declares but the gate-level-Verilog reference never carries), and every instance of them, before comparing -- 9 circuit(s): GF180MCU_FD_SC_MCU9T5V0__ENDCAP, GF180MCU_FD_SC_MCU9T5V0__FILLTIE, GF180MCU_FD_SC_MCU9T5V0__FILL_1, GF180MCU_FD_SC_MCU9T5V0__FILL_16, GF180MCU_FD_SC_MCU9T5V0__FILL_2, GF180MCU_FD_SC_MCU9T5V0__FILL_32, GF180MCU_FD_SC_MCU9T5V0__FILL_4, GF180MCU_FD_SC_MCU9T5V0__FILL_64, GF180MCU_FD_SC_MCU9T5V0__FILL_8 (see docs/cli/lvs.md, "topology.power_only_pruned")
+[warning] topology.power_only_pruned  (both)  removed circuit(s) whose every declared pin is a power/ground pin of the reference library, and every instance of them, from both the layout and the reference before comparing -- the reference itself instantiated a power-only master (e.g. a DEF-derived write_verilog filler/tap/endcap instance with no signal connections) -- 18 circuit(s): layout GF180MCU_FD_SC_MCU9T5V0__ENDCAP, GF180MCU_FD_SC_MCU9T5V0__FILLTIE, GF180MCU_FD_SC_MCU9T5V0__FILL_1, GF180MCU_FD_SC_MCU9T5V0__FILL_16, GF180MCU_FD_SC_MCU9T5V0__FILL_2, GF180MCU_FD_SC_MCU9T5V0__FILL_32, GF180MCU_FD_SC_MCU9T5V0__FILL_4, GF180MCU_FD_SC_MCU9T5V0__FILL_64, GF180MCU_FD_SC_MCU9T5V0__FILL_8; reference GF180MCU_FD_SC_MCU9T5V0__ENDCAP, GF180MCU_FD_SC_MCU9T5V0__FILLTIE, GF180MCU_FD_SC_MCU9T5V0__FILL_1, GF180MCU_FD_SC_MCU9T5V0__FILL_16, GF180MCU_FD_SC_MCU9T5V0__FILL_2, GF180MCU_FD_SC_MCU9T5V0__FILL_32, GF180MCU_FD_SC_MCU9T5V0__FILL_4, GF180MCU_FD_SC_MCU9T5V0__FILL_64, GF180MCU_FD_SC_MCU9T5V0__FILL_8 (see docs/cli/lvs.md, "topology.power_only_pruned")
+[warning] topology.top_level_pins_anchored  (both)  23 top-level pin name(s) declared on both sides were anchored by name before comparing (options.anchor_top_level_pins): each one's layout net is asserted to match the reference net of the same-named pin, which the comparer's own topology-only net pairing does not otherwise require. Without it, two boundary nets with identical topology (e.g. two bits of a black-box macro's bus) are interchangeable and a swap between them compares clean -- see docs/cli/lvs.md, "Top-level pin anchoring"

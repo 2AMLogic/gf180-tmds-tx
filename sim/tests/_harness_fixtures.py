@@ -5,17 +5,14 @@ live here so a fix lands once -- the same call ``_dut_netlist.py`` already
 made for the extracted-DUT suites. ``unittest discover``'s ``test*.py``
 pattern ignores this module, so it is never collected as a test of its own.
 
-Per-caller state stays isolated by construction: ``load_run_mc`` registers
-each caller's module under its own ``sys.modules`` alias (a caller like
-``test_evidence_store.py`` monkeypatches module globals and must not share
-state with a sibling suite's copy), and the temporary-directory helpers
-register cleanup on the calling case's own ``addCleanup``.
+Per-caller state stays isolated by construction: the temporary-directory
+helpers register cleanup on the calling case's own ``addCleanup``.
 """
 
 from __future__ import annotations
 
 import contextlib
-import importlib.util
+import datetime as _dt
 import io
 import json
 import os
@@ -39,8 +36,6 @@ from harness import corners as corners_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
-
-RUN_MC_PATH = SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
 
 
 def make_temp_dir(case: unittest.TestCase) -> Path:
@@ -74,6 +69,27 @@ def load_testbench(
     (directory / "frag.spice").write_text(netlist_body)
     (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
     return tb_mod.load(directory)
+
+
+def _write_manifest(bench: Path, manifest: dict) -> Path:
+    """Write ``manifest`` and its netlist fragment into ``bench``; return the
+    manifest path. The caller creates the directory."""
+    (bench / "frag.spice").write_text("* fragment\n")
+    manifest_path = bench / tb_mod.MANIFEST_NAME
+    manifest_path.write_text(json.dumps(manifest))
+    return manifest_path
+
+
+def _experiment(case: unittest.TestCase, name: str = "exp") -> tuple[Path, Path, Path]:
+    """A standard-layout fixture in a fresh temporary directory.
+
+    Returns ``(<tmp>/<name>, <tmp>/<name>/testbench, <...>/testbench/tb.json)``.
+    """
+    exp = make_temp_dir(case) / name
+    bench = exp / tb_mod.TESTBENCH_DIRNAME
+    bench.mkdir(parents=True)
+    manifest = _write_manifest(bench, {"netlist": "frag.spice", "measure": {"vout": "v(out)"}})
+    return exp, bench, manifest
 
 
 def fake_pdk() -> Pdk:
@@ -182,23 +198,6 @@ def make_point(
     )
 
 
-def load_run_mc(alias: str):
-    """Load ``sim/cml-driver-mismatch/run_mc.py`` as a module object.
-
-    The directory name contains a hyphen, so Python cannot import it by
-    dotted path, and ``@dataclass`` processing resolves annotations through
-    ``sys.modules`` -- the module must be registered there before
-    ``exec_module``. Each caller passes its own ``alias`` so two test
-    modules never share module state. Loading runs only imports and
-    constant definitions -- no PDK discovery, ngspice probe or sweep.
-    """
-    spec = importlib.util.spec_from_file_location(alias, RUN_MC_PATH)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[alias] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 def init_git_repo(
     case: unittest.TestCase,
 ) -> tuple[Path, Callable[..., subprocess.CompletedProcess]]:
@@ -225,6 +224,32 @@ def init_git_repo(
     git("config", "user.email", "test@example.invalid")
     git("config", "user.name", "test")
     return root, git
+
+
+#: The instant ``frozen_clock`` holds ``datetime.now()`` at: 2026-12-21
+#: 06:00:00 UTC, so an id minted under it reads ``20261221-060000-<sha>``.
+FROZEN_UTC = _dt.datetime(2026, 12, 21, 6, 0, 0, tzinfo=_dt.timezone.utc)
+
+
+@contextlib.contextmanager
+def frozen_clock(when: _dt.datetime = FROZEN_UTC):
+    """Hold ``datetime.now()`` at ``when`` for the duration.
+
+    Every ``import datetime`` binds the one shared module, so replacing
+    ``datetime.datetime`` with a subclass reaches each writer's own
+    ``_dt.datetime.now`` at once, and ``isinstance`` checks against the
+    real class keep holding. ``now(tz)`` answers in ``tz`` and ``now()``
+    naive, like the real clock; the clock never advances by itself, so a
+    record-id loop that advances one second per collision is the only
+    thing moving the timestamp.
+    """
+    class _Frozen(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return when.astimezone(tz) if tz is not None else when.astimezone().replace(tzinfo=None)
+
+    with mock.patch.object(_dt, "datetime", _Frozen):
+        yield when
 
 
 def run_cli(
@@ -261,6 +286,15 @@ def options_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
 
 DEFAULT_TRAN_LINE = "tran 2e-12 20e-9"
 SHORT_TRAN_LINE = "tran 2e-12 5e-9"
+
+
+#: A one-rate transient manifest whose options name no integration method:
+#: the shape ``--solver-method`` is for.
+SOLVER_METHOD_TRANSIENT = {
+    "rates_mbps": [742.5],
+    "transient": {"tstep_s": 2e-12, "tstop_s": 5e-9, "reltol": 1e-6},
+    "analyses": [SHORT_TRAN_LINE],
+}
 
 
 def per_rate_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
@@ -303,22 +337,43 @@ FAKE_KLT = textwrap.dedent(
     args = sys.argv[1:]
     assert args[:2] == ["artifact", "put"], args
     if "--help" in args:
+        many = "[--name-prefix PREFIX] [--name-root DIR] "
+        if os.environ.get("FAKE_KLT_NO_NAME_PREFIX"):
+            many = ""
+        print("usage: klt artifact put [-h] [--manifest PATH] [--name NAME] "
+              + many + "[--media-type MEDIA_TYPE] FILE [FILE ...]")
         sys.exit(int(os.environ.get("FAKE_KLT_HELP_RC", "0")))
-    if os.environ.get("FAKE_KLT_FAIL_ON") and os.environ["FAKE_KLT_FAIL_ON"] in args[-1]:
-        print("broker unreachable", file=sys.stderr)
-        sys.exit(1)
-    manifest = args[args.index("--manifest") + 1]
-    name = args[args.index("--name") + 1]
-    data = open(args[-1], "rb").read()
-    sha = hashlib.sha256(data).hexdigest()
+    opts, files = {}, []
+    rest = iter(args[2:])
+    for arg in rest:
+        if arg.startswith("--"):
+            opts[arg] = next(rest)
+        else:
+            files.append(arg)
+    assert "--name-prefix" in opts and "--name" not in opts, args
+    head = opts["--name-prefix"].rstrip("/")
+    root = os.path.realpath(opts["--name-root"])
+    fail_on = os.environ.get("FAKE_KLT_FAIL_ON")
+    entries = []
+    for path in files:
+        if fail_on and fail_on in os.path.basename(path):
+            print("broker unreachable", file=sys.stderr)
+            sys.exit(1)
+        data = open(path, "rb").read()
+        sha = hashlib.sha256(data).hexdigest()
+        relative = os.path.relpath(os.path.realpath(path), root)
+        entries.append({
+            "sha256": sha, "size": len(data), "kind": "evidence",
+            "producer": {"tool": "klt", "version": "0", "loom.repo": "o/r", "commit": None},
+            "uri": "artifact:evidence/o__r/" + sha,
+            "name": head + "/" + relative.replace(os.sep, "/"),
+            "media_type": opts["--media-type"],
+        })
+    manifest = opts["--manifest"]
     doc = {"schema_version": 1, "entries": []}
     if os.path.exists(manifest):
         doc = json.load(open(manifest))
-    doc["entries"].append({
-        "sha256": sha, "size": len(data), "kind": "evidence",
-        "producer": {"tool": "klt", "version": "0", "loom.repo": "o/r", "commit": None},
-        "uri": "artifact:evidence/o__r/" + sha, "name": name, "media_type": "text/plain",
-    })
+    doc["entries"] += entries
     json.dump(doc, open(manifest, "w"))
     '''
 )
@@ -357,9 +412,13 @@ def _write_fake_klt(path: Path) -> Path:
 def fake_klt(path: Path) -> Path:
     """Write the ``klt`` artifact-command stub (:data:`FAKE_KLT`) to ``path``.
 
-    The stub stands in for ``klt artifact put``: it checks the subcommand,
-    honours the ``FAKE_KLT_HELP_RC`` and ``FAKE_KLT_FAIL_ON`` simulated
-    failures and appends the manifest entry the real one does. Returns
+    The stub stands in for ``klt artifact put`` storing a run in one call:
+    it checks the subcommand, names each file ``--name-prefix`` plus its real
+    path under ``--name-root`` and, like the real one, writes the manifest
+    only once every file is stored. Simulated failures: ``FAKE_KLT_HELP_RC``
+    (no ``artifact put``), ``FAKE_KLT_NO_NAME_PREFIX`` (the help of a ``klt``
+    before 0.10.1, without the two naming options) and ``FAKE_KLT_FAIL_ON``
+    (the broker fails on the file whose name contains it). Returns
     ``path`` for a caller that hands the stub to ``evidence_store``
     explicitly (``klt=str(path)``); the file lives in the caller's own
     fixture directory, so it registers no cleanup. Raises
@@ -374,8 +433,8 @@ def fake_klt(path: Path) -> Path:
 def install_fake_klt(case: unittest.TestCase, directory: Path) -> Path:
     """The ``klt`` stub (:data:`FAKE_KLT`) as ``directory/klt``, ``directory`` first on ``PATH``.
 
-    For the suites whose code resolves a plain ``klt`` (``run_mc.py``, the
-    Spot campaign); the previous ``PATH`` is put back on ``case``'s cleanup.
+    For the suites whose code resolves a plain ``klt`` (the Spot
+    campaign); the previous ``PATH`` is put back on ``case``'s cleanup.
     Fails with :class:`FixtureError` unless ``shutil.which("klt")`` resolves
     to the stub, before the case can run an artifact command: a temp
     directory that cannot execute it makes the lookup skip the stub and

@@ -1,0 +1,759 @@
+"""Tests for the corner CLI, from manifest resolution to record publication."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SIM_DIR = Path(__file__).resolve().parents[1]
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
+
+from _harness_fixtures import (  # noqa: E402
+    DEFAULT_TRAN_LINE,
+    SOLVER_METHOD_TRANSIENT,
+    _experiment,
+    _write_manifest,
+    dut_testbench,
+    fake_pdk,
+    load_testbench,
+    make_point,
+    make_temp_dir,
+    options_testbench,
+)
+from harness import batch as batch_mod  # noqa: E402
+from harness import cli as cli_mod  # noqa: E402
+from harness import corners as corners_mod  # noqa: E402
+from harness import evidence_store as evidence_store_mod  # noqa: E402
+from harness import pdk as pdk_mod  # noqa: E402
+from harness import report as report_mod  # noqa: E402
+from harness import runner as runner_mod  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
+
+
+class CliCoverageCheckTests(unittest.TestCase):
+    """The corner CLI checks matrix coverage once, before a recording run's
+    grid runs, and that one result is the record's ``matrix`` field (issue
+    #594); a ``--no-write`` debug run makes no coverage check (issue #685)."""
+
+    REASON = "debugging one corner; not a full-matrix claim"
+
+    def _transient_tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "analyses": [DEFAULT_TRAN_LINE],
+                "measure": {"vout": "v(out)"},
+                "rates_mbps": [742.5, 270.0],
+                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+            },
+        )
+
+    def _cli(
+        self, tb: tb_mod.Testbench, *extra: str, netlist_after_grid: bytes | None = None
+    ) -> dict:
+        """The real CLI on ``tb``'s directory with every backend stubbed: the
+        PDK lookup, ngspice, both grid runners and the evidence preflight,
+        store and writers. Returns the exit code and captured output, every
+        ``matrix_conformance`` result in call order, the record
+        ``build_record`` returned (``None`` when none was built), and
+        whether the grid ran and evidence was stored."""
+        seen = {"conformance": [], "record": None, "dispatched": False}
+        conformance = report_mod.matrix_conformance
+        build_record = report_mod.build_record
+
+        def check(*args, **kwargs):
+            seen["conformance"].append(conformance(*args, **kwargs))
+            return seen["conformance"][-1]
+
+        def build(*args, **kwargs):
+            seen["record"] = build_record(*args, **kwargs)
+            return seen["record"]
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            seen["dispatched"] = True
+            if netlist_after_grid is not None:
+                tb_.netlist.write_bytes(netlist_after_grid)
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points_
+            ]
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(report_mod, "matrix_conformance", side_effect=check),
+            mock.patch.object(report_mod, "build_record", side_effect=build),
+            mock.patch.object(evidence_store_mod, "preflight") as preflight,
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m"}
+            ) as store,
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), "--quiet", *extra])
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "conformance": seen["conformance"],
+            "record": seen["record"],
+            "dispatched": seen["dispatched"],
+            "preflighted": preflight.called,
+            "stored": store.called,
+        }
+
+    def test_a_full_matrix_run_checks_coverage_once_and_records_that_result(self):
+        tb = self._transient_tb()
+        run = self._cli(tb)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [{"full": True, "missing": []}])
+        self.assertEqual(run["record"]["grid"]["points"], 90)
+        self.assertIs(run["record"]["matrix"], run["conformance"][0])
+        self.assertEqual(run["record"]["subset_reason"], "")
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_a_justified_subset_checks_coverage_once_and_keeps_its_reason(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27", "--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [conformance] = run["conformance"]
+        self.assertEqual(
+            conformance["missing"],
+            [
+                "temperature: missing -40 C, 125 C",
+                "process: missing MOS corners ff, ss, fs, sf",
+            ],
+        )
+        self.assertIs(run["record"]["matrix"], conformance)
+        self.assertEqual(run["record"]["subset_reason"], self.REASON)
+        self.assertEqual(run["record"]["grid"]["points"], 6)
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_a_selection_short_of_the_mos_corners_is_refused_without_a_reason(self):
+        """Issue #832: three distinct corner names are not the full matrix.
+        Every temperature, supply and declared rate is kept, so the process
+        axis is the only gap."""
+        tb = self._transient_tb()
+        for corners, gap in (
+            (("tt", "ff", "ss"), "process: missing MOS corners fs, sf"),
+            (("tt", "res_ff", "res_ss"), "process: missing MOS corners ff, ss, fs, sf"),
+        ):
+            with self.subTest(corners=corners):
+                run = self._cli(tb, "--corners", *corners)
+                self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn(
+                    "this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - " + gap,
+                    run["err"],
+                )
+                self.assertIn("--subset-reason", run["err"])
+                self.assertEqual(run["conformance"], [{"full": False, "missing": [gap]}])
+                self.assertFalse(run["dispatched"])
+                self.assertFalse(run["preflighted"])
+                self.assertFalse(run["stored"])
+                self.assertIsNone(run["record"])
+
+    def test_a_justified_process_subset_records_its_missing_mos_corners(self):
+        tb = self._transient_tb()
+        gap = "process: missing MOS corners fs, sf"
+        run = self._cli(tb, "--corners", "tt", "ff", "ss", "--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [conformance] = run["conformance"]
+        self.assertEqual(conformance, {"full": False, "missing": [gap]})
+        record = run["record"]
+        self.assertIs(record["matrix"], conformance)
+        self.assertEqual(record["subset_reason"], self.REASON)
+        self.assertEqual(record["grid"]["points"], 54)
+        lines = report_mod._corner_matrix_lines(record)
+        self.assertIn("  - Process: tt, ff, ss", lines)
+        self.assertIn(f"  - **Subset of the mandated PVT matrix.** Gaps: {gap}.", lines)
+        self.assertIn("  - Justification: " + self.REASON, lines)
+        self.assertFalse([line for line in lines if "Full PVT matrix" in line])
+        self.assertTrue(run["dispatched"])
+        self.assertTrue(run["stored"])
+
+    def test_the_mos_set_with_passive_skews_records_as_the_full_matrix(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corner-set", "full")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [{"full": True, "missing": []}])
+        record = run["record"]
+        self.assertEqual(record["subset_reason"], "")
+        self.assertEqual(record["grid"]["points"], 162)
+        lines = report_mod._corner_matrix_lines(record)
+        self.assertTrue([line for line in lines if "Full PVT matrix" in line])
+        self.assertFalse([line for line in lines if "Subset of the mandated" in line])
+
+    def test_an_unjustified_subset_is_refused_before_the_grid_runs(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27")
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn("this run is a subset of the PVT matrix CLAUDE.md mandates", run["err"])
+        self.assertIn("temperature: missing -40 C, 125 C", run["err"])
+        self.assertIn("--subset-reason", run["err"])
+        self.assertEqual(len(run["conformance"]), 1)
+        self.assertFalse(run["dispatched"])
+        self.assertFalse(run["preflighted"])
+        self.assertIsNone(run["record"])
+
+    def test_a_no_write_subset_runs_without_a_reason_and_stores_nothing(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [])
+        self.assertIsNone(run["record"])
+        self.assertTrue(run["dispatched"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+        self.assertIn("summary (6/6 points ok", run["out"])
+        self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+
+    def test_no_write_summarizes_a_run_after_the_netlist_changes_to_non_utf8(self):
+        tb = self._transient_tb()
+        replacement = b"* regenerated with a Latin-1 comment: \xb5\n"
+        run = self._cli(
+            tb,
+            "--corners",
+            "tt",
+            "--temps",
+            "27",
+            "--no-write",
+            netlist_after_grid=replacement,
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(tb.netlist.read_bytes(), replacement)
+        self.assertIn("summary (6/6 points ok", run["out"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["stored"])
+
+    def test_a_batch_preview_prints_its_requests_without_checking_coverage(self):
+        tb = self._transient_tb()
+        run = self._cli(tb, "--backend", "batch", "--dry-run", "--corners", "tt", "--temps", "27")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["conformance"], [])
+        grid = corners_mod.resolve_grid(tb, corners=["tt"], temperatures_c=[27.0])
+        self.assertEqual(run["out"], batch_mod.dry_run_text(tb, fake_pdk(), list(grid.points)))
+        self.assertIn("# 6 request(s); nothing submitted", run["err"])
+        self.assertFalse(run["dispatched"])
+        self.assertIsNone(run["record"])
+
+
+class CliDutDriftTests(unittest.TestCase):
+    """Issue #710: a recording run refuses to publish when the DUT its
+    netlists cited no longer hashes to the file at publication.
+
+    Both grids compose every deck and body from one read of the DUT, but
+    ngspice and ``klt sim`` open the included file by path to simulate, so
+    an edit landing between that read and a point's run is simulated under
+    bytes no deck names. The CLI compares the digest each result carries
+    (``PointResult.dut_sha256``) with the capture its record and snapshot
+    are written from and stops before anything is stored. The real CLI runs
+    on the bench's directory with every backend stubbed -- the PDK lookup,
+    ngspice, both grid runners and the evidence preflight, store and
+    writers. The stubbed grid stamps its results the way the real one does,
+    with the DUT's digest as the grid read it, and may edit the DUT
+    afterwards, the way a mid-run edit would land.
+    """
+
+    REASON = "one point exercises the publication path; not a full-matrix claim"
+    EDITED = ".subckt dut_under_test\n* edited while the grid ran\n.ends\n"
+
+    def _cli(self, tb, dut, *extra, edit_after_grid=None, cites=None) -> dict:
+        """Run the CLI on ``tb``'s one-point grid. ``edit_after_grid``
+        rewrites the DUT once the stubbed grid returns; ``cites`` overrides
+        the digest the stubbed results carry (default: the DUT's digest as
+        it stands when the grid runs). Returns the exit code, captured
+        output, whether a record was built and whether evidence was stored
+        or written."""
+        seen = {"record": None}
+        build_record = report_mod.build_record
+
+        def build(*args, **kwargs):
+            seen["record"] = build_record(*args, **kwargs)
+            return seen["record"]
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            cited = tb_.dut_sha256 if cites is None else cites
+            results = [
+                runner_mod.PointResult(
+                    point=p, status="ok", measurements={"vout": 1.0}, dut_sha256=cited
+                )
+                for p in points_
+            ]
+            if edit_after_grid is not None:
+                dut.write_text(edit_after_grid)
+            return results
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(report_mod, "build_record", side_effect=build),
+            mock.patch.object(evidence_store_mod, "preflight") as preflight,
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m"}
+            ) as store,
+            mock.patch.object(
+                report_mod, "write_netlist_snapshot", return_value=Path("s")
+            ) as snapshot,
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main(
+                [
+                    str(tb.directory), "--quiet", "--corners", "tt", "--temps", "27",
+                    "--supply-tol", "0", "--subset-reason", self.REASON, *extra,
+                ]
+            )
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "record": seen["record"],
+            "preflighted": preflight.called,
+            "stored": store.called,
+            "snapshotted": snapshot.called,
+            "written": write.called,
+        }
+
+    def assert_nothing_published(self, run: dict) -> None:
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+        self.assertIsNone(run["record"])
+        self.assertTrue(run["preflighted"], "the coverage check and preflight ran first")
+        self.assertFalse(run["stored"])
+        self.assertFalse(run["snapshotted"])
+        self.assertFalse(run["written"])
+
+    def test_a_dut_edited_while_the_grid_ran_stops_publication_on_both_backends(self):
+        tb, dut = dut_testbench(self)
+        cited = hashlib.sha256(dut.read_bytes()).hexdigest()
+        for backend in ("local", "batch"):
+            with self.subTest(backend=backend):
+                dut.write_text(".subckt dut_under_test\n* as prepared\n.ends\n")
+                extra = ("--backend", "batch") if backend == "batch" else ()
+                run = self._cli(tb, dut, *extra, edit_after_grid=self.EDITED)
+                self.assert_nothing_published(run)
+                self.assertIn(f"the DUT netlist {tb.dut_path} changed during the run", run["err"])
+                self.assertIn(f"1 of 1 points cite sha256 {cited}", run["err"])
+                self.assertIn("nothing recorded", run["err"])
+                self.assertNotIn("record    :", run["out"])
+        self.assertEqual(dut.read_text(), self.EDITED, "the edit is left in place")
+
+    def test_an_unchanged_dut_is_recorded_with_the_digest_its_deck_cited(self):
+        tb, dut = dut_testbench(self)
+        cited = hashlib.sha256(dut.read_bytes()).hexdigest()
+        for backend in ("local", "batch"):
+            with self.subTest(backend=backend):
+                extra = ("--backend", "batch") if backend == "batch" else ()
+                run = self._cli(tb, dut, *extra)
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                self.assertEqual(run["record"]["testbench"]["dut_sha256"], cited)
+                self.assertEqual(run["record"]["grid"]["points_ok"], 1)
+                self.assertTrue(run["stored"])
+                self.assertTrue(run["snapshotted"])
+                self.assertTrue(run["written"])
+                self.assertIn("record    : r", run["out"])
+
+    def test_a_result_citing_no_digest_on_a_dut_bench_is_refused(self):
+        """Nothing vouches for the bytes such a point's simulator read, so
+        it counts as a mismatch rather than being waved through."""
+        tb, dut = dut_testbench(self)
+        run = self._cli(tb, dut, cites="")
+        self.assert_nothing_published(run)
+        self.assertIn("changed during the run", run["err"])
+        self.assertIn("cite sha256 <none>", run["err"])
+
+    def test_a_no_write_run_summarizes_without_consulting_the_dut(self):
+        """A debugging run publishes nothing, so a mid-run edit has no
+        record to misdescribe and the summary still prints."""
+        tb, dut = dut_testbench(self)
+        run = self._cli(tb, dut, "--no-write", edit_after_grid=self.EDITED)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("summary (1/1 points ok", run["out"])
+        self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+
+    def test_drift_reports_the_stale_results_in_grid_order_and_nothing_else(self):
+        """``report.dut_digest_drift`` keeps grid order, passes the results
+        that cite the capture and, for a testbench with no DUT, passes the
+        results that cite nothing."""
+        tb, dut = dut_testbench(self)
+        stale = "f" * 64
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
+        current = hashlib.sha256(dut.read_bytes()).hexdigest()
+        results = [
+            runner_mod.PointResult(point=points[0], status="ok", dut_sha256=stale),
+            runner_mod.PointResult(point=points[1], status="ok", dut_sha256=current),
+            runner_mod.PointResult(point=points[2], status="error", dut_sha256=""),
+        ]
+        drift = report_mod.dut_digest_drift(results, report_mod.capture_inputs(tb))
+        self.assertEqual([r.point for r in drift], [points[0], points[2]])
+        self.assertEqual(
+            report_mod.dut_digest_drift(
+                [runner_mod.PointResult(point=points[0], status="ok", dut_sha256="")],
+                report_mod.capture_inputs(options_testbench(self)),
+            ),
+            [],
+        )
+
+
+class PdkConfigRefusalTests(unittest.TestCase):
+    """Issue #745: a PDK config file that cannot be read or is not JSON is
+    the harness's environment refusal on every ``find_pdk`` path outside
+    the Spot campaign, never a traceback.
+
+    The resolver names that failure ``PdkConfigError`` (#738) and the Spot
+    campaign maps it to exit 3, but the corner CLI caught ``PdkNotFound``
+    alone -- so a typo in the hand-edited,
+    git-ignored ``sim/pdk.local.json`` escaped ``main()`` as exit 1 and a
+    traceback. The resolver's ``SIM_DIR`` is pointed at a temporary ``sim``
+    directory holding a malformed ``pdk.local.json``; ngspice is stubbed
+    healthy, so the config error alone must produce exit 3, name the file
+    and the parser error, and nothing else."""
+
+    PDK_ENV = ("GF180_PDK_PATH", "PDK_ROOT", "PDK")
+
+    def setUp(self):
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in self.PDK_ENV:
+            os.environ.pop(name, None)
+        self.sim_dir = make_temp_dir(self) / "sim"
+        self.sim_dir.mkdir()
+        self.bad_config = self.sim_dir / pdk_mod.LOCAL_CONFIG
+        self.bad_config.write_text("{")
+        sim_dir = mock.patch.object(pdk_mod, "SIM_DIR", self.sim_dir)
+        sim_dir.start()
+        self.addCleanup(sim_dir.stop)
+        #: What the resolver says: the file, then the parser's message.
+        self.diagnostic = f"{self.bad_config} is not valid JSON: "
+
+    def _main(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli_mod.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_print_env_refuses_a_malformed_local_config_by_name(self):
+        code, out, err = self._main(["--print-env"])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err)
+        self.assertTrue(err.startswith(f"# gf180mcu PDK not found\n# {self.diagnostic}"), err)
+        self.assertEqual(err.count("\n"), 2, err)
+        self.assertEqual(out, "")
+
+    def test_check_env_refuses_a_malformed_local_config_by_name(self):
+        with mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"):
+            code, out, err = self._main(["--check-env"])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, out)
+        self.assertIn(f"PDK     : MISSING\n{self.diagnostic}", out)
+        self.assertEqual(err, "")
+
+    def test_run_refuses_a_malformed_local_config_by_name(self):
+        """The lookup comes first: no ngspice probe, no grid, on either backend."""
+        exp, _bench, _manifest = _experiment(self, name="exp")
+        with (
+            mock.patch.object(runner_mod, "ngspice_version") as ngspice,
+            mock.patch.object(runner_mod, "run_grid") as grid,
+            mock.patch.object(batch_mod, "run_grid") as batch_grid,
+        ):
+            code, out, err = self._main([str(exp)])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err)
+        self.assertTrue(err.startswith(f"error: {self.diagnostic}"), err)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertEqual(out, "")
+        ngspice.assert_not_called()
+        grid.assert_not_called()
+        batch_grid.assert_not_called()
+
+    def test_print_env_run_as_a_script_emits_no_traceback(self):
+        """The way ``sim/run_corners.py`` runs it -- ``raise SystemExit(main())``
+        -- with the resolver's config directory redirected, the one hook a
+        real invocation has no flag for."""
+        script = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from harness import cli, pdk\n"
+            "pdk.SIM_DIR = Path(sys.argv[2])\n"
+            "sys.exit(cli.main(sys.argv[3:]))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(SIM_DIR), str(self.sim_dir), "--print-env"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, cli_mod.EXIT_ENVIRONMENT, proc.stderr)
+        self.assertIn(f"# {self.diagnostic}", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+
+class SolverMethodCliTests(unittest.TestCase):
+    """Issue #796: the corner CLI threads ``--solver-method`` into the
+    loaded testbench, names the effective method in its startup report and
+    the record, and refuses a conflicting flag before any grid point runs."""
+
+    def _bench(self, **extra) -> tb_mod.Testbench:
+        return dut_testbench(self, **{**SOLVER_METHOD_TRANSIENT, **extra})[0]
+
+    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+        """The real CLI on ``tb``'s directory with every backend stubbed (the
+        ``CliCoverageCheckTests`` recipe). Returns the exit code, captured
+        output, the record ``build_record`` returned, and whether the grid
+        was dispatched."""
+        seen = {"record": None, "dispatched": False}
+        build_record = report_mod.build_record
+
+        def build(*args, **kwargs):
+            seen["record"] = build_record(*args, **kwargs)
+            return seen["record"]
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            seen["dispatched"] = True
+            return [
+                runner_mod.PointResult(
+                    point=p, status="ok", measurements={"vout": 1.0}, dut_sha256=tb_.dut_sha256
+                )
+                for p in points_
+            ]
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(report_mod, "build_record", side_effect=build),
+            mock.patch.object(evidence_store_mod, "preflight"),
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m", "entries": []}
+            ),
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), *extra])
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "record": seen["record"],
+            "dispatched": seen["dispatched"],
+        }
+
+    @staticmethod
+    def _settings_line(record: dict) -> str:
+        lines = report_mod._operating_point_lines(record)
+        return [ln for ln in lines if ln.startswith("- **Transient settings**")][0]
+
+    def test_the_startup_report_and_the_record_name_the_selected_method(self):
+        run = self._cli(self._bench(), "--solver-method", "gear")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertTrue(run["dispatched"])
+        self.assertIn("solver    : method=gear  (--solver-method, every point)", run["out"])
+        self.assertEqual(run["record"]["testbench"]["solver_method"], "gear")
+        self.assertIn("method=gear", self._settings_line(run["record"]))
+
+    def test_rateless_transient_method_survives_markdown_rendering(self):
+        tb = options_testbench(self, analyses=["tran 1n 4n"])
+        for args in (("--solver-method", "gear"), ()):
+            with self.subTest(args=args):
+                run = self._cli(tb, *args)
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                markdown = report_mod.render_record(run["record"], tb.experiment)
+                self.assertNotIn("**Operating point**", markdown)
+                if args:
+                    self.assertIn("- **Transient settings**: method=gear\n", markdown)
+                else:
+                    self.assertNotIn("**Transient settings**", markdown)
+
+    def test_a_manifest_named_method_is_reported_as_such(self):
+        run = self._cli(self._bench(options=["method=gear"]))
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("solver    : method=gear  (manifest options)", run["out"])
+        self.assertEqual(run["record"]["testbench"]["solver_method"], "gear")
+        self.assertIn("method=gear (manifest options)", self._settings_line(run["record"]))
+
+    def test_a_flag_free_run_reports_and_records_no_method(self):
+        run = self._cli(self._bench())
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertNotIn("solver    :", run["out"])
+        self.assertNotIn("solver_method", run["record"]["testbench"])
+        self.assertNotIn("method=", self._settings_line(run["record"]))
+
+    def test_a_conflicting_flag_is_refused_before_the_grid_runs(self):
+        run = self._cli(self._bench(options=["method=trap"]), "--solver-method", "gear")
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn("--solver-method 'gear'", run["err"])
+        self.assertIn("'method=trap'", run["err"])
+        self.assertFalse(run["dispatched"])
+        self.assertIsNone(run["record"])
+
+    def test_a_flag_on_an_op_bench_is_refused_before_the_grid_runs(self):
+        run = self._cli(options_testbench(self), "--solver-method", "gear")
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn("no 'tran' analysis", run["err"])
+        self.assertFalse(run["dispatched"])
+
+    def test_a_dry_run_names_the_method_on_stderr_and_prints_the_same_requests(self):
+        # The method rides in each point's circuit body, which a preview does
+        # not compose; the request JSON is the flag's neither way.
+        plain = self._bench()
+        geared = tb_mod.load(plain.directory, solver_method="gear")
+        run = self._cli(geared, "--backend", "batch", "--dry-run", "--solver-method", "gear")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("method=gear", run["err"])
+        self.assertIn(".options method=", run["err"])
+        points = list(corners_mod.resolve_grid(plain).points)
+        self.assertEqual(run["out"], batch_mod.dry_run_text(plain, fake_pdk(), points))
+        self.assertNotIn("method=", run["out"])
+
+
+class CliManifestResolutionTests(unittest.TestCase):
+    """The CLI picks its candidate through the shared locator (issue #549)."""
+
+    def test_cli_passes_the_first_candidate_the_locator_accepts(self):
+        exp, _, _ = _experiment(self)
+        self.assertEqual(cli_mod._resolve_tb_path(str(exp)), Path(str(exp)))
+        self.assertEqual(
+            cli_mod._resolve_tb_path(str(exp / tb_mod.TESTBENCH_DIRNAME)),
+            Path(str(exp / tb_mod.TESTBENCH_DIRNAME)),
+        )
+
+    def test_cli_falls_back_to_the_sim_directory_for_a_bare_slug(self):
+        with contextlib.chdir(make_temp_dir(self)):
+            self.assertEqual(
+                cli_mod._resolve_tb_path("esd-clamp-cv"), cli_mod.SIM_DIR / "esd-clamp-cv"
+            )
+
+    def test_cli_prefers_the_working_directory_over_the_sim_directory(self):
+        cwd_exp, _, _ = _experiment(self, name="esd-clamp-cv")
+        with contextlib.chdir(cwd_exp.parent):
+            self.assertEqual(cli_mod._resolve_tb_path("esd-clamp-cv"), Path("esd-clamp-cv"))
+
+    def test_cli_lists_available_benches_when_no_candidate_matches(self):
+        with self.assertRaises(FileNotFoundError) as caught:
+            cli_mod._resolve_tb_path("no-such-experiment")
+        text = str(caught.exception)
+        self.assertIn(
+            "no experiment 'no-such-experiment'; tried: no-such-experiment, "
+            f"{cli_mod.SIM_DIR / 'no-such-experiment'}.",
+            text,
+        )
+        self.assertIn("Available: ", text)
+        for directory in tb_mod.discover(cli_mod.SIM_DIR):
+            self.assertIn(directory.name, text)
+
+    def test_cli_has_no_private_manifest_predicate(self):
+        self.assertFalse(hasattr(cli_mod, "_has_manifest"))
+
+    def _dry_run(self, argument: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch("subprocess.run") as run,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([argument, "--backend", "batch", "--dry-run"])
+        run.assert_not_called()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_cli_dry_run_output_is_identical_for_every_accepted_input_form(self):
+        slug = "esd-clamp-cv"
+        exp = cli_mod.SIM_DIR / slug
+        bench = exp / tb_mod.TESTBENCH_DIRNAME
+        tmp = make_temp_dir(self)
+        linked_dir = tmp / "linked-exp"
+        linked_dir.symlink_to(exp, target_is_directory=True)
+        link_home = tmp / "link-home"
+        link_home.mkdir()
+        (link_home / tb_mod.MANIFEST_NAME).symlink_to(bench / tb_mod.MANIFEST_NAME)
+        forms = {
+            "slug": slug,
+            "experiment dir": str(exp),
+            "testbench dir": str(bench),
+            "explicit tb.json": str(bench / tb_mod.MANIFEST_NAME),
+            "linked directory": str(linked_dir),
+            "symlink named tb.json": str(link_home / tb_mod.MANIFEST_NAME),
+        }
+        outputs = {}
+        for label, form in forms.items():
+            with self.subTest(form=label):
+                code, out, err = self._dry_run(form)
+                self.assertEqual(code, cli_mod.EXIT_OK, err)
+                self.assertIn("# point ", out)
+                self.assertIn("nothing submitted", err)
+                outputs[label] = (out, err)
+        self.assertEqual(len(set(outputs.values())), 1, "dry-run output differs across input forms")
+
+    def test_cli_dry_run_resolves_manifest_symlink_with_an_inaccessible_sibling(self):
+        exp, _, nested = _experiment(self)
+        direct = _write_manifest(
+            exp, {"netlist": "gone.spice", "measure": {"vout": "v(out)"}}
+        )
+        links = exp.parent / "links"
+        links.mkdir()
+        linked_manifest = links / tb_mod.MANIFEST_NAME
+        linked_manifest.symlink_to(direct)
+        denied_probe = links / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME
+        is_file = Path.is_file
+
+        def deny_sibling_probe(path: Path) -> bool:
+            if path == denied_probe:
+                raise PermissionError(f"cannot access {path}")
+            return is_file(path)
+
+        with mock.patch.object(Path, "is_file", deny_sibling_probe):
+            result = self._dry_run(str(linked_manifest))
+
+        self.assertEqual(result[0], cli_mod.EXIT_OK, result[2])
+        self.assertEqual(result, self._dry_run(str(nested)))
+
+    def test_cli_dry_run_surfaces_a_selected_manifest_missing_its_netlist(self):
+        exp, bench, _ = _experiment(self, name="broken-exp")
+        _write_manifest(bench, {"netlist": "gone.spice", "measure": {"vout": "v(out)"}})
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(exp), "--backend", "batch", "--dry-run"])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT)
+        self.assertEqual(
+            err.getvalue(),
+            "error: "
+            + f"{(bench / tb_mod.MANIFEST_NAME).resolve()}: netlist "
+            f"{(bench / 'gone.spice').resolve()} does not exist\n",
+        )
+        self.assertEqual(out.getvalue(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

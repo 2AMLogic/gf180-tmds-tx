@@ -13,7 +13,20 @@ Resolution order (first hit wins):
                            open_pdks / volare / OpenLane environment.
 3. ``sim/pdk.local.json`` -- machine-local override, git-ignored.
 4. ``sim/pdk.json``      -- committed defaults: variant + search roots.
-5. Built-in search roots -- volare store, open_pdks install prefixes.
+5. Built-in search roots -- ``~/.ciel``, ``~/.volare``, ``/usr/share/pdk``,
+                           ``/usr/local/share/pdk``, ``~/share/pdk``,
+                           ``/opt/pdk``: the ciel store, then the volare
+                           store, then the open_pdks install prefixes.
+
+``~/.ciel`` is searched ahead of ``~/.volare`` because that is the order
+``klt pdk find`` uses: on a host that holds both, the harness and klt read
+the same install (issue #906). Every other install of the variant that the
+order above would have reached after the chosen one is *shadowed*, and
+resolution says so on stderr, naming the chosen install and each shadowed
+one with its path and open_pdks revision -- for an install named through
+``GF180_PDK_PATH`` or ``PDK_ROOT`` too, as klt does. Installs are compared
+by resolved path, so one install reached twice (a root named twice, or two
+symlinks into one versions directory) is not shadowed.
 
 Two ways in, one resolver. ``find_pdk`` is ordinary discovery: the variant
 is the caller's, else ``PDK``, else the config files', else the default.
@@ -22,6 +35,11 @@ committed ``sim/pdk.json``'s alone -- whatever the image exports as ``PDK``
 -- and that one read of the file also supplies the search roots, over which
 ``sim/pdk.local.json`` is overlaid. A missing or malformed committed config
 is refused there; it never falls through to the built-in default.
+:data:`PINNED_PDK` is neither: it is the offline stand-in a *committed*
+``klt sim`` request is written against (the item 5 envelope, the PEX
+generator and the item 6 yield writer), pinned to ``DEFAULT_VARIANT`` and
+naming no install, so what a signoff campaign names in its ``models`` block
+never depends on the host that wrote it.
 
 Ported from `2AMLogic/gf180-bandgap` (sim/harness/pdk.py) via
 `2AMLogic/gf180-gate-driver`: PDK resolution has nothing to do with supply
@@ -40,6 +58,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,11 +85,23 @@ LOCAL_CONFIG = "pdk.local.json"
 #: work directory as ``.spiceinit``.
 GF180_NGSPICE_INIT = ("set wnflag=1", "set num_threads=1")
 
-# Search roots used when nothing else pins the PDK down. Each is a directory
-# that is expected to *contain* variant directories (gf180mcuA..D).
+#: The device model library and the design include that precedes it, each
+#: PDK-relative (under the variant directory) so a ``klt sim`` request field
+#: carries it verbatim. The ``Pdk`` properties, the install probe and its
+#: diagnostic, and the PEX and signoff request writers all name these two.
+GF180_NGSPICE_MODEL_LIB = "libs.tech/ngspice/sm141064.ngspice"
+GF180_NGSPICE_DESIGN_INCLUDE = "libs.tech/ngspice/design.ngspice"
+
+# Search roots used when nothing else pins the PDK down, in the order they
+# are searched. Each is a directory that is expected to *contain* variant
+# directories (gf180mcuA..D). ``~/.ciel`` comes before ``~/.volare`` so that a
+# host holding both resolves the install ``klt pdk find`` resolves (issue
+# #906). The order is written down in the module docstring, INSTALL_HINT,
+# sim/harness/README.md and sim/pdk.json's _comment; sim/tests holds them to
+# this tuple.
 BUILTIN_SEARCH_ROOTS = (
-    "~/.volare",
     "~/.ciel",
+    "~/.volare",
     "/usr/share/pdk",
     "/usr/local/share/pdk",
     "~/share/pdk",
@@ -86,7 +117,11 @@ Install it with volare (recommended, ~5 GB):
     volare enable --pdk gf180mcu <version-hash>     # see: volare ls-remote --pdk gf180mcu
 
 volare installs into ~/.volare/<variant> and this harness finds it there
-automatically. If your PDK lives somewhere else, point the harness at it:
+automatically. The built-in search roots, in the order they are searched:
+
+    %s
+
+If your PDK lives somewhere else, point the harness at it:
 
     export GF180_PDK_PATH=/path/to/gf180mcuD        # variant dir, contains libs.tech/
     # or the conventional pair:
@@ -96,7 +131,7 @@ automatically. If your PDK lives somewhere else, point the harness at it:
 ...or commit-free machine-local config in sim/pdk.local.json:
 
     {"variant": "gf180mcuD", "search_roots": ["/my/pdks"]}
-"""
+""" % ", ".join(BUILTIN_SEARCH_ROOTS)
 
 
 class PdkNotFound(RuntimeError):
@@ -126,12 +161,12 @@ class Pdk:
     @property
     def design_include(self) -> Path:
         """Global switches / corner params. Must be included before models."""
-        return self.ngspice_dir / "design.ngspice"
+        return self.path / GF180_NGSPICE_DESIGN_INCLUDE
 
     @property
     def model_lib(self) -> Path:
         """Main device model library (``.lib <section>`` sections)."""
-        return self.ngspice_dir / "sm141064.ngspice"
+        return self.path / GF180_NGSPICE_MODEL_LIB
 
     @property
     def version(self) -> str:
@@ -161,8 +196,18 @@ class Pdk:
         }
 
 
+#: The offline stand-in a committed ``klt sim`` request is written against
+#: (``harness.klt_envelope``, ``sim/pex/gen_requests.py`` and
+#: ``sim/cml-driver-mismatch/run_yield.py``): no install is looked up, so the
+#: request's ``models`` block names ``DEFAULT_VARIANT`` (DR-0010's) and the
+#: two PDK-relative paths above whatever the host has installed or exports.
+#: Its ``path`` exists on no host; a request is *run* against an install that
+#: ``find_pdk`` or ``find_pinned_pdk`` resolved.
+PINNED_PDK = Pdk(path=Path("/nonexistent") / DEFAULT_VARIANT, variant=DEFAULT_VARIANT, source="pinned")
+
+
 def _is_valid_variant_dir(path: Path) -> bool:
-    return (path / "libs.tech" / "ngspice" / "sm141064.ngspice").is_file()
+    return (path / GF180_NGSPICE_MODEL_LIB).is_file()
 
 
 def _read_config(path: Path) -> dict:
@@ -189,39 +234,98 @@ def _expand(path: str) -> Path:
     return Path(os.path.expandvars(os.path.expanduser(path)))
 
 
+def _candidates(variant: str, config: dict) -> list[tuple[Path, str]]:
+    """Where the resolution order looks for ``variant`` once
+    ``GF180_PDK_PATH`` is out of the way, in order, each as ``(path,
+    source)``: ``PDK_ROOT``, then ``config``'s ``search_roots``, then the
+    built-in ones."""
+    candidates = []
+    pdk_root = os.environ.get("PDK_ROOT")
+    if pdk_root:
+        candidates.append((_expand(pdk_root) / variant, "PDK_ROOT"))
+    for root in list(config.get("search_roots") or ()) + list(BUILTIN_SEARCH_ROOTS):
+        candidates.append((_expand(root) / variant, f"search_root:{root}"))
+    return candidates
+
+
+def _shadowed(chosen: Pdk, later: list[tuple[Path, str]]) -> list[Pdk]:
+    """The installs of ``chosen``'s variant among ``later`` that are not
+    ``chosen`` itself, each once, in order.
+
+    Installs are told apart by resolved path: the same directory reached
+    through another root or another symlink is the same install. Looking
+    past the chosen install is advisory, so a place that cannot be probed is
+    passed by instead of failing a resolution that has already succeeded.
+    """
+    seen = {chosen.path.resolve()}
+    shadowed = []
+    for path, source in later:
+        try:
+            if not _is_valid_variant_dir(path):
+                continue
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            shadowed.append(Pdk(path=path, variant=chosen.variant, source=source))
+    return shadowed
+
+
+def _describe(pdk: Pdk) -> str:
+    """One install as the shadow warning names it: path, open_pdks revision
+    and how it was reached. An unreadable ``SOURCES`` is an unknown revision
+    here; it stays an error for a caller that asks for ``version``."""
+    try:
+        revision = pdk.version
+    except (OSError, ValueError):
+        revision = "unknown"
+    return f"{pdk.path} (open_pdks {revision}, via {pdk.source})"
+
+
+def _warn_shadowed(chosen: Pdk, later: list[tuple[Path, str]]) -> None:
+    """Say on stderr which installs of ``chosen``'s variant ``later`` -- the
+    rest of the resolution order -- would have reached. Silent when there
+    are none."""
+    shadowed = _shadowed(chosen, later)
+    if not shadowed:
+        return
+    print(
+        f"warning: found {1 + len(shadowed)} installs of {chosen.variant}; "
+        f"using {_describe(chosen)}",
+        file=sys.stderr,
+    )
+    for other in shadowed:
+        print(f"warning: shadowed same-variant install: {_describe(other)}", file=sys.stderr)
+
+
 def _resolve(variant: str, config: dict) -> Pdk:
     """Locate ``variant`` by the resolution order above, over ``config``'s
-    ``search_roots``, or raise :class:`PdkNotFound`."""
+    ``search_roots``, or raise :class:`PdkNotFound`. Installs the order
+    would have reached after the one returned are reported on stderr."""
     direct = os.environ.get("GF180_PDK_PATH")
     if direct:
         path = _expand(direct)
         if not _is_valid_variant_dir(path):
             raise PdkNotFound(
                 f"GF180_PDK_PATH={direct} does not look like a gf180mcu variant "
-                f"directory (expected {path}/libs.tech/ngspice/sm141064.ngspice).\n\n"
+                f"directory (expected {path}/{GF180_NGSPICE_MODEL_LIB}).\n\n"
                 + INSTALL_HINT
             )
-        return Pdk(path=path, variant=path.name, source="GF180_PDK_PATH")
+        pdk = Pdk(path=path, variant=path.name, source="GF180_PDK_PATH")
+        _warn_shadowed(pdk, _candidates(pdk.variant, config))
+        return pdk
 
-    tried: list[str] = []
-
-    pdk_root = os.environ.get("PDK_ROOT")
-    if pdk_root:
-        path = _expand(pdk_root) / variant
-        tried.append(str(path))
+    candidates = _candidates(variant, config)
+    for index, (path, source) in enumerate(candidates):
         if _is_valid_variant_dir(path):
-            return Pdk(path=path, variant=variant, source="PDK_ROOT")
-
-    roots = list(config.get("search_roots") or ()) + list(BUILTIN_SEARCH_ROOTS)
-    for root in roots:
-        path = _expand(root) / variant
-        tried.append(str(path))
-        if _is_valid_variant_dir(path):
-            return Pdk(path=path, variant=variant, source=f"search_root:{root}")
+            pdk = Pdk(path=path, variant=variant, source=source)
+            _warn_shadowed(pdk, candidates[index + 1 :])
+            return pdk
 
     raise PdkNotFound(
         "Looked for gf180mcu variant %r in:\n  %s\n\n%s"
-        % (variant, "\n  ".join(tried), INSTALL_HINT)
+        % (variant, "\n  ".join(str(path) for path, _ in candidates), INSTALL_HINT)
     )
 
 

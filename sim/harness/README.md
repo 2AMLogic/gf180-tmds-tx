@@ -58,8 +58,28 @@ The harness never hardcodes a PDK path. It resolves one, in order:
 3. `sim/pdk.local.json` — machine-local, git-ignored.
 4. `sim/pdk.json` — committed default: `gf180mcuD` (see `sim/README.md`'s
    "PDK variant" section, and DR-0010, for why this variant).
-5. Built-in search roots: `~/.volare`, `~/.ciel`, `/usr/share/pdk`,
+5. Built-in search roots: `~/.ciel`, `~/.volare`, `/usr/share/pdk`,
    `/usr/local/share/pdk`, `~/share/pdk`, `/opt/pdk`.
+
+`~/.ciel` is searched before `~/.volare` because that is the order
+`klt pdk find` uses, so on a host that holds both the harness and klt read
+the same install. Any other install of the variant that the order above would
+have reached after the chosen one is *shadowed*, and the harness says so on
+stderr, with the path and open_pdks revision of each:
+
+```
+warning: found 2 installs of gf180mcuD; using /home/ubuntu/.ciel/gf180mcuD (open_pdks f6eeac7d…, via search_root:~/.ciel)
+warning: shadowed same-variant install: /home/ubuntu/.volare/gf180mcuD (open_pdks c6d73a35…, via search_root:~/.volare)
+```
+
+The revisions are printed in full; they are shortened here. The warning
+appears for an install named through `GF180_PDK_PATH` or `PDK_ROOT` as well,
+as it does in klt. Installs are compared by resolved path, so one install
+reached twice — `PDK_ROOT=/opt/pdk` on an image where `/opt/pdk` is also a
+built-in root, or two symlinks into one versions directory — is not shadowed
+and produces no warning. Naming the install outright (steps 1–2) is how to
+choose between two; removing the one that is not wanted is how to silence the
+warning.
 
 If nothing is found the runner exits 3 with install instructions rather than
 producing a misleading result. `sim/run_corners.py --print-env` emits the
@@ -68,10 +88,10 @@ interactive ngspice or xschem session uses the identical PDK.
 
 ## The PVT grid
 
-`sim/README.md` requires PVT corners on every recorded result (the working
-default matrix, pending issue #9's ratification — see `sim/README.md`). The
-defaults are baked into `corners.py` and are what a testbench gets unless its
-manifest says otherwise:
+`sim/README.md` requires PVT corners on every recorded result (the matrix
+DR-0013 ratifies — see `sim/README.md`, "The PVT matrix"). The defaults are
+baked into `corners.py` and are what a testbench gets unless its manifest says
+otherwise:
 
 - **Temperature**: −40, 27, 125 °C
 - **Voltage**: nominal ±10 % (3.3 V flavor → 2.97 / 3.3 / 3.63 V)
@@ -93,6 +113,14 @@ Corner sets: `tt` (1), `mos` (5, the default), `full` (9). `mos` × 3
 temperatures × 3 supplies = 45 operating points for a DC/op-point testbench;
 a transient testbench with two `rates_mbps` doubles that to 90.
 
+The `mos` set — `tt`, `ff`, `ss`, `fs`, `sf` — is also the minimum DR-0013
+ratifies for every recorded result, and the runner checks it **by name**. A
+selection that holds all five is the full process axis, whatever it adds
+(`full`, or `mos` plus `res_ff`/`res_ss`). A selection missing any of them is
+a subset, however many corners it holds: `tt ff ss` leaves out `fs` and `sf`,
+and `tt res_ff res_ss` leaves out all four skewed MOS corners, since a
+passive skew does not stand in for a MOS one.
+
 Each point becomes one `<corner-id>` — `<process>_<temp>c_<supply>v[_<rate>]`,
 the naming `sim/README.md` ratifies — and one raw `<corner-id>.log`, stored
 via the artifact broker for manifest-forward runs (see "Stored evidence"
@@ -102,18 +130,27 @@ Override any axis from the command line:
 
 ```bash
 python3 sim/run_corners.py smoke-cml-pair --corner-set full -j 8
-python3 sim/run_corners.py smoke-cml-pair --corners tt --temps -40 125
+python3 sim/run_corners.py smoke-cml-pair --corners tt --temps -40 125   # a subset (needs --subset-reason or --no-write)
 python3 sim/run_corners.py smoke-cml-pair --rates 742.5   # target rate only (needs --subset-reason or --no-write)
 ```
 
 **Subsets need a reason.** `sim/README.md` requires every record's *Corner
 matrix run* field to be the full mandated matrix "unless the record states why
 a subset was used". The runner enforces that: if the grid you asked for is
-missing a mandated temperature, a mandated supply, has fewer than three
-process corners, or (for a testbench with a declared rate axis) is missing a
-mandated rate, it refuses to write a record unless you supply
+missing a mandated temperature, a mandated supply, any of the five MOS
+corners (`tt`/`ff`/`ss`/`fs`/`sf`), or (for a testbench with a declared rate
+axis) a mandated rate, it refuses to write a record unless you supply
 `--subset-reason '<why>'` (which is copied verbatim into the record), or pass
-`--no-write` because you are only debugging.
+`--no-write` because you are only debugging. The refusal and the record both
+name what is missing — for the process axis, each absent corner:
+
+```
+error: this run is a subset of the PVT matrix CLAUDE.md mandates:
+  - process: missing MOS corners fs, sf
+```
+
+A Spot campaign (`sim/run_spot_campaign.py run`) has no subset route: it
+refuses such a grid outright.
 
 ```bash
 # debugging: runs, records nothing
@@ -126,17 +163,23 @@ python3 sim/run_corners.py smoke-cml-pair --corners tt --temps 27 \
 
 ## Monte Carlo requests (`batch.build_mc_request`)
 
-The PVT grid above is deterministic. A statistical (Monte Carlo) bench -- today
-only `sim/cml-driver-mismatch/run_mc.py` -- does not run its own ngspice pool:
-it builds `klt sim` requests with `monte_carlo` through
-`batch.build_mc_request` and submits them through `batch.submit_request`, the
-same boundary (and the same `--wait-for-capacity 600`, no local fallback) as
-the PVT benches. Pin the per-sample seeds with `seed_mode: sequential`
-(sample `j` runs `.options seed=` `seed + j`) so a `base + draw_index`
-campaign is reproducible; a single-unit run (one corner, `n=1`) may use
-`backend="local"`. Statistics from the fleet are not bit-identical to an
-older locally-run record, so a migrated run mints a new record that states
-its seeding.
+The PVT grid above is deterministic. A statistical (Monte Carlo) campaign --
+today only `sim/cml-driver-mismatch/run_yield.py`, described below -- does
+not run its own ngspice pool: it builds `klt sim` requests with `monte_carlo`
+through `batch.build_mc_request` and commits them, and each one is run on the
+batch fleet with `klt sim --backend batch --wait-for-capacity 600` (no local
+fallback), its report landing beside the request. Pin the per-sample seeds
+with `seed_mode: sequential` (sample `j` runs `.options seed=` `seed + j`) so
+a `base + draw_index` campaign is reproducible; a single-unit run (one
+corner, `n=1`) may use `backend="local"`. Statistics from the fleet are not
+bit-identical to an older locally-run record, so compare distributions, not
+individual samples.
+
+The earlier driver, `sim/cml-driver-mismatch/run_mc.py`, submitted such
+requests itself and minted a Markdown record per run. It was retired in
+issue #865. Its two records under `sim/cml-driver-mismatch/records/` stay
+as they are; `signoff/README.md` (item 6) says where the driver is in git
+history and what the `klt yield` reports do not carry.
 
 ## `klt sim` envelopes and `klt yield` reports (`klt_envelope.py`)
 
@@ -148,8 +191,11 @@ minting a record:
 - `python3 sim/run_envelope.py write <experiment>` builds one whole-grid
   `klt sim` request per bench with `harness.klt_envelope` (one per rate for
   a bench declaring `analyses_by_rate`): the body is composed once
-  with nominal `.param` defaults and the request sweeps process ×
-  temperature × a zipped (supply, rate) `corners.params` axis over it, so
+  with nominal `.param` defaults and the request — `batch.build_mc_request`'s
+  deterministic branch over the resolved grid, the builder the per-point and
+  PEX requests share, extended with the envelope's swept axis and collection
+  fields — sweeps process × temperature × a zipped (supply, rate)
+  `corners.params` axis over it, so
   `alterparam` + `reset` re-times the PWL stimuli per corner (the
   `min_spread_pct` check in `tb.json` proves it did — `verify` re-applies
   it, since `klt sim` cannot grade a grid-level check). `measure` entries
@@ -161,14 +207,25 @@ minting a record:
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
   `verify <experiment> <ID>`. For the eye mask, pass both record IDs together
   to check UI spread across rates, or omit the IDs to check the cited pair.
-- `python3 sim/cml-driver-mismatch/run_yield.py write` re-expresses
-  `run_mc.py`'s deck as a sized Monte Carlo campaign (a nominal and a
+  A bench can declare additional envelope axes, for example
+  `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
+  parameter's deck default in `params`. The envelope writer includes every
+  combination at every PVT and rate. Verification requires complete PVT
+  coverage for each combination. Ordinary corner runs use the defaults.
+- `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
+  deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
   reference); `derive <ID>` runs `klt yield-samples` and `klt yield` per
   corner and refuses a report that would not grade.
 
-`batch._measurements` (the per-point `--backend batch` path) is not this
-translator; see #406.
+The per-point `--backend batch` path (`batch._measurements`, issue #406)
+goes through the same translator and tagger: each point's request carries
+the three forms for the kind its own analysis selected and the `limits` of
+every `checks` entry, with no `spec_row` tags. A corner that violates a
+limit therefore completes with `klt sim` exit 3 beside a `fail` report;
+`batch.run_point` keeps that point as a graded result (the harness's
+`evaluate_results` turns it into a `fail` record) and treats any other
+nonzero exit as an error. Grid-level spread checks stay with the harness.
 
 ## Staging the client's model inputs (`--stage-models`)
 
@@ -180,9 +237,8 @@ model inputs"): the submitter's `models.lib` and its full `.include`/`.lib`
 closure ship with the job, so the fleet executes the client's own models.
 
 `run_corners.py --backend batch --stage-models` sets it on every per-point
-request; `sim/cml-driver-mismatch/run_mc.py --stage-models` sets it on the
-fleet Monte Carlo and reference requests (a local single-unit request never
-stages — it already runs this host's own models). Default off: without the
+request (`build_mc_request` never sets it on a local single-unit request,
+which already runs this host's own models). Default off: without the
 flag the built requests and the `--dry-run` output are unchanged, and both
 `build_request` and `build_mc_request` omit the option entirely.
 
@@ -292,6 +348,55 @@ Local and batch grids prepare the option lines and the trace setting once
 per testbench run. Standalone decks and batch bodies use the same option
 rules. A batch dry run prints request JSON and skips body preparation.
 
+### Selecting the integration method: `--solver-method`
+
+Use `--solver-method` to select ngspice's transient integration method for
+every point of a run. For example, to select Gear for the eye bench, run
+
+```bash
+python3 sim/run_corners.py cml-driver-eye --solver-method gear
+```
+
+The flag accepts `trap` and `gear`. The local deck, batch body and envelope
+body each place the selected `.options method=<m>` after the DUT and
+testbench includes. That final card takes precedence even when an included
+netlist sets a different method. A batch dry run reports the selection on
+stderr because the request JSON references the body that carries it.
+
+The flag was added for issue #796. At the bench's specified tolerances,
+`cml-driver-eye` on the post-clamp assembly DUT aborted at the first
+switching edge under the default trapezoidal rule. Of seven fleet probes
+with `method=gear`, six aborted with `timestep too small` and one timed out
+at 300 s (`klt-sim-aca4fc840394`). The job #796 cited as a Gear pass used
+the default rule on a DUT with its VDD-side clamps removed.
+[#900 job table and staged inputs](https://github.com/2AMLogic/gf180-tmds-tx/issues/900)
+
+The timestep aborts trace to a charge discontinuity in ngspice-47's diode
+model. [Diagnosis and remedy](../clamp-diode-charge-step/README.md)
+
+The flag remains available to select the same integration method for a
+matched pair of runs.
+
+Two selections are refused at manifest load, before any point runs (exit 3):
+
+- **The manifest already names `method`** anywhere in an `options` entry.
+  Choose one source for the selection. When using manifest options, ngspice
+  uses the first valid method assignment on a single card. A later card
+  with a valid assignment supersedes it. Each manifest entry is a separate
+  card, and the included netlists follow those cards.
+- **The bench runs no `tran` analysis.** The flag selects the integrator
+  used for a transient analysis.
+
+The record's **Transient settings** field includes the selected `method=<m>`,
+even on a transient with no bit-rate axis. A method taken from the manifest
+is marked `(manifest options)` in the record. For a matched pre-/post-layout
+comparison, pass the same flag to both runs so the setting takes precedence
+over both DUTs (see “Post-layout re-runs” in `sim/README.md`).
+
+Without the flag nothing renders differently: every deck, batch body and
+envelope body is byte for byte what it was, so a cited schematic envelope
+stays cited while a post-layout run opts in.
+
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
 
@@ -351,6 +456,67 @@ expression (confirmed against the installed ngspice-46 while developing
 `sim/smoke-cml-pair`); the documented workaround is a 1× VCVS onto a real
 node (`sim/smoke-cml-pair/testbench/smoke_cml_pair.spice`'s `edif`) so
 `meas` has an actual differential vector to trigger on.
+
+### Rise/fall times: the `transitions` block
+
+A 10–90 % rise or fall time is measured between the points 10 % and 90 % of
+the way between the two levels *that edge* settles to. A raw `TRIG`/`TARG`
+pair cannot express that — its `VAL=` takes a literal or a `.param`, never a
+measured level — and fixed thresholds are the 10 %/90 % points only for an
+edge whose levels happen to sit where they assume (`VAL=-0.4`/`VAL=0.4` is
+10–90 % of an edge between −0.5 V and +0.5 V; a driver's levels move with
+process, supply, temperature and load). A manifest therefore declares its
+graded edges, and `harness/transitions.py` expands the block into ordinary
+`measure` expressions at load time, ahead of the manifest's own:
+
+```json
+"transitions": {
+  "levels":    {"b10": "v(glv10)", "b11": "v(glv11)", "b12": "v(glv12)"},
+  "edges":     {"fall": {"window": "v(gfall)", "from": "b10", "to": "b11"},
+                "rise": {"window": "v(grise)", "from": "b11", "to": "b12"}},
+  "reference": "v(inref)",
+  "signals":   {"c0": "v(vd_c0)", "c1": "v(vd_c1)", "c2": "v(vd_c2)"}
+},
+"measure": {
+  "ui_tr": "m_tref_rise-m_tref_fall",
+  "trise_ui_c0": "m_trise_c0/m_ui_tr"
+}
+```
+
+`levels` and each edge's `window` name **gate** vectors — 0 outside a time
+window, 1 inside — driven by PWL sources in the netlist fragment, where the
+rate-dependent `.param`s a window bound is written in are visible (a control
+block cannot read them). For each signal tag `X` the block yields, all as
+reported measurements of the same run:
+
+| Name | What it is |
+|---|---|
+| `lv_<level>_X` | the settled level: the signal's time-weighted mean while that level's gate is high |
+| `lvspan_X` | the widest range the signal covers inside any one level window — how far it was still moving where its levels were read |
+| `v10_<edge>_X`, `v90_<edge>_X` | the thresholds: `from + 0.1·(to − from)` and `from + 0.9·(to − from)` over the edge's two levels |
+| `t10_<edge>_X`, `t90_<edge>_X` | when the signal crosses each threshold inside the edge's window, linearly interpolated between the two solver samples that bracket it |
+| `tfall_X`, `trise_X` | the transition time, `t90 − t10` |
+| `xbrk_X` | the widest gap between a crossing's two bracketing samples, plus one second if a gap is not positive |
+
+`reference` (optional) adds `tref_<edge>` — the reference signal's zero
+crossing inside each edge window — and `xbrk_ref`.
+
+Two of these exist to be bounded in `checks`, because a level-relative
+measurement has two ways to return a plausible wrong number:
+
+- **`xbrk_X`**: a valid bracket is two adjacent samples, so the value is
+  positive and at most the transient's `tmax_s`. A threshold the window never
+  reaches, or one the signal re-crosses, lands far outside that range.
+- **`lvspan_X`**: a level read while the signal is still moving sits short of
+  the level the edge is heading for, pulls both thresholds in, and makes a
+  slow edge read *faster* than it is. Bound the span at a small fraction of
+  the swing.
+
+Every expression is valid both in the harness's control block and as a
+`klt sim` `expr`, so the two backends evaluate the same arithmetic.
+`sim/tests/test_transitions.py` runs it on a synthetic edge (no PDK) against
+crossings interpolated independently from the same samples, and checks that
+an amplitude-scaled copy of a waveform reports the same times.
 
 `checks` are evaluated after the sweep:
 
@@ -412,15 +578,16 @@ records differential swing, common-mode level, and 10-90 % rise/fall time.
 ## Stored evidence
 
 `run_corners.py` does not commit raw logs. It writes them to the git-ignored
-`sim/.work/.stage/<experiment>/<record-id>/`, stores each with
-`klt artifact put` (`sim/harness/evidence_store.py`), and commits only
+`sim/.work/.stage/<experiment>/<record-id>/`, stores them with one
+`klt artifact put` call (`sim/harness/evidence_store.py`), and commits only
 `manifests/artifacts/<experiment>-<record-id>.manifest.json` plus the record,
 whose **Links** cite the manifest and whose "Stored evidence" table lists name,
 size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
-or a `klt` lacking `artifact put`, it exits 3 before simulating; a broker
-failure after the grid exits 3 with the staged bytes kept and no manifest or
-record written. `--no-write` debugging runs touch neither the store nor the
-evidence tree. Layout and rules: `manifests/artifacts/README.md`.
+or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
+before simulating; a broker failure after the grid exits 3 with the staged
+bytes kept and no manifest or record written. `--no-write` debugging runs
+touch neither the store nor the evidence tree. Layout and rules:
+`manifests/artifacts/README.md`.
 
 ## Spot campaigns (`sim/run_spot_campaign.py`)
 

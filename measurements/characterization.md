@@ -354,6 +354,268 @@ is still modelled as an ideal source (`design/tmds-final-mux-sizing.md` §5),
 not the real reduction-stage output. See §3 below for the full accounting
 of what remains, including the `vswing_m` finding.
 
+#### DR-0003, post-layout (extracted) at the resistor corners and at the `ss`/`sf` MOS corners (issue #846)
+
+Two records pair the extracted final mux with its schematic baseline at the
+two isolated resistor corners DR-0013 adds for a resistor-dependent claim
+(`res_ff`, `res_ss`; `spec/decisions/0013-operating-conditions.md`), on the
+full −40/27/125 °C × 2.97/3.30/3.63 V × 742.5/270 Mbps matrix — 36 points
+each, 36 of 36 completed:
+
+- schematic baseline
+  [`20261222-165126-0fdb8f9`](../sim/tmds-final-mux-eye/records/20261222-165126-0fdb8f9.md)
+  — DUT `sim/dut/tmds_output_stage.spice`
+- extracted leg
+  [`20261222-165235-0fdb8f9`](../sim/tmds-final-mux-eye/records/20261222-165235-0fdb8f9.md)
+  — DUT `layout/sim/tmds_output_stage_dut.spice` (sha256 `117179d8…`),
+  **Supersedes** the baseline above
+
+**The pair is matched.** Both legs ran on the batch fleet from one clean
+tree (`0fdb8f95`, both records report `(clean)`) with `--stage-models`, so
+the fleet ran this client's own model closure on both sides, and with
+`--solver-method trap`, so both records state `method=trap` under
+**Transient settings**. The dry run paired the two legs request for request:
+within the bench every schematic/extracted request is byte-identical and
+every generated circuit body differs only in its provenance comment and DUT
+include. The stimulus, the 24 measurement definitions and the operating
+point are therefore the same on both sides; the DUT is the only variable.
+
+**What the extracted DUT is, and is not.** `layout/sim/tmds_output_stage_dut.spice`
+is the device-only extraction of `tmds_final_mux` from the #851 re-signed-off
+layout, with its 658 per-finger `nfet_03v3` devices carrying their drawn
+`L`/`W`/`AS`/`AD`/`PS`/`PD` and its four `ppolyf_u` bodies bound to the
+PDK's geometry-parameterized model (#842), driving a **schematic** `cml_driver`
+copied byte-for-byte from `sim/dut/tmds_output_stage.spice` — the load is the
+real driver's gate capacitance, not a lumped element, and it is identical on
+both sides. Not modelled: no interconnect RC (`klt extract --parasitics` was
+not used), no diffusion sheet counts (`NRD`/`NRS`, so `nfet_03v3`'s zero
+defaults apply where the schematic DUT carries non-zero values), and no drawn
+substrate-tap geometry (the deck's synthesized body net is tied to `VSS` in
+the wrapper).
+
+**Result at the resistor corners: no corner changed verdict.** Both records are 36/36 **PASS**;
+`python3 sim/compare_records.py tmds-final-mux-eye 20261222-165126-0fdb8f9
+20261222-165235-0fdb8f9` finds 36/36 finite pairs for every measurement and
+reports no verdict change. The worst `vswing` per pattern and rate, against
+the 0.8 V floor:
+
+| Pattern | Rate | Schematic worst | Extracted worst | Clearance over 0.8 V (extracted) |
+|---|---|---|---|---|
+| `vswing_m` (clock-alternating) | 742.5 Mbps | 0.831479 V (`res_ff_125c_2.97v`) | 0.831524 V (`res_ff_125c_2.97v`) | +31.5 mV |
+| `vswing_m` | 270 Mbps | 0.826155 V (`res_ff_125c_2.97v`) | 0.826294 V (`res_ff_125c_2.97v`) | +26.3 mV |
+| `vswing_s` (word-alternating) | 742.5 Mbps | 0.850097 V (`res_ff_125c_2.97v`) | 0.855996 V (`res_ff_125c_2.97v`) | +56.0 mV |
+| `vswing_s` | 270 Mbps | 0.827526 V (`res_ff_125c_2.97v`) | 0.828221 V (`res_ff_125c_2.97v`) | +28.2 mV |
+
+**The resistor corner, not the extraction, sets the margin.** `res_ff`
+(low sheet rho) is the lowest-swing resistor corner at every temperature,
+supply and rate on both DUTs, and `res_ss` the highest: at 125 °C, 2.97 V,
+742.5 Mbps the schematic reads `vswing_m` 0.831479 V against 0.908816 V at
+`res_ss` (8.5 % below), narrowing to 2.7 % below at −40 °C, 3.63 V, 270
+Mbps. That is the residual `design/tmds-final-mux-sizing.md` §3 states
+rather than claims away: the current-setting reference and the
+level-setting resistors share `rsh_ppolyf_u`, but the diode-connected
+reference's own `Vgs` does not scale with it, so `I_tail × RL` falls with
+`rsh` instead of staying constant — most visibly at low supply, where the
+`Vgs` term is the largest fraction of `VDD − Vgs`. The four-device tracking
+the sizing argument relies on is therefore exercised here, not assumed, and
+it holds: the binding point clears the floor on both DUTs.
+
+**The measured deltas, and why they are what they are** (candidate minus
+baseline, worst over the 36 shared corners):
+
+| Measurement | Worst Δ | at corner | Reading |
+|---|---|---|---|
+| `vswing_m` | −2.7 mV (−0.22 %) | `res_ss_-40c_3.63v_742p5mbps` | at 1.226 V, far from the floor |
+| `vswing_s` | +7.66 mV (+0.85 %) | `res_ff_-40c_2.97v_742p5mbps` | rises at all 36 points |
+| `vswing_n` | −3.26 mV (−0.27 %) | `res_ss_125c_3.63v_742p5mbps` | |
+| `vswing_dc` | +0.09 mV (+0.008 %) | `res_ff_125c_3.63v_742p5mbps` | DC operating point unchanged |
+| `icell_dc` | +0.6 µA (+0.006 %) | `res_ff_125c_2.97v_742p5mbps` | |
+| `vih_m` / `vil_m` | −1.5 mV / −2.5 mV | `res_ss_125c_2.97v` / `res_ff_-40c_3.30v` | common mode (`vcm_m_frac`) within 0.1 % |
+| `trise_m` / `tfall_m` | +8.69 ps (+11.0 %) / +8.66 ps (+11.0 %) | `res_ss_125c_2.97v_270mbps` | slower edges |
+| `trise_n` | +7.42 ps (+12.0 %) | `res_ss_125c_2.97v_270mbps` | unloaded copy, same direction |
+| `vglitch_m` | −28.0 mV (−6.4 %) | `res_ff_-40c_2.97v_270mbps` | smaller |
+| `dj_ui_m` | +1.5×10⁻⁵ UI | `res_ff_125c_2.97v_742p5mbps` | not a graded row on this bench |
+
+1. **DC operating point: unchanged to within 0.01 %.** The extracted
+   cell's drawn device widths, channel lengths and resistor geometries come
+   out of the layout equal to the sized schematic's, so the bias point the
+   swing claim rests on is a property of the drawn geometry. The poly
+   resistors read the same PDK model on the same geometry on both sides,
+   which is why the resistor-corner behaviour above is the same on both.
+2. **Transient swing stays within ±0.9 % of the schematic.** `vswing_s`
+   rises at all 36 points, by up to 7.66 mV (+0.85 %). `vswing_m` rises
+   at 26 points, including the binding corner (`res_ff`, 125 °C, 2.97 V)
+   at both rates, by 45 µV at 742.5 Mbps and 139 µV at 270 Mbps. Of the
+   ten decreases, eight occur at `res_ss`, including the largest drop of
+   2.7 mV (0.22 %). The two at `res_ff` both occur at 125 °C and
+   742.5 Mbps, with drops of 159 µV at 3.30 V and 590 µV at 3.63 V.
+   The lowest extracted `vswing_m` among those ten points is 0.907132 V.
+   Across all 36 points and both patterns, the minimum is 0.826294 V,
+   26.3 mV above the 0.8 V floor.
+3. **Edge rate: 11–12 % slower, from the per-finger junction geometry.**
+   `trise_m`/`tfall_m` rise from 53.3–81.3 ps (schematic) to 56.8–87.9 ps
+   (extracted) across the leg, with the unloaded copy's `trise_n` moving the
+   same way. This is the same mechanism the `cml_driver_core` post-layout
+   record found in §1's DR-0002 subsection above: the schematic's folded
+   `nf=64` estimate of `AS`/`AD`/`PS`/`PD` differs from the extractor's
+   per-finger measurement of the drawn diffusion shapes (shared diffusions
+   split between neighbours), so the drawn cell carries more junction
+   capacitance at the mux output than the schematic models. No check on
+   this bench grades the edge rate; `vglitch_m` falls by 6 % over the same
+   corners, consistent with the slower edges feeding through less of the
+   clock-pair transition.
+
+**The `ss` MOS corner at 125 °C (second increment of #846).** Two more
+records pair the two DUTs at DR-0013's binding MOS corner, at the
+temperature that holds its lowest drive swing, on the full
+2.97/3.30/3.63 V × 742.5/270 Mbps grid — 6 points each, 6 of 6 completed:
+
+- schematic baseline
+  [`20261222-220315-f5b0f4f`](../sim/tmds-final-mux-eye/records/20261222-220315-f5b0f4f.md)
+  — 6 of 6 points, **PASS**
+- extracted leg
+  [`20261222-221730-598432f`](../sim/tmds-final-mux-eye/records/20261222-221730-598432f.md)
+  — 6 of 6 points, **PASS**, **Supersedes** the baseline
+
+Both legs ran on the batch fleet with `--stage-models` and
+`--solver-method trap` (ngspice-47, `method=trap` under **Transient
+settings**, model inputs staged from the client), the extracted one against
+the DUT digest `117179d8…`. The baseline's tree is `f5b0f4fc` and the
+extracted leg's is `598432fa`, each reported `(clean)`; the second differs
+from the first only in the record, snapshot and manifest files of the three
+legs committed in between — no DUT, testbench, model or harness file.
+
+**Result at `ss`, 125 °C: no corner changed verdict.** `python3
+sim/compare_records.py tmds-final-mux-eye 20261222-220315-f5b0f4f
+20261222-221730-598432f` finds 6/6 finite pairs for all 24 measurements and
+reports no per-corner verdict change. The worst `vswing` per pattern and
+rate, against the 0.8 V floor:
+
+| Pattern | Rate | Schematic worst | Extracted worst | Clearance over 0.8 V (extracted) |
+|---|---|---|---|---|
+| `vswing_m` (clock-alternating) | 742.5 Mbps | 0.835873 V (`ss_125c_2.97v`) | 0.834436 V (`ss_125c_2.97v`) | +34.4 mV |
+| `vswing_m` | 270 Mbps | 0.830797 V (`ss_125c_2.97v`) | 0.831008 V (`ss_125c_2.97v`) | +31.0 mV |
+| `vswing_s` (word-alternating) | 742.5 Mbps | 0.874356 V (`ss_125c_2.97v`) | 0.881430 V (`ss_125c_2.97v`) | +81.4 mV |
+| `vswing_s` | 270 Mbps | 0.834727 V (`ss_125c_2.97v`) | 0.836135 V (`ss_125c_2.97v`) | +36.1 mV |
+
+Two readings tie this pair to evidence already on file. The baseline's
+lowest `vswing_m`, 0.830797 V, is the figure the September `ss` record
+reports for the same point. And the extracted readings at
+`ss_125c_2.97v_270mbps` (`vswing_m` 0.831008 V, `vswing_s` 0.836135 V)
+reproduce #842's single-point diagnostic on the PDK-bound DUT (0.831007 V
+and 0.836135 V, `layout/README.md`).
+
+The three findings of the resistor-corner pair repeat here with the same
+signs. The DC operating point is unchanged (`vswing_dc` within 0.03 mV,
+`icell_dc` within 0.19 µA). The transient swing stays within −0.17 % and
++0.81 % of the schematic: `vswing_m` moves by −1.86 mV to +0.31 mV and
+`vswing_s` rises at all six points, by up to 7.07 mV; at the binding point
+(2.97 V) `vswing_m` loses 1.44 mV at 742.5 Mbps and gains 0.21 mV at
+270 Mbps, where the lowest reading of the extracted leg, 0.831008 V, sits
+31.0 mV over the floor. The mux edges are slower at every point, by up to
+11.3 % (`trise_m` 79.2–98.7 ps on the schematic, 87.2–109.8 ps extracted;
+worst at `ss_125c_2.97v_270mbps`) — the drawn junction capacitance again,
+and the change the driver bench below follows to its output, where it costs
+row 5 its margin at this corner.
+
+**The `ss` and `sf` MOS corners on the full matrix (third increment of
+#846).** A 36-point extracted leg now supersedes the wider schematic
+baseline, pairing the two DUTs at both slow MOS corners on the full
+−40/27/125 °C × 2.97/3.30/3.63 V × 742.5/270 Mbps matrix — 36 points each,
+36 of 36 completed:
+
+- schematic baseline
+  [`20261222-200658-2ea5cfb`](../sim/tmds-final-mux-eye/records/20261222-200658-2ea5cfb.md)
+  — 36 of 36 points, **PASS**
+- extracted leg
+  [`20261222-230533-777e003`](../sim/tmds-final-mux-eye/records/20261222-230533-777e003.md)
+  — 36 of 36 points, **PASS**, **Supersedes** the baseline
+
+Both legs ran on the batch fleet with `--stage-models` and
+`--solver-method trap` (ngspice-47, `method=trap` under **Transient
+settings**, model inputs staged from the client), the extracted one against
+the DUT digest `117179d8…`. The pair spans two clean trees: the baseline's
+is `2ea5cfb1` and the extracted leg's is `777e003f`, both reported
+`(clean)`. Under `sim/` and `layout/`, between them and outside records,
+netlist snapshots and artifact manifests, only `sim/README.md`,
+`sim/harness/batch.py` and `sim/tests/test_batch_backend.py` changed — PR
+#947's submit-and-resume loop, not how a request is built — and every file
+either leg executes (the testbench, `tb.json`, `sim/dut`, `layout/sim` and
+the generators) is byte-identical in the two trees. The six `ss`, 125 °C
+points the leg repeats reproduce the 6-point pair above exactly: all 24
+measurements identical at all six points. The dry run again paired the two
+legs request for request: 36 of 36 requests byte-identical, every
+generated circuit body differing only in its provenance comment and DUT
+include.
+
+**Result at `ss`/`sf`: no graded verdict changed.** `python3
+sim/compare_records.py tmds-final-mux-eye 20261222-200658-2ea5cfb
+20261222-230533-777e003` finds 36/36 finite pairs for all 24 measurements
+and reports no per-corner verdict change. The worst `vswing` per pattern
+and rate, against the 0.8 V floor:
+
+| Pattern | Rate | Schematic worst | Extracted worst | Clearance over 0.8 V (extracted) |
+|---|---|---|---|---|
+| `vswing_m` (clock-alternating) | 742.5 Mbps | 0.827729 V (`sf_125c_2.97v`) | 0.826790 V (`sf_125c_2.97v`) | +26.8 mV |
+| `vswing_m` | 270 Mbps | 0.821563 V (`sf_125c_2.97v`) | 0.821723 V (`sf_125c_2.97v`) | +21.7 mV |
+| `vswing_s` (word-alternating) | 742.5 Mbps | 0.857450 V (`sf_125c_2.97v`) | 0.865008 V (`sf_125c_2.97v`) | +65.0 mV |
+| `vswing_s` | 270 Mbps | 0.824519 V (`sf_125c_2.97v`) | 0.825662 V (`sf_125c_2.97v`) | +25.7 mV |
+
+**`sf` stays the lowest-swing MOS corner on the extracted DUT.** The
+smallest post-layout swing margin on the MOS axis is now a reading: `vswing_m`
+0.821723 V at `sf_125c_2.97v_270mbps`, 21.7 mV over the floor. That is
+9.3 mV below the `ss` reading above (0.831008 V) and 4.6 mV below the
+resistor corners' lowest (0.826294 V at `res_ff_125c_2.97v_270mbps`).
+At that point the extracted mux reads 0.160 mV above the schematic; at
+742.5 Mbps the same corner and supply reads 0.826790 V, 0.939 mV below.
+
+**The measured deltas** (extracted minus baseline, worst over the 36
+shared corners):
+
+| Measurement | Worst Δ | at corner | Reading |
+|---|---|---|---|
+| `vswing_m` | −1.86 mV (−0.16 %) | `ss_125c_3.63v_742p5mbps` | falls at 10 of 36 points, none lower than 0.826790 V |
+| `vswing_s` | +9.31 mV (+1.06 %) | `ss_27c_2.97v_742p5mbps` | rises at all 36 points |
+| `vswing_n` | +3.08 mV (+0.26 %) | `sf_-40c_3.63v_742p5mbps` | |
+| `vswing_dc` | +0.04 mV (+0.004 %) | `sf_125c_3.63v_270mbps` | DC operating point unchanged |
+| `icell_dc` | +0.31 µA (+0.004 %) | `sf_125c_2.97v_270mbps` | |
+| `vih_m` / `vil_m` | −1.6 mV / −2.5 mV | `ss_125c_3.30v_742p5mbps` / `sf_-40c_3.30v_742p5mbps` | common mode (`vcm_m_frac`) within 0.08 % |
+| `trise_m` / `tfall_m` | +11.16 ps (+11.3 %) / +11.17 ps (+11.3 %) | `ss_125c_2.97v_270mbps` | slower edges |
+| `trise_n` | +9.92 ps (+12.7 %) | `ss_125c_2.97v_270mbps` | unloaded copy, same direction |
+| `vglitch_m` | −27.3 mV (−6.0 %) | `sf_-40c_3.30v_270mbps` | smaller |
+| `dj_ui_m` | +1.94×10⁻⁵ UI | `ss_27c_2.97v_742p5mbps` | not a graded row on this bench |
+
+The three findings of the two earlier pairs repeat at both corners with the
+same signs. The DC operating point is unchanged (`vswing_dc` within
+0.04 mV, `icell_dc` within 0.31 µA). The transient swing stays within
+−0.16 % and +1.06 % of the schematic: `vswing_m` rises at 26 points and
+falls at ten, never by more than 1.86 mV, and `vswing_s` rises at all 36
+points, by up to 9.31 mV. The mux edges are slower at every point, by
+7.4–11.3 % on `trise_m`/`tfall_m` (61.1–98.7 ps on the schematic,
+65.7–109.8 ps extracted) and 8.8–12.7 % on the unloaded copy — the drawn
+junction capacitance again — and the driver bench below follows that to its
+output at both corners.
+
+**What was run and is not recorded.** Before the 6-point pair, an 18-point
+extracted `ss` leg (all three temperatures) was run on each bench against
+the 36-point baselines. Those records are not in the repository and nothing
+from them is cited in this report. A record that supersedes another must
+carry at least as many raw per-corner logs as its predecessor
+(`sim/check_records.py`), which an 18-point leg superseding a 36-point
+baseline does not; and a 36-point extracted leg did not fit the session,
+because the batch backend writes a record only after a leg's last point and
+a fleet launch took about 4.5 minutes with two in flight per leg. The
+6-point pairs were sized to that rule. That was a scheduling outcome, not a
+circuit result; the 36-point legs above have since recorded those points.
+
+**What this subsection does not cover**: the `tt`/`ff`/`fs` corners on
+either DUT under matched settings — the September 90-point records above
+remain schematic-level, ran on ngspice-46 and state no `method=` — so the
+DR-0013 minimum grid is still open post-layout at those three corners (see
+§3). `bjt_ff`/`bjt_ss` were not run: neither DUT instantiates a BJT, and
+those corners select the typical MOS and resistor sections, so they would
+reproduce `tt` once that corner is recorded.
+
 ### DR-0002 — driver rows re-measured with the real DR-0003 mux (issue #159, process axis extended issue #163, re-verified against issue #169's RL fix by issue #173)
 
 [`sim/cml-driver-eye-realmux/records/20260905-223322-6434eba.md`](../sim/cml-driver-eye-realmux/records/20260905-223322-6434eba.md)
@@ -413,6 +675,264 @@ been captured yet") — now across the full `tt`/`ff`/`ss`/`fs`/`sf`
 process-corner grid and the full temperature/supply/rate matrix (issue
 #163, closed).
 
+#### Driver rows with the extracted DR-0003 mux, at the resistor corners and at the `ss`/`sf` MOS corners (issue #846)
+
+The same pairing as the DR-0003 subsection above, on this bench — 105
+measurements, #827's level-relative row 5 on both sides, on the full
+−40/27/125 °C × 2.97/3.30/3.63 V × 742.5/270 Mbps matrix at `res_ff`/`res_ss`:
+
+- schematic baseline
+  [`20261222-165126-0fdb8f9`](../sim/cml-driver-eye-realmux/records/20261222-165126-0fdb8f9.md)
+  — 36 of 36 points, **PASS**
+- extracted leg
+  [`20261222-165235-0fdb8f9`](../sim/cml-driver-eye-realmux/records/20261222-165235-0fdb8f9.md)
+  — **Supersedes** the baseline; 35 of 36 points measured and **PASS**, one
+  point **ERROR**, so the record reads **Overall: ERROR**
+- supplement
+  [`20261222-184152-6c83668`](../sim/cml-driver-eye-realmux/records/20261222-184152-6c83668.md)
+  — re-measures that one point
+
+**The missing point, named.** `res_ff_125c_3.63v_742p5mbps` was lost on the
+extracted leg to a Spot reclamation: the fleet reports `batch_job_interrupted`
+— the instance stayed `interrupted` for 1823 s, past the 1800 s grace, with
+no re-launch — so every measurement at that point is `n/a` in
+`20261222-165235-0fdb8f9`. That is a fleet event, not a circuit result, and
+it says nothing about a limit. The supplement re-runs the same request (same
+DUT, staged models, `method=trap`, stimulus and measurement definitions;
+clean tree at `6c83668c`, which differs from `0fdb8f95` only in the three
+records committed above it) and answers all 105 measurements with **every
+graded row inside its limit** (`swing_c0/c1/c2` 0.5090–0.5102 V, `vcm` 3.045 V,
+`trise_ui_c2` 0.1745 UI, `itail_dc` 10.16 mA). Its record reads
+**Overall: FAIL** for one reason only: the per-record `ui_ref`/`ui_tr`
+rate-axis checks (`min_spread_pct=50`) cannot be met by a single-rate leg,
+whose spread is 0 %. Between them the two extracted records measure all 36
+points with no graded row failing.
+
+**Result at the resistor corners: no graded verdict changed.** `python3 sim/compare_records.py
+cml-driver-eye-realmux 20261222-165126-0fdb8f9 20261222-165235-0fdb8f9` finds
+35/36 finite pairs for every measurement; its one per-corner verdict change is
+the interrupted point (`PASS` → `ERROR`, no data), and the supplement closes
+it. The driver-output rows, worst over the leg on each side:
+
+| Row (driver output) | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.4867–0.5129 V | 0.4866–0.5135 V | +1.19 mV (+0.23 %) at 0 pF | `res_ss_125c_3.63v_742p5mbps` |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04362–3.05030 V | 3.04329–3.05026 V | −0.59 mV (−0.019 %) | same |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 5.41×10⁻⁵ UI | ≤ 4.99×10⁻⁵ UI | +2.15181×10⁻⁵ UI at 1 pF | `res_ss_125c_2.97v_742p5mbps` |
+| `dj_ui_cmis` (1 pF leg mismatch) | ≤ 0.15 UI | ≤ 8.32×10⁻⁴ UI | ≤ 8.71×10⁻⁴ UI | +9.5×10⁻⁵ UI | `res_ss_-40c_3.63v_742p5mbps` |
+| `trise_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0681 UI | ≤ 0.0752 UI | +0.0071 UI (+10.4 %) | `res_ss_125c_2.97v_742p5mbps` |
+| `trise_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.1144 UI | ≤ 0.1198 UI | +0.0054 UI (+4.7 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1849 UI | ≤ 0.1884 UI | +0.0037 UI (+2.0 %) | same |
+| `itail_dc` | 8–12 mA | 9.977–10.188 mA | 9.977–10.188 mA | −10 nA (−0.0001 %) | `res_ss_27c_2.97v_270mbps` |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.557 V | ≤ 2.561 V | −9.3 mV (−0.41 %) | `res_ff_-40c_3.30v_270mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | 2.00687 / 1.56139 V | 2.00805 / 1.55910 V | +2.2 / −3.0 mV | `res_ff_-40c_3.30v` / `res_ss_-40c_2.97v` |
+
+**What reaches the driver output, and what does not.**
+
+1. **Swing, common mode and tail current: unchanged.** The three pad loads
+   move by at most +1.19 mV (0 pF) and less at 1 and 2 pF, the common mode by
+   −0.59 mV, and the tail current by 10 nA. This bench's swing is set by the
+   driver's own tail current and load resistor, not by the mux, and the
+   extracted mux drives the switch pair from the same levels: at the
+   interrupted-then-supplemented point the mux-side rows on this bench
+   (`spa_mux`/`spb_mux`) are identical to the schematic's and `dj_ui_mux`
+   moves by 3.6×10⁻⁶ UI.
+2. **The mux's slower edges reach the output, diluted by the pad load.** The
+   11–12 % slower mux edge measured on `tmds-final-mux-eye` above arrives at
+   the driver output as a rise-time increase over the schematic of 10.4 %
+   at 0 pF, 4.7 % at 1 pF and 2.0 % at 2 pF. The drawn junction capacitance
+   is a fixed share of an unloaded node and a shrinking share as the pad
+   capacitance grows. The
+   change is largest at `res_ss_125c_2.97v`, 742.5 Mbps, where row 5 at the
+   full 2 pF budget reads 0.1847 UI (schematic) and 0.1884 UI (extracted)
+   against the Proposed 0.2 UI bound — 0.0116 UI of margin on the extracted
+   leg. Row 5's bound is `ratified: false`
+   (`signoff/analog-spec.json`), and the 2 pF / 742.5 Mbps margin is already
+   an open operator decision (#816); this leg does not change that row's
+   status, it measures it against the extracted mux.
+3. **Jitter: absolute changes three orders below the budget.** The 0/1/2 pF
+   jitter rows move by at most 2.15181×10⁻⁵ UI and the leg-mismatch copy by
+   9.5×10⁻⁵ UI, against 0.15 UI; their relative changes (tens to hundreds
+   of percent off a near-zero base) carry no information. The worst
+   extracted reading is 4.99×10⁻⁵ UI on a 0/1/2 pF row and 8.71×10⁻⁴ UI on
+   the mismatch copy.
+
+**The `ss` MOS corner at 125 °C (second increment of #846).** Two more
+records pair the two DUTs at DR-0013's binding MOS corner, at the
+temperature where row 5 has its least schematic margin, on the full
+2.97/3.30/3.63 V × 742.5/270 Mbps grid and with the same 105 measurements —
+6 points each, 6 of 6 measured:
+
+- schematic baseline
+  [`20261222-220307-f5b0f4f`](../sim/cml-driver-eye-realmux/records/20261222-220307-f5b0f4f.md)
+  — 6 of 6 points, **PASS**
+- extracted leg
+  [`20261222-220344-f5b0f4f`](../sim/cml-driver-eye-realmux/records/20261222-220344-f5b0f4f.md)
+  — **Supersedes** the baseline; 5 points **PASS** and one **FAIL**, so the
+  record reads **Overall: FAIL**
+
+Both legs ran on the batch fleet from the clean tree at `f5b0f4fc` (both
+records report `(clean)`) with `--stage-models` and `--solver-method trap`:
+ngspice-47, `method=trap` under **Transient settings**, model inputs staged
+from the client, and on the extracted side the DUT digest `117179d8…` the
+resistor-corner records cite. The baseline reproduces the figure already on
+file for this corner: `trise_ui_c2` reads 0.197366 UI at
+`ss_125c_2.97v_742p5mbps`, where `signoff/README.md` quotes 0.1974 UI.
+
+**One graded verdict changed: row 5 at the 2 pF pad load, `ss`, 125 °C,
+2.97 V, 742.5 Mbps.** `python3 sim/compare_records.py cml-driver-eye-realmux
+20261222-220307-f5b0f4f 20261222-220344-f5b0f4f` finds 6/6 finite pairs for
+all 105 measurements and reports one per-corner verdict change:
+
+| Corner | Row | Limit | Schematic | Extracted | Δ |
+|---|---|---|---|---|---|
+| `ss_125c_2.97v_742p5mbps` | `trise_ui_c2` (row 5, 2 pF, rising) | ≤ 0.2 UI | 0.197366 UI, **PASS** | 0.20341 UI, **FAIL** (0.00341 UI over) | +0.006044 UI (+3.06 %) |
+| `ss_125c_2.97v_742p5mbps` | `tfall_ui_c2` (row 5, 2 pF, falling) | ≤ 0.2 UI | 0.197365 UI, **PASS** | 0.20341 UI, **FAIL** (0.00341 UI over) | +0.006045 UI (+3.06 %) |
+
+No other graded row fails at any of the six points on either DUT, and no
+other verdict differs between them. The same row at the same supply reads
+0.0743 UI at 270 Mbps, and the next-highest extracted reading is
+0.191357 UI (`ss_125c_3.30v_742p5mbps`, schematic 0.187222 UI), so the
+failure is confined to the one point where the schematic already had the
+least margin (0.0026 UI). In absolute terms the level-relative 10–90 % rise
+there is 273.95 ps on the extracted leg against 265.81 ps on the schematic,
+8.14 ps longer, in a 1346.80 ps UI. Row 5's bound is Proposed
+(`ratified: false` in `signoff/analog-spec.json`), and the 2 pF / 742.5 Mbps
+margin at the two slow corners is the open operator decision #816. This
+record changes neither the bound, the measurement definition nor `tb.json`;
+it adds a measurement to that decision: with the drawn mux in front of the
+schematic driver, the schematic's margin at `ss`, 125 °C, 2.97 V is gone.
+The row's two measurement-integrity guards hold at the failing point
+(`lvspan_c2` 0.628 mV against 1 mV, `xbrk_c2` 17.92 ps inside its 21 ps
+bound), so the reading is a settled-level, single-crossing edge time, not a
+measurement artefact.
+
+The driver-output rows over the six points, worst on each side:
+
+| Row (driver output) | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.4695–0.5049 V | 0.4692–0.5054 V | +0.52 mV (+0.10 %) at 0 pF | `ss_125c_3.63v_742p5mbps` |
+| `swing_cmis` (1 pF leg mismatch) | 0.4–0.6 V | 0.4695–0.5033 V | 0.4691–0.5035 V | −0.33 mV (−0.07 %) | `ss_125c_2.97v_742p5mbps` |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04746–3.05354 V | 3.04719–3.05353 V | −0.27 mV (−0.009 %) | `ss_125c_3.63v_742p5mbps` |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 4.70×10⁻⁵ UI | ≤ 5.83×10⁻⁵ UI | +1.32×10⁻⁵ UI at 2 pF | `ss_125c_2.97v_742p5mbps` |
+| `dj_ui_cmis` | ≤ 0.15 UI | ≤ 1.00×10⁻³ UI | ≤ 9.83×10⁻⁴ UI | +3.3×10⁻⁵ UI | `ss_125c_3.30v_742p5mbps` |
+| `trise_ui_c0` / `tfall_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0876 UI | ≤ 0.0971 UI | +0.0095 UI (+10.9 %) | `ss_125c_2.97v_742p5mbps` |
+| `trise_ui_c1` / `tfall_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.1310 UI | ≤ 0.1384 UI | +0.0074 UI (+5.6 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1974 UI | ≤ 0.2034 UI, **FAIL** | +0.0060 UI (+3.1 %) | same |
+| `lvspan_c0` / `c1` / `c2` (row-5 level guard) | ≤ 1 mV | ≤ 0.477 mV | ≤ 0.628 mV | +0.151 mV at 2 pF | same |
+| `xbrk_ref` / `c0` / `c1` / `c2` (row-5 crossing guard) | 0–21 ps | ≤ 20.0 ps | ≤ 20.0 ps | +8.96 ps at 2 pF | same |
+| `itail_dc` | 8–12 mA | 9.853–10.046 mA | 9.853–10.046 mA | −10 nA (−0.0001 %) | same |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.662 V | ≤ 2.664 V | +6.9 mV (+0.31 %) | `ss_125c_3.63v_742p5mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 1.88010 / 1.71941 V | ≤ 1.88052 / 1.71672 V | +0.49 / −2.69 mV | `ss_125c_3.30v_742p5mbps` / `ss_125c_3.63v_270mbps` |
+| `vgs_tail_max` / `vds_tail_max` | ≤ 3.63 V | ≤ 1.27065 / 1.45150 V | ≤ 1.27034 / 1.44941 V | −0.32 / −3.54 mV | `ss_125c_2.97v_742p5mbps` |
+
+1. **Swing, common mode and tail current: unchanged, as at the resistor
+   corners.** The three pad loads move by at most 0.52 mV, the common mode
+   by 0.27 mV and the tail current by 10 nA. The lowest swing of the pair is
+   0.4691 V (extracted, `swing_cmis` at `ss_125c_2.97v_742p5mbps`), 69 mV
+   above the 0.4 V bound. The mux-side rows this bench carries agree with
+   that: `spa_mux`/`spb_mux` move by 10 fs and `vmux_dc` by 30 µV.
+2. **The edge-rate change is larger at `ss` than at the resistor corners.**
+   At `ss_125c_2.97v_742p5mbps` the driver-output rise time grows by 10.9 %
+   at 0 pF, 5.6 % at 1 pF and 3.1 % at 2 pF (+0.0095, +0.0074 and
+   +0.0060 UI), against at most 10.4 % at 0 pF and 2.0 % at 2 pF
+   (+0.0071 and +0.0037 UI) at the resistor corners above. The dilution
+   with pad load is the same mechanism — a fixed added junction capacitance
+   at the mux output is a shrinking share of the loaded edge — but at the
+   slow MOS corner more of it survives to the 2 pF row, which is what takes
+   the row past its bound.
+3. **Jitter: three orders below the budget.** The 0/1/2 pF rows read at
+   most 5.83×10⁻⁵ UI and the leg-mismatch copy 9.83×10⁻⁴ UI on the
+   extracted leg, against 0.15 UI.
+
+**The `ss` and `sf` MOS corners on the full matrix (third increment of
+#846).** The same 36-point pairing as the DR-0003 subsection above, on
+this bench, with the same 105 measurements and #827's row 5 on both
+sides — 36 points each, 36 of 36 measured:
+
+- schematic baseline
+  [`20261222-200705-2ea5cfb`](../sim/cml-driver-eye-realmux/records/20261222-200705-2ea5cfb.md)
+  — 36 of 36 points, **PASS**
+- extracted leg
+  [`20261222-230535-777e003`](../sim/cml-driver-eye-realmux/records/20261222-230535-777e003.md)
+  — **Supersedes** the baseline; 35 points **PASS** and one **FAIL**, so the
+  record reads **Overall: FAIL**
+
+Both legs ran on the batch fleet with `--stage-models` and
+`--solver-method trap` (ngspice-47, `method=trap` under **Transient
+settings**, model inputs staged from the client), the extracted one against
+the DUT digest `117179d8…`. The trees are the same two clean trees as the
+DR-0003 pair above (`2ea5cfb1` and `777e003f`, both `(clean)`), and the six
+`ss`, 125 °C points the leg repeats reproduce the 6-point pair above
+exactly: all 105 measurements identical at all six points, the failing
+verdict included.
+
+**One graded verdict differs between the two DUTs — the same one as above.**
+`python3 sim/compare_records.py cml-driver-eye-realmux 20261222-200705-2ea5cfb
+20261222-230535-777e003` finds 36/36 finite pairs for all 105 measurements
+and reports one per-corner verdict change:
+
+| Corner | Row | Limit | Schematic | Extracted | Δ |
+|---|---|---|---|---|---|
+| `ss_125c_2.97v_742p5mbps` | `trise_ui_c2` (row 5, 2 pF, rising) | ≤ 0.2 UI | 0.197366 UI, **PASS** | 0.20341 UI, **FAIL** (0.00341 UI over) | +0.006044 UI (+3.06 %) |
+| `ss_125c_2.97v_742p5mbps` | `tfall_ui_c2` (row 5, 2 pF, falling) | ≤ 0.2 UI | 0.197365 UI, **PASS** | 0.20341 UI, **FAIL** (0.00341 UI over) | +0.006045 UI (+3.06 %) |
+
+**`sf` passes row 5, with less than half its schematic margin left.** At
+`sf_125c_2.97v_742p5mbps` the same row reads 0.191343 UI on the schematic
+and 0.195819 UI on the extracted leg — +0.004476 UI (+2.34 %) against the
+Proposed 0.2 UI bound: 8.7 mUI of margin before, 4.2 mUI after. In
+absolute terms the level-relative 10–90 % rise there is 263.73 ps against
+257.70 ps, 6.03 ps longer, in a 1346.80 ps UI. The drawn mux costs the
+`sf` point 10.0 % of its rise time at 0 pF, 4.9 % at 1 pF and 2.3 % at
+2 pF, against 10.9 %, 5.6 % and 3.1 % at `ss`, and that 2 pF reading is
+the closest any `sf` point comes to a limit on either DUT. No other graded
+row fails at any of the 36 points on either DUT, and no other verdict
+differs between them. The row's two measurement-integrity guards hold at
+the failing point as above (`lvspan_c2` 0.628 mV against 1 mV, `xbrk_c2`
+17.92 ps inside its 21 ps bound) and at the `sf` point (`lvspan_c2`
+0.492 mV, `xbrk_c2` 4.48 ps). Nothing was changed to clear the failure: no
+limit, no measurement definition, no `tb.json`. As above, the record adds a
+measurement to the operator decision #816 holds.
+
+The driver-output rows over the 36 points, worst on each side:
+
+| Row (driver output) | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.4695–0.5085 V | 0.4692–0.5087 V | +0.52 mV (+0.10 %) at 0 pF | `ss_125c_3.63v_742p5mbps` |
+| `swing_cmis` (1 pF leg mismatch) | 0.4–0.6 V | 0.4695–0.5071 V | 0.4691–0.5073 V | −0.33 mV (−0.07 %) | `ss_125c_2.97v_742p5mbps` |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04586–3.05354 V | 3.04575–3.05353 V | −0.27 mV (−0.009 %) | `ss_125c_3.63v_742p5mbps` |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 5.01×10⁻⁵ UI | ≤ 5.83×10⁻⁵ UI | +3.35×10⁻⁵ UI at 2 pF | `ss_27c_2.97v_742p5mbps` |
+| `dj_ui_cmis` | ≤ 0.15 UI | ≤ 1.00×10⁻³ UI | ≤ 9.83×10⁻⁴ UI | +8.9×10⁻⁵ UI | `sf_27c_3.63v_742p5mbps` |
+| `trise_ui_c0` / `tfall_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0876 UI | ≤ 0.0971 UI | +0.0095 UI (+10.9 %) | `ss_125c_2.97v_742p5mbps` |
+| `trise_ui_c1` / `tfall_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.1310 UI | ≤ 0.1384 UI | +0.0074 UI (+5.6 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1974 UI | ≤ 0.2034 UI, **FAIL** | +0.0060 UI (+3.1 %) | same |
+| `lvspan_c0` / `c1` / `c2` (row-5 level guard) | ≤ 1 mV | ≤ 0.477 mV | ≤ 0.628 mV | +0.151 mV at 2 pF | same |
+| `xbrk_ref` / `c0` / `c1` / `c2` (row-5 crossing guard) | 0–21 ps | ≤ 20.0 ps | ≤ 20.0 ps | −12.6 ps at 2 pF (17.06 → 4.48 ps); +8.96 ps at the `ss` point | `sf_125c_2.97v_742p5mbps` |
+| `itail_dc` | 8–12 mA | 9.853–10.111 mA | 9.853–10.111 mA | −10 nA (−0.0001 %) | `sf_125c_2.97v_270mbps` |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.662 V | ≤ 2.664 V | −7.4 mV (−0.34 %) | `sf_-40c_3.63v_270mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 1.91938 / 1.71941 V | ≤ 1.92119 / 1.71672 V | +2.0 / −3.1 mV | `sf_-40c_3.30v_742p5mbps` / `ss_-40c_3.30v_270mbps` |
+| `vgs_tail_max` / `vds_tail_max` | ≤ 3.63 V | ≤ 1.27213 / 1.57318 V | ≤ 1.27191 / 1.57087 V | −0.32 / −3.54 mV | `ss_125c_2.97v_742p5mbps` |
+
+1. **Swing, common mode and tail current: unchanged, as at the resistor
+   corners and at `ss`, 125 °C.** The three pad loads move by at most
+   0.52 mV, the common mode by 0.27 mV and the tail current by 10 nA. The
+   lowest swing of the pair is 0.469136 V (extracted, `swing_cmis` at
+   `ss_125c_2.97v_742p5mbps`), 69 mV above the 0.4 V bound. The mux-side
+   rows this bench carries agree: `spa_mux`/`spb_mux` move by 20 fs and
+   `vmux_dc` by 40 µV.
+2. **The edge-rate change is the same size at `sf` as at `ss`.** The
+   7–11 % slower mux edge measured on `tmds-final-mux-eye` at both corners
+   arrives at the driver output diluted by the pad load, most at 0 pF and
+   least at 2 pF. At `ss` that is enough to take row 5 at 2 pF past its
+   bound; at `sf` it halves the margin without crossing it.
+3. **Jitter: three orders below the budget.** The 0/1/2 pF rows read at
+   most 5.83×10⁻⁵ UI and the leg-mismatch copy 9.83×10⁻⁴ UI on the
+   extracted leg, against 0.15 UI.
+
+**What this subsection does not cover**: the `tt`/`ff`/`fs` corners on
+either DUT under matched settings (see §3), and `bjt_ff`/`bjt_ss`, for the
+reason given under DR-0003 above.
+
 ### DR-0013 row 6 — passing-eye criterion (combined swing+jitter eye mask)
 
 [`sim/cml-driver-eye-mask/records/20260825-040412-4b0c9f6.md`](../sim/cml-driver-eye-mask/records/20260825-040412-4b0c9f6.md)
@@ -429,6 +949,15 @@ above).
 | Sub-claim | Verdict | Evidence record | Notes |
 |---|---|---|---|
 | DR-0013 row 6: eye height >= 200 mV AND eye width >= 0.75 UI, simultaneously, at the eye's widest opening | **PASS** | same record | Full PVT (5 process corners x 3 temperatures x 3 supply points) x both rates x 0/1/2 pF pad cap (90 points). Worst-case per-window (0.75 UI) minimum vertical opening ("eyemask_margin"): **0.871–1.033 V** at 2 pF pad (the tightest load), **0.958–1.033 V** at 1 pF, **0.962–1.033 V** at 0 pF — every measured point clears the 0.2 V floor by >= 4x. Worst single corner: `ss_125c_2.97v_742p5mbps` at 2 pF pad, 0.871 V (still 4.4x the floor). |
+
+**Measure note (issue #841).** The `eyemask_margin` in this record and in
+the post-layout subsection below was taken with the earlier expression: the
+smallest per-bin height over each 0.75 UI window, which lets every bin of
+the window place the box at a different height. The corrected measure — the
+opening shared by every bin of the window — is recorded under "measure
+corrected" below. On the schematic grid it reproduces every value of this
+record to the reported precision and changes no verdict; the post-layout
+record has not been re-measured with it (#230).
 
 **Methodology, briefly** (full derivation in
 `sim/cml-driver-eye-mask/gen_testbench.py`'s module docstring). Each of the
@@ -510,6 +1039,65 @@ does not cover:**
 - **Same `mos` corner set, no Monte Carlo eye-mask claim, same 8-phase-bin
   resolution** as the schematic-level record — none of those scope limits
   are narrowed or widened by this re-run.
+- **Earlier expression.** The margins in this subsection are per-bin heights
+  minimised over the window, not the opening shared across it (issue #841;
+  see "measure corrected" below). The extracted assembly has not been
+  re-measured with the corrected measure; #230's comparison re-runs it.
+
+#### DR-0013 row 6, measure corrected: the opening shared across the window
+
+Issue #841 corrected the expression behind the two subsections above and
+re-measured the schematic driver with it. The earlier expression formed
+each bin's height on its own — lowest "1" level less highest "0" level in
+that bin — and then took the smallest height over each six-bin window.
+Nothing held the box to one vertical position across its width: a window
+whose bins alternate between two placements reports the taller per-bin
+height although no box of that height spans it. Alternating the pair
+(lowest "1", highest "0") (+0.25 V, −0.05 V) with (+0.05 V, −0.25 V) across
+the eight bins reads 0.30 V under that expression, where the opening common
+to every six-bin window is 0.10 V — under the 0.2 V floor.
+
+**What changed.** `sim/cml-driver-eye-mask/gen_testbench.py` keeps the two
+rails as measurements of their own, `one_min_<load>_<bin>` and
+`zero_max_<load>_<bin>`; over each six-bin window the margin is the lowest
+`one_min` less the highest `zero_max`, and the best window is reported.
+`height_<load>_<bin>` (now `one_min` − `zero_max`) and the informative
+`eyeh_max_<load>` are unchanged. The phase grid (8 bins), the window (6
+bins = 0.75 UI), the three pad loads, the three window positions and the
+row 6 limits are not touched. `sim/tests/test_eye_mask.py` runs the
+generated expressions on synthetic ngspice vectors: the alternating case
+reads 0.30 V peak and 0.10 V shared and fails, a constant 0.20 V opening
+passes, and a window that wins only at the last six bins is found. The
+`klt pex` requests for the #230 assembly comparison
+(`sim/pex/requests/cml-driver-eye-mask_{270mbps,742.5mbps}.json`) are
+regenerated from the same bench, so that comparison grades the corrected
+measure when it runs; it has not been run.
+
+| Sub-claim | Verdict | Evidence | Notes |
+|---|---|---|---|
+| DR-0013 row 6 under the corrected measure — a 200 mV x 0.75 UI box at one vertical position — schematic driver, complete `mos` grid | **PASS** | `sim/cml-driver-eye-mask/envelopes/20261221-165706-62f5951.json` (742.5 Mbps), `sim/cml-driver-eye-mask/envelopes/20261221-165707-62f5951.json` (270 Mbps) | Full PVT (5 process corners x 3 temperatures x 3 supplies) x both rates x 0/1/2 pF pad cap (90 points), as one 45-point `klt sim` request per rate on the Spot batch fleet (fleet jobs `klt-sim-fb573f68b92a` and `klt-sim-c3124d59c762`; ngspice-47; `gf180mcuD` @ open_pdks `f6eeac7d…` on the worker): 45/45 and 45/45 pass, no errored or inconclusive point. `python3 sim/run_envelope.py verify cml-driver-eye-mask 20261221-165706-62f5951 20261221-165707-62f5951` passes: the 90-point union covers the grid exactly once, and `ui_ref` spreads 93.33 % across the two rates against the 50 % minimum. Worst `eyemask_margin_c2` (2 pF) **0.871 V** at `ss_125c_2.97v_742p5mbps`, 4.36x the floor; over the 90 points the margin spans 0.962–1.033 V at 0 pF, 0.958–1.033 V at 1 pF and 0.871–1.033 V at 2 pF. Both reports are cited for row 6 in `signoff/manifest.json`. |
+
+**The correction changes no measured value on this grid.** Both
+expressions were evaluated on the rails of each cited report: at all 270
+points (90 corners x 3 loads) they agree to the reports' precision. The
+differential eye is symmetric about 0 V — the lowest "1" level and the
+highest "0" level of the best window fall in the same bin and are equal and
+opposite to within 0.05 mV — so the box does not move between bins.
+The false pass the correction closes is one the constructed input exposed,
+not one this driver's grid contains. The superseded
+`20261124-052138-d358846` and `20261124-052139-d358846` slices, cited for
+row 6 until this change, stay committed and uncited.
+
+**What this does not cover**:
+
+- **The post-layout record above is still an earlier-expression
+  measurement.** The extracted assembly has not been re-measured with the
+  corrected measure; #230's comparison re-runs it on both legs with the
+  regenerated requests. The symmetry that makes the two expressions agree
+  on the schematic grid is an observation there, not a property the
+  extracted leg can borrow.
+- **`mos` corner set, no Monte Carlo eye-mask claim, 8 phase bins** — the
+  schematic record's scope limits above, unchanged.
 
 ### DR-0005 — pad cell and ESD strategy (clamp capacitance)
 
@@ -517,9 +1105,12 @@ does not cover:**
 |---|---|---|---|
 | ESD clamp capacitance vs. size, at 0 V and at the DR-0002/DR-0006 operating bias, full PVT | **Measured, reported — no simple PASS/FAIL against the ≤ 2 pF budget** | [`sim/esd-clamp-cv/records/20260814-193222-dd48630.md`](../sim/esd-clamp-cv/records/20260814-193222-dd48630.md) | Full PVT (45 points, process × temp × supply). The record itself is a corner-matrix capacitance-vs-width sweep, not a spec pass/fail claim — its own **Claim** field cites DR-0005 without asserting a verdict. The verdict synthesis lives in `design/esd-capacitance-budget.md` (see next row), which combines this record with the pad's own parasitic capacitance. Taken against a dirty working tree (see the record's own **Netlist provenance** field); not citable as a clean-tree result on its own, but `sim/README.md`'s cold-start reproducibility audit (issue #25) re-ran this experiment from a clean checkout and got a bit-for-bit match — the underlying data is not in question. |
 | ESD clamp capacitance vs. size, at 0 V and at the operating bias — the same testbench re-run from a **clean commit** on the Spot batch fleet (first manifest-forward record for `esd-clamp-cv`, #254) | **Measured, reported — result table byte-identical to the 2026-08-14 record; PASS on the manifest's sanity ceiling only** | [`sim/esd-clamp-cv/records/20261207-002241-353acb8.md`](../sim/esd-clamp-cv/records/20261207-002241-353acb8.md) | Full PVT (45 points, process × temp × supply), the row above's testbench unchanged (netlist and `tb.json` sha256 equal). Run as one `repo-script` job on the Spot batch fleet (job `rs-20261207T001946Z-353acb88-s00`, `c7i.4xlarge`, image pin digest `838a0d68…`; public-safe job envelope `sim/esd-clamp-cv/records/20261207-002241-353acb8.job.json`) at commit `353acb88`, a **clean** tree — where the row above was taken against a dirty one. `sim/compare_records.py` reports zero delta on all 12 capacitances at all 45 corners against `20260814-193222-dd48630` and no per-corner verdict change (the fleet image's open_pdks `f6eeac7d` against the baseline's `c6d73a35`; ngspice-47 for both), so the row above's cold-start reproduction (issue #25) now also holds from a clean commit on the fleet. Its 45 raw logs live in the artifact store, named by `manifests/artifacts/esd-clamp-cv-20261207-002241-353acb8.manifest.json`, and `klt artifact verify` re-checked size and sha256 against the live store from a fleet worker (exit 0, 0 of 45 failed). **Overall: PASS** on the testbench's own sanity ceiling only (`cap_w444_opv` ≤ 50 pF; observed max 5.471005e-13 F at `ss_125c_2.97v`) — the same scope limit as the row above: a corner-matrix capacitance-vs-width sweep, not a DR-0005 pass/fail; the verdict synthesis stays in `design/esd-capacitance-budget.md`. |
-| DR-0005's ≤ 2 pF/pad budget (clamp + pad parasitic combined), against the real drawn pad cell | **PASS at a realistic 25×25 µm pad — 0.225–0.652 pF across the full HBM-sizing window (67–89 % headroom)** | [`design/esd-capacitance-budget.md` §9](../design/esd-capacitance-budget.md) (§9.3 pad/interconnect, §9.4 clamp PVT sweep, §9.5 verdict), backed by [`sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md`](../sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md) and `layout/drc_reports/gf180_tmds_pad_v2.parasitics.json` | **§9 supersedes §5; this row previously reported §5's "7.95 pF worst case, 4.0× over budget" FAIL and no longer does.** §5's verdict fell on two independent grounds, both established by issue #87 / PR #124 (2026-08-19): (a) §4b's analytic "realistic bond pad" figure carried a **1000× units-label bug** — the `aF` arithmetic was right but the result was divided by 1,000 (`aF`→`fF`) and then labelled `pF`, so the real bare-25×25 µm-Metal5-plate figure is **6.66 fF, not 6.66 pF** (§9.1, confirmed twice: re-derived arithmetic at 6.6629 fF and an independent `klt extract --parasitics` measurement at 6.66235 fF, 0.02 % agreement); and (b) rather than rest on that correction, §9 draws the pad for real — `gf180_tmds_pad_v2` (`layout/gds/gf180_tmds_pad_v2.gds`), a 25×25 µm Metal5 bond pad with DR-0011's ratified `diode_nd2ps_06v0` clamp and a real substrate tap, DRC-clean (0 violations) **at its original signoff (`klt` 0.2.0, deck `6a323622…`)** and LVS-matched with its `_shorted` negative control correctly mismatching. **DRC caveat (2026-11-24)**: re-run against the deck current at that date, the committed `layout/drc_reports/gf180_tmds_pad_v2.drc.json` read `status: violations`, 17 violations — identical on the pre-regeneration geometry, i.e. deck-coverage drift, not a geometry change; tracked in #422 (see `design/esd-capacitance-budget.md` §9.2). **Resolved (issue #422, 2026-11-24)**: the #422 geometry redraw restored DRC `clean` — the committed report now reads `status: clean`, 0 violations (§9.2's re-signoff); the 17 findings were on the earlier geometry, the zero findings are on the redrawn pad. The capacitance numbers and both LVS verdicts are unaffected. Measured: **12.185 fF** pad-plate + via-stack + Metal1 bus parasitic (§9.3, `klt extract --parasitics` against the drawn cell, byte-identical across `gf180mcuC`/`gf180mcuD`) plus a full-PVT diode-clamp CV sweep (§9.4, 45/45 points, binding corner `ss_125c_2.97v`, operating-bias-graded) over §2b's HBM-sizing window: **0.225 pF at 222 µm, 0.438 pF at 444 µm, 0.652 pF at 667 µm** (the last linearly extrapolated, §9.4). DR-0005 is met, not relaxed — the operator's 2026-08-14 guardrail on issue #12 is satisfied by correcting the measurement, not the budget. **Two caveats, stated rather than hidden**: the *capacitance* is measured but the *clamp width* it is graded at still comes from literature-sourced HBM current density, not PDK data (§2a — see the next row); and `gf180_tmds_pad_v2` is a standalone proof-of-concept cell, so this particular row's numbers are a cell-level result. The block-level half of that second caveat is now measured — see the next row. |
-| DR-0005's ≤ 2 pF/pad budget **at block level**, at DR-0011's ratified 350 µm pad pitch | **PASS — 0.247–0.836 pF across the full HBM-sizing window (58–88 % headroom), drawn and DRC-clean at pitch** | [`design/esd-capacitance-budget.md` §10](../design/esd-capacitance-budget.md) (§10.2 fit, §10.3 budget), backed by `layout/drc_reports/pad_pitch_fit_*.{fit,drc,parasitics,components}.json` and, for the clamp term, the same [`sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md`](../sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md) §9.4 uses | Issue #143 answered the question §3 item 4 previously named as open: **`gf180_tmds_pad_v2`'s production 25×25 µm pad geometry does fit DR-0011's ratified 350 µm pitch / 75 µm ring depth**, tiled two-up alongside the DVDD/DVSS Metal3/4/5 straps, a real substrate tap and an HBM-sized clamp array — drawn, not estimated: `klt drc` `status: clean`, 0 violations, at every clamp size from the as-drawn 20-finger array up to 334 fingers (668 µm of clamp width, the top of §2b's HBM window). Ring continuity is checked mechanically, not by eye: `klt components` over the M3/M4/M5 stack reports each supply strap as **one** connected component spanning the full two-slot span, with the pad plates as separate components — the larger pads neither bridge nor interrupt either strap. Two changes are required and are recorded as such (§10.2): the clamp array must **fold into rows** above ~125 fingers (a single 334-finger row is 881.8 µm, 2.5× the ratified pitch), and the pad structure must sit ~5 µm higher in the ring depth so the 25 µm-tall Metal5 plate clears the DVDD strap band. Measured pad-node interconnect capacitance at block level: 12.185 fF (20 fingers — reproducing §9.3's cell-level figure exactly), 34.251 fF (222 µm), 65.752 fF (444 µm), 95.071 fF (668 µm), 195.627 fF (668 µm with an 8.3× wider Metal1 gather bus, which also closes §9.3's own open "an HBM-sized clamp needs a wider bus" caveat with a number: +100.6 fF for an 8.1× resistance reduction). Summed with §9.4's PVT-swept clamp term at its binding `ss_125c_2.97v` corner: **0.247 / 0.492 / 0.735 / 0.836 pF**, all inside 2 pF. **DR-0011 is met, not amended** — no decision record is opened or relaxed. **Three caveats, stated rather than hidden**: (a) the exact agreement with the cell-level figure is agreement within the same extraction model, not an independent lateral-coupling cross-check — the critical-net re-run (`--critical-net OUTP --critical-net OUTN`) returns `cc_count: 0` and identical figures, but that lateral zero is unmeasured: the `gf180mcu` deck curates no same-layer sidewall coupling coefficient, so `klt` 0.3.0 reports zero lateral coupling for every requested net regardless of geometry, and the earlier explanation of it from the 2.0 µm pad-to-strap gap is retired (`design/esd-capacitance-budget.md` §6's coverage limits record the missing coefficients; §10.3 reading 1 gives the corrected text); (b) the clamp *width* is still literature-sized, same as every row above; (c) **resolved (issue #149)** — these were dedicated fit-study tiles, not the block assembly itself; the production geometry is now landed in the block assembly (see the next row). See §3 item 4. |
+| DR-0005's ≤ 2 pF/pad budget (clamp + pad parasitic combined), against the real drawn pad cell | **PASS for the VSS-side clamp leg alone at a realistic 25×25 µm pad — 0.225–0.652 pF across the full HBM-sizing window (67–89 % headroom)** | [`design/esd-capacitance-budget.md` §9](../design/esd-capacitance-budget.md) (§9.3 pad/interconnect, §9.4 clamp PVT sweep, §9.5 verdict), backed by [`sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md`](../sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md) and `layout/drc_reports/gf180_tmds_pad_v2.parasitics.json` | **§9 supersedes §5; this row previously reported §5's "7.95 pF worst case, 4.0× over budget" FAIL and no longer does.** §5's verdict fell on two independent grounds, both established by issue #87 / PR #124 (2026-08-19): (a) §4b's analytic "realistic bond pad" figure carried a **1000× units-label bug** — the `aF` arithmetic was right but the result was divided by 1,000 (`aF`→`fF`) and then labelled `pF`, so the real bare-25×25 µm-Metal5-plate figure is **6.66 fF, not 6.66 pF** (§9.1, confirmed twice: re-derived arithmetic at 6.6629 fF and an independent `klt extract --parasitics` measurement at 6.66235 fF, 0.02 % agreement); and (b) rather than rest on that correction, §9 draws the pad for real — `gf180_tmds_pad_v2` (`layout/gds/gf180_tmds_pad_v2.gds`), a 25×25 µm Metal5 bond pad with DR-0011's ratified `diode_nd2ps_06v0` clamp and a real substrate tap, DRC-clean (0 violations) **at its original signoff (`klt` 0.2.0, deck `6a323622…`)** and LVS-matched with its `_shorted` negative control correctly mismatching. **DRC caveat (2026-11-24)**: re-run against the deck current at that date, the committed `layout/drc_reports/gf180_tmds_pad_v2.drc.json` read `status: violations`, 17 violations — identical on the pre-regeneration geometry, i.e. deck-coverage drift, not a geometry change; tracked in #422 (see `design/esd-capacitance-budget.md` §9.2). **Resolved (issue #422, 2026-11-24)**: the #422 geometry redraw restored DRC `clean` — the committed report now reads `status: clean`, 0 violations (§9.2's re-signoff); the 17 findings were on the earlier geometry, the zero findings are on the redrawn pad. The capacitance numbers and both LVS verdicts are unaffected. Measured: **12.185 fF** pad-plate + via-stack + Metal1 bus parasitic (§9.3, `klt extract --parasitics` against the drawn cell, byte-identical across `gf180mcuC`/`gf180mcuD`) plus a full-PVT diode-clamp CV sweep (§9.4, 45/45 points, binding corner `ss_125c_2.97v`, operating-bias-graded) over §2b's HBM-sizing window: **0.225 pF at 222 µm, 0.438 pF at 444 µm, 0.652 pF at 667 µm** (the last linearly extrapolated, §9.4). DR-0005 is met, not relaxed — the operator's 2026-08-14 guardrail on issue #12 is satisfied by correcting the measurement, not the budget. **Two caveats, stated rather than hidden**: the *capacitance* is measured but the *clamp width* it is graded at still comes from literature-sourced HBM current density, not PDK data (§2a — see the next row); and `gf180_tmds_pad_v2` is a standalone proof-of-concept cell, so this particular row's numbers are a cell-level result. The block-level half of that second caveat is now measured — see the next row. **Single-leg reading (issue #850)**: the clamp term here is the VSS-side `diode_nd2ps_06v0` leg alone, on the stripe geometry. With both legs as drawn finger arrays the window's conservative end does not fit — see the two-leg window row below. |
+| DR-0005's ≤ 2 pF/pad budget **at block level**, at DR-0011's ratified 350 µm pad pitch | **PASS for the VSS-side clamp leg alone — 0.247–0.836 pF across the full HBM-sizing window (58–88 % headroom), drawn and DRC-clean at pitch** | [`design/esd-capacitance-budget.md` §10](../design/esd-capacitance-budget.md) (§10.2 fit, §10.3 budget), backed by `layout/drc_reports/pad_pitch_fit_*.{fit,drc,parasitics,components}.json` and, for the clamp term, the same [`sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md`](../sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md) §9.4 uses | Issue #143 answered the question §3 item 4 previously named as open: **`gf180_tmds_pad_v2`'s production 25×25 µm pad geometry does fit DR-0011's ratified 350 µm pitch / 75 µm ring depth**, tiled two-up alongside the DVDD/DVSS Metal3/4/5 straps, a real substrate tap and an HBM-sized clamp array — drawn, not estimated: `klt drc` `status: clean`, 0 violations, at every clamp size from the as-drawn 20-finger array up to 334 fingers (668 µm of clamp width, the top of §2b's HBM window). Ring continuity is checked mechanically, not by eye: `klt components` over the M3/M4/M5 stack reports each supply strap as **one** connected component spanning the full two-slot span, with the pad plates as separate components — the larger pads neither bridge nor interrupt either strap. Two changes are required and are recorded as such (§10.2): the clamp array must **fold into rows** above ~125 fingers (a single 334-finger row is 881.8 µm, 2.5× the ratified pitch), and the pad structure must sit ~5 µm higher in the ring depth so the 25 µm-tall Metal5 plate clears the DVDD strap band. Measured pad-node interconnect capacitance at block level: 12.185 fF (20 fingers — reproducing §9.3's cell-level figure exactly), 34.251 fF (222 µm), 65.752 fF (444 µm), 95.071 fF (668 µm), 195.627 fF (668 µm with an 8.3× wider Metal1 gather bus, which also closes §9.3's own open "an HBM-sized clamp needs a wider bus" caveat with a number: +100.6 fF for an 8.1× resistance reduction). Summed with §9.4's PVT-swept clamp term at its binding `ss_125c_2.97v` corner: **0.247 / 0.492 / 0.735 / 0.836 pF**, all inside 2 pF. **DR-0011 is met, not amended** — no decision record is opened or relaxed. **Three caveats, stated rather than hidden**: (a) the exact agreement with the cell-level figure is agreement within the same extraction model, not an independent lateral-coupling cross-check — the critical-net re-run (`--critical-net OUTP --critical-net OUTN`) returns `cc_count: 0` and identical figures, but that lateral zero is unmeasured: the `gf180mcu` deck curates no same-layer sidewall coupling coefficient, so `klt` 0.3.0 reports zero lateral coupling for every requested net regardless of geometry, and the earlier explanation of it from the 2.0 µm pad-to-strap gap is retired (`design/esd-capacitance-budget.md` §6's coverage limits record the missing coefficients; §10.3 reading 1 gives the corrected text); (b) the clamp *width* is still literature-sized, same as every row above; (c) **resolved (issue #149)** — these were dedicated fit-study tiles, not the block assembly itself; the production geometry is now landed in the block assembly (see the next row). See §3 item 4. **Single-leg reading (issue #850)**: the clamp term here is the VSS-side leg alone, extrapolated at 668 µm, and the tiles draw no VDD-side clamp, so their metal omits that leg too. §10.5b re-uses these interconnect figures as the metal lower bound of the two-leg window row below, where the conservative end does not fit. |
 | DR-0005's ≤ 2 pF/pad budget, **landed block assembly** (issue #149) | **PASS — 0.094 pF (`OUTP`) / 0.075 pF (`OUTN`), 95–96 % headroom, at the as-drawn 20-finger clamp size** | [`design/esd-capacitance-budget.md` §10.5](../design/esd-capacitance-budget.md) (§10.5 landed/integrated measurement), backed by `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json`, `layout/lvs_reports/gf180_tmds_pad_ring_assembly*.lvs.{json,txt}`, and the same [`sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md`](../sim/esd-diode-clamp-cv/records/20260819-053140-72b44e8.md) §9.4 clamp term | Issue #149 folded the production 25×25 µm pad / 20-finger `diode_nd2ps_06v0` clamp geometry into `layout/scripts/gen_pad_ring_assembly.py` (`layout/gds/gf180_tmds_pad_ring_assembly.gds`) itself, replacing the row above's dedicated fit-study tiles with the actual block assembly `klt drc`/`klt lvs`/`klt extract --parasitics` are run against: `klt drc` `status: clean` (0 violations, both the assembly and its `_shorted` negative control), `klt lvs` `status: match` (2 warning-only findings) for the assembly and `status: mismatch` (5 error-severity findings) for the negative control — the pair invariant `layout/scripts/check_lvs_signoff.py` enforces. Because the assembly draws the CML driver and its output routing (unlike the fit-study tiles above), `OUTP`/`OUTN` no longer measure identically: `klt extract --parasitics --pdk gf180mcuD` gives 48.733 fF (`OUTP`) / 30.453 fF (`OUTN`) pad-node interconnect capacitance, including the driver's own internal M1/M2 output routing on that net. Summed with §9.4's 20-finger clamp term (45.03 fF, `ss_125c_2.97v`, operating bias): **93.76 fF / 75.48 fF — 0.094 pF / 0.075 pF, 95–96 % headroom against the 2 pF budget.** This is a confirmation at the as-drawn 20-finger clamp size, consistent with the row above's own finding across the full HBM-sizing window; an HBM-sized clamp folded into the assembly (via `N_FINGERS`) would need its own `klt extract --parasitics` re-run to confirm the interconnect term at that size. |
+| DR-0005's ≤ 2 pF/pad budget, **VDD-side clamp leg** (issue #210): the `diode_pd2nw_06v0` junction measured rather than bounded | **Measured at the binding corner. Record coverage 25/45, overall status `ERROR`** | [`design/esd-capacitance-budget.md` §10.5a](../design/esd-capacitance-budget.md), backed by [`sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`](../sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md) | Issue #222 gave the two `diode_pd2nw_06v0` branches this testbench already carried (#299/#300) their first record: the 45-point `mos` grid, one `klt sim` job per PVT point on the Spot batch fleet (`--backend batch --stage-models`, `--wait-for-capacity 600`, manifest-forward), ngspice-47 with staged models. **25 of 45 points returned**. Fleet provisioning and AWS credential or access failures left 20 `ERROR` rows before the capacity wait began. A complete 45/45 re-run can supersede this record once a single-point probe confirms the fleet repairs tracked in [#800](https://github.com/2AMLogic/gf180-tmds-tx/issues/800). What the returned points fix is the budget-binding figure, and the binding corner `ss_125c_2.97v` was measured: `cap_pd2nw_base_padopv` — pad at `vdd_val`, junction at 0 V, this leg's maximum, which is also its operating-bias point because its anode is the pad and its cathode is VDD — is **64.759 fF** (range over returned points 45.691 fF at `ff_-40c` to 64.759 fF; supply-independent, confirmed bit-identical across supplies). `cap_pd2nw_base_pad0v` — pad at 0 V, junction reverse-biased, the minimum — spans 32.625–42.503 fF and falls with reverse bias in all nine process × temperature groups measured at more than one supply, so it is never the binding point. Operating-bias total at the binding corner, all three terms measured: 54.548 + 45.030 + 64.759 = **164.337 fF (`OUTP`)** / 36.268 + 45.030 + 64.759 = **146.057 fF (`OUTN`)** — 0.164 / 0.146 pF, **92–93 % headroom** against 2 pF. The same record's six nd2ps measurements reproduce `20260819-053140-72b44e8` with **zero delta** at every shared corner (`python3 sim/compare_records.py esd-diode-clamp-cv 20260819-053140-72b44e8 20261221-071332-d655221`), so the fleet run and the added branches perturb nothing already measured. §10.5a's earlier estimates (about 144.6 fF for `OUTP` and 126.3 fF for `OUTN`) assumed equal pd2nw and nd2ps junction capacitances. The measured totals exceed those estimates by 13.6 % for `OUTP` and 15.6 % for `OUTN`. **Post-clamp eye probes** (#222). Four trapezoidal fleet probes across two rates and two supplies (2.97 and 3.30 V) aborted near the first switching edge, reporting `timestep too small … v.xzb.vvdd_rail#branch`. Three used the committed DUT. The fourth removed `.GLOBAL vsubs` at `tt_27c_3.30v_742p5mbps`. The local nominal probe reached its 300 s timeout. With the ideal rail still present, Gear completed all 52 measurements at the nominal point (job `klt-sim-07b8b3fa5115`). Rail-related ringing remains a hypothesis. A matched nominal trapezoidal fleet run with `.GLOBAL vsubs` present is needed to compare the abort times. The declaration's effect on convergence and eye metrics remains open. The convergence remedy and matched post-clamp eye comparison are tracked in [#796](https://github.com/2AMLogic/gf180-tmds-tx/issues/796). |
+| DR-0005's ≤ 2 pF/pad budget, **both clamp legs** across the HBM-sizing window (issue #850) | **Measured across the full PVT matrix. Fits to 444 µm of clamp per leg at either pad voltage; the 668 µm end does not fit — 1.971 pF on a metal lower bound with the pad at `vdd_val`, 2.223 pF with the pad at the receiver rail's 3.3 V. Exceedance filed as design finding #859** | [`design/esd-capacitance-budget.md` §10.5b](../design/esd-capacitance-budget.md), backed by [`sim/esd-diode-clamp-cv/records/20261221-183056-1363542.md`](../sim/esd-diode-clamp-cv/records/20261221-183056-1363542.md) and [`sim/esd-diode-clamp-cv/records/20261221-194457-1363542.md`](../sim/esd-diode-clamp-cv/records/20261221-194457-1363542.md), [`sim/esd-diode-clamp-cv/records/20261221-195609-d1d3a61.md`](../sim/esd-diode-clamp-cv/records/20261221-195609-d1d3a61.md) | Issue #850 re-measured the window for the pad as it is built since issue #210: both legs, as folded arrays of the as-drawn 2.0/1.0 µm finger (A = 2 µm², P = 6 µm), at 111 / 222 / 334 fingers per leg — 222 / 444 / 668 µm of clamp width, `pad_pitch_fit_study.py`'s own sizing points. The testbench gained fifteen branches (`cap_f{111,222,334}_{0v,opv}` and `cap_pd2nw_f{111,222,334}_{pad0v,padopv,padnom}`) and one bias point: `padnom` holds the pad at the receiver rail's nominal 3.3 V (`avcc_nom`) while the cathode sits at `vdd_val`, which is what the eye benches put on the pad. The grid record is the 45-point `mos` (one `klt sim` job per point on the Spot batch fleet, `--backend batch --stage-models`, `--wait-for-capacity 600`, manifest-forward, ngspice-47 with staged models) and supersedes the 25/45 record above. **36 of its 45 points returned**; the fleet refused 9 with `batch_no_capacity` (the 600 s capacity wait exhausted, the #800 failure class), which the record carries as `ERROR` rows. `sim/esd-diode-clamp-cv/records/20261221-194457-1363542.md` (the `ss` points at 27 and 125 °C) and `sim/esd-diode-clamp-cv/records/20261221-195609-d1d3a61.md` (the `fs` points at −40 and 27 °C) re-run those process × temperature groups from the same testbench, so all 45 points carry a measurement. All eight of the superseded record's probes read identically at every shared corner, and the six nd2ps probes equal `20260819-053140-72b44e8` wherever the grid record returned (`python3 sim/compare_records.py esd-diode-clamp-cv 20260819-053140-72b44e8 20261221-183056-1363542`, zero delta). At the binding corner `ss_125c_2.97v`, where every window probe is at its maximum over the 45 measured points, the two legs sum to **0.609 / 1.219 / 1.833 pF** with the pad at `vdd_val` (at 668 µm: `cap_f334_opv` 752.008 fF + `cap_pd2nw_f334_padopv` 1081.484 fF) and **0.693 / 1.387 / 2.086 pF** with the pad at 3.3 V (`cap_pd2nw_f334_padnom` 1345.568 fF is 1.244× the pad-at-`vdd_val` reading: at the 2.97 V corner that bias forward-biases the VDD-side junction by 0.33 V, so §10.5a's "own worst case" is not the worst case). **Three findings.** (a) The folded geometry reads **17.3 % above the stripe convention** §9.4 used (249.919 against 213.137 fF at 222 µm), and the 668 µm point is now simulated — 752.008 fF against §9.4's 640.0 fF extrapolation. (b) With §10.3's VSS-only tile metal plus the assembly's routing increment as a lower bound, the pad totals **0.686 / 1.327 / 1.971 pF** (`OUTP`) with the pad at `vdd_val` — 66–67 %, 34–35 % and 1.5 % headroom — and **0.770 / 1.495 / 2.223 pF** with the pad at 3.3 V: the last **exceeds the 2 pF budget by 11 %**, and its two junctions alone (2.086 pF) are already over. (c) The metal is a lower bound, not a measurement of a two-leg pad: the VDD-side array's own metal at window size is drawn nowhere. **Not established**: whether two window-sized arrays fit the 350 µm slot at all, the window-sized two-leg metal, and the DC current the forward bias drives through the leg (#848). No limit, clamp or decision record changes, and the drawn 20-finger pad's 0.164 pF total (row above) stands. The exceedance is filed for the operator as design finding #859 — narrowing the window, sizing the legs differently or changing the clamp topology is a DR-0011 question — and DR-0015's statement that the HBM sizing is "already measured against the >=2 pF capacitance budget across the full window" rests on the single-leg figures and now needs a correction record. |
+| VDD-side pad clamp **return** (issue #210's `diode_pd2nw_06v0` leg: anode on the pad, cathode on this block's own VDD ring) while a **powered sink** holds the pads up through 50 Ω/leg and this block's own rail is off, at 0 V, open, part-raised or driving; and **standby with the two rails skewed** (issues #848, #894, #893) | **Measured over the full 45-point grid on the current extraction. Inside the power-sequencing contract (DR-0027, Proposed) standby rests within 0.52 mV of the sink rail on 20.6 µA into the ring; a powered sink with the block's rail at 0 V puts 72.1–102.3 mA per lane into it. Reported and ungraded — no DR-0013 row covers any of these states** | [`sim/pad-clamp-sink-powered/records/20261224-022738-3a5c979.md`](../sim/pad-clamp-sink-powered/records/20261224-022738-3a5c979.md), superseding [`sim/pad-clamp-sink-powered/records/20261222-134452-bd7da55.md`](../sim/pad-clamp-sink-powered/records/20261222-134452-bd7da55.md), which superseded [`sim/pad-clamp-sink-powered/records/20261221-171645-098b891.md`](../sim/pad-clamp-sink-powered/records/20261221-171645-098b891.md) | Where the VDD-side clamp returns had been judged on DRC, LVS, supply ERC and capacitance only. `sim/pad-clamp-sink-powered` instantiates the extracted `gf180_tmds_pad_ring_assembly` directly, so the bench drives the assembly's own VDD ring — the `cml_driver` wrapper the post-layout eye benches go through holds it at the core rail, which is why they cannot see this — with each pad pulled up through 50 Ω to the sink's rail, a different supply in a different device. **The contract (DR-0027, Proposed).** Whether the block must tolerate a powered sink with its own rail down was the operator ruling issue #893 carried. It was ruled for a sequencing contract on 2026-12-23, and this record is that contract's evidence. Supported standby is this block's rail present with the bias off. A powered sink is not on the pads while the rail is below 2.97 V unless the integration isolates the outputs; on start-up the block rail comes first, the sink second and `IBIAS` last, and shut-down is the reverse. `AVCC` may sit at most 0.495 V above the block's rail, the most two in-spec rails differ by (DVI 1.0 Table 4-2's 3.3 V ± 5 % against DR-0013's −10 %). DVI 1.0 section 2.4's supply-removed reading is therefore not supported. **What #893 added.** The record re-runs the thirteen copies of the record it supersedes, unchanged, beside eleven more: four standby copies with the sink fixed at 3.135, 3.30, 3.465 and 3.63 V against the block rail on the supply axis, and seven with the block rail at eighths of its supply and the sink at the full supply — 24 copies of the assembly per deck. The whole grid ran as one `repo-script` job on the Spot batch fleet (`sim/run_spot_campaign.py`, job `rs-20261224T020900Z-3a5c9790-s00`), ngspice-47 and `gf180mcuD` @ open_pdks `f6eeac7d…` from the job image, **45 of 45 points returned**, from a clean tree at `3a5c9790`. `python3 sim/compare_records.py pad-clamp-sink-powered 20261222-134452-bd7da55 20261224-022738-3a5c979` compares all 30 shared readings over 45 of 45 corners: 13 columns are bit-identical (the 0 V-rail drops and current, the open-rail readings and most ring currents) and no verdict changed; the open ring's floating voltage, a node with no DC path, moved by at most 88 µV and still reads within 0.37 mV of the sink rail; every other reading moved by at most 0.096 %. So the driving-state readings stand as the superseded row gave them: with the rails equal the clamp adds nothing visible (within 18 pA of zero ring current with either pad high; the high pad 15 nV to 5.33 mV below the sink, which is off-device and junction leakage through 50 Ω at 125 °C, not the clamp), and under a 3.63 V sink against a 2.97 V block rail the high pad sits 24.93 mV (`OUTN`) / 24.92 mV (`OUTP`) below the sink and puts 0.481 mA into the ring (10.0 µA under 3.465 V). **Standby, bias off, sink above the block rail** — each pad below `AVCC`, then the lane current into the ring; worst of the grid, all at 125 °C: rails tracking, 0.41 µV and ±33 fA; +0.165 V, 0.45 µV and 1.6 nA; +0.33 V, 5.2 µV and 0.19 µA; **+0.495 V, the permitted bound, 0.51 mV and 20.6 µA**, 0.3 % of the 7.2 mA the lane's 40 anode contacts allow at 125 °C; +0.66 V, outside the bound, 24.4 mV and 0.98 mA. At 27 °C the +0.495 V current is 12–16 nA. With the sink below the block rail the clamp is reverse-biased: 0.41 µV, and 34 pA out of the ring. DVI 1.0 Table 4-3's `AVCC ± 10 mV` standby figure is met at every point up to +0.495 V and not at +0.66 V; that figure is not a ratified row here (DR-0023 row 13 proposes it). **Start-up and shut-down in which the sink leads**, read as nine quasi-static operating points at eighths of the block rail with the sink up and the bias off: the lane puts 72.1–102.3 mA into the ring at 0 V, 19.1–38.0 mA at half, 6.46–22.3 mA at five eighths (40 of 45 points above the contact allowance), 0.62 µA–7.34 mA at three quarters and at most 6.5 µA at seven eighths, and each pad rises from 1.80–2.56 V below the sink rail to within 0.16 mV of it. **Consequence of breaking the contract.** With the block's rail at 0 V and a powered sink, each pad sits 1.80–2.56 V below the sink rail and the lane puts **72.1–102.3 mA into the rail**, 10.0–14.2 times the 7.2 mA contact allowance (90.56 mA, 12.6 times, at `ff_125c_3.30v`, the point issue #893 reported; each pad's current is its drop over 50 Ω). With the rail open, no DC current can flow and the ring floats to within 0.37 mV of the sink rail, so whatever else is on that rail is powered from the receiver through the signal pads; nothing else is in this extraction. **What this record is not:** no limit is graded — its two checks are sanity bands on the 0 V and quarter-supply rail currents (1–200 mA) that catch a dead probe — and no ratified row exists for a standby or unpowered state (#843 proposes one). Not measured: a sink whose own rail is at 0 V with its terminations on the pads, skews between +0.495 V and +0.66 V, a ramp, more than one lane, and the cathode-side contact, ring metal and junction limits; DR-0027 lists them. No package, bond wire or HBM/CDM event is modelled (the DR-0015 row below), and nothing here is an AC result. |
 | HBM ≥ 2 kV / CDM ≥ 500 V ESD qualification | **Not evidenced — design-margin estimate only, explicitly not a qualification. Accepted as a permanent pre-silicon limitation (DR-0015); does not block T1/bronze** | `design/esd-capacitance-budget.md` §2; [`spec/decisions/0015-esd-hbm-cdm-qualification-tracking.md`](../spec/decisions/0015-esd-hbm-cdm-qualification-tracking.md) | No PDK source (SPICE models or DRC deck) characterizes ESD failure current density, breakdown voltage, or snapback/trigger behavior for any device family in gf180mcu (§2a of that document). The HBM sizing figures (222/444/667 µm clamp widths) are order-of-magnitude estimates from general ESD-design literature, explicitly marked as not PDK-sourced. CDM is reported as "the source is silent" — no CDM-driven width number exists. This repo has no tester and no fabricated parts (`measurements/` stays empty by design, per CLAUDE.md); real ESD qualification cannot happen until silicon exists. DR-0015 (issue #145) resolves the tracker disposition this row previously left open: the design-margin estimate above is accepted evidence, the row does **not** block this block's T1/bronze tier, and the requirement itself (HBM >= 2 kV / CDM >= 500 V) stays ratified and unrelaxed. Re-opens only on real silicon/ESD-tester data or a PDK-sourced ESD electrical dataset. |
 
 ### Harness/machinery self-verification (not a spec-row claim)
@@ -617,6 +1208,10 @@ following gaps are stated by name rather than left as silent omissions:
    350 µm pad pitch (0.247–0.836 pF, `design/esd-capacitance-budget.md`
    §10, §1's block-level DR-0005 row above); what remains for it is
    adopting that geometry in the block assembly itself, item 4 below.
+   Both window figures count the VSS-side clamp leg alone; measured with
+   both legs as drawn finger arrays (issue #850, §1's two-leg window row,
+   `design/esd-capacitance-budget.md` §10.5b) the window fits to 444 µm of
+   clamp per leg and its 668 µm end does not.
    **Row 6 is likewise no longer a gap**: `sim/cml-driver-eye-mask/records/
    20260825-040412-4b0c9f6.md` (issue #144) grades it directly and
    **PASSes** across the full PVT matrix, both rates, 0/1/2 pF pad cap —
@@ -772,7 +1367,13 @@ following gaps are stated by name rather than left as silent omissions:
    `sim/cml-driver-eye-mask/records/20260905-222646-a2b1051.md` — same
    PASS verdict, same 90-point PVT × rate × pad-cap grid, worst-case margin
    0.859 V (still >= 4.29x the 0.2 V floor); see §1's new "post-layout
-   (extracted) corroboration" subsection for the full delta. **What this
+   (extracted) corroboration" subsection for the full delta. **Since
+   issue #841 the margin is the opening shared by every bin of the
+   window, not the smallest per-bin height.** The schematic grid was
+   re-measured with the corrected expression as two `klt sim` envelopes,
+   one per rate, and reads the same 0.871 V worst case (§1's "measure
+   corrected" subsection); the post-layout 0.859 V is still the earlier
+   expression's reading. **What this
    does not cover**: no Monte Carlo/mismatch eye-mask claim (the driver's
    Monte Carlo evidence, item 3 above, covers swing/common mode only, not a
    combined eye construction), and the post-layout record does not model
@@ -889,10 +1490,25 @@ following gaps are stated by name rather than left as silent omissions:
 
    **What is not yet covered**: no Monte Carlo/mismatch claim on this cell
    (out of scope for a corner-matrix bench); **the post-layout
-   re-simulation itself remains open** — re-running `sim/tmds-final-mux-eye`
-   / `sim/cml-driver-eye-realmux` against the newly-extracted layout
-   netlist (rather than this schematic) has not been done, so every number
-   in this section is still schematic-level, not post-layout; no isolated
+   re-simulation is recorded at the resistor corners and at two of the
+   five MOS corners** — issue #846 paired
+   `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` against
+   `layout/sim/tmds_output_stage_dut.spice` at `res_ff`/`res_ss` on the full
+   temperature/supply/rate matrix (no graded verdict changed) and at `ss`
+   and `sf`, each on the full temperature/supply/rate matrix (§1's two
+   issue-#846 subsections above). On the mux bench the swing clears the
+   0.8 V floor on both DUTs at every point of those pairs, the lowest
+   extracted reading being 0.821723 V at `sf`, 125 °C, 2.97 V, 270 Mbps
+   (`sf`, not `ss`, is the lowest-swing MOS corner), and **one graded
+   verdict changes at the driver output**: row 5 at the 2 pF pad load
+   reads 0.20341 UI on the extracted leg against 0.197366 UI on the
+   schematic at `ss`, 125 °C, 2.97 V, 742.5 Mbps, over the Proposed 0.2 UI
+   bound that #816 holds for an operator decision; at `sf` the same row
+   reads 0.195819 UI and passes with 0.0042 UI to spare. `tt`/`ff`/`fs`
+   have neither leg under matched settings, so the five-corner tables of
+   this section are still schematic-level at those three corners and the
+   DR-0013 minimum grid — `tt`/`ff`/`ss`/`fs`/`sf` — remains open against
+   the extracted DUT on both benches at `tt`, `ff` and `fs`; no isolated
    clock-pair commutation sweep in isolation from the end-to-end
    measurement; and the 10:1→2:1 reduction stage upstream of this cell's
    `D0`/`D1` inputs is still modelled as an ideal source (the reduction

@@ -33,19 +33,14 @@ assumed*. This generator builds that as a literal box-fits-in-the-aperture
    penalized (or flattered) by starting from an arbitrary "zero" state.
 2. Partition each unit interval into N_PHASES equal-width phase bins
    (tiling the whole UI, not a fixed guessed sampling instant). For each
-   bin i and each pad-capacitance load L, build the *worst-case* vertical
-   eye opening at that phase:　height_L_i = (minimum differential level
-   sampled, across every "1" bit in the measured period, in bin i) minus
-   (maximum differential level sampled, across every "0" bit, in bin i).
-   This is the standard worst-case-ISI eye-height construction: some "1"
-   bits settle low (unfavourable history) and some "0" bits settle high,
-   and the eye's vertical opening at that phase is the gap between those
-   two worst cases, not a same-bit-value average.
+   bin i and pad-capacitance load L, retain the lowest differential level
+   over all measured "1" bits and the highest level over all measured "0"
+   bits. Their difference is the worst-case-ISI opening in that bin.
 3. Slide a WINDOW_BINS-wide window (WINDOW_BINS = round(WIDTH_UI_MIN *
    N_PHASES), the DR-0013 width floor in bins) across every valid start
-   offset; for each offset, compute the minimum height_L_i over the window
-   (does the eye stay open >= that height for the *whole* window). The
-   largest such per-window minimum, over every offset, is
+   offset. The box must keep one vertical position for its full width:
+   its top is bounded by the lowest "1" in the window and its bottom by
+   the highest "0". The largest difference between those bounds is
    "eyemask_margin_<L>": the tallest H for which an H x WIDTH_UI_MIN box
    fits *somewhere* in the open eye -- i.e. exactly the DR-0013 row 6 mask
    test, scanned over every window position rather than one assumed
@@ -64,11 +59,8 @@ reason, not a rigor one: each phase bin needs a real PWL "comb" gating
 element per measured-bit occurrence (see the per-phase construction below),
 and doubling N_PHASES from 8 to 16 did not double runtime -- it took a
 single PVT point from ~4 s to over 180 s (many, closely-spaced forced solver
-breakpoints slow LTE step-size recovery far worse than linearly). Given
-every recorded eyemask_margin below clears the DR-0013 0.2 V floor by
-4-5x at 8 phase bins, a finer grid is very unlikely to change the verdict;
-if a future corner comes back closer to the floor, re-run at a finer
-N_PHASES for that corner specifically rather than paying the cost everywhere.
+breakpoints slow LTE step-size recovery far worse than linearly). The
+reported margin covers the three window positions on this grid.
 """
 
 from __future__ import annotations
@@ -390,6 +382,14 @@ def gen_spice() -> str:
     return "\n".join(lines) + "\n"
 
 
+def spice_extreme(function: str, terms: list[str]) -> str:
+    """Fold scalar measurements with ngspice's two-argument min or max."""
+    expr = terms[0]
+    for term in terms[1:]:
+        expr = f"{function}({expr},{term})"
+    return expr
+
+
 def gen_tbjson() -> dict:
     measure: dict[str, str] = {}
     checks: dict[str, dict] = {}
@@ -407,32 +407,30 @@ def gen_tbjson() -> dict:
 
     for load in LOADS:
         cap_pf = LOAD_CAP_PF[load]
+        one_min = []
+        zero_max = []
+        heights = []
         for i in range(N_PHASES):
-            name = f"height_{load}_{i}"
-            measure[name] = (
-                f"vecmin(v(vd_{load})+10*(1-v(comb1_{i})))"
-                f"-vecmax(v(vd_{load})-10*(1-v(comb0_{i})))"
-            )
+            one = f"one_min_{load}_{i}"
+            zero = f"zero_max_{load}_{i}"
+            height = f"height_{load}_{i}"
+            measure[one] = f"vecmin(v(vd_{load})+10*(1-v(comb1_{i})))"
+            measure[zero] = f"vecmax(v(vd_{load})-10*(1-v(comb0_{i})))"
+            measure[height] = f"m_{one}-m_{zero}"
+            one_min.append(f"m_{one}")
+            zero_max.append(f"m_{zero}")
+            heights.append(f"m_{height}")
 
-        # eyeh_max_<load>: informative peak vertical opening, unconstrained by width.
-        expr = f"m_height_{load}_0"
-        for i in range(1, N_PHASES):
-            expr = f"max({expr},m_height_{load}_{i})"
-        measure[f"eyeh_max_{load}"] = expr
+        measure[f"eyeh_max_{load}"] = spice_extreme("max", heights)
 
-        # eyemask_margin_<load>: DR-0013 row 6's gating quantity -- best
-        # achievable per-window minimum height over every WINDOW_BINS-wide
-        # sliding window position (i.e. does an H x 0.75 UI box fit anywhere).
-        window_terms = []
-        for j in range(N_PHASES - WINDOW_BINS + 1):
-            win_expr = f"m_height_{load}_{j}"
-            for i in range(j + 1, j + WINDOW_BINS):
-                win_expr = f"min({win_expr},m_height_{load}_{i})"
-            window_terms.append(win_expr)
-        margin_expr = window_terms[0]
-        for term in window_terms[1:]:
-            margin_expr = f"max({margin_expr},{term})"
-        measure[f"eyemask_margin_{load}"] = margin_expr
+        # Intersect the voltage intervals across each candidate window.
+        windows = []
+        for start in range(N_PHASES - WINDOW_BINS + 1):
+            stop = start + WINDOW_BINS
+            top = spice_extreme("min", one_min[start:stop])
+            bottom = spice_extreme("max", zero_max[start:stop])
+            windows.append(f"({top}-{bottom})")
+        measure[f"eyemask_margin_{load}"] = spice_extreme("max", windows)
         checks[f"eyemask_margin_{load}"] = {
             "min": HEIGHT_MIN_V,
             "description": (
@@ -440,8 +438,8 @@ def gen_tbjson() -> dict:
                 f"{HEIGHT_MIN_V*1000:g} mV x {WIDTH_UI_MIN:g} UI box fit somewhere in the "
                 f"open eye, {cap_pf:g} pF pad. Scanned over every "
                 f"{WINDOW_BINS}-of-{N_PHASES}-bin window position (no fixed sampling "
-                "instant assumed); PASS iff the best achievable per-window minimum "
-                f"vertical opening is >= {HEIGHT_MIN_V} V."
+                "instant assumed); PASS iff the largest shared opening across one "
+                f"whole window is >= {HEIGHT_MIN_V} V."
             ),
         }
 

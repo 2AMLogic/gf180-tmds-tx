@@ -21,17 +21,27 @@ committed, and re-asserts the structural contracts ``klt pex`` holds.
 
 ## What it emits, per source bench (sim/cml-driver-eye, sim/cml-driver-eye-mask)
 
-One request per (supply, rate) pair of the bench's mandated axes -- 3
-supplies x 2 rates = 6 requests per bench, 12 total, each sweeping the
-bench's own process corner set x temperature axis inside the request
-(5 x 3 = 15 units; 90 units per bench, the full mandated matrix). The
-supply and rate are *baked into the body* as ``.param vdd_val=...`` /
-``.param rate_val=...`` -- exactly what ``sim/harness/batch.compose_body``
-does per PVT point -- rather than swept with ``corners.params``/
-``alterparam``, because these benches' PWL stimuli expand ``{tbit_s}``-
-style parameter expressions at deck-parse time: an ``alterparam``+``reset``
-cannot re-time them. One body per request, committed beside the requests
-under ``requests/bodies/``.
+One request over one body, sweeping the bench's whole mandated matrix
+inside the request: its process corner set x temperature axis x a zipped
+(supply, rate) ``corners.params`` axis -- 5 x 3 x (3 supplies x 2 rates) =
+90 units. The body declares ``.param vdd_val=...`` / ``.param rate_val=...``
+once, at the nominal supply and the first swept rate, and ``klt sim``
+overrides both per unit with ``alterparam`` + ``reset``. The ``reset``
+re-parses the deck, so the benches' PWL stimuli -- written in ``{tbit_s}``-
+style parameter expressions -- are re-timed with the rate: the item 5
+envelopes (``harness.klt_envelope``) sweep the same pairs over one body the
+same way, and their ``ui_ref`` follows the rate on every corner. The axis is
+that module's own (``swept_params``), supply outer and rate inner, so a
+request's units expand in the harness's grid order.
+
+A request carries one analysis, so a bench that declares per-rate transient
+windows (``analyses_by_rate`` -- the mask bench) gets one request and body
+per rate instead, each sweeping the three supplies at its own rate: the rule
+the item 5 envelopes follow. Today that is three requests and three bodies
+for 180 units (90 + 45 + 45), committed under ``requests/`` and
+``requests/bodies/``. (Until issue #838 the generator wrote one request and
+one body per (supply, rate) point -- 12 of each -- on the mistaken ground
+that an ``alterparam`` could not re-time the stimuli.)
 
 Each body carries:
 
@@ -39,7 +49,8 @@ Each body carries:
   shared assembly helpers, so the pex body and the harness deck cannot drift
   into describing different circuits; the harness's per-point ``temp_c``
   param is dropped -- temperature is a request axis here, ``klt sim`` emits
-  ``.temp`` per corner, and no bench fragment reads the ``temp_c`` param);
+  ``.temp`` per corner, and no bench fragment reads the ``temp_c`` param, so
+  the requests bind no ``corners.temperature_param`` either);
 - **exactly one** ``.include``/``.inc`` line -- the schematic assembly DUT
   ``sim/pex/gf180_tmds_pad_ring_assembly.spice`` (``klt pex``'s hard rule:
   the PDK parameter file must NOT be a second include; it moves to the
@@ -57,17 +68,20 @@ Each body carries:
 And each request is built through ``harness.batch.build_mc_request`` --
 sharing engine, common options, process-corner serialization and batch
 capacity wait with the per-point PVT and Monte Carlo paths (issue #536) --
-with a pinned offline ``Pdk`` stand-in and PEX's three fields
-(``models.param_file`` for the PDK design include, the bench's full
-``temperatures_c`` list, and ``batch.max_units_per_job``), plus its
+with ``harness.pdk``'s offline pinned ``Pdk`` stand-in (``PINNED_PDK``, no
+install looked up) and PEX's three fields (``models.param_file`` for the PDK
+design include, the bench's full ``temperatures_c`` list, and
+``batch.max_units_per_job``), plus the swept ``corners.params`` axis, its
 transient analysis and ``measure`` map translated into ``klt sim``
-measurement entries -- see ``_translate_measurements`` for the dependency
-rules. The envelope is built once per bench and rate (issue #642): every
-field is fixed by the bench, the rate's analysis and the batch defaults, so
-within a rate the three supply points differ in ``netlist`` alone -- the
-path of the supply's own body, bound when that point is serialized.
+measurement entries and graded -- see ``_graded_measurements`` for the
+dependency rules -- each entry carrying its ``checks`` entry's per-point
+``min``/``max`` as ``limits`` (issue #847), so a pex leg grades the
+same bounds the bench's records do. A request and its body are derived from
+one resolved grid (``harness.corners.resolve_grid``, the bench's own or one
+rate's slice of it), so the grid a body's header states is the one its
+request sweeps.
 
-The analysis a request sends is the one line its rate selects
+The analysis a request sends is the one line its rates select
 (``Testbench.analyses_for_rate``), split by the batch backend's parser
 (``harness.batch._parse_analysis``) exactly as the harness's own ``klt sim``
 requests are: a bench that selects any other number of lines is refused by
@@ -90,15 +104,18 @@ sys.path.insert(0, str(SIM_DIR))
 
 from harness.batch import BatchError, _parse_analysis, build_mc_request  # noqa: E402
 from harness.corners import (  # noqa: E402
-    CORNER_SETS,
     CORNERS,
-    Corner,
     PvtPoint,
-    resolve_corners,
-    supply_points,
+    ResolvedGrid,
+    resolve_grid,
 )
-from harness.klt_envelope import EnvelopeError, translate_measurements as _translate  # noqa: E402
-from harness.pdk import GF180_NGSPICE_INIT, Pdk  # noqa: E402
+from harness.klt_envelope import (  # noqa: E402
+    EnvelopeError,
+    swept_params,
+    tag_measurements,
+    translate_measurements as _translate,
+)
+from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED_PDK  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
@@ -128,11 +145,6 @@ DUT_SUBCKT = "gf180_tmds_pad_ring_assembly"
 #: 6, 8, 9 -- see sim/pex/README.md's coverage table).
 BENCHES = ("cml-driver-eye", "cml-driver-eye-mask")
 
-#: DR-0010 pins the PDK variant for this block; committed requests must not
-#: depend on which PDK install happened to generate them.
-PDK_VARIANT = "gf180mcuD"
-MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
-
 #: The bench manifests declare ``reltol=1e-06`` for the harness's own
 #: records. The pex bodies deliberately override it with ngspice's own
 #: default (1e-3): with 1e-6, every Linux ngspice build tested (42 apt,
@@ -149,12 +161,13 @@ MODELS_PARAM_FILE = "libs.tech/ngspice/design.ngspice"
 #: harness's 1e-6 remains authoritative for its own records.
 PEX_RELTOL = "1e-3"
 
-#: Each request sweeps 15 units (5 process corners x 3 temperatures). The
-#: batch fleet's whole-job ceiling is 3600 s and a job's bound is
-#: ``options.timeout_s`` x units + 120 s, so an unsplit 15-unit job bounds
-#: at 4620 s and is refused/warned (``klt pex --dry-run`` says so). 11
-#: units x 300 s + 120 s = 3420 s fits; ``klt sim`` splits the unit list
-#: into jobs of at most this many units.
+#: A request sweeps 90 units, or 45 for one rate's slice (5 process corners
+#: x 3 temperatures x its (supply, rate) rows). The batch fleet's whole-job
+#: ceiling is 3600 s and a job's bound is ``options.timeout_s`` x units +
+#: 120 s, so an unsplit job is over it from 12 units up (3720 s) and is
+#: refused/warned (``klt pex --dry-run`` says so). 11 units x 300 s + 120 s
+#: = 3420 s fits; ``klt sim`` splits the unit list into jobs of at most
+#: this many units.
 MAX_UNITS_PER_JOB = 11
 
 #: Hierarchical-node translation through the shared wrapper. The eye bench's
@@ -209,63 +222,99 @@ def _wrapper_block() -> list[str]:
     ]
 
 
-def _translate_measurements(tb) -> list[dict]:
-    """The bench's ``measure`` map as ``klt sim`` measurement entries --
-    ``harness.klt_envelope.translate_measurements`` (raw ``.meas`` cards,
+def _graded_measurements(tb) -> list[dict]:
+    """The bench's measurements for a request: the shared translator's
+    ``klt sim`` measurement entries
+    (``harness.klt_envelope.translate_measurements``: raw ``.meas`` cards,
     then ``PARAM`` cards over raw-card results, then dependency-ordered
-    ``expr`` entries) with this generator's wrapper node rewrites. A
-    ``SystemExit``, like every other generation failure here."""
+    ``expr`` entries) with this generator's wrapper node rewrites
+    (``NODE_REWRITES``), each entry then carrying the ``limits`` of its
+    ``checks`` entry (issue #847): ``harness.klt_envelope.tag_measurements``,
+    the same per-point ``min``/``max`` the item 5 envelopes and the
+    per-point batch path attach, so ``klt sim`` grades a completed
+    measurement outside its window as a failed limit on every unit of each
+    pex leg instead of reporting it as a pass. A 65 ohm termination drove
+    ``swing_c0`` to 658 mV, above DR-0002's 600 mV ceiling, and the ungraded
+    request returned exit 0.
+
+    This is the generator's one PEX measurement helper (issue #871): the
+    translation is folded in and never offered alone, so a caller reaching
+    for the generator's measurement entries gets the grading by
+    construction. Before #847 the translation-only wrapper was an entry
+    point too, and that negative control passed. Callers and tests that
+    need the translation alone use the shared translator with
+    ``NODE_REWRITES``. Either step's ``EnvelopeError`` -- an un-rewritten
+    node, an unknown reference, a dependency cycle, a check naming no
+    translated measurement (which would silently drop a bound from every
+    request) -- is a ``SystemExit``, like every other generation failure
+    here.
+
+    Only ``min``/``max`` are carried: a grid-level ``*_spread_pct`` check
+    and a diagnostic measurement (no check) take no ``limits`` and keep
+    their reported-only meaning. No ``spec_row`` tags -- those grade an item
+    5 envelope.
+    """
     try:
-        return _translate(tb, node_rewrites=NODE_REWRITES)
+        return tag_measurements(_translate(tb, node_rewrites=NODE_REWRITES), tb)
     except EnvelopeError as exc:
         raise SystemExit(str(exc)) from exc
 
 
 def _compose_body(
     tb,
-    vdd: float,
-    rate: float,
-    corners: list[Corner],
+    grid: ResolvedGrid,
     dut_rel: str,
     stem: str,
     fragment: str,
     option_lines: tuple[str, ...],
     wrapper_lines: tuple[str, ...],
 ) -> str:
-    """One request body for (bench, supply, rate): harness param/options,
-    the single DUT include, the shared wrapper, the inlined bench fragment.
+    """One request's body: harness param/options, the single DUT include,
+    the shared wrapper, the inlined bench fragment.
 
-    ``dut_rel`` is the include spelling the caller derived once per
-    generation. ``fragment`` is the bench's netlist text as the shared
-    loader validated it, handed down by the caller so every supply/rate
-    point of a bench is assembled from the same stimulus text. ``corners``
-    is the bench's process-corner list, resolved once per bench by the
-    caller: the header states its length, which is therefore the length of
-    the very list the companion request serializes. ``option_lines`` is the
-    bench's option block as the caller prepared it once per bench -- the
-    shared option builder's rendering of the manifest options and transient
-    tolerances with the manifest's own ``reltol`` line filtered out
-    (issue #694) -- so the renderer reads no options itself and every point
-    of a bench carries the same lines. ``wrapper_lines`` is the shared DUT
-    adapter block as the caller prepared it once per generation
-    (``_wrapper_block``), so the renderer renders no wrapper itself and
-    every body carries the same lines (issue #739).
+    ``grid`` is the resolved grid the companion request sweeps -- the
+    bench's own, or one rate's slice of it. The header states that grid, and
+    the ``.param`` block declares the two parameters the request's
+    ``corners.params`` axis overrides per unit, at their defaults: the
+    nominal supply and the grid's first rate. ``dut_rel`` is the include
+    spelling the caller derived once per generation. ``fragment`` is the
+    bench's netlist text as the shared loader validated it, handed down by
+    the caller so every body of a bench is assembled from the same stimulus
+    text. ``option_lines`` is the bench's option block as the caller
+    prepared it once per bench -- the shared option builder's rendering of
+    the manifest options and transient tolerances with the manifest's own
+    ``reltol`` line filtered out (issue #694) -- so the renderer reads no
+    options itself and every body of a bench carries the same lines.
+    ``wrapper_lines`` is the shared DUT adapter block as the caller prepared
+    it once per generation (``_wrapper_block``), so the renderer renders no
+    wrapper itself and every body carries the same lines (issue #739).
     """
-    point = PvtPoint(corner=CORNERS["tt"], temp_c=27.0, vdd=vdd, rate_mbps=rate)
+    rates = grid.rates_mbps
+    nominal = PvtPoint(
+        corner=CORNERS["tt"],
+        temp_c=27.0,
+        vdd=grid.nominal_supply_v,
+        rate_mbps=rates[0],
+    )
+    rate_span = (
+        f" at {rates[0]:g} Mbps/lane" if len(rates) == 1 else f" x {len(rates)} rates"
+    )
     lines = [
         f"* {stem} -- GENERATED by sim/pex/gen_requests.py, do not edit",
         f"* source bench : sim/{tb.name}/testbench (manifest + netlist fragment)",
-        f"* baked point  : vdd_val={vdd:g} V  rate_val={rate:g} Mbps/lane",
-        f"* corner grid  : {len(corners)} process corners x"
-        f" {len(tb.temperatures_c)} temperatures in the request JSON (supply and"
-        " rate are baked here: the bench's PWL stimuli expand parameter"
-        " expressions at deck-parse time, so they cannot be alterparam-swept)",
+        f"* swept grid   : {len(grid.corners)} process corners x"
+        f" {len(grid.temperatures_c)} temperatures x {len(grid.supplies)} supplies"
+        f"{rate_span} = {len(grid.points)} units, in the request JSON"
+        " (corners.process / temperature_c / params) over this one body",
+        f"* defaults     : vdd_val={nominal.vdd:g} V  rate_val={rates[0]:g} Mbps/lane"
+        " (nominal supply, first swept rate); each unit overrides both with"
+        " alterparam + reset, which re-expands the bench's PWL stimuli",
         f"* DUT          : {dut_rel} (schematic leg; klt pex swaps this one"
         " include for the extracted netlist on the extracted leg)",
     ]
     lines += [
         line
-        for line in _param_lines(tb, point)
+        for line in _param_lines(tb, nominal)
         if not line.startswith(".param temp_c=")
     ]
     lines += option_lines
@@ -288,53 +337,42 @@ def _compose_body(
 
 def _build_request(
     tb,
-    rate: float,
-    corners: list[Corner],
+    grid: ResolvedGrid,
+    body_rel: str,
     measurements: list[dict],
 ) -> dict:
-    """The request envelope one (bench, rate) shares across its supply
-    points, built through the shared builder once: ``corners`` is the same
-    per-bench resolved list the body's header counted, and the analysis is
-    the one line ``rate`` selects.
+    """One request, built through the shared builder: ``grid``'s process
+    corners and temperatures -- the same grid the body's header counted --
+    behind the body ``body_rel`` names, plus its (supply, rate) points as
+    the zipped ``corners.params`` axis the item 5 envelopes sweep
+    (``harness.klt_envelope.swept_params``).
 
-    Supply and rate are baked into the body, so nothing else in the envelope
-    varies between a rate's supply points. It carries no ``netlist``: that
-    names each supply's own body, and the caller binds it when it serializes
-    the point (``_bind_netlist``).
+    The analysis is the one line the grid's rates select. The caller hands
+    a bench with per-rate windows one rate at a time; every rate of any
+    other bench selects the same default list, so the first rate's
+    selection is the request's.
     """
     try:
-        kind, args = _parse_analysis(tb, tb.analyses_for_rate(rate))
+        kind, args = _parse_analysis(tb, tb.analyses_for_rate(grid.rates_mbps[0]))
     except BatchError as exc:
         raise SystemExit(
             f"{exc} -- pex requests are batch-backend klt sim requests too:"
             " every rate must select exactly one analysis line"
         ) from exc
-    pdk = Pdk(
-        path=Path("/nonexistent") / PDK_VARIANT,
-        variant=PDK_VARIANT,
-        source="pinned",
-    )
     request = build_mc_request(
-        pdk,
-        corners,
-        "",
+        PINNED_PDK,
+        grid.corners,
+        body_rel,
         measurements=measurements,
-        temperatures_c=tb.temperatures_c,
+        temperatures_c=grid.temperatures_c,
         analysis=(kind, args),
         ngspice_init=GF180_NGSPICE_INIT,
         backend="batch",
-        param_file=MODELS_PARAM_FILE,
+        param_file=GF180_NGSPICE_DESIGN_INCLUDE,
         max_units_per_job=MAX_UNITS_PER_JOB,
     )
-    del request["netlist"]
+    request["corners"]["params"] = swept_params(grid)
     return request
-
-
-def _bind_netlist(envelope: dict, body_rel: str) -> dict:
-    """The request of one supply point: the (bench, rate) envelope behind
-    that supply's own body path, ``netlist`` first as every committed
-    request has it."""
-    return {"netlist": body_rel, **envelope}
 
 
 def generate_all() -> dict[Path, str]:
@@ -345,8 +383,8 @@ def generate_all() -> dict[Path, str]:
     request #230 cannot use.
 
     The schematic DUT and the body directory are resolved once here, before
-    the supply/rate loop: every body carries the one include spelling derived
-    from them, and the structural checker compares each body's own include
+    the bench loop: every body carries the one include spelling derived from
+    them, and the structural checker compares each body's own include
     target against that same resolved DUT.
 
     Each bench's fragment is the text the shared loader validated
@@ -355,16 +393,26 @@ def generate_all() -> dict[Path, str]:
     lands after the loader's read -- an appended ``.end`` the loader would
     have rejected -- must not be able to reach a body (issue #689).
 
+    Each bench's measurements are translated and graded once per loaded
+    bench (``_graded_measurements``): that one limited list reaches every
+    request of the bench, so they carry the same ``limits`` beside the same
+    node-rewritten entries.
+
     Each bench's option lines are prepared the same way, once per loaded
     bench: the shared option builder renders its manifest options and
     transient tolerances, the manifest's own ``reltol`` line is filtered
-    out, and that one tuple reaches every supply/rate point's body, which
+    out, and that one tuple reaches every body of the bench, which
     overrides it with ``PEX_RELTOL`` (issue #694).
 
     The shared DUT adapter block is prepared once per generation as well,
     after the DUT header's pin order is validated: it depends on that fixed
-    order alone, never on a supply/rate point or a bench, so that one tuple
+    order alone, never on a bench or its grid, so that one tuple
     (``_wrapper_block``) reaches every body's renderer (issue #739).
+
+    A bench is one request over one body, unless it declares per-rate
+    transient windows: a request carries one analysis, so such a bench gets
+    one request and body per rate (issue #838). Each request's grid is
+    resolved once and handed to both its renderers.
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -384,9 +432,8 @@ def generate_all() -> dict[Path, str]:
         tb = load_testbench(SIM_DIR / slug)
         if not tb.rates_mbps:
             raise SystemExit(f"{slug}: pex requests require a rate axis")
-        measurements = _translate_measurements(tb)
+        measurements = _graded_measurements(tb)
         fragment = tb.netlist_text
-        corners = resolve_corners(list(tb.corners))
         # The bench's own reltol line is dropped and overridden in the body
         # with PEX_RELTOL: see PEX_RELTOL above for the full convergence
         # matrix behind that.
@@ -395,30 +442,23 @@ def generate_all() -> dict[Path, str]:
             for line in _prepare_options(tb).lines
             if not line.lower().startswith(".options reltol")
         )
-        envelopes = {
-            rate: _build_request(tb, rate, corners, measurements)
-            for rate in tb.rates_mbps
-        }
-        for vdd in supply_points(tb.nominal_supply_v, tb.supply_tolerance):
-            for rate in tb.rates_mbps:
-                stem = f"{tb.name}_{vdd:g}v_{rate:g}mbps"
-                body_rel = f"bodies/{stem}.spice"
-                body = _compose_body(
-                    tb,
-                    vdd,
-                    rate,
-                    corners,
-                    dut_rel,
-                    stem,
-                    fragment,
-                    option_lines,
-                    wrapper_lines,
-                )
-                files[REQUESTS_DIR / f"{stem}.json"] = (
-                    json.dumps(_bind_netlist(envelopes[rate], body_rel), indent=2)
-                    + "\n"
-                )
-                files[BODIES_DIR / f"{stem}.spice"] = body
+        rate_slices = (
+            [[rate] for rate in tb.rates_mbps] if tb.analyses_by_rate else [None]
+        )
+        for rates in rate_slices:
+            grid = resolve_grid(tb, rates_mbps=rates)
+            stem = tb.name if rates is None else f"{tb.name}_{rates[0]:g}mbps"
+            request = _build_request(tb, grid, f"bodies/{stem}.spice", measurements)
+            files[REQUESTS_DIR / f"{stem}.json"] = json.dumps(request, indent=2) + "\n"
+            files[BODIES_DIR / f"{stem}.spice"] = _compose_body(
+                tb,
+                grid,
+                dut_rel,
+                stem,
+                fragment,
+                option_lines,
+                wrapper_lines,
+            )
 
     _structural_checks(files, pins, dut_path)
     return files

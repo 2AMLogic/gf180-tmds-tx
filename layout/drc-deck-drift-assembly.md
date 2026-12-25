@@ -1,5 +1,15 @@
 # gf180mcu deck drift on the committed pad-ring assemblies: the 74 findings, classified
 
+> **Resolved (issue #851, 2026-12-22).** Both remedies this record names
+> landed: the assembly imports the regenerated driver core (0
+> `comp.coverage.1`), and each clamp row carries a distributed tap row (0
+> `comp.tap_distance.nwell.mv.1`, 0 `comp.tap_distance.psub.mv.1`). Under
+> `klayout-tools==0.10.0` `klt drc --deck gf180mcu` exits 0 on both assembly
+> variants, and `signoff/manifest.json` pins the new stream on all four
+> analog citations (`layout/README.md` → "The analog streams are signed off
+> under one release"). The `136ec1a3…` stream this record classified is
+> superseded; the findings below are left as written.
+
 Investigation record for issue #729, run 2026-12-16 on `loom-crew-1`
 against `cee448db` (`main`, the merge of PR #728). Nothing under
 `layout/gds/`, `layout/drc_reports/`, `signoff/` or `spec/` was modified:

@@ -8,11 +8,11 @@
     },
     "1.digital": {
       "file": "signoff/envelopes/item1-digital.json",
-      "content_hash": "sha256:6bde1911cba16fde530363af19e2ce14ccec61acde0198f0254f119b5825c067"
+      "content_hash": "sha256:440496dc3374c819f4767bde7dd4f4b75edcaf4b79e264d471349743f09a8496"
     },
     "2.analog": {
       "file": "signoff/envelopes/item2-analog.json",
-      "content_hash": "sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2"
+      "content_hash": "sha256:375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7"
     },
     "2.digital": {
       "file": "signoff/envelopes/item2-digital.json",
@@ -20,7 +20,7 @@
     },
     "3.analog": {
       "file": "layout/drc_reports/gf180_tmds_pad_ring_assembly.drc.json",
-      "content_hash": "sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2"
+      "content_hash": "sha256:375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7"
     },
     "3.digital": {
       "file": "layout/drc_reports/tmds_encoder.drc.json",
@@ -28,7 +28,7 @@
     },
     "4.analog": {
       "file": "layout/lvs_reports/gf180_tmds_pad_ring_assembly.lvs.json",
-      "content_hash": "sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2"
+      "content_hash": "sha256:375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7"
     },
     "4.digital": {
       "file": "layout/lvs_reports/tmds_encoder.lvs.json",
@@ -36,8 +36,8 @@
     },
     "5.analog": [
       {
-        "file": "sim/cml-driver-eye/envelopes/20261124-052134-d358846.json",
-        "content_hash": "sha256:7db6a2d64d0ebd4fe917e0ba9d87ba3b4d8c4b55f15477c6bff104f566627521",
+        "file": "sim/cml-driver-eye/envelopes/20261221-172854-912c5fd.json",
+        "content_hash": "sha256:aac591932bf214b9b8ef2a20569e518cfc29d155e7c40b496e410d33963278f7",
         "rows": [
           "1",
           "2",
@@ -48,14 +48,26 @@
         ]
       },
       {
-        "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+        "file": "sim/cml-driver-eye-realmux/envelopes/20261221-172854-912c5fd.json",
+        "content_hash": "sha256:857125ca064cdc0633abc63e4afc5a1a88105391edd85641348072930ba9fd4a",
+        "rows": [
+          "1",
+          "2",
+          "4",
+          "5",
+          "8",
+          "9"
+        ]
+      },
+      {
+        "file": "sim/cml-driver-eye-mask/envelopes/20261221-165706-62f5951.json",
         "content_hash": "sha256:e4f00199e8f623236d7f4f43e9b61b634e6554ed58efaa77e587fa2c359e7f01",
         "rows": [
           "6"
         ]
       },
       {
-        "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+        "file": "sim/cml-driver-eye-mask/envelopes/20261221-165707-62f5951.json",
         "content_hash": "sha256:da580b6b5f4199b7c0cb7284d103a00a70e80b1cd7abcfa618787ec1d8e03999",
         "rows": [
           "6"
@@ -143,15 +155,15 @@
     },
     "8": {
       "file": "signoff/characterization-envelope.json",
-      "content_hash": "sha256:a66bd61840ae688969bfa84f6d7b2498cf3d756531cdb00a1e589f0663ad4cd3"
+      "content_hash": "sha256:68e0d5c7902ffaf222ac6339db811e8a14d9d1d4d054d58e9724b0b7f79747ed"
     },
     "9.analog": {
       "file": "signoff/envelopes/item9-analog.json",
-      "content_hash": "sha256:7cec55e11997819e33f126502c59e1a9d3207244ec0a71cb35232723483a0000"
+      "content_hash": "sha256:d5fb0e3c3d100e056a636e8fc44052f58a9a41abd7f360f981adef3100c062df"
     },
     "9.digital": {
       "file": "signoff/envelopes/item9-digital.json",
-      "content_hash": "sha256:982315ab82bc1c0d8fe1b9bfce4f807ffd43d42325a53c2823ee9e3abdbc9f28"
+      "content_hash": "sha256:dceb480e6c22cf5dad952a469ba6f4c2ca43e04ef2452e90c67c596acd3d7616"
     },
     "10.analog": {
       "file": "signoff/envelopes/item10.json",
@@ -174,11 +186,11 @@
     "11.analog": [
       {
         "file": "layout/erc_reports/gf180_tmds_pad_ring_assembly.erc.json",
-        "content_hash": "sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2"
+        "content_hash": "sha256:375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7"
       },
       {
         "file": "layout/lvs_reports/gf180_tmds_pad_ring_assembly.lvs.json",
-        "content_hash": "sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2"
+        "content_hash": "sha256:375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7"
       }
     ]
   },
@@ -217,7 +229,7 @@
       },
       {
         "id": "10",
-        "gap": "No graded bench check: the <= 2 pF pad-capacitance budget is a design-document computation (design/esd-capacitance-budget.md) over measured clamp C-V; the VDD-side pd2nw clamp C-V and the assembly's pad geometry are open under #222."
+        "gap": "The drawn pad (20 fingers per clamp leg) is graded and passes 2 pF at all 45 PVT points: sim/pad-cap-budget/envelopes/20261223-085436-b183dbc.json, worst total 181.8 fF. It is not cited for this row because its clamps are not HBM-sized. Open under #859: an HBM-sized pad in the signed-off assembly."
       },
       {
         "id": "11",

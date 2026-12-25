@@ -1,5 +1,14 @@
 # GDS reproducibility: can the committed layout streams be regenerated?
 
+> **Resolved (issue #851, 2026-12-22).** Both stages this record recommends
+> landed: the generator pins of §4.3 are recorded for every superseded
+> stream in `layout/README.md` → "Reproducing a superseded stream", and the
+> CML, final-mux and assembly pairs were regenerated and re-signed off under
+> the pinned release `klayout-tools==0.10.0` ("The analog streams are signed
+> off under one release"). The committed streams this record compared against
+> (`6edcd0c3…`, `070f60f3…`, `8291810613…`, `4221266f2…`) are superseded; the
+> findings below are left as written.
+
 Investigation record for issue #720, run 2026-12-16 on `host-fc133512`.
 Nothing under `layout/gds/`, `layout/drc_reports/`, `layout/lvs_reports/` or
 `signoff/` was modified: every regeneration below was written to a temporary
@@ -391,7 +400,11 @@ klayout engine and the PDK revision, and should expect to cover:
 - Mux pair reports: `layout/drc_reports/tmds_final_mux*.{drc,extract}.{json,txt}`,
   `layout/gds/tmds_final_mux{,_shorted}.spice`,
   `layout/lvs_reports/tmds_final_mux*.lvs.{json,txt}` and
-  `layout/sim/tmds_final_mux_dut.spice`.
+  `layout/sim/tmds_final_mux_dut.spice`. The simulation input
+  `layout/gds/tmds_final_mux_pdk.spice` and its report
+  `layout/drc_reports/tmds_final_mux_pdk.extract.json` (issue #842) are a
+  PDK-bound extraction of the same GDS and go with them, as does the
+  composite `layout/sim/tmds_output_stage_dut.spice` that inlines the DUT.
 - Preserving the superseded evidence: the old reports stay in git history
   and are never edited; records are append-only.
 - `python3 layout/scripts/check_lvs_signoff.py` (lint step 6) stays green.

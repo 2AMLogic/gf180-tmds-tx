@@ -59,6 +59,15 @@ settings actually used are evidence, not incidental detail, and
 ``sim/harness/report.py``/``sim/harness/evidence_lint.py`` require them on
 every record whose corner-ids carry a rate token.
 
+## Level-relative transition times (issue #827)
+
+A manifest may declare a ``transitions`` block: the graded edges of one or
+more signals, each measured between the 10 % and 90 % points of the swing
+that edge actually makes. ``load`` expands the block into ordinary
+expression measurements ahead of the manifest's own ``measure`` entries
+(``harness/transitions.py`` documents the block and every name it expands
+to), so every backend, record and envelope sees plain ``measure`` entries.
+
 ## Per-rate transient windows (issue #405)
 
 A transient bench whose operating points need different ``.tran`` windows
@@ -85,6 +94,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -94,6 +106,7 @@ from .corners import (
     DEFAULT_SUPPLY_TOLERANCE,
     DEFAULT_TEMPERATURES_C,
 )
+from .transitions import expand as expand_transitions
 
 MANIFEST_NAME = "tb.json"
 
@@ -115,6 +128,20 @@ FORBIDDEN_DUT_DIRECTIVES = (".control", ".endc", ".end", ".lib", ".temp")
 #: match the testbench's own ``.tran`` analysis line -- see
 #: ``validate_transient``).
 REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
+
+#: The ngspice transient integration methods ``--solver-method`` may select,
+#: each rendered as one ``.options method=<m>`` line: the trapezoidal rule
+#: (ngspice's built-in default) and Gear's method. Added for issue #796,
+#: whose post-clamp assembly DUT aborts ``cml-driver-eye`` under the
+#: trapezoidal rule. Gear does not cure that abort (issue #900: it is a
+#: charge discontinuity in ngspice-47's diode model, see
+#: ``sim/clamp-diode-charge-step/README.md``); the flag stays as a general
+#: selection. A matched pre-/post-layout pair passes the same flag, so
+#: their comparison isolates the DUT and leaves the schematic signoff
+#: envelope untouched. A bench may
+#: instead name the method in its manifest ``options`` -- the flag is for
+#: one that does not (``validate_solver_method``).
+SOLVER_METHODS = ("trap", "gear")
 
 #: Repository root -- ``sim/harness/testbench.py`` -> ``<repo>``. DUT paths in
 #: a manifest are written repo-relative so they read the same from anywhere.
@@ -161,6 +188,15 @@ class Testbench:
     params: dict[str, str | float] = field(default_factory=dict)
     checks: dict[str, dict] = field(default_factory=dict)
     options: tuple[str, ...] = ()
+    #: The ngspice integration method ``--solver-method`` selected for this
+    #: run -- one of ``SOLVER_METHODS``, rendered by
+    #: ``runner._prepare_options`` as the deck's one ``.options method=<m>``
+    #: line on every point. ``""`` when nothing was selected, and then every
+    #: deck, batch body and envelope body renders exactly as it did before
+    #: the flag existed (issue #796). Set by ``load`` and held to
+    #: ``validate_solver_method`` there and again where the options are
+    #: prepared, so a ``Testbench`` built directly meets the same rules.
+    solver_method: str = ""
     rates_mbps: tuple[float, ...] = ()
     transient: dict[str, object] = field(default_factory=dict)
     #: The netlist fragment as ``load`` read it -- the very text
@@ -175,6 +211,10 @@ class Testbench:
     #: replaced in the meantime (issue #704). Empty on a ``Testbench`` that
     #: did not come from ``load``; ``provenance`` then hashes the live file.
     manifest_digest: str = ""
+
+    #: Additional envelope-only axes over numeric deck parameters. Single-point
+    #: corner runs use the defaults in params.
+    envelope_sweeps: dict[str, tuple[float, ...]] = field(default_factory=dict)
 
     @property
     def experiment(self) -> str:
@@ -200,6 +240,14 @@ class Testbench:
             if mapped is not None:
                 return (mapped,)
         return self.analyses
+
+    @property
+    def effective_solver_method(self) -> str:
+        """The explicit run selection, or the method selected by the manifest options."""
+        if self.solver_method:
+            return self.solver_method
+        _, method = _manifest_method(self.options)
+        return method
 
     @property
     def experiment_dir(self) -> Path:
@@ -274,6 +322,13 @@ class Testbench:
             "nominal_supply_v": self.nominal_supply_v,
             "supply_tolerance": self.supply_tolerance,
         }
+        # A manifest option precedes the DUT and testbench includes. Preserve
+        # that distinction from the final option emitted for a CLI selection.
+        method = self.effective_solver_method
+        if method and _runs_tran(self):
+            record["solver_method"] = method
+            if not self.solver_method:
+                record["solver_method_source"] = "manifest options"
         if self.rates_mbps:
             record["rates_mbps"] = list(self.rates_mbps)
             record["transient"] = dict(self.transient)
@@ -356,14 +411,95 @@ def digest_and_text(source: Path) -> tuple[str, str]:
         return hashlib.sha256(data).hexdigest(), stream.read()
 
 
-def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
+# Read raw .options as separate flags or name=value pairs. Quoted values can
+# contain spaces, commas and comment markers.
+_OPTION_WORD = r'(?:"[^"]*"|(?:(?!//)[^\s,=;$"])+)'
+_OPTION = re.compile(
+    rf"(?P<comment>//|[;$])|(?P<name>{_OPTION_WORD})(?:\s*=\s*(?P<value>{_OPTION_WORD}))?"
+)
+
+
+def _manifest_method(options: Iterable[str]) -> tuple[str | None, str]:
+    """Return the raw entry naming method (for diagnostics) and its selection.
+
+    ngspice applies successive .options cards in deck order. Within a single
+    card the first valid assignment to a repeated option wins.
+    """
+    entry = None
+    method = ""
+    for line in options:
+        for token in _OPTION.finditer(line):
+            if token["comment"]:
+                break
+            if token["name"].lower() != "method":
+                continue
+            entry = line
+            value = (token["value"] or "").strip('"').lower()
+            if value == "gear" or value.startswith("trap"):
+                method = "gear" if value == "gear" else "trap"
+                break
+    return entry, method
+
+
+def _runs_tran(tb: Testbench) -> bool:
+    """Does any analysis line this testbench declares run ``tran`` -- the
+    default list or a per-rate window? Only a transient deck has an
+    integration method for ``--solver-method`` to select."""
+    lines = (*tb.analyses, *tb.analyses_by_rate.values())
+    return any(line.split() and line.split()[0].lower() == "tran" for line in lines)
+
+
+def validate_solver_method(tb: Testbench) -> None:
+    """Refuse a ``--solver-method`` selection this testbench cannot honour.
+
+    ``load`` calls this, and so does ``runner._prepare_options`` -- the one
+    place every deck, batch body and envelope body's option lines come from
+    -- so a ``Testbench`` built directly meets the same refusals, before any
+    point runs or any byte is written. Three rules:
+
+    * the value is one of ``SOLVER_METHODS``;
+    * the flag and the manifest never both select the method;
+    * the testbench runs a ``tran`` analysis to which the selection applies.
+
+    Nothing selected -- the default -- is always valid.
+    """
+    if not tb.solver_method:
+        return
+    manifest_path = tb.directory / MANIFEST_NAME
+    method = tb.solver_method
+    if method not in SOLVER_METHODS:
+        raise ValueError(
+            f"{manifest_path}: --solver-method {method!r} is not an ngspice integration "
+            f"method; expected one of {', '.join(SOLVER_METHODS)}"
+        )
+    named, _ = _manifest_method(tb.options)
+    if named is not None:
+        raise ValueError(
+            f"{manifest_path}: --solver-method {method!r} conflicts with the manifest's own "
+            f"'options' entry {named!r}: the deck would carry two .options method= lines. "
+            "Omit the flag or remove the method from the manifest options"
+        )
+    if not _runs_tran(tb):
+        raise ValueError(
+            f"{manifest_path}: --solver-method {method!r} selects a transient integration "
+            "method, but this testbench has no 'tran' analysis to apply it to"
+        )
+
+
+def load(
+    directory: str | Path, dut: str | Path | None = None, solver_method: str | None = None
+) -> Testbench:
     """Load a testbench manifest into a :class:`Testbench`.
 
     Accepts the experiment directory (``sim/<slug>/``), its ``testbench/``
     subdirectory, or the ``tb.json`` path itself (see ``locate_manifest``).
     ``dut`` overrides the manifest's own ``dut`` key -- the swap point that
     lets one testbench run unedited against a frozen or post-layout
-    extracted netlist.
+    extracted netlist. ``solver_method`` is ``--solver-method``'s value: the
+    ngspice integration method (``SOLVER_METHODS``) every deck of the run
+    names (issue #796); ``None`` selects none, and every deck renders as it
+    did before the flag existed. A selection the bench cannot honour is a
+    load error (``validate_solver_method``).
     """
     directory = Path(directory).resolve()
     manifest_path = locate_manifest(directory)
@@ -380,9 +516,22 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
     if not netlist.is_file():
         raise FileNotFoundError(f"{manifest_path}: netlist {netlist} does not exist")
 
-    measure = dict(_require(manifest, "measure", manifest_path))
-    if not measure:
+    declared = dict(_require(manifest, "measure", manifest_path))
+    if not declared:
         raise ValueError(f"{manifest_path}: 'measure' must define at least one measurement")
+    # A 'transitions' block expands to ordinary expression measurements
+    # (harness/transitions.py). They come first: the control block evaluates
+    # 'measure' in order, and the manifest's own entries may read them.
+    measure: dict[str, str] = {}
+    if "transitions" in manifest:
+        measure = expand_transitions(manifest["transitions"], str(manifest_path))
+        clash = sorted(set(measure) & set(declared))
+        if clash:
+            raise ValueError(
+                f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
+                "that the 'transitions' block expands to"
+            )
+    measure.update(declared)
     for key in measure:
         if not key.replace("_", "").isalnum():
             raise ValueError(
@@ -421,13 +570,23 @@ def load(directory: str | Path, dut: str | Path | None = None) -> Testbench:
         params={k: v for k, v in manifest.get("params", {}).items()},
         checks=dict(manifest.get("checks", {})),
         options=tuple(manifest.get("options", ())),
+        solver_method=solver_method or "",
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
         transient=dict(manifest.get("transient", {})),
         manifest_digest=manifest_digest,
     )
+    for name, values in manifest.get("envelope_sweeps", {}).items():
+        if name not in tb.params:
+            raise ValueError(f"{manifest_path}: swept parameter {name!r} needs a default in params")
+        if not isinstance(values, list) or not values or not all(
+            type(v) in (int, float) and math.isfinite(v) for v in values
+        ) or len(set(values)) != len(values):
+            raise ValueError(f"{manifest_path}: {name!r} sweep needs distinct finite numeric values")
+        tb.envelope_sweeps[name] = tuple(values)
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
     validate_transient(tb)
+    validate_solver_method(tb)
     return tb
 
 

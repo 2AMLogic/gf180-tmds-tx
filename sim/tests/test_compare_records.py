@@ -257,6 +257,143 @@ class CompareTests(unittest.TestCase):
         with self.assertRaises(cmp_mod.RecordError):
             cmp_mod.compare(self.a, cmp_mod.parse_results(d))
 
+    def test_complete_pair_counts_every_shared_corner(self):
+        rows, unmatched, _ = cmp_mod.compare(self.a, self.b)
+        self.assertEqual(unmatched, [])
+        for name in ("swing", "vcm"):
+            row = _row(rows, name)
+            self.assertEqual((row["pairs"], row["shared"]), (2, 2), name)
+
+    def test_pair_count_is_out_of_the_shared_corners_not_the_union(self):
+        a = _record(
+            self.dir / "wide_a.md",
+            "20260107-000000-abcdef7",
+            "schematic",
+            [
+                ("ff_-40c_3.63v", "0.520", "3.04", "PASS"),
+                ("ss_125c_2.97v", "0.400", "3.06", "PASS"),
+                ("tt_27c_3.30v", "0.500", "3.05", "PASS"),
+            ],
+        )
+        b = _record(
+            self.dir / "wide_b.md",
+            "20260108-000000-abcdef8",
+            "extracted",
+            [
+                ("sf_27c_3.30v", "0.490", "3.05", "PASS"),
+                ("ss_125c_2.97v", "n/a", "3.07", "ERROR"),
+                ("tt_27c_3.30v", "0.510", "3.05", "PASS"),
+            ],
+        )
+        rows, unmatched, verdicts = cmp_mod.compare(
+            cmp_mod.parse_results(a), cmp_mod.parse_results(b)
+        )
+        self.assertEqual(unmatched, ["ff_-40c_3.63v", "sf_27c_3.30v"])
+        self.assertEqual(verdicts, ["ss_125c_2.97v: PASS -> ERROR"])
+        swing = _row(rows, "swing")
+        self.assertEqual((swing["pairs"], swing["shared"]), (1, 2))
+        self.assertEqual(swing["abs"]["corner"], "tt_27c_3.30v")
+        self.assertAlmostEqual(swing["abs"]["delta"], 0.010, places=9)
+        vcm = _row(rows, "vcm")
+        self.assertEqual((vcm["pairs"], vcm["shared"]), (2, 2))
+        self.assertEqual(vcm["abs"]["corner"], "ss_125c_2.97v")
+
+    def test_partial_record_against_itself_shows_its_gap_only_in_the_count(self):
+        a, _ = _pair(
+            self.dir,
+            "self",
+            [
+                ("ff_-40c_3.63v", "n/a", "n/a", "n/a", "n/a"),
+                ("ss_125c_2.97v", "0.400", "0.400", "3.06", "3.06"),
+                ("tt_27c_3.30v", "0.500", "0.500", "3.05", "3.05"),
+            ],
+        )
+        rows, unmatched, verdicts = cmp_mod.compare(a, a)
+        self.assertEqual(unmatched, [])
+        self.assertEqual(verdicts, [])
+        for name in ("swing", "vcm"):
+            row = _row(rows, name)
+            self.assertEqual((row["pairs"], row["shared"]), (2, 3), name)
+            self.assertEqual(row["abs"]["delta"], 0.0, name)
+
+    def test_measurement_without_a_usable_pair_keeps_its_row(self):
+        a, b = _pair(
+            self.dir,
+            "none",
+            [
+                ("ff_-40c_3.63v", "0.500", "0.510", "3.05", "n/a"),
+                ("ss_125c_2.97v", "0.400", "0.380", "n/a", "3.07"),
+            ],
+        )
+        rows, unmatched, verdicts = cmp_mod.compare(a, b)
+        self.assertEqual([row["measurement"] for row in rows], ["swing", "vcm"])
+        vcm = _row(rows, "vcm")
+        self.assertEqual((vcm["pairs"], vcm["shared"]), (0, 2))
+        self.assertIsNone(vcm["abs"])
+        self.assertIsNone(vcm["rel"])
+        swing = _row(rows, "swing")
+        self.assertEqual((swing["pairs"], swing["shared"]), (2, 2))
+        self.assertEqual(swing["abs"]["corner"], "ss_125c_2.97v")
+
+        text = cmp_mod.render(
+            rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
+        )
+        self.assertIn("| `vcm` | 0/2 | n/a | n/a | n/a | n/a | n/a | n/a |", text)
+        self.assertIn(
+            "| `swing` | 2/2 | 0.4 | 0.38 | -0.02 | -5 | `ss_125c_2.97v` | -5 @ `ss_125c_2.97v` |",
+            text,
+        )
+
+    def test_non_finite_corner_is_not_a_pair_and_cannot_hide_a_finite_delta(self):
+        a, b = _pair(
+            self.dir,
+            "inf",
+            [
+                ("ff_-40c_3.63v", "inf", "inf", "3.05", "-inf"),
+                ("tt_27c_3.30v", "1", "2", "3.00", "3.10"),
+            ],
+        )
+        rows, unmatched, verdicts = cmp_mod.compare(a, b)
+        for name in ("swing", "vcm"):
+            row = _row(rows, name)
+            self.assertEqual((row["pairs"], row["shared"]), (1, 2), name)
+            self.assertEqual(row["abs"]["corner"], "tt_27c_3.30v", name)
+            self.assertEqual(row["rel"]["corner"], "tt_27c_3.30v", name)
+        text = cmp_mod.render(
+            rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
+        )
+        self.assertIn(
+            "| `swing` | 1/2 | 1 | 2 | 1 | 100 | `tt_27c_3.30v` | 100 @ `tt_27c_3.30v` |",
+            text,
+        )
+
+    def test_measurement_without_a_finite_pair_reports_unavailable_extrema(self):
+        a, b = _pair(
+            self.dir,
+            "nofinite",
+            [
+                ("ff_-40c_3.63v", "-inf", "0.510", "3.05", "3.05"),
+                ("ss_125c_2.97v", "1e999", "0.380", "3.06", "3.07"),
+            ],
+        )
+        rows, unmatched, verdicts = cmp_mod.compare(a, b)
+        swing = _row(rows, "swing")
+        self.assertEqual((swing["pairs"], swing["shared"]), (0, 2))
+        self.assertIsNone(swing["abs"])
+        self.assertIsNone(swing["rel"])
+        text = cmp_mod.render(
+            rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
+        )
+        self.assertIn("| `swing` | 0/2 | n/a | n/a | n/a | n/a | n/a | n/a |", text)
+
+    def test_all_zero_baseline_renders_an_unavailable_relative_delta(self):
+        a, b = _pair(self.dir, "flat", [("tt_27c_3.30v", "0.000", "0.050", "3.05", "3.05")])
+        rows, unmatched, verdicts = cmp_mod.compare(a, b)
+        text = cmp_mod.render(
+            rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
+        )
+        self.assertIn("| `swing` | 1/1 | 0 | 0.05 | 0.05 | n/a | `tt_27c_3.30v` | n/a |", text)
+
     def test_lookup_inputs_are_built_once_per_comparison(self):
         a, b = _pair(
             self.dir,
@@ -282,8 +419,11 @@ class CompareTests(unittest.TestCase):
         text = cmp_mod.render(
             rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
         )
-        self.assertIn("| `swing` |", text)
-        self.assertIn("| `vcm` |", text)
+        self.assertIn("| `swing` | 2/2 |", text)
+        self.assertIn("| `vcm` | 2/2 |", text)
+        self.assertIn("| measurement | pairs | baseline @ worst |", text)
+        table = [line for line in text.splitlines() if line.startswith("|")]
+        self.assertEqual({line.count("|") for line in table}, {9})
         self.assertIn("ss_125c_2.97v: PASS -> FAIL", text)
         self.assertIn("- baseline  `a` — netlist provenance: schematic", text)
         self.assertIn("- candidate `b` — netlist provenance: extracted", text)
@@ -321,7 +461,7 @@ class MainTests(unittest.TestCase):
             code, out, _ = self._main("demo", self.A, self.B)
         self.assertEqual(code, 0)
         self.assertCountEqual(read.call_args_list, [mock.call(self.a), mock.call(self.b)])
-        self.assertIn("| `swing` |", out)
+        self.assertIn("| `swing` | 1/1 |", out)
         self.assertIn(f"- baseline  `{self.A}` — netlist provenance: schematic", out)
         self.assertIn(f"- candidate `{self.B}` — netlist provenance: extracted", out)
 
@@ -350,6 +490,39 @@ class MainTests(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("error: no such record:", err)
         read.assert_not_called()
+
+
+class CommittedRecordTests(unittest.TestCase):
+    """The incomplete clamp C-V record against the complete one it re-runs.
+
+    Records are append-only evidence, so this pair is stable: the candidate
+    states "45 point full-factorial grid ... 25 completed", and the count
+    printed beside the delta has to say the same thing.
+    """
+
+    BASELINE = "20260819-053140-72b44e8"
+    CANDIDATE = "20261221-071332-d655221"
+
+    def test_partial_clamp_cv_record_reports_25_of_45_pairs(self):
+        code, out = run_cli(
+            cmp_mod.main,
+            ("esd-diode-clamp-cv", self.BASELINE, self.CANDIDATE, "--measurements", "cap_base_opv"),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "| `cap_base_opv` | 25/45 | 3.223359e-14 | 3.223359e-14 | 0 | 0 | "
+            "`ff_-40c_2.97v` | 0 @ `ff_-40c_2.97v` |",
+            out,
+        )
+
+    def test_partial_clamp_cv_record_against_itself_still_reports_25_of_45(self):
+        code, out = run_cli(cmp_mod.main, ("esd-diode-clamp-cv", self.CANDIDATE, self.CANDIDATE))
+        self.assertEqual(code, 0)
+        rows = [line for line in out.splitlines() if line.startswith("| `")]
+        self.assertEqual(len(rows), 8)
+        for line in rows:
+            self.assertIn(" | 25/45 | ", line)
+        self.assertIn("Per-corner verdict changes: none", out)
 
 
 class RecordPathTests(unittest.TestCase):
