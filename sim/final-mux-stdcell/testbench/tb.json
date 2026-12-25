@@ -1,13 +1,11 @@
 {
   "name": "final-mux-stdcell",
-  "description": "The DR-0003 final 2:1 multiplexer and CML driver driven by gf180mcu standard cells: a flip-flop per data bit at DR-0022's phase and an inverter pair (a bench stand-in, not a proposed design) making each complement, the clock included. 0/1/2 pF pad copies plus a same-edge negative control at 1 pF. Pad figures: zero crossings (12 ideal), edge displacement, shortest pulse, swing. Multiplexer inputs (1 pF copy): levels, 10-90 % edge times, complement skew. Characterisation only. Standard cells (gf180mcu_fd_sc_mcu9t5v0, gf180mcuD open_pdks f6eeac7d), transistor netlists copied verbatim from libs.ref/gf180mcu_fd_sc_mcu9t5v0/spice/: dffrnq_1, dffnrnq_1, inv_8. Their devices are nfet_05v0/pfet_05v0, which bind to the nfet_06v0/pfet_06v0 models the corner sections skew.",
+  "description": "The DR-0003 final 2:1 multiplexer and CML driver driven by gf180mcu standard cells: a flip-flop per data bit at DR-0022's phase and an inverter pair (a bench stand-in, not a proposed design) making each complement, the clock included. 0/1/2 pF pad copies plus a same-edge negative control at 1 pF. Pad figures: zero crossings (12 ideal), edge displacement, shortest pulse, swing. Multiplexer inputs (1 pF copy): levels, 10-90 % edge times, complement skew. Characterisation only. Standard cells (gf180mcu_fd_sc_mcu9t5v0, gf180mcuD open_pdks f6eeac7d), transistor netlists copied verbatim from libs.ref/gf180mcu_fd_sc_mcu9t5v0/spice/: dffrnq_1, dffnrnq_1, inv_8. Their devices are nfet_05v0/pfet_05v0, which bind to the nfet_06v0/pfet_06v0 models the corner sections skew. Add --corners mos res_ff res_ss for the resistor corners (DR-0013).",
   "claim": "No spec row: characterisation of the serializer-to-multiplexer boundary DR-0022 lists as not included (issue #998). The complement circuit is a bench stand-in, not a proposed design.",
   "netlist": "final_mux_stdcell.spice",
   "dut": "sim/dut/tmds_output_stage.spice",
   "corners": [
-    "mos",
-    "res_ff",
-    "res_ss"
+    "mos"
   ],
   "rates_mbps": [
     270.0

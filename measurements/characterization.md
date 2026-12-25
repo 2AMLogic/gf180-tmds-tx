@@ -933,6 +933,39 @@ The driver-output rows over the 36 points, worst on each side:
 either DUT under matched settings (see §3), and `bjt_ff`/`bjt_ss`, for the
 reason given under DR-0003 above.
 
+### DR-0022 boundary — final mux driven by standard cells: complement skew (issue #998)
+
+Characterisation only; no spec row and no pass limit. The bench
+(`sim/final-mux-stdcell-skew/`) drives the schematic multiplexer and driver
+from `gf180mcu_fd_sc_mcu9t5v0` flip-flops and inverters. The inverter pair
+that makes each complement is a bench stand-in, not a proposed design. One
+point: **ss, 125 °C, 2.97 V, 270 Mbps, 1 pF pad, 50 Ω per leg**, taken as
+DR-0013's slow point. It has not been confirmed as the worst corner by a grid:
+**the full-PVT record of this boundary (`sim/final-mux-stdcell/`) has not been
+taken yet.**
+
+Record:
+[`20261225-170055-406bed7`](../sim/final-mux-stdcell-skew/records/20261225-170055-406bed7.md).
+It supersedes
+[`20261225-163119-4331703`](../sim/final-mux-stdcell-skew/records/20261225-163119-4331703.md),
+whose `skr_ckp1400` value is invalid (a delayed edge fell across the start of
+the skew window).
+
+"Degrades" means, against the zero-added-skew copy: a pad crossing count other
+than 12, edge displacement more than 0.05 UI higher, or pad differential
+peak-to-peak off by more than 5 %.
+
+| Pair | Added skew | Result at the pad |
+| --- | --- | --- |
+| clock, P leg late | up to +400 ps | no degradation (displacement 0.062 UI against 0.037 UI at zero) |
+| clock, P leg late | +600 ps | **degrades**: 14 crossings, 0.103 UI, shortest pulse 0.010 UI |
+| clock, N leg late | up to -1400 ps | no degradation |
+| `D0` | up to ±1800 ps | no degradation |
+
+Added skew sits on top of the stand-in's own: at zero added skew the P leg
+trails the N leg by 618/611 ps (clock, rise/fall) and 406/325 ps (`D0`), so
+the clock pair held at about 1.00 ns total and failed at about 1.19 ns total.
+
 ### DR-0013 row 6 — passing-eye criterion (combined swing+jitter eye mask)
 
 [`sim/cml-driver-eye-mask/records/20260825-040412-4b0c9f6.md`](../sim/cml-driver-eye-mask/records/20260825-040412-4b0c9f6.md)
