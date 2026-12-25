@@ -2,7 +2,7 @@
   "name": "final-mux-stdcell-skew",
   "description": "Added skew on the clock pair and on the D0 pair of the standard-cell-driven final mux (issue #998), one in-deck copy per skew value, 1 pF pad. Tags: ck/d0 = which pair, p/m = P leg or N leg delayed, then the added ps. skr_/skf_ are the resulting total skew at the mux inputs. Characterisation only. Standard cells (gf180mcu_fd_sc_mcu9t5v0, gf180mcuD open_pdks f6eeac7d), transistor netlists copied verbatim from libs.ref/gf180mcu_fd_sc_mcu9t5v0/spice/: dffrnq_1, dffnrnq_1, inv_8. Their devices are nfet_05v0/pfet_05v0, which bind to the nfet_06v0/pfet_06v0 models the corner sections skew.",
   "claim": "No spec row: characterisation of complement-skew tolerance (issue #998).",
-  "subset_reason": "One PVT point: the worst corner of sim/final-mux-stdcell's full-grid record (smallest 1 pF shortest pulse). Added-skew sweep only (issue #998); the full grid is sim/final-mux-stdcell's.",
+  "subset_reason": "One PVT point: ss, 125 C, 2.97 V, the slow corner, checked against the worst corner of sim/final-mux-stdcell's grid in measurements/characterization.md. Added-skew sweep only (issue #998); the full grid is sim/final-mux-stdcell's.",
   "netlist": "final_mux_stdcell_skew.spice",
   "dut": "sim/dut/tmds_output_stage.spice",
   "corners": [

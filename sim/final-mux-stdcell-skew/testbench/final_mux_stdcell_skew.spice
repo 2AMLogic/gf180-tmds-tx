@@ -136,7 +136,7 @@ vdi1 di1 0 PWL(0 '{vdd_val}'
 vtui tui 0 dc '1e9*tbit_s'
 
 vgpad gpad 0 PWL(0 0 '{5*tbit_s}' 0 '{5*tbit_s+1p}' 1 '{32*tbit_s}' 1 '{32*tbit_s+1p}' 0)
-vgin gin 0 PWL(0 0 '{6.6*tbit_s}' 0 '{6.6*tbit_s+1p}' 1 '{30.6*tbit_s}' 1 '{30.6*tbit_s+1p}' 0)
+vgin gin 0 PWL(0 0 '{6.8*tbit_s}' 0 '{6.8*tbit_s+1p}' 1 '{30.8*tbit_s}' 1 '{30.8*tbit_s+1p}' 0)
 
 * ---- delayed copies of the half-rate clock ----
 vclk200 clk200 0 PULSE({vdd_val} 0 '{tbit_s+200p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
