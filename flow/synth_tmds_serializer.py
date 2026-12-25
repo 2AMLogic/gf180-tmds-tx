@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Yosys synthesis of ``rtl/tmds_serializer.v`` alone (issue #997).
 
-Same library, mapping corner, ABC script and I/O boundary assumption as
-``flow/synth_tmds_encoder.py``, which this module imports them from. The only
-difference in the recipe is ABC's ``-D`` target: the 480p ``clk_half`` period
+Same library, mapping corner, ABC recipe (Yosys's default) and I/O boundary
+assumption as ``flow/synth_tmds_encoder.py``, which this module imports the
+library, corner and boundary from. The only difference in the recipe is ABC's
+``-D`` target: the 480p ``clk_half`` period
 (135 MHz) less the same measured sequential overhead. DR-0014 rules out
 synthesizing this module at 720p60, so there is no 720p60 netlist.
 
 Writes:
 
   flow/tmds_serializer/netlist/tmds_serializer.synth.v
-  flow/tmds_serializer/reports/<record-id>.synth.{ys,abc,constr,log}
+  flow/tmds_serializer/reports/<record-id>.synth.{ys,constr,log}
   flow/tmds_serializer/records/<record-id>.md      append-only
 
 Needs ``yosys`` on PATH and the gf180mcu PDK (resolved as for the encoder).
@@ -62,11 +63,7 @@ def sequential_counts(counts: dict[str, int]) -> tuple[dict[str, int], dict[str,
     )
 
 
-def build_abc_script() -> str:
-    return enc.build_abc_script().replace(f"-D {enc.ABC_TARGET_PS}", f"-D {ABC_TARGET_PS}")
-
-
-def build_yosys_script(timing_liberty: Path, nominal_liberty: Path, constr: Path, abc: Path) -> str:
+def build_yosys_script(timing_liberty: Path, nominal_liberty: Path, constr: Path) -> str:
     return f"""\
 read_verilog {RTL_SOURCE}
 hierarchy -check -top {TOP}
@@ -79,7 +76,7 @@ opt
 techmap
 opt
 dfflibmap -liberty {timing_liberty}
-abc -liberty {timing_liberty} -constr {constr} -script {abc}
+abc -liberty {timing_liberty} -constr {constr} -D {ABC_TARGET_PS}
 opt_clean -purge
 clean
 setundef -zero
@@ -112,10 +109,9 @@ def main() -> int:
     rid = enc.record_id(when)
     for directory in (REPORTS_DIR, RECORDS_DIR, NETLIST_PATH.parent):
         directory.mkdir(parents=True, exist_ok=True)
-    paths = {ext: REPORTS_DIR / f"{rid}.synth.{ext}" for ext in ("ys", "abc", "constr", "log")}
+    paths = {ext: REPORTS_DIR / f"{rid}.synth.{ext}" for ext in ("ys", "constr", "log")}
     paths["constr"].write_text(enc.build_constr_file())
-    paths["abc"].write_text(build_abc_script())
-    paths["ys"].write_text(build_yosys_script(timing, nominal, paths["constr"], paths["abc"]))
+    paths["ys"].write_text(build_yosys_script(timing, nominal, paths["constr"]))
 
     result = subprocess.run(
         ["yosys", "-s", str(paths["ys"])], cwd=REPO_ROOT, capture_output=True, text=True, check=False
@@ -166,7 +162,7 @@ def main() -> int:
 {listing(flops)}
 - **All cells**:
 {listing(counts)}
-- **Recipe**: the encoder's (`flow/synth_tmds_encoder.py`): ABC script, `-constr` boundary and
+- **Recipe**: the encoder's (`flow/synth_tmds_encoder.py`): Yosys's default ABC recipe, `-constr` boundary and
   `{enc.TIMING_CORNER}` mapping corner; `-D {ABC_TARGET_PS}` ps (the 135 MHz `clk_half` period
   less {enc.SEQUENTIAL_OVERHEAD_NS} ns sequential overhead).
 - **Source hashes (SHA-256)**:
@@ -182,7 +178,7 @@ def main() -> int:
     whose port directions Yosys's `check` does not know (the same quirk the encoder records).
     ABC's notes concern the library's multi-output cells and the flip-flop-free logic cone.
 - **Reproducibility**: working tree {"DIRTY (the source hashes above identify what ran)" if git["dirty"] else "clean"} at commit `{git["commit"]}`.
-- **Reports**: `flow/tmds_serializer/reports/{rid}.synth.{{ys,abc,constr,log}}`
+- **Reports**: `flow/tmds_serializer/reports/{rid}.synth.{{ys,constr,log}}`
 - **Timestamp / author**: {when:%Y-%m-%d %H:%M:%S UTC}, `flow/synth_tmds_serializer.py` (agent-run)
 """
     path = RECORDS_DIR / f"{rid}.md"

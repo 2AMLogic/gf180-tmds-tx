@@ -8,7 +8,7 @@
     },
     "1.digital": {
       "file": "signoff/envelopes/item1-digital.json",
-      "content_hash": "sha256:dfcc6faada43f8906ef8cac458a00ea4d288e6ae9cf0a5c8fa15188da4b93d17"
+      "content_hash": "sha256:e7a5dbb7cef34cebbaad443307cbba9c69f57db6c111e74c5170b8f025e0316b"
     },
     "2.analog": {
       "file": "signoff/envelopes/item2-analog.json",
