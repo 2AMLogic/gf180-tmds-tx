@@ -17,9 +17,8 @@
 # Ported from `2AMLogic/gf180-bandgap`'s .github/scripts/lint.sh (via
 # `2AMLogic/gf180-gate-driver`, the more recent port) per this repo's
 # harness-bootstrap issue (#8). The DUT-freshness step the source port
-# carries is present here too (step 4), against every generated DUT (first
-# layout/gds/cml_driver_core.spice -> layout/sim/cml_driver_core_dut.spice,
-# issue #34) and a structural check of the generated
+# carries is present here too (step 4), against every generated DUT and a
+# structural check of the generated
 # sim/pex request set (issue #371).
 #
 # Scope: files this repo owns. The vendored `.loom/` and `.claude/` trees and
@@ -122,13 +121,12 @@ fi
 
 echo
 echo "== 4/8 generated DUT freshness (layout/sim) =="
-# layout/sim/cml_driver_core_dut.spice is mechanically derived from the
-# LVS-signed-off extracted netlist layout/gds/cml_driver_core.spice (model
-# binding, vsubs->VSS body tie, wrapper pin order) and is committed so an
-# evidence record can cite a stable sha256. A hand-edit of either file, or a
-# re-extraction of the layout not followed by a regeneration, would silently
-# make every post-layout record cite a netlist that is not the one under
-# layout/. --check re-derives it and diffs; it changes nothing on disk.
+# Each generated DUT under layout/sim is mechanically derived from an
+# extracted netlist under layout/gds and is committed so an evidence record can
+# cite a stable sha256. A hand-edit of either file, or a re-extraction of the
+# layout not followed by a regeneration, would silently make every post-layout
+# record cite a netlist that is not the one under layout/. --check re-derives
+# it and diffs; it changes nothing on disk.
 #
 # Every generated output below goes through one check: run
 # `<generator> --check` and, on failure, print the regeneration command built
@@ -142,9 +140,7 @@ check_generated() {
     status=1
   fi
 }
-check_generated layout/scripts/gen_cml_driver_core_dut.py \
-  "layout/sim/cml_driver_core_dut.spice is stale"
-# Same check for layout/sim/gf180_tmds_pad_ring_assembly_dut.spice (issue
+# layout/sim/gf180_tmds_pad_ring_assembly_dut.spice (issue
 # #154 / Epic #542 Phase 3A), mechanically derived from the parasitics-
 # extracted netlist layout/gds/gf180_tmds_pad_ring_assembly.spice.
 check_generated layout/scripts/gen_pad_ring_assembly_dut.py \

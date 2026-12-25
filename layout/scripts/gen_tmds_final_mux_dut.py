@@ -48,7 +48,7 @@ simulatable fragment. Nothing here is a hand edit: run it and diff.
     deck-synthesized `vsubs` net (3 below). And the card must state
     `L`/`W`/`AS`/`AD`/`PS`/`PD` explicitly and positively: `--pdk` binding
     used to drop the junction geometry that the deck-class `M`-card form
-    carries (klayout-tools#695, `layout/README.md`'s driver-core section),
+    carries (klayout-tools#695, `layout/README.md`'s `tmds_final_mux` section),
     and `nfet_03v3` defaults those parameters to zero -- a card without them
     simulates with no drain-junction capacitance and still converges. The
     build this extraction was taken on carries them; a build that does not

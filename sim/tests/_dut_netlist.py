@@ -1,8 +1,7 @@
 """SPICE-card parsing, schematic-boundary and translation-check helpers
 shared by the extracted-DUT test suites.
 
-`test_extracted_dut.py`, `test_pad_ring_assembly_dut.py` and
-`test_tmds_final_mux_dut.py` differ in which DUT (and which generator) they
+`test_pad_ring_assembly_dut.py` and `test_tmds_final_mux_dut.py` differ in which DUT (and which generator) they
 exercise; the instance-card regexes, the SPICE scalar parser, the repo-root
 resolution, the wrapper pin-order assertion, and the regeneration, pin-map,
 topology-fold and device-binding checks they each carried as a private copy

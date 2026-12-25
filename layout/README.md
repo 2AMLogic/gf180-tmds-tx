@@ -588,8 +588,6 @@ drc_reports/                            klt drc (+ klt extract) reports (text + 
 lvs_reports/                            klt lvs reports (text + json), both cells
 lvs/cml_driver_core.ref.spice           hand-written reference netlist for LVS
 lvs/cml_driver_core.lvs_request*.json   klt lvs request documents
-scripts/gen_cml_driver_core_dut.py      extracted netlist -> simulatable DUT fragment (issue #34)
-sim/cml_driver_core_dut.spice           the DUT fragment sim/cml-driver-eye's post-layout records use
 ```
 
 Regenerate and re-run signoff (under `klayout-tools==0.10.0`; `--klt` names
@@ -630,8 +628,8 @@ each, where the superseded stream (`6edcd0c3…1961b`) drew none — the four
 `comp.coverage.1` findings the pinned deck reports on it. The extracted
 devices' junction geometry moved with the unit (`AS`/`AD` `0.58P`,
 `PS`/`PD` `2.58U` per finger, against `0.42P`/`2.42U` before), so
-`layout/sim/cml_driver_core_dut.spice` and every post-layout record taken
-on it before #851 describe a superseded layout.
+the post-layout record taken on this cell before #851 (see "Post-layout
+simulation of this cell" below) describes a superseded layout.
 
 **Re-signed-off against `gf180mcuD` (issue #127, DR-0010's amendment):**
 `DEFAULT_PDK` in `scripts/gen_cml_driver_core.py` now reads `"gf180mcuD"`
@@ -649,58 +647,14 @@ is unchanged (still DRC-clean, LVS `status: match`/`mismatch` as documented).
 
 ### Post-layout simulation of this cell (issue #34)
 
-`gds/cml_driver_core.spice` is an **LVS signoff artifact, not a simulatable
-deck**: every device is an `M`-card naming klt's own extraction-deck class
-label `nfet`, which is not a model any PDK ships (gf180mcu ships its
-primitive MOS as a `.subckt nfet_03v3`), and the extracted cell boundary
-carries an extra deck-synthesized body pin (`vsubs`) plus the promoted
-internal node `TAIL`.
-
-`scripts/gen_cml_driver_core_dut.py` mechanically derives a simulatable DUT
-fragment from it — model binding, the `vsubs`→`VSS` body tie, and a wrapper
-presenting the schematic cell boundary — so that `sim/cml-driver-eye`'s
-testbench runs unchanged against either netlist:
-
-```bash
-python3 layout/scripts/gen_cml_driver_core_dut.py   # writes layout/sim/cml_driver_core_dut.spice
-python3 layout/scripts/gen_cml_driver_core_dut.py --check   # CI: committed output is not stale
-python3 sim/run_corners.py cml-driver-eye --dut layout/sim/cml_driver_core_dut.spice
-```
-
-Nothing in that fragment is hand-written: `sim/tests/test_extracted_dut.py`
-re-derives it, and independently asserts the translated netlist against
-`lvs/cml_driver_core.ref.spice` (folded per-finger widths, 1:20 mirror
-ratio, matched differential pair, body net, wrapper pin order) — the class
-of mistake that would otherwise converge in ngspice and produce
-plausible-looking numbers.
-
-**What that netlist does not model**: it is a *schematic-equivalent*
-extraction — devices and connectivity, no interconnect parasitics
-(`klt extract --parasitics` was not used for the committed netlist) and no
-NRD/NRS diffusion sheet counts. The evidence record taken against it states
-this explicitly; see `measurements/characterization.md`.
-
-**Tool gap (friction protocol)**: `klt extract --pdk <variant>` performs the
-same model binding itself, but the `klt` **0.2.0** this repo has installed
-**drops the per-device `AS`/`AD`/`PS`/`PD`** that the deck-class `M`-card
-form carries — verified on this cell, 2026-08-15:
-
-```
-# klt extract --deck gf180mcu                (committed as gds/cml_driver_core.spice)
-M$1 TAIL IBIAS VSS vsubs nfet      L=0.5U W=2U AS=0.42P AD=0.42P PS=2.42U PD=2.42U
-# klt extract --deck gf180mcu --pdk gf180mcuD
-X$1 TAIL IBIAS VSS vsubs nfet_03v3 L=0.5U W=2U
-```
-
-`nfet_03v3` declares `as=0 ad=0 ps=0 pd=0` defaults, so a `--pdk` netlist
-simulates with **no junction capacitance at all** — silently, since it
-converges. This is already filed and fixed upstream
-([klayout-tools#695](https://github.com/2AMLogic/klayout-tools/issues/695),
-closed 2026-08-11), after the `v0.2.0` PyPI tag; no new filing was made.
-Until this repo's `klt` moves past that tag, the generator here rewrites the
-`AS`/`AD`/`PS`/`PD`-bearing form itself rather than using `--pdk`, and
-`sim/tests/test_extracted_dut.py` asserts every simulated device carries
-non-zero junction area and perimeter so the gap cannot silently reappear.
+One record simulated this cell on its own, without the pad-ring clamps or
+interconnect parasitics:
+[`sim/cml-driver-eye/records/20260815-072956-34e5253.md`](../sim/cml-driver-eye/records/20260815-072956-34e5253.md).
+Its netlist snapshot holds the measured netlist. The DUT fragment and its
+generator were later removed (issue #967), so there is no current bare-core
+`--dut`. For post-layout runs of the driver, use the assembled block: see
+["Post-layout electrical/PVT simulation of this assembly"](#post-layout-electricalpvt-simulation-of-this-assembly-issue-154)
+below.
 
 ## `tmds_final_mux` — DR-0003 custom final 2:1 (DDR) multiplexer (issue #177)
 
@@ -908,10 +862,10 @@ spelling change from the 0.10.0 deck: the deck-only extraction now writes
 each `ppolyf_u` body PDK-bound (`X$659 OUTP TOP vsubs ppolyf_u r=103.25
 L=5.9U W=20U`) where it wrote an `R`-card before; the ohms, the terminals
 and the four bodies are the same, and `lvs/tmds_final_mux.ref.spice` keeps
-its `R`-cards. The driver-core caveat above — that
-`--pdk` binding drops `AS`/`AD`/`PS`/`PD` (klayout-tools#695) — does not
-apply at this build: every MOS card carries its junction geometry, and the
-generator refuses a card that does not.
+its `R`-cards. `klt extract --pdk` binding has dropped `AS`/`AD`/`PS`/`PD`
+before (klayout-tools#695, closed upstream); that does not apply at this
+build: every MOS card carries its junction geometry, and the generator
+refuses a card that does not.
 
 For either `tmds-final-mux-eye` or `cml-driver-eye-realmux`, pass
 `--dut layout/sim/tmds_output_stage_dut.spice` to `sim/run_corners.py`.
@@ -1195,8 +1149,7 @@ re-derives it (25 tests) and independently asserts the translation against
 `lvs/gf180_tmds_pad_ring_assembly.ref.spice` (folded per-finger nfet widths
 and diode area/perimeter, correct diode parameter renaming, no transposed
 leg, correct VSS-star body handling, the internal `vsubs` DC-tie surviving
-unedited) — the same class of translation mistake
-`sim/tests/test_extracted_dut.py` guards against for the core-only cell.
+unedited).
 
 **What this newly models, relative to the existing `cml_driver_core`
 post-layout record**: the real diode-clamp ESD structure in circuit with the

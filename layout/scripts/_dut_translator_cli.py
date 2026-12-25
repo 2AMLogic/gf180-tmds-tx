@@ -1,11 +1,10 @@
 """CLI/IO and SPICE-card scaffolding shared by the extracted-netlist -> DUT
 translators.
 
-`gen_cml_driver_core_dut.py`, `gen_pad_ring_assembly_dut.py` and
-`gen_tmds_final_mux_dut.py` differ only in their `translate()`; the argument
+`gen_pad_ring_assembly_dut.py` and `gen_tmds_final_mux_dut.py` differ only in their `translate()`; the argument
 parsing, source-label derivation, the one source read every fragment's text
 and provenance digest come from, the stale-output check, write path, and the
-`.SUBCKT` / `.ENDS` / MOS-card handling every `translate()` starts from live
+`.SUBCKT` / `.ENDS` handling every `translate()` starts from live
 here so a fix lands once.
 """
 
@@ -43,12 +42,6 @@ def read_source(path: Path) -> tuple[str, str]:
     return text, hashlib.sha256(raw).hexdigest()
 
 
-#: `M<name> <d> <g> <s> <b> <class> <params...>` -- the card `bind_mos_card` rewrites.
-_MOS_RE = re.compile(
-    r"^M(?P<name>\S+)\s+"
-    r"(?P<d>\S+)\s+(?P<g>\S+)\s+(?P<s>\S+)\s+(?P<b>\S+)\s+"
-    r"(?P<cls>\S+)\s*(?P<params>.*)$"
-)
 _SUBCKT_RE = re.compile(r"^\.SUBCKT\s+(?P<name>\S+)\s+(?P<pins>.*)$", re.IGNORECASE)
 _ENDS_RE = re.compile(r"^\.ENDS\b", re.IGNORECASE)
 
@@ -77,28 +70,6 @@ def ends_card(stripped: str, emitted_name: str) -> str | None:
     if _ENDS_RE.match(stripped):
         return f".ENDS {emitted_name}"
     return None
-
-
-def bind_mos_card(stripped: str, device_class: str, pdk_subckt: str) -> str | None:
-    """Rewrite an extraction-deck `M`-card naming `device_class` as the
-    `X`-subcircuit call against `pdk_subckt`, carrying every extracted
-    parameter -- including the AS/AD/PS/PD junction geometry -- through
-    unchanged; `None` for any non-MOS card. Any other class is a
-    `TranslationError`, per each translator's own `DEVICE_CLASS` note."""
-    mos = _MOS_RE.match(stripped)
-    if mos is None:
-        return None
-    if mos.group("cls") != device_class:
-        raise TranslationError(
-            f"unknown device class {mos.group('cls')!r} on card {stripped!r}; "
-            f"this script only binds {device_class!r} -> {pdk_subckt!r}"
-        )
-    params = mos.group("params").strip()
-    return (
-        f"XM{mos.group('name')} {mos.group('d')} {mos.group('g')} "
-        f"{mos.group('s')} {mos.group('b')} {pdk_subckt}"
-        + (f" {params}" if params else "")
-    )
 
 
 def run_cli(
