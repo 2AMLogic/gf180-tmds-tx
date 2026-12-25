@@ -266,8 +266,16 @@ it is grader output or it is nothing.
 `attest/item1-*.json` declare, per derived netlist, a freshness `check`. CI has
 no xschem, no PDK and no std-cell library, so that command is
 `derived_stamps.py --check --only <row>`: a stdlib hash tripwire over
-`derived-stamps.json`, which pins every source and derived file. It fails when
-a source or netlist moves without a re-stamp. The regeneration evidence is recorded in each row's
+`derived-stamps.json`, which pins every listed source and derived file. It fails
+when a source or netlist moves without a re-stamp. The two digital rows pin the
+encoder RTL, the routed DEF and both netlists. They do not pin the driver
+scripts (`flow/synth_tmds_encoder.py`, `flow/gen_pnr_netlist.py`): the recipe
+those emit is checked by `flow/tests/test_netlist_recipe.py`, which CI runs
+with the other `flow/tests`. It compares the synthesis scripts with those saved
+by the run that made the netlist, and the post-route script with a copy held in
+the test. A deliberate recipe change regenerates the netlist and updates the
+test. An edit outside the recipe (the Yosys command line, a later step that
+rewrites the netlist) is not flagged. The regeneration evidence is recorded in each row's
 `basis`. For the analog rows, `derived_stamps.py --refresh` runs the
 `klt netlist --check` command in `check_argv`. The two digital rows have
 `check_argv: null`. Before refreshing them, run
