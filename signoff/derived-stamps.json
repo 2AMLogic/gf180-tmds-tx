@@ -100,7 +100,7 @@
     },
     {
       "id": "digital.tmds_serializer.synth",
-      "basis": "flow record 20261225-140705-956ae1f1 (Yosys 0.67+post b8e7da6f, gf180mcuD open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7) wrote this netlist from rtl/tmds_serializer.v. The synthesis driver is not pinned here; the record gives its hash.",
+      "basis": "flow record 20261225-140705-956ae1f1 (Yosys 0.67+post b8e7da6f, gf180mcuD open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7) wrote this netlist from rtl/tmds_serializer.v. The synthesis driver is not pinned here; the record gives its hash. After #897 removed the encoder's custom ABC script, the serializer driver moved to Yosys's default recipe (`abc -D 4207`); flow record 20261225-214606-0eea7190, run with the same Yosys and PDK, reproduced this netlist byte for byte. flow/tests/test_netlist_recipe.py compares the driver's scripts with that run's.",
       "check_argv": null,
       "sources": {
         "rtl/tmds_serializer.v": "sha256:d5ab6c456d4bfcd46f6adb566fce1967b4bbd7f106be1812e8f6237466b80a70"
