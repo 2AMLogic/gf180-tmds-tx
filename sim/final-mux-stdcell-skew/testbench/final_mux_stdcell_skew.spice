@@ -1,0 +1,1188 @@
+* final-mux-stdcell-skew -- added complement skew at the worst corner (issue #998)
+*
+* Netlist FRAGMENT. The harness supplies models, corner sections, .temp, the
+* DUT include (sim/dut/tmds_output_stage.spice), the control block and .end.
+*
+* Standard cells (gf180mcu_fd_sc_mcu9t5v0, gf180mcuD open_pdks f6eeac7d), transistor netlists copied verbatim from libs.ref/gf180mcu_fd_sc_mcu9t5v0/spice/: dffrnq_1, dffnrnq_1, inv_8. Their devices are nfet_05v0/pfet_05v0, which bind to the nfet_06v0/pfet_06v0 models the corner sections skew.
+*
+* Flip-flop phase is DR-0022's. The inverter pair that makes each complement
+* (x -> inv -> N, N -> inv -> P) is a BENCH STAND-IN, not a proposed design.
+* It gives N one inverter and P two, so the pair carries one inverter delay of
+* skew by construction.
+*
+* Added skew s (ps): s > 0 launches the P leg s late, s < 0 the N leg, on top
+* of the stand-in's own one-inverter skew. The delay is in the leg's ideal
+* clock source: for the clock pair, the input of that leg's inverter path; for
+* the D0 pair, the clock of that leg's own flip-flop (each D0 leg has one).
+* The mux gates therefore still see an inverter's edge. All copies: 1 pF pad.
+
+.param tbit_s   = '1e-6/rate_val'
+.param avcc_nom = 3.3
+.param rterm    = 50
+.param iref     = 500u
+.param tedge_d  = 200p
+.param tedge_c  = 150p
+.param tclk_s   = '2*tbit_s'
+.param tpw_c    = 'tbit_s-tedge_c'
+
+.SUBCKT gf180mcu_fd_sc_mcu9t5v0__dffrnq_1 D RN CLK Q VDD VNW VPW VSS
+*.PININFO D:I RN:I CLK:I Q:O VDD:P VNW:P VPW:P VSS:G
+X_tn10 ncki CLK VSS VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn13 cki ncki VSS VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn11 net10 D VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn15 net10 ncki net1 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn14 net1 cki net15 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn8 net12 net2 net15 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn9 VSS RN net12 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn18 VSS net1 net2 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn0 net8 cki net2 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn1 net11 ncki net8 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn12 net11 net4 VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn5 net0 RN VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn4 net4 net8 net0 VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn3 Q net4 VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_tp8 ncki CLK VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp11 cki ncki VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp9 VDD D net10 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp15 net1 cki net10 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp7 net9 ncki net1 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp6 VDD net2 net9 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp12 net9 RN VDD VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp18 VDD net1 net2 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp2 net2 ncki net8 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp3 net8 cki net11 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp10 net11 net4 VDD VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp5 net4 RN VDD VNW pfet_05v0 W=0.980000U L=0.500000U
+X_tp4 VDD net8 net4 VNW pfet_05v0 W=0.980000U L=0.500000U
+X_tp1 Q net4 VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+.ENDS
+.SUBCKT gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1 D RN CLKN Q VDD VNW VPW VSS
+*.PININFO D:I RN:I CLKN:I Q:O VDD:P VNW:P VPW:P VSS:G
+X_tn13 ncki CLKN VSS VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn10 cki ncki VSS VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn11 net6 D VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn15 net6 cki net1 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn14 net1 ncki net15 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn8 net12 net2 net15 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn9 VSS RN net12 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn18 VSS net1 net2 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn0 net8 ncki net2 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn1 net11 cki net8 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn12 net11 net4 VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn5 net0 RN VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn4 net4 net8 net0 VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn3 Q net4 VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_tp11 ncki CLKN VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp8 cki ncki VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp9 VDD D net6 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp15 net1 ncki net6 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp7 net9 cki net1 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp6 VDD net2 net9 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp12 net9 RN VDD VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp18 VDD net1 net2 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp2 net2 cki net8 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp3 net8 ncki net11 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp10 net11 net4 VDD VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp5 net4 RN VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp4 VDD net8 net4 VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp1 Q net4 VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+.ENDS
+.SUBCKT gf180mcu_fd_sc_mcu9t5v0__inv_8 I ZN VDD VNW VPW VSS
+*.PININFO I:I ZN:O VDD:P VNW:P VPW:P VSS:G
+*.EQN ZN=!I
+X_i_0_0_x8_0 ZN I VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_1 VSS I ZN VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_2 ZN I VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_3 VSS I ZN VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_4 ZN I VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_5 VSS I ZN VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_6 ZN I VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_7 VSS I ZN VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_1_0_x8_0 ZN I VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_1 VDD I ZN VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_2 ZN I VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_3 VDD I ZN VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_4 ZN I VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_5 VDD I ZN VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_6 ZN I VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_7 VDD I ZN VNW pfet_05v0 W=1.830000U L=0.500000U
+.ENDS
+
+* ---- rails ----
+vvdd  vdd  0 dc {vdd_val}
+vavcc avcc 0 dc {avcc_nom}
+
+* ---- stimulus (ideal): half-rate clock and the flip-flop D inputs ---------
+* clk rises on even bit boundaries (2jT) and falls on odd ones.
+vclk clk 0 PULSE({vdd_val} 0 {tbit_s} {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+* D0 (even bits) is captured on the falling edge one bit early, D1 (odd bits)
+* on the rising edge one bit early: DR-0022's phase.
+vdi0 di0 0 PWL(0 '{vdd_val}'
++ '{4*tbit_s}' '{vdd_val}' '{4*tbit_s+tedge_d}' 0
++ '{6*tbit_s}' 0 '{6*tbit_s+tedge_d}' '{vdd_val}'
++ '{10*tbit_s}' '{vdd_val}' '{10*tbit_s+tedge_d}' 0
++ '{14*tbit_s}' 0 '{14*tbit_s+tedge_d}' '{vdd_val}'
++ '{16*tbit_s}' '{vdd_val}' '{16*tbit_s+tedge_d}' 0
++ '{22*tbit_s}' 0 '{22*tbit_s+tedge_d}' '{vdd_val}'
++ '{26*tbit_s}' '{vdd_val}' '{26*tbit_s+tedge_d}' 0
++ '{28*tbit_s}' 0 '{28*tbit_s+tedge_d}' '{vdd_val}')
+vdi1 di1 0 PWL(0 '{vdd_val}'
++ '{3*tbit_s}' '{vdd_val}' '{3*tbit_s+tedge_d}' 0
++ '{11*tbit_s}' 0 '{11*tbit_s+tedge_d}' '{vdd_val}'
++ '{17*tbit_s}' '{vdd_val}' '{17*tbit_s+tedge_d}' 0
++ '{21*tbit_s}' 0 '{21*tbit_s+tedge_d}' '{vdd_val}'
++ '{25*tbit_s}' '{vdd_val}' '{25*tbit_s+tedge_d}' 0
++ '{29*tbit_s}' 0 '{29*tbit_s+tedge_d}' '{vdd_val}')
+vtui tui 0 dc '1e9*tbit_s'
+
+vgpad gpad 0 PWL(0 0 '{5*tbit_s}' 0 '{5*tbit_s+1p}' 1 '{32*tbit_s}' 1 '{32*tbit_s+1p}' 0)
+vgin gin 0 PWL(0 0 '{6.6*tbit_s}' 0 '{6.6*tbit_s+1p}' 1 '{30.6*tbit_s}' 1 '{30.6*tbit_s+1p}' 0)
+
+* ---- delayed copies of the half-rate clock ----
+vclk200 clk200 0 PULSE({vdd_val} 0 '{tbit_s+200p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk400 clk400 0 PULSE({vdd_val} 0 '{tbit_s+400p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk600 clk600 0 PULSE({vdd_val} 0 '{tbit_s+600p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk800 clk800 0 PULSE({vdd_val} 0 '{tbit_s+800p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk900 clk900 0 PULSE({vdd_val} 0 '{tbit_s+900p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk1000 clk1000 0 PULSE({vdd_val} 0 '{tbit_s+1000p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk1100 clk1100 0 PULSE({vdd_val} 0 '{tbit_s+1100p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk1200 clk1200 0 PULSE({vdd_val} 0 '{tbit_s+1200p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk1400 clk1400 0 PULSE({vdd_val} 0 '{tbit_s+1400p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+vclk1800 clk1800 0 PULSE({vdd_val} 0 '{tbit_s+1800p}' {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+
+* ---- ck skew +0 ps ----
+xff1_ckp0 di1 vdd clk q1_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp0 di0 vdd clk q0_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp0 q0_ckp0 d0n_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp0 d0n_ckp0 d0p_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp0 q1_ckp0 d1n_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp0 d1n_ckp0 d1p_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp0 clk ckx_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp0 ckx_ckp0 ckp_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp0 clk ckn_ckp0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp0 mp_ckp0 mn_ckp0 d0p_ckp0 d0n_ckp0 d1p_ckp0 d1n_ckp0 ckp_ckp0 ckn_ckp0 vdd 0 tmds_final_mux
+xdrv_ckp0 outp_ckp0 outn_ckp0 mn_ckp0 mp_ckp0 ib_ckp0 0 cml_driver
+ib_ckp0src 0 ib_ckp0 dc {iref}
+rp_ckp0 avcc outp_ckp0 {rterm}
+rn_ckp0 avcc outn_ckp0 {rterm}
+cp_ckp0 outp_ckp0 0 1p
+cn_ckp0 outn_ckp0 0 1p
+ediff_ckp0 vd_ckp0 0 outn_ckp0 outp_ckp0 1
+ebd0p_ckp0 d0pb_ckp0 0 d0p_ckp0 0 1
+ebd0n_ckp0 d0nb_ckp0 0 d0n_ckp0 0 1
+ebd1p_ckp0 d1pb_ckp0 0 d1p_ckp0 0 1
+ebd1n_ckp0 d1nb_ckp0 0 d1n_ckp0 0 1
+ebckp_ckp0 ckpb_ckp0 0 ckp_ckp0 0 1
+xmux_dumckp0 mp_dumckp0 mn_dumckp0 d0pb_ckp0 d0nb_ckp0 d1pb_ckp0 d1nb_ckp0 ckpb_ckp0 ckx_ckp0 vdd 0 tmds_final_mux
+xdrv_dumckp0 outp_dumckp0 outn_dumckp0 mn_dumckp0 mp_dumckp0 ib_dumckp0 0 cml_driver
+ib_dumckp0src 0 ib_dumckp0 dc {iref}
+rp_dumckp0 avcc outp_dumckp0 {rterm}
+rn_dumckp0 avcc outn_dumckp0 {rterm}
+cp_dumckp0 outp_dumckp0 0 1p
+cn_dumckp0 outn_dumckp0 0 1p
+ediff_dumckp0 vd_dumckp0 0 outn_dumckp0 outp_dumckp0 1
+
+* ---- ck skew +200 ps ----
+xff1_ckp200 di1 vdd clk q1_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp200 di0 vdd clk q0_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp200 q0_ckp200 d0n_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp200 d0n_ckp200 d0p_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp200 q1_ckp200 d1n_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp200 d1n_ckp200 d1p_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp200 clk200 ckx_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp200 ckx_ckp200 ckp_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp200 clk ckn_ckp200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp200 mp_ckp200 mn_ckp200 d0p_ckp200 d0n_ckp200 d1p_ckp200 d1n_ckp200 ckp_ckp200 ckn_ckp200 vdd 0 tmds_final_mux
+xdrv_ckp200 outp_ckp200 outn_ckp200 mn_ckp200 mp_ckp200 ib_ckp200 0 cml_driver
+ib_ckp200src 0 ib_ckp200 dc {iref}
+rp_ckp200 avcc outp_ckp200 {rterm}
+rn_ckp200 avcc outn_ckp200 {rterm}
+cp_ckp200 outp_ckp200 0 1p
+cn_ckp200 outn_ckp200 0 1p
+ediff_ckp200 vd_ckp200 0 outn_ckp200 outp_ckp200 1
+ebd0p_ckp200 d0pb_ckp200 0 d0p_ckp200 0 1
+ebd0n_ckp200 d0nb_ckp200 0 d0n_ckp200 0 1
+ebd1p_ckp200 d1pb_ckp200 0 d1p_ckp200 0 1
+ebd1n_ckp200 d1nb_ckp200 0 d1n_ckp200 0 1
+ebckp_ckp200 ckpb_ckp200 0 ckp_ckp200 0 1
+xmux_dumckp200 mp_dumckp200 mn_dumckp200 d0pb_ckp200 d0nb_ckp200 d1pb_ckp200 d1nb_ckp200 ckpb_ckp200 ckx_ckp200 vdd 0 tmds_final_mux
+xdrv_dumckp200 outp_dumckp200 outn_dumckp200 mn_dumckp200 mp_dumckp200 ib_dumckp200 0 cml_driver
+ib_dumckp200src 0 ib_dumckp200 dc {iref}
+rp_dumckp200 avcc outp_dumckp200 {rterm}
+rn_dumckp200 avcc outn_dumckp200 {rterm}
+cp_dumckp200 outp_dumckp200 0 1p
+cn_dumckp200 outn_dumckp200 0 1p
+ediff_dumckp200 vd_dumckp200 0 outn_dumckp200 outp_dumckp200 1
+
+* ---- ck skew -200 ps ----
+xff1_ckm200 di1 vdd clk q1_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm200 di0 vdd clk q0_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm200 q0_ckm200 d0n_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm200 d0n_ckm200 d0p_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm200 q1_ckm200 d1n_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm200 d1n_ckm200 d1p_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm200 clk ckx_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm200 ckx_ckm200 ckp_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm200 clk200 ckn_ckm200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm200 mp_ckm200 mn_ckm200 d0p_ckm200 d0n_ckm200 d1p_ckm200 d1n_ckm200 ckp_ckm200 ckn_ckm200 vdd 0 tmds_final_mux
+xdrv_ckm200 outp_ckm200 outn_ckm200 mn_ckm200 mp_ckm200 ib_ckm200 0 cml_driver
+ib_ckm200src 0 ib_ckm200 dc {iref}
+rp_ckm200 avcc outp_ckm200 {rterm}
+rn_ckm200 avcc outn_ckm200 {rterm}
+cp_ckm200 outp_ckm200 0 1p
+cn_ckm200 outn_ckm200 0 1p
+ediff_ckm200 vd_ckm200 0 outn_ckm200 outp_ckm200 1
+ebd0p_ckm200 d0pb_ckm200 0 d0p_ckm200 0 1
+ebd0n_ckm200 d0nb_ckm200 0 d0n_ckm200 0 1
+ebd1p_ckm200 d1pb_ckm200 0 d1p_ckm200 0 1
+ebd1n_ckm200 d1nb_ckm200 0 d1n_ckm200 0 1
+ebckp_ckm200 ckpb_ckm200 0 ckp_ckm200 0 1
+xmux_dumckm200 mp_dumckm200 mn_dumckm200 d0pb_ckm200 d0nb_ckm200 d1pb_ckm200 d1nb_ckm200 ckpb_ckm200 ckx_ckm200 vdd 0 tmds_final_mux
+xdrv_dumckm200 outp_dumckm200 outn_dumckm200 mn_dumckm200 mp_dumckm200 ib_dumckm200 0 cml_driver
+ib_dumckm200src 0 ib_dumckm200 dc {iref}
+rp_dumckm200 avcc outp_dumckm200 {rterm}
+rn_dumckm200 avcc outn_dumckm200 {rterm}
+cp_dumckm200 outp_dumckm200 0 1p
+cn_dumckm200 outn_dumckm200 0 1p
+ediff_dumckm200 vd_dumckm200 0 outn_dumckm200 outp_dumckm200 1
+
+* ---- ck skew +400 ps ----
+xff1_ckp400 di1 vdd clk q1_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp400 di0 vdd clk q0_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp400 q0_ckp400 d0n_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp400 d0n_ckp400 d0p_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp400 q1_ckp400 d1n_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp400 d1n_ckp400 d1p_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp400 clk400 ckx_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp400 ckx_ckp400 ckp_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp400 clk ckn_ckp400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp400 mp_ckp400 mn_ckp400 d0p_ckp400 d0n_ckp400 d1p_ckp400 d1n_ckp400 ckp_ckp400 ckn_ckp400 vdd 0 tmds_final_mux
+xdrv_ckp400 outp_ckp400 outn_ckp400 mn_ckp400 mp_ckp400 ib_ckp400 0 cml_driver
+ib_ckp400src 0 ib_ckp400 dc {iref}
+rp_ckp400 avcc outp_ckp400 {rterm}
+rn_ckp400 avcc outn_ckp400 {rterm}
+cp_ckp400 outp_ckp400 0 1p
+cn_ckp400 outn_ckp400 0 1p
+ediff_ckp400 vd_ckp400 0 outn_ckp400 outp_ckp400 1
+ebd0p_ckp400 d0pb_ckp400 0 d0p_ckp400 0 1
+ebd0n_ckp400 d0nb_ckp400 0 d0n_ckp400 0 1
+ebd1p_ckp400 d1pb_ckp400 0 d1p_ckp400 0 1
+ebd1n_ckp400 d1nb_ckp400 0 d1n_ckp400 0 1
+ebckp_ckp400 ckpb_ckp400 0 ckp_ckp400 0 1
+xmux_dumckp400 mp_dumckp400 mn_dumckp400 d0pb_ckp400 d0nb_ckp400 d1pb_ckp400 d1nb_ckp400 ckpb_ckp400 ckx_ckp400 vdd 0 tmds_final_mux
+xdrv_dumckp400 outp_dumckp400 outn_dumckp400 mn_dumckp400 mp_dumckp400 ib_dumckp400 0 cml_driver
+ib_dumckp400src 0 ib_dumckp400 dc {iref}
+rp_dumckp400 avcc outp_dumckp400 {rterm}
+rn_dumckp400 avcc outn_dumckp400 {rterm}
+cp_dumckp400 outp_dumckp400 0 1p
+cn_dumckp400 outn_dumckp400 0 1p
+ediff_dumckp400 vd_dumckp400 0 outn_dumckp400 outp_dumckp400 1
+
+* ---- ck skew -400 ps ----
+xff1_ckm400 di1 vdd clk q1_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm400 di0 vdd clk q0_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm400 q0_ckm400 d0n_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm400 d0n_ckm400 d0p_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm400 q1_ckm400 d1n_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm400 d1n_ckm400 d1p_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm400 clk ckx_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm400 ckx_ckm400 ckp_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm400 clk400 ckn_ckm400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm400 mp_ckm400 mn_ckm400 d0p_ckm400 d0n_ckm400 d1p_ckm400 d1n_ckm400 ckp_ckm400 ckn_ckm400 vdd 0 tmds_final_mux
+xdrv_ckm400 outp_ckm400 outn_ckm400 mn_ckm400 mp_ckm400 ib_ckm400 0 cml_driver
+ib_ckm400src 0 ib_ckm400 dc {iref}
+rp_ckm400 avcc outp_ckm400 {rterm}
+rn_ckm400 avcc outn_ckm400 {rterm}
+cp_ckm400 outp_ckm400 0 1p
+cn_ckm400 outn_ckm400 0 1p
+ediff_ckm400 vd_ckm400 0 outn_ckm400 outp_ckm400 1
+ebd0p_ckm400 d0pb_ckm400 0 d0p_ckm400 0 1
+ebd0n_ckm400 d0nb_ckm400 0 d0n_ckm400 0 1
+ebd1p_ckm400 d1pb_ckm400 0 d1p_ckm400 0 1
+ebd1n_ckm400 d1nb_ckm400 0 d1n_ckm400 0 1
+ebckp_ckm400 ckpb_ckm400 0 ckp_ckm400 0 1
+xmux_dumckm400 mp_dumckm400 mn_dumckm400 d0pb_ckm400 d0nb_ckm400 d1pb_ckm400 d1nb_ckm400 ckpb_ckm400 ckx_ckm400 vdd 0 tmds_final_mux
+xdrv_dumckm400 outp_dumckm400 outn_dumckm400 mn_dumckm400 mp_dumckm400 ib_dumckm400 0 cml_driver
+ib_dumckm400src 0 ib_dumckm400 dc {iref}
+rp_dumckm400 avcc outp_dumckm400 {rterm}
+rn_dumckm400 avcc outn_dumckm400 {rterm}
+cp_dumckm400 outp_dumckm400 0 1p
+cn_dumckm400 outn_dumckm400 0 1p
+ediff_dumckm400 vd_dumckm400 0 outn_dumckm400 outp_dumckm400 1
+
+* ---- ck skew +600 ps ----
+xff1_ckp600 di1 vdd clk q1_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp600 di0 vdd clk q0_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp600 q0_ckp600 d0n_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp600 d0n_ckp600 d0p_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp600 q1_ckp600 d1n_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp600 d1n_ckp600 d1p_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp600 clk600 ckx_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp600 ckx_ckp600 ckp_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp600 clk ckn_ckp600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp600 mp_ckp600 mn_ckp600 d0p_ckp600 d0n_ckp600 d1p_ckp600 d1n_ckp600 ckp_ckp600 ckn_ckp600 vdd 0 tmds_final_mux
+xdrv_ckp600 outp_ckp600 outn_ckp600 mn_ckp600 mp_ckp600 ib_ckp600 0 cml_driver
+ib_ckp600src 0 ib_ckp600 dc {iref}
+rp_ckp600 avcc outp_ckp600 {rterm}
+rn_ckp600 avcc outn_ckp600 {rterm}
+cp_ckp600 outp_ckp600 0 1p
+cn_ckp600 outn_ckp600 0 1p
+ediff_ckp600 vd_ckp600 0 outn_ckp600 outp_ckp600 1
+ebd0p_ckp600 d0pb_ckp600 0 d0p_ckp600 0 1
+ebd0n_ckp600 d0nb_ckp600 0 d0n_ckp600 0 1
+ebd1p_ckp600 d1pb_ckp600 0 d1p_ckp600 0 1
+ebd1n_ckp600 d1nb_ckp600 0 d1n_ckp600 0 1
+ebckp_ckp600 ckpb_ckp600 0 ckp_ckp600 0 1
+xmux_dumckp600 mp_dumckp600 mn_dumckp600 d0pb_ckp600 d0nb_ckp600 d1pb_ckp600 d1nb_ckp600 ckpb_ckp600 ckx_ckp600 vdd 0 tmds_final_mux
+xdrv_dumckp600 outp_dumckp600 outn_dumckp600 mn_dumckp600 mp_dumckp600 ib_dumckp600 0 cml_driver
+ib_dumckp600src 0 ib_dumckp600 dc {iref}
+rp_dumckp600 avcc outp_dumckp600 {rterm}
+rn_dumckp600 avcc outn_dumckp600 {rterm}
+cp_dumckp600 outp_dumckp600 0 1p
+cn_dumckp600 outn_dumckp600 0 1p
+ediff_dumckp600 vd_dumckp600 0 outn_dumckp600 outp_dumckp600 1
+
+* ---- ck skew -600 ps ----
+xff1_ckm600 di1 vdd clk q1_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm600 di0 vdd clk q0_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm600 q0_ckm600 d0n_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm600 d0n_ckm600 d0p_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm600 q1_ckm600 d1n_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm600 d1n_ckm600 d1p_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm600 clk ckx_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm600 ckx_ckm600 ckp_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm600 clk600 ckn_ckm600 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm600 mp_ckm600 mn_ckm600 d0p_ckm600 d0n_ckm600 d1p_ckm600 d1n_ckm600 ckp_ckm600 ckn_ckm600 vdd 0 tmds_final_mux
+xdrv_ckm600 outp_ckm600 outn_ckm600 mn_ckm600 mp_ckm600 ib_ckm600 0 cml_driver
+ib_ckm600src 0 ib_ckm600 dc {iref}
+rp_ckm600 avcc outp_ckm600 {rterm}
+rn_ckm600 avcc outn_ckm600 {rterm}
+cp_ckm600 outp_ckm600 0 1p
+cn_ckm600 outn_ckm600 0 1p
+ediff_ckm600 vd_ckm600 0 outn_ckm600 outp_ckm600 1
+ebd0p_ckm600 d0pb_ckm600 0 d0p_ckm600 0 1
+ebd0n_ckm600 d0nb_ckm600 0 d0n_ckm600 0 1
+ebd1p_ckm600 d1pb_ckm600 0 d1p_ckm600 0 1
+ebd1n_ckm600 d1nb_ckm600 0 d1n_ckm600 0 1
+ebckp_ckm600 ckpb_ckm600 0 ckp_ckm600 0 1
+xmux_dumckm600 mp_dumckm600 mn_dumckm600 d0pb_ckm600 d0nb_ckm600 d1pb_ckm600 d1nb_ckm600 ckpb_ckm600 ckx_ckm600 vdd 0 tmds_final_mux
+xdrv_dumckm600 outp_dumckm600 outn_dumckm600 mn_dumckm600 mp_dumckm600 ib_dumckm600 0 cml_driver
+ib_dumckm600src 0 ib_dumckm600 dc {iref}
+rp_dumckm600 avcc outp_dumckm600 {rterm}
+rn_dumckm600 avcc outn_dumckm600 {rterm}
+cp_dumckm600 outp_dumckm600 0 1p
+cn_dumckm600 outn_dumckm600 0 1p
+ediff_dumckm600 vd_dumckm600 0 outn_dumckm600 outp_dumckm600 1
+
+* ---- ck skew +800 ps ----
+xff1_ckp800 di1 vdd clk q1_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp800 di0 vdd clk q0_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp800 q0_ckp800 d0n_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp800 d0n_ckp800 d0p_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp800 q1_ckp800 d1n_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp800 d1n_ckp800 d1p_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp800 clk800 ckx_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp800 ckx_ckp800 ckp_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp800 clk ckn_ckp800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp800 mp_ckp800 mn_ckp800 d0p_ckp800 d0n_ckp800 d1p_ckp800 d1n_ckp800 ckp_ckp800 ckn_ckp800 vdd 0 tmds_final_mux
+xdrv_ckp800 outp_ckp800 outn_ckp800 mn_ckp800 mp_ckp800 ib_ckp800 0 cml_driver
+ib_ckp800src 0 ib_ckp800 dc {iref}
+rp_ckp800 avcc outp_ckp800 {rterm}
+rn_ckp800 avcc outn_ckp800 {rterm}
+cp_ckp800 outp_ckp800 0 1p
+cn_ckp800 outn_ckp800 0 1p
+ediff_ckp800 vd_ckp800 0 outn_ckp800 outp_ckp800 1
+ebd0p_ckp800 d0pb_ckp800 0 d0p_ckp800 0 1
+ebd0n_ckp800 d0nb_ckp800 0 d0n_ckp800 0 1
+ebd1p_ckp800 d1pb_ckp800 0 d1p_ckp800 0 1
+ebd1n_ckp800 d1nb_ckp800 0 d1n_ckp800 0 1
+ebckp_ckp800 ckpb_ckp800 0 ckp_ckp800 0 1
+xmux_dumckp800 mp_dumckp800 mn_dumckp800 d0pb_ckp800 d0nb_ckp800 d1pb_ckp800 d1nb_ckp800 ckpb_ckp800 ckx_ckp800 vdd 0 tmds_final_mux
+xdrv_dumckp800 outp_dumckp800 outn_dumckp800 mn_dumckp800 mp_dumckp800 ib_dumckp800 0 cml_driver
+ib_dumckp800src 0 ib_dumckp800 dc {iref}
+rp_dumckp800 avcc outp_dumckp800 {rterm}
+rn_dumckp800 avcc outn_dumckp800 {rterm}
+cp_dumckp800 outp_dumckp800 0 1p
+cn_dumckp800 outn_dumckp800 0 1p
+ediff_dumckp800 vd_dumckp800 0 outn_dumckp800 outp_dumckp800 1
+
+* ---- ck skew -800 ps ----
+xff1_ckm800 di1 vdd clk q1_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm800 di0 vdd clk q0_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm800 q0_ckm800 d0n_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm800 d0n_ckm800 d0p_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm800 q1_ckm800 d1n_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm800 d1n_ckm800 d1p_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm800 clk ckx_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm800 ckx_ckm800 ckp_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm800 clk800 ckn_ckm800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm800 mp_ckm800 mn_ckm800 d0p_ckm800 d0n_ckm800 d1p_ckm800 d1n_ckm800 ckp_ckm800 ckn_ckm800 vdd 0 tmds_final_mux
+xdrv_ckm800 outp_ckm800 outn_ckm800 mn_ckm800 mp_ckm800 ib_ckm800 0 cml_driver
+ib_ckm800src 0 ib_ckm800 dc {iref}
+rp_ckm800 avcc outp_ckm800 {rterm}
+rn_ckm800 avcc outn_ckm800 {rterm}
+cp_ckm800 outp_ckm800 0 1p
+cn_ckm800 outn_ckm800 0 1p
+ediff_ckm800 vd_ckm800 0 outn_ckm800 outp_ckm800 1
+ebd0p_ckm800 d0pb_ckm800 0 d0p_ckm800 0 1
+ebd0n_ckm800 d0nb_ckm800 0 d0n_ckm800 0 1
+ebd1p_ckm800 d1pb_ckm800 0 d1p_ckm800 0 1
+ebd1n_ckm800 d1nb_ckm800 0 d1n_ckm800 0 1
+ebckp_ckm800 ckpb_ckm800 0 ckp_ckm800 0 1
+xmux_dumckm800 mp_dumckm800 mn_dumckm800 d0pb_ckm800 d0nb_ckm800 d1pb_ckm800 d1nb_ckm800 ckpb_ckm800 ckx_ckm800 vdd 0 tmds_final_mux
+xdrv_dumckm800 outp_dumckm800 outn_dumckm800 mn_dumckm800 mp_dumckm800 ib_dumckm800 0 cml_driver
+ib_dumckm800src 0 ib_dumckm800 dc {iref}
+rp_dumckm800 avcc outp_dumckm800 {rterm}
+rn_dumckm800 avcc outn_dumckm800 {rterm}
+cp_dumckm800 outp_dumckm800 0 1p
+cn_dumckm800 outn_dumckm800 0 1p
+ediff_dumckm800 vd_dumckm800 0 outn_dumckm800 outp_dumckm800 1
+
+* ---- ck skew +900 ps ----
+xff1_ckp900 di1 vdd clk q1_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp900 di0 vdd clk q0_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp900 q0_ckp900 d0n_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp900 d0n_ckp900 d0p_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp900 q1_ckp900 d1n_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp900 d1n_ckp900 d1p_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp900 clk900 ckx_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp900 ckx_ckp900 ckp_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp900 clk ckn_ckp900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp900 mp_ckp900 mn_ckp900 d0p_ckp900 d0n_ckp900 d1p_ckp900 d1n_ckp900 ckp_ckp900 ckn_ckp900 vdd 0 tmds_final_mux
+xdrv_ckp900 outp_ckp900 outn_ckp900 mn_ckp900 mp_ckp900 ib_ckp900 0 cml_driver
+ib_ckp900src 0 ib_ckp900 dc {iref}
+rp_ckp900 avcc outp_ckp900 {rterm}
+rn_ckp900 avcc outn_ckp900 {rterm}
+cp_ckp900 outp_ckp900 0 1p
+cn_ckp900 outn_ckp900 0 1p
+ediff_ckp900 vd_ckp900 0 outn_ckp900 outp_ckp900 1
+ebd0p_ckp900 d0pb_ckp900 0 d0p_ckp900 0 1
+ebd0n_ckp900 d0nb_ckp900 0 d0n_ckp900 0 1
+ebd1p_ckp900 d1pb_ckp900 0 d1p_ckp900 0 1
+ebd1n_ckp900 d1nb_ckp900 0 d1n_ckp900 0 1
+ebckp_ckp900 ckpb_ckp900 0 ckp_ckp900 0 1
+xmux_dumckp900 mp_dumckp900 mn_dumckp900 d0pb_ckp900 d0nb_ckp900 d1pb_ckp900 d1nb_ckp900 ckpb_ckp900 ckx_ckp900 vdd 0 tmds_final_mux
+xdrv_dumckp900 outp_dumckp900 outn_dumckp900 mn_dumckp900 mp_dumckp900 ib_dumckp900 0 cml_driver
+ib_dumckp900src 0 ib_dumckp900 dc {iref}
+rp_dumckp900 avcc outp_dumckp900 {rterm}
+rn_dumckp900 avcc outn_dumckp900 {rterm}
+cp_dumckp900 outp_dumckp900 0 1p
+cn_dumckp900 outn_dumckp900 0 1p
+ediff_dumckp900 vd_dumckp900 0 outn_dumckp900 outp_dumckp900 1
+
+* ---- ck skew -900 ps ----
+xff1_ckm900 di1 vdd clk q1_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm900 di0 vdd clk q0_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm900 q0_ckm900 d0n_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm900 d0n_ckm900 d0p_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm900 q1_ckm900 d1n_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm900 d1n_ckm900 d1p_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm900 clk ckx_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm900 ckx_ckm900 ckp_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm900 clk900 ckn_ckm900 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm900 mp_ckm900 mn_ckm900 d0p_ckm900 d0n_ckm900 d1p_ckm900 d1n_ckm900 ckp_ckm900 ckn_ckm900 vdd 0 tmds_final_mux
+xdrv_ckm900 outp_ckm900 outn_ckm900 mn_ckm900 mp_ckm900 ib_ckm900 0 cml_driver
+ib_ckm900src 0 ib_ckm900 dc {iref}
+rp_ckm900 avcc outp_ckm900 {rterm}
+rn_ckm900 avcc outn_ckm900 {rterm}
+cp_ckm900 outp_ckm900 0 1p
+cn_ckm900 outn_ckm900 0 1p
+ediff_ckm900 vd_ckm900 0 outn_ckm900 outp_ckm900 1
+ebd0p_ckm900 d0pb_ckm900 0 d0p_ckm900 0 1
+ebd0n_ckm900 d0nb_ckm900 0 d0n_ckm900 0 1
+ebd1p_ckm900 d1pb_ckm900 0 d1p_ckm900 0 1
+ebd1n_ckm900 d1nb_ckm900 0 d1n_ckm900 0 1
+ebckp_ckm900 ckpb_ckm900 0 ckp_ckm900 0 1
+xmux_dumckm900 mp_dumckm900 mn_dumckm900 d0pb_ckm900 d0nb_ckm900 d1pb_ckm900 d1nb_ckm900 ckpb_ckm900 ckx_ckm900 vdd 0 tmds_final_mux
+xdrv_dumckm900 outp_dumckm900 outn_dumckm900 mn_dumckm900 mp_dumckm900 ib_dumckm900 0 cml_driver
+ib_dumckm900src 0 ib_dumckm900 dc {iref}
+rp_dumckm900 avcc outp_dumckm900 {rterm}
+rn_dumckm900 avcc outn_dumckm900 {rterm}
+cp_dumckm900 outp_dumckm900 0 1p
+cn_dumckm900 outn_dumckm900 0 1p
+ediff_dumckm900 vd_dumckm900 0 outn_dumckm900 outp_dumckm900 1
+
+* ---- ck skew +1000 ps ----
+xff1_ckp1000 di1 vdd clk q1_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp1000 di0 vdd clk q0_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp1000 q0_ckp1000 d0n_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp1000 d0n_ckp1000 d0p_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp1000 q1_ckp1000 d1n_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp1000 d1n_ckp1000 d1p_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp1000 clk1000 ckx_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp1000 ckx_ckp1000 ckp_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp1000 clk ckn_ckp1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp1000 mp_ckp1000 mn_ckp1000 d0p_ckp1000 d0n_ckp1000 d1p_ckp1000 d1n_ckp1000 ckp_ckp1000 ckn_ckp1000 vdd 0 tmds_final_mux
+xdrv_ckp1000 outp_ckp1000 outn_ckp1000 mn_ckp1000 mp_ckp1000 ib_ckp1000 0 cml_driver
+ib_ckp1000src 0 ib_ckp1000 dc {iref}
+rp_ckp1000 avcc outp_ckp1000 {rterm}
+rn_ckp1000 avcc outn_ckp1000 {rterm}
+cp_ckp1000 outp_ckp1000 0 1p
+cn_ckp1000 outn_ckp1000 0 1p
+ediff_ckp1000 vd_ckp1000 0 outn_ckp1000 outp_ckp1000 1
+ebd0p_ckp1000 d0pb_ckp1000 0 d0p_ckp1000 0 1
+ebd0n_ckp1000 d0nb_ckp1000 0 d0n_ckp1000 0 1
+ebd1p_ckp1000 d1pb_ckp1000 0 d1p_ckp1000 0 1
+ebd1n_ckp1000 d1nb_ckp1000 0 d1n_ckp1000 0 1
+ebckp_ckp1000 ckpb_ckp1000 0 ckp_ckp1000 0 1
+xmux_dumckp1000 mp_dumckp1000 mn_dumckp1000 d0pb_ckp1000 d0nb_ckp1000 d1pb_ckp1000 d1nb_ckp1000 ckpb_ckp1000 ckx_ckp1000 vdd 0 tmds_final_mux
+xdrv_dumckp1000 outp_dumckp1000 outn_dumckp1000 mn_dumckp1000 mp_dumckp1000 ib_dumckp1000 0 cml_driver
+ib_dumckp1000src 0 ib_dumckp1000 dc {iref}
+rp_dumckp1000 avcc outp_dumckp1000 {rterm}
+rn_dumckp1000 avcc outn_dumckp1000 {rterm}
+cp_dumckp1000 outp_dumckp1000 0 1p
+cn_dumckp1000 outn_dumckp1000 0 1p
+ediff_dumckp1000 vd_dumckp1000 0 outn_dumckp1000 outp_dumckp1000 1
+
+* ---- ck skew -1000 ps ----
+xff1_ckm1000 di1 vdd clk q1_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm1000 di0 vdd clk q0_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm1000 q0_ckm1000 d0n_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm1000 d0n_ckm1000 d0p_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm1000 q1_ckm1000 d1n_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm1000 d1n_ckm1000 d1p_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm1000 clk ckx_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm1000 ckx_ckm1000 ckp_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm1000 clk1000 ckn_ckm1000 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm1000 mp_ckm1000 mn_ckm1000 d0p_ckm1000 d0n_ckm1000 d1p_ckm1000 d1n_ckm1000 ckp_ckm1000 ckn_ckm1000 vdd 0 tmds_final_mux
+xdrv_ckm1000 outp_ckm1000 outn_ckm1000 mn_ckm1000 mp_ckm1000 ib_ckm1000 0 cml_driver
+ib_ckm1000src 0 ib_ckm1000 dc {iref}
+rp_ckm1000 avcc outp_ckm1000 {rterm}
+rn_ckm1000 avcc outn_ckm1000 {rterm}
+cp_ckm1000 outp_ckm1000 0 1p
+cn_ckm1000 outn_ckm1000 0 1p
+ediff_ckm1000 vd_ckm1000 0 outn_ckm1000 outp_ckm1000 1
+ebd0p_ckm1000 d0pb_ckm1000 0 d0p_ckm1000 0 1
+ebd0n_ckm1000 d0nb_ckm1000 0 d0n_ckm1000 0 1
+ebd1p_ckm1000 d1pb_ckm1000 0 d1p_ckm1000 0 1
+ebd1n_ckm1000 d1nb_ckm1000 0 d1n_ckm1000 0 1
+ebckp_ckm1000 ckpb_ckm1000 0 ckp_ckm1000 0 1
+xmux_dumckm1000 mp_dumckm1000 mn_dumckm1000 d0pb_ckm1000 d0nb_ckm1000 d1pb_ckm1000 d1nb_ckm1000 ckpb_ckm1000 ckx_ckm1000 vdd 0 tmds_final_mux
+xdrv_dumckm1000 outp_dumckm1000 outn_dumckm1000 mn_dumckm1000 mp_dumckm1000 ib_dumckm1000 0 cml_driver
+ib_dumckm1000src 0 ib_dumckm1000 dc {iref}
+rp_dumckm1000 avcc outp_dumckm1000 {rterm}
+rn_dumckm1000 avcc outn_dumckm1000 {rterm}
+cp_dumckm1000 outp_dumckm1000 0 1p
+cn_dumckm1000 outn_dumckm1000 0 1p
+ediff_dumckm1000 vd_dumckm1000 0 outn_dumckm1000 outp_dumckm1000 1
+
+* ---- ck skew +1100 ps ----
+xff1_ckp1100 di1 vdd clk q1_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp1100 di0 vdd clk q0_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp1100 q0_ckp1100 d0n_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp1100 d0n_ckp1100 d0p_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp1100 q1_ckp1100 d1n_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp1100 d1n_ckp1100 d1p_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp1100 clk1100 ckx_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp1100 ckx_ckp1100 ckp_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp1100 clk ckn_ckp1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp1100 mp_ckp1100 mn_ckp1100 d0p_ckp1100 d0n_ckp1100 d1p_ckp1100 d1n_ckp1100 ckp_ckp1100 ckn_ckp1100 vdd 0 tmds_final_mux
+xdrv_ckp1100 outp_ckp1100 outn_ckp1100 mn_ckp1100 mp_ckp1100 ib_ckp1100 0 cml_driver
+ib_ckp1100src 0 ib_ckp1100 dc {iref}
+rp_ckp1100 avcc outp_ckp1100 {rterm}
+rn_ckp1100 avcc outn_ckp1100 {rterm}
+cp_ckp1100 outp_ckp1100 0 1p
+cn_ckp1100 outn_ckp1100 0 1p
+ediff_ckp1100 vd_ckp1100 0 outn_ckp1100 outp_ckp1100 1
+ebd0p_ckp1100 d0pb_ckp1100 0 d0p_ckp1100 0 1
+ebd0n_ckp1100 d0nb_ckp1100 0 d0n_ckp1100 0 1
+ebd1p_ckp1100 d1pb_ckp1100 0 d1p_ckp1100 0 1
+ebd1n_ckp1100 d1nb_ckp1100 0 d1n_ckp1100 0 1
+ebckp_ckp1100 ckpb_ckp1100 0 ckp_ckp1100 0 1
+xmux_dumckp1100 mp_dumckp1100 mn_dumckp1100 d0pb_ckp1100 d0nb_ckp1100 d1pb_ckp1100 d1nb_ckp1100 ckpb_ckp1100 ckx_ckp1100 vdd 0 tmds_final_mux
+xdrv_dumckp1100 outp_dumckp1100 outn_dumckp1100 mn_dumckp1100 mp_dumckp1100 ib_dumckp1100 0 cml_driver
+ib_dumckp1100src 0 ib_dumckp1100 dc {iref}
+rp_dumckp1100 avcc outp_dumckp1100 {rterm}
+rn_dumckp1100 avcc outn_dumckp1100 {rterm}
+cp_dumckp1100 outp_dumckp1100 0 1p
+cn_dumckp1100 outn_dumckp1100 0 1p
+ediff_dumckp1100 vd_dumckp1100 0 outn_dumckp1100 outp_dumckp1100 1
+
+* ---- ck skew -1100 ps ----
+xff1_ckm1100 di1 vdd clk q1_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm1100 di0 vdd clk q0_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm1100 q0_ckm1100 d0n_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm1100 d0n_ckm1100 d0p_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm1100 q1_ckm1100 d1n_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm1100 d1n_ckm1100 d1p_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm1100 clk ckx_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm1100 ckx_ckm1100 ckp_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm1100 clk1100 ckn_ckm1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm1100 mp_ckm1100 mn_ckm1100 d0p_ckm1100 d0n_ckm1100 d1p_ckm1100 d1n_ckm1100 ckp_ckm1100 ckn_ckm1100 vdd 0 tmds_final_mux
+xdrv_ckm1100 outp_ckm1100 outn_ckm1100 mn_ckm1100 mp_ckm1100 ib_ckm1100 0 cml_driver
+ib_ckm1100src 0 ib_ckm1100 dc {iref}
+rp_ckm1100 avcc outp_ckm1100 {rterm}
+rn_ckm1100 avcc outn_ckm1100 {rterm}
+cp_ckm1100 outp_ckm1100 0 1p
+cn_ckm1100 outn_ckm1100 0 1p
+ediff_ckm1100 vd_ckm1100 0 outn_ckm1100 outp_ckm1100 1
+ebd0p_ckm1100 d0pb_ckm1100 0 d0p_ckm1100 0 1
+ebd0n_ckm1100 d0nb_ckm1100 0 d0n_ckm1100 0 1
+ebd1p_ckm1100 d1pb_ckm1100 0 d1p_ckm1100 0 1
+ebd1n_ckm1100 d1nb_ckm1100 0 d1n_ckm1100 0 1
+ebckp_ckm1100 ckpb_ckm1100 0 ckp_ckm1100 0 1
+xmux_dumckm1100 mp_dumckm1100 mn_dumckm1100 d0pb_ckm1100 d0nb_ckm1100 d1pb_ckm1100 d1nb_ckm1100 ckpb_ckm1100 ckx_ckm1100 vdd 0 tmds_final_mux
+xdrv_dumckm1100 outp_dumckm1100 outn_dumckm1100 mn_dumckm1100 mp_dumckm1100 ib_dumckm1100 0 cml_driver
+ib_dumckm1100src 0 ib_dumckm1100 dc {iref}
+rp_dumckm1100 avcc outp_dumckm1100 {rterm}
+rn_dumckm1100 avcc outn_dumckm1100 {rterm}
+cp_dumckm1100 outp_dumckm1100 0 1p
+cn_dumckm1100 outn_dumckm1100 0 1p
+ediff_dumckm1100 vd_dumckm1100 0 outn_dumckm1100 outp_dumckm1100 1
+
+* ---- ck skew +1200 ps ----
+xff1_ckp1200 di1 vdd clk q1_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp1200 di0 vdd clk q0_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp1200 q0_ckp1200 d0n_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp1200 d0n_ckp1200 d0p_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp1200 q1_ckp1200 d1n_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp1200 d1n_ckp1200 d1p_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp1200 clk1200 ckx_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp1200 ckx_ckp1200 ckp_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp1200 clk ckn_ckp1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp1200 mp_ckp1200 mn_ckp1200 d0p_ckp1200 d0n_ckp1200 d1p_ckp1200 d1n_ckp1200 ckp_ckp1200 ckn_ckp1200 vdd 0 tmds_final_mux
+xdrv_ckp1200 outp_ckp1200 outn_ckp1200 mn_ckp1200 mp_ckp1200 ib_ckp1200 0 cml_driver
+ib_ckp1200src 0 ib_ckp1200 dc {iref}
+rp_ckp1200 avcc outp_ckp1200 {rterm}
+rn_ckp1200 avcc outn_ckp1200 {rterm}
+cp_ckp1200 outp_ckp1200 0 1p
+cn_ckp1200 outn_ckp1200 0 1p
+ediff_ckp1200 vd_ckp1200 0 outn_ckp1200 outp_ckp1200 1
+ebd0p_ckp1200 d0pb_ckp1200 0 d0p_ckp1200 0 1
+ebd0n_ckp1200 d0nb_ckp1200 0 d0n_ckp1200 0 1
+ebd1p_ckp1200 d1pb_ckp1200 0 d1p_ckp1200 0 1
+ebd1n_ckp1200 d1nb_ckp1200 0 d1n_ckp1200 0 1
+ebckp_ckp1200 ckpb_ckp1200 0 ckp_ckp1200 0 1
+xmux_dumckp1200 mp_dumckp1200 mn_dumckp1200 d0pb_ckp1200 d0nb_ckp1200 d1pb_ckp1200 d1nb_ckp1200 ckpb_ckp1200 ckx_ckp1200 vdd 0 tmds_final_mux
+xdrv_dumckp1200 outp_dumckp1200 outn_dumckp1200 mn_dumckp1200 mp_dumckp1200 ib_dumckp1200 0 cml_driver
+ib_dumckp1200src 0 ib_dumckp1200 dc {iref}
+rp_dumckp1200 avcc outp_dumckp1200 {rterm}
+rn_dumckp1200 avcc outn_dumckp1200 {rterm}
+cp_dumckp1200 outp_dumckp1200 0 1p
+cn_dumckp1200 outn_dumckp1200 0 1p
+ediff_dumckp1200 vd_dumckp1200 0 outn_dumckp1200 outp_dumckp1200 1
+
+* ---- ck skew -1200 ps ----
+xff1_ckm1200 di1 vdd clk q1_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm1200 di0 vdd clk q0_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm1200 q0_ckm1200 d0n_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm1200 d0n_ckm1200 d0p_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm1200 q1_ckm1200 d1n_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm1200 d1n_ckm1200 d1p_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm1200 clk ckx_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm1200 ckx_ckm1200 ckp_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm1200 clk1200 ckn_ckm1200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm1200 mp_ckm1200 mn_ckm1200 d0p_ckm1200 d0n_ckm1200 d1p_ckm1200 d1n_ckm1200 ckp_ckm1200 ckn_ckm1200 vdd 0 tmds_final_mux
+xdrv_ckm1200 outp_ckm1200 outn_ckm1200 mn_ckm1200 mp_ckm1200 ib_ckm1200 0 cml_driver
+ib_ckm1200src 0 ib_ckm1200 dc {iref}
+rp_ckm1200 avcc outp_ckm1200 {rterm}
+rn_ckm1200 avcc outn_ckm1200 {rterm}
+cp_ckm1200 outp_ckm1200 0 1p
+cn_ckm1200 outn_ckm1200 0 1p
+ediff_ckm1200 vd_ckm1200 0 outn_ckm1200 outp_ckm1200 1
+ebd0p_ckm1200 d0pb_ckm1200 0 d0p_ckm1200 0 1
+ebd0n_ckm1200 d0nb_ckm1200 0 d0n_ckm1200 0 1
+ebd1p_ckm1200 d1pb_ckm1200 0 d1p_ckm1200 0 1
+ebd1n_ckm1200 d1nb_ckm1200 0 d1n_ckm1200 0 1
+ebckp_ckm1200 ckpb_ckm1200 0 ckp_ckm1200 0 1
+xmux_dumckm1200 mp_dumckm1200 mn_dumckm1200 d0pb_ckm1200 d0nb_ckm1200 d1pb_ckm1200 d1nb_ckm1200 ckpb_ckm1200 ckx_ckm1200 vdd 0 tmds_final_mux
+xdrv_dumckm1200 outp_dumckm1200 outn_dumckm1200 mn_dumckm1200 mp_dumckm1200 ib_dumckm1200 0 cml_driver
+ib_dumckm1200src 0 ib_dumckm1200 dc {iref}
+rp_dumckm1200 avcc outp_dumckm1200 {rterm}
+rn_dumckm1200 avcc outn_dumckm1200 {rterm}
+cp_dumckm1200 outp_dumckm1200 0 1p
+cn_dumckm1200 outn_dumckm1200 0 1p
+ediff_dumckm1200 vd_dumckm1200 0 outn_dumckm1200 outp_dumckm1200 1
+
+* ---- ck skew +1400 ps ----
+xff1_ckp1400 di1 vdd clk q1_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckp1400 di0 vdd clk q0_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckp1400 q0_ckp1400 d0n_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckp1400 d0n_ckp1400 d0p_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckp1400 q1_ckp1400 d1n_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckp1400 d1n_ckp1400 d1p_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckp1400 clk1400 ckx_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckp1400 ckx_ckp1400 ckp_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckp1400 clk ckn_ckp1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckp1400 mp_ckp1400 mn_ckp1400 d0p_ckp1400 d0n_ckp1400 d1p_ckp1400 d1n_ckp1400 ckp_ckp1400 ckn_ckp1400 vdd 0 tmds_final_mux
+xdrv_ckp1400 outp_ckp1400 outn_ckp1400 mn_ckp1400 mp_ckp1400 ib_ckp1400 0 cml_driver
+ib_ckp1400src 0 ib_ckp1400 dc {iref}
+rp_ckp1400 avcc outp_ckp1400 {rterm}
+rn_ckp1400 avcc outn_ckp1400 {rterm}
+cp_ckp1400 outp_ckp1400 0 1p
+cn_ckp1400 outn_ckp1400 0 1p
+ediff_ckp1400 vd_ckp1400 0 outn_ckp1400 outp_ckp1400 1
+ebd0p_ckp1400 d0pb_ckp1400 0 d0p_ckp1400 0 1
+ebd0n_ckp1400 d0nb_ckp1400 0 d0n_ckp1400 0 1
+ebd1p_ckp1400 d1pb_ckp1400 0 d1p_ckp1400 0 1
+ebd1n_ckp1400 d1nb_ckp1400 0 d1n_ckp1400 0 1
+ebckp_ckp1400 ckpb_ckp1400 0 ckp_ckp1400 0 1
+xmux_dumckp1400 mp_dumckp1400 mn_dumckp1400 d0pb_ckp1400 d0nb_ckp1400 d1pb_ckp1400 d1nb_ckp1400 ckpb_ckp1400 ckx_ckp1400 vdd 0 tmds_final_mux
+xdrv_dumckp1400 outp_dumckp1400 outn_dumckp1400 mn_dumckp1400 mp_dumckp1400 ib_dumckp1400 0 cml_driver
+ib_dumckp1400src 0 ib_dumckp1400 dc {iref}
+rp_dumckp1400 avcc outp_dumckp1400 {rterm}
+rn_dumckp1400 avcc outn_dumckp1400 {rterm}
+cp_dumckp1400 outp_dumckp1400 0 1p
+cn_dumckp1400 outn_dumckp1400 0 1p
+ediff_dumckp1400 vd_dumckp1400 0 outn_dumckp1400 outp_dumckp1400 1
+
+* ---- ck skew -1400 ps ----
+xff1_ckm1400 di1 vdd clk q1_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0_ckm1400 di0 vdd clk q0_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0n_ckm1400 q0_ckm1400 d0n_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_ckm1400 d0n_ckm1400 d0p_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_ckm1400 q1_ckm1400 d1n_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_ckm1400 d1n_ckm1400 d1p_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xcka_ckm1400 clk ckx_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_ckm1400 ckx_ckm1400 ckp_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_ckm1400 clk1400 ckn_ckm1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_ckm1400 mp_ckm1400 mn_ckm1400 d0p_ckm1400 d0n_ckm1400 d1p_ckm1400 d1n_ckm1400 ckp_ckm1400 ckn_ckm1400 vdd 0 tmds_final_mux
+xdrv_ckm1400 outp_ckm1400 outn_ckm1400 mn_ckm1400 mp_ckm1400 ib_ckm1400 0 cml_driver
+ib_ckm1400src 0 ib_ckm1400 dc {iref}
+rp_ckm1400 avcc outp_ckm1400 {rterm}
+rn_ckm1400 avcc outn_ckm1400 {rterm}
+cp_ckm1400 outp_ckm1400 0 1p
+cn_ckm1400 outn_ckm1400 0 1p
+ediff_ckm1400 vd_ckm1400 0 outn_ckm1400 outp_ckm1400 1
+ebd0p_ckm1400 d0pb_ckm1400 0 d0p_ckm1400 0 1
+ebd0n_ckm1400 d0nb_ckm1400 0 d0n_ckm1400 0 1
+ebd1p_ckm1400 d1pb_ckm1400 0 d1p_ckm1400 0 1
+ebd1n_ckm1400 d1nb_ckm1400 0 d1n_ckm1400 0 1
+ebckp_ckm1400 ckpb_ckm1400 0 ckp_ckm1400 0 1
+xmux_dumckm1400 mp_dumckm1400 mn_dumckm1400 d0pb_ckm1400 d0nb_ckm1400 d1pb_ckm1400 d1nb_ckm1400 ckpb_ckm1400 ckx_ckm1400 vdd 0 tmds_final_mux
+xdrv_dumckm1400 outp_dumckm1400 outn_dumckm1400 mn_dumckm1400 mp_dumckm1400 ib_dumckm1400 0 cml_driver
+ib_dumckm1400src 0 ib_dumckm1400 dc {iref}
+rp_dumckm1400 avcc outp_dumckm1400 {rterm}
+rn_dumckm1400 avcc outn_dumckm1400 {rterm}
+cp_dumckm1400 outp_dumckm1400 0 1p
+cn_dumckm1400 outn_dumckm1400 0 1p
+ediff_dumckm1400 vd_dumckm1400 0 outn_dumckm1400 outp_dumckm1400 1
+
+* ---- d0 skew +0 ps ----
+xff1_d0p0 di1 vdd clk q1_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0p0 di0 vdd clk q0p_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0p0 di0 vdd clk q0n_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0p0 q0p_d0p0 d0x_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0p0 d0x_d0p0 d0p_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0p0 q0n_d0p0 d0n_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0p0 q1_d0p0 d1n_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0p0 d1n_d0p0 d1p_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0p0 clk ckn_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0p0 ckn_d0p0 ckp_d0p0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0p0 mp_d0p0 mn_d0p0 d0p_d0p0 d0n_d0p0 d1p_d0p0 d1n_d0p0 ckp_d0p0 ckn_d0p0 vdd 0 tmds_final_mux
+xdrv_d0p0 outp_d0p0 outn_d0p0 mn_d0p0 mp_d0p0 ib_d0p0 0 cml_driver
+ib_d0p0src 0 ib_d0p0 dc {iref}
+rp_d0p0 avcc outp_d0p0 {rterm}
+rn_d0p0 avcc outn_d0p0 {rterm}
+cp_d0p0 outp_d0p0 0 1p
+cn_d0p0 outn_d0p0 0 1p
+ediff_d0p0 vd_d0p0 0 outn_d0p0 outp_d0p0 1
+ebd0p_d0p0 d0pb_d0p0 0 d0p_d0p0 0 1
+ebd1p_d0p0 d1pb_d0p0 0 d1p_d0p0 0 1
+ebd1n_d0p0 d1nb_d0p0 0 d1n_d0p0 0 1
+ebckp_d0p0 ckpb_d0p0 0 ckp_d0p0 0 1
+ebckn_d0p0 cknb_d0p0 0 ckn_d0p0 0 1
+xmux_dumd0p0 mp_dumd0p0 mn_dumd0p0 d0pb_d0p0 d0x_d0p0 d1pb_d0p0 d1nb_d0p0 ckpb_d0p0 cknb_d0p0 vdd 0 tmds_final_mux
+xdrv_dumd0p0 outp_dumd0p0 outn_dumd0p0 mn_dumd0p0 mp_dumd0p0 ib_dumd0p0 0 cml_driver
+ib_dumd0p0src 0 ib_dumd0p0 dc {iref}
+rp_dumd0p0 avcc outp_dumd0p0 {rterm}
+rn_dumd0p0 avcc outn_dumd0p0 {rterm}
+cp_dumd0p0 outp_dumd0p0 0 1p
+cn_dumd0p0 outn_dumd0p0 0 1p
+ediff_dumd0p0 vd_dumd0p0 0 outn_dumd0p0 outp_dumd0p0 1
+
+* ---- d0 skew +200 ps ----
+xff1_d0p200 di1 vdd clk q1_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0p200 di0 vdd clk200 q0p_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0p200 di0 vdd clk q0n_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0p200 q0p_d0p200 d0x_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0p200 d0x_d0p200 d0p_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0p200 q0n_d0p200 d0n_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0p200 q1_d0p200 d1n_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0p200 d1n_d0p200 d1p_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0p200 clk ckn_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0p200 ckn_d0p200 ckp_d0p200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0p200 mp_d0p200 mn_d0p200 d0p_d0p200 d0n_d0p200 d1p_d0p200 d1n_d0p200 ckp_d0p200 ckn_d0p200 vdd 0 tmds_final_mux
+xdrv_d0p200 outp_d0p200 outn_d0p200 mn_d0p200 mp_d0p200 ib_d0p200 0 cml_driver
+ib_d0p200src 0 ib_d0p200 dc {iref}
+rp_d0p200 avcc outp_d0p200 {rterm}
+rn_d0p200 avcc outn_d0p200 {rterm}
+cp_d0p200 outp_d0p200 0 1p
+cn_d0p200 outn_d0p200 0 1p
+ediff_d0p200 vd_d0p200 0 outn_d0p200 outp_d0p200 1
+ebd0p_d0p200 d0pb_d0p200 0 d0p_d0p200 0 1
+ebd1p_d0p200 d1pb_d0p200 0 d1p_d0p200 0 1
+ebd1n_d0p200 d1nb_d0p200 0 d1n_d0p200 0 1
+ebckp_d0p200 ckpb_d0p200 0 ckp_d0p200 0 1
+ebckn_d0p200 cknb_d0p200 0 ckn_d0p200 0 1
+xmux_dumd0p200 mp_dumd0p200 mn_dumd0p200 d0pb_d0p200 d0x_d0p200 d1pb_d0p200 d1nb_d0p200 ckpb_d0p200 cknb_d0p200 vdd 0 tmds_final_mux
+xdrv_dumd0p200 outp_dumd0p200 outn_dumd0p200 mn_dumd0p200 mp_dumd0p200 ib_dumd0p200 0 cml_driver
+ib_dumd0p200src 0 ib_dumd0p200 dc {iref}
+rp_dumd0p200 avcc outp_dumd0p200 {rterm}
+rn_dumd0p200 avcc outn_dumd0p200 {rterm}
+cp_dumd0p200 outp_dumd0p200 0 1p
+cn_dumd0p200 outn_dumd0p200 0 1p
+ediff_dumd0p200 vd_dumd0p200 0 outn_dumd0p200 outp_dumd0p200 1
+
+* ---- d0 skew -200 ps ----
+xff1_d0m200 di1 vdd clk q1_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0m200 di0 vdd clk q0p_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0m200 di0 vdd clk200 q0n_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0m200 q0p_d0m200 d0x_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0m200 d0x_d0m200 d0p_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0m200 q0n_d0m200 d0n_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0m200 q1_d0m200 d1n_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0m200 d1n_d0m200 d1p_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0m200 clk ckn_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0m200 ckn_d0m200 ckp_d0m200 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0m200 mp_d0m200 mn_d0m200 d0p_d0m200 d0n_d0m200 d1p_d0m200 d1n_d0m200 ckp_d0m200 ckn_d0m200 vdd 0 tmds_final_mux
+xdrv_d0m200 outp_d0m200 outn_d0m200 mn_d0m200 mp_d0m200 ib_d0m200 0 cml_driver
+ib_d0m200src 0 ib_d0m200 dc {iref}
+rp_d0m200 avcc outp_d0m200 {rterm}
+rn_d0m200 avcc outn_d0m200 {rterm}
+cp_d0m200 outp_d0m200 0 1p
+cn_d0m200 outn_d0m200 0 1p
+ediff_d0m200 vd_d0m200 0 outn_d0m200 outp_d0m200 1
+ebd0p_d0m200 d0pb_d0m200 0 d0p_d0m200 0 1
+ebd1p_d0m200 d1pb_d0m200 0 d1p_d0m200 0 1
+ebd1n_d0m200 d1nb_d0m200 0 d1n_d0m200 0 1
+ebckp_d0m200 ckpb_d0m200 0 ckp_d0m200 0 1
+ebckn_d0m200 cknb_d0m200 0 ckn_d0m200 0 1
+xmux_dumd0m200 mp_dumd0m200 mn_dumd0m200 d0pb_d0m200 d0x_d0m200 d1pb_d0m200 d1nb_d0m200 ckpb_d0m200 cknb_d0m200 vdd 0 tmds_final_mux
+xdrv_dumd0m200 outp_dumd0m200 outn_dumd0m200 mn_dumd0m200 mp_dumd0m200 ib_dumd0m200 0 cml_driver
+ib_dumd0m200src 0 ib_dumd0m200 dc {iref}
+rp_dumd0m200 avcc outp_dumd0m200 {rterm}
+rn_dumd0m200 avcc outn_dumd0m200 {rterm}
+cp_dumd0m200 outp_dumd0m200 0 1p
+cn_dumd0m200 outn_dumd0m200 0 1p
+ediff_dumd0m200 vd_dumd0m200 0 outn_dumd0m200 outp_dumd0m200 1
+
+* ---- d0 skew +400 ps ----
+xff1_d0p400 di1 vdd clk q1_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0p400 di0 vdd clk400 q0p_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0p400 di0 vdd clk q0n_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0p400 q0p_d0p400 d0x_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0p400 d0x_d0p400 d0p_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0p400 q0n_d0p400 d0n_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0p400 q1_d0p400 d1n_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0p400 d1n_d0p400 d1p_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0p400 clk ckn_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0p400 ckn_d0p400 ckp_d0p400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0p400 mp_d0p400 mn_d0p400 d0p_d0p400 d0n_d0p400 d1p_d0p400 d1n_d0p400 ckp_d0p400 ckn_d0p400 vdd 0 tmds_final_mux
+xdrv_d0p400 outp_d0p400 outn_d0p400 mn_d0p400 mp_d0p400 ib_d0p400 0 cml_driver
+ib_d0p400src 0 ib_d0p400 dc {iref}
+rp_d0p400 avcc outp_d0p400 {rterm}
+rn_d0p400 avcc outn_d0p400 {rterm}
+cp_d0p400 outp_d0p400 0 1p
+cn_d0p400 outn_d0p400 0 1p
+ediff_d0p400 vd_d0p400 0 outn_d0p400 outp_d0p400 1
+ebd0p_d0p400 d0pb_d0p400 0 d0p_d0p400 0 1
+ebd1p_d0p400 d1pb_d0p400 0 d1p_d0p400 0 1
+ebd1n_d0p400 d1nb_d0p400 0 d1n_d0p400 0 1
+ebckp_d0p400 ckpb_d0p400 0 ckp_d0p400 0 1
+ebckn_d0p400 cknb_d0p400 0 ckn_d0p400 0 1
+xmux_dumd0p400 mp_dumd0p400 mn_dumd0p400 d0pb_d0p400 d0x_d0p400 d1pb_d0p400 d1nb_d0p400 ckpb_d0p400 cknb_d0p400 vdd 0 tmds_final_mux
+xdrv_dumd0p400 outp_dumd0p400 outn_dumd0p400 mn_dumd0p400 mp_dumd0p400 ib_dumd0p400 0 cml_driver
+ib_dumd0p400src 0 ib_dumd0p400 dc {iref}
+rp_dumd0p400 avcc outp_dumd0p400 {rterm}
+rn_dumd0p400 avcc outn_dumd0p400 {rterm}
+cp_dumd0p400 outp_dumd0p400 0 1p
+cn_dumd0p400 outn_dumd0p400 0 1p
+ediff_dumd0p400 vd_dumd0p400 0 outn_dumd0p400 outp_dumd0p400 1
+
+* ---- d0 skew -400 ps ----
+xff1_d0m400 di1 vdd clk q1_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0m400 di0 vdd clk q0p_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0m400 di0 vdd clk400 q0n_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0m400 q0p_d0m400 d0x_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0m400 d0x_d0m400 d0p_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0m400 q0n_d0m400 d0n_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0m400 q1_d0m400 d1n_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0m400 d1n_d0m400 d1p_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0m400 clk ckn_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0m400 ckn_d0m400 ckp_d0m400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0m400 mp_d0m400 mn_d0m400 d0p_d0m400 d0n_d0m400 d1p_d0m400 d1n_d0m400 ckp_d0m400 ckn_d0m400 vdd 0 tmds_final_mux
+xdrv_d0m400 outp_d0m400 outn_d0m400 mn_d0m400 mp_d0m400 ib_d0m400 0 cml_driver
+ib_d0m400src 0 ib_d0m400 dc {iref}
+rp_d0m400 avcc outp_d0m400 {rterm}
+rn_d0m400 avcc outn_d0m400 {rterm}
+cp_d0m400 outp_d0m400 0 1p
+cn_d0m400 outn_d0m400 0 1p
+ediff_d0m400 vd_d0m400 0 outn_d0m400 outp_d0m400 1
+ebd0p_d0m400 d0pb_d0m400 0 d0p_d0m400 0 1
+ebd1p_d0m400 d1pb_d0m400 0 d1p_d0m400 0 1
+ebd1n_d0m400 d1nb_d0m400 0 d1n_d0m400 0 1
+ebckp_d0m400 ckpb_d0m400 0 ckp_d0m400 0 1
+ebckn_d0m400 cknb_d0m400 0 ckn_d0m400 0 1
+xmux_dumd0m400 mp_dumd0m400 mn_dumd0m400 d0pb_d0m400 d0x_d0m400 d1pb_d0m400 d1nb_d0m400 ckpb_d0m400 cknb_d0m400 vdd 0 tmds_final_mux
+xdrv_dumd0m400 outp_dumd0m400 outn_dumd0m400 mn_dumd0m400 mp_dumd0m400 ib_dumd0m400 0 cml_driver
+ib_dumd0m400src 0 ib_dumd0m400 dc {iref}
+rp_dumd0m400 avcc outp_dumd0m400 {rterm}
+rn_dumd0m400 avcc outn_dumd0m400 {rterm}
+cp_dumd0m400 outp_dumd0m400 0 1p
+cn_dumd0m400 outn_dumd0m400 0 1p
+ediff_dumd0m400 vd_dumd0m400 0 outn_dumd0m400 outp_dumd0m400 1
+
+* ---- d0 skew +800 ps ----
+xff1_d0p800 di1 vdd clk q1_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0p800 di0 vdd clk800 q0p_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0p800 di0 vdd clk q0n_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0p800 q0p_d0p800 d0x_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0p800 d0x_d0p800 d0p_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0p800 q0n_d0p800 d0n_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0p800 q1_d0p800 d1n_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0p800 d1n_d0p800 d1p_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0p800 clk ckn_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0p800 ckn_d0p800 ckp_d0p800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0p800 mp_d0p800 mn_d0p800 d0p_d0p800 d0n_d0p800 d1p_d0p800 d1n_d0p800 ckp_d0p800 ckn_d0p800 vdd 0 tmds_final_mux
+xdrv_d0p800 outp_d0p800 outn_d0p800 mn_d0p800 mp_d0p800 ib_d0p800 0 cml_driver
+ib_d0p800src 0 ib_d0p800 dc {iref}
+rp_d0p800 avcc outp_d0p800 {rterm}
+rn_d0p800 avcc outn_d0p800 {rterm}
+cp_d0p800 outp_d0p800 0 1p
+cn_d0p800 outn_d0p800 0 1p
+ediff_d0p800 vd_d0p800 0 outn_d0p800 outp_d0p800 1
+ebd0p_d0p800 d0pb_d0p800 0 d0p_d0p800 0 1
+ebd1p_d0p800 d1pb_d0p800 0 d1p_d0p800 0 1
+ebd1n_d0p800 d1nb_d0p800 0 d1n_d0p800 0 1
+ebckp_d0p800 ckpb_d0p800 0 ckp_d0p800 0 1
+ebckn_d0p800 cknb_d0p800 0 ckn_d0p800 0 1
+xmux_dumd0p800 mp_dumd0p800 mn_dumd0p800 d0pb_d0p800 d0x_d0p800 d1pb_d0p800 d1nb_d0p800 ckpb_d0p800 cknb_d0p800 vdd 0 tmds_final_mux
+xdrv_dumd0p800 outp_dumd0p800 outn_dumd0p800 mn_dumd0p800 mp_dumd0p800 ib_dumd0p800 0 cml_driver
+ib_dumd0p800src 0 ib_dumd0p800 dc {iref}
+rp_dumd0p800 avcc outp_dumd0p800 {rterm}
+rn_dumd0p800 avcc outn_dumd0p800 {rterm}
+cp_dumd0p800 outp_dumd0p800 0 1p
+cn_dumd0p800 outn_dumd0p800 0 1p
+ediff_dumd0p800 vd_dumd0p800 0 outn_dumd0p800 outp_dumd0p800 1
+
+* ---- d0 skew -800 ps ----
+xff1_d0m800 di1 vdd clk q1_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0m800 di0 vdd clk q0p_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0m800 di0 vdd clk800 q0n_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0m800 q0p_d0m800 d0x_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0m800 d0x_d0m800 d0p_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0m800 q0n_d0m800 d0n_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0m800 q1_d0m800 d1n_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0m800 d1n_d0m800 d1p_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0m800 clk ckn_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0m800 ckn_d0m800 ckp_d0m800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0m800 mp_d0m800 mn_d0m800 d0p_d0m800 d0n_d0m800 d1p_d0m800 d1n_d0m800 ckp_d0m800 ckn_d0m800 vdd 0 tmds_final_mux
+xdrv_d0m800 outp_d0m800 outn_d0m800 mn_d0m800 mp_d0m800 ib_d0m800 0 cml_driver
+ib_d0m800src 0 ib_d0m800 dc {iref}
+rp_d0m800 avcc outp_d0m800 {rterm}
+rn_d0m800 avcc outn_d0m800 {rterm}
+cp_d0m800 outp_d0m800 0 1p
+cn_d0m800 outn_d0m800 0 1p
+ediff_d0m800 vd_d0m800 0 outn_d0m800 outp_d0m800 1
+ebd0p_d0m800 d0pb_d0m800 0 d0p_d0m800 0 1
+ebd1p_d0m800 d1pb_d0m800 0 d1p_d0m800 0 1
+ebd1n_d0m800 d1nb_d0m800 0 d1n_d0m800 0 1
+ebckp_d0m800 ckpb_d0m800 0 ckp_d0m800 0 1
+ebckn_d0m800 cknb_d0m800 0 ckn_d0m800 0 1
+xmux_dumd0m800 mp_dumd0m800 mn_dumd0m800 d0pb_d0m800 d0x_d0m800 d1pb_d0m800 d1nb_d0m800 ckpb_d0m800 cknb_d0m800 vdd 0 tmds_final_mux
+xdrv_dumd0m800 outp_dumd0m800 outn_dumd0m800 mn_dumd0m800 mp_dumd0m800 ib_dumd0m800 0 cml_driver
+ib_dumd0m800src 0 ib_dumd0m800 dc {iref}
+rp_dumd0m800 avcc outp_dumd0m800 {rterm}
+rn_dumd0m800 avcc outn_dumd0m800 {rterm}
+cp_dumd0m800 outp_dumd0m800 0 1p
+cn_dumd0m800 outn_dumd0m800 0 1p
+ediff_dumd0m800 vd_dumd0m800 0 outn_dumd0m800 outp_dumd0m800 1
+
+* ---- d0 skew +1100 ps ----
+xff1_d0p1100 di1 vdd clk q1_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0p1100 di0 vdd clk1100 q0p_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0p1100 di0 vdd clk q0n_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0p1100 q0p_d0p1100 d0x_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0p1100 d0x_d0p1100 d0p_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0p1100 q0n_d0p1100 d0n_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0p1100 q1_d0p1100 d1n_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0p1100 d1n_d0p1100 d1p_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0p1100 clk ckn_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0p1100 ckn_d0p1100 ckp_d0p1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0p1100 mp_d0p1100 mn_d0p1100 d0p_d0p1100 d0n_d0p1100 d1p_d0p1100 d1n_d0p1100 ckp_d0p1100 ckn_d0p1100 vdd 0 tmds_final_mux
+xdrv_d0p1100 outp_d0p1100 outn_d0p1100 mn_d0p1100 mp_d0p1100 ib_d0p1100 0 cml_driver
+ib_d0p1100src 0 ib_d0p1100 dc {iref}
+rp_d0p1100 avcc outp_d0p1100 {rterm}
+rn_d0p1100 avcc outn_d0p1100 {rterm}
+cp_d0p1100 outp_d0p1100 0 1p
+cn_d0p1100 outn_d0p1100 0 1p
+ediff_d0p1100 vd_d0p1100 0 outn_d0p1100 outp_d0p1100 1
+ebd0p_d0p1100 d0pb_d0p1100 0 d0p_d0p1100 0 1
+ebd1p_d0p1100 d1pb_d0p1100 0 d1p_d0p1100 0 1
+ebd1n_d0p1100 d1nb_d0p1100 0 d1n_d0p1100 0 1
+ebckp_d0p1100 ckpb_d0p1100 0 ckp_d0p1100 0 1
+ebckn_d0p1100 cknb_d0p1100 0 ckn_d0p1100 0 1
+xmux_dumd0p1100 mp_dumd0p1100 mn_dumd0p1100 d0pb_d0p1100 d0x_d0p1100 d1pb_d0p1100 d1nb_d0p1100 ckpb_d0p1100 cknb_d0p1100 vdd 0 tmds_final_mux
+xdrv_dumd0p1100 outp_dumd0p1100 outn_dumd0p1100 mn_dumd0p1100 mp_dumd0p1100 ib_dumd0p1100 0 cml_driver
+ib_dumd0p1100src 0 ib_dumd0p1100 dc {iref}
+rp_dumd0p1100 avcc outp_dumd0p1100 {rterm}
+rn_dumd0p1100 avcc outn_dumd0p1100 {rterm}
+cp_dumd0p1100 outp_dumd0p1100 0 1p
+cn_dumd0p1100 outn_dumd0p1100 0 1p
+ediff_dumd0p1100 vd_dumd0p1100 0 outn_dumd0p1100 outp_dumd0p1100 1
+
+* ---- d0 skew -1100 ps ----
+xff1_d0m1100 di1 vdd clk q1_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0m1100 di0 vdd clk q0p_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0m1100 di0 vdd clk1100 q0n_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0m1100 q0p_d0m1100 d0x_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0m1100 d0x_d0m1100 d0p_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0m1100 q0n_d0m1100 d0n_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0m1100 q1_d0m1100 d1n_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0m1100 d1n_d0m1100 d1p_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0m1100 clk ckn_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0m1100 ckn_d0m1100 ckp_d0m1100 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0m1100 mp_d0m1100 mn_d0m1100 d0p_d0m1100 d0n_d0m1100 d1p_d0m1100 d1n_d0m1100 ckp_d0m1100 ckn_d0m1100 vdd 0 tmds_final_mux
+xdrv_d0m1100 outp_d0m1100 outn_d0m1100 mn_d0m1100 mp_d0m1100 ib_d0m1100 0 cml_driver
+ib_d0m1100src 0 ib_d0m1100 dc {iref}
+rp_d0m1100 avcc outp_d0m1100 {rterm}
+rn_d0m1100 avcc outn_d0m1100 {rterm}
+cp_d0m1100 outp_d0m1100 0 1p
+cn_d0m1100 outn_d0m1100 0 1p
+ediff_d0m1100 vd_d0m1100 0 outn_d0m1100 outp_d0m1100 1
+ebd0p_d0m1100 d0pb_d0m1100 0 d0p_d0m1100 0 1
+ebd1p_d0m1100 d1pb_d0m1100 0 d1p_d0m1100 0 1
+ebd1n_d0m1100 d1nb_d0m1100 0 d1n_d0m1100 0 1
+ebckp_d0m1100 ckpb_d0m1100 0 ckp_d0m1100 0 1
+ebckn_d0m1100 cknb_d0m1100 0 ckn_d0m1100 0 1
+xmux_dumd0m1100 mp_dumd0m1100 mn_dumd0m1100 d0pb_d0m1100 d0x_d0m1100 d1pb_d0m1100 d1nb_d0m1100 ckpb_d0m1100 cknb_d0m1100 vdd 0 tmds_final_mux
+xdrv_dumd0m1100 outp_dumd0m1100 outn_dumd0m1100 mn_dumd0m1100 mp_dumd0m1100 ib_dumd0m1100 0 cml_driver
+ib_dumd0m1100src 0 ib_dumd0m1100 dc {iref}
+rp_dumd0m1100 avcc outp_dumd0m1100 {rterm}
+rn_dumd0m1100 avcc outn_dumd0m1100 {rterm}
+cp_dumd0m1100 outp_dumd0m1100 0 1p
+cn_dumd0m1100 outn_dumd0m1100 0 1p
+ediff_dumd0m1100 vd_dumd0m1100 0 outn_dumd0m1100 outp_dumd0m1100 1
+
+* ---- d0 skew +1400 ps ----
+xff1_d0p1400 di1 vdd clk q1_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0p1400 di0 vdd clk1400 q0p_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0p1400 di0 vdd clk q0n_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0p1400 q0p_d0p1400 d0x_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0p1400 d0x_d0p1400 d0p_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0p1400 q0n_d0p1400 d0n_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0p1400 q1_d0p1400 d1n_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0p1400 d1n_d0p1400 d1p_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0p1400 clk ckn_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0p1400 ckn_d0p1400 ckp_d0p1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0p1400 mp_d0p1400 mn_d0p1400 d0p_d0p1400 d0n_d0p1400 d1p_d0p1400 d1n_d0p1400 ckp_d0p1400 ckn_d0p1400 vdd 0 tmds_final_mux
+xdrv_d0p1400 outp_d0p1400 outn_d0p1400 mn_d0p1400 mp_d0p1400 ib_d0p1400 0 cml_driver
+ib_d0p1400src 0 ib_d0p1400 dc {iref}
+rp_d0p1400 avcc outp_d0p1400 {rterm}
+rn_d0p1400 avcc outn_d0p1400 {rterm}
+cp_d0p1400 outp_d0p1400 0 1p
+cn_d0p1400 outn_d0p1400 0 1p
+ediff_d0p1400 vd_d0p1400 0 outn_d0p1400 outp_d0p1400 1
+ebd0p_d0p1400 d0pb_d0p1400 0 d0p_d0p1400 0 1
+ebd1p_d0p1400 d1pb_d0p1400 0 d1p_d0p1400 0 1
+ebd1n_d0p1400 d1nb_d0p1400 0 d1n_d0p1400 0 1
+ebckp_d0p1400 ckpb_d0p1400 0 ckp_d0p1400 0 1
+ebckn_d0p1400 cknb_d0p1400 0 ckn_d0p1400 0 1
+xmux_dumd0p1400 mp_dumd0p1400 mn_dumd0p1400 d0pb_d0p1400 d0x_d0p1400 d1pb_d0p1400 d1nb_d0p1400 ckpb_d0p1400 cknb_d0p1400 vdd 0 tmds_final_mux
+xdrv_dumd0p1400 outp_dumd0p1400 outn_dumd0p1400 mn_dumd0p1400 mp_dumd0p1400 ib_dumd0p1400 0 cml_driver
+ib_dumd0p1400src 0 ib_dumd0p1400 dc {iref}
+rp_dumd0p1400 avcc outp_dumd0p1400 {rterm}
+rn_dumd0p1400 avcc outn_dumd0p1400 {rterm}
+cp_dumd0p1400 outp_dumd0p1400 0 1p
+cn_dumd0p1400 outn_dumd0p1400 0 1p
+ediff_dumd0p1400 vd_dumd0p1400 0 outn_dumd0p1400 outp_dumd0p1400 1
+
+* ---- d0 skew -1400 ps ----
+xff1_d0m1400 di1 vdd clk q1_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0m1400 di0 vdd clk q0p_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0m1400 di0 vdd clk1400 q0n_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0m1400 q0p_d0m1400 d0x_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0m1400 d0x_d0m1400 d0p_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0m1400 q0n_d0m1400 d0n_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0m1400 q1_d0m1400 d1n_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0m1400 d1n_d0m1400 d1p_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0m1400 clk ckn_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0m1400 ckn_d0m1400 ckp_d0m1400 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0m1400 mp_d0m1400 mn_d0m1400 d0p_d0m1400 d0n_d0m1400 d1p_d0m1400 d1n_d0m1400 ckp_d0m1400 ckn_d0m1400 vdd 0 tmds_final_mux
+xdrv_d0m1400 outp_d0m1400 outn_d0m1400 mn_d0m1400 mp_d0m1400 ib_d0m1400 0 cml_driver
+ib_d0m1400src 0 ib_d0m1400 dc {iref}
+rp_d0m1400 avcc outp_d0m1400 {rterm}
+rn_d0m1400 avcc outn_d0m1400 {rterm}
+cp_d0m1400 outp_d0m1400 0 1p
+cn_d0m1400 outn_d0m1400 0 1p
+ediff_d0m1400 vd_d0m1400 0 outn_d0m1400 outp_d0m1400 1
+ebd0p_d0m1400 d0pb_d0m1400 0 d0p_d0m1400 0 1
+ebd1p_d0m1400 d1pb_d0m1400 0 d1p_d0m1400 0 1
+ebd1n_d0m1400 d1nb_d0m1400 0 d1n_d0m1400 0 1
+ebckp_d0m1400 ckpb_d0m1400 0 ckp_d0m1400 0 1
+ebckn_d0m1400 cknb_d0m1400 0 ckn_d0m1400 0 1
+xmux_dumd0m1400 mp_dumd0m1400 mn_dumd0m1400 d0pb_d0m1400 d0x_d0m1400 d1pb_d0m1400 d1nb_d0m1400 ckpb_d0m1400 cknb_d0m1400 vdd 0 tmds_final_mux
+xdrv_dumd0m1400 outp_dumd0m1400 outn_dumd0m1400 mn_dumd0m1400 mp_dumd0m1400 ib_dumd0m1400 0 cml_driver
+ib_dumd0m1400src 0 ib_dumd0m1400 dc {iref}
+rp_dumd0m1400 avcc outp_dumd0m1400 {rterm}
+rn_dumd0m1400 avcc outn_dumd0m1400 {rterm}
+cp_dumd0m1400 outp_dumd0m1400 0 1p
+cn_dumd0m1400 outn_dumd0m1400 0 1p
+ediff_dumd0m1400 vd_dumd0m1400 0 outn_dumd0m1400 outp_dumd0m1400 1
+
+* ---- d0 skew +1800 ps ----
+xff1_d0p1800 di1 vdd clk q1_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0p1800 di0 vdd clk1800 q0p_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0p1800 di0 vdd clk q0n_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0p1800 q0p_d0p1800 d0x_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0p1800 d0x_d0p1800 d0p_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0p1800 q0n_d0p1800 d0n_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0p1800 q1_d0p1800 d1n_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0p1800 d1n_d0p1800 d1p_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0p1800 clk ckn_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0p1800 ckn_d0p1800 ckp_d0p1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0p1800 mp_d0p1800 mn_d0p1800 d0p_d0p1800 d0n_d0p1800 d1p_d0p1800 d1n_d0p1800 ckp_d0p1800 ckn_d0p1800 vdd 0 tmds_final_mux
+xdrv_d0p1800 outp_d0p1800 outn_d0p1800 mn_d0p1800 mp_d0p1800 ib_d0p1800 0 cml_driver
+ib_d0p1800src 0 ib_d0p1800 dc {iref}
+rp_d0p1800 avcc outp_d0p1800 {rterm}
+rn_d0p1800 avcc outn_d0p1800 {rterm}
+cp_d0p1800 outp_d0p1800 0 1p
+cn_d0p1800 outn_d0p1800 0 1p
+ediff_d0p1800 vd_d0p1800 0 outn_d0p1800 outp_d0p1800 1
+ebd0p_d0p1800 d0pb_d0p1800 0 d0p_d0p1800 0 1
+ebd1p_d0p1800 d1pb_d0p1800 0 d1p_d0p1800 0 1
+ebd1n_d0p1800 d1nb_d0p1800 0 d1n_d0p1800 0 1
+ebckp_d0p1800 ckpb_d0p1800 0 ckp_d0p1800 0 1
+ebckn_d0p1800 cknb_d0p1800 0 ckn_d0p1800 0 1
+xmux_dumd0p1800 mp_dumd0p1800 mn_dumd0p1800 d0pb_d0p1800 d0x_d0p1800 d1pb_d0p1800 d1nb_d0p1800 ckpb_d0p1800 cknb_d0p1800 vdd 0 tmds_final_mux
+xdrv_dumd0p1800 outp_dumd0p1800 outn_dumd0p1800 mn_dumd0p1800 mp_dumd0p1800 ib_dumd0p1800 0 cml_driver
+ib_dumd0p1800src 0 ib_dumd0p1800 dc {iref}
+rp_dumd0p1800 avcc outp_dumd0p1800 {rterm}
+rn_dumd0p1800 avcc outn_dumd0p1800 {rterm}
+cp_dumd0p1800 outp_dumd0p1800 0 1p
+cn_dumd0p1800 outn_dumd0p1800 0 1p
+ediff_dumd0p1800 vd_dumd0p1800 0 outn_dumd0p1800 outp_dumd0p1800 1
+
+* ---- d0 skew -1800 ps ----
+xff1_d0m1800 di1 vdd clk q1_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff0p_d0m1800 di0 vdd clk q0p_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff0n_d0m1800 di0 vdd clk1800 q0n_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xd0a_d0m1800 q0p_d0m1800 d0x_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_d0m1800 d0x_d0m1800 d0p_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0n_d0m1800 q0n_d0m1800 d0n_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_d0m1800 q1_d0m1800 d1n_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_d0m1800 d1n_d0m1800 d1p_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_d0m1800 clk ckn_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_d0m1800 ckn_d0m1800 ckp_d0m1800 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_d0m1800 mp_d0m1800 mn_d0m1800 d0p_d0m1800 d0n_d0m1800 d1p_d0m1800 d1n_d0m1800 ckp_d0m1800 ckn_d0m1800 vdd 0 tmds_final_mux
+xdrv_d0m1800 outp_d0m1800 outn_d0m1800 mn_d0m1800 mp_d0m1800 ib_d0m1800 0 cml_driver
+ib_d0m1800src 0 ib_d0m1800 dc {iref}
+rp_d0m1800 avcc outp_d0m1800 {rterm}
+rn_d0m1800 avcc outn_d0m1800 {rterm}
+cp_d0m1800 outp_d0m1800 0 1p
+cn_d0m1800 outn_d0m1800 0 1p
+ediff_d0m1800 vd_d0m1800 0 outn_d0m1800 outp_d0m1800 1
+ebd0p_d0m1800 d0pb_d0m1800 0 d0p_d0m1800 0 1
+ebd1p_d0m1800 d1pb_d0m1800 0 d1p_d0m1800 0 1
+ebd1n_d0m1800 d1nb_d0m1800 0 d1n_d0m1800 0 1
+ebckp_d0m1800 ckpb_d0m1800 0 ckp_d0m1800 0 1
+ebckn_d0m1800 cknb_d0m1800 0 ckn_d0m1800 0 1
+xmux_dumd0m1800 mp_dumd0m1800 mn_dumd0m1800 d0pb_d0m1800 d0x_d0m1800 d1pb_d0m1800 d1nb_d0m1800 ckpb_d0m1800 cknb_d0m1800 vdd 0 tmds_final_mux
+xdrv_dumd0m1800 outp_dumd0m1800 outn_dumd0m1800 mn_dumd0m1800 mp_dumd0m1800 ib_dumd0m1800 0 cml_driver
+ib_dumd0m1800src 0 ib_dumd0m1800 dc {iref}
+rp_dumd0m1800 avcc outp_dumd0m1800 {rterm}
+rn_dumd0m1800 avcc outn_dumd0m1800 {rterm}
+cp_dumd0m1800 outp_dumd0m1800 0 1p
+cn_dumd0m1800 outn_dumd0m1800 0 1p
+ediff_dumd0m1800 vd_dumd0m1800 0 outn_dumd0m1800 outp_dumd0m1800 1
