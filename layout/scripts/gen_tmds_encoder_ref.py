@@ -9,10 +9,10 @@ extraction mode's contract). This is *not* a schematic -- it is an existing
 netlist restated as one `X<instance>` SPICE card per Verilog cell instance,
 wired to the same net names.
 
-**Which netlist, and why it matters (issue #142).** Pass `--from-pnr` with
+**Which netlist, and why it matters (issue #142).** `--netlist` takes
 `flow/tmds_encoder/netlist/tmds_encoder.pnr.v` -- the **post**-P&R netlist
 that `flow/gen_pnr_netlist.py` reads out of the committed routed DEF. That
-is the signoff path, and the one `layout/README.md` documents.
+is the only accepted input: the signoff path `layout/README.md` documents.
 
 This script originally translated the **pre**-P&R synthesized netlist
 (`tmds_encoder.synth.v`, issue #82) instead, framing LVS as "did
@@ -24,13 +24,12 @@ setup-repair resized gates -- so the comparison reported 18 topology
 mismatches that were not defects, and could not have reported anything else.
 Grading the layout against the netlist it was actually built from is what
 LVS is for; whether P&R preserved *synthesis* is a separate question, which
-`flow/gate_level_sim_tmds_encoder.py`'s SDF-back-annotated re-simulation and
-`flow/sta_tmds_encoder.py`'s `assert_def_matches_netlist` answer.
+`flow/klt_fv_tmds_encoder.py`'s SDF run of the RTL bench on the routed
+netlist and `flow/sta_tmds_encoder.py`'s `assert_def_matches_netlist` answer.
 
-Both input formats are still accepted -- the synthesized netlist remains
-translatable (without `--from-pnr`) for anyone who wants that comparison
-explicitly -- but only the post-P&R form is expected to reach `status:
-match` against a routed layout.
+The synthesized-netlist input was removed in issue #976: a reference built
+from it can only mismatch a routed layout, and nothing but its own tests
+ran it.
 
 Two additions beyond a literal transliteration, both mechanical and
 documented here rather than silently applied:
@@ -72,34 +71,29 @@ prose (two separate nets) -- so the constant is now `POWER_PINS` mapped
 1:1, not merged.
 
 Two mechanical, zero-semantic-impact preprocessing deltas from the committed
-`tmds_encoder.synth.v` are also carried over unchanged from the P&R input
-copy (see `flow/pnr_tmds_encoder.py`'s docstring): `wire signed` -> `wire`
-(a type-only annotation OpenROAD's simplified Verilog reader rejects), and
-the dead top-level `assign` ties dropped rather than translated to
-unconnected reference nets -- since neither ever reaches P&R, neither should
-appear in the *reference* either; representing physically-absent logic
-would be the actual netlist deviation. The zero-fanout precondition is not
-privately re-derived here: since issue #384, synth mode (no `--from-pnr`)
-runs the same shared dead-tie validator as the P&R preprocessing
+`tmds_encoder.synth.v` reach the post-P&R netlist already applied (see
+`flow/pnr_tmds_encoder.py`'s docstring): `wire signed` -> `wire` (a
+type-only annotation OpenROAD's simplified Verilog reader rejects), and the
+dead top-level `assign` ties dropped rather than translated to unconnected
+reference nets -- since neither ever reaches P&R, neither appears in the
+*reference* either; representing physically-absent logic would be the
+actual netlist deviation. The zero-fanout precondition is not re-derived
+here: the P&R preprocessing runs the dead-tie validator
 (`flow/synth_assign_check.py`), which rejects any netlist whose cells
-actually read an assign-driven bit *before* this script drops the tie --
-the private occurrence-counting checker it replaces could not see an
-instance connection (no word boundary between `]` and `)`) and checked one
-bit only.
+actually read an assign-driven bit, before it drops the ties.
 
 Usage (signoff path):
 
     python3 flow/gen_pnr_netlist.py
     python3 layout/scripts/gen_tmds_encoder_ref.py \\
-        --netlist flow/tmds_encoder/netlist/tmds_encoder.pnr.v --from-pnr \\
+        --netlist flow/tmds_encoder/netlist/tmds_encoder.pnr.v \\
         --subckt-headers-from <klt-extract-output.spice> \\
         -o layout/lvs/tmds_encoder.ref.spice
 
 and its negative control (add `--negative-control`, see break_one_net()):
 
     python3 layout/scripts/gen_tmds_encoder_ref.py \\
-        --netlist flow/tmds_encoder/netlist/tmds_encoder.pnr.v --from-pnr \\
-        --negative-control \\
+        --netlist flow/tmds_encoder/netlist/tmds_encoder.pnr.v --negative-control \\
         --subckt-headers-from <klt-extract-output.spice> \\
         -o layout/lvs/tmds_encoder_negctl.ref.spice
 """
@@ -111,15 +105,9 @@ import re
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "flow"))
-
-import synth_assign_check  # noqa: E402  (shared dead-tie validation, issue #384)
-
 _PORT_RE = re.compile(r"^\s*(input|output|inout)\s+(\[(\d+):(\d+)\])?\s*(\w+)\s*;", re.MULTILINE)
-# One instance card, in either supported writer's layout (see `--from-pnr`):
-#   Yosys      `  <celltype> <inst> (\n    .A(n),\n    .Z(m)\n  );`
-#   OpenROAD   ` <celltype> <inst> (.A(n),\n    .Z(m));`  /  ` <celltype> <inst> ();`
+# One instance card, in OpenROAD's `write_verilog` layout (the post-P&R netlist):
+#   ` <celltype> <inst> (.A(n),\n    .Z(m));`  /  ` <celltype> <inst> ();`
 # `\).*?\);` is non-greedy and `);` only ever terminates the card: a connection
 # ends `),` or `)\n`, never `);`.
 _INSTANCE_RE = re.compile(
@@ -165,7 +153,7 @@ def parse_subckt_headers(text: str) -> dict[str, list[str]]:
 
 
 def render(top: str, ports: list[str], instances: list[tuple[str, str, dict[str, str]]],
-           headers: dict[str, list[str]], allow_unconnected: bool = False) -> str:
+           headers: dict[str, list[str]]) -> str:
     lines = []
     used_types = sorted({t for t, _, _ in instances})
     for t in used_types:
@@ -189,7 +177,7 @@ def render(top: str, ports: list[str], instances: list[tuple[str, str, dict[str,
                 nets.append(pin)
             elif pin in conns:
                 nets.append(conns[pin])
-            elif allow_unconnected:
+            else:
                 # A pin the writer omitted because nothing drives or reads it.
                 # CTS's `clkload*` cells are the real case: `clock_tree_synthesis`
                 # inserts them purely as capacitive balancing loads on leaf clock
@@ -201,11 +189,6 @@ def render(top: str, ports: list[str], instances: list[tuple[str, str, dict[str,
                 # connectivity the layout does not have.
                 dangling += 1
                 nets.append(f"{inst_name}__{pin}__unconnected")
-            else:
-                raise SystemExit(
-                    f"ERROR: instance {inst_name} ({cell_type}) has no connection for "
-                    f"pin {pin} -- header/netlist pin-name mismatch"
-                )
         lines.append(f"X{inst_name} {' '.join(nets)} {cell_type}")
     lines.append(f".ENDS {top}")
     lines.append("")
@@ -264,18 +247,15 @@ def break_one_net(text: str) -> tuple[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--netlist", required=True, type=Path)
+    ap.add_argument(
+        "--netlist",
+        required=True,
+        type=Path,
+        help="the post-P&R netlist written from the routed DEF "
+        "(flow/tmds_encoder/netlist/tmds_encoder.pnr.v)",
+    )
     ap.add_argument("--subckt-headers-from", required=True, type=Path)
     ap.add_argument("--top", default="tmds_encoder")
-    ap.add_argument(
-        "--from-pnr",
-        action="store_true",
-        help="the --netlist is the post-P&R netlist written from the routed DEF "
-        "(flow/tmds_encoder/netlist/tmds_encoder.pnr.v) rather than the pre-P&R "
-        "synthesized netlist. Skips the synth-mode dead-tie assignment check "
-        "(flow/synth_assign_check.py, shared with flow/pnr_tmds_encoder.py): the "
-        "post-P&R netlist already went through that preprocessing upstream.",
-    )
     ap.add_argument(
         "--negative-control",
         action="store_true",
@@ -286,18 +266,11 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     text = args.netlist.read_text()
-
-    if not args.from_pnr:
-        try:
-            synth_assign_check.validate_dead_tie_assigns(text)
-        except synth_assign_check.SynthAssignError as exc:
-            raise SystemExit(f"ERROR: {exc}")
-
     ports = parse_ports(text)
     instances = parse_instances(text)
     headers = parse_subckt_headers(args.subckt_headers_from.read_text())
 
-    out = render(args.top, ports, instances, headers, allow_unconnected=args.from_pnr)
+    out = render(args.top, ports, instances, headers)
     note = ""
     if args.negative_control:
         out, note = break_one_net(out)

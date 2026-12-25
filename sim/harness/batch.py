@@ -24,6 +24,13 @@ another process or temperature than the point requested or names none, a
 missing measurement) becomes a non-``ok`` ``PointResult``; ``assemble``
 additionally refuses a result list that does not cover the grid exactly once.
 A record built from such results has status ``error`` -- never ``pass``.
+
+A fleet capacity refusal started nothing, so ``run_point`` submits the point
+again, up to ``CAPACITY_RESUBMITS`` times (issue #899). A point still refused
+after that stops the leg. ``run_grid`` raises ``CapacityRefused`` before the leg
+writes its record. A reclaimed Spot job gets one receipt-aware resume before
+its point is recorded (issue #942), when the interruption report's corner is
+confirmed as that point's own.
 """
 
 from __future__ import annotations
@@ -63,15 +70,52 @@ CAPACITY_WAIT_S = 600
 #: Submits are cheap (they wait on the fleet, they do not simulate here); keep
 #: the in-flight count modest anyway so a burst does not trip the vCPU budget.
 MAX_IN_FLIGHT = 2
+#: ``error.code`` of the ``klt sim`` exit-1 envelope that reports a fleet
+#: capacity refusal (klt docs/cli/sim.md, "Capacity refusal and
+#: ``batch_no_capacity``"): the launch started no instance and computed
+#: nothing, so the request is safe to submit again. Matched on the code,
+#: never on the message.
+CAPACITY_REFUSAL_CODES = frozenset({"batch_no_capacity", "batch_concurrency_cap"})
+#: Times one point is submitted again after a capacity refusal before its
+#: leg stops (issue #899) -- the count ``klt sim`` itself defaults to for a
+#: sharded request's capacity-retry passes. Every submit waits up to
+#: ``CAPACITY_WAIT_S`` inside ``klt sim``, so the resubmits add at most
+#: ``CAPACITY_RESUBMITS * CAPACITY_WAIT_S`` (30 minutes) to a refused point.
+CAPACITY_RESUBMITS = 3
 #: ``klt sim``'s verdict exit for a corner or measurement that failed its
 #: limits with nothing errored; exit 4 is its errored / inconclusive verdict.
 LIMIT_FAILED_EXIT = 3
+INTERRUPTED_CODE = "batch_job_interrupted"
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class BatchError(RuntimeError):
     """The grid cannot be expressed or assembled as a batch run."""
+
+
+class CapacityRefused(BatchError):
+    """The leg stopped on a fleet capacity refusal: a point was still
+    refused after its resubmits, so the grid holds points that never ran
+    and nothing may be recorded from it (issue #899)."""
+
+
+class LegCapacity:
+    """The capacity refusals the points of one leg share (issue #899).
+
+    ``refused`` maps the corner id of each point whose submits ended on a
+    capacity refusal to ``(error.code, resubmits made)``, in the order the
+    points gave up. Its first entry stops the leg: from then on
+    :func:`run_grid` submits no further point and :func:`run_point`
+    resubmits none, so the leg ends with the submits already in flight.
+    """
+
+    def __init__(self) -> None:
+        self.refused: dict[str, tuple[str, int]] = {}
+
+    @property
+    def stopped(self) -> bool:
+        return bool(self.refused)
 
 
 def _parse_analysis(tb: Testbench, analyses: tuple[str, ...]) -> tuple[str, str]:
@@ -304,8 +348,9 @@ def build_mc_request(
     """A ``klt sim`` request for a Monte Carlo (or, with ``n=None``, a plain
     multi-corner deterministic) run of an already-written circuit body.
 
-    The one request builder for all ``klt sim`` request callers: ``run_mc.py``
-    and ``sim/pex/gen_requests.py`` call it directly, ``build_request`` calls
+    The one request builder for all ``klt sim`` request callers: the yield
+    campaign (``sim/cml-driver-mismatch/run_yield.py``) and
+    ``sim/pex/gen_requests.py`` call it directly, ``build_request`` calls
     it for one PVT point, and the whole-grid envelope writer
     (``klt_envelope.build_request``) calls it for a bench's resolved grid,
     so a change to the engine, common options, process-corner serialization
@@ -527,11 +572,9 @@ def engine_version_from_report(report: dict) -> str:
 def job_id_from_report(report: dict) -> str:
     """The fleet job id one ``klt sim`` report's worker receipt names:
     ``environment.remote.job_id``, or ``""`` when the report has no
-    environment, no (or a null) ``remote`` receipt, or no (or a null) id. The
-    one reader behind both fleet paths, so a receipt layout change is one
-    edit: batch PVT (:func:`_parse_report`, where an empty id is a point
-    error) and the Monte Carlo runner (``run_mc.run_all``, which keeps the
-    staging row and leaves the empty id out of its summary)."""
+    environment, no (or a null) ``remote`` receipt, or no (or a null) id.
+    The one reader of the receipt's layout; batch PVT (:func:`_parse_report`)
+    makes an empty id a point error."""
     remote = (report.get("environment") or {}).get("remote") or {}
     return str(remote.get("job_id") or "")
 
@@ -660,25 +703,25 @@ def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -
 
 
 def _exec_klt(
-    request_path: Path, out_dir: Path, *, backend: str = "batch", klt: str | None = None
+    request_path: Path, out_dir: Path, *, klt: str | None = None, resume: bool = False
 ) -> tuple[subprocess.CompletedProcess, str]:
-    """Run one ``klt sim`` request file; return ``(proc, transcript)``.
+    """Submit one ``klt sim`` request file to the batch fleet; return
+    ``(proc, transcript)``.
 
-    The one place the ``klt sim`` command line lives for both submit paths
-    (``run_point`` per PVT point, ``submit_request`` for the Monte Carlo
-    bench), so every batch submit carries the host-mandated
-    ``--wait-for-capacity`` and both render the same ``$ cmd`` / ``exit=`` /
-    ``--- stdout ---`` / ``--- stderr ---`` transcript. ``local`` is for a
-    single-unit run only and has no fleet capacity to wait for.
-    ``FileNotFoundError`` (no ``klt`` on PATH) propagates; parsing
-    ``proc.stdout`` is left to the caller, which maps a missing klt and a run
-    that printed no JSON to its own failure contract.
+    The one place the ``klt sim`` command line lives, so every submit
+    carries the host-mandated ``--wait-for-capacity`` and renders the same
+    ``$ cmd`` / ``exit=`` / ``--- stdout ---`` / ``--- stderr ---``
+    transcript. ``FileNotFoundError`` (no ``klt`` on PATH) propagates;
+    parsing ``proc.stdout`` is left to the caller, which maps a missing klt
+    and a run that printed no JSON to its own failure contract.
     """
     klt = klt or KLT
-    cmd = [klt, "sim", str(request_path), "--backend", backend]
-    if backend == "batch":
-        cmd += ["--wait-for-capacity", str(CAPACITY_WAIT_S)]
-    cmd += ["--format", "json", "-o", str(out_dir)]
+    cmd = [
+        klt, "sim", str(request_path), "--backend", "batch",
+        "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json", "-o", str(out_dir),
+    ]
+    if resume:
+        cmd.append("--resume")
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     transcript = (
         f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n"
@@ -687,10 +730,10 @@ def _exec_klt(
     return proc, transcript
 
 
-def _stderr_error_message(stderr: str) -> str | None:
-    """Read ``error.code`` and ``error.message`` if stderr ends with a
-    standalone klt error envelope: ``[code] message`` when klt classified the
-    fault with a nonempty string ``code``, else the bare message."""
+def _stderr_error(stderr: str) -> tuple[str, str] | None:
+    """``(code, message)`` of the standalone klt error envelope stderr ends
+    with, or ``None`` when it ends with none. ``code`` is ``""`` unless klt
+    classified the fault with a nonempty string ``error.code``."""
     stderr = stderr.rstrip()
     if not stderr.endswith("}"):
         return None
@@ -715,10 +758,43 @@ def _stderr_error_message(stderr: str) -> str | None:
         message = error.get("message") if isinstance(error, dict) else None
         if isinstance(message, str) and message.strip():
             code = error.get("code")
-            if isinstance(code, str) and code.strip():
-                return f"[{code.strip()}] {message.strip()}"
-            return message.strip()
+            return (code.strip() if isinstance(code, str) else "", message.strip())
     return None
+
+
+def _capacity_refusal(proc: subprocess.CompletedProcess) -> str:
+    """The ``error.code`` of the fleet capacity refusal a ``klt sim`` run
+    ended in, or ``""`` for any other outcome: stdout is empty, as it is
+    whenever klt wrote no report, and the error envelope on stderr carries
+    one of :data:`CAPACITY_REFUSAL_CODES`. A stderr line that only mentions
+    capacity is not a refusal."""
+    if proc.stdout.strip():
+        return ""
+    error = _stderr_error(proc.stderr)
+    return error[0] if error is not None and error[0] in CAPACITY_REFUSAL_CODES else ""
+
+
+def _resubmit_count(count: int) -> str:
+    return f"{count} resubmit" + ("" if count == 1 else "s")
+
+
+def _job_interrupted(point: PvtPoint, report: dict) -> bool:
+    """Whether ``report`` says ``point``'s own job was reclaimed: its single
+    corner carries the :data:`INTERRUPTED_CODE` diagnostic and the receipt
+    confirms that corner as ``point`` (:func:`_identity_problem`).
+
+    An interruption reported for another corner, or for one the receipt does
+    not name, is no ground to resume ``point``: the report stays the identity
+    error :func:`_parse_report` makes of it, under the job that answered.
+    """
+    corners = report.get("corners")
+    if not isinstance(corners, list) or len(corners) != 1:
+        return False
+    corner = corners[0]
+    return any(
+        isinstance(diagnostic, dict) and diagnostic.get("code") == INTERRUPTED_CODE
+        for diagnostic in corner.get("diagnostics") or []
+    ) and not _identity_problem(point, corner)
 
 
 def _no_json_message(proc: subprocess.CompletedProcess) -> str:
@@ -726,11 +802,13 @@ def _no_json_message(proc: subprocess.CompletedProcess) -> str:
     exit status and the reason klt gave on stderr -- a JSON error envelope's
     ``error.message`` (where a ``batch backend failed: ...`` fault lands),
     prefixed ``[error.code]`` when klt classified the fault (issue #807),
-    else the last stderr line (where a ``batch_no_capacity`` refusal lands),
-    else ``no output`` when klt said nothing."""
-    reason = _stderr_error_message(proc.stderr) or (
-        proc.stderr.strip().splitlines() or ["no output"]
-    )[-1]
+    else the last stderr line, else ``no output`` when klt said nothing."""
+    error = _stderr_error(proc.stderr)
+    if error is None:
+        reason = (proc.stderr.strip().splitlines() or ["no output"])[-1]
+    else:
+        code, message = error
+        reason = f"[{code}] {message}" if code else message
     return f"klt sim exit {proc.returncode}, no JSON report: {reason}"
 
 
@@ -748,6 +826,7 @@ def run_point(
     pdk_version: str | None = None,
     options: PreparedOptions | None = None,
     dut: PreparedDut | None = None,
+    leg: LegCapacity | None = None,
 ) -> PointResult:
     """Submit one point to the batch fleet. Never raises for a sim failure and
     never runs ngspice locally.
@@ -767,6 +846,20 @@ def run_point(
     ``report.build_record`` grades the harness's own checks over its values
     into a ``fail`` record. A report that is incomplete or errored keeps
     the non-``ok`` status :func:`_parse_report` gave it under that exit too.
+
+    A submit the fleet refuses for capacity (:func:`_capacity_refusal`) is
+    made again, up to :data:`CAPACITY_RESUBMITS` times (issue #899): each is
+    a fresh ``klt sim`` run of the same request, with its own capacity wait
+    and its own job id. A reclaimed job gets one ``--resume`` on its original
+    request and output directory, so klt can recover or replace that job.
+    The resume is spent only on an interruption whose report corner the
+    receipt confirms as this point (:func:`_job_interrupted`); one that
+    names another corner, or none, ends the point on that submit as its
+    identity error. The log keeps every attempt. A point still refused when
+    its submits end
+    is an ``error`` with no measurements. ``leg`` is the state the points of one grid share:
+    such a point is entered in it, and a point of a leg that has already
+    stopped is not resubmitted again.
     """
     if dut is None:
         dut = _prepare_dut(tb)
@@ -780,8 +873,39 @@ def run_point(
     )
     out_dir = workdir / f"{point.corner_id}.out"
     log_name = f"{point.corner_id}.log"
+    log_text = ""
+    resubmits = 0
+    resume = False
+    resume_used = False
     try:
-        proc, transcript = _exec_klt(request_path, out_dir, klt=klt)
+        while True:
+            proc, transcript = _exec_klt(request_path, out_dir, klt=klt, resume=resume)
+            log_text += transcript
+            (log_dir / log_name).write_text(log_text)
+            refusal = _capacity_refusal(proc)
+            try:
+                report = json.loads(proc.stdout)
+            except ValueError:
+                report = None
+            interrupted = (
+                proc.returncode == 4
+                and isinstance(report, dict)
+                and _job_interrupted(point, report)
+            )
+            if leg is not None and leg.stopped:
+                break
+            if interrupted and not resume_used:
+                resume = resume_used = True
+                log_text += f"=== resume after [{INTERRUPTED_CODE}] ===\n"
+            elif refusal and resubmits < CAPACITY_RESUBMITS:
+                resume = False
+                resubmits += 1
+                log_text += (
+                    f"=== resubmit {resubmits} of {CAPACITY_RESUBMITS} after capacity "
+                    f"refusal [{refusal}] ===\n"
+                )
+            else:
+                break
     except FileNotFoundError:
         result = _failed(
             point,
@@ -789,13 +913,21 @@ def run_point(
             f"{klt!r} not found on PATH; batch backend needs klt (no local fallback)",
         )
     else:
-        (log_dir / log_name).write_text(transcript)
-        try:
-            report = json.loads(proc.stdout)
-        except ValueError:
-            result = _failed(point, "error", _no_json_message(proc), log=log_name)
+        if not isinstance(report, dict):
+            message = _no_json_message(proc)
+            if refusal:
+                message += f"; still refused after {_resubmit_count(resubmits)}"
+                if resubmits < CAPACITY_RESUBMITS:
+                    message += " (no more: the leg had stopped on a capacity refusal)"
+                if leg is not None:
+                    leg.refused[point.corner_id] = (refusal, resubmits)
+            result = _failed(point, "error", message, log=log_name)
         else:
             result = _parse_report(point, tb, report, log_name)
+            if interrupted:
+                result.status = "error"
+                if INTERRUPTED_CODE not in result.message:
+                    result.message = f"[{INTERRUPTED_CODE}] {result.message}"
             limit_verdict = proc.returncode == LIMIT_FAILED_EXIT and report.get("status") == "fail"
             if proc.returncode != 0 and result.status == "ok" and not limit_verdict:
                 result.status = "error"
@@ -804,37 +936,12 @@ def run_point(
     return result
 
 
-def submit_request(
-    request_path: Path, out_dir: Path, *, backend: str = "batch", klt: str | None = None
-) -> tuple[dict, str]:
-    """Run one prepared ``klt sim`` request file and return ``(report, transcript)``.
-
-    The single submit path for requests this module did not build point-by-point
-    (the Monte Carlo bench). ``backend`` ``batch`` always passes
-    ``--wait-for-capacity``; ``local`` is for a single-unit run only. Raises
-    ``BatchError`` when klt is missing or prints no JSON report -- a failed
-    submit is never papered over with a local grid.
-    """
-    klt = klt or KLT
-    try:
-        proc, transcript = _exec_klt(request_path, out_dir, backend=backend, klt=klt)
-    except FileNotFoundError as exc:
-        raise BatchError(f"{klt!r} not found on PATH; no local fallback") from exc
-    try:
-        report = json.loads(proc.stdout)
-    except ValueError as exc:
-        raise BatchError(_no_json_message(proc)) from exc
-    return report, transcript
-
-
 def corner_values(corner: dict) -> dict[str, float]:
     """Numeric measurement values of one ``klt sim`` report corner entry.
 
     The one numeric decoder: a measurement whose ``value`` is null, a
     boolean or absent is not a value. :func:`corner_coverage` builds on it
-    for the two PVT corner readers, and a caller that grades its own keys
-    -- the Monte Carlo report reader, ``run_mc._samples_from_report`` --
-    calls it directly.
+    for the two PVT corner readers.
     """
     out: dict[str, float] = {}
     for m in corner.get("measurements") or []:
@@ -955,23 +1062,61 @@ def run_grid(
     grid (issues #610, #665). The body writers share the grid's prepared
     options, PDK version and DUT comment and include -- the DUT is read and
     hashed once here, before any point's worker starts (issue #710).
+
+    A point still refused for fleet capacity after its resubmits stops the
+    leg (issue #899): no point is submitted after it, a point in flight is
+    not resubmitted again, and once those submits return this raises
+    :class:`CapacityRefused`, naming each refused point's code and how many
+    points were and were not measured. No result list comes back, so no
+    record can be built from a leg whose points never ran. ``on_result``
+    fires only for the points that were submitted.
     """
     prepared = _preflight(tb, points)
     options = _prepare_options(tb) if points else None
     dut = _prepare_dut(tb) if points else None
     pdk_version = pdk.version if points else None
     jobs = max(1, min(jobs, MAX_IN_FLIGHT))
-    results = _run_grid_points(
-        points,
-        lambda point: run_point(
+    leg = LegCapacity()
+    unsubmitted: set[str] = set()
+
+    def run_one(point: PvtPoint) -> PointResult:
+        if leg.stopped:
+            unsubmitted.add(point.corner_id)
+            return _failed(
+                point, "error", "not submitted: the leg had stopped on a capacity refusal"
+            )
+        return run_point(
             tb, pdk, point, workdir, timeout_s, log_dir, klt,
             stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
             analysis=prepared.analyses[point.rate_mbps], pdk_version=pdk_version, options=options,
-            dut=dut,
-        ),
+            dut=dut, leg=leg,
+        )
+
+    def report_submitted(result: PointResult) -> None:
+        if result.point.corner_id not in unsubmitted:
+            on_result(result)
+
+    results = _run_grid_points(
+        points,
+        run_one,
         jobs=jobs,
-        on_result=on_result,
+        on_result=None if on_result is None else report_submitted,
     )
+    if leg.stopped:
+        measured = sum(r.status == "ok" for r in results)
+        unmeasured = len(points) - measured
+        refused = "; ".join(
+            f"{corner_id} [{code}] after {_resubmit_count(count)}"
+            for corner_id, (code, count) in leg.refused.items()
+        )
+        raise CapacityRefused(
+            f"batch leg stopped on a fleet capacity refusal: {refused} "
+            f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
+            f"for capacity). {measured} of {len(points)} points measured, "
+            f"{unmeasured} not measured ({len(leg.refused)} refused for capacity, "
+            f"{unmeasured - len(leg.refused) - len(unsubmitted)} failed otherwise, "
+            f"{len(unsubmitted)} never submitted)"
+        )
     return assemble(points, results)
 
 

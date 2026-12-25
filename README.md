@@ -11,8 +11,13 @@ ngspice on the analog side and Yosys/OpenROAD on the digital side.
 on both partitions, with T1 item 11 met; its post-layout eye was simulated
 across all five process corners on the earlier, pre-#210 (VDD-less) revision
 and has not been re-run on the current assembly (#222), so
-T1 item 7 (post-layout verification) is graded `no_evidence` on both
-partitions. Item 6 (analog, statistical claims) has partial coverage: the
+T1 item 7 (post-layout verification) is graded `unmet` / `no_evidence` on
+the analog partition (#230). On the digital partition item 7 is graded
+`met` on `flow/tmds_encoder/klt_fv_sdf.json`, the encoder bench run against
+the routed gate-level netlist with SDF back-annotated: the annotation is
+partial and covers one corner (`typ`), and the envelope's full scope is in
+[`signoff/README.md`](signoff/README.md)'s item 7 digital row.
+Item 6 (analog, statistical claims) has partial coverage: the
 five per-corner Monte Carlo reports in
 `sim/cml-driver-mismatch/yield/20261124-101656-6f1607b/` measure swing,
 common mode and the sum of the two output termination currents (row 9) at
@@ -154,7 +159,11 @@ electrically PVT-simulated post-layout on the pre-#210 (VDD-less) revision
 and the real ESD clamp array in circuit — across the full mandated 5-corner
 `mos` process-corner set (18 temperature/supply/rate points per corner,
 90/90 PASS); that record has not been re-run on the current assembly
-(#222), and `signoff/signoff.json` grades T1 item 7 `no_evidence`. The pad-capacitance budget (≤ 2 pF) is met with 95–96 % headroom.
+(#222), and `signoff/signoff.json` grades T1 item 7 `unmet` / `no_evidence`
+on the analog partition (#230). The same record grades item 7 `met` on the
+digital partition, on `flow/tmds_encoder/klt_fv_sdf.json` — a partial SDF
+annotation at one corner (`typ`), with its scope in
+[`signoff/README.md`](signoff/README.md)'s item 7 digital row. The pad-capacitance budget (≤ 2 pF) is met with 95–96 % headroom.
 The 10:1→2:1 serializer/final-mux stage joining the digital and analog
 partitions is now designed too — RTL verified against the encoder's own
 output, and the custom final 2:1 multiplexer captured, sized, and

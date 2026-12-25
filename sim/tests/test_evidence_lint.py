@@ -10,9 +10,9 @@ corner-log presence, Supersedes validation, orphan detection, the
 partial-corner-set-vs-predecessor rule, and the append-only git check). The
 rate-axis-specific checks this repo adds (`_check_operating_point`,
 `parse_corner_id`'s trailing `<rate>` field) are unit-tested separately in
-`test_harness.py`, so `valid_record()` here stays a DC/op-point record (no
-rate token on its corner logs): the inherited behaviour is this file's
-default scope, and the record-level cases that need a rate-bearing log (the
+`test_harness.py` by `OperatingPointCheckTests` and `EvidenceLintCornerIdTests`.
+The `valid_record()` fixture here stays a DC/op-point record (no rate token
+on its corner logs). The record-level cases that need a rate-bearing log (the
 one parse of a log name behind both the grammar check and the rate
 cross-check) pass rate-bearing overrides.
 """

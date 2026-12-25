@@ -2,15 +2,16 @@
 a manifest.
 
 Raw per-corner ngspice logs are bulk run output, not source. A run stages them
-in a git-ignored scratch directory, stores each one through
-``klt artifact put`` (which hashes it, uploads it via the artifact broker and
-emits a manifest entry), and only the manifest
+in a git-ignored scratch directory, stores them all with one
+``klt artifact put`` call (which hashes each log, uploads it via the artifact
+broker and emits a manifest entry per log), and only the manifest
 (``manifests/artifacts/<bench>-<run-id>.manifest.json``) plus the summary
 record are committed. The record lists name, size and sha256 per object so it
 stays hand-checkable without the store.
 
 The writer fails closed: no broker configured, a ``klt`` without ``artifact
-put``, an unreachable broker, or a stage directory git would track is an
+put`` or older than :data:`MIN_KLT_VERSION` (it cannot name a run's logs in
+one call), an unreachable broker, or a stage directory git would track is an
 :class:`EvidenceStoreError`, and there is no option to commit the bytes
 instead. :func:`preflight` runs before the simulation so a misconfigured host
 does not burn a grid; a failure after the grid leaves the staged bytes in
@@ -45,6 +46,17 @@ STAGE_ROOT = Path(__file__).resolve().parents[1] / ".work" / STAGE_DIRNAME
 
 LOG_MEDIA_TYPE = "text/plain"
 
+#: ``klt artifact put`` options that name every log of a run in one call.
+#: :func:`store_run` passes both; neither exists before
+#: :data:`MIN_KLT_VERSION`.
+REQUIRED_PUT_OPTIONS = ("--name-prefix", "--name-root")
+
+#: The first klayout-tools release whose ``artifact put`` has
+#: :data:`REQUIRED_PUT_OPTIONS`. It bounds the ``klt`` that stores a run, not
+#: the older ``klayout-tools==0.10.0`` CI pins for signoff grading: CI never
+#: stores one.
+MIN_KLT_VERSION = "0.10.1"
+
 
 class EvidenceStoreError(RuntimeError):
     """The evidence cannot be stored; nothing was recorded."""
@@ -61,7 +73,11 @@ def stage_dir(bench: str, run_id: str) -> Path:
 
 
 def entry_name(bench: str, run_id: str, filename: str) -> str:
-    """The manifest entry name a staged log is stored under."""
+    """The manifest entry name a staged log is stored under.
+
+    ``klt`` builds the same name from :func:`store_run`'s ``--name-prefix``
+    and the log's path under ``--name-root`` (the stage directory).
+    """
     return f"{evidence_lint.stored_log_prefix(bench, run_id)}{filename}"
 
 
@@ -69,8 +85,9 @@ def preflight(repo_root: Path, klt: str = "klt", env: dict | None = None) -> Non
     """Raise :class:`EvidenceStoreError` unless bytes can be stored at all.
 
     Checks, in order: the broker is configured, ``klt artifact put`` is
-    available, and the configured :data:`STAGE_ROOT` is git-ignored under
-    ``repo_root`` so staged bytes can never be committed.
+    available and lists :data:`REQUIRED_PUT_OPTIONS` in its help, and the
+    configured :data:`STAGE_ROOT` is git-ignored under ``repo_root`` so staged
+    bytes can never be committed.
     """
     env = os.environ if env is None else env
     if not env.get(ENV_BROKER):
@@ -93,6 +110,13 @@ def preflight(repo_root: Path, klt: str = "klt", env: dict | None = None) -> Non
         raise EvidenceStoreError(
             f"{klt!r} does not provide `artifact put` (upgrade klayout-tools)"
         )
+    help_text = probe.stdout + probe.stderr
+    missing = [option for option in REQUIRED_PUT_OPTIONS if option not in help_text]
+    if missing:
+        raise EvidenceStoreError(
+            f"{klt!r} `artifact put` has no {', '.join(missing)}; storing a run "
+            f"needs klayout-tools {MIN_KLT_VERSION} or later"
+        )
     stage_probe = STAGE_ROOT / "probe"
     result = _git(repo_root, "check-ignore", "-q", str(stage_probe))
     if result is None or result.returncode != 0:
@@ -111,10 +135,12 @@ def store_run(
 ) -> dict:
     """Store every ``*.log`` in ``stage_dir``; write and return the manifest.
 
-    Returns ``{"manifest": <repo-relative path>, "entries": [...]}``. The
-    manifest is assembled beside the staged bytes and only moved into
-    ``manifests/artifacts/`` once every object is stored, so a failure part
-    way leaves no partial manifest behind. Refuses to overwrite a manifest.
+    Returns ``{"manifest": <repo-relative path>, "entries": [...]}``. One
+    ``klt artifact put`` stores the whole run and writes the manifest beside
+    the staged bytes; it is only moved into ``manifests/artifacts/`` when it
+    names exactly the staged logs, each under its :func:`entry_name`, so a
+    failure part way leaves no partial manifest behind. Refuses to overwrite
+    a manifest.
     """
     logs = sorted(stage_dir.glob("*.log"))
     if not logs:
@@ -130,35 +156,42 @@ def store_run(
     pending = stage_dir.parent / f"{final.name}.pending"
     pending.unlink(missing_ok=True)
 
-    for log in logs:
-        proc = subprocess.run(
-            [
-                klt, "artifact", "put",
-                "--manifest", str(pending),
-                "--name", entry_name(bench, run_id, log.name),
-                "--media-type", LOG_MEDIA_TYPE,
-                str(log),
-            ],
-            capture_output=True,
-            text=True,
-            cwd=repo_root,
-            check=False,
+    proc = subprocess.run(
+        [
+            klt, "artifact", "put",
+            "--manifest", str(pending),
+            "--name-prefix", evidence_lint.stored_log_prefix(bench, run_id),
+            "--name-root", str(stage_dir),
+            "--media-type", LOG_MEDIA_TYPE,
+            *(str(log) for log in logs),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=repo_root,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise EvidenceStoreError(
+            f"`klt artifact put` failed (exit {proc.returncode}); "
+            f"staged bytes kept in {stage_dir}: "
+            + (proc.stderr.strip() or proc.stdout.strip() or "no output")
         )
-        if proc.returncode != 0:
-            raise EvidenceStoreError(
-                f"`klt artifact put` failed for {log.name} (exit {proc.returncode}); "
-                f"staged bytes kept in {stage_dir}: "
-                + (proc.stderr.strip() or proc.stdout.strip() or "no output")
-            )
 
     try:
         manifest = json.loads(pending.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise EvidenceStoreError(f"`klt artifact put` left no readable manifest: {exc}") from exc
     entries = sorted(manifest.get("entries", []), key=lambda e: e.get("name", ""))
-    if len(entries) != len(logs):
+    names = [entry.get("name", "") for entry in entries]
+    expected = sorted(entry_name(bench, run_id, log.name) for log in logs)
+    if names != expected:
+        # klt chose the names: one entry per staged log is not enough, each
+        # log must be named the way the record and the linter look it up.
+        stray = sorted(set(names) ^ set(expected))
         raise EvidenceStoreError(
             f"manifest has {len(entries)} entries for {len(logs)} staged logs"
+            + (f" and does not name each log as staged (see {stray[0]!r})" if stray else "")
+            + f"; staged bytes kept in {stage_dir}"
         )
     final.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(pending), str(final))

@@ -1236,16 +1236,31 @@ reached its 300 s timeout. Comparing abort times requires a matched nominal
 trapezoidal fleet run with `.GLOBAL vsubs` present.
 The declaration's effect on convergence and eye metrics remains open.
 
-At the nominal point, the committed DUT with `.options method=gear` completed
-all 52 measurements with the ideal rail still present (job
-`klt-sim-07b8b3fa5115`, 66 s). Ringing involving the ideal `vvdd_rail` source
-and `CVDD` under trapezoidal integration remains a hypothesis. The committed
-eye records for this assembly (`sim/cml-driver-eye/records/20260905-*`) use
-the pre-#210 VDD-less DUT and trapezoidal integration. Setting `method=gear`
-in the testbench manifest would stale its cited T1 envelope and change the
-solver for the comparison.
-The convergence remedy and matched post-clamp comparison are tracked in
-[#796](https://github.com/2AMLogic/gf180-tmds-tx/issues/796).
+The job first cited here as a gear pass at the nominal point
+(`klt-sim-07b8b3fa5115`, 66 s, 52 measurements) ran the default trapezoidal
+rule on a DUT with its 40 `diode_pd2nw_06v0` cards removed
+([#900](https://github.com/2AMLogic/gf180-tmds-tx/issues/900) read the job's
+staged inputs). It shows that the abort needs the VDD-side clamps. It does
+not show that gear cures it: seven fleet probes with `method=gear` on the
+intact DUT aborted or timed out.
+
+The cause is in the simulator. ngspice-47's diode model steps the stored
+charge at the sidewall junction's forward-bias boundary (0.25 V at 27 °C for
+`diode_pd2nw_06v0`), and a VDD-side clamp whose pad sits above the ring
+crosses that boundary on every bit. At the eye bench's specified tolerances,
+both the default trapezoidal rule and gear produced timestep aborts at the
+first switching edge on the intact DUT.
+`sim/clamp-diode-charge-step/README.md` has the measurement and the evidence
+chain. The ringing hypothesis about the ideal `vvdd_rail` source is
+withdrawn: with the model defect fixed, the intact DUT completes under the
+trapezoidal rule with the ideal rail and `.GLOBAL vsubs` both present.
+
+The committed eye records for this assembly
+(`sim/cml-driver-eye/records/20260905-*`) use the pre-#210 VDD-less DUT and
+trapezoidal integration. The remedy is an engine fix on the fleet
+(2AMLogic/2am#10063). The post-clamp eye records wait on it and are tracked
+in #900 and
+[#222](https://github.com/2AMLogic/gf180-tmds-tx/issues/222).
 
 Artifacts: `layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json`;
 junction capacitance `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md`
@@ -1604,6 +1619,68 @@ Artifacts: `layout/gds/gf180_tmds_pad_ring_assembly_n222.gds`,
 `layout/drc_reports/gf180_tmds_pad_ring_assembly_n222.{drc.json,drc.txt,extract.json,parasitics.json}`,
 `layout/scripts/pad_cap_totals.py`; junction records and testbench as in
 §10.5b. No new simulation was run for this section.
+
+### 10.5d. Issue #834: the drawn pad graded against 2 pF (2026-12-23)
+
+`sim/pad-cap-budget` measures each output pad's total capacitance in one AC
+circuit and limits it to 2 pF (DR-0013 row 10), where the tables above add
+separate readings by hand. **The geometry is the committed assembly's, 20
+fingers per clamp leg.** It is not an HBM-sized pad, so row 10 stays a
+declared gap in `signoff/analog-spec.json`.
+
+**Envelope**: `sim/pad-cap-budget/envelopes/20261223-085436-b183dbc.json`,
+all 45 points of the `mos` grid, every one passing (fleet job
+`klt-sim-b233a955edd5`, ngspice-47). Each pad is biased twice: at `vdd_val`,
+and at the receiver rail's nominal 3.3 V. All four totals, and every
+junction reading, peak at `ss_125c_2.97v`:
+
+| Pad | Pad voltage | Metal | nd2ps leg | pd2nw leg | Worst total | Headroom to 2 pF |
+|---|---|---|---|---|---|---|
+| `OUTP` | `vdd_val` (2.97 V) | 56.893 fF | 45.030 fF | 64.759 fF | 166.683 fF | 1833.3 fF (91.7 %) |
+| `OUTP` | 3.3 V | 56.893 fF | 44.341 fF | 80.573 fF | **181.807 fF** | 1818.2 fF (90.9 %) |
+| `OUTN` | `vdd_val` (2.97 V) | 35.595 fF | 45.030 fF | 64.759 fF | 145.384 fF | 1854.6 fF (92.7 %) |
+| `OUTN` | 3.3 V | 35.595 fF | 44.341 fF | 80.573 fF | **160.509 fF** | 1839.5 fF (92.0 %) |
+
+The 3.3 V case binds because it puts the pd2nw junction 0.33 V forward at
+the 2.97 V corner (§10.5b, item 2). Read the worst totals from the report's
+`max` field. Its `worst_case` field gives the reading closest to any limit,
+which here is the smallest one, next to the near-zero floor that catches a
+dead probe.
+
+**This replaces §10.5a's totals.** Its 164.337 fF (`OUTP`) and 146.057 fF
+(`OUTN`) used the metal extracted before PR #889 re-signed off the assembly:
+54.548 and 36.268 fF, now 56.893 and 35.595 fF. The junction readings have
+not moved. They match the three records of §10.5b within 5e-7 at all 45
+points, with the 334-finger `padnom` reading scaled by 20/334. That scaled
+value, about 80.6 fF in §10.5b's note ᵇ, is now measured at 80.573 fF.
+
+**Left out: net-to-net coupling.** The metal term is the extraction's
+net-to-ground `capacitance_ff`. Naming the two pads as critical nets makes
+the extractor add their same-layer sidewall coupling to the crossover
+coupling it always reports. Run on a copy of the committed GDS (sha256
+`375d3fe2…`), which reproduces both metal terms exactly:
+
+```
+uvx --from "klayout-tools==0.10.0" klt extract --deck gf180mcu --parasitics \
+    --pdk gf180mcuD --critical-net OUTP --critical-net OUTN --format json \
+    -o out.spice gf180_tmds_pad_ring_assembly.gds
+```
+
+| Pad | Crossover only | With sidewall coupling | Largest partner | Share of 2 pF |
+|---|---|---|---|---|
+| `OUTP` | 3.535 fF | 10.780 fF | `TAIL`, 7.988 fF | 0.54 % |
+| `OUTN` | 0.180 fF | 7.424 fF | `TAIL`, 7.228 fF | 0.37 % |
+
+Counted in full as load to ground, it would raise the worst totals to 192.6
+and 167.9 fF.
+
+**Also not covered.** The driver's drain junctions share the pad net but are
+outside row 10's budget. The receiver rail's ±10 % is `Proposed` in DR-0013
+and is not graded.
+
+When the assembly adopts another pad, `sim/tests/test_pad_cap_budget.py`
+fails until `tb.json` carries the new extraction's metal and clamp sizes and
+the grid is re-run.
 
 ### 10.6. Links (issues #143, #149)
 

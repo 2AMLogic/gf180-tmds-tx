@@ -6,9 +6,7 @@ laid out from the sized schematic `design/tmds_final_mux.sch` /
 
 Shaped like `layout/scripts/gen_cml_driver_core.py` (issue #22): every device
 is drawn by a `klt gen` analog primitive generator invoked as a subprocess,
-and the blocks are placed and wired by `klt gen-compose`. Nothing is drawn by
-hand here except the one merge step "Two routing layers, two compose passes"
-below explains.
+and the blocks are placed and wired by one `klt gen-compose` call.
 
 Device mapping (`design/netlist/tmds_final_mux.spice`). Every `nfet_03v3` in
 this cell has the same 2 um/finger unit cell `design/cml-driver-sizing.md`
@@ -59,8 +57,8 @@ end-contact quirk (klayout-tools#1551) reproduces only at a body length on an
 exact half-nanometre grid tie — none of this cell's three lengths is, and all
 three generated resistor cells are `klt drc` clean standalone.
 
-Two routing layers, two compose passes
---------------------------------------
+Two routing layers
+------------------
 **This cell cannot be routed on one metal layer, and that is a property of the
 netlist, not of the floorplan.** Take the nets as vertices and each device as
 an edge between the nets it joins: `OUTP`/`OUTN`/`TAIL` on one side and
@@ -70,37 +68,10 @@ the path `TAIL`-`IBIAS`-`VDD`-`TOP`. That is a K3,3 subdivision, so by
 Kuratowski the net graph is non-planar and no single-layer placement of these
 twelve blocks can avoid a crossing.
 
-`klt gen-compose` resolves exactly one `routing.layer_role` for a whole
-composition (`routing.cross_block_layer_role` is a per-leg fallback for
-same-block self-nets only), so one call cannot draw this cell. This generator
-therefore runs `klt gen-compose` twice over the *same* twelve blocks at the
-*same* explicit origins:
-
-  pass 1  `layer_role="metal"`   (Metal1) -- VDD, TOP, OUTP, OUTN, SA, SB,
-                                 TAIL, VSS, plus the six gate `pins[]` labels.
-                                 These eight nets are planar once IBIAS is
-                                 removed, and the floorplan below realises
-                                 that embedding.
-  pass 2  `layer_role="metal2"`  (Metal2, via-dropping to each pin's own
-                                 Metal1 pad through Via1) -- IBIAS alone,
-                                 which is exactly the edge whose removal makes
-                                 the rest planar.
-
-and then copies pass 2's *top-cell own shapes* (its Metal2 backbone, Via1
-drops, Metal1 landing pads and net label -- the placed blocks are sub-cell
-instances and are deliberately not copied) into pass 1's output. Each pass
-keeps every one of `klt gen-compose`'s routability checks for its own nets;
-what no pass checks is a pass-1 route against a pass-2 route, which is the
-whole point: they are on different layers and cannot short. `klt drc` and
-`klt lvs` remain the authority on both.
-
-Filed generically per this repo's CLAUDE.md friction protocol as
-[klayout-tools#1655](https://github.com/2AMLogic/klayout-tools/issues/1655)
-(no per-net/per-leg routing layer, so a non-planar netlist needs N calls plus
-a caller-side merge) and
-[klayout-tools#1656](https://github.com/2AMLogic/klayout-tools/issues/1656)
-(the obstacle-overlap check is layer-agnostic: a `metal2` backbone is rejected
-for crossing a block that draws no metal2 and cannot short to it).
+Eight nets use the Metal1 routing default. The connectivity entries for
+`IBIAS` and the negative control's `OUTP`-to-`VSS` jumper each specify
+`layer_role="metal2"` and a 0.4 um width. Via1 connects those routes to
+the Metal1 pin pads.
 
 Floorplan (the planar embedding, bottom to top)
 -----------------------------------------------
@@ -139,10 +110,8 @@ pair" section requires):
   terminal, i.e. `OUTP` bridged to `VSS` (a `net.merged` defect). Must FAIL
   `klt lvs` against the same reference netlist the intact cell passes.
 
-Requires `klt` (klayout-tools) on `$PATH`, a resolvable gf180mcu PDK install
-(`klt pdk find --pdk gf180mcuD`), and -- for the one merge step above -- the
-`klayout` Python module, imported lazily so `layout/tests/` can import this
-module with neither (the same convention `gen_pad_ring_assembly.py` follows).
+Requires `klt` (klayout-tools) on `$PATH` or supplied via `--klt`, and a
+resolvable gf180mcu PDK install (`klt pdk find --pdk gf180mcuD`).
 `DEFAULT_PDK` is `gf180mcuD` per DR-0010 (`spec/decisions/0010-pdk-variant.md`,
 issue #9, as amended by issue #127).
 """
@@ -248,7 +217,7 @@ X_TOP_RC = 100.0  # TOP's descent onto RC's west terminal
 Y_TAIL = 54.0  # TAIL's trunk, in the MT/MCN gap
 Y_TOP = 113.0  # TOP's trunk, in the row C/row D gap
 
-# Metal2 (pass 2) columns and tracks.
+# Metal2 columns and tracks.
 X_IBIAS_E = 250.0  # east of every block
 X_IBIAS_W = -20.0  # west of every block and every Metal1 route
 X_IBIAS_MB = 18.0  # east of MB, west of nothing
@@ -258,11 +227,6 @@ X_SHORT = -25.0  # _shorted twin's Metal2 OUTP->VSS jumper
 
 ROUTE_WIDTH_UM = 0.3  # clears gf180mcu metal1.width.1 (0.23 um) with margin
 ROUTE_WIDTH_M2_UM = 0.4  # clears metal2.width.1 with margin
-
-# Layers copied out of pass 2's top cell (see `_merge_top_shapes`): everything
-# it drew. Restricting by layer would silently drop a layer a future klt build
-# adds to a via-drop ladder, so the copy is unconditional and the *cell* (own
-# shapes only, no instances) is what bounds it.
 
 
 def _run(cmd: list[str], ok: tuple[int, ...] = (0,)) -> dict[str, Any]:
@@ -508,6 +472,8 @@ def metal2_connectivity(
     nets: list[dict[str, Any]] = [
         {
             "net": "IBIAS",
+            "layer_role": "metal2",
+            "width_um": ROUTE_WIDTH_M2_UM,
             "pins": [
                 _pin("rref", "R0_B"),
                 _pin("mt", "U0_G"),
@@ -548,6 +514,8 @@ def metal2_connectivity(
         nets.append(
             {
                 "net": "VSS",
+                "layer_role": "metal2",
+                "width_um": ROUTE_WIDTH_M2_UM,
                 "pins": [_pin("mb", "U0_S"), _pin("rlp", "R0_A")],
                 "waypoints_um": [[X_SHORT, mb_s[1]], [X_SHORT, rlp_a[1]]],
             }
@@ -572,9 +540,6 @@ def _compose_request(
     pdk: str,
     origins: dict[str, dict[str, float]],
     connectivity: list[dict[str, Any]],
-    pins: list[dict[str, str]],
-    layer_role: str,
-    width_um: float,
     cell_name: str,
     output: Path,
 ) -> dict[str, Any]:
@@ -595,8 +560,8 @@ def _compose_request(
             "origins_um": origins,
         },
         "connectivity": connectivity,
-        "pins": pins,
-        "routing": {"layer_role": layer_role, "width_um": width_um},
+        "pins": gate_pins(),
+        "routing": {"layer_role": "metal", "width_um": ROUTE_WIDTH_UM},
         "options": {"cell_name": cell_name, "output": str(output)},
     }
 
@@ -615,37 +580,6 @@ def _compose(klt: str, work: Path, request: dict[str, Any], name: str) -> dict[s
     return result
 
 
-def _merge_top_shapes(base_gds: Path, base_cell: str, overlay_gds: Path, overlay_cell: str) -> int:
-    """Copy the overlay composition's *own* top-cell shapes (its Metal2/Via1
-    routing, landing pads and net labels) into the base composition's top cell,
-    in place. Sub-cell instances are deliberately not copied: both passes
-    placed the identical blocks at identical origins, so the base already
-    carries every device exactly once."""
-    import klayout.db as kdb  # lazy: layout/tests/ must import this module without KLayout
-
-    base = kdb.Layout()
-    base.read(str(base_gds))
-    overlay = kdb.Layout()
-    overlay.read(str(overlay_gds))
-    if abs(base.dbu - overlay.dbu) > 1e-12:
-        raise RuntimeError(f"dbu mismatch: base {base.dbu} vs overlay {overlay.dbu}")
-    bt = base.cell(base_cell)
-    ot = overlay.cell(overlay_cell)
-    if bt is None or ot is None:
-        raise RuntimeError(f"missing top cell ({base_cell!r} / {overlay_cell!r})")
-    copied = 0
-    for li in overlay.layer_indexes():
-        info = overlay.get_info(li)
-        target = base.layer(info)
-        for shape in ot.shapes(li).each():
-            bt.shapes(target).insert(shape)
-            copied += 1
-    if copied == 0:
-        raise RuntimeError("overlay pass drew nothing -- refusing to write an unrouted cell")
-    base.write(str(base_gds))
-    return copied
-
-
 def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
     cell_name = "tmds_final_mux_shorted" if shorted else "tmds_final_mux"
     with tempfile.TemporaryDirectory(prefix="gen_tmds_final_mux_") as tmp:
@@ -653,35 +587,9 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
         reports = generate_blocks(klt, pdk, work)
         origins = _origins(reports)
 
-        m1 = _compose_request(
-            pdk,
-            origins,
-            metal1_connectivity(reports, origins),
-            gate_pins(),
-            "metal",
-            ROUTE_WIDTH_UM,
-            cell_name,
-            output,
-        )
-        pass1 = _compose(klt, work, m1, "metal1")
-
-        overlay_gds = work / "metal2.gds"
-        m2 = _compose_request(
-            pdk,
-            origins,
-            metal2_connectivity(reports, origins, shorted),
-            [],
-            "metal2",
-            ROUTE_WIDTH_M2_UM,
-            f"{cell_name}_m2",
-            overlay_gds,
-        )
-        pass2 = _compose(klt, work, m2, "metal2")
-
-        copied = _merge_top_shapes(output, cell_name, overlay_gds, f"{cell_name}_m2")
-        pass1["merged_overlay_shapes"] = copied
-        pass1["overlay_nets"] = [n["net"] for n in pass2.get("nets", [])]
-        return pass1
+        nets = metal1_connectivity(reports, origins) + metal2_connectivity(reports, origins, shorted)
+        request = _compose_request(pdk, origins, nets, cell_name, output)
+        return _compose(klt, work, request, cell_name)
 
 
 def main() -> None:
@@ -702,9 +610,7 @@ def main() -> None:
     print(
         f"wrote {result['gds_path']}: cell {result['cell_name']!r}, "
         f"bbox {result['bbox_um']}, {len(result['blocks'])} blocks, "
-        f"{len(result['nets'])} Metal1 nets routed, "
-        f"{len(result['overlay_nets'])} Metal2 net(s) merged "
-        f"({result['merged_overlay_shapes']} shapes)"
+        f"{len(result['nets'])} nets routed"
     )
 
 

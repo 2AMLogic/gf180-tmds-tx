@@ -1,0 +1,83 @@
+{
+  "name": "pad-cap-budget",
+  "description": "Issue #834: total small-signal AC capacitance of each output pad of the committed gf180_tmds_pad_ring_assembly (20 fingers per ESD clamp leg) over the full PVT matrix, graded against 2 pF. cap_<pad>_<bias>_total is the pad node's total; _nd2ps and _pd2nw are the VSS-side and VDD-side clamp legs' own readings in the same circuit. padopv puts the pad at vdd_val; padnom puts it at the receiver rail's nominal 3.3 V while the block's supply runs its own axis. The metal term and each leg's area and perimeter are params copied from layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json and checked against it by sim/tests/test_pad_cap_budget.py. Not in the total: the driver's drain junctions (outside row 10's budget) and net-to-net coupling (design/esd-capacitance-budget.md section 10.5d).",
+  "claim": "spec/decisions/0013-operating-conditions.md row 10 -- <= 2 pF per data/clock pad, ESD diodes plus pad parasitic (DR-0011) -- for the pad as drawn in the signed-off assembly. It is not a claim about an HBM-sized pad (issue #859), so row 10 stays a declared gap.",
+  "netlist": "pad_cap_budget.spice",
+  "dut": "sim/pad-cap-budget/testbench/pad_cap_dut.spice",
+  "corners": [
+    "mos"
+  ],
+  "analyses": [
+    "ac lin 1 100meg 100meg"
+  ],
+  "params": {
+    "avcc_nom": 3.3,
+    "cmetal_outp": 5.6892834e-14,
+    "cmetal_outn": 3.5594563e-14,
+    "area_outp_nd2ps": 4e-11,
+    "pj_outp_nd2ps": 0.00012,
+    "area_outp_pd2nw": 4e-11,
+    "pj_outp_pd2nw": 0.00012,
+    "area_outn_nd2ps": 4e-11,
+    "pj_outn_nd2ps": 0.00012,
+    "area_outn_pd2nw": 4e-11,
+    "pj_outn_pd2nw": 0.00012
+  },
+  "measure": {
+    "cap_outp_padopv_total": "abs(imag(i(vpad_outp_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_outp_padopv_nd2ps": "abs(imag(i(vnd2ps_outp_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_outp_padopv_pd2nw": "abs(imag(i(vpd2nw_outp_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_outp_padnom_total": "abs(imag(i(vpad_outp_padnom)))/(2*3.14159265358979*100meg)",
+    "cap_outp_padnom_nd2ps": "abs(imag(i(vnd2ps_outp_padnom)))/(2*3.14159265358979*100meg)",
+    "cap_outp_padnom_pd2nw": "abs(imag(i(vpd2nw_outp_padnom)))/(2*3.14159265358979*100meg)",
+    "cap_outn_padopv_total": "abs(imag(i(vpad_outn_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_outn_padopv_nd2ps": "abs(imag(i(vnd2ps_outn_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_outn_padopv_pd2nw": "abs(imag(i(vpd2nw_outn_padopv)))/(2*3.14159265358979*100meg)",
+    "cap_outn_padnom_total": "abs(imag(i(vpad_outn_padnom)))/(2*3.14159265358979*100meg)",
+    "cap_outn_padnom_nd2ps": "abs(imag(i(vnd2ps_outn_padnom)))/(2*3.14159265358979*100meg)",
+    "cap_outn_padnom_pd2nw": "abs(imag(i(vpd2nw_outn_padnom)))/(2*3.14159265358979*100meg)"
+  },
+  "checks": {
+    "cap_outp_padopv_total": {
+      "min": 5e-324,
+      "max": 2e-12,
+      "description": "Every total is limited to DR-0013 row 10's 2 pF per data/clock pad. Every reading uses the smallest positive binary64 value as its inclusive minimum to catch zero current from an open branch, as sim/esd-diode-clamp-cv does."
+    },
+    "cap_outp_padopv_nd2ps": {
+      "min": 5e-324
+    },
+    "cap_outp_padopv_pd2nw": {
+      "min": 5e-324
+    },
+    "cap_outp_padnom_total": {
+      "min": 5e-324,
+      "max": 2e-12
+    },
+    "cap_outp_padnom_nd2ps": {
+      "min": 5e-324
+    },
+    "cap_outp_padnom_pd2nw": {
+      "min": 5e-324
+    },
+    "cap_outn_padopv_total": {
+      "min": 5e-324,
+      "max": 2e-12
+    },
+    "cap_outn_padopv_nd2ps": {
+      "min": 5e-324
+    },
+    "cap_outn_padopv_pd2nw": {
+      "min": 5e-324
+    },
+    "cap_outn_padnom_total": {
+      "min": 5e-324,
+      "max": 2e-12
+    },
+    "cap_outn_padnom_nd2ps": {
+      "min": 5e-324
+    },
+    "cap_outn_padnom_pd2nw": {
+      "min": 5e-324
+    }
+  }
+}
