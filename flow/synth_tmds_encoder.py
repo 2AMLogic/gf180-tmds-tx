@@ -265,63 +265,12 @@ def build_constr_file() -> str:
     return f"set_driving_cell {DRIVING_CELL}\nset_load {CONSTR_LOAD_FF}\n"
 
 
-def build_abc_script() -> str:
-    """ABC mapping script for the timing-driven `-constr` case, replicating
-    Yosys's own default "-liberty/-genlib with -constr" recipe (`help abc`)
-    verbatim -- **except** dropping the `retime -o -D <ps>` step that `-D`
-    would otherwise splice into `dretime` (`dretime` -> `dretime; retime -o
-    -D <ps>`).
-
-    That splice is *not* used here because it was found, directly, to
-    corrupt this design: passing `-D {ABC_TARGET_PS}` (no custom
-    `-script`) produced a netlist whose `tmds` primary output had **no
-    driver at all** (`Warning: Wire tmds_encoder.\\tmds [N] is used but has
-    no driver`, all 10 bits, reproduced deterministically) -- ABC's `retime`
-    pass evidently mishandles this design's single-output-register topology
-    under a delay target it cannot satisfy by retiming alone. `dretime`
-    alone (the un-spliced, always-present step, used by every previous
-    synthesis record including #82's pre-#100 area-only one) does not
-    exhibit this -- confirmed by omitting only the spliced `retime -o -D`
-    step and re-running: the "no driver" warning disappears and
-    `write_verilog`'s netlist drives every output bit (see
-    `assert_fully_mapped` / `cell_counts`, which would otherwise not find
-    272 consistently-connected cell instances). `&nf -D <ps>` (the actual
-    delay-driven *technology mapping* step, distinct from `retime`) is kept
-    -- that is what does the real work of picking higher-drive-strength
-    cells to hit the delay target, and it is not implicated in the
-    corruption.
-    """
-    d = f"-D {ABC_TARGET_PS}"
-    return f"""\
-strash
-&get -n
-&fraig -x
-&put
-scorr
-dc2
-dretime
-strash
-&get -n
-&dch -f
-&nf {d}
-&put
-buffer
-upsize {d}
-dnsize {d}
-stime -p
-"""
-
-
-def build_yosys_script(
-    timing_liberty: Path, nominal_liberty: Path, constr_path: Path, abc_script_path: Path
-) -> str:
+def build_yosys_script(timing_liberty: Path, nominal_liberty: Path, constr_path: Path) -> str:
     """Generic ASIC mapping recipe: proc/opt/fsm/memory/techmap, then
     dfflibmap+abc against the *worst-setup-corner* liberty file
     (`timing_liberty`), with an explicit ABC delay target and I/O boundary
-    constraint (`-constr`), via the custom `-script` `build_abc_script`
-    writes (see that function's docstring for why a custom script, not bare
-    `-D`, is used) -- see this module's docstring "Timing-driven mapping"
-    section for why the worst corner, not the nominal one DR-0003 names,
+    constraint (`-constr`), using Yosys's default ABC recipe for that case
+    -- see this module's docstring "Timing-driven mapping" section for why the worst corner, not the nominal one DR-0003 names,
     drives the mapping itself. `nominal_liberty` (tt_025C_3v30) is used only
     for the post-mapping `stat` area/cell report, for provenance continuity
     with prior records.
@@ -338,7 +287,7 @@ opt
 techmap
 opt
 dfflibmap -liberty {timing_liberty}
-abc -liberty {timing_liberty} -constr {constr_path} -script {abc_script_path}
+abc -liberty {timing_liberty} -constr {constr_path} -D {ABC_TARGET_PS}
 opt_clean -purge
 clean
 setundef -zero
@@ -510,15 +459,10 @@ def render_record(
     boundary than STA later checks against.
 - **Synthesis constraints**: technology mapping plus the timing-driven target above.
   Recipe: `proc; opt; fsm; opt; memory; opt; techmap; opt; dfflibmap -liberty <timing
-  lib>; abc -liberty <timing lib> -constr <constr file> -script <abc script>;
-  opt_clean -purge; clean`. The `-script` is a custom recipe (`build_abc_script` in
-  `flow/synth_tmds_encoder.py`) that replicates Yosys's own default `-D`-driven
-  `-constr` script **except** it omits the `retime -o -D <ps>` splice that bare
-  `-D` would otherwise insert -- that splice was found, directly, to corrupt this
-  design (`tmds` primary output left with no driver at all); see that function's
-  docstring for the full finding. Exact scripts:
-  `flow/tmds_encoder/reports/{rid}.synth.ys` (Yosys),
-  `flow/tmds_encoder/reports/{rid}.synth.abc` (ABC), and the `-constr` file above.
+  lib>; abc -liberty <timing lib> -constr <constr file> -D {ABC_TARGET_PS};
+  opt_clean -purge; clean`. ABC runs Yosys's default recipe for that command line.
+  Exact scripts: `flow/tmds_encoder/reports/{rid}.synth.ys` (Yosys) and the `-constr`
+  file above; the full log below echoes the ABC commands that ran.
 - **Result**: PASS -- {total_cells} cell instances ({seq_cells} sequential, {comb_cells}
   combinational), 0 unmapped cells (every instance is a `{CELL_PREFIX}*` standard
   cell; checked both by the synthesis script's own
@@ -538,7 +482,6 @@ def render_record(
   - RTL source: `rtl/tmds_encoder.v`
   - Netlist: `flow/tmds_encoder/netlist/tmds_encoder.synth.v`
   - Yosys script: `flow/tmds_encoder/reports/{rid}.synth.ys`
-  - ABC script: `flow/tmds_encoder/reports/{rid}.synth.abc`
   - ABC `-constr` file: `flow/tmds_encoder/reports/{rid}.synth.constr`
   - Full log: `flow/tmds_encoder/reports/{rid}.synth.log`
 - **Timestamp / author**: {when.strftime("%Y-%m-%d %H:%M:%S UTC")}, `flow/synth_tmds_encoder.py` (agent-run)
@@ -583,10 +526,8 @@ def main() -> int:
     log_path = REPORTS_DIR / f"{rid}.synth.log"
     constr_path = REPORTS_DIR / f"{rid}.synth.constr"
     constr_path.write_text(build_constr_file())
-    abc_script_path = REPORTS_DIR / f"{rid}.synth.abc"
-    abc_script_path.write_text(build_abc_script())
 
-    script = build_yosys_script(timing_liberty, liberty, constr_path, abc_script_path)
+    script = build_yosys_script(timing_liberty, liberty, constr_path)
     ys_path.write_text(script)
 
     print(
