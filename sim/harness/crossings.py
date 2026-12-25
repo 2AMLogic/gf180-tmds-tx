@@ -35,6 +35,10 @@ For every signal tag ``X`` the block expands to:
     ``slots``, in UI (at least 1e9 when there are fewer than two). A signal
     with ``xn_X`` above ``slots`` has crossings this figure did not see.
 
+``xoff_X`` and ``xdisp_X`` are meaningful only when ``xn_X`` is at least 2.
+With no crossing in the window ``xt1_X`` is the missing-slot value and both
+figures are numbers without a meaning; read ``xn_X`` first.
+
 An extra crossing is assigned to the nearest bit boundary, not to the nearest
 *ideal* transition as ``diagnose.py`` assigns it.
 """
