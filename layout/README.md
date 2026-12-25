@@ -1496,11 +1496,11 @@ klt extract --deck gf180mcu layout/gds/tmds_encoder.gds --top tmds_encoder \
 python3 flow/gen_pnr_netlist.py
 
 python3 layout/scripts/gen_tmds_encoder_ref.py \
-  --netlist flow/tmds_encoder/netlist/tmds_encoder.pnr.v --from-pnr \
+  --netlist flow/tmds_encoder/netlist/tmds_encoder.pnr.v \
   --subckt-headers-from layout/gds/tmds_encoder.lvs_extracted.spice \
   -o layout/lvs/tmds_encoder.ref.spice
 python3 layout/scripts/gen_tmds_encoder_ref.py \
-  --netlist flow/tmds_encoder/netlist/tmds_encoder.pnr.v --from-pnr --negative-control \
+  --netlist flow/tmds_encoder/netlist/tmds_encoder.pnr.v --negative-control \
   --subckt-headers-from layout/gds/tmds_encoder.lvs_extracted.spice \
   -o layout/lvs/tmds_encoder_negctl.ref.spice
 
@@ -1614,7 +1614,7 @@ The fix is to compare against the netlist the layout was actually built
 from. `flow/gen_pnr_netlist.py` reads the committed routed DEF — the same
 DEF `layout/gds/tmds_encoder.gds` was streamed from — and writes
 `tmds_encoder.pnr.v`, the post-P&R gate-level netlist, which does contain
-all 1339 instances. `gen_tmds_encoder_ref.py --from-pnr` then derives the
+all 1339 instances. `gen_tmds_encoder_ref.py` then derives the
 reference from that. No layout, no netlist, and no P&R setting changed;
 only which netlist the layout is graded against.
 
@@ -1940,7 +1940,7 @@ correct" without that field).
 
 **The reference side: the committed post-P&R netlist, unfiltered.** The
 compare's reference is `flow/tmds_encoder/netlist/tmds_encoder.pnr.v`
-itself — the same netlist `gen_tmds_encoder_ref.py --from-pnr` derives the
+itself — the same netlist `gen_tmds_encoder_ref.py` derives the
 SPICE reference from — read directly as `reference.form:
 "gate-level-verilog"`. It carries all 1339 instances, the 970 P&R-inserted
 power-only ones included (72 `endcap`, 19 `filltie`, 879 `fill_*`), each as

@@ -1071,9 +1071,9 @@ generated expressions on synthetic ngspice vectors: the alternating case
 reads 0.30 V peak and 0.10 V shared and fails, a constant 0.20 V opening
 passes, and a window that wins only at the last six bins is found. The
 `klt pex` requests for the #230 assembly comparison
-(`sim/pex/requests/cml-driver-eye-mask_{270mbps,742.5mbps}.json`) are
-regenerated from the same bench, so that comparison grades the corrected
-measure when it runs; it has not been run.
+(`cml-driver-eye-mask_{270mbps,742.5mbps}.json`, not committed since #979) are
+generated from the same bench by `python3 sim/pex/gen_requests.py`, so that
+comparison grades the corrected measure when it runs; it has not been run.
 
 | Sub-claim | Verdict | Evidence | Notes |
 |---|---|---|---|
