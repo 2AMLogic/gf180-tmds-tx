@@ -31,14 +31,14 @@
         "role": "hygiene",
         "path": "README.md",
         "passed": true,
-        "content_hash": "sha256:7f6126d587ab936f5853fea95a9804b9efb652da146b2ed0822752873d9d1e37"
+        "content_hash": "sha256:54ccec346b627af99945085bc179f5483b0c87de9499fa5a9090c2e541d07e64"
       },
       {
         "check": "present",
         "role": "hygiene",
         "path": "spec/tmds-tx.md",
         "passed": true,
-        "content_hash": "sha256:5cb7c67ba04c2d8ac66b4e5e3de6f88bbed8e69d99e2dae2726fe8b1c064cd06"
+        "content_hash": "sha256:081214823641e7feaab9c4d5116b6530793a53925c3a496eaa281483e77fe2c8"
       },
       {
         "check": "command",
