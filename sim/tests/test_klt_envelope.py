@@ -60,6 +60,7 @@ ALL_BENCHES = BENCHES + (
     "esd-clamp-cv",
     "esd-diode-clamp-cv",
     "pad-clamp-sink-powered",
+    "pad-cap-budget",
     "smoke-cml-pair",
 )
 
@@ -227,6 +228,34 @@ class TagAndLimitTests(unittest.TestCase):
             klt.tag_measurements(entries, tb, {"vpp_c0": "1"})  # no limits: grades nothing
         with self.assertRaises(klt.EnvelopeError):
             klt.tag_measurements(entries, tb, {"no_such_measure": "1"})
+
+
+class DutySweepTests(unittest.TestCase):
+    def test_each_duty_has_every_supply_at_270_mbps(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        corners = _request_corners(tb)
+        params = corners["params"]
+        expected = itertools.product((2.97, 3.3, 3.63), (270,), (50, 45, 55, 44.375))
+        self.assertEqual(list(zip(params["vdd_val"], params["rate_val"], params["duty_pct"])),
+                         list(expected))
+        self.assertEqual(len(corners["process"]) * len(corners["temperature_c"])
+                         * len(params["duty_pct"]), 180)
+
+    def test_duplicate_duty_cannot_stand_in_for_a_missing_one(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        tb = replace(tb, corners=("tt",), temperatures_c=(27,), supply_tolerance=0)
+        report = _synthetic_report(tb)
+        entries = []
+        for duty in tb.envelope_sweeps["duty_pct"]:
+            corner = report["corners"][0].copy()
+            corner["params"] = dict(corner["params"], duty_pct=duty)
+            entries.append(corner)
+        report["corners"] = entries
+        self.assertEqual(klt.grid_problems([(None, report)], tb), [])
+        entries[-1]["params"]["duty_pct"] = 45
+        errors = klt.grid_problems([(None, report)], tb)
+        self.assertTrue(any("duty_pct=45:" in e and "2 report entries" in e for e in errors))
+        self.assertTrue(any("duty_pct=44.375:" in e and "0 report entries" in e for e in errors))
 
 
 class TranslationFormTests(unittest.TestCase):
@@ -633,6 +662,37 @@ class BodyTests(unittest.TestCase):
         slow = klt.compose_body(_TB_BY_NAME["cml-driver-eye-mask"], (SIM_DIR / "cml-driver-eye-mask" / "envelopes").resolve(), 270.0, slice_rate=True)
         self.assertIn(".param rate_val=270.0", slow)
         self.assertNotIn("TRANSIENT_WINDOWS override", slow)
+
+    def test_a_flag_free_body_names_no_method_and_the_flag_names_it_once(self):
+        """Issue #796: the envelope body takes ``--solver-method`` through the
+        same ``_prepare_options`` as the local deck and the batch body, while
+        the request document -- what a signoff citation pins -- is untouched:
+        the method rides in the body alone."""
+        for slug in BENCHES:
+            tb = _TB_BY_NAME[slug]
+            directory = (SIM_DIR / slug / "envelopes").resolve()
+            args = (742.5,) if tb.analyses_by_rate else ()
+
+            def body_of(bench):
+                return klt.compose_body(bench, directory, *args, slice_rate=bool(args))
+
+            plain = body_of(tb)
+            self.assertNotIn(".options method=", plain, slug)
+            geared = replace(tb, solver_method="gear")
+            body = body_of(geared)
+            self.assertEqual(
+                [ln for ln in body.splitlines() if ln.startswith(".options method=")],
+                [".options method=gear"],
+                slug,
+            )
+            # The one line is the whole difference, body and request alike.
+            self.assertEqual(body.replace(".options method=gear\n", ""), plain, slug)
+            request_kw = {"slice_rate": bool(args), "rate": args[0] if args else None}
+            self.assertEqual(
+                klt.build_request(geared, "b.spice", **request_kw),
+                klt.build_request(tb, "b.spice", **request_kw),
+                slug,
+            )
 
 
 class SharedGridTests(unittest.TestCase):

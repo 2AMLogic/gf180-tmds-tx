@@ -46,7 +46,6 @@ from sim.harness import pdk as pdk_mod  # noqa: E402
 #: straight to the lookup, its environment exit code and what its message
 #: puts before the resolver's own text.
 DRIVERS = (
-    ("gate_level_sim_tmds_encoder", (), 3, ""),
     ("gen_pnr_netlist", (), 1, "ERROR: "),
     ("klt_fv_tmds_encoder", ("--only", "sdf"), 3, ""),
     ("pnr_tmds_encoder", (), 3, ""),

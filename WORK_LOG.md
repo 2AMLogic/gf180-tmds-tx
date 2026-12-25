@@ -13,8 +13,144 @@ selected.
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #951**: docs: state T1 item 7 per partition in README and re-attest item 10
+- **PR #856**: docs(spec): propose DR-0021, a per-corner mismatch yield target
+- **Issue #860** (closed): Retire the single-use Spot campaign runner now that the batch backend records full grids
+- **Issue #912** (closed): Remove the sim harness --solver-method flag: no bench, record or run uses it
+- **Issue #608** (closed): Build klt transcripts only when writing PVT logs
+- **Issue #989** (closed): Retire the diode-clamp draft pad cell: pad_v2 now proves the same extraction, and nothing runs the draft
+- **Issue #943** (closed): docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met`
+- **Issue #831** (closed): Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
+
+### 2026-12-24
+
+- **Issue #890** (closed): spec: DR-0023 leaves the DVI absolute low level without a row and `spec/tmds-tx.md` §2 out of the adoption list
+- **PR #868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6
+- **Issue #843** (closed): Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
+- **PR #992**: chore(loom): resync installed Loom to v0.20.176
+- **PR #988**: chore: install ngspice in the harness job so gated suites run
+- **Issue #985** (closed): CI skips the ngspice-gated harness tests, so the row 6 measure regression test never runs
+- **PR #984**: feat(spec): add the power-sequencing contract and its PVT evidence
+- **Issue #893** (closed): Resolve powered-sink standby when the transmitter rail is grounded
+- **PR #983**: fix: grade the row 6 eye mask by the opening shared across its width
+- **Issue #841** (closed): Grade the row 6 eye mask using the voltage opening shared across its full width
+
+### 2026-12-23
+
+- **PR #907**: feat(signoff): freshness-check the schematic DUT fragments
+- **PR #978**: docs: explain each T1 grade once in signoff/README.md
+- **PR #975**: fix(signoff): list the duty-eye bench in the item 9 inventory
+- **PR #973**: docs: point roadmap row 10 at the HBM-sized pad and refresh holds
+- **PR #972**: test: drop the bench count from the Spot default-grid check
+- **PR #966**: feat: grade each output pad's total capacitance against 2 pF
+- **Issue #977** (closed): Explain each T1 grade once in signoff/README.md: the repeated explanations needed two fix PRs, and three are wrong today
+- **Issue #969** (closed): T1 item 9 (analog) attests 49/49 over an inventory missing sim/cml-driver-duty-eye's two testbench files
+- **Issue #970** (closed): docs: docs/ROADMAP.md still says row 10 waits on #222 and #834; #834 is closed and #859 owns the gap
+- **Issue #971** (closed): Remove the bench count from the Spot default-grid test: adding a bench fails it even when its grids agree
+- **Issue #834** (closed): Grade the post-clamp assembly’s combined pad capacitance against the 2 pF limit
+- **PR #963**: feat(sim): record the ss and sf extracted legs on both benches
+
+### 2026-12-22
+
+- **PR #962**: feat(sim): pair the extracted final mux with its schematic at ss, 125 C on both benches
+- **PR #958**: docs: fix signoff guide's item-7 pex row and init-warning attribution
+- **PR #954**: fix: make the P&R driver's --skip-gds imply --no-record
+- **Issue #956** (closed): docs: signoff/README.md's item-7 analog row denies the committed extract-only klt pex report, and pins the init-unverified warning to the 0.9.0 runner
+- **Issue #946** (closed): A P&R run with --skip-gds still mints a record that claims a merged GDS and links a merge log that was never written
+- **PR #953**: docs: scope signoff guide's item 7 gap to the analog partition and correct item-5/6 producer versions
+- **PR #947**: fix: resume a reclaimed Spot point once before recording the batch leg
+- **Issue #949** (closed): docs: signoff/README.md still says T1 item 7 reads `no_evidence` on the digital partition
+- **Issue #955** (closed): Per-point batch leg drops --resume when a resumed submit is refused for capacity
+- **Issue #942** (closed): Resubmit a batch point whose Spot instance was reclaimed instead of writing an error record
+- **PR #948**: docs: reduce P&R driver help to a command reference and correct three stale statements
+- **PR #940**: chore: add characterization envelope freshness step to lint.sh
+- **PR #937**: chore: remove stale transistor-level tmds_encoder netlist
+- **Issue #939** (closed): Condense the P&R driver help to a command reference: its rationale is stated up to three times and three statements are stale
+- **Issue #936** (closed): Run the characterization envelope freshness check in lint.sh, not only in CI
+- **Issue #935** (closed): Remove layout/gds/tmds_encoder.spice: it is a netlist of the August encoder layout, and nothing reads it
+- **PR #933**: test: remove unread klt report fixtures left by run_mc.py retirement
+- **PR #926**: feat(sim): record the resistor-corner post-layout pairs of the output-stage benches
+- **PR #934**: refactor: route both final mux layers in one gen-compose call
+- **PR #929**: fix(flow): describe the routed-netlist SDF run in STA records and guides
+- **PR #925**: refactor: split harness tests by module under test
+- **Issue #932** (closed): Remove the two klt report fixtures under sim/tests/fixtures: their only reader was deleted with run_mc.py
+- **Issue #931** (closed): Remove the two-pass gen-compose merge from gen_tmds_final_mux.py: the pinned klt routes both layers in one call
+- **Issue #923** (closed): docs: correct the live references to the retired standalone gate-level SDF run
+- **Issue #924** (closed): Split sim/tests/test_harness.py by module under test: 5,232 lines covering six harness modules
+- **PR #922**: refactor(sim): sweep supply and rate inside one pex request per bench
+- **PR #920**: refactor(flow): retire the standalone TMDS encoder SDF run
+- **PR #921**: refactor: retire the run_mc.py mismatch driver and submit_request
+- **PR #918**: docs(sim): keep run status out of the diode clamp C-V testbench
+- **Issue #838** (closed): Generate one swept PEX request per bench instead of one per supply and rate
+- **Issue #863** (closed): Retire the standalone gate-level sim run: it never applies the SDF (reopens #509 on new evidence)
+- **Issue #865** (closed): Retire run_mc.py: keep run_yield.py as the single CML mismatch campaign driver
+- **Issue #839** (closed): Keep record status out of the esd-diode-clamp-cv testbench files
+- **PR #917**: docs: refresh roadmap tracker pointers for the analog campaigns
+- **PR #913**: perf(sim): store a run's logs with one klt artifact put call
+- **Issue #916** (closed): docs: docs/ROADMAP.md still lists #222 as unblocked on the gear method; it is blocked on #900
+- **Issue #908** (closed): Store a run's logs with one klt artifact put call instead of one per log
+- **PR #914**: docs: correct clamp-diode timestep abort and timeout evidence
+- **PR #909**: fix(sim): prefer ~/.ciel over ~/.volare and warn on shadowed PDKs
+- **PR #905**: feat(sim): diagnose the clamped-DUT eye abort as an ngspice diode charge step
+- **PR #903**: fix(sim): resubmit capacity-refused batch points, stop a refused leg
+- **Issue #911** (closed): clamp-diode-charge-step docs: "no tolerance moves the abort" and "seven aborts" overstate the evidence (follow-on from PR #905)
+- **Issue #906** (closed): sim harness and klt resolve different open_pdks revisions of gf180mcuD on a worker that has both ~/.volare and ~/.ciel
+- **Issue #899** (closed): Per-point batch grids lose points to fleet capacity refusals and cannot finish a leg on a busy fleet
+- **PR #898**: feat(sim): re-record pad-clamp grid with 3.135 V sink and both legs
+- **Issue #894** (closed): Re-record the sink-powered pad-clamp grid on the current extraction and add a 3.135 V sink point
+- **PR #891**: chore(loom): resync installed Loom to v0.20.165
+- **PR #889**: fix: re-sign off the analog layouts under the pinned klt release
+- **PR #885**: chore(loom): resync installed Loom to v0.20.164
+- **Issue #851** (closed): Re-sign off the three analog layouts under the pinned release before post-layout evidence is taken on them
+- **PR #854**: refactor: drop never-read parameters from the yield request writer and record lint
+- **Issue #830** (closed): Drop two never-read parameters from the yield request writer and the evidence record lint
+- **PR #882**: docs: refresh stale tracker pointers in the roadmap
+- **PR #864**: fix(rtl): stagger the serializer's two output bits by half a clock
+- **PR #881**: fix: limit record-citation inventory to flat evidence records
+- **Issue #836** (closed): docs: refresh the stale tracker references in docs/ROADMAP.md
+- **Issue #849** (closed): Stagger the serializer's two output bits by half a clock period for the final mux
+- **Issue #879** (closed): Limit characterization citation inventory to flat evidence records
+
 ### 2026-12-21
 
+- **PR #828**: fix: verify a batch receipt's process and temperature per point
+- **PR #875**: refactor: fold pex measurement translation into the graded helper
+- **Issue #819** (closed): Verify the reported process and temperature before labeling a batch PVT point
+- **Issue #871** (closed): Use one PEX measurement helper for node rewrites and limits
+- **PR #877**: docs: correct serializer and final-mux maturity in Chipalooza brief
+- **PR #876**: feat(sim): record the 180-point clock-duty grid and its controls
+- **PR #872**: refactor(lvs): drop the utility-cell pre-filter from gate-level LVS
+- **PR #867**: fix: build the final mux simulation DUT from a PDK-bound extraction
+- **Issue #866** (closed): Brief's maturity claims: serializer and final mux exist, and §4's ESD cross-reference points at §7
+- **Issue #869** (closed): Drop the gate-level LVS utility-cell pre-filter now that klt prunes the reference side
+- **Issue #842** (closed): Use layout-derived poly resistor models for the final mux swing check
+- **PR #833**: docs: correct the proposed 480p clock hookup in the Chipalooza brief
+- **Issue #829** (closed): Correct the PLL hookup in the Chipalooza submission brief
+- **PR #861**: feat(sim): measure both clamp legs across the HBM sizing window
+- **Issue #850** (closed): Re-measure the 2 pF pad budget across the HBM sizing window with both clamp legs
+- **PR #835**: feat: measure clock-duty jitter at the TMDS pads
+- **PR #823**: feat(sim): report usable corner pairs beside each record delta
+- **PR #855**: fix: grade the pex requests against the source benches' limits
+- **PR #837**: feat: add opt-in --solver-method to the sim harness
+- **PR #853**: fix: measure row-5 rise/fall against each edge's own levels
+- **PR #852**: feat(sim): add pad-clamp-sink-powered DC bench for the pad clamps
+- **PR #844**: fix: require the five named MOS corners for a full PVT grid
+- **PR #845**: fix: reject zero capacitance on every pad-clamp probe
+- **PR #821**: docs: refresh the roadmap to 2026-12-21
+- **Issue #822** (closed): Show how many corner pairs contributed to each reported measurement delta
+- **Issue #847** (closed): Carry eye-bench limits into the post-layout PEX verdict
+- **Issue #857** (closed): DR-0013 row 5's evidence column still quotes the fixed-threshold rise/fall numbers
+- **Issue #796** (closed): cml-driver-eye does not converge on the post-#210 assembly DUT: trapezoidal abort at the first switching edge, method=gear needed
+- **Issue #827** (closed): Measure row 5 transition times between 10% and 90% of each observed output swing
+- **Issue #848** (closed): Measure the output pads' clamp current when the sink is powered and this block is not
+- **Issue #832** (closed): Require the five named MOS corners before labeling a PVT grid complete
+- **Issue #826** (closed): Reject zero readings from the pad-clamp capacitance probes
+- **Issue #820** (closed): Make the extracted final mux usable by both output-stage eye benches
+- **PR #824**: feat: assemble the extracted final mux and schematic driver for eye benches
+- **Issue #404** (closed): cml-driver-eye-realmux: row-5 rise/fall checks (added by #379) fail at 38/90 corners -- the TRIG/TARG edge indices do not fit the real-mux waveform
+- **PR #817**: fix: measure realmux row-5 rise/fall on a windowed probe
 - **PR #813**: docs: cite the landed pd2nw clamp C-V record on four stale surfaces
 - **Issue #800** (closed): Batch fleet cannot provision: unresolved subnets, missing launch template, and credential/S3 denials lost 20 of 45 C-V points
 - **Issue #810** (closed): Four surfaces still say the pd2nw clamp C-V is unmeasured after PR #797 committed its record
@@ -553,14 +689,4 @@ selected.
 - **Issue #262** (closed): Dedupe pad drawing helpers shared by pad_pitch_fit_study and gen_pad_ring_assembly
 - **PR #231**: feat(signoff): artifact-anchored evidence for T1 items 1, 2, 9, 10
 - **Issue #227** (closed): T1 items 1, 2, 9, 10: bump the signoff grading pin and attest with artifact-anchored envelopes (klt signoff --attest)
-
-### 2026-10-23
-
-- **PR #258**: refactor: share gf180mcu layer table and _box across layout generators
-- **Issue #255** (closed): Consolidate duplicated gf180mcu layer table and _box helper across layout generators
-
-### 2026-10-22
-
-- **PR #252**: refactor: import shared pad-fold geometry from pad_pitch_fit_study
-- **Issue #242** (closed): Consolidate duplicated pad-fold geometry: gen_pad_ring_assembly.py vs pad_pitch_fit_study.py
 

@@ -10,9 +10,9 @@ corner-log presence, Supersedes validation, orphan detection, the
 partial-corner-set-vs-predecessor rule, and the append-only git check). The
 rate-axis-specific checks this repo adds (`_check_operating_point`,
 `parse_corner_id`'s trailing `<rate>` field) are unit-tested separately in
-`test_harness.py`, so `valid_record()` here stays a DC/op-point record (no
-rate token on its corner logs): the inherited behaviour is this file's
-default scope, and the record-level cases that need a rate-bearing log (the
+`test_harness.py` by `OperatingPointCheckTests` and `EvidenceLintCornerIdTests`.
+The `valid_record()` fixture here stays a DC/op-point record (no rate token
+on its corner logs). The record-level cases that need a rate-bearing log (the
 one parse of a log name behind both the grammar check and the rate
 cross-check) pass rate-bearing overrides.
 """
@@ -529,6 +529,25 @@ class RecordCheckTests(unittest.TestCase):
             "declares [742.5] Mbps/lane but corner logs carry rate(s) [270.0, 742.5]",
             problems[0],
         )
+
+    def test_transient_settings_naming_the_integration_method_pass(self):
+        """Issue #796: a record whose **Transient settings** name the run's
+        ``--solver-method`` (``method=gear``) is well-formed -- the field is
+        free text the lint holds only to non-empty, so recording the method
+        there needs no schema change and no existing record changes."""
+        paths = write_experiment(
+            self.root,
+            text=valid_record(
+                **{
+                    "Operating point": "742.5 Mbps/lane (target (720p60))",
+                    "Transient settings": (
+                        "tstep=2e-12s tstop=2e-08s reltol=1e-06 method=gear"
+                    ),
+                }
+            ),
+            logs=("tt_27c_3.30v_742p5mbps.log",),
+        )
+        self.assertEqual(self.check(paths), [])
 
     def test_supersedes_must_name_an_existing_record(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes=OLDER_ID))

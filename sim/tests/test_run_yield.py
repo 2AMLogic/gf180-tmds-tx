@@ -3,10 +3,10 @@
     python3 -m unittest sim.tests.test_run_yield -v
 
 Pins ``sim/cml-driver-mismatch/run_yield.py`` (issue #229): the campaign's
-seeds (the nominal draw numbered by the schedule ``run_mc.py`` submits
-too, the control drawn from an independent offset), the probes (the
-expressions ``run_mc.py`` measures, each with its row's limits), the
-requests' shape -- written offline against ``harness.pdk``'s pinned
+seeds (the nominal draw numbered by ``campaign.py``'s schedule, the control
+drawn from an independent offset), the probes (``campaign.py``'s
+expressions, each with its row's limits), the requests' shape -- written
+offline against ``harness.pdk``'s pinned
 ``Pdk``, whatever the host has installed (issue #804) -- and what
 ``report_problems`` accepts as a report that would grade ``met`` for T1
 item 6 (synthetic reports shaped like ``klt yield``'s). The last class
@@ -27,7 +27,6 @@ import io
 import json
 import os
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,7 +40,7 @@ for _dir in (SIM_DIR, TESTS_DIR, MISMATCH_DIR):
         sys.path.insert(0, str(_dir))
 
 import campaign  # noqa: E402
-from _harness_fixtures import FROZEN_UTC, fake_pdk, frozen_clock, init_git_repo  # noqa: E402
+from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
@@ -97,47 +96,36 @@ def _yield_report(**overrides) -> dict:
     return {"status": "reported", "measurements": measurements}
 
 
-class RunMcParityTests(unittest.TestCase):
-    """The campaign re-expresses ``run_mc.py``'s deck. Both drivers build
-    from the one ``campaign.py`` definition (issue #789); these checks
-    catch a driver that shadows a shared constant with a local copy."""
+class CampaignDefinitionTests(unittest.TestCase):
+    """The driver builds its decks and requests from the one ``campaign.py``
+    definition (issue #789); these checks catch a driver that shadows a
+    campaign constant with a local copy."""
 
-    def _run_mc(self):
-        path = SIM_DIR / "cml-driver-mismatch" / "run_mc.py"
-        spec = importlib.util.spec_from_file_location("run_mc_for_run_yield", path)
-        run_mc = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = run_mc
-        spec.loader.exec_module(run_mc)
-        return run_mc
-
-    def test_deck_constants_match_run_mc(self):
-        run_mc = self._run_mc()
-        self.assertEqual(run_yield.TEMP_C, run_mc.TEMP_C)
+    def test_deck_constants_are_the_campaigns(self):
+        self.assertEqual(run_yield.TEMP_C, campaign.TEMP_C)
         self.assertEqual(
             (run_yield.PAR_PAIR_NOMINAL, run_yield.PAR_TAIL_NOMINAL, run_yield.PAR_MIRROR_NOMINAL),
-            (run_mc.PAR_PAIR_NOMINAL, run_mc.PAR_TAIL_NOMINAL, run_mc.PAR_MIRROR_NOMINAL),
+            (campaign.PAR_PAIR_NOMINAL, campaign.PAR_TAIL_NOMINAL, campaign.PAR_MIRROR_NOMINAL),
         )
-        self.assertEqual(run_yield.NEG_CTRL_PAR_TAIL, run_mc.NEG_CTRL_PAR_TAIL)
-        self.assertEqual(run_yield.NGSPICE_INIT, run_mc.NGSPICE_INIT)
-        self.assertEqual(run_yield.BASE_SEED, run_mc.BASE_SEED)
+        self.assertEqual(run_yield.NEG_CTRL_PAR_TAIL, campaign.NEG_CTRL_PAR_TAIL)
+        self.assertEqual(run_yield.NGSPICE_INIT, campaign.NGSPICE_INIT)
+        self.assertEqual(run_yield.BASE_SEED, campaign.BASE_SEED)
         self.assertEqual(run_yield.PROCESS_CORNERS, [CORNERS[name] for name in CORNER_SETS["mos"]])
-        probes = [(m["name"], m["expr"]) for m in run_mc.MEASUREMENTS]
-        self.assertEqual(probes, list(campaign.DC_PROBES))
-        self.assertEqual([(m["name"], m["expr"]) for m in run_yield.MEASUREMENTS[:2]], probes)
-        # run_mc.py numbers corner k's first sample base_seed + k*1000 + 1
-        # (its default base seed is 20260814, the seed its records cite)
+        self.assertEqual(
+            [(m["name"], m["expr"]) for m in run_yield.MEASUREMENTS[:2]], list(campaign.DC_PROBES)
+        )
+        # corner k's first sample is base_seed + k*1000 + 1 (the base seed is
+        # 20260814, the seed the Markdown mismatch records cite)
         self.assertEqual(run_yield._seed(2, False), 20260814 + 2 * 1000 + 1)
         self.assertEqual(run_yield._seed(2, False), campaign.first_sample_seed(20260814, 2))
 
-    def test_a_probe_correction_in_the_campaign_reaches_both_drivers(self):
-        """A corrected expression in ``campaign.py`` lands in both drivers'
+    def test_a_probe_correction_in_the_campaign_reaches_the_requests(self):
+        """A corrected expression in ``campaign.py`` lands in the driver's
         requests: a driver that spelled its probe out itself would keep
         submitting the old formula under the same measurement name."""
         corrected = (("swing_dc", "v(outp)-v(outn)"), ("vcm_dc", "(v(outp)+v(outn))/2"))
         with mock.patch.object(campaign, "DC_PROBES", corrected):
-            run_mc = self._run_mc()
             corrected_yield = _load_run_yield()
-        self.assertEqual(run_mc.MEASUREMENTS, [{"name": name, "expr": expr} for name, expr in corrected])
         self.assertEqual([(m["name"], m["expr"]) for m in corrected_yield.MEASUREMENTS[:2]], list(corrected))
         self.assertEqual(
             [(m["name"], m["spec_row"], m["limits"]) for m in corrected_yield.MEASUREMENTS],
@@ -148,20 +136,9 @@ class RunMcParityTests(unittest.TestCase):
             ],
         )
 
-    def test_both_decks_carry_the_same_param_block(self):
-        """``write_body`` and ``compose_body`` render the same ``.param``
-        lines, and ``run_mc.py`` keeps the switch after the PDK design
-        include it overrides (``design.ngspice`` defaults
-        ``sw_stat_mismatch`` to 0)."""
-        run_mc = self._run_mc()
-        pdk = fake_pdk()
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "mc.body.spice"
-            run_mc.write_body(
-                pdk, path, sw_stat_mismatch=1, par_pair=run_mc.PAR_PAIR_NOMINAL,
-                par_tail=run_mc.PAR_TAIL_NOMINAL, par_mirror=run_mc.PAR_MIRROR_NOMINAL,
-            )
-            written = path.read_text()
+    def test_the_body_carries_the_campaigns_param_block(self):
+        """``compose_body`` renders the campaign's ``.param`` lines, then
+        the mismatch switch."""
         composed = run_yield.compose_body(
             sw_stat_mismatch=1, par_tail=run_yield.PAR_TAIL_NOMINAL,
             dut_rel="dut.spice", fragment_rel="fragment.spice",
@@ -170,17 +147,12 @@ class RunMcParityTests(unittest.TestCase):
             ".param vdd_val=3.3", ".param par_pair_val=64", ".param par_tail_val=200",
             ".param par_mirror_val=10", ".param sw_stat_mismatch=1",
         ]
-        self.assertEqual([line for line in written.splitlines() if line.startswith(".param")], params)
         self.assertEqual([line for line in composed.splitlines() if line.startswith(".param")], params)
-        lines = written.splitlines()
-        self.assertLess(
-            lines.index(f'.include "{pdk.design_include}"'), lines.index(".param sw_stat_mismatch=1")
-        )
 
 
 class SeedTests(unittest.TestCase):
-    def test_nominal_seeds_are_run_mc_sample_numbers(self):
-        # run_mc.py: sample i (1..N) of corner k runs base + k*1000 + i
+    def test_nominal_seeds_are_the_recorded_sample_numbers(self):
+        # the Markdown mismatch records: sample i (1..N) of corner k runs base + k*1000 + i
         self.assertEqual(run_yield.BASE_SEED, 20260814)
         self.assertEqual([run_yield._seed(k, control=False) for k in range(5)], [20260815, 20261815, 20262815, 20263815, 20264815])
 
@@ -192,7 +164,7 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(run_yield._seed(0, True), 20260814 + run_yield.CONTROL_SEED_OFFSET + 1)
 
     def test_seeds_come_from_the_campaign_schedule(self):
-        """``_seed`` is the schedule ``run_mc.py`` submits from too
+        """``_seed`` is the campaign's schedule
         (``campaign.first_sample_seed``), taken at the base seed or at the
         control's offset from it -- never a private formula."""
         self.assertIs(run_yield.first_sample_seed, campaign.first_sample_seed)

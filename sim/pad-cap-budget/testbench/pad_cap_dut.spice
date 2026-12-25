@@ -1,0 +1,17 @@
+* One output pad of gf180_tmds_pad_ring_assembly, as its pad net loads the
+* line: both ESD clamp legs and the net's extracted metal (issue #834).
+* Subcircuit only; pad_cap_budget.spice biases it and tb.json's params size it.
+*
+* DR-0013 row 10 budgets ESD diodes plus pad parasitic (DR-0011), so the
+* driver's drain junctions on the same net are not here.
+*
+* Each leg returns through its own pin so that the bench can read it alone:
+*   ret_nd2ps  VSS, anode of the VSS-side leg (cathode on the pad)
+*   ret_pd2nw  VDD, cathode of the VDD-side leg (anode on the pad)
+* Area and perimeter are the leg's totals over its fingers, as in
+* sim/esd-diode-clamp-cv's "base" branches.
+.subckt tmds_pad_cap pad ret_nd2ps ret_pd2nw vss cmetal=0 area_n=0 pj_n=0 area_p=0 pj_p=0
+Dnd2ps ret_nd2ps pad diode_nd2ps_06v0 area={area_n} pj={pj_n}
+Dpd2nw pad ret_pd2nw diode_pd2nw_06v0 area={area_p} pj={pj_p}
+Cmetal pad vss {cmetal}
+.ends tmds_pad_cap

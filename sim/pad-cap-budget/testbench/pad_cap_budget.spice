@@ -1,0 +1,61 @@
+* pad-cap-budget -- each output pad's total small-signal capacitance against
+* DR-0013 row 10's 2 pF (issue #834): both ESD clamp legs plus the pad net's
+* extracted metal, on the committed 20-finger assembly.
+*
+* Netlist FRAGMENT; the harness supplies models, corners, .temp, the DUT
+* include (pad_cap_dut.spice), the AC analysis and the measurements.
+*
+* Method is sim/esd-diode-clamp-cv's: a 1 V AC source on the pad, C =
+* |imag(i)| / (2 pi f) at 100 MHz. One node per pad and bias, so the four
+* are electrically independent. The pad source reads the node's total; a 0 V
+* source in each leg's return reads that leg alone.
+*
+* Bias (suffixes as in sim/esd-diode-clamp-cv):
+*   padopv  pad at vdd_val: pd2nw junction at 0 V, nd2ps reversed by vdd_val.
+*   padnom  pad at avcc_nom, the receiver rail's nominal 3.3 V, whatever this
+*           block's supply is: at 2.97 V the pd2nw junction is 0.33 V forward,
+*           its highest capacitance of the two biases.
+*
+* Metal, area and perimeter are tb.json params taken from
+* layout/drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json;
+* sim/tests/test_pad_cap_budget.py fails when they differ. The metal is that
+* report's net-to-ground capacitance_ff and leaves out net-to-net coupling
+* (design/esd-capacitance-budget.md section 10.5d gives its size).
+
+Vsup vdd 0 DC='vdd_val'
+
+* -- OUTP, pad at vdd_val --
+Vpad_outp_padopv outp_padopv 0 DC='vdd_val' AC=1
+Vnd2ps_outp_padopv rn_outp_padopv 0 DC=0
+Vpd2nw_outp_padopv rp_outp_padopv vdd DC=0
+Xpad_outp_padopv outp_padopv rn_outp_padopv rp_outp_padopv 0 tmds_pad_cap
++ cmetal={cmetal_outp}
++ area_n={area_outp_nd2ps} pj_n={pj_outp_nd2ps}
++ area_p={area_outp_pd2nw} pj_p={pj_outp_pd2nw}
+
+* -- OUTP, pad at avcc_nom --
+Vpad_outp_padnom outp_padnom 0 DC='avcc_nom' AC=1
+Vnd2ps_outp_padnom rn_outp_padnom 0 DC=0
+Vpd2nw_outp_padnom rp_outp_padnom vdd DC=0
+Xpad_outp_padnom outp_padnom rn_outp_padnom rp_outp_padnom 0 tmds_pad_cap
++ cmetal={cmetal_outp}
++ area_n={area_outp_nd2ps} pj_n={pj_outp_nd2ps}
++ area_p={area_outp_pd2nw} pj_p={pj_outp_pd2nw}
+
+* -- OUTN, pad at vdd_val --
+Vpad_outn_padopv outn_padopv 0 DC='vdd_val' AC=1
+Vnd2ps_outn_padopv rn_outn_padopv 0 DC=0
+Vpd2nw_outn_padopv rp_outn_padopv vdd DC=0
+Xpad_outn_padopv outn_padopv rn_outn_padopv rp_outn_padopv 0 tmds_pad_cap
++ cmetal={cmetal_outn}
++ area_n={area_outn_nd2ps} pj_n={pj_outn_nd2ps}
++ area_p={area_outn_pd2nw} pj_p={pj_outn_pd2nw}
+
+* -- OUTN, pad at avcc_nom --
+Vpad_outn_padnom outn_padnom 0 DC='avcc_nom' AC=1
+Vnd2ps_outn_padnom rn_outn_padnom 0 DC=0
+Vpd2nw_outn_padnom rp_outn_padnom vdd DC=0
+Xpad_outn_padnom outn_padnom rn_outn_padnom rp_outn_padnom 0 tmds_pad_cap
++ cmetal={cmetal_outn}
++ area_n={area_outn_nd2ps} pj_n={pj_outn_nd2ps}
++ area_p={area_outn_pd2nw} pj_p={pj_outn_pd2nw}

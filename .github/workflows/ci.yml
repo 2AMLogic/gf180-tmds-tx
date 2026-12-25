@@ -2,10 +2,11 @@ name: CI
 
 # Green/red gate for every PR and every push to main. The `lint` and `test`
 # jobs below are headless and PDK-free: they run on a bare ubuntu runner with
-# nothing but python3 (stdlib) and shellcheck, so a PR is never blocked on
-# downloading a ~1 GB PDK or on building xschem. The `tmds-encoder-verification`
-# and `tmds-serializer-verification` jobs run the RTL/cocotb benches and are
-# unaffected by the sim-harness jobs.
+# nothing but python3 (stdlib), shellcheck and -- in `test` only, for the
+# sim/tests suites that gate on it -- the distro's ngspice package, so a PR is
+# never blocked on downloading a ~1 GB PDK or on building xschem. The
+# `tmds-encoder-verification` and `tmds-serializer-verification` jobs run the
+# RTL/cocotb benches and are unaffected by the sim-harness jobs.
 #
 # | Self-check                                   | Needs        | Runs in        |
 # |----------------------------------------------|--------------|-----------------|
@@ -18,11 +19,14 @@ name: CI
 # | stored-evidence manifests (manifests/artifacts) | python3+git | `lint` (here)  |
 # | T1 block-manifest re-grade + items 1/9/10 re-attest | klt (pinned git ref, see `signoff/README.md`), iverilog, cocotb | `signoff` (here) |
 # | testbench manifests load (`--list`)           | python3      | `test` (here)  |
+# | harness unit tests (sim/tests), ngspice-gated suites included | python3+ngspice | `test` (here) |
 # | LVS signoff-guard unit tests (layout/tests)   | python3      | `test` (here)  |
 #
 # Deliberate exclusion: actually *running* the PVT (x rate) sweep needs
-# ngspice and the gf180mcu PDK, neither of which belongs on the
-# pull_request path (a multi-GB PDK fetch should not gate every PR).
+# the gf180mcu PDK, which does not belong on the pull_request path (a
+# multi-GB PDK fetch should not gate every PR). ngspice on its own is a
+# small apt package, so the `test` job does install it: the sim/tests
+# suites that gate on `shutil.which("ngspice")` need no PDK models.
 # `--check-env` is exercised here but its exit code is not gated on, since
 # this runner never has the PDK installed -- it is expected to report
 # "PDK: MISSING" with the install hint, which is the documented, correct
@@ -118,9 +122,11 @@ jobs:
         # library (a register-to-register floor violation, not an
         # elaboration problem), but the RTL must still elaborate cleanly --
         # the same smoke check the encoder job runs, applied to both cells
-        # `tmds_tx_chain.v` wraps.
+        # `tmds_tx_chain.v` wraps. The bench-only mux model
+        # (`final_mux_model.v`, DR-0022) is read too because the chain
+        # wrapper instantiates it.
         run: |
-          yosys -p "read_verilog rtl/tmds_encoder.v rtl/tmds_serializer.v rtl/tmds_tx_lane.v verification/tmds_serializer/tmds_tx_chain.v; hierarchy -check -top tmds_tx_chain; check"
+          yosys -p "read_verilog rtl/tmds_encoder.v rtl/tmds_serializer.v rtl/tmds_tx_lane.v verification/tmds_serializer/tmds_tx_chain.v verification/tmds_serializer/final_mux_model.v; hierarchy -check -top tmds_tx_chain; check"
 
       - name: Run verification bench (real DUT) and negative control (broken DUT)
         # runner.py asserts BOTH legs against tmds_tx_chain.v (the real
@@ -265,8 +271,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           # The harness is stdlib-only (sim/harness/README.md: python3 >= 3.9,
-          # no venv, no packages), so there is nothing to install and no
-          # dependency matrix to sweep -- one modern interpreter is the check.
+          # no venv, no packages), so there is no Python package to install
+          # and no dependency matrix to sweep -- one modern interpreter is the
+          # check. (ngspice is an apt package, installed in a step below.)
           python-version: '3.12'
 
       - name: Testbench manifests load
@@ -282,7 +289,28 @@ jobs:
             exit 1
           fi
 
-      - name: Harness unit tests (no PDK, no ngspice required)
+      - name: Install ngspice (the ngspice-gated sim/tests suites; no PDK)
+        # Three sim/tests suites gate on `shutil.which("ngspice")` and skip
+        # when it is absent (test_eye_mask.py, test_transitions.py's
+        # ArithmeticTests, test_runner.py's integrator query) -- and unittest
+        # reports a skip as success, so without this step they never ran on
+        # the PR path (issue #985). They need ngspice only: composed vectors
+        # or a bare integrator query, no PDK models and no corners.
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          NEEDRESTART_MODE: a
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ngspice
+          ngspice -v
+
+      - name: ngspice is on PATH (the gated suites must run, not skip)
+        # `unittest` prints `OK (skipped=N)` for a skip, which reads as a
+        # pass. If the install above regresses, fail here, loudly, instead of
+        # letting the next step report a green run that never exercised them.
+        run: command -v ngspice
+
+      - name: Harness unit tests (no PDK; ngspice required)
         run: python3 -m unittest discover -s sim/tests -v
 
       - name: LVS signoff-guard unit tests (no PDK, no klt required)
