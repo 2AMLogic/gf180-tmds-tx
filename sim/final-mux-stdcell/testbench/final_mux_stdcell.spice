@@ -1,0 +1,215 @@
+* final-mux-stdcell -- the DR-0003 final mux driven by standard cells (issue #998)
+*
+* Netlist FRAGMENT. The harness supplies models, corner sections, .temp, the
+* DUT include (sim/dut/tmds_output_stage.spice), the control block and .end.
+*
+* Standard cells (gf180mcu_fd_sc_mcu9t5v0, gf180mcuD open_pdks f6eeac7d), transistor netlists copied verbatim from libs.ref/gf180mcu_fd_sc_mcu9t5v0/spice/: dffrnq_1, dffnrnq_1, inv_8. Their devices are nfet_05v0/pfet_05v0, which bind to the nfet_06v0/pfet_06v0 models the corner sections skew.
+*
+* Flip-flop phase is DR-0022's. The inverter pair that makes each complement
+* (x -> inv -> N, N -> inv -> P) is a BENCH STAND-IN, not a proposed design.
+* It gives N one inverter and P two, so the pair carries one inverter delay of
+* skew by construction.
+*
+.param tbit_s   = '1e-6/rate_val'
+.param avcc_nom = 3.3
+.param rterm    = 50
+.param iref     = 500u
+.param tedge_d  = 200p
+.param tedge_c  = 150p
+.param tclk_s   = '2*tbit_s'
+.param tpw_c    = 'tbit_s-tedge_c'
+
+.SUBCKT gf180mcu_fd_sc_mcu9t5v0__dffrnq_1 D RN CLK Q VDD VNW VPW VSS
+*.PININFO D:I RN:I CLK:I Q:O VDD:P VNW:P VPW:P VSS:G
+X_tn10 ncki CLK VSS VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn13 cki ncki VSS VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn11 net10 D VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn15 net10 ncki net1 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn14 net1 cki net15 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn8 net12 net2 net15 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn9 VSS RN net12 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn18 VSS net1 net2 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn0 net8 cki net2 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn1 net11 ncki net8 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn12 net11 net4 VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn5 net0 RN VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn4 net4 net8 net0 VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn3 Q net4 VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_tp8 ncki CLK VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp11 cki ncki VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp9 VDD D net10 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp15 net1 cki net10 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp7 net9 ncki net1 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp6 VDD net2 net9 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp12 net9 RN VDD VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp18 VDD net1 net2 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp2 net2 ncki net8 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp3 net8 cki net11 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp10 net11 net4 VDD VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp5 net4 RN VDD VNW pfet_05v0 W=0.980000U L=0.500000U
+X_tp4 VDD net8 net4 VNW pfet_05v0 W=0.980000U L=0.500000U
+X_tp1 Q net4 VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+.ENDS
+.SUBCKT gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1 D RN CLKN Q VDD VNW VPW VSS
+*.PININFO D:I RN:I CLKN:I Q:O VDD:P VNW:P VPW:P VSS:G
+X_tn13 ncki CLKN VSS VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn10 cki ncki VSS VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn11 net6 D VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn15 net6 cki net1 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn14 net1 ncki net15 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn8 net12 net2 net15 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn9 VSS RN net12 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn18 VSS net1 net2 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn0 net8 ncki net2 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn1 net11 cki net8 VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn12 net11 net4 VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn5 net0 RN VSS VPW nfet_05v0 W=0.700000U L=0.600000U
+X_tn4 net4 net8 net0 VPW nfet_05v0 W=0.790000U L=0.600000U
+X_tn3 Q net4 VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_tp11 ncki CLKN VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp8 cki ncki VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp9 VDD D net6 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp15 net1 ncki net6 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp7 net9 cki net1 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp6 VDD net2 net9 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp12 net9 RN VDD VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp18 VDD net1 net2 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp2 net2 cki net8 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp3 net8 ncki net11 VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp10 net11 net4 VDD VNW pfet_05v0 W=1.000000U L=0.500000U
+X_tp5 net4 RN VDD VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp4 VDD net8 net4 VNW pfet_05v0 W=1.380000U L=0.500000U
+X_tp1 Q net4 VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+.ENDS
+.SUBCKT gf180mcu_fd_sc_mcu9t5v0__inv_8 I ZN VDD VNW VPW VSS
+*.PININFO I:I ZN:O VDD:P VNW:P VPW:P VSS:G
+*.EQN ZN=!I
+X_i_0_0_x8_0 ZN I VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_1 VSS I ZN VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_2 ZN I VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_3 VSS I ZN VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_4 ZN I VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_5 VSS I ZN VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_6 ZN I VSS VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_0_0_x8_7 VSS I ZN VPW nfet_05v0 W=1.320000U L=0.600000U
+X_i_1_0_x8_0 ZN I VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_1 VDD I ZN VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_2 ZN I VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_3 VDD I ZN VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_4 ZN I VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_5 VDD I ZN VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_6 ZN I VDD VNW pfet_05v0 W=1.830000U L=0.500000U
+X_i_1_0_x8_7 VDD I ZN VNW pfet_05v0 W=1.830000U L=0.500000U
+.ENDS
+
+* ---- rails ----
+vvdd  vdd  0 dc {vdd_val}
+vavcc avcc 0 dc {avcc_nom}
+
+* ---- stimulus (ideal): half-rate clock and the flip-flop D inputs ---------
+* clk rises on even bit boundaries (2jT) and falls on odd ones.
+vclk clk 0 PULSE({vdd_val} 0 {tbit_s} {tedge_c} {tedge_c} {tpw_c} {tclk_s})
+* D0 (even bits) is captured on the falling edge one bit early, D1 (odd bits)
+* on the rising edge one bit early: DR-0022's phase.
+vdi0 di0 0 PWL(0 '{vdd_val}'
++ '{4*tbit_s}' '{vdd_val}' '{4*tbit_s+tedge_d}' 0
++ '{6*tbit_s}' 0 '{6*tbit_s+tedge_d}' '{vdd_val}'
++ '{10*tbit_s}' '{vdd_val}' '{10*tbit_s+tedge_d}' 0
++ '{14*tbit_s}' 0 '{14*tbit_s+tedge_d}' '{vdd_val}'
++ '{16*tbit_s}' '{vdd_val}' '{16*tbit_s+tedge_d}' 0
++ '{22*tbit_s}' 0 '{22*tbit_s+tedge_d}' '{vdd_val}'
++ '{26*tbit_s}' '{vdd_val}' '{26*tbit_s+tedge_d}' 0
++ '{28*tbit_s}' 0 '{28*tbit_s+tedge_d}' '{vdd_val}')
+vdi1 di1 0 PWL(0 '{vdd_val}'
++ '{3*tbit_s}' '{vdd_val}' '{3*tbit_s+tedge_d}' 0
++ '{11*tbit_s}' 0 '{11*tbit_s+tedge_d}' '{vdd_val}'
++ '{17*tbit_s}' '{vdd_val}' '{17*tbit_s+tedge_d}' 0
++ '{21*tbit_s}' 0 '{21*tbit_s+tedge_d}' '{vdd_val}'
++ '{25*tbit_s}' '{vdd_val}' '{25*tbit_s+tedge_d}' 0
++ '{29*tbit_s}' 0 '{29*tbit_s+tedge_d}' '{vdd_val}')
+* The negative control's D0 input, captured on the rising edge that opens its
+* own high half.
+vdi0se di0se 0 PWL(0 '{vdd_val}'
++ '{5*tbit_s}' '{vdd_val}' '{5*tbit_s+tedge_d}' 0
++ '{7*tbit_s}' 0 '{7*tbit_s+tedge_d}' '{vdd_val}'
++ '{11*tbit_s}' '{vdd_val}' '{11*tbit_s+tedge_d}' 0
++ '{15*tbit_s}' 0 '{15*tbit_s+tedge_d}' '{vdd_val}'
++ '{17*tbit_s}' '{vdd_val}' '{17*tbit_s+tedge_d}' 0
++ '{23*tbit_s}' 0 '{23*tbit_s+tedge_d}' '{vdd_val}'
++ '{27*tbit_s}' '{vdd_val}' '{27*tbit_s+tedge_d}' 0
++ '{29*tbit_s}' 0 '{29*tbit_s+tedge_d}' '{vdd_val}')
+vtui tui 0 dc '1e9*tbit_s'
+
+* pad window: bits 5..31; input window: edges of bits 6..30
+vgpad gpad 0 PWL(0 0 '{5*tbit_s}' 0 '{5*tbit_s+1p}' 1 '{32*tbit_s}' 1 '{32*tbit_s+1p}' 0)
+vgin gin 0 PWL(0 0 '{5.8*tbit_s}' 0 '{5.8*tbit_s+1p}' 1 '{30.8*tbit_s}' 1 '{30.8*tbit_s+1p}' 0)
+
+* ---- 0 pF pad ----
+xff0_c0 di0 vdd clk q0_c0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff1_c0 di1 vdd clk q1_c0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xd0n_c0 q0_c0 d0n_c0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_c0 d0n_c0 d0p_c0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_c0 q1_c0 d1n_c0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_c0 d1n_c0 d1p_c0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_c0 clk ckn_c0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_c0 ckn_c0 ckp_c0 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_c0 mp_c0 mn_c0 d0p_c0 d0n_c0 d1p_c0 d1n_c0 ckp_c0 ckn_c0 vdd 0 tmds_final_mux
+xdrv_c0 outp_c0 outn_c0 mn_c0 mp_c0 ib_c0 0 cml_driver
+ib_c0src 0 ib_c0 dc {iref}
+rp_c0 avcc outp_c0 {rterm}
+rn_c0 avcc outn_c0 {rterm}
+ediff_c0 vd_c0 0 outn_c0 outp_c0 1
+
+* ---- 1 pF pad ----
+xff0_c1 di0 vdd clk q0_c1 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff1_c1 di1 vdd clk q1_c1 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xd0n_c1 q0_c1 d0n_c1 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_c1 d0n_c1 d0p_c1 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_c1 q1_c1 d1n_c1 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_c1 d1n_c1 d1p_c1 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_c1 clk ckn_c1 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_c1 ckn_c1 ckp_c1 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_c1 mp_c1 mn_c1 d0p_c1 d0n_c1 d1p_c1 d1n_c1 ckp_c1 ckn_c1 vdd 0 tmds_final_mux
+xdrv_c1 outp_c1 outn_c1 mn_c1 mp_c1 ib_c1 0 cml_driver
+ib_c1src 0 ib_c1 dc {iref}
+rp_c1 avcc outp_c1 {rterm}
+rn_c1 avcc outn_c1 {rterm}
+cp_c1 outp_c1 0 1p
+cn_c1 outn_c1 0 1p
+ediff_c1 vd_c1 0 outn_c1 outp_c1 1
+
+* ---- 2 pF pad ----
+xff0_c2 di0 vdd clk q0_c2 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+xff1_c2 di1 vdd clk q1_c2 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xd0n_c2 q0_c2 d0n_c2 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_c2 d0n_c2 d0p_c2 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_c2 q1_c2 d1n_c2 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_c2 d1n_c2 d1p_c2 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_c2 clk ckn_c2 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_c2 ckn_c2 ckp_c2 vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_c2 mp_c2 mn_c2 d0p_c2 d0n_c2 d1p_c2 d1n_c2 ckp_c2 ckn_c2 vdd 0 tmds_final_mux
+xdrv_c2 outp_c2 outn_c2 mn_c2 mp_c2 ib_c2 0 cml_driver
+ib_c2src 0 ib_c2 dc {iref}
+rp_c2 avcc outp_c2 {rterm}
+rn_c2 avcc outn_c2 {rterm}
+cp_c2 outp_c2 0 2p
+cn_c2 outn_c2 0 2p
+ediff_c2 vd_c2 0 outn_c2 outp_c2 1
+
+* ---- negative control: both data bits on the rising edge, 1 pF ----
+xff0_se di0se vdd clk q0_se vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xff1_se di1 vdd clk q1_se vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+xd0n_se q0_se d0n_se vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd0p_se d0n_se d0p_se vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1n_se q1_se d1n_se vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xd1p_se d1n_se d1p_se vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckn_se clk ckn_se vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xckp_se ckn_se ckp_se vdd vdd 0 0 gf180mcu_fd_sc_mcu9t5v0__inv_8
+xmux_se mp_se mn_se d0p_se d0n_se d1p_se d1n_se ckp_se ckn_se vdd 0 tmds_final_mux
+xdrv_se outp_se outn_se mn_se mp_se ib_se 0 cml_driver
+ib_sesrc 0 ib_se dc {iref}
+rp_se avcc outp_se {rterm}
+rn_se avcc outn_se {rterm}
+cp_se outp_se 0 1p
+cn_se outn_se 0 1p
+ediff_se vd_se 0 outn_se outp_se 1

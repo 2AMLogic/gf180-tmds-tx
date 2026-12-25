@@ -530,6 +530,14 @@ an amplitude-scaled copy of a waveform reports the same times.
 silently failed to apply, a strongly PVT-sensitive measurement would come back
 flat, and this catches that instead of reporting a suspiciously perfect result.
 
+### Pad crossings: the `crossings` block
+
+`crossings` (issue #998) counts a signal's threshold crossings inside a gate
+window and reports the peak-to-peak edge displacement from the bit grid and
+the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
+ordinary `measure` expressions. `harness/crossings.py` documents the block
+and every name it expands to.
+
 ## What a run writes
 
 One run mints one `<record-id>` (`<YYYYMMDD>-<HHMMSS>-<short-git-sha>`) and

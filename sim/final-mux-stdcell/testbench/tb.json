@@ -1,0 +1,103 @@
+{
+  "name": "final-mux-stdcell",
+  "description": "The DR-0003 final 2:1 multiplexer and CML driver driven by gf180mcu standard cells: a flip-flop per data bit at DR-0022's phase and an inverter pair (a bench stand-in, not a proposed design) making each complement, the clock included. 0/1/2 pF pad copies plus a same-edge negative control at 1 pF. Pad figures: zero crossings (12 ideal), edge displacement, shortest pulse, swing. Multiplexer inputs (1 pF copy): levels, 10-90 % edge times, complement skew. Characterisation only. Standard cells (gf180mcu_fd_sc_mcu9t5v0, gf180mcuD open_pdks f6eeac7d), transistor netlists copied verbatim from libs.ref/gf180mcu_fd_sc_mcu9t5v0/spice/: dffrnq_1, dffnrnq_1, inv_8. Their devices are nfet_05v0/pfet_05v0, which bind to the nfet_06v0/pfet_06v0 models the corner sections skew. Add --corners mos res_ff res_ss for the resistor corners (DR-0013).",
+  "claim": "No spec row: characterisation of the serializer-to-multiplexer boundary DR-0022 lists as not included (issue #998). The complement circuit is a bench stand-in, not a proposed design.",
+  "netlist": "final_mux_stdcell.spice",
+  "dut": "sim/dut/tmds_output_stage.spice",
+  "corners": [
+    "mos"
+  ],
+  "rates_mbps": [
+    270.0
+  ],
+  "transient": {
+    "tstep_s": 1e-11,
+    "tstop_s": 1.26e-07,
+    "tmax_s": 2e-11,
+    "reltol": 1e-06,
+    "abstol": 1e-09,
+    "vntol": 1e-06,
+    "pattern": "32-bit 11111000101001011100000111100011 (bit 0 first), bits 5..31 analysed at the pad"
+  },
+  "analyses": [
+    "tran 10e-12 126e-9 0 20e-12"
+  ],
+  "measure": {
+    "vhi_d0p": "vecmax(v(d0p_c1)*(v(gin) gt 0.5)-100*(1-(v(gin) gt 0.5)))",
+    "vlo_d0p": "vecmin(v(d0p_c1)*(v(gin) gt 0.5)+100*(1-(v(gin) gt 0.5)))",
+    "nr_d0p": "mean((((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "nf_d0p": "mean((((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "tr_d0p": "integ((v(d0p_c1) gt 0.1*vecmax(v(vdd)))*(v(d0p_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(d0p_c1)) gt 0))[length(time)-1]/m_nr_d0p",
+    "tf_d0p": "integ((v(d0p_c1) gt 0.1*vecmax(v(vdd)))*(v(d0p_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(d0p_c1)) lt 0))[length(time)-1]/m_nf_d0p",
+    "vhi_d0n": "vecmax(v(d0n_c1)*(v(gin) gt 0.5)-100*(1-(v(gin) gt 0.5)))",
+    "vlo_d0n": "vecmin(v(d0n_c1)*(v(gin) gt 0.5)+100*(1-(v(gin) gt 0.5)))",
+    "nr_d0n": "mean((((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "nf_d0n": "mean((((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "tr_d0n": "integ((v(d0n_c1) gt 0.1*vecmax(v(vdd)))*(v(d0n_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(d0n_c1)) gt 0))[length(time)-1]/m_nr_d0n",
+    "tf_d0n": "integ((v(d0n_c1) gt 0.1*vecmax(v(vdd)))*(v(d0n_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(d0n_c1)) lt 0))[length(time)-1]/m_nf_d0n",
+    "vhi_d1p": "vecmax(v(d1p_c1)*(v(gin) gt 0.5)-100*(1-(v(gin) gt 0.5)))",
+    "vlo_d1p": "vecmin(v(d1p_c1)*(v(gin) gt 0.5)+100*(1-(v(gin) gt 0.5)))",
+    "nr_d1p": "mean((((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "nf_d1p": "mean((((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "tr_d1p": "integ((v(d1p_c1) gt 0.1*vecmax(v(vdd)))*(v(d1p_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(d1p_c1)) gt 0))[length(time)-1]/m_nr_d1p",
+    "tf_d1p": "integ((v(d1p_c1) gt 0.1*vecmax(v(vdd)))*(v(d1p_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(d1p_c1)) lt 0))[length(time)-1]/m_nf_d1p",
+    "vhi_d1n": "vecmax(v(d1n_c1)*(v(gin) gt 0.5)-100*(1-(v(gin) gt 0.5)))",
+    "vlo_d1n": "vecmin(v(d1n_c1)*(v(gin) gt 0.5)+100*(1-(v(gin) gt 0.5)))",
+    "nr_d1n": "mean((((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "nf_d1n": "mean((((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "tr_d1n": "integ((v(d1n_c1) gt 0.1*vecmax(v(vdd)))*(v(d1n_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(d1n_c1)) gt 0))[length(time)-1]/m_nr_d1n",
+    "tf_d1n": "integ((v(d1n_c1) gt 0.1*vecmax(v(vdd)))*(v(d1n_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(d1n_c1)) lt 0))[length(time)-1]/m_nf_d1n",
+    "vhi_ckp": "vecmax(v(ckp_c1)*(v(gin) gt 0.5)-100*(1-(v(gin) gt 0.5)))",
+    "vlo_ckp": "vecmin(v(ckp_c1)*(v(gin) gt 0.5)+100*(1-(v(gin) gt 0.5)))",
+    "nr_ckp": "mean((((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "nf_ckp": "mean((((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "tr_ckp": "integ((v(ckp_c1) gt 0.1*vecmax(v(vdd)))*(v(ckp_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(ckp_c1)) gt 0))[length(time)-1]/m_nr_ckp",
+    "tf_ckp": "integ((v(ckp_c1) gt 0.1*vecmax(v(vdd)))*(v(ckp_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(ckp_c1)) lt 0))[length(time)-1]/m_nf_ckp",
+    "vhi_ckn": "vecmax(v(ckn_c1)*(v(gin) gt 0.5)-100*(1-(v(gin) gt 0.5)))",
+    "vlo_ckn": "vecmin(v(ckn_c1)*(v(gin) gt 0.5)+100*(1-(v(gin) gt 0.5)))",
+    "nr_ckn": "mean((((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "nf_ckn": "mean((((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5))*(length(time)-1)",
+    "tr_ckn": "integ((v(ckn_c1) gt 0.1*vecmax(v(vdd)))*(v(ckn_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(ckn_c1)) gt 0))[length(time)-1]/m_nr_ckn",
+    "tf_ckn": "integ((v(ckn_c1) gt 0.1*vecmax(v(vdd)))*(v(ckn_c1) lt 0.9*vecmax(v(vdd)))*(v(gin) gt 0.5)*(deriv(v(ckn_c1)) lt 0))[length(time)-1]/m_nf_ckn",
+    "skr_d0": "mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(d0p_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(d0p_c1)[1,length(time)-1]-v(d0p_c1)[0,length(time)-2])*abs(((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))-mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(d0n_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(d0n_c1)[1,length(time)-1]-v(d0n_c1)[0,length(time)-2])*abs(((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))",
+    "skf_d0": "mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(d0p_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(d0p_c1)[1,length(time)-1]-v(d0p_c1)[0,length(time)-2])*abs(((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(d0p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))-mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(d0n_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(d0n_c1)[1,length(time)-1]-v(d0n_c1)[0,length(time)-2])*abs(((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(d0n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d0n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))",
+    "skr_d1": "mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(d1p_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(d1p_c1)[1,length(time)-1]-v(d1p_c1)[0,length(time)-2])*abs(((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))-mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(d1n_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(d1n_c1)[1,length(time)-1]-v(d1n_c1)[0,length(time)-2])*abs(((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))",
+    "skf_d1": "mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(d1p_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(d1p_c1)[1,length(time)-1]-v(d1p_c1)[0,length(time)-2])*abs(((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(d1p_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1p_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))-mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(d1n_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(d1n_c1)[1,length(time)-1]-v(d1n_c1)[0,length(time)-2])*abs(((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(d1n_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(d1n_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))",
+    "skr_ck": "mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(ckp_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(ckp_c1)[1,length(time)-1]-v(ckp_c1)[0,length(time)-2])*abs(((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))-mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(ckn_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(ckn_c1)[1,length(time)-1]-v(ckn_c1)[0,length(time)-2])*abs(((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))",
+    "skf_ck": "mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(ckp_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(ckp_c1)[1,length(time)-1]-v(ckp_c1)[0,length(time)-2])*abs(((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(ckp_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckp_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) lt -0.5)*(v(gin)[1,length(time)-1] gt 0.5)))-mean((time[0,length(time)-2]+((0.5*vecmax(v(vdd)))-v(ckn_c1)[0,length(time)-2])*(time[1,length(time)-1]-time[0,length(time)-2])/((v(ckn_c1)[1,length(time)-1]-v(ckn_c1)[0,length(time)-2])*abs(((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))))+(1-abs(((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd)))))))))*((((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))/mean(((((v(ckn_c1)[1,length(time)-1] gt (0.5*vecmax(v(vdd))))-(v(ckn_c1)[0,length(time)-2] gt (0.5*vecmax(v(vdd))))) gt 0.5)*(v(gin)[1,length(time)-1] gt 0.5)))",
+    "swse_c0": "vecmax(v(outp_c0)*(v(gpad) gt 0.5))-vecmin(v(outp_c0)+10*(v(gpad) le 0.5))",
+    "swse_c1": "vecmax(v(outp_c1)*(v(gpad) gt 0.5))-vecmin(v(outp_c1)+10*(v(gpad) le 0.5))",
+    "swse_c2": "vecmax(v(outp_c2)*(v(gpad) gt 0.5))-vecmin(v(outp_c2)+10*(v(gpad) le 0.5))",
+    "swse_se": "vecmax(v(outp_se)*(v(gpad) gt 0.5))-vecmin(v(outp_se)+10*(v(gpad) le 0.5))"
+  },
+  "crossings": {
+    "gate": "v(gpad)",
+    "ui": "v(tui)",
+    "slots": 26,
+    "signals": {
+      "c0": "v(vd_c0)",
+      "c1": "v(vd_c1)",
+      "c2": "v(vd_c2)",
+      "se": "v(vd_se)"
+    }
+  },
+  "checks": {
+    "xn_c0": {
+      "max": 26,
+      "description": "Measurement integrity, not a design limit: the shortest-pulse figure walks 26 crossings, so a copy with more has crossings it did not see."
+    },
+    "xn_c1": {
+      "max": 26,
+      "description": "Measurement integrity, not a design limit: the shortest-pulse figure walks 26 crossings, so a copy with more has crossings it did not see."
+    },
+    "xn_c2": {
+      "max": 26,
+      "description": "Measurement integrity, not a design limit: the shortest-pulse figure walks 26 crossings, so a copy with more has crossings it did not see."
+    },
+    "xn_se": {
+      "max": 26,
+      "min": 13,
+      "description": "Negative control, not a design limit: with both data bits launched on the rising edge the 1 pF pad differential must show more crossings than the ideal 12 (sim/serializer-output-phase saw 22 at one corner). A bench that cannot see the defect fails here."
+    }
+  }
+}
