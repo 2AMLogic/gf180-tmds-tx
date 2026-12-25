@@ -673,9 +673,14 @@ slow-process corners still fail: `ss_125C_3v00` −13.5129 ns (was −17.1329 ns
 a 21% reduction) and `ss_n40C_3v00` −5.0300 ns (was −7.4201 ns, a 32%
 reduction). 480p (27.000 MHz) closes at all 5 corners, and hold closes at
 all 5 corners at both targets -- both unchanged from #100's own pre-pipeline
-record. The gate-level, SDF-annotated re-simulation
-(`flow/gate_level_sim_tmds_encoder.py`) also passes against this pipelined,
-routed netlist. Per this record's own "Consequences" above, closing the
+record. A gate-level re-simulation (`flow/gate_level_sim_tmds_encoder.py`,
+`20260817-012736-7d9130d`) also passes against this pipelined *synthesized*
+netlist (`tmds_encoder.synth.v`). That run never applied the SDF and never
+simulated a routed netlist (DR-0026,
+`spec/decisions/0026-sdf-resimulation-correction.md`): it is a functional
+check of the synthesized netlist, not a post-route or SDF-annotated result,
+and no SDF-annotated run of this two-stage netlist exists. Per this
+record's own "Consequences" above, closing the
 remaining 2 corners is not pursued within issue #110's own scope -- it is
 tracked as a dedicated follow-up (issue #115), per CLAUDE.md's "no claim
 without a testbench" and this repo's stated preference for an evidenced,
@@ -864,10 +869,17 @@ change can take that back, and this flow does not yet model
 on-chip-variation derating.
 
 480p (27.000 MHz) continues to close at all 5 corners, and hold continues to
-close at all 5 corners at both targets — no regression on either. The
-gate-level, SDF-annotated re-simulation of the *unmodified* cocotb bench
-against the routed netlist passes (`20260817-110422-37e197a`), as does the
-RTL bench itself including its negative-control leg. The post-route
+close at all 5 corners at both targets — no regression on either. A
+gate-level re-simulation of the *unmodified* cocotb bench against the
+*synthesized* four-stage netlist passes (`20260817-110422-37e197a`) with the
+SDF file never applied, as does the RTL bench itself including its
+negative-control leg. The SDF-annotated post-route result is the `klt` run of
+the same bench against the routed netlist
+(`flow/klt_fv_tmds_encoder.py --only sdf`, envelope
+`flow/tmds_encoder/klt_fv_sdf.json`: 3/3 pass, corner `typ`, partial
+annotation — `signoff/README.md`, item 7), on which T1 item 7 digital is
+graded `met`; it is this record's netlist and SDF, not DR-0008's (DR-0026,
+`spec/decisions/0026-sdf-resimulation-correction.md`). The post-route
 worst-case unconstrained combinational delay fell to 5.18 ns
 (`20260817-105709-049c240`), from 13.27 ns under DR-0008 and 18.30 ns
 pre-pipeline. DRC on the regenerated GDS stays clean; LVS's topology
@@ -909,4 +921,5 @@ where new work landed, not backfilled onto history.
 - [`DR-0020: Correction — the encoder STA flow's zero I/O delay is the most optimistic setup assumption, not a pessimistic one`](decisions/0020-encoder-io-setup-margin.md) — **Proposed**; rewords the "Worst-corner Fmax is 75.83 MHz" paragraph of DR-0009's measured outcome. `set_input_delay 0`/`set_output_delay 0` leave the full cycle to the encoder's I/O paths, and a positive input or output setup budget would reduce the corresponding boundary paths' slack and could change which path limits the block; the +0.2799 ns register-to-register margin (`_592_` → `_599_`) is unaffected by I/O delays and establishes no integration budget. No number or decision changes.
 - [`DR-0022: Serializer output phase — the two `ser` bits launch half a `clk_half` period apart`](decisions/0022-serializer-output-phase.md) — **Proposed**; completes the serializer → final-mux boundary DR-0003/DR-0014 leave without a phase: `ser[1]` is registered on the rising edge of `clk_half` and `ser[0]` on its falling edge, so each bit changes only while the custom 2:1 multiplexer passes the other and is stable throughout the half-period it is selected in — the timing both analog mux benches already assume and the pre-#849 RTL did not deliver (same-edge launch: 0.40 UI late edges and runt pulses at the pad in a one-corner diagnostic). LSB-first order and the wire timing are unchanged; `ser[0]` launches half a cycle earlier. The serializer bench gains a behavioural mux that holds the contract; `flow/serializer_rate_feasibility.py` gains the half-period `sh[0]` → `ser_q0` transfer, which passes at 480p across the 45–55 % duty band (+0.21 ns at 45 % against the post-route floor). No number or requirement changes.
 - [`DR-0023: Sourcing the rise/fall, eye and jitter rows from DVI 1.0 chapter 4`](decisions/0023-dvi-chapter-4-row-sources.md) — **Proposed**; supplies the citations DR-0013 §3 says are missing, tabulating DVI 1.0 Tables 4-1 to 4-9, Figure 4-6 and the §4.7 measurement procedures against DR-0013 §2 and §3. For ratification: row 5 becomes 20–80 % of the settled swing, 75 ps ≤ t ≤ 0.4 UI (the 10–90 % ≤ 0.20 UI figure stays a design margin); row 6 becomes the Figure 4-6 mask with 15 % overshoot and 25 % undershoot; row 3 cites Tables 4-4 and 4-9 and the 4 MHz recovered-clock filter, and the 0.10 UI PLL levy is unchanged; row 7's proposed withdrawal is excepted from the operator's 2026-12-23 acceptance, so row 7 stays in force; new `Proposed` rows cover the high level, the low level, the standby level (three readings of "off", with the #848 record's result for each) and intra- and inter-pair skew. States which rows the die-pad benches can grade and which need a package and board model. No ratified number changes.
+- [`DR-0026: Correction — the gate-level runs DR-0008 and DR-0009 cite were not SDF-annotated and not post-route`](decisions/0026-sdf-resimulation-correction.md) — **Proposed**; rewords one sentence each of DR-0008's and DR-0009's measured outcome. The standalone driver those sentences credited (`flow/gate_level_sim_tmds_encoder.py`, retired in #863) never named its `sdf_loader` as an elaboration root, so `$sdf_annotate` never ran, and it read the synthesized netlist, not a routed one; its three records stay as functional checks with no extracted delay. The SDF-annotated post-route result is the `klt` run of the unmodified bench against the routed netlist, `flow/tmds_encoder/klt_fv_sdf.json` (3/3, corner `typ`, partial annotation), on which T1 item 7 digital is graded `met`; it is DR-0009's netlist and SDF, not DR-0008's. No number or decision changes.
 - [`DR-0027: Power-sequencing contract — standby is the rail present with the bias off, and a powered sink with the rail down is excluded`](decisions/0027-power-sequencing-contract.md) — **Proposed**; writes down the operator ruling on #893 (`sequence-contract`). This block's supported standby is its 3.3 V rail within DR-0013's window with `IBIAS` at 0; a powered sink is not on the pads while the rail is below that window unless the integration isolates the outputs; on start-up the block rail comes first, the sink second and `IBIAS` last, and shut-down is the reverse. `AVCC` may sit at most 0.495 V above the block's rail, the most two in-spec rails differ by, where record `20261224-022738-3a5c979` reads each standby pad within 0.51 mV of the sink rail on 20.6 µA into the ring. A grounded rail with a live sink puts 72.1–102.3 mA per lane into the ring, 10–14 times the clamp contacts' allowance. DVI 1.0 section 2.4's supply-removed reading is not supported. No layout, clamp-return or DR-0013 row changes.
