@@ -11,6 +11,17 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   corner), and writes a gate-level netlist plus an append-only evidence
   record. See the module's own docstring for the full recipe and the
   cross-checks it runs.
+- `synth_tmds_serializer.py` -- Yosys synthesis of `rtl/tmds_serializer.v`
+  alone, on the encoder's library and recipe, for 480p. Writes
+  `tmds_serializer/netlist/`, `reports/` and an append-only record
+  (`tmds_serializer/records/20261225-214606-0eea7190.md`).
+- `sta_tmds_serializer.py` -- pre-layout OpenSTA of that netlist at the five
+  3.3 V corners: `clk_half` paths at three duties, the divider in the
+  `clk_bit` domain, both pixel-domain transfers, reset recovery/removal and a
+  720p60 negative control. Current record:
+  `tmds_serializer/records/20261225-140706-96055957.md`. Needs `openroad` and the PDK:
+  `python3 flow/synth_tmds_serializer.py`, commit, then
+  `python3 flow/sta_tmds_serializer.py`.
 - `synth_assign_check.py` -- the text-only validator (issue #384) proving
   every top-level continuous assignment in the synthesized netlist is the
   recognized bit-select dead-tie form whose driven bits nothing reads,
@@ -261,8 +272,9 @@ past that 2:1 reduction -- the final multiplexer and the custom CML output
 driver -- is hand-drawn analog/custom work under `design/` and `layout/`,
 not this directory.
 
-This directory currently synthesizes the encoder only (`rtl/tmds_encoder.v`
--- the 10:1->2:1 serializer is a deliberate follow-on, per `rtl/README.md`).
+This directory synthesizes the encoder (`rtl/tmds_encoder.v`) and, for 480p
+only, the 10:1->2:1 serializer (`rtl/tmds_serializer.v`); the serializer has
+pre-layout timing only (see `rtl/README.md`).
 Synthesis (#82), place-and-route (#84) and SDF extraction / SDF-annotated
 gate-level re-simulation (#85) each deliberately declined to make a
 timing-closure claim, deferring it to a dedicated STA step

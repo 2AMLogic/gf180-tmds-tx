@@ -3,14 +3,14 @@
   "kind": "generic",
   "status": "pass",
   "t1_item": 1,
-  "summary": "T1 item 1 (Design sources): 7/7 attestation checks passed (klt signoff --attest)",
+  "summary": "T1 item 1 (Design sources): 9/9 attestation checks passed (klt signoff --attest)",
   "source": "signoff/attest/item1-digital.json",
   "attestation": {
     "producer": "klt signoff --attest",
     "inventory_schema_version": 1,
     "hash_algorithm": "sha256-raw-bytes",
-    "check_count": 7,
-    "passed_count": 7,
+    "check_count": 9,
+    "passed_count": 9,
     "checks": [
       {
         "check": "present",
@@ -48,6 +48,13 @@
         "content_hash": "sha256:dea60b1b9d296a9467c60f9174737167b0ec160332e9b2f7745252ef09a719a6"
       },
       {
+        "check": "present",
+        "role": "derived",
+        "path": "flow/tmds_serializer/netlist/tmds_serializer.synth.v",
+        "passed": true,
+        "content_hash": "sha256:1c92927d80d5b034553747f94e0dfcc4d88c766fd9d8d0788a2a45f9187ca43a"
+      },
+      {
         "check": "command",
         "role": "freshness",
         "target": "flow/tmds_encoder/netlist/tmds_encoder.pnr.v",
@@ -78,9 +85,25 @@
         "cwd": ".",
         "exit_status": 0,
         "passed": true
+      },
+      {
+        "check": "command",
+        "role": "freshness",
+        "target": "flow/tmds_serializer/netlist/tmds_serializer.synth.v",
+        "generator": "flow/synth_tmds_serializer.py (Yosys)",
+        "argv": [
+          "python3",
+          "signoff/derived_stamps.py",
+          "--check",
+          "--only",
+          "digital.tmds_serializer.synth"
+        ],
+        "cwd": ".",
+        "exit_status": 0,
+        "passed": true
       }
     ],
-    "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it. The freshness checks verify file hashes. The netlist driver scripts are named as generators and not hashed; flow/tests/test_netlist_recipe.py compares the recipes they emit. For issue #745, Yosys reproduced the committed synthesis netlist apart from the version header. OpenROAD regenerated the post-route netlist byte for byte from the committed routed DEF. rtl/tmds_serializer.v and rtl/tmds_tx_lane.v are listed as sources but have no committed synthesized netlist (DR-0014 moves the serializer to the custom domain)."
+    "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it, and the serializer's Yosys netlist. The freshness checks verify file hashes. The netlist driver scripts are named as generators and not hashed; flow/tests/test_netlist_recipe.py compares the recipes they emit. For issue #745, Yosys reproduced the committed synthesis netlist apart from the version header. OpenROAD regenerated the post-route netlist byte for byte from the committed routed DEF. The serializer netlist is pre-layout and applies to 480p only (DR-0014 moves the serializer to the custom domain at 720p60). rtl/tmds_tx_lane.v is listed as a source but has no committed synthesized netlist."
   },
   "provenance": {
     "klt_version": "0.10.0",
@@ -104,6 +127,13 @@
             "scope": "repo"
           },
           "content_hash": "sha256:dea60b1b9d296a9467c60f9174737167b0ec160332e9b2f7745252ef09a719a6"
+        },
+        {
+          "path": {
+            "path": "flow/tmds_serializer/netlist/tmds_serializer.synth.v",
+            "scope": "repo"
+          },
+          "content_hash": "sha256:1c92927d80d5b034553747f94e0dfcc4d88c766fd9d8d0788a2a45f9187ca43a"
         },
         {
           "path": {
@@ -131,10 +161,10 @@
             "path": "signoff/attest/item1-digital.json",
             "scope": "repo"
           },
-          "content_hash": "sha256:2294bd65c11aaf97c26ab10ab4d0a4a440ae36aabc42a4adac75cc62c7d0ee3d"
+          "content_hash": "sha256:25be23c96fdecfbe79b004246c47888e9da8994d6aa925afd4298981b69a84db"
         }
       ],
-      "content_hash": "sha256:231d8da5cf3f67b5c01376fbeb3b3ec97f39346717bef1ceebcca08f72b29e60"
+      "content_hash": "sha256:e7a5dbb7cef34cebbaad443307cbba9c69f57db6c111e74c5170b8f025e0316b"
     }
   }
 }

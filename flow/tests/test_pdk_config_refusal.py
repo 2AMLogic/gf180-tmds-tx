@@ -52,7 +52,9 @@ DRIVERS = (
     ("sdf_tmds_encoder", (), 3, ""),
     ("serializer_rate_feasibility", (), 3, ""),
     ("sta_tmds_encoder", (), 3, ""),
+    ("sta_tmds_serializer", (), 3, ""),
     ("synth_tmds_encoder", (), 3, ""),
+    ("synth_tmds_serializer", (), 3, ""),
 )
 
 PDK_ENV = ("GF180_PDK_PATH", "PDK_ROOT", "PDK")

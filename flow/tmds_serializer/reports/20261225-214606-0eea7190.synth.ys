@@ -1,0 +1,19 @@
+read_verilog /home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v
+hierarchy -check -top tmds_serializer
+proc
+opt
+fsm
+opt
+memory
+opt
+techmap
+opt
+dfflibmap -liberty /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lib/gf180mcu_fd_sc_mcu9t5v0__ss_125C_3v00.lib
+abc -liberty /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lib/gf180mcu_fd_sc_mcu9t5v0__ss_125C_3v00.lib -constr /home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/flow/tmds_serializer/reports/20261225-214606-0eea7190.synth.constr -D 4207
+opt_clean -purge
+clean
+setundef -zero
+stat -liberty /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lib/gf180mcu_fd_sc_mcu9t5v0__tt_025C_3v30.lib
+select -assert-none t:$_*
+check -noinit
+write_verilog -noattr /home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/flow/tmds_serializer/netlist/tmds_serializer.synth.v

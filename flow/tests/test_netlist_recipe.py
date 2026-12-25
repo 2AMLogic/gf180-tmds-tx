@@ -34,8 +34,13 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 import gen_pnr_netlist as gen_pnr  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402
 
+from flow import synth_tmds_serializer as serializer  # noqa: E402
+
 # A run whose saved scripts make the committed synthesized netlist.
 SYNTH_RECORD = "20261225-195811-e08c592b"
+
+# The same for the serializer netlist.
+SERIALIZER_RECORD = "20261225-214606-0eea7190"
 
 # gen_pnr_netlist.py saves no script with its output, so its recipe is here.
 PNR_RECIPE = """\
@@ -109,6 +114,46 @@ class NetlistRecipeTest(unittest.TestCase):
             with self.subTest(script=ext):
                 text = (
                     text.replace(str(reports), "<repo>/flow/tmds_encoder/reports")
+                    .replace(str(REPO_ROOT), "<repo>")
+                    .replace(str(self.pdk.path), "<pdk>")
+                )
+                expected = saved[ext].replace(saved_repo, "<repo>").replace(saved_pdk, "<pdk>")
+                self.assertMultiLineEqual(text, expected)
+
+    def test_serializer_recipe_matches_saved_scripts(self) -> None:
+        out = self.tmp / "serializer"
+        reports = out / "reports"
+        netlist = out / "netlist" / f"{serializer.TOP}.synth.v"
+        stopped = subprocess.CompletedProcess([], returncode=1, stdout="", stderr="")
+        with (
+            mock.patch.object(serializer, "REPORTS_DIR", reports),
+            mock.patch.object(serializer, "RECORDS_DIR", out / "records"),
+            mock.patch.object(serializer, "NETLIST_PATH", netlist),
+            mock.patch.object(serializer.enc, "record_id", return_value=SERIALIZER_RECORD),
+            mock.patch.object(serializer.harness, "git_provenance", return_value={}),
+            mock.patch.object(serializer.subprocess, "run", return_value=stopped) as run,
+        ):
+            self.run_driver(serializer, ["synth_tmds_serializer.py", "--no-record"])
+        run.assert_called_once()
+
+        committed = REPO_ROOT / "flow" / "tmds_serializer" / "reports"
+        saved = {
+            ext: (committed / f"{SERIALIZER_RECORD}.synth.{ext}").read_text()
+            for ext in ("ys", "constr")
+        }
+        saved_repo = re.search(r"^read_verilog (\S+)/rtl/", saved["ys"], re.M).group(1)
+        saved_pdk = re.search(r"-liberty (\S+)/libs\.ref/", saved["ys"]).group(1)
+
+        # The script file handed to Yosys.
+        emitted = {
+            "ys": Path(run.call_args.args[0][-1]).read_text(),
+            "constr": (reports / f"{SERIALIZER_RECORD}.synth.constr").read_text(),
+        }
+
+        for ext, text in emitted.items():
+            with self.subTest(script=ext):
+                text = (
+                    text.replace(str(out), "<repo>/flow/tmds_serializer")
                     .replace(str(REPO_ROOT), "<repo>")
                     .replace(str(self.pdk.path), "<pdk>")
                 )
