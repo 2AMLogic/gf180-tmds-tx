@@ -104,6 +104,11 @@
       "theme": "midnight"
     }
   ],
+  "guide": {
+    "docsMaintenance": {
+      "skipDocs": ["WORK_LOG.md", "WORK_PLAN.md"]
+    }
+  },
   "champion": {
     "standingAuthorizations": [
       {

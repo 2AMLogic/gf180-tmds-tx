@@ -9,8 +9,8 @@ raw cards they read, ``expr`` entries in dependency-respecting order, the
 emitted form that can carry a node reference, and the rejection of a
 measurement whose dependencies span both a ``.meas`` card result and an
 expression result -- readable in neither ``klt sim`` form (the issue #371
-fixture finding). ``--check`` byte-compares generated files, so it catches
-a translator regression only once someone regenerates them; these tests
+fixture finding). The generated files are not committed (issue #979), so
+no older copy exists to compare a translator regression against; these tests
 pin the semantics directly, on synthetic benches shaped like the real
 manifests' raw TRIG/TARG cards, PARAM formulas and expr chains. Also pins
 the analysis a request sends (issue #530): it is the one line the request's
@@ -405,8 +405,8 @@ class AnalysisSelectionTests(unittest.TestCase):
 
     The generator used to keep ``analyses_for_rate(rate)[0]`` and drop the
     rest, so a bench edit that the batch backend rejects by name reached the
-    pex requests as a silently dropped analysis -- and ``--check``, which
-    only byte-compares, passed once the files were regenerated.
+    pex requests as a silently dropped analysis, which nothing downstream
+    noticed.
     """
 
     EYE = "cml-driver-eye"
@@ -449,7 +449,6 @@ class AnalysisSelectionTests(unittest.TestCase):
             BENCHES=("cml-driver-eye-mask", self.EYE),
             REPO_ROOT=out_dir.parent,
             REQUESTS_DIR=out_dir,
-            BODIES_DIR=out_dir / "bodies",
         ), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit) as ctx:
                 gen.main([])
@@ -458,9 +457,9 @@ class AnalysisSelectionTests(unittest.TestCase):
         self.assertEqual(list(out_dir.iterdir()), [])
 
     def test_check_mode_rejects_the_same_bench(self):
-        """``--check`` (CI's freshness check, ``.github/scripts/lint.sh``)
-        byte-compares against the committed files: with the second analysis
-        dropped it used to PASS on this bench."""
+        """``--check`` (CI's structural check, ``.github/scripts/lint.sh``)
+        refuses it too: with the second analysis dropped it used to PASS on
+        this bench."""
         tb = self._eye_bench_with_appended_op()
         with self._patched_bench(tb), contextlib.redirect_stdout(
             io.StringIO()
@@ -544,7 +543,6 @@ class SharedBuilderTests(unittest.TestCase):
         json_files = {p: text for p, text in generated.items() if p.suffix == ".json"}
         self.assertEqual(len(json_files), 3)
         for path, text in json_files.items():
-            self.assertEqual(path.read_text(), text, f"{path.name} drifted")
             self.assertEqual(list(json.loads(text)), list(request), path.name)
             body_path = path.parent / json.loads(text)["netlist"]
             self.assertEqual(body_path.stem, path.stem)
@@ -578,7 +576,7 @@ class FragmentReadTests(unittest.TestCase):
         reaches a body. Every read of a fragment beyond the first returns the
         fragment with ``.end`` appended, text the loader would reject but the
         generator's structural checks would accept, and every generated file
-        must still be the committed one, byte for byte."""
+        and no generated file may carry it."""
         fragments = {tb_mod.load(SIM_DIR / slug).netlist for slug in gen.BENCHES}
         validated_reads: list[Path] = []
         real_read_text = Path.read_text
@@ -604,7 +602,6 @@ class FragmentReadTests(unittest.TestCase):
             self.assertEqual(
                 injected, [], f"{path.name} carries a directive the loader never saw"
             )
-            self.assertEqual(path.read_text(), text, path.name)
 
     def test_forbidden_directive_in_the_validated_read_is_rejected(self):
         """The loader's check still governs the one read the generator
@@ -714,9 +711,9 @@ class CornerResolutionTests(unittest.TestCase):
 
     EYE = "cml-driver-eye"
 
-    #: (label, declared names). The committed set name, its explicit
+    #: (label, declared names). The bench's set name, its explicit
     #: members, an empty selection (the resolver's default) and a repeated
-    #: one (deduplicated, declared order kept) all resolve to the committed
+    #: one (deduplicated, declared order kept) all resolve to the bench's own
     #: list.
     DEFAULT_EQUIVALENT = (
         ("set name", ("mos",)),
@@ -724,7 +721,7 @@ class CornerResolutionTests(unittest.TestCase):
         ("empty selection", ()),
         ("repeated names", ("mos", "tt", "mos")),
     )
-    #: Selections that resolve to something other than the committed list: a
+    #: Selections that resolve to something other than the bench's own list: a
     #: subset, a declared order that is neither sorted nor the set's own,
     #: and a set adding passive skews.
     OTHER_SELECTIONS = (
@@ -794,17 +791,18 @@ class CornerResolutionTests(unittest.TestCase):
                     )
                     self.assertEqual(_header_corner_count(body), len(expected), stem)
 
-    def test_default_equivalent_selections_reproduce_the_committed_files(self):
+    def test_default_equivalent_selections_reproduce_the_default_set(self):
         """An empty selection takes the resolver's default and a repeated one
         is deduplicated: like the set name and its explicit members, they
-        resolve to the committed list, so every generated byte of the bench
-        matches what is committed."""
+        resolve to the bench's own list, so every generated byte of the bench
+        matches a default ``generate_all()``."""
+        default = gen.generate_all()
         for label, selection in self.DEFAULT_EQUIVALENT:
             with self.subTest(selection=label):
                 files, _pairs = _generate_for_corners(self.EYE, selection)
                 self.assertEqual(len(files), 2)
                 for path, text in sorted(files.items()):
-                    self.assertEqual(path.read_text(), text, path.name)
+                    self.assertEqual(default[path], text, path.name)
 
     def test_unknown_corner_name_is_the_resolvers_error_before_writing(self):
         """The resolver's ``KeyError`` surfaces unwrapped, and nothing reaches
@@ -820,7 +818,6 @@ class CornerResolutionTests(unittest.TestCase):
             BENCHES=("cml-driver-eye-mask", self.EYE),
             REPO_ROOT=out_dir.parent,
             REQUESTS_DIR=out_dir,
-            BODIES_DIR=out_dir / "bodies",
         ), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(KeyError) as ctx:
                 gen.main([])
@@ -943,7 +940,7 @@ class WrapperPreparationTests(unittest.TestCase):
     def test_every_body_carries_the_prepared_block_once(self):
         """All three bodies carry the one block -- the comments, then the
         shared renderer's four cards -- exactly once, right after the DUT
-        include, and are the committed bodies byte for byte."""
+        include."""
         block = gen._wrapper_block()
         files = gen.generate_all()
         bodies = {path: text for path, text in files.items() if path.suffix == ".spice"}
@@ -955,7 +952,6 @@ class WrapperPreparationTests(unittest.TestCase):
                 self.assertEqual(len(starts), 1)
                 self.assertTrue(lines[starts[0] - 1].startswith(".include"))
                 self.assertEqual(lines[starts[0] : starts[0] + len(block)], block)
-                self.assertEqual(path.read_text(), text)
 
     def test_renderer_emits_the_wrapper_lines_it_is_given(self):
         """The renderer renders no wrapper itself: the lines its caller
@@ -1144,13 +1140,13 @@ class SweptRequestTests(unittest.TestCase):
     EYE = "cml-driver-eye"
     MASK = "cml-driver-eye-mask"
 
-    #: The committed set: the eye bench's whole grid in one request, and the
+    #: The generated set: the eye bench's whole grid in one request, and the
     #: mask bench -- whose transient window differs by rate -- one per rate.
     STEMS = {
         EYE: ["cml-driver-eye"],
         MASK: ["cml-driver-eye-mask_742.5mbps", "cml-driver-eye-mask_270mbps"],
     }
-    #: Each committed request's zipped axis: supply outer, rate inner.
+    #: Each request's zipped axis: supply outer, rate inner.
     PARAMS = {
         "cml-driver-eye": {
             "vdd_val": [2.97, 2.97, 3.3, 3.3, 3.63, 3.63],
@@ -1167,19 +1163,16 @@ class SweptRequestTests(unittest.TestCase):
     }
 
     def test_one_request_and_body_per_bench_or_rate_slice(self):
-        """Six files in all, request before body, in bench and rate order --
-        the order they are committed in -- and each is the committed file."""
+        """Six files in all, request before body, in bench and rate order."""
         files = gen.generate_all()
         expected = []
         for slug in gen.BENCHES:
             for stem in self.STEMS[slug]:
                 expected += [
                     gen.REQUESTS_DIR / f"{stem}.json",
-                    gen.BODIES_DIR / f"{stem}.spice",
+                    (gen.REQUESTS_DIR / "bodies") / f"{stem}.spice",
                 ]
         self.assertEqual(list(files), expected)
-        for path, text in files.items():
-            self.assertEqual(path.read_text(), text, path.name)
 
     def test_each_request_sweeps_supply_and_rate_over_its_own_body(self):
         """Every request names the body generated beside it and carries the
@@ -1231,7 +1224,7 @@ class SweptRequestTests(unittest.TestCase):
             for stem in self.STEMS[slug]:
                 with self.subTest(request=stem):
                     request = json.loads(files[gen.REQUESTS_DIR / f"{stem}.json"])
-                    body = files[gen.BODIES_DIR / f"{stem}.spice"]
+                    body = files[(gen.REQUESTS_DIR / "bodies") / f"{stem}.spice"]
                     lines = body.splitlines()
                     first_rate = request["corners"]["params"]["rate_val"][0]
                     for name, default in (
@@ -1321,11 +1314,10 @@ class GradedLimitsTests(unittest.TestCase):
     #: the mask bench one per rate.
     REQUESTS = {EYE: 1, MASK: 2}
 
-    def test_every_bench_bound_is_a_limit_in_every_committed_request(self):
-        """Each bench's requests, as committed: every ``checks`` entry
-        with a ``min`` or a ``max`` is its measurement's ``limits`` exactly,
-        nothing else carries one, and the regenerated set is what is on
-        disk."""
+    def test_every_bench_bound_is_a_limit_in_every_request(self):
+        """Each bench's generated requests: every ``checks`` entry with a
+        ``min`` or a ``max`` is its measurement's ``limits`` exactly, and
+        nothing else carries one."""
         files = gen.generate_all()
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
@@ -1342,7 +1334,6 @@ class GradedLimitsTests(unittest.TestCase):
             ]
             self.assertEqual(len(requests), self.REQUESTS[slug], slug)
             for path, text in requests:
-                self.assertEqual(path.read_text(), text, path.name)
                 measurements = json.loads(text)["measurements"]
                 self.assertEqual(len(measurements), len(tb.measure), path.name)
                 self.assertEqual(
@@ -1450,7 +1441,6 @@ class GradedLimitsTests(unittest.TestCase):
             BENCHES=(self.MASK, self.EYE),
             REPO_ROOT=out_dir.parent,
             REQUESTS_DIR=out_dir,
-            BODIES_DIR=out_dir / "bodies",
         ), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit) as ctx:
                 gen.main([])
@@ -1458,30 +1448,43 @@ class GradedLimitsTests(unittest.TestCase):
         self.assertIn("no_such_measure", str(ctx.exception))
         self.assertEqual(list(out_dir.iterdir()), [])
 
-    def test_check_mode_fails_on_a_committed_request_that_lost_a_limit(self):
-        """``--check`` (the lint's freshness gate) reports a committed
-        request stripped of its limits as stale, so the bounds cannot be
-        hand-removed without a regeneration."""
-        committed = {
-            path for path, text in gen.generate_all().items() if path.suffix == ".json"
-        }
-        real_read_text = Path.read_text
 
-        def read_text(self, *args, **kwargs):
-            text = real_read_text(self, *args, **kwargs)
-            if self in committed:
-                request = json.loads(text)
-                for measurement in request["measurements"]:
-                    measurement.pop("limits", None)
-                return json.dumps(request, indent=2) + "\n"
-            return text
+class OutputLocationTests(unittest.TestCase):
+    """Issue #979: the requests are generated when there is a run to make, not
+    committed, so nothing on disk is compared against them."""
 
-        with mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                status = gen.main(["--check"])
-        self.assertEqual(status, 1)
-        self.assertEqual(out.getvalue().count("STALE:"), len(committed))
+    def test_default_output_is_the_ignored_scratch_area(self):
+        self.assertEqual(gen.REQUESTS_DIR, SIM_DIR / ".work" / "pex")
+
+    def test_outdir_takes_the_files_and_the_include_follows_it(self):
+        out_dir = make_temp_dir(self) / "a" / "run"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gen.main(["--outdir", str(out_dir)]), 0)
+        requests = sorted(out_dir.glob("*.json"))
+        self.assertEqual(len(requests), 3)
+        for path in requests:
+            body = out_dir / json.loads(path.read_text())["netlist"]
+            (include,) = [
+                line
+                for line in body.read_text().splitlines()
+                if gen._INCLUDE_RE.match(line)
+            ]
+            target = include.split(None, 1)[1].strip('"')
+            self.assertEqual(
+                (body.parent / target).resolve(), gen.DUT_FILE.resolve()
+            )
+
+    def test_check_mode_writes_nothing(self):
+        out_dir = make_temp_dir(self) / "run"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gen.main(["--check", "--outdir", str(out_dir)]), 0)
+        self.assertFalse(out_dir.exists())
+
+    def test_batch_split_and_reltol_values_are_pinned(self):
+        """Both reach the generated files, and no other test names either
+        value."""
+        self.assertEqual(gen.MAX_UNITS_PER_JOB, 11)
+        self.assertEqual(gen.PEX_RELTOL, "1e-3")
 
 
 class RealManifestSmokeTests(unittest.TestCase):
