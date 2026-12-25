@@ -85,8 +85,8 @@ request = json.load(open(req_path))
 names = [m["name"] for m in request["measurements"]]
 identity = {{"process": request["corners"]["process"][0]["name"],
             "temperature_c": request["corners"]["temperature_c"][0]}}
-if mode == "wrongcorner": identity = {{"process": "ss", "temperature_c": 125.0}}
-if mode == "noidentity": identity = {{}}
+if mode.endswith("wrongcorner"): identity = {{"process": "ss", "temperature_c": 125.0}}
+if mode.endswith("noidentity"): identity = {{}}
 def corner(status="pass", drop=()):
     return {{"corner_id": cid, **identity, "status": status, "runtime_s": 1.5, "diagnostics": [],
             "measurements": [{{"name": n, "value": 1.0e-13, "status": "pass"}} for n in names if n not in drop]}}
@@ -103,6 +103,12 @@ if mode == "nostagedfield": env["remote"]["worker_environment"] = {{"pdk": {{}}}
 if mode == "legacypath": env["remote"]["pdk"] = {{"models_staged": True}}
 if mode == "nojob": env["remote"].pop("job_id")
 if mode == "shared": env["remote"]["job_id"] = "job-shared"
+if mode.startswith("diagnostic:"):
+    code = mode.split(":")[1]
+    failed = corner("error", drop=names)
+    failed["diagnostics"] = [{{"code": code, "message": "no result from worker"}}]
+    print(json.dumps({{"status": "error", "corners": [failed], "environment": env}}))
+    sys.exit(4)
 print(json.dumps({{"status": "pass", "corners": corners, "environment": env}}))
 '''
 
@@ -163,7 +169,7 @@ def stubbed_submit():
     request with its own measurement names; yields the requests seen."""
     seen = []
 
-    def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+    def fake_exec(request_path, out_dir, *, resume=False, klt=None):
         request = json.loads(Path(request_path).read_text())
         seen.append(request)
         corner = {
@@ -206,7 +212,7 @@ def verdict_exec(
     ``code``. Shapes ``klt sim``'s completed verdicts -- exit 3, a corner or
     measurement failed; exit 4, errored or inconclusive -- beside exits
     that disagree with the report they accompany."""
-    def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+    def fake_exec(request_path, out_dir, *, resume=False, klt=None):
         request = json.loads(Path(request_path).read_text())
         names = [m["name"] for m in request["measurements"]]
         corner = {
@@ -1248,6 +1254,8 @@ class CapacityResubmitTests(unittest.TestCase):
         runs on to an ordinary result list."""
         b = self.ids[1]
         for mode, status, message in (
+            ("diagnostic:batch_poll_timeout", "error", "no result from worker"),
+            ("diagnostic:engine_failed", "error", "no result from worker"),
             ("jsoncode:batch_submit_failed", "error", "[batch_submit_failed]"),
             ("jsonerr", "error", f"no JSON report: {BATCH_FAULT}"),
             ("nojson", "error", "no JSON report: batch_no_capacity: fleet is full"),
@@ -1264,6 +1272,84 @@ class CapacityResubmitTests(unittest.TestCase):
                 self.assertNotIn("resubmit", results[1].message)
         self.assertTrue(results[1].missing)
 
+    def test_reclaimed_point_is_resumed_once_before_recording_the_leg(self):
+        tb = per_rate_testbench(self)
+        ids = self.cli_grid(tb)
+        cid = ids[1]
+        interrupted = "diagnostic:batch_job_interrupted"
+        for answer, status, exit_code in (
+            ("ok", "pass", cli_mod.EXIT_OK),
+            (interrupted, "error", cli_mod.EXIT_SIM_ERROR),
+        ):
+            with self.subTest(answer=answer):
+                self.set_modes({cid: [interrupted, answer]})
+                run = batch_cli(self.klt, self.tmp / "scratch", tb, "--subset-reason", self.REASON)
+                self.assertEqual([self.submits(i) for i in ids], [1, 2, 1, 1, 1, 1])
+                self.assertEqual(run["code"], exit_code, run["err"])
+                record = run["record"]
+                self.assertEqual(record["status"], status)
+                self.assertEqual(record["grid"]["points_ok"], 6 if answer == "ok" else 5)
+                row = record["points"][1]
+                self.assertEqual(row["batch_job_id"], f"job-{cid}-submit2")
+                if answer == "ok":
+                    self.assertEqual(row["measurements"], {"x": 1.0e-13})
+                else:
+                    self.assertIn("batch_job_interrupted", row["message"])
+                    self.assertIn("no result from worker", row["message"])
+                log = (run["stored_logs"] / row["log"]).read_text()
+                first, second = [line for line in log.splitlines() if line.startswith("$ ")]
+                self.assertNotIn("--resume", first)
+                self.assertEqual(second, first + " --resume")
+                self.assertIn(f'"job_id": "job-{cid}-submit1"', log)
+                self.assertIn(f'"job_id": "job-{cid}-submit2"', log)
+
+    def test_an_interruption_the_receipt_does_not_confirm_spends_no_resume(self):
+        """The interruption report names another corner, or none: the resume
+        is not spent on it, though a valid answer is waiting. The point keeps
+        its first job id, its one-transcript log and the identity error."""
+        tb = per_rate_testbench(self)
+        ids = self.cli_grid(tb)
+        cid = ids[1]
+        requested = "process='tt', temperature_c=27.0"
+        for echo, problem in (
+            ("wrongcorner",
+             f"identity mismatch: requested {requested}; "
+             "report returned process='ss', temperature_c=125.0"),
+            ("noidentity",
+             "identity unverified: report corner names no process, temperature_c "
+             f"(requested {requested})"),
+        ):
+            with self.subTest(echo=echo):
+                self.set_modes({cid: [f"diagnostic:batch_job_interrupted:{echo}", "ok"]})
+                run = batch_cli(self.klt, self.tmp / "scratch", tb, "--subset-reason", self.REASON)
+                self.assertEqual([self.submits(i) for i in ids], [1] * 6)
+                self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+                record = run["record"]
+                self.assertEqual(record["status"], "error")
+                self.assertEqual(record["grid"]["points_ok"], 5)
+                row = record["points"][1]
+                self.assertEqual(row["message"], f"no result from worker; {problem}")
+                self.assertEqual(row["batch_job_id"], f"job-{cid}-submit1")
+                self.assertEqual(row["measurements"], {})
+                log = (run["stored_logs"] / row["log"]).read_text()
+                [command] = [line for line in log.splitlines() if line.startswith("$ ")]
+                self.assertNotIn("--resume", command)
+                self.assertNotIn("=== resume", log)
+                self.assertIn('"code": "batch_job_interrupted"', log)
+                self.assertIn(f'"job_id": "job-{cid}-submit1"', log)
+
+    def test_capacity_resubmits_and_interruption_resume_have_separate_bounds(self):
+        cid = self.ids[1]
+        interrupted = "diagnostic:batch_job_interrupted"
+        self.set_modes({cid: [self.REFUSED, self.REFUSED, interrupted, self.REFUSED, interrupted]})
+        results = self.grid()
+        self.assertEqual([self.submits(i) for i in self.ids], [1, 5, 1])
+        self.assertEqual([r.status for r in results], ["ok", "error", "ok"])
+        self.assertIn("batch_job_interrupted", results[1].message)
+        log = (self.tmp / "logs" / f"{cid}.log").read_text()
+        commands = [line for line in log.splitlines() if line.startswith("$ ")]
+        self.assertEqual(["--resume" in c for c in commands], [False, False, False, True, False])
+
     def test_a_stopped_leg_spends_no_further_submit_on_the_point_in_flight(self):
         """Two submits are in flight. The first point's resubmits run out
         while the second point's first submit is still waiting on the
@@ -1275,7 +1361,7 @@ class CapacityResubmitTests(unittest.TestCase):
         envelope = {"schema_version": 1, "error": {
             "command": "sim", "message": BATCH_FAULT, "code": "batch_no_capacity"}}
 
-        def fake_exec(request_path, out_dir, *, backend="batch", klt=None):
+        def fake_exec(request_path, out_dir, *, resume=False, klt=None):
             cid = Path(request_path).name[: -len(".request.json")]
             submits[cid] += 1
             if cid == a:
@@ -2113,30 +2199,52 @@ class MeasurementTranslationTests(unittest.TestCase):
             self.assertIsNone(re.search(r"\bm_[A-Za-z_]", text), entry["name"])
 
     def test_eye_mask_expressions_reference_bare_names_after_dependencies(self):
-        """The eye-mask chain ``height_*`` -> ``eyeh_max_*``/``eyemask_margin_*``
-        is ``expr`` over ``expr``: bare names, every input emitted first."""
+        """The eye-mask chains ``one_min_*``/``zero_max_*`` -> ``height_*`` ->
+        ``eyeh_max_*`` and ``one_min_*``/``zero_max_*`` -> ``eyemask_margin_*``
+        are ``expr`` over ``expr``: bare names, every input emitted first. The
+        margin reads the per-bin rails directly, never a per-bin height, so one
+        window's box keeps a single vertical position across its whole width."""
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
         measurements = self.measurements(tb)
         self.assertCountEqual([m["name"] for m in measurements], list(tb.measure))
         position = {m["name"]: i for i, m in enumerate(measurements)}
         exprs = {m["name"]: m["expr"] for m in measurements if "expr" in m}
         self.assertEqual(_forms(measurements)[1], [], "no PARAM cards on this bench")
-        self.assertEqual(len(exprs), 30)
+        self.assertEqual(len(exprs), 78)
         self.assertEqual({e["name"] for e in _forms(measurements)[0]}, {"ui_ref"})
+        leaves = {n for n in exprs if n.startswith(("one_min_", "zero_max_"))}
+        heights = {n for n in exprs if n.startswith("height_")}
         chains = {n for n in exprs if n.startswith(("eyeh_max_", "eyemask_margin_"))}
-        self.assertEqual(len(chains), 6)
+        self.assertEqual((len(leaves), len(heights), len(chains)), (48, 24, 6))
+        name_ref = re.compile(r"\b(one_min|zero_max|height)_(c[0-2])_(\d)\b")
         for name, expr in exprs.items():
             self.assertIsNone(re.search(r"\bm_", expr), name)
-            refs = set(re.findall(r"\bheight_c[0-2]_\d\b", expr))
-            self.assertEqual(len(refs), 8 if name in chains else 0, name)
+            refs = set(name_ref.findall(expr))
+            if name in leaves:
+                self.assertEqual(refs, set(), name)
+            elif name in heights:
+                _, load, bin_ = name.split("_")
+                self.assertEqual(refs, {("one_min", load, bin_), ("zero_max", load, bin_)}, name)
+            elif name in chains:
+                prefix = "height" if name.startswith("eyeh_max_") else "one_min"
+                kinds = {prefix} if prefix == "height" else {"one_min", "zero_max"}
+                self.assertEqual({kind for kind, _, _ in refs}, kinds, name)
+                self.assertEqual(len(refs), 8 * len(kinds), name)
+            else:
+                self.fail(f"unexpected eye-mask expr {name}")
             for ref in refs:
-                self.assertLess(position[ref], position[name], f"{name} before its input {ref}")
+                self.assertLess(position["_".join(ref)], position[name], f"{name} before its input {ref}")
+        self.assertEqual(exprs["height_c0_3"], "one_min_c0_3-zero_max_c0_3")
         self.assertEqual(
             exprs["eyemask_margin_c0"],
-            "max(max(min(min(min(min(min(height_c0_0,height_c0_1),height_c0_2),height_c0_3),height_c0_4),"
-            "height_c0_5),min(min(min(min(min(height_c0_1,height_c0_2),height_c0_3),height_c0_4),"
-            "height_c0_5),height_c0_6)),min(min(min(min(min(height_c0_2,height_c0_3),height_c0_4),"
-            "height_c0_5),height_c0_6),height_c0_7))",
+            "max(max((min(min(min(min(min(one_min_c0_0,one_min_c0_1),one_min_c0_2),one_min_c0_3),one_min_c0_4),"
+            "one_min_c0_5)-max(max(max(max(max(zero_max_c0_0,zero_max_c0_1),zero_max_c0_2),zero_max_c0_3),"
+            "zero_max_c0_4),zero_max_c0_5)),(min(min(min(min(min(one_min_c0_1,one_min_c0_2),one_min_c0_3),"
+            "one_min_c0_4),one_min_c0_5),one_min_c0_6)-max(max(max(max(max(zero_max_c0_1,zero_max_c0_2),"
+            "zero_max_c0_3),zero_max_c0_4),zero_max_c0_5),zero_max_c0_6))),(min(min(min(min(min("
+            "one_min_c0_2,one_min_c0_3),one_min_c0_4),one_min_c0_5),one_min_c0_6),one_min_c0_7)-"
+            "max(max(max(max(max(zero_max_c0_2,zero_max_c0_3),zero_max_c0_4),zero_max_c0_5),"
+            "zero_max_c0_6),zero_max_c0_7)))",
         )
 
     def test_limits_come_from_min_max_checks_only(self):

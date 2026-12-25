@@ -258,27 +258,27 @@
       "yield": null,
       "sources": [
         {
-          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+          "file": "sim/cml-driver-eye-mask/envelopes/20261221-165706-62f5951.json",
           "measurement": "eyemask_margin_c0"
         },
         {
-          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+          "file": "sim/cml-driver-eye-mask/envelopes/20261221-165706-62f5951.json",
           "measurement": "eyemask_margin_c1"
         },
         {
-          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+          "file": "sim/cml-driver-eye-mask/envelopes/20261221-165706-62f5951.json",
           "measurement": "eyemask_margin_c2"
         },
         {
-          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+          "file": "sim/cml-driver-eye-mask/envelopes/20261221-165707-62f5951.json",
           "measurement": "eyemask_margin_c0"
         },
         {
-          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+          "file": "sim/cml-driver-eye-mask/envelopes/20261221-165707-62f5951.json",
           "measurement": "eyemask_margin_c1"
         },
         {
-          "file": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+          "file": "sim/cml-driver-eye-mask/envelopes/20261221-165707-62f5951.json",
           "measurement": "eyemask_margin_c2"
         }
       ],
@@ -404,7 +404,7 @@
       "id": "10",
       "item": 5,
       "state": "gap",
-      "gap": "No graded bench check: the <= 2 pF pad-capacitance budget is a design-document computation (design/esd-capacitance-budget.md) over measured clamp C-V; the VDD-side pd2nw clamp C-V and the assembly's pad geometry are open under #222.",
+      "gap": "The drawn pad (20 fingers per clamp leg) is graded and passes 2 pF at all 45 PVT points: sim/pad-cap-budget/envelopes/20261223-085436-b183dbc.json, worst total 181.8 fF. It is not cited for this row because its clamps are not HBM-sized. Open under #859: an HBM-sized pad in the signed-off assembly.",
       "limits": null,
       "unit": null,
       "worst": null,
@@ -1091,7 +1091,7 @@
           "input_verified": true
         },
         {
-          "citation": "sim/cml-driver-eye-mask/envelopes/20261124-052138-d358846.json",
+          "citation": "sim/cml-driver-eye-mask/envelopes/20261221-165706-62f5951.json",
           "rows": [
             "6"
           ],
@@ -1101,7 +1101,7 @@
           "input_verified": true
         },
         {
-          "citation": "sim/cml-driver-eye-mask/envelopes/20261124-052139-d358846.json",
+          "citation": "sim/cml-driver-eye-mask/envelopes/20261221-165707-62f5951.json",
           "rows": [
             "6"
           ],
@@ -1135,7 +1135,7 @@
           },
           {
             "id": "10",
-            "gap": "No graded bench check: the <= 2 pF pad-capacitance budget is a design-document computation (design/esd-capacitance-budget.md) over measured clamp C-V; the VDD-side pd2nw clamp C-V and the assembly's pad geometry are open under #222."
+            "gap": "The drawn pad (20 fingers per clamp leg) is graded and passes 2 pF at all 45 PVT points: sim/pad-cap-budget/envelopes/20261223-085436-b183dbc.json, worst total 181.8 fF. It is not cited for this row because its clamps are not HBM-sized. Open under #859: an HBM-sized pad in the signed-off assembly."
           },
           {
             "id": "11",
@@ -1469,7 +1469,7 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:0285fa28428ad1d50f6405796ca7ef1748d800820f8376768940e097692b3643",
+        "content_hash": "sha256:a3d0b78bff73d8f6b4548a67ae3bc72ae489813dee62260feae7e1bab67bff43",
         "input_verified": null,
         "exit_status": 0,
         "input_verified_note": "declared_hash_unbound",
@@ -1493,7 +1493,7 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:0285fa28428ad1d50f6405796ca7ef1748d800820f8376768940e097692b3643",
+        "content_hash": "sha256:a3d0b78bff73d8f6b4548a67ae3bc72ae489813dee62260feae7e1bab67bff43",
         "input_verified": null,
         "exit_status": 0,
         "input_verified_note": "declared_hash_unbound",
@@ -1517,7 +1517,7 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:0201d553b09d1872a626444a32181d1f4d4c4776f0db94731fd3ab02bec48cb9",
+        "content_hash": "sha256:d5fb0e3c3d100e056a636e8fc44052f58a9a41abd7f360f981adef3100c062df",
         "input_verified": true,
         "exit_status": 0,
         "artifact_binding": {
@@ -1526,15 +1526,15 @@
             "path": "signoff/attest/item9-analog.json",
             "scope": "repo"
           },
-          "content_hash": "sha256:0201d553b09d1872a626444a32181d1f4d4c4776f0db94731fd3ab02bec48cb9",
+          "content_hash": "sha256:d5fb0e3c3d100e056a636e8fc44052f58a9a41abd7f360f981adef3100c062df",
           "input_verified": true,
-          "summary": "T1 item 9 (Testbenches shipped): 43/43 attestation checks passed (klt signoff --attest)",
+          "summary": "T1 item 9 (Testbenches shipped): 53/53 attestation checks passed (klt signoff --attest)",
           "source": "signoff/attest/item9-analog.json",
           "attestation": {
             "producer": "klt signoff --attest",
             "inventory_schema_version": 1,
-            "check_count": 43,
-            "passed_count": 43,
+            "check_count": 53,
+            "passed_count": 53,
             "description": "Analog partition: every sim/<slug>/testbench fragment and manifest. cold_start is the harness entry point loading every manifest (no PDK/ngspice needed, so CI can run it); the PVT sweeps themselves need the pinned PDK and ngspice and are recorded append-only under sim/*/records/, they are NOT re-run by this attestation."
           }
         }

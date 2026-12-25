@@ -11,7 +11,7 @@ silicon" rungs of the README's maturity ladder. 720p60 is the target and 480p
 the fallback; 480p is the only rate with a clock path today (DR-0017,
 Proposed).
 
-Status as of 2026-12-22, `main` @ `adc05678`. This file orders the work. The
+Status as of 2026-12-23, `main` @ `16feb52c`. This file orders the work. The
 graded verdict lives in [`signoff/signoff.json`](../signoff/signoff.json), the
 reasons behind each grade in [`signoff/README.md`](../signoff/README.md), and
 the per-row evidence in
@@ -46,8 +46,8 @@ Why the three analog items are still unmet, per `signoff/README.md`:
   `klt sim` envelope. The item stays unmet because rows 3, 7, 10 and 11 are
   declared gaps and rows 5 and 6 are Proposed (`ratified: false` in
   [`signoff/analog-spec.json`](../signoff/analog-spec.json)). Only row 10
-  names an open issue, #222, and that issue supplies the measurements, not
-  the graded check that retires the gap (see Next). Row 5 is graded on the
+  names an open issue, #859: the drawn pad is graded and passes, and the
+  HBM-sized pad is the open leg (see Next). Row 5 is graded on the
   10–90 % time between each edge's own measured levels (#827), and both
   driver eye benches' envelopes are cited: the ideal-source bench's worst
   point is 0.171 UI and the real-mux bench's 0.197 UI against the 0.20 UI
@@ -97,8 +97,16 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   DUTs, and the drawn junction geometry slows the mux edge by 11–12 %,
   with driver-output rise times up to 0.0071 UI longer at 0 pF and
   0.0037 UI longer at 2 pF (10.4 % and 2.0 % of the respective schematic
-  rise times at the corner of largest change). The five MOS corners remain
-  open under #846.
+  rise times at the corner of largest change). Two MOS corners are paired
+  on both benches too: `ss` and `sf`, each on the full
+  temperature/supply/rate matrix, 36 points per leg. There the mux swing
+  clears the floor on both DUTs at every point (lowest extracted reading
+  0.821723 V at `sf`, 125 °C, 2.97 V, 270 Mbps), and one graded verdict
+  changes at the driver output: row 5 at the 2 pF pad load reads 0.2034 UI
+  on the extracted leg against 0.1974 UI on the schematic at `ss`, 125 °C,
+  2.97 V, 742.5 Mbps, over the Proposed 0.2 UI bound (#816); at `sf` the
+  same row reads 0.1958 UI and passes. The `tt`/`ff`/`fs` pairs remain open
+  under #846.
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
   leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
   record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with
@@ -107,7 +115,9 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   the HBM sizing window. With both legs the pad fits the 2 pF budget only to
   444 µm of clamp per leg and exceeds it at the 668 µm end (2.223 pF with
   the pad at the receiver rail, `ss`, 125 °C, 2.97 V); that finding is
-  #859, open for the operator. #222 keeps the post-clamp eye records.
+  #859, approved and in progress. Its PR #895 draws a 444 µm-per-leg
+  candidate and is open for review and the owner's approval. #222 keeps the
+  post-clamp eye records.
 - DR-0017 (PLL sourcing, 135 MHz half-rate clock, 480p first), DR-0018 (lane
   external character interface), DR-0019 (pad pitch/depth correction),
   DR-0020 (encoder I/O setup-margin wording) and DR-0022 (serializer output
@@ -143,9 +153,12 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    measures the same edges between 10 % and 90 % of their own levels: all 90
    corners pass, the worst (`ss`, 125 °C, 2.97 V, 742.5 Mbps, 2 pF) with
    0.0026 UI (3.5 ps) to spare. That margin is what #816 now has to weigh.
+   #846's extracted leg has since read that point at 0.2034 UI, 0.0034 UI
+   over the bound, with the drawn mux in front of the schematic driver.
 3. **Docs churn against the item 10 attestation (#306, PR #368).** Ruled
    2026-11-18: the Builder re-attests item 10 inside the PR and the operator
-   approves it. PR #368 is approved and waits on the operator.
+   approves it. PR #368 is Judge-approved and waits on the operator; it now
+   also conflicts with `main`.
 4. **Point stale references at their live targets (#313).** `signoff/README.md`
    and the README repo-layout tree (which omits `signoff/`, `docs/` and
    `manifests/`).
@@ -165,17 +178,18 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   #222's own acceptance criteria, which still name gear, follow its
   outcome. #900 is itself `loom:blocked` on that correction, requested of
   the fleet in 2AMLogic/2am#10063 (open). The pd2nw C-V record is on file
-  (see Where it stands). Closing #222 does not by itself remove the row 10
-  gap in item 5: the C-V bench's only check is a 50 pF probe sanity ceiling
-  (`sim/esd-diode-clamp-cv/testbench/tb.json`), not the 2 pF pad budget,
-  which is a separate design-document computation. `signoff/manifest.json`
-  declares row 10 as "No graded bench check" and also names the assembly's
-  pad geometry as open, which #222's acceptance criteria do not cover.
-  Retiring the declaration takes a cited envelope whose `spec_row` 10 check grades the 2 pF budget
-  (the grader reads row coverage from the cited envelopes' `spec_row`
-  tags), then removal of the row 10 `gap` from `signoff/manifest.json` and
-  `signoff/analog-spec.json` and a regenerated `signoff/signoff.json`. #834
-  owns that step and is blocked on #222.
+  (see Where it stands). Item 5 row 10 does not wait on #222.
+- **An HBM-sized pad in the signed-off assembly (#859, item 5 row 10).**
+  `sim/pad-cap-budget` grades each output pad of the signed-off assembly
+  against the 2 pF budget, and the drawn pad passes at every PVT point
+  ([`design/esd-capacitance-budget.md`](../design/esd-capacitance-budget.md)
+  §10.5d). Row 10 stays a declared gap because the drawn clamps are not
+  sized for row 11's HBM target. PR #895 draws the sized pad as a separate
+  candidate, so merging it does not put that pad in the assembly. Done when
+  the signed-off assembly carries the sized pad, a passing envelope on it is
+  cited for row 10, the row 10 `gap` is removed from
+  `signoff/manifest.json` and `signoff/analog-spec.json`, and
+  `signoff/signoff.json` is regenerated.
 - **Analog item 7 (#230).** Done when a `klt pex` report on the post-#210
   assembly carries a per-corner schematic-versus-extracted delta for every
   row it covers, its `body_bias` status is stated beside the claim, and
@@ -188,10 +202,13 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   composite that #820 (PR #824) delivered. It combines the extracted mux
   with the schematic `cml_driver` and uses the PDK poly resistor model
   from #842 (PR #867). Both sides of the driver comparison use #827's
-  level-relative row 5 measure. The resistor-corner pairs are recorded on
-  both benches; the five MOS corners are not, and the batch backend writes
-  a record only after a leg's last point, so each corner group is its own
-  leg.
+  level-relative row 5 measure. The resistor-corner pairs and the `ss`/`sf`
+  pairs are recorded on both benches, each on the full
+  temperature/supply/rate matrix; the `tt`/`ff`/`fs` pairs are not. The
+  batch backend writes a record only after a leg's last point, and an
+  extracted record must hold as many raw logs as the baseline it supersedes
+  (`sim/check_records.py`), so each pair is sized to finish inside one
+  session.
 
 ## Later
 
@@ -215,34 +232,48 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 ## Blocked and waiting
 
 - #222: blocked on #900, which is blocked on the fleet engine correction
-  requested in 2AMLogic/2am#10063 (open). #230: blocked on #222. #834:
-  blocked on #222. So analog item 7 and the item 5 row 10 gap both wait on
-  that engine fix. None of them waits on the layout any more: the #851
-  re-sign-off landed the corrected analog streams.
+  requested in 2AMLogic/2am#10063 (open). #230: blocked on #222. So analog
+  item 7 waits on that engine fix. None of the three waits on the layout any
+  more: the #851 re-sign-off landed the corrected analog streams.
 - Final-mux post-layout records (#846): the composite DUT is in place
   (#820, #842 closed) and regenerated from the #851 re-signed-off mux. The
-  resistor-corner pairs (`res_ff`/`res_ss`) are recorded on both benches;
-  the MOS-corner legs (`tt`/`ff`/`ss`/`fs`/`sf`) wait on Spot fleet
-  capacity, which granted instances in bursts on 2026-12-22 and reclaimed
-  one point mid-leg. One refused submit does not park the issue: the
-  harness resubmits a refused point (`sim/README.md`, "A capacity refusal
-  is resubmitted, then stops the leg").
+  resistor-corner pairs (`res_ff`/`res_ss`) and the `ss`/`sf` pairs are
+  recorded on both benches, each on the full temperature/supply/rate
+  matrix; the `tt`/`ff`/`fs` legs remain. The issue is `loom:blocked`: it
+  was parked on 2026-12-23 by a worker that cannot submit to the batch
+  fleet, and it waits to be requeued onto one that can, not on the fleet's
+  launch rate. The capability request it cites, 2AMLogic/2am#9353, has
+  closed. For sizing those legs: on 2026-12-22 a launch took about
+  4.5 minutes and the fleet admitted about six at a time, so with eight
+  submits in flight a refused one took 6 to 14 minutes to launch and a
+  36-point leg did not fit a session next to three others. Six-point legs,
+  six submits in flight in all, each finished in about 15 minutes. On an
+  idle fleet later that day the two 36-point `ss`/`sf` extracted legs ran
+  side by side, two submits in flight each, in 36 and 45 minutes with no
+  refusal. One refused submit does not park the issue: the harness
+  resubmits a refused point (`sim/README.md`, "A capacity refusal is
+  resubmitted, then stops the leg").
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   waits on an operator decision, below. Its baseline is in: between fixed
   ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
   between 10 % and 90 % of their own levels they read 0.1974 and 0.1913 UI
-  (#827).
+  (#827). With the device-only extracted mux in front of the schematic
+  driver (#846) the `ss` corner reads 0.2034 UI, over the Proposed bound by
+  0.0034 UI, and the `sf` corner 0.1958 UI, 0.0042 UI under it.
 - #608 (transcript allocation in the harness): deferred by operator ruling,
   2026-12-19.
-- PR #368: waits on operator approval (#306).
-- Item 6 analog: waits on a ratified yield target or a grader change
-  (klayout-tools#5490). No issue in this repository closes it.
+- PR #368: waits on operator approval (#306), and conflicts with `main`.
+- Item 6 analog: waits on a ratified yield target for rows 1, 2 and 9. #831
+  drafts one as DR-0021 (Proposed) in PR #856, which is Judge-approved and
+  held for the operator. Merging it adds a Proposed record only; ratifying
+  the target is a separate operator step.
 - Item 5 analog rows 3, 7 and 11: declared gaps with no issue in this
   repository that closes them (`signoff/signoff.json`, `spec_rows`).
-- Item 5 analog row 10: #834 owns the graded check and the signoff update
-  that retire the declared gap, and is blocked on #222.
-- DR-0017, DR-0018, DR-0019, DR-0020: ratification. A Status line is not
-  flipped by hand.
+- Item 5 analog row 10: #859 owns the open leg, an HBM-sized pad in the
+  signed-off assembly (see Next). Its PR #895 waits on review and the
+  owner's approval, and conflicts with `main`.
+- DR-0017, DR-0018, DR-0019, DR-0020, DR-0022: ratification. A Status line
+  is not flipped by hand.
 - #158: a maintainer digest issue, not design work.
 
 For what is dispatchable right now, read the live queue, not this section.
@@ -263,6 +294,9 @@ For what is dispatchable right now, read the live queue, not this section.
    until a 720p60 clock path is selected? #816 recommends deferring. Measured
    level-relative (#827) the schematic real-mux bench passes row 5 at every
    corner, but by 0.0026 UI at the worst one, before any layout parasitics.
+   With the device-only extracted mux (#846; drawn junction geometry, no
+   interconnect RC) that corner reads 0.2034 UI and fails the Proposed bound
+   by 0.0034 UI.
 2. What closes T1 item 5 on the analog partition? Rows 3, 7 and 11 are
    declared gaps that no issue in this repository closes, and
    `signoff/analog-spec.json` records row 7's disposition as undecided. Is

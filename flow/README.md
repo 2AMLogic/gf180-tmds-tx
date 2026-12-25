@@ -23,8 +23,10 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   distribution network, placement, and routing via OpenROAD, then an
   in-process (never a `klayout` subprocess) DEF->GDS merge via the
   `klayout` PyPI package. Writes the routed DEF, the merged block-level GDS
-  (`layout/gds/tmds_encoder.gds`), and its own evidence record. See the
-  module's own docstring for the full recipe -- including two real,
+  (`layout/gds/tmds_encoder.gds`), and its own evidence record. The recipe
+  is that module's `build_tcl`, saved with each run as
+  `tmds_encoder/reports/<record-id>.pnr.tcl`. See the module's own docstring
+  for the reason behind each decision -- including two real,
   found-and-fixed upstream DEF->GDS-merge defects (a DBU mismatch that
   silently dropped via-cut geometry, and a related standard-cell-library
   merge scale corruption) -- and `layout/README.md`'s `tmds_encoder`
@@ -135,9 +137,12 @@ python3 flow/pnr_tmds_encoder.py
 ```
 
 Takes the netlist `synth_tmds_encoder.py` already wrote, as-is (never
-re-synthesizes it). See the module's own docstring for the full recipe,
-and `layout/README.md`'s `tmds_encoder` section for how to regenerate the
-DRC/LVS reports against the GDS this writes.
+re-synthesizes it). The recipe is the module's `build_tcl`, saved with each
+run as `tmds_encoder/reports/<record-id>.pnr.tcl`; the module's own
+docstring (also its `--help`) gives the inputs, outputs and flags and the
+reason behind each decision. See `layout/README.md`'s `tmds_encoder`
+section for how to regenerate the DRC/LVS reports against the GDS this
+writes.
 
 Back-annotated SDF extraction (requires OpenROAD on `PATH`, same
 `openroad/orfs` Docker image as P&R; requires the routed DEF

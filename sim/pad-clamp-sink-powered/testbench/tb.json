@@ -1,7 +1,7 @@
 {
   "name": "pad-clamp-sink-powered",
-  "description": "Issues #848, #894: report-only DC operating-point bench on the extracted driver + pad ring + ESD assembly (gf180_tmds_pad_ring_assembly from layout/sim/gf180_tmds_pad_ring_assembly_dut.spice, instantiated directly so the bench drives the assembly's own VDD ring instead of the cml_driver wrapper's ideal vdd_val source), measuring what each output pad's 20-finger diode_pd2nw_06v0 VDD-side clamp (issue #210) does while a powered sink holds the pads up through 50 ohm/leg and this block's own rail is not there to hold them. Thirteen copies of the assembly in one deck: block powered with the bias off (biasoff, the supply-present / outputs-off reading of standby); block rail held at 0 V (rail0); block rail open with nothing connected (railopen); and the block driving a static level with the sink rail equal to the block rail (drv_eq, the control), then fixed at 3.135 V, 3.30 V, 3.465 V and 3.63 V (drv_avcc3135, drv_avcc330, drv_avcc3465, drv_avcc363), each of those five rail pairs taken twice (issue #894): drv_<rail> steers the pair so OUTN is the pad driven high, as issue #848 recorded it, and drvp_<rail> reverses the two input levels so OUTP is. Each copy reports the pad voltage below the sink rail (vdrop_<state>_p and _n; the high-level pad only, vdrop_<state>_hi, in the driving copies: OUTN in drv_<rail>, OUTP in drvp_<rail>) and the current the clamps put into the VDD ring (ivdd_<state>); railopen also reports the ring's own voltage below the sink rail (vrail_railopen). The harness supply axis drives both rails in biasoff, drv_eq and drvp_eq, the sink rail alone in rail0 and railopen, and the block rail alone under a fixed sink. Carries no compliance limit: DR-0013 has no row for any of these states, so every value is reported and not graded, and the one check (ivdd_rail0) is a sanity band that catches a dead probe. Not HBM/CDM qualification (DR-0015) and not an AC result.",
-  "claim": "spec/decisions/0011-pad-esd-strategy.md -- where the VDD-side diode_pd2nw_06v0 clamp (implementation note, issue #210) returns, under a condition no DR-0013 row covers: a powered sink pulling the pads up through 50 ohm/leg while this block's own VDD rail is off, at 0 V, open, or driving. Report-only: no spec row is graded here (issues #848, #894); whether the block must tolerate a powered sink with its own rail down is an operator ruling this bench gives the numbers for. In the driving columns drv_<rail> has OUTN driven high and drvp_<rail> has OUTP driven high, at the same two rails.",
+  "description": "Issues #848, #894, #893: report-only DC operating-point bench on the extracted driver + pad ring + ESD assembly (gf180_tmds_pad_ring_assembly from layout/sim/gf180_tmds_pad_ring_assembly_dut.spice, instantiated directly so the bench drives the assembly's own VDD ring instead of the cml_driver wrapper's ideal vdd_val source), measuring what each output pad's 20-finger diode_pd2nw_06v0 VDD-side clamp (issue #210) does while a powered sink holds the pads up through 50 ohm/leg and this block's own rail is not there to hold them, and in the standby states around that (DR-0027). Twenty-four copies of the assembly in one deck: block powered with the bias off (biasoff, the supply-present / outputs-off reading of standby); the same with the sink rail fixed at 3.135 V, 3.30 V, 3.465 V and 3.63 V (biasoff_avcc3135, biasoff_avcc330, biasoff_avcc3465, biasoff_avcc363: standby with the two rails skewed); block rail held at 0 V (rail0) and at 12.5, 25, 37.5, 50, 62.5, 75 and 87.5 % of its supply (rail12p5, rail25, rail37p5, rail50, rail62p5, rail75, rail87p5: a start-up or shut-down in which the sink leads the block's rail, as quasi-static points); block rail open with nothing connected (railopen); and the block driving a static level with the sink rail equal to the block rail (drv_eq, the control), then fixed at 3.135 V, 3.30 V, 3.465 V and 3.63 V (drv_avcc3135, drv_avcc330, drv_avcc3465, drv_avcc363), each of those five rail pairs taken twice (issue #894): drv_<rail> steers the pair so OUTN is the pad driven high, as issue #848 recorded it, and drvp_<rail> reverses the two input levels so OUTP is. Each copy reports the pad voltage below the sink rail (vdrop_<state>_p and _n; the high-level pad only, vdrop_<state>_hi, in the driving copies: OUTN in drv_<rail>, OUTP in drvp_<rail>) and the current the clamps put into the VDD ring (ivdd_<state>); railopen also reports the ring's own voltage below the sink rail (vrail_railopen). The harness supply axis drives both rails in biasoff, drv_eq and drvp_eq, the sink rail alone in rail0, rail<pct> and railopen, and the block rail alone under a fixed sink. Carries no compliance limit: DR-0013 has no row for any of these states, so every value is reported and not graded, and the two checks (ivdd_rail0, ivdd_rail25) are sanity bands that catch a dead probe. Not HBM/CDM qualification (DR-0015) and not an AC result.",
+  "claim": "spec/decisions/0027-power-sequencing-contract.md -- the integration power-sequencing contract (issue #893): supported standby is this block's rail present with the bias off, and a powered sink with the rail down is excluded unless the integration isolates the outputs. This record gives the contract its numbers on the extracted assembly, where the VDD-side diode_pd2nw_06v0 clamp (spec/decisions/0011-pad-esd-strategy.md, implementation note, issue #210) returns while a powered sink pulls the pads up through 50 ohm/leg. biasoff is standby with the rails tracking and biasoff_avcc<rail> is standby with them skewed: together they bound the permitted skew AVcc - VDD. rail0 (rail at 0 V) and rail<pct> (rail at eighths of its supply) are a start-up or shut-down in which the sink leads the block's rail, taken as quasi-static operating points and not as a ramp. railopen is the rail with nothing connected. drv_<rail> and drvp_<rail> are the block powered and driving, each pad high in turn. Report-only: no spec row is graded here (issues #848, #894, #893); the two checks are sanity bands on the 0 V and quarter-supply rail currents.",
   "netlist": "pad_clamp_sink_powered.spice",
   "dut": "layout/sim/gf180_tmds_pad_ring_assembly_dut.spice",
   "corners": ["mos"],
@@ -50,13 +50,62 @@
     "ivdd_drv_avcc363": "i(vsense_drv_avcc363)",
 
     "vdrop_drvp_avcc363_hi": "v(avcc_drvp_avcc363)-v(outp_drvp_avcc363)",
-    "ivdd_drvp_avcc363": "i(vsense_drvp_avcc363)"
+    "ivdd_drvp_avcc363": "i(vsense_drvp_avcc363)",
+
+    "vdrop_biasoff_avcc3135_p": "v(avcc_biasoff_avcc3135)-v(outp_biasoff_avcc3135)",
+    "vdrop_biasoff_avcc3135_n": "v(avcc_biasoff_avcc3135)-v(outn_biasoff_avcc3135)",
+    "ivdd_biasoff_avcc3135": "i(vsense_biasoff_avcc3135)",
+
+    "vdrop_biasoff_avcc330_p": "v(avcc_biasoff_avcc330)-v(outp_biasoff_avcc330)",
+    "vdrop_biasoff_avcc330_n": "v(avcc_biasoff_avcc330)-v(outn_biasoff_avcc330)",
+    "ivdd_biasoff_avcc330": "i(vsense_biasoff_avcc330)",
+
+    "vdrop_biasoff_avcc3465_p": "v(avcc_biasoff_avcc3465)-v(outp_biasoff_avcc3465)",
+    "vdrop_biasoff_avcc3465_n": "v(avcc_biasoff_avcc3465)-v(outn_biasoff_avcc3465)",
+    "ivdd_biasoff_avcc3465": "i(vsense_biasoff_avcc3465)",
+
+    "vdrop_biasoff_avcc363_p": "v(avcc_biasoff_avcc363)-v(outp_biasoff_avcc363)",
+    "vdrop_biasoff_avcc363_n": "v(avcc_biasoff_avcc363)-v(outn_biasoff_avcc363)",
+    "ivdd_biasoff_avcc363": "i(vsense_biasoff_avcc363)",
+
+    "vdrop_rail12p5_p": "v(avcc_rail12p5)-v(outp_rail12p5)",
+    "vdrop_rail12p5_n": "v(avcc_rail12p5)-v(outn_rail12p5)",
+    "ivdd_rail12p5": "i(vsense_rail12p5)",
+
+    "vdrop_rail25_p": "v(avcc_rail25)-v(outp_rail25)",
+    "vdrop_rail25_n": "v(avcc_rail25)-v(outn_rail25)",
+    "ivdd_rail25": "i(vsense_rail25)",
+
+    "vdrop_rail37p5_p": "v(avcc_rail37p5)-v(outp_rail37p5)",
+    "vdrop_rail37p5_n": "v(avcc_rail37p5)-v(outn_rail37p5)",
+    "ivdd_rail37p5": "i(vsense_rail37p5)",
+
+    "vdrop_rail50_p": "v(avcc_rail50)-v(outp_rail50)",
+    "vdrop_rail50_n": "v(avcc_rail50)-v(outn_rail50)",
+    "ivdd_rail50": "i(vsense_rail50)",
+
+    "vdrop_rail62p5_p": "v(avcc_rail62p5)-v(outp_rail62p5)",
+    "vdrop_rail62p5_n": "v(avcc_rail62p5)-v(outn_rail62p5)",
+    "ivdd_rail62p5": "i(vsense_rail62p5)",
+
+    "vdrop_rail75_p": "v(avcc_rail75)-v(outp_rail75)",
+    "vdrop_rail75_n": "v(avcc_rail75)-v(outn_rail75)",
+    "ivdd_rail75": "i(vsense_rail75)",
+
+    "vdrop_rail87p5_p": "v(avcc_rail87p5)-v(outp_rail87p5)",
+    "vdrop_rail87p5_n": "v(avcc_rail87p5)-v(outn_rail87p5)",
+    "ivdd_rail87p5": "i(vsense_rail87p5)"
   },
   "checks": {
     "ivdd_rail0": {
       "min": 0.001,
       "max": 0.2,
       "description": "Sanity band only -- catches a dead probe, not a compliance gate. With the block rail held at 0 V and the sink at 2.97-3.63 V both clamps are forward biased by more than a volt and must conduct: a reading under 1 mA means the copy, its sink or its sense source is not connected. The ceiling sits above the most current the two 50 ohm terminations can deliver into a short (2 x 3.63 V / 50 ohm = 145 mA). DR-0013 has no row for this state; the measured current is reported, not graded."
+    },
+    "ivdd_rail25": {
+      "min": 0.001,
+      "max": 0.2,
+      "description": "Sanity band only -- catches a dead probe, not a compliance gate. With the block rail at a quarter of the sink rail and the bias off both clamps are forward biased by about three quarters of the sink rail (2.2-2.7 V) and must conduct: a reading under 1 mA means the copy, its sink or its sense source is not connected. The ceiling is rail0's, above the most current the two 50 ohm terminations can deliver into a short (145 mA). DR-0013 has no row for this state; the measured current is reported, not graded."
     }
   }
 }
