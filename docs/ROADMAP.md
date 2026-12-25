@@ -56,8 +56,9 @@ Why the three analog items are still unmet, per `signoff/README.md`:
   each grades `met`, but DR-0013 ratifies no yield target, so under the pinned
   grader they do not cover a ratified row (klayout-tools#5490).
 - **Item 7.** No `klt pex` report with a schematic-versus-extracted
-  comparison exists. #371 committed the `klt pex`-shaped requests in
-  [`sim/pex/`](../sim/pex/README.md) and an extract-only report on the
+  comparison exists. #371 added the `klt pex`-shaped requests in
+  [`sim/pex/`](../sim/pex/README.md), generated when a run is made and not
+  committed (#979), and committed an extract-only report on the
   assembly
   (`layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`:
   `status` `not_checked`, no corners, no delta rows; regenerated on the
