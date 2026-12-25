@@ -15,6 +15,7 @@ selected.
 
 ### 2026-12-24
 
+- **Issue #890** (closed): spec: DR-0023 leaves the DVI absolute low level without a row and `spec/tmds-tx.md` §2 out of the adoption list
 - **PR #868**: docs(spec): add DR-0023 citing DVI 1.0 chapter 4 for rows 3, 5 and 6
 - **Issue #843** (closed): Draft a Proposed decision record sourcing the rise/fall, eye and jitter spec rows from DVI 1.0 chapter 4
 - **PR #992**: chore(loom): resync installed Loom to v0.20.176
