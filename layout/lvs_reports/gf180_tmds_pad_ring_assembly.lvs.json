@@ -1,20 +1,31 @@
 {
-  "schema_version": 1,
+  "schema_version": 3,
   "engine": "klayout",
-  "layout": "../gds/gf180_tmds_pad_ring_assembly.gds",
-  "reference": "gf180_tmds_pad_ring_assembly.ref.spice",
+  "layout": {
+    "path": "layout/gds/gf180_tmds_pad_ring_assembly.gds",
+    "scope": "repo"
+  },
+  "reference": {
+    "path": "layout/lvs/gf180_tmds_pad_ring_assembly.ref.spice",
+    "scope": "repo"
+  },
   "top": "gf180_tmds_pad_ring_assembly",
   "reference_top": "GF180_TMDS_PAD_RING_ASSEMBLY",
   "parameter_tolerance": null,
   "options": {
     "combine_devices": true,
     "combine_devices_per_circuit": null,
+    "combine_devices_max_attempts": 5,
     "flatten_layout": false,
     "flatten_reference": false,
     "netgen_setup": null,
     "parameter_tolerance": null,
     "compare_parameters": null,
     "power_connectivity": null,
+    "anchor_top_level_pins": null,
+    "strict_top_level_pin_count": false,
+    "compare_mos_flavour": false,
+    "ignore_mos_bulk": false,
     "supply_nets": [
       "GND",
       "VCC",
@@ -22,9 +33,12 @@
       "VGND",
       "VPWR",
       "VSS"
-    ]
+    ],
+    "finfet_bulk": null,
+    "normalize_stacks": false
   },
   "hints_applied": null,
+  "constant_nets_applied": null,
   "status": "match",
   "power_connectivity": {
     "status": "unchecked",
@@ -34,6 +48,9 @@
     "instance_count": 0,
     "expected_nets": null,
     "unchecked_expected_pins": [],
+    "excluded_pins": [],
+    "well_pin_method": null,
+    "substrate_pin_method": null,
     "findings": [],
     "finding_count": 0
   },
@@ -42,9 +59,45 @@
     "reason": null,
     "device_classes": [],
     "device_count": 0,
+    "inspected_count": 4,
     "findings": [],
     "finding_count": 0
   },
+  "top_level_pin_anchoring": {
+    "enabled": false,
+    "anchored_pin_count": 0
+  },
+  "device_parameter_coverage": [
+    {
+      "class": "nfet",
+      "device_kind": "mos",
+      "layout_devices": 4,
+      "reference_devices": 4,
+      "compared": [
+        "L",
+        "W"
+      ],
+      "not_compared": [
+        {
+          "parameter": "AS",
+          "reason": "secondary"
+        },
+        {
+          "parameter": "AD",
+          "reason": "secondary"
+        },
+        {
+          "parameter": "PS",
+          "reason": "secondary"
+        },
+        {
+          "parameter": "PD",
+          "reason": "secondary"
+        }
+      ]
+    }
+  ],
+  "mismatches_omitted": false,
   "mismatch_count": 2,
   "error_count": 0,
   "category_counts": {
@@ -68,33 +121,78 @@
       "matched": 8
     }
   },
+  "pin_set_difference": {
+    "deck_synthesized_layout_pins": [],
+    "layout_only_pins": [
+      "TAIL"
+    ],
+    "layout_only_pins_count": 1,
+    "layout_only_pins_truncated": false,
+    "reference_only_pins": [],
+    "reference_only_pins_count": 0,
+    "reference_only_pins_truncated": false
+  },
+  "ignored_layers": [
+    {
+      "layer": 37,
+      "datatype": 0,
+      "shapes": 2
+    }
+  ],
+  "warnings": [],
   "device_classes": [
     "nfet",
     "pfet",
     "bjt",
     "cap_mim_2f0_m4m5_noshield",
+    "cap_nmos_03v3",
+    "cap_nmos_03v3_dn",
+    "cap_pmos_03v3",
+    "cap_pmos_03v3_dn",
+    "cap_nmos_06v0",
+    "cap_nmos_06v0_dn",
+    "cap_pmos_06v0",
+    "cap_pmos_06v0_dn",
+    "cap_nmos_03v3_b",
+    "cap_pmos_03v3_b",
+    "cap_nmos_06v0_b",
+    "cap_pmos_06v0_b",
     "resistor",
     "diode_nd2ps_06v0",
     "diode_pd2nw_06v0"
   ],
   "environment": {
     "engine": "klayout",
-    "engine_version": "0.30.12",
-    "layout_sha256": "136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2",
+    "engine_version": "0.30.14",
+    "netgen_binary": null,
+    "layout_sha256": "375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7",
     "reference_sha256": "eab0892b28484d348c957f4087daa330f0c73dff196f6b080ed34a4738940c6b",
     "extracted_netlist": null
   },
   "provenance": {
-    "klt_version": "0.5.0+ge8ca621a6961.dirty",
-    "klayout_version": "0.30.12",
+    "klt_version": "0.10.0",
+    "klt_git_commit": "9152898a2cde84ba0ec2d95b1053ba3274053108",
+    "klt_reinstall_spec": "klayout-tools==0.10.0",
+    "klayout_version": "0.30.14",
     "pdk": null,
     "deck": {
       "name": "gf180mcu",
-      "content_hash": "sha256:95c2eb9148b29ded02182aeca4222287ff57f813691d5e2f9f8d7a675f6cb637",
-      "released": false
+      "content_hash": "sha256:09232d1d451d53937b8796d243788049c5f3b124531b0d089f9e37b1fe1c5ea9",
+      "released": true,
+      "options": {
+        "metal_top": "9K",
+        "mim_cap": "cap_mim_2f0_m4m5_noshield",
+        "poly_res": "1k"
+      },
+      "options_explicit": {
+        "metal_top": false,
+        "mim_cap": false,
+        "poly_res": false
+      },
+      "options_hash": "sha256:6a7dc7660a470994263c5ca8ace6d8ac8c605d77e6876a9c5490949de6e7cb05"
     },
     "input": {
-      "content_hash": "sha256:136ec1a3db4af9b039fde47595eedc71d60079bdf65b517a6c64b2cec15f3fb2",
+      "content_hash": "sha256:375d3fe24cd06c91ade10e0048955c99dc36cf448225a86c028c5fd7452d9fc7",
       "role": "layout"
     },
     "klayout_version_mismatch": true
@@ -103,10 +201,14 @@
     {
       "category": "topology",
       "severity": "warning",
-      "description": "device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch",
+      "description": "device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch: 'pfet'",
       "side": "layout",
       "net": null,
-      "device": null,
+      "device": {
+        "layout": null,
+        "reference": null,
+        "class": "pfet"
+      },
       "property": null,
       "details": null,
       "circuit": null,
@@ -116,10 +218,14 @@
     {
       "category": "topology",
       "severity": "warning",
-      "description": "device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch",
+      "description": "device class has no counterpart on the other side, but no devices of this class were extracted either -- not a real topology mismatch: 'bjt'",
       "side": "layout",
       "net": null,
-      "device": null,
+      "device": {
+        "layout": null,
+        "reference": null,
+        "class": "bjt"
+      },
       "property": null,
       "details": null,
       "circuit": null,
@@ -130,42 +236,58 @@
   "net_correspondence": [
     {
       "layout": "IBIAS",
+      "layout_id": 0,
       "reference": "IBIAS",
+      "reference_id": 4,
       "pin": true
     },
     {
       "layout": "INN",
+      "layout_id": 4,
       "reference": "INN",
+      "reference_id": 3,
       "pin": true
     },
     {
       "layout": "INP",
+      "layout_id": 1,
       "reference": "INP",
+      "reference_id": 2,
       "pin": true
     },
     {
       "layout": "OUTN",
+      "layout_id": 6,
       "reference": "OUTN",
+      "reference_id": 1,
       "pin": true
     },
     {
       "layout": "OUTP",
+      "layout_id": 5,
       "reference": "OUTP",
+      "reference_id": 0,
       "pin": true
     },
     {
       "layout": "TAIL",
+      "layout_id": 3,
       "reference": "TAIL",
+      "reference_id": 7,
       "pin": true
     },
     {
       "layout": "VDD",
+      "layout_id": 2,
       "reference": "VDD",
+      "reference_id": 6,
       "pin": true
     },
     {
       "layout": "VSS",
+      "layout_id": 7,
       "reference": "VSS",
+      "reference_id": 5,
       "pin": true
     }
   ]

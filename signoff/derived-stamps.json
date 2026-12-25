@@ -46,6 +46,48 @@
       }
     },
     {
+      "id": "analog.cml_driver_dut",
+      "basis": "klt netlist --block --check --ignore-comments (xschem 3.4.7, gf180mcuD symbols via design/xschemrc) matched when stamped, under the grading pin klt 0.10.0 and the host's klt 0.10.11 dev build. The fragment is design/cml_driver.sch exported as an includable block under a hand-written comment header, so only its non-comment lines are compared (issue #904).",
+      "check_argv": [
+        "klt",
+        "netlist",
+        "design/cml_driver.sch",
+        "-o",
+        "sim/cml-driver-eye/testbench/cml_driver_dut.spice",
+        "--rcfile",
+        "design/xschemrc",
+        "--block",
+        "--check",
+        "--ignore-comments"
+      ],
+      "sources": {
+        "design/cml_driver.sch": "sha256:9b65bf3c06a01124c3989ac51bf9e045aa2a471e8a5237929494d4142de4d6f3",
+        "design/cml_driver.sym": "sha256:1f4742cf847bf3133d0247116329579bcd218d5da9494f642ee6b2fbce322b55",
+        "design/xschemrc": "sha256:825230a9d65ca71f2216feca922697e087f5a603ac884c499529a30e1c66ee0f"
+      },
+      "derived": {
+        "sim/cml-driver-eye/testbench/cml_driver_dut.spice": "sha256:31f70faa38776fffc7635b6a78770cbc51f93dc29a78674161a1faaf2f4ffacb"
+      }
+    },
+    {
+      "id": "analog.tmds_output_stage",
+      "basis": "python3 sim/check_tmds_output_stage.py: each cell's .subckt block judged by klt netlist --block --check --ignore-comments against its schematic (xschem 3.4.7, gf180mcuD symbols via design/xschemrc); matched when stamped, under the grading pin klt 0.10.0 and the host's klt 0.10.11 dev build. One --check takes one schematic and reports the two-cell file as drifted, so it is checked cell by cell (issue #904).",
+      "check_argv": [
+        "python3",
+        "sim/check_tmds_output_stage.py"
+      ],
+      "sources": {
+        "design/tmds_final_mux.sch": "sha256:70a0dcdc3d0a65a17dce103102bf6480e277f7b1856a712931ed22d472b43a14",
+        "design/tmds_final_mux.sym": "sha256:0bcde2838a5983d881901cc943492f170a7ec1ba2383611da17667fd0571c726",
+        "design/cml_driver.sch": "sha256:9b65bf3c06a01124c3989ac51bf9e045aa2a471e8a5237929494d4142de4d6f3",
+        "design/cml_driver.sym": "sha256:1f4742cf847bf3133d0247116329579bcd218d5da9494f642ee6b2fbce322b55",
+        "design/xschemrc": "sha256:825230a9d65ca71f2216feca922697e087f5a603ac884c499529a30e1c66ee0f"
+      },
+      "derived": {
+        "sim/dut/tmds_output_stage.spice": "sha256:afa79028fa54dbb05b4bf37178752e7b58ccddab40413bd1ae2b3226b94ba301"
+      }
+    },
+    {
       "id": "digital.tmds_encoder.synth",
       "basis": "Original stamp: the stamping host lacked the gf180mcu_fd_sc_mcu9t5v0 std-cell library, so Yosys was not rerun. The pin rests on flow record 20260817-110611-37e197a, which cites this netlist's sha256. flow/synth_tmds_encoder.py was re-pinned after origin/main's provenance-helper refactor (7e24c66, 8cfc986: git/provenance helpers moved to sim.harness.report; no synthesis step edited); Yosys was still NOT re-run, so the re-pin records that the script moved, not that the netlist was regenerated. Re-pinned again after issue #266's behavior-preserving refactor (the I/O-boundary timing constants are now shared across the synth, pnr and sta drivers; flow/synth_tmds_encoder.py reads them from the shared module, no synthesis step edited); Yosys was NOT re-run, so this re-pin likewise records only that the script moved. Re-pinned again after issue #396's behavior-preserving refactor (never-interpolated log_path and ys_path parameters dropped from render_record and its call site; no synthesis step edited); Yosys was NOT re-run, so this re-pin likewise records only that the script moved. Re-pinned after issue #724 changed the post-synthesis evidence writer to use exclusive creation. Yosys 0.67+post (b8e7da6f) was rerun on the base and PR drivers with gf180mcuD (open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7). Both runs produced identical netlists and matched the committed netlist after excluding the Yosys version header. The committed file retains the hash cited by flow record 20260817-110611-37e197a. For issue #745, flow/synth_tmds_encoder.py --no-record at 30bea31e and c091c473 produced byte-identical netlists using Yosys 0.67+post (b8e7da6f) and gf180mcuD (open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7). Both matched the committed netlist from line 2 through EOF. Line 1 identifies the committed generator as Yosys 0.68+post.",
       "check_argv": null,

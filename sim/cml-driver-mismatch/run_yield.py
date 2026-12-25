@@ -11,27 +11,28 @@
 6) only from ``klt yield`` JSON reports, and refuses a report whose
 ``sample_size.verdict`` is ``insufficient`` or whose declared negative
 control did not show the seeded degradation. This driver turns the
-``sim/cml-driver-mismatch`` campaign (``run_mc.py``'s DUT, fragment, switch
-and seeds -- unchanged; the deck constants, seed schedule and probe
-expressions are ``campaign.py``'s, which ``run_mc.py`` builds from too)
-into that evidence:
+``sim/cml-driver-mismatch`` campaign (the DUT, fragment, switch and seeds
+of the committed Markdown mismatch records -- unchanged; the deck
+constants, seed schedule and probe expressions are ``campaign.py``'s) into
+that evidence:
 
 - **Per process corner, never pooled.** Each corner gets its own Monte
   Carlo request, its own negative-control request and therefore its own
   ``klt yield`` report: the five corners are the deterministic axis item 5
   already grades, and item 6's claim is made *combined with* them, not
   instead (DR-0013's matrix is the process axis this campaign adds sample
-  count against, at nominal temperature and supply as ``run_mc.py`` runs).
+  count against, at nominal temperature and supply as the Markdown
+  records ran).
 - **Sized.** ``n`` defaults to 200 per corner. With zero observed failures
   the 95 % Clopper-Pearson interval reaches the default +/-1 % half-width
   only at n >= 183, so 200 clears ``sample_size.verdict`` with margin.
 - **A negative control that is itself a campaign.** ``klt yield-samples``
   derives the control from a second ``klt sim`` Monte Carlo report, never
-  from a hand-edited one, so the control here is N samples of the same
-  seeded defect ``run_mc.py`` uses -- ``par_tail_val=1e-4``, an artificially
-  tiny Pelgrom area term on the tail mirror through gf180mcu's own
-  unmodified mismatch mechanism -- drawn from a seed independent of the
-  nominal campaign's.
+  from a hand-edited one, so the control here is N samples of the seeded
+  defect the Markdown records' control point used -- ``par_tail_val=1e-4``,
+  an artificially tiny Pelgrom area term on the tail mirror through
+  gf180mcu's own unmodified mismatch mechanism -- drawn from a seed
+  independent of the nominal campaign's.
 - **Against the rows' own limits.** ``swing_dc`` (DR-0013 row 1, 400-600
   mV), ``vcm_dc`` (row 2, 2.8-3.3 V) and ``itail_dc`` (row 9, 8-12 mA --
   the quantity the dominant tail-mirror mismatch sets directly) carry their
@@ -138,18 +139,18 @@ def _mint_record_id(directory: Path) -> str:
 
 def _seed(index: int, control: bool) -> int:
     """First sample's seed of corner ``index``: the campaign's seed schedule
-    (``campaign.first_sample_seed``, the one ``run_mc.py`` submits; with
-    ``seed_mode: sequential`` sample i then runs ``first + i - 1``), taken
-    at ``BASE_SEED`` shifted by ``CONTROL_SEED_OFFSET`` for the control."""
+    (``campaign.first_sample_seed``; with ``seed_mode: sequential`` sample
+    i then runs ``first + i - 1``), taken at ``BASE_SEED`` shifted by
+    ``CONTROL_SEED_OFFSET`` for the control."""
     return first_sample_seed(BASE_SEED + (CONTROL_SEED_OFFSET if control else 0), index)
 
 
 def compose_body(*, sw_stat_mismatch: int, par_tail: float, dut_rel: str, fragment_rel: str) -> str:
-    """One circuit body: the campaign's ``.param`` block (``campaign.py``,
-    shared with ``run_mc.py``) and the mismatch switch, then the mismatch
-    DUT and the static-steering fragment. The model sections, the PDK
-    design include (``models.param_file``), ``.temp``, ``.options seed``
-    and the ``.op`` analysis are request fields ``klt sim`` writes."""
+    """One circuit body: the campaign's ``.param`` block (``campaign.py``)
+    and the mismatch switch, then the mismatch DUT and the static-steering
+    fragment. The model sections, the PDK design include
+    (``models.param_file``), ``.temp``, ``.options seed`` and the ``.op``
+    analysis are request fields ``klt sim`` writes."""
     return "\n".join(
         [
             "* cml-driver-mismatch -- klt yield campaign body (T1 item 6, run_yield.py)",
@@ -164,7 +165,7 @@ def compose_body(*, sw_stat_mismatch: int, par_tail: float, dut_rel: str, fragme
     )
 
 
-def _request(pdk, body_name: str, corners, *, n, seed, sw_stat_mismatch) -> dict:
+def _request(pdk, body_name: str, corners, *, n, seed) -> dict:
     request = batch.build_mc_request(
         pdk, corners, body_name, measurements=MEASUREMENTS, temp_c=TEMP_C,
         n=n, seed=seed, backend="batch", ngspice_init=NGSPICE_INIT, timeout_s=TIMEOUT_S,
@@ -192,16 +193,16 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
         "nominal": compose_body(sw_stat_mismatch=0, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel),
     }
     requests = [
-        (f"mc_{corner.name}", "mc", [corner], n, _seed(k, control=False), 1)
+        (f"mc_{corner.name}", "mc", [corner], n, _seed(k, control=False))
         for k, corner in enumerate(PROCESS_CORNERS)
     ] + [
-        (f"negctl_{corner.name}", "negctl", [corner], n, _seed(k, control=True), 1)
+        (f"negctl_{corner.name}", "negctl", [corner], n, _seed(k, control=True))
         for k, corner in enumerate(PROCESS_CORNERS)
-    ] + [("nominal", "nominal", PROCESS_CORNERS, None, None, 0)]
+    ] + [("nominal", "nominal", PROCESS_CORNERS, None, None)]
     files = {f"{name}.body.spice": body for name, body in bodies.items()}
-    for name, body, corners, samples, seed, switch in requests:
+    for name, body, corners, samples, seed in requests:
         files[f"{name}.request.json"] = json.dumps(
-            _request(pdk, f"{body}.body.spice", corners, n=samples, seed=seed, sw_stat_mismatch=switch),
+            _request(pdk, f"{body}.body.spice", corners, n=samples, seed=seed),
             indent=2,
         ) + "\n"
     return files

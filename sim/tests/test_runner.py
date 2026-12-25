@@ -1,0 +1,1806 @@
+"""Tests for netlist composition, ngspice output filtering and local grid execution."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import hashlib
+import io
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SIM_DIR = Path(__file__).resolve().parents[1]
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
+
+from _harness_fixtures import (  # noqa: E402
+    DEFAULT_TRAN_LINE,
+    LEGACY_SOURCES,
+    NAMED_SOURCES,
+    SHORT_TRAN_LINE,
+    SOLVER_METHOD_TRANSIENT,
+    both_options_lines,
+    counted_byte_reads,
+    counted_sources_reads,
+    dut_testbench,
+    fake_pdk,
+    load_testbench,
+    make_point,
+    make_temp_dir,
+    metadata_pdk,
+    options_testbench,
+    per_rate_testbench,
+)
+from harness import batch as batch_mod  # noqa: E402
+from harness import cli as cli_mod  # noqa: E402
+from harness import klt_envelope as envelope_mod  # noqa: E402
+from harness import report as report_mod  # noqa: E402
+from harness import runner as runner_mod  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
+
+
+@contextlib.contextmanager
+def counted_preparations():
+    """Count the control-command preparations ``runner`` makes inside the
+    block: one per nonempty grid, one per standalone call (issue #656)."""
+    with mock.patch.object(
+        runner_mod, "_control_commands", wraps=runner_mod._control_commands
+    ) as prepared:
+        yield prepared
+
+
+class ComposeDeckSaveLineTests(unittest.TestCase):
+    """Issue #154: ``compose_deck`` emits an explicit ``.save`` line naming
+    only the vectors ``tb.measure``'s expressions actually reference,
+    instead of relying on ngspice's default of saving every node -- see
+    ``sim/harness/runner.py``'s own module docstring for why (the "memory
+    required ... is more than memory available" allocation guard on a
+    large post-layout-extracted DUT). No PDK, no ngspice: ``compose_deck``
+    only renders text, it does not invoke ngspice or read the netlist
+    fragment/PDK files it names.
+    """
+
+    def _tb(self, measure: dict) -> tb_mod.Testbench:
+        return load_testbench(
+            self, {"netlist": "frag.spice", "measure": measure, "analyses": ["op"]}
+        )
+
+    def test_measure_vector_refs_collects_let_expression_vectors(self):
+        tb = self._tb({"swing": "vecmax(v(outp))-vecmin(v(outn))", "icc": "i(vsens)"})
+        self.assertEqual(
+            runner_mod._measure_vector_refs(tb), ["v(outp)", "v(outn)", "i(vsens)"]
+        )
+
+    def test_measure_vector_refs_collects_raw_meas_fragment_vectors(self):
+        # A "TRIG ... TARG ..." raw meas fragment (rise/fall time), not a
+        # `let` vector expression -- both forms must be scanned.
+        tb = self._tb(
+            {"trise": "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"}
+        )
+        self.assertEqual(runner_mod._measure_vector_refs(tb), ["v(vdiff)"])
+
+    def test_measure_vector_refs_deduplicates_in_first_seen_order(self):
+        tb = self._tb(
+            {
+                "a": "v(x)-v(y)",
+                "b": "v(y)-v(x)",
+                "c": "v(z)",
+            }
+        )
+        self.assertEqual(runner_mod._measure_vector_refs(tb), ["v(x)", "v(y)", "v(z)"])
+
+    def test_measure_vector_refs_is_case_insensitive_and_comma_tolerant(self):
+        # A differential two-terminal probe V(a,b) must be captured whole,
+        # not split into two single-terminal refs, and V()/I() in any case
+        # must both be recognized.
+        tb = self._tb({"vdiff": "V(a,b)", "icc": "I(Vsens)"})
+        self.assertEqual(runner_mod._measure_vector_refs(tb), ["V(a,b)", "I(Vsens)"])
+
+    def test_compose_deck_emits_save_line_naming_every_referenced_vector(self):
+        tb = self._tb({"swing": "v(outp)-v(outn)"})
+        deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        self.assertIn("save v(outp) v(outn)", deck)
+
+    def test_compose_deck_save_line_precedes_the_analysis_line(self):
+        # ngspice's `save` must be issued before the `.tran`/`.op`/etc.
+        # analysis it applies to, or nothing is actually restricted.
+        tb = self._tb({"swing": "v(outp)-v(outn)"})
+        deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        lines = deck.splitlines()
+        save_idx = next(i for i, line in enumerate(lines) if line.strip().startswith("save "))
+        op_idx = next(i for i, line in enumerate(lines) if line.strip() == "op")
+        self.assertLess(save_idx, op_idx)
+
+    def test_compose_deck_save_line_does_not_change_which_measurements_are_printed(self):
+        # The optimization must be invisible to every downstream `let`/`meas`
+        # line -- same measure keys, same `print m_<name>` lines, regardless
+        # of whether `.save` narrows what ngspice additionally stores.
+        tb = self._tb(
+            {
+                "swing": "v(outp)-v(outn)",
+                "trise": "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1",
+            }
+        )
+        deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        self.assertIn("let m_swing = v(outp)-v(outn)", deck)
+        self.assertIn(
+            "meas tran m_trise TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1",
+            deck,
+        )
+        self.assertIn("print m_swing", deck)
+        # trise is a raw `meas` fragment -- it prints via `meas` itself, no
+        # separate `print` line (see compose_deck's own comment).
+        self.assertNotIn("print m_trise", deck)
+
+
+class ComposeDeckMeasurementOrderTests(unittest.TestCase):
+    """Issue #609: ``compose_deck`` classifies each ``tb.measure`` entry once.
+
+    An entry is either a raw ``meas`` fragment (``TRIG ...``, which prints its
+    own ``m_<name>`` result) or a ``let`` vector expression (which needs a
+    following ``print m_<name>``). The deck keeps its two-block layout --
+    every declaration in manifest order, then every ``print`` in manifest
+    order -- but one pass over ``tb.measure`` now decides both halves: the
+    branch that emits a ``let`` also collects its ``print``. These tests pin
+    the rendered control block so the single pass stays byte-identical to the
+    two-pass deck it replaced, and count the classifications.
+
+    Text-only: ``compose_deck`` renders a string, it does not invoke ngspice
+    or read the PDK/netlist files it names.
+    """
+
+    RAW_TRISE = "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"
+    RAW_TFALL = "trig v(vd) VAL=0.4 FALL=1 TARG v(vd) VAL=-0.4 FALL=1"
+
+    def _tb(self, analyses: list, measure: dict) -> tb_mod.Testbench:
+        return load_testbench(
+            self, {"netlist": "frag.spice", "measure": measure, "analyses": analyses}
+        )
+
+    def _mixed_tb(self) -> tb_mod.Testbench:
+        # Raw and vector entries interleaved, a raw entry first: the deck must
+        # keep manifest order for the declarations and print only the vectors.
+        return self._tb(
+            ["tran 2e-12 20e-9"],
+            {
+                "trise": self.RAW_TRISE,
+                "swing": "vecmax(v(outp))-vecmin(v(outn))",
+                "tfall": self.RAW_TFALL,
+                "icc": "i(vsens)",
+            },
+        )
+
+    def _vector_only_tb(self) -> tb_mod.Testbench:
+        return self._tb(
+            ["op"], {"vout": "v(out)", "icc": "i(vsens)", "vdiff": "V(a,b)"}
+        )
+
+    @staticmethod
+    def _control_block(deck: str) -> list[str]:
+        lines = deck.splitlines()
+        return lines[lines.index(".control") : lines.index(".endc") + 1]
+
+    def test_mixed_bench_renders_each_declaration_then_each_print(self):
+        deck = runner_mod.compose_deck(self._mixed_tb(), fake_pdk(), make_point())
+        self.assertEqual(
+            self._control_block(deck),
+            [
+                ".control",
+                "set numdgt=10",
+                "set noaskquit",
+                "  save v(vdiff) v(outp) v(outn) v(vd) i(vsens)",
+                "  tran 2e-12 20e-9",
+                f"  meas tran m_trise {self.RAW_TRISE}",
+                "  let m_swing = vecmax(v(outp))-vecmin(v(outn))",
+                f"  meas tran m_tfall {self.RAW_TFALL}",
+                "  let m_icc = i(vsens)",
+                "  print m_swing",
+                "  print m_icc",
+                ".endc",
+            ],
+        )
+
+    def test_vector_only_bench_renders_each_let_then_each_print(self):
+        deck = runner_mod.compose_deck(self._vector_only_tb(), fake_pdk(), make_point())
+        self.assertEqual(
+            self._control_block(deck),
+            [
+                ".control",
+                "set numdgt=10",
+                "set noaskquit",
+                "  save v(out) i(vsens) V(a,b)",
+                "  op",
+                "  let m_vout = v(out)",
+                "  let m_icc = i(vsens)",
+                "  let m_vdiff = V(a,b)",
+                "  print m_vout",
+                "  print m_icc",
+                "  print m_vdiff",
+                ".endc",
+            ],
+        )
+
+    def test_raw_only_bench_emits_no_print_line(self):
+        # A `meas` prints "m_<name> = ..." itself; with no vector entry in the
+        # manifest the deck must carry no `print` command at all.
+        tfall = "TRIG v(vdiff) VAL=0.4 FALL=1 TARG v(vdiff) VAL=-0.4 FALL=1"
+        tb = self._tb(["tran 2e-12 20e-9"], {"trise": self.RAW_TRISE, "tfall": tfall})
+        block = self._control_block(
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        )
+        self.assertEqual(
+            [line for line in block if line.startswith("  meas ")],
+            [f"  meas tran m_trise {self.RAW_TRISE}", f"  meas tran m_tfall {tfall}"],
+        )
+        self.assertEqual([line for line in block if line.startswith("  print ")], [])
+
+    def test_every_print_follows_every_declaration(self):
+        # A `let` must be able to read any vector an earlier declaration made,
+        # and a `print` must see its own `let`: all declarations first, then
+        # all prints, whatever the manifest's interleaving.
+        for tb in (self._mixed_tb(), self._vector_only_tb()):
+            with self.subTest(measure=list(tb.measure)):
+                deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+                commands = [
+                    line
+                    for line in deck.splitlines()
+                    if line.startswith(("  let ", "  meas ", "  print "))
+                ]
+                prints = [
+                    i for i, line in enumerate(commands) if line.startswith("  print ")
+                ]
+                self.assertEqual(
+                    prints,
+                    list(range(len(commands) - len(prints), len(commands))),
+                )
+
+    def test_each_expression_is_classified_once(self):
+        # The composer used to walk `tb.measure` twice -- once to choose the
+        # declaration, once to decide on a `print` -- re-classifying every
+        # expression. One pass must classify each entry exactly once, in
+        # manifest order.
+        tb = self._mixed_tb()
+        with mock.patch.object(
+            runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
+        ) as classify:
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        expected = [mock.call(expr) for expr in tb.measure.values()]
+        self.assertEqual(classify.call_args_list, expected)
+
+
+class NoinitOptionTests(unittest.TestCase):
+    """Issue #305: both netlist-assembly paths emit ``.options noinit`` so
+    ngspice stops printing its operating-point node table into every log --
+    76.8 MB of the 92.7 MB this repo's 1211 committed logs hold, a table
+    nothing in the tree reads. ``runner.compose_deck`` (local) and
+    ``batch.compose_body`` (batch) must agree, and a testbench must be able
+    to keep the table.
+
+    Text-only: ``compose_deck``/``compose_body`` render strings, they do not
+    invoke ngspice or read the PDK/netlist files they name.
+    """
+
+    def test_both_backends_emit_noinit_by_default(self):
+        deck_opts, body_opts = both_options_lines(self)
+        self.assertIn(".options noinit", deck_opts)
+        self.assertIn(".options noinit", body_opts)
+
+    def test_both_backends_emit_the_same_options_block(self):
+        # The anti-drift assertion: one helper feeds both paths, so a deck and
+        # a batch body can never disagree about what they ask ngspice for.
+        deck_opts, body_opts = both_options_lines(self, 
+            rates_mbps=[742.5],
+            transient={
+                "tstep_s": 1e-11,
+                "tstop_s": 6.1e-08,
+                "tmax_s": 2e-11,
+                "reltol": 1e-06,
+                "abstol": 1e-09,
+                "vntol": 1e-06,
+            },
+            analyses=["tran 10e-12 61e-9 0 20e-12"],
+        )
+        self.assertEqual(deck_opts, body_opts)
+
+    def test_noinit_follows_the_declared_transient_tolerances(self):
+        # The directive is appended after the tolerances, so the existing
+        # reltol/abstol/vntol provenance lines are unchanged and still present.
+        deck_opts, body_opts = both_options_lines(self, 
+            rates_mbps=[742.5],
+            transient={
+                "tstep_s": 1e-11,
+                "tstop_s": 6.1e-08,
+                "tmax_s": 2e-11,
+                "reltol": 1e-06,
+                "abstol": 1e-09,
+                "vntol": 1e-06,
+            },
+            analyses=["tran 10e-12 61e-9 0 20e-12"],
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [
+                    ".options reltol=1e-06",
+                    ".options abstol=1e-09",
+                    ".options vntol=1e-06",
+                    ".options noinit",
+                ],
+            )
+
+    def test_a_manifest_options_entry_keeps_its_place_and_wording(self):
+        deck_opts, body_opts = both_options_lines(self, options=["gmin=1e-13", "method=gear"])
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [".options gmin=1e-13", ".options method=gear", ".options noinit"],
+            )
+
+    def test_noinit_zero_manifest_entry_keeps_the_op_point_table(self):
+        # ngspice's `noinit` is a presence-only flag -- `.options noinit=0`
+        # suppresses the table exactly as `.options noinit` does -- so the
+        # opt-out has to be consumed by the harness, never passed through.
+        deck_opts, body_opts = both_options_lines(self, options=["noinit=0"])
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [])
+
+    def test_noinit_zero_opt_out_is_whitespace_and_case_insensitive(self):
+        deck_opts, body_opts = both_options_lines(self, options=[" NoInit = 0 "])
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [])
+
+    def test_noinit_zero_opt_out_leaves_other_declared_options_alone(self):
+        deck_opts, body_opts = both_options_lines(self, options=["gmin=1e-13", "noinit=0"])
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [".options gmin=1e-13"])
+
+    def test_a_testbench_wording_noinit_itself_is_not_given_a_second_one(self):
+        deck_opts, body_opts = both_options_lines(self, options=["noinit"])
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [".options noinit"])
+
+    def test_an_explicitly_worded_noinit_keeps_its_place_and_wording(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["gmin=1e-13", "NoInit", "method=gear"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [".options gmin=1e-13", ".options NoInit", ".options method=gear"],
+            )
+
+    def test_each_option_is_normalized_once(self):
+        options = ["method=gear", "maxord=2", " REFTRACE = 1 "]
+        tb = options_testbench(self, options=options)
+        with mock.patch.object(
+            runner_mod, "_normalized_option", wraps=runner_mod._normalized_option
+        ) as normalize:
+            runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        expected = [mock.call(option) for option in options]
+        self.assertEqual(normalize.call_args_list, expected)
+
+    def test_noinit_does_not_change_which_measurements_are_printed(self):
+        # The suppression must be invisible to every `let`/`print`/`meas`
+        # line -- the `m_*` lines are what `_MEASURE_RE` parses out of the log.
+        tb = options_testbench(
+            self,
+            measure={
+                "swing": "v(outp)-v(outn)",
+                "trise": "TRIG v(vd) VAL=-0.4 RISE=1 TARG v(vd) VAL=0.4 RISE=1",
+            },
+        )
+        deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        self.assertIn("let m_swing = v(outp)-v(outn)", deck)
+        self.assertIn("print m_swing", deck)
+        self.assertIn(
+            "meas tran m_trise TRIG v(vd) VAL=-0.4 RISE=1 TARG v(vd) VAL=0.4 RISE=1",
+            deck,
+        )
+
+    def test_noinit_precedes_the_control_block(self):
+        # `.options` is a deck-level directive: it must land before `.control`,
+        # not inside it.
+        tb = options_testbench(self)
+        deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
+        lines = deck.splitlines()
+        noinit_idx = lines.index(".options noinit")
+        self.assertLess(noinit_idx, lines.index(".control"))
+
+
+class ProgressTraceFilterTests(unittest.TestCase):
+    """Issue #317: the log write path drops ngspice's `` Reference value :
+    <float>`` transient solver progress trace. It is not suppressible by any
+    netlist directive, so the two write sites through which raw ngspice text
+    reaches a log -- ``runner.run_point`` (local backend) and
+    ``report.write_device_corner_log`` (device-level evidence plumbing) --
+    both go through one shared ``runner.filter_progress_trace``. The batch
+    backend is deliberately uncovered: its log is a klt CLI wrapper around
+    klt's own JSON report, and raw ngspice text never reaches that write.
+
+    Fixture text only, never a live run: the trace is non-deterministic
+    run-to-run (the same deck printed 5 lines then 4 at different times,
+    issue #317), so any assertion on a live run's line count would be flaky
+    by construction.
+    """
+
+    TRACE_LINES = [
+        " Reference value :  4.83720e+00\n",
+        " Reference value :  2.15000e-03\n",
+        " Reference value :  9.99851e+02\n",
+        " Reference value :  1.00000e-09\n",
+    ]
+
+    # Every line class the filter must preserve byte for byte: the title,
+    # the temp/solver lines, every `Warning:`/`Error:` line, every `m_*`
+    # line (`let`/`print` form and `meas` form alike) and `No. of Data
+    # Rows`. Modelled on a committed corner log.
+    KEPT_LINES = [
+        "\n",
+        "Note: No compatibility mode selected!\n",
+        "\n",
+        "Circuit: * cml-driver-eye @ tt_27c_3.30v_742p5mbps"
+        " -- generated by sim/harness, do not edit\n",
+        "\n",
+        "Doing analysis at TEMP = 27.000000 and TNOM = 27.000000\n",
+        "\n",
+        "Using SPARSE 1.3 as Direct Linear Solver\n",
+        "Warning: diode_nd2ps_06v0: IKR too small - model effect disabled!\n",
+        "Error: unknown vector v(nonsense)\n",
+        "m_trise  = 8.00000e-10 targ=6.10e-08 trig=6.02e-08\n",
+        "m_swing_dc = 5.0449668753e-01\n",
+        "No. of Data Rows : 1234\n",
+        "Note: Simulation executed from .control section \n",
+    ]
+
+    def _fixture(self) -> tuple[str, str]:
+        """A committed-log-shaped ngspice output, and the exact text that
+        must survive it: the same kept lines, in the same order, with the
+        trace lines gone and every other byte unchanged."""
+        kept, trace = list(self.KEPT_LINES), list(self.TRACE_LINES)
+        pieces = (
+            kept[0:3]
+            + trace[0:2]
+            + kept[3:7]
+            + [trace[2]]
+            + kept[7:11]
+            + [trace[3]]
+            + kept[11:]
+        )
+        return "".join(pieces), "".join(kept)
+
+    def test_trace_lines_are_dropped_and_the_rest_is_byte_identical(self):
+        fixture, expected = self._fixture()
+        self.assertEqual(runner_mod.filter_progress_trace(fixture), expected)
+
+    def test_every_kept_line_survives_byte_for_byte(self):
+        fixture, _ = self._fixture()
+        filtered = runner_mod.filter_progress_trace(fixture)
+        for line in self.KEPT_LINES:
+            self.assertIn(line, filtered)
+
+    def test_text_without_trace_lines_is_byte_identical(self):
+        text = "".join(self.KEPT_LINES)
+        self.assertEqual(runner_mod.filter_progress_trace(text), text)
+
+    def test_a_line_merely_containing_the_phrase_survives(self):
+        # Negative match: the anchor is the *whole line*, leading space
+        # through end of line. A warning quoting the phrase, or the phrase
+        # under any spacing/sign/number-shape variation, must come through
+        # untouched -- this is what stops the filter widening silently.
+        near_misses = [
+            "Reference value :  1.00000e+00\n",  # no leading space
+            " Reference value : 1.00000e+00\n",  # one space after the colon
+            " Reference value :  1.00000e+00 \n",  # trailing space
+            "Warning: last Reference value :  1.00000e+00 was negative\n",
+            " Reference value :  -1.00000e+00\n",  # negative mantissa
+            " Reference value :  1e+00\n",  # no fractional part
+        ]
+        text = "".join(near_misses)
+        self.assertEqual(runner_mod.filter_progress_trace(text), text)
+
+    def test_empty_text_passes_through(self):
+        # A run whose ngspice output was empty wrote an empty log before
+        # this filter existed too; the filter adds no new empty-log path
+        # beyond the trace-only degenerate case documented on the helper.
+        self.assertEqual(runner_mod.filter_progress_trace(""), "")
+
+    def test_only_trace_lines_filters_to_empty(self):
+        # Documented degenerate case: the evidence store's non-empty guard
+        # rejects the result loudly at ingest, exactly as it rejects an
+        # ngspice run that printed nothing at all.
+        self.assertEqual(
+            runner_mod.filter_progress_trace("".join(self.TRACE_LINES)), ""
+        )
+
+    def test_keep_true_returns_the_text_verbatim(self):
+        fixture, _ = self._fixture()
+        self.assertEqual(
+            runner_mod.filter_progress_trace(fixture, keep=True), fixture
+        )
+
+
+class ProgressTraceOptionTests(unittest.TestCase):
+    """Issue #317: the ``"reftrace=1"`` manifest ``options`` entry keeps the
+    solver progress trace. It is consumed by ``_prepare_options`` -- never
+    emitted, since ngspice has no directive for it -- exactly the way
+    ``"noinit=0"`` is consumed for the node table (issue #305), so both
+    escape hatches share the one mechanism: a manifest ``options`` entry.
+    """
+
+    def test_reftrace_entry_is_consumed_not_emitted(self):
+        deck_opts, body_opts = both_options_lines(self, options=["reftrace=1"])
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [".options noinit"])
+
+    def test_reftrace_entry_is_whitespace_and_case_insensitive(self):
+        deck_opts, body_opts = both_options_lines(self, options=[" RefTrace = 1 "])
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [".options noinit"])
+
+    def test_reftrace_composes_with_the_noinit_zero_hatch(self):
+        deck_opts, body_opts = both_options_lines(self, options=["noinit=0", "reftrace=1"])
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [])
+
+    def test_reftrace_leaves_an_explicitly_worded_noinit_in_place(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["reftrace=1", "NoInit", "gmin=1e-13"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(opts, [".options NoInit", ".options gmin=1e-13"])
+
+    def test_a_consumed_entry_keeps_duplicates_order_and_the_default(self):
+        deck_opts, body_opts = both_options_lines(
+            self, options=["gmin=1e-13", " RefTrace = 1 ", "gmin=1e-13", "method=gear"]
+        )
+        for opts in (deck_opts, body_opts):
+            self.assertEqual(
+                opts,
+                [
+                    ".options gmin=1e-13",
+                    ".options gmin=1e-13",
+                    ".options method=gear",
+                    ".options noinit",
+                ],
+            )
+
+    def test_local_grid_classifies_options_once_and_matches_standalone_output(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 125.0)]
+        pdk = fake_pdk()
+        trace = " Reference value :  1.234e-09\n"
+        measurement = "m_vout = 3.3\n"
+        proc = subprocess.CompletedProcess([], 0, trace + measurement, "warning\n")
+        for options, expected_log in (
+            (["method=gear"], measurement + "\nwarning\n"),
+            (["NoInit = 0", " REFTRACE = 1 "], proc.stdout + "\n" + proc.stderr),
+        ):
+            with self.subTest(options=options), mock.patch.object(
+                runner_mod.subprocess, "run", return_value=proc
+            ):
+                tb = options_testbench(self, options=options)
+                workdir = make_temp_dir(self)
+                standalone = workdir / "standalone"
+                runner_mod.run_point(tb, pdk, points[0], standalone)
+                log = (standalone / f"{points[0].corner_id}.log").read_bytes()
+                self.assertEqual(log, expected_log.encode())
+                with mock.patch.object(
+                    runner_mod, "_normalized_option", wraps=runner_mod._normalized_option
+                ) as normalize:
+                    results = runner_mod.run_grid(tb, pdk, points, workdir, jobs=2)
+                self.assertEqual(normalize.call_args_list, [mock.call(o) for o in options])
+                for result in results:
+                    deck = runner_mod.compose_deck(tb, pdk, result.point)
+                    self.assertEqual((workdir / result.deck).read_bytes(), deck.encode())
+                    self.assertEqual((workdir / result.log).read_bytes(), log)
+
+
+def _options_lines(text: str) -> list[str]:
+    """The ``.options`` lines of a composer's output."""
+    return [ln.strip() for ln in text.splitlines() if ln.strip().startswith(".options")]
+
+
+def _method_lines(text: str) -> list[str]:
+    """The ``.options method=`` lines of a composer's output."""
+    return [ln for ln in _options_lines(text) if ln.startswith(".options method=")]
+
+
+class SolverMethodOptionTests(unittest.TestCase):
+    """Issue #796: ``--solver-method`` opts a run into ngspice's ``trap`` or
+    ``gear`` transient integration through the one shared
+    ``_prepare_options``, so the local deck, the batch body and the envelope
+    body cannot disagree on the method a deck asks for. Absent, nothing
+    renders differently -- every bench's decks and the cited schematic
+    envelopes stay byte-identical -- which is what lets a pre-/post-layout
+    pair run matched without re-qualifying the signoff baseline (the issue's
+    option (a)). The simulator probe uses a small PDK-free circuit.
+    """
+
+    def _bench(self, *, solver_method: str | None = None, **extra) -> tb_mod.Testbench:
+        """A transient bench with a DUT, loaded through the real loader with
+        ``--solver-method``'s value when one is given."""
+        plain = dut_testbench(self, **{**SOLVER_METHOD_TRANSIENT, **extra})[0]
+        if solver_method is None:
+            return plain
+        return tb_mod.load(plain.directory, solver_method=solver_method)
+
+    def _all_paths(self, tb: tb_mod.Testbench) -> tuple[list[str], list[str], list[str]]:
+        """``.options`` lines of the local deck, the batch body and the
+        envelope body for the same testbench."""
+        pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
+        return (
+            _options_lines(runner_mod.compose_deck(tb, pdk, point)),
+            _options_lines(batch_mod.compose_body(tb, pdk, point)),
+            _options_lines(envelope_mod.compose_body(tb, tb.directory)),
+        )
+
+    def test_absent_flag_renders_no_method_line_on_any_path(self):
+        deck, body, envelope = self._all_paths(self._bench(options=["gmin=1e-13"]))
+        expected = [".options gmin=1e-13", ".options reltol=1e-06", ".options noinit"]
+        self.assertEqual((deck, body, envelope), (expected, expected, expected))
+
+    def test_gear_is_emitted_exactly_once_on_all_three_paths(self):
+        deck, body, envelope = self._all_paths(self._bench(solver_method="gear"))
+        for path, opts in zip(("deck", "batch body", "envelope body"), (deck, body, envelope)):
+            self.assertEqual(_method_lines("\n".join(opts)), [".options method=gear"], path)
+            self.assertEqual(opts.count(".options method=gear"), 1, path)
+
+    def test_trap_is_emitted_exactly_once_on_all_three_paths(self):
+        for opts in self._all_paths(self._bench(solver_method="trap")):
+            self.assertEqual(_method_lines("\n".join(opts)), [".options method=trap"])
+
+    def test_the_method_line_follows_the_other_options(self):
+        deck, body, envelope = self._all_paths(
+            self._bench(solver_method="gear", options=["gmin=1e-13"])
+        )
+        expected = [
+            ".options gmin=1e-13",
+            ".options reltol=1e-06",
+            ".options noinit",
+            ".options method=gear",
+        ]
+        self.assertEqual((deck, body, envelope), (expected, expected, expected))
+
+    def test_a_bench_wording_noinit_itself_keeps_its_wording_beside_the_method(self):
+        deck, body, _ = self._all_paths(
+            self._bench(solver_method="gear", options=["NoInit"])
+        )
+        for opts in (deck, body):
+            self.assertEqual(opts, [".options NoInit", ".options reltol=1e-06", ".options method=gear"])
+
+    def test_the_method_line_follows_both_includes_on_every_path(self):
+        tb = self._bench(solver_method="gear")
+        point, pdk = make_point(rate_mbps=742.5), fake_pdk()
+        for text in (
+            runner_mod.compose_deck(tb, pdk, point),
+            batch_mod.compose_body(tb, pdk, point),
+            envelope_mod.compose_body(tb, tb.directory),
+        ):
+            self.assertGreater(text.index(".options method=gear"), text.rindex(".include"))
+
+    @unittest.skipUnless(shutil.which("ngspice"), "ngspice is needed to query the integrator")
+    def test_ngspice_reports_the_recorded_method_on_every_path(self):
+        point = make_point(rate_mbps=742.5)
+        pdk = metadata_pdk(self)
+        pdk.design_include.parent.mkdir(parents=True)
+        pdk.design_include.write_text("* empty design include\n")
+        pdk.model_lib.write_text("".join(
+            f".lib {section}\n.endl {section}\n" for section in point.corner.sections
+        ))
+        analysis = "tran 1e-9 4e-9"
+        for selected, options, dut_option, bench_option, expected in (
+            ("gear", [], ".options method=trap", "", "gear"),
+            ("trap", [], "", ".option method=gear", "trap"),
+            (None, ["reltol=1e-5 method=trap", "method=gear method=trap"], "", "", "gear"),
+            (None, ["method=gear", "method=trap reltol=1e-5"], "", "", "trap"),
+        ):
+            tb = self._bench(
+                analyses=[analysis], transient={"tstep_s": 1e-9, "tstop_s": 4e-9},
+                options=options, dut_body=dut_option + "\n",
+            )
+            tb.netlist.write_text(f"V1 in 0 1\nR1 in out 1k\nC1 out 0 1p\n{bench_option}\n")
+            tb = tb_mod.load(tb.directory, solver_method=selected)
+            self.assertEqual(tb.provenance()["solver_method"], expected)
+            local = runner_mod.compose_deck(tb, pdk, point)
+            control = f".control\n{analysis}\noption\nquit\n.endc\n.end\n"
+            for path, deck in (
+                ("local", local.replace(".endc", "option\nquit\n.endc")),
+                ("batch", batch_mod.compose_body(tb, pdk, point) + control),
+                ("envelope", envelope_mod.compose_body(tb, tb.directory) + control),
+            ):
+                with self.subTest(path=path, selected=selected, options=options):
+                    run = subprocess.run(
+                        ["ngspice", "-n", "-b"], input=deck, text=True,
+                        capture_output=True, cwd=tb.directory, timeout=10,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    label = "GEAR" if expected == "gear" else "TRAPEZOIDAL"
+                    self.assertRegex(run.stdout, rf"(?im)^\s*Integration Method\s*=\s*{label}\s*$")
+
+    def test_the_method_line_precedes_the_control_block(self):
+        deck = runner_mod.compose_deck(self._bench(solver_method="gear"), fake_pdk(), make_point(rate_mbps=742.5))
+        lines = deck.splitlines()
+        self.assertLess(lines.index(".options method=gear"), lines.index(".control"))
+
+    def test_the_method_line_changes_nothing_else_in_the_deck_or_body(self):
+        plain = self._bench()
+        geared = dataclasses.replace(plain, solver_method="gear")
+        pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
+        for compose in (runner_mod.compose_deck, batch_mod.compose_body):
+            with self.subTest(composer=compose.__module__):
+                without = compose(plain, pdk, point).splitlines()
+                with_method = compose(geared, pdk, point).splitlines()
+                self.assertEqual(
+                    [ln for ln in with_method if ln != ".options method=gear"], without
+                )
+
+    def test_an_unknown_method_is_refused_at_load(self):
+        plain = self._bench()
+        with self.assertRaises(ValueError) as refused:
+            tb_mod.load(plain.directory, solver_method="euler")
+        message = str(refused.exception)
+        self.assertIn("--solver-method 'euler'", message)
+        for accepted in ("trap", "gear"):
+            self.assertIn(accepted, message)
+        self.assertIn(str(plain.directory / tb_mod.MANIFEST_NAME), message)
+
+    def test_the_cli_rejects_an_unknown_method(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit:
+            cli_mod.build_parser().parse_args(["x", "--solver-method", "euler"])
+        self.assertEqual(exit.exception.code, 2)
+        self.assertIn("invalid choice", err.getvalue())
+
+    def test_the_cli_hands_the_flag_to_the_loader(self):
+        parser = cli_mod.build_parser()
+        self.assertIsNone(parser.parse_args(["x"]).solver_method)
+        self.assertEqual(
+            parser.parse_args(["x", "--solver-method", "gear"]).solver_method, "gear"
+        )
+        seen = []
+        load = tb_mod.load
+
+        def spy(directory, dut=None, solver_method=None):
+            seen.append((dut, solver_method))
+            # Stop the run at the loader: nothing past it is under test here,
+            # and ``main`` turns this into a clean exit.
+            raise report_mod.RecordExists("loader spy")
+
+        directory = str(self._bench().directory)
+        with (
+            mock.patch.object(tb_mod, "load", side_effect=spy),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            cli_mod.main([directory, "--solver-method", "gear"])
+            cli_mod.main([directory, "--dut", "other.spice", "--solver-method", "trap"])
+            cli_mod.main([directory])
+        self.assertEqual(seen, [(None, "gear"), ("other.spice", "trap"), (None, None)])
+
+    def test_a_manifest_method_entry_conflicts_with_the_flag(self):
+        # Strict: a bench that selects its method at the manifest layer, where
+        # the whole-grid envelope sees it, is never overridden or duplicated
+        # from the command line -- whatever value the flag carries.
+        for options in (
+            ["method=trap"], ["method=gear"], [" Method = Gear "],
+            ["gmin=1e-13", "method trap"], ["reltol=1e-5 METHOD=trap abstol=1e-12"],
+        ):
+            with self.subTest(options=options):
+                plain = self._bench(options=options)
+                with self.assertRaises(ValueError) as refused:
+                    tb_mod.load(plain.directory, solver_method="gear")
+                message = str(refused.exception)
+                self.assertIn("--solver-method 'gear'", message)
+                self.assertIn(repr(options[-1]), message)
+                self.assertIn("two .options method=", message)
+                self.assertIn(str(plain.directory / tb_mod.MANIFEST_NAME), message)
+
+    def test_a_conflict_on_a_directly_built_testbench_is_refused_before_any_point_runs(self):
+        # ``load`` is the early gate; ``_prepare_options`` is the authoritative
+        # one for a Testbench built directly, and both grids and all three
+        # composers pass through it before a worker or a byte is produced.
+        tb = dataclasses.replace(self._bench(options=["method=trap"]), solver_method="gear")
+        pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
+        workdir = make_temp_dir(self)
+        with mock.patch.object(runner_mod, "_run_grid_points") as run_points:
+            for grid in (runner_mod.run_grid, batch_mod.run_grid):
+                with self.subTest(grid=grid.__module__), self.assertRaises(ValueError):
+                    grid(tb, pdk, [point], workdir)
+            run_points.assert_not_called()
+        # ``run_grid`` seeds the scratch ``.spiceinit`` before it prepares the
+        # options (``_ensure_local_startup``); no deck or log is ever written.
+        self.assertEqual(sorted(workdir.glob("*.spice")), [])
+        self.assertEqual(sorted(workdir.glob("*.log")), [])
+        for compose in (
+            runner_mod.compose_deck,
+            batch_mod.compose_body,
+            lambda t, *_: envelope_mod.compose_body(t, t.directory),
+        ):
+            with self.subTest(composer=compose.__module__), self.assertRaises(ValueError):
+                compose(tb, pdk, point)
+        with mock.patch.object(runner_mod.subprocess, "run") as ngspice:
+            with self.assertRaises(ValueError):
+                runner_mod.run_point(tb, pdk, point, workdir / "point")
+            ngspice.assert_not_called()
+
+    def test_an_unknown_method_on_a_directly_built_testbench_is_refused_too(self):
+        tb = dataclasses.replace(self._bench(), solver_method="euler")
+        with self.assertRaises(ValueError):
+            runner_mod.compose_deck(tb, fake_pdk(), make_point(rate_mbps=742.5))
+
+    def test_the_flag_on_a_bench_that_runs_no_tran_analysis_is_refused(self):
+        # The method selects a transient integrator; on an op/ac bench the
+        # deck directive would do nothing and the record would never show it.
+        plain = options_testbench(self)
+        with self.assertRaises(ValueError) as refused:
+            tb_mod.load(plain.directory, solver_method="gear")
+        self.assertIn("no 'tran' analysis", str(refused.exception))
+        dc_bench = dataclasses.replace(
+            tb_mod.load(SIM_DIR / "esd-clamp-cv"), solver_method="gear"
+        )
+        with self.assertRaises(ValueError):
+            runner_mod._prepare_options(dc_bench)
+
+    def test_a_per_rate_tran_window_accepts_the_flag(self):
+        plain = per_rate_testbench(self)
+        tb = tb_mod.load(plain.directory, solver_method="gear")
+        for rate in tb.rates_mbps:
+            deck = runner_mod.compose_deck(tb, fake_pdk(), make_point(rate_mbps=rate))
+            self.assertEqual(_method_lines(deck), [".options method=gear"])
+
+    def test_the_effective_method_comes_from_the_flag_or_the_manifest(self):
+        self.assertEqual(self._bench(solver_method="gear").effective_solver_method, "gear")
+        self.assertEqual(self._bench(options=["Method = Gear "]).effective_solver_method, "gear")
+        self.assertEqual(self._bench().effective_solver_method, "")
+
+    def test_manifest_method_follows_ngspice_option_precedence(self):
+        for options, expected in (
+            (["reltol=1e-5 method=gear"], "gear"),
+            (["method=gear reltol=1e-5"], "gear"),
+            (["method=trap", "method=gear"], "gear"),
+            (["method=gear method=trap"], "gear"),
+            (['reltol=1e-5, Method = "GEAR"'], "gear"),
+            (["reltol=1e-5 ; method=gear", "xmethod=trap"], ""),
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self._bench(options=options).effective_solver_method, expected)
+
+    def test_provenance_names_the_effective_method_only_when_one_is_in_effect(self):
+        self.assertEqual(self._bench(solver_method="gear").provenance()["solver_method"], "gear")
+        self.assertEqual(self._bench(options=["method=trap"]).provenance()["solver_method"], "trap")
+        self.assertNotIn("solver_method", self._bench().provenance())
+        # The flag adds one key and touches nothing else.
+        plain = self._bench()
+        geared = dataclasses.replace(plain, solver_method="gear")
+        self.assertEqual(
+            {k: v for k, v in geared.provenance().items() if k != "solver_method"},
+            plain.provenance(),
+        )
+
+    def test_transient_settings_name_the_method_only_when_one_is_in_effect(self):
+        transient = {"tstep_s": 2e-12, "tstop_s": 5e-9}
+
+        def settings(testbench: dict) -> str:
+            record = {"grid": {"rates_mbps": [742.5]}, "testbench": testbench}
+            lines = report_mod._operating_point_lines(record)
+            return [ln for ln in lines if ln.startswith("- **Transient settings**")][0]
+
+        self.assertIn("method=gear", settings({"transient": transient, "solver_method": "gear"}))
+        self.assertNotIn("method=", settings({"transient": transient}))
+        # A solver setting, so it follows the tolerances -- before any
+        # per-rate window or stimulus pattern, which are not solver settings.
+        self.assertTrue(
+            settings({"transient": transient, "solver_method": "gear"}).endswith(
+                "vntol=n/a method=gear"
+            )
+        )
+        self.assertIn(
+            "vntol=n/a method=gear tstop-per-rate=",
+            settings(
+                {
+                    "transient": {
+                        **transient,
+                        "tstop_s_by_rate": {"742.5": 5e-9},
+                        "pattern": "prbs7",
+                    },
+                    "solver_method": "gear",
+                }
+            ),
+        )
+
+
+class LocalGridStartupTests(unittest.TestCase):
+    """Issue #415: ``run_grid`` seeds the grid work directory's
+    ``.spiceinit`` from ``pdk.GF180_NGSPICE_INIT`` before any ngspice child
+    launches, so the local backend binds gf180mcu MOS model bins by width
+    per finger on a host with no ``~/.spiceinit``. No PDK, no ngspice: the
+    subprocess is a stub that records the startup file's contents at the
+    moment ngspice would start, which is the only moment that matters --
+    ngspice applies a working-directory ``.spiceinit`` before opening the
+    deck, and a ``set`` inside the deck's ``.control`` block is too late
+    for model binding.
+    """
+
+    _STARTUP_TEXT = "set wnflag=1\nset num_threads=1\n"
+
+    def _tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {"netlist": "frag.spice", "measure": {"swing": "v(a)"}, "analyses": ["op"]},
+        )
+
+    def _run_grid_with_stub_ngspice(self, workdir, *, points, jobs):
+        startup_at_launch = []
+
+        def fake_run(cmd, **kwargs):
+            startup = Path(kwargs["cwd"]) / ".spiceinit"
+            startup_at_launch.append(
+                startup.read_text() if startup.is_file() else None
+            )
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="m_swing = 6.9043645202e-01\n", stderr=""
+            )
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            results = runner_mod.run_grid(
+                self._tb(), fake_pdk(), points, Path(workdir), jobs=jobs
+            )
+        return results, startup_at_launch
+
+    def test_ngspice_launches_with_the_pdk_startup_file_in_its_cwd(self):
+        tmp = make_temp_dir(self)
+        points = [make_point()]
+        results, startup_at_launch = self._run_grid_with_stub_ngspice(
+            tmp, points=points, jobs=1
+        )
+        self.assertEqual([r.status for r in results], ["ok"])
+        self.assertEqual(startup_at_launch, [self._STARTUP_TEXT])
+
+    def test_parallel_points_share_one_startup_file_and_leave_home_alone(self):
+        tmp = make_temp_dir(self)
+        home = make_temp_dir(self)
+        points = [make_point(corner=name) for name in ("tt", "ss")]
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            results, startup_at_launch = self._run_grid_with_stub_ngspice(
+                tmp, points=points, jobs=2
+            )
+        self.assertEqual([r.status for r in results], ["ok", "ok"])
+        # Both parallel children saw the complete two-line startup in order,
+        # never a truncated file -- run_grid writes it once, before the pool.
+        self.assertEqual(startup_at_launch, [self._STARTUP_TEXT] * 2)
+        # The host's home directory is never the lever: the startup file is
+        # the grid work directory's, and nothing is written under $HOME.
+        self.assertEqual(list(home.iterdir()), [])
+
+
+class LocalPointResultTests(unittest.TestCase):
+    """Issue #580: the local ``run_point`` builds one ``PointResult`` for
+    every completed ngspice run, so the run metadata a record carries --
+    parsed values, deck and log names, elapsed time -- never depends on the
+    outcome; only the status, the missing list and the diagnostic message
+    do. No PDK, no ngspice: the subprocess is a stub replaying a fixed
+    transcript and exit code for each outcome a run can produce --
+    complete measurements (exit zero or not), partial measurements (with or
+    without an ngspice diagnostic) and a timeout.
+    """
+
+    _TIMEOUT_S = 5
+    _VOUT = "m_vout = 6.9043645202e-01\n"
+    _COMPLETE = _VOUT + "m_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+    _ALL_MEASURED = {"vout": 0.69043645202, "idd": -0.0012345678901, "vin": 3.3}
+    _ONLY_VOUT = {"vout": 0.69043645202}
+    _REST_MISSING = ["idd", "vin"]
+
+    def setUp(self):
+        self.workdir = make_temp_dir(self)
+        self.log_dir = self.workdir / "logs"
+        self.point = make_point()
+        self.tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)", "idd": "-i(vdd)", "vin": "v(in)"},
+                "analyses": ["op"],
+            },
+        )
+
+    def _replay(self, *, stdout="", stderr="", returncode=0, timed_out=False):
+        """``run_point`` on one point against a stubbed ngspice that answers
+        with the given transcript and exit code, or times out. The log the
+        point writes is checked against the transcript before the result is
+        handed back: completed runs log their output verbatim, a timeout
+        logs its one-line notice."""
+        def fake_run(cmd, **kwargs):
+            if timed_out:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return subprocess.CompletedProcess(
+                cmd, returncode, stdout=stdout, stderr=stderr
+            )
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            result = runner_mod.run_point(
+                self.tb,
+                fake_pdk(),
+                self.point,
+                self.workdir,
+                timeout_s=self._TIMEOUT_S,
+                log_dir=self.log_dir,
+            )
+        self.assertGreaterEqual(result.seconds, 0.0)
+        log = self.log_dir / f"{self.point.corner_id}.log"
+        expected_log = (
+            f"TIMEOUT after {self._TIMEOUT_S}s\n"
+            if timed_out
+            else stdout + "\n" + stderr
+        )
+        self.assertEqual(log.read_text(), expected_log)
+        return result
+
+    def _assert_result(self, result, *, status, measurements, missing, message):
+        """Every field of ``result`` matches, the elapsed time aside: that
+        is the stubbed run's own and is only bounded in ``_replay``."""
+        expected = runner_mod.PointResult(
+            point=self.point,
+            status=status,
+            measurements=measurements,
+            missing=missing,
+            deck=f"{self.point.corner_id}.spice",
+            log=f"{self.point.corner_id}.log",
+            message=message,
+        )
+        expected.seconds = result.seconds
+        self.assertEqual(result, expected)
+
+    def test_complete_measurements_with_exit_zero_are_ok(self):
+        self._assert_result(
+            self._replay(stdout=self._COMPLETE),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
+    def test_complete_measurements_with_a_nonzero_exit_are_still_ok(self):
+        self._assert_result(
+            self._replay(stdout=self._COMPLETE, returncode=1),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
+    def test_a_measurement_after_a_bare_form_feed_is_still_parsed(self):
+        # The measurement reader keeps ``splitlines()`` semantics, like the
+        # diagnostic reader below: it separates on more than ``\n``, so this
+        # measurement is found after a form feed with no newline before it.
+        self._assert_result(
+            self._replay(
+                stdout="m_vout = 6.9043645202e-01\x0cm_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+            ),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
+    def test_partial_measurements_with_a_diagnostic_quote_its_first_line(self):
+        self._assert_result(
+            self._replay(
+                stdout=self._VOUT,
+                stderr=(
+                    "Warning from checkvalid: vector i(vdd) is not available"
+                    " or has zero length.\n"
+                    'Error: RHS "-i(vdd)" invalid\n'
+                    'Error: RHS "v(in)" invalid\n'
+                ),
+            ),
+            status="failed",
+            measurements=self._ONLY_VOUT,
+            missing=self._REST_MISSING,
+            message='Error: RHS "-i(vdd)" invalid',
+        )
+
+    def test_partial_measurements_with_a_diagnostic_after_a_bare_form_feed_quote_it(self):
+        # ``splitlines()`` separates on more than ``\n``: the line scan finds
+        # this diagnostic on its own, with no newline for an anchored prefix
+        # match to sit after.
+        self._assert_result(
+            self._replay(
+                stdout=self._VOUT,
+                stderr='spice: before\x0cError: RHS "-i(vdd)" invalid',
+            ),
+            status="failed",
+            measurements=self._ONLY_VOUT,
+            missing=self._REST_MISSING,
+            message='Error: RHS "-i(vdd)" invalid',
+        )
+
+    def test_partial_measurements_without_a_diagnostic_cite_the_exit_code(self):
+        self._assert_result(
+            self._replay(stdout=self._VOUT),
+            status="failed",
+            measurements=self._ONLY_VOUT,
+            missing=self._REST_MISSING,
+            message="ngspice exit 0, no measurements parsed",
+        )
+
+    def test_a_timeout_is_an_error_with_the_timeout_message(self):
+        self._assert_result(
+            self._replay(timed_out=True),
+            status="error",
+            measurements={},
+            missing=[],
+            message=f"ngspice timed out after {self._TIMEOUT_S}s",
+        )
+
+
+class LocalGridResultCollectionTests(unittest.TestCase):
+    """Issue #518: the local ``run_grid`` accounts for each completed point
+    one way, through the worker's return, so the list it hands back is in
+    grid order whatever order the points finished in -- while ``on_result``
+    still fires inside the worker that finished the point, so a later
+    point's progress is not held behind an earlier, slower one. No PDK, no
+    ngspice: the stubbed subprocess holds the grid's first point until the
+    second point's callback has fired, which pins completion order opposite
+    to grid order.
+    """
+
+    _OK_STDOUT = "m_vout = 6.9043645202e-01\n"
+
+    def _run(self, workdir, *, points, jobs, fake_run, on_result):
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            return runner_mod.run_grid(
+                options_testbench(self),
+                fake_pdk(),
+                points,
+                workdir,
+                jobs=jobs,
+                timeout_s=5,
+                on_result=on_result,
+                log_dir=workdir / "logs",
+            )
+
+    def test_parallel_results_keep_grid_order_while_callbacks_follow_completion(self):
+        workdir = make_temp_dir(self)
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
+        second_reported = threading.Event()
+        callbacks = []
+
+        def on_result(result):
+            callbacks.append(result)
+            if result.point.corner_id == points[1].corner_id:
+                second_reported.set()
+
+        def fake_run(cmd, **kwargs):
+            if Path(cmd[-1]).stem == points[0].corner_id:
+                second_reported.wait(timeout=10)
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=self._OK_STDOUT, stderr=""
+                )
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+        results = self._run(
+            workdir, points=points, jobs=2, fake_run=fake_run, on_result=on_result
+        )
+
+        self.assertEqual(
+            [r.point.corner_id for r in results], [p.corner_id for p in points]
+        )
+        self.assertEqual([r.status for r in results], ["ok", "error"])
+        self.assertIn("timed out after 5s", results[1].message)
+        self.assertEqual(
+            [r.point.corner_id for r in callbacks],
+            [p.corner_id for p in reversed(points)],
+        )
+        logs = workdir / "logs"
+        self.assertIn(
+            "m_vout = 6.9043645202e-01",
+            (logs / f"{points[0].corner_id}.log").read_text(),
+        )
+        self.assertEqual(
+            (logs / f"{points[1].corner_id}.log").read_text(), "TIMEOUT after 5s\n"
+        )
+        self.assertEqual(
+            [r.log for r in results], [f"{p.corner_id}.log" for p in points]
+        )
+
+    def test_serial_grid_returns_each_point_once_in_grid_order(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
+
+        def fake_run(cmd, **kwargs):
+            if Path(cmd[-1]).stem == points[1].corner_id:
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=self._OK_STDOUT, stderr=""
+            )
+
+        for jobs in (0, 1):
+            with self.subTest(jobs=jobs):
+                callbacks = []
+                results = self._run(
+                    make_temp_dir(self),
+                    points=points,
+                    jobs=jobs,
+                    fake_run=fake_run,
+                    on_result=callbacks.append,
+                )
+                self.assertEqual(
+                    [r.point.corner_id for r in results], [p.corner_id for p in points]
+                )
+                self.assertEqual([r.status for r in results], ["ok", "error", "ok"])
+                self.assertEqual(
+                    [r.point.corner_id for r in callbacks],
+                    [p.corner_id for p in points],
+                )
+
+    def test_empty_grid_returns_an_empty_list(self):
+        def fake_run(cmd, **kwargs):
+            self.fail(f"ngspice launched for an empty grid: {cmd}")
+
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results = self._run(
+                    make_temp_dir(self),
+                    points=[],
+                    jobs=jobs,
+                    fake_run=fake_run,
+                    on_result=None,
+                )
+                self.assertEqual(results, [])
+
+    def test_empty_grid_prepares_no_commands_or_options(self):
+        def fake_run(cmd, **kwargs):
+            self.fail(f"ngspice launched for an empty grid: {cmd}")
+
+        for jobs in (1, 2):
+            with (
+                self.subTest(jobs=jobs),
+                counted_preparations() as prepared,
+                mock.patch.object(runner_mod, "_prepare_options") as options,
+            ):
+                results = self._run(
+                    make_temp_dir(self),
+                    points=[],
+                    jobs=jobs,
+                    fake_run=fake_run,
+                    on_result=None,
+                )
+                self.assertEqual(results, [])
+                self.assertEqual(prepared.call_count, 0)
+                options.assert_not_called()
+
+
+class LocalGridCommandPreparationTests(unittest.TestCase):
+    """Issue #656: the local ``run_grid`` prepares the ``.control`` commands
+    that depend on the testbench alone -- the ``save`` line naming the
+    vectors ``tb.measure`` reads, then every ``meas``/``let`` declaration
+    followed by every ``print`` it needs -- once per grid, and every point's
+    deck takes that preparation. Each deck still selects its own analysis
+    lines by its rate, between the two shared sections. The grid used to
+    scan and classify the same expressions for every point it composed a
+    deck for: 5,040 classifications for the 90-point eye-realmux grid.
+    ``compose_deck`` and ``run_point`` called standalone, handed no
+    preparation, still make their own.
+
+    No PDK, no ngspice: the subprocess is a stub answering every point with
+    a complete transcript, and each deck it was handed is compared with what
+    standalone ``compose_deck`` renders for the same point.
+    """
+
+    RAW_TRISE = "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"
+
+    def setUp(self):
+        # Raw and vector entries interleaved, so the shared section carries
+        # a `meas`, `let`s and their `print`s and the save line several
+        # vectors; the two rates map to different `.tran` windows, so the
+        # analysis between the shared sections differs per point.
+        self.tb = per_rate_testbench(
+            self,
+            measure={
+                "trise": self.RAW_TRISE,
+                "swing": "vecmax(v(outp))-vecmin(v(outn))",
+                "icc": "i(vsens)",
+            },
+        )
+        self.points = [
+            make_point(rate_mbps=742.5, temp_c=-40.0),
+            make_point(rate_mbps=270.0, temp_c=125.0),
+        ]
+
+    @contextlib.contextmanager
+    def stubbed_ngspice(self):
+        """Replace ngspice with a stub answering every point with a complete
+        transcript for the ``setUp`` bench."""
+
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    "m_trise  = 8.00000e-10 targ=1.00000e-09 trig=2.00000e-10\n"
+                    "m_swing = 6.9043645202e-01\n"
+                    "m_icc = -1.2345678901e-03\n"
+                ),
+                stderr="",
+            )
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            yield
+
+    def standalone_decks(self) -> dict[str, str]:
+        """Each point's deck as standalone ``compose_deck`` renders it: the
+        reference the grid's own decks must reproduce, byte for byte."""
+        return {
+            p.corner_id: runner_mod.compose_deck(self.tb, fake_pdk(), p)
+            for p in self.points
+        }
+
+    def test_grid_prepares_once_and_each_deck_matches_standalone_composition(self):
+        expected = self.standalone_decks()
+        fast, slow = (p.corner_id for p in self.points)
+        self.assertIn(f"  {SHORT_TRAN_LINE}", expected[fast].splitlines())
+        self.assertIn(f"  {DEFAULT_TRAN_LINE}", expected[slow].splitlines())
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                workdir = make_temp_dir(self)
+                with self.stubbed_ngspice(), counted_preparations() as prepared:
+                    results = runner_mod.run_grid(
+                        self.tb, fake_pdk(), self.points, workdir, jobs=jobs
+                    )
+                self.assertEqual(prepared.call_count, 1)
+                self.assertEqual([r.status for r in results], ["ok", "ok"])
+                self.assertEqual(
+                    {
+                        p.corner_id: (workdir / f"{p.corner_id}.spice").read_text()
+                        for p in self.points
+                    },
+                    expected,
+                )
+
+    def test_grid_classifies_each_expression_once_across_all_its_points(self):
+        with self.stubbed_ngspice(), mock.patch.object(
+            runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
+        ) as classify:
+            runner_mod.run_grid(
+                self.tb, fake_pdk(), self.points, make_temp_dir(self), jobs=2
+            )
+        self.assertEqual(
+            classify.call_args_list,
+            [mock.call(expr) for expr in self.tb.measure.values()],
+        )
+
+    def test_standalone_point_and_composer_prepare_their_own_commands(self):
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_preparations() as prepared:
+            runner_mod.run_point(self.tb, fake_pdk(), point, workdir)
+            deck = runner_mod.compose_deck(self.tb, fake_pdk(), point)
+        self.assertEqual(prepared.call_count, 2)
+        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+
+    def test_prepared_commands_are_immutable_and_reproduce_the_standalone_decks(self):
+        prepared = runner_mod._control_commands(self.tb)
+        self.assertIsInstance(prepared.save, tuple)
+        self.assertIsInstance(prepared.measure, tuple)
+        expected = self.standalone_decks()
+        for point in self.points:
+            with self.subTest(rate_mbps=point.rate_mbps):
+                self.assertEqual(
+                    runner_mod.compose_deck(self.tb, fake_pdk(), point, prepared),
+                    expected[point.corner_id],
+                )
+
+
+class LocalGridPdkVersionTests(unittest.TestCase):
+    """Issue #675: the local ``run_grid`` resolves the client PDK's version
+    once, before any point's worker starts, and every deck takes that string
+    for its ``pdk=`` provenance annotation. The grid used to read the PDK's
+    ``SOURCES`` file for every point it composed a deck for, and twice per
+    point when the file has no named ``open_pdks`` entry: 90 and 180 reads
+    for the 90-point eye-mask grid. Nothing caches the string beyond the
+    grid, so a later grid over the same ``Pdk`` observes a changed
+    installation. ``compose_deck`` and ``run_point`` called standalone,
+    handed no version, still read the current one themselves.
+
+    No PDK, no ngspice: ``SOURCES`` is a file in a temporary directory and
+    the subprocess is a stub answering every point with a complete
+    transcript; each deck the grid wrote is compared with what standalone
+    ``compose_deck`` renders for the same point and ``Pdk``.
+    """
+
+    FORMATS = (
+        ("named", NAMED_SOURCES, "9a8b7c6d", 1),
+        ("legacy", LEGACY_SOURCES, "legacy-install-2024-08-11", 1),
+        ("missing", None, "unknown", 0),
+    )
+
+    def setUp(self):
+        # Both rates and a rateless point, so the decks differ in their
+        # analysis line while sharing the one annotation.
+        self.tb = per_rate_testbench(self)
+        self.points = [
+            make_point(temp_c=-40.0, rate_mbps=742.5),
+            make_point(temp_c=27.0, rate_mbps=270.0),
+            make_point(temp_c=125.0),
+        ]
+
+    @contextlib.contextmanager
+    def stubbed_ngspice(self):
+        """Replace ngspice with a stub answering every point with a complete
+        transcript for the ``setUp`` bench."""
+        stdout = "".join(f"m_{name} = 1.0\n" for name in self.tb.measure)
+
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            yield
+
+    def standalone_decks(self, pdk) -> dict[str, str]:
+        """Each point's deck as standalone ``compose_deck`` renders it for
+        ``pdk``: the reference the grid's own decks must reproduce, byte for
+        byte."""
+        return {p.corner_id: runner_mod.compose_deck(self.tb, pdk, p) for p in self.points}
+
+    def counted_grid_run(self, pdk, jobs: int) -> tuple[list, dict[str, str], list]:
+        """Run the ``setUp`` grid over ``pdk``; returns the results, the
+        decks written and the ``SOURCES`` reads made."""
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            results = runner_mod.run_grid(self.tb, pdk, self.points, workdir, jobs=jobs)
+        decks = {p.corner_id: (workdir / f"{p.corner_id}.spice").read_text() for p in self.points}
+        return results, decks, reads
+
+    def assert_grid_output(self, pdk, version: str, *, reads: int):
+        """Serial and parallel workers alike: the grid makes ``reads``
+        ``SOURCES`` reads, and every deck it wrote is byte-identical to its
+        standalone rendering and carries ``version``."""
+        expected = self.standalone_decks(pdk)
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results, decks, seen = self.counted_grid_run(pdk, jobs)
+                self.assertEqual(len(seen), reads)
+                self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+                self.assertEqual(decks, expected)
+                for deck in decks.values():
+                    self.assertIn(f"  pdk=gf180mcuD@{version}", deck)
+
+    def test_grid_reads_once_and_each_deck_matches_standalone_composition(self):
+        for name, sources, version, reads in self.FORMATS:
+            with self.subTest(sources=name):
+                self.assert_grid_output(metadata_pdk(self, sources), version, reads=reads)
+
+    def test_standalone_point_and_composer_read_the_current_version_themselves(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            result = runner_mod.run_point(self.tb, pdk, point, workdir)
+            deck = runner_mod.compose_deck(self.tb, pdk, point)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+        self.assertIn("  pdk=gf180mcuD@9a8b7c6d", deck)
+
+    def test_empty_grid_reads_no_metadata(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+            results = runner_mod.run_grid(self.tb, pdk, [], workdir, jobs=2)
+        self.assertEqual(results, [])
+        self.assertEqual(reads, [])
+
+    def test_later_grid_observes_a_changed_sources_file(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        _, first, reads = self.counted_grid_run(pdk, jobs=2)
+        self.assertEqual(len(reads), 1)
+        (pdk.path / "SOURCES").write_text(LEGACY_SOURCES)
+        _, second, reads = self.counted_grid_run(pdk, jobs=2)
+        # Read again for the new grid, which now carries the changed version.
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(second, self.standalone_decks(pdk))
+        for deck in second.values():
+            self.assertIn("  pdk=gf180mcuD@legacy-install-2024-08-11", deck)
+        self.assertNotEqual(second, first)
+        (pdk.path / "SOURCES").unlink()
+        _, third, reads = self.counted_grid_run(pdk, jobs=2)
+        self.assertEqual(reads, [])
+        for deck in third.values():
+            self.assertIn("  pdk=gf180mcuD@unknown", deck)
+
+
+class LocalGridDutPreparationTests(unittest.TestCase):
+    """Issue #710: the local ``run_grid`` reads and hashes the DUT once,
+    before any point's worker starts, and every deck takes the provenance
+    comment and include rendered from that read -- alongside the control
+    commands, option lines and PDK version the grid already shares. The grid
+    used to read and hash the same DUT file for every point it composed a
+    deck for: 90 reads of the post-layout extracted DUT for the 90-point eye
+    grid. Nothing caches the preparation beyond the grid, so a later grid
+    over the same ``Testbench`` observes an edited DUT. ``compose_deck`` and
+    ``run_point`` called standalone, handed no preparation, still read the
+    current DUT themselves.
+
+    Because ngspice opens the included file by path, each result carries the
+    digest its deck cited (``PointResult.dut_sha256``) whatever the point's
+    outcome, and a publication refuses to record when the DUT no longer
+    hashes to it (``CliDutDriftTests``).
+
+    No PDK, no ngspice: the DUT is a file in a temporary directory, the
+    subprocess is a stub answering every point with a transcript, and each
+    deck the grid wrote is compared with what standalone ``compose_deck``
+    renders for the same point.
+    """
+
+    def setUp(self):
+        self.tb, self.dut = dut_testbench(self)
+        self.points = [
+            make_point(temp_c=-40.0),
+            make_point(temp_c=27.0),
+            make_point(temp_c=125.0),
+        ]
+
+    @contextlib.contextmanager
+    def stubbed_ngspice(self, outcome=None):
+        """Replace ngspice with a stub answering every point with a complete
+        transcript, except the corner ids ``outcome`` maps to ``"failed"``
+        (no measurements) or ``"timeout"``."""
+        outcome = outcome or {}
+
+        def fake_run(cmd, **kwargs):
+            corner_id = Path(cmd[-1]).stem
+            if outcome.get(corner_id) == "timeout":
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            stdout = "" if outcome.get(corner_id) == "failed" else "m_vout = 1.0\n"
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            yield
+
+    def standalone_decks(self) -> dict[str, str]:
+        """Each point's deck as standalone ``compose_deck`` renders it: the
+        reference the grid's own decks must reproduce, byte for byte."""
+        return {p.corner_id: runner_mod.compose_deck(self.tb, fake_pdk(), p) for p in self.points}
+
+    def counted_grid_run(self, jobs: int, outcome=None) -> tuple[list, dict[str, str], list]:
+        """Run the ``setUp`` grid; returns the results, the decks written and
+        the DUT reads made."""
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(outcome), counted_byte_reads(self.dut) as reads:
+            results = runner_mod.run_grid(
+                self.tb, fake_pdk(), self.points, workdir, jobs=jobs, timeout_s=5
+            )
+        decks = {p.corner_id: (workdir / f"{p.corner_id}.spice").read_text() for p in self.points}
+        return results, decks, reads
+
+    def test_grid_reads_the_dut_once_and_each_deck_matches_standalone_composition(self):
+        expected = self.standalone_decks()
+        digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results, decks, reads = self.counted_grid_run(jobs)
+                self.assertEqual(len(reads), 1)
+                self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+                self.assertEqual(decks, expected)
+                self.assertEqual([r.dut_sha256 for r in results], [digest] * len(self.points))
+                for deck in decks.values():
+                    self.assertIn(f"* provenance: schematic  sha256 {digest}", deck)
+                    self.assertIn(f'.include "{self.dut}"', deck)
+
+    def test_every_point_is_handed_the_grids_one_preparation(self):
+        handed = []
+        run_point = runner_mod.run_point
+
+        def spy(tb, pdk, point, workdir, *args, dut, **kwargs):
+            handed.append(dut)
+            return run_point(tb, pdk, point, workdir, *args, dut=dut, **kwargs)
+
+        with self.stubbed_ngspice(), mock.patch.object(runner_mod, "run_point", side_effect=spy):
+            results = runner_mod.run_grid(
+                self.tb, fake_pdk(), self.points, make_temp_dir(self), jobs=2
+            )
+        self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+        self.assertEqual(len(handed), len(self.points))
+        for dut in handed[1:]:
+            self.assertIs(dut, handed[0])
+        digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        self.assertEqual(
+            handed[0],
+            runner_mod.PreparedDut(
+                (
+                    f"* provenance: schematic  sha256 {digest}",
+                    f'.include "{self.dut}"',
+                ),
+                digest,
+            ),
+        )
+
+    def test_every_result_carries_the_digest_its_deck_cited_whatever_its_outcome(self):
+        outcome = {self.points[1].corner_id: "failed", self.points[2].corner_id: "timeout"}
+        digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        results, decks, _ = self.counted_grid_run(jobs=2, outcome=outcome)
+        self.assertEqual([r.status for r in results], ["ok", "failed", "error"])
+        self.assertEqual([r.dut_sha256 for r in results], [digest] * len(self.points))
+        for deck in decks.values():
+            self.assertIn(f"* provenance: schematic  sha256 {digest}", deck)
+        # The stamp is the publication's check, not part of the record: the
+        # testbench provenance carries the DUT digest once.
+        for result in results:
+            self.assertNotIn("dut_sha256", result.as_dict())
+
+    def test_standalone_point_and_composer_read_the_current_dut_themselves(self):
+        point = self.points[0]
+        workdir = make_temp_dir(self)
+        with self.stubbed_ngspice(), counted_byte_reads(self.dut) as reads:
+            result = runner_mod.run_point(self.tb, fake_pdk(), point, workdir)
+            deck = runner_mod.compose_deck(self.tb, fake_pdk(), point)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(result.dut_sha256, hashlib.sha256(self.dut.read_bytes()).hexdigest())
+        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+
+    def test_a_testbench_without_a_dut_reads_nothing_and_cites_nothing(self):
+        self.tb = options_testbench(self)
+        results, decks, reads = self.counted_grid_run(jobs=2)
+        self.assertEqual(reads, [])
+        self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+        self.assertEqual([r.dut_sha256 for r in results], [""] * len(self.points))
+        self.assertEqual(decks, self.standalone_decks())
+        for deck in decks.values():
+            self.assertNotIn("provenance:", deck)
+            self.assertNotIn("device under test", deck)
+
+    def test_empty_grid_reads_no_dut(self):
+        with self.stubbed_ngspice(), counted_byte_reads(self.dut) as reads:
+            results = runner_mod.run_grid(
+                self.tb, fake_pdk(), [], make_temp_dir(self), jobs=2
+            )
+        self.assertEqual(results, [])
+        self.assertEqual(reads, [])
+
+    def test_later_grid_observes_changed_dut_bytes(self):
+        original = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        _, first, reads = self.counted_grid_run(jobs=2)
+        self.assertEqual(len(reads), 1)
+        self.dut.write_text(".subckt dut_under_test\n* edited\n.ends\n")
+        results, second, reads = self.counted_grid_run(jobs=2)
+        # Read again for the new grid, which now cites the edited bytes.
+        self.assertEqual(len(reads), 1)
+        edited = hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        self.assertNotEqual(edited, original)
+        self.assertEqual(second, self.standalone_decks())
+        for deck in second.values():
+            self.assertIn(f"* provenance: schematic  sha256 {edited}", deck)
+        self.assertEqual({r.dut_sha256 for r in results}, {edited})
+        self.assertNotEqual(second, first)
+
+    def test_prepared_lines_preserve_an_extracted_duts_class_path_and_digest(self):
+        """The tracked post-layout pad-ring DUT renders exactly as before the
+        grid shared it: the ``extracted`` class read off its ``layout/``
+        path, the repo-relative include and the digest of its bytes."""
+        dut = SIM_DIR.parent / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_dut.spice"
+        tb = dataclasses.replace(self.tb, dut=dut)
+        prepared = runner_mod._prepare_dut(tb)
+        digest = hashlib.sha256(dut.read_bytes()).hexdigest()
+        self.assertEqual(
+            prepared,
+            runner_mod.PreparedDut(
+                (
+                    f"* provenance: extracted  sha256 {digest}",
+                    f'.include "{dut}"',
+                ),
+                digest,
+            ),
+        )
+        self.assertEqual(runner_mod._dut_lines(tb), list(prepared.lines))
+        self.assertIsInstance(prepared.lines, tuple)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            prepared.sha256 = "0" * 64
+
+
+class SharedGridWorkerLoopTests(unittest.TestCase):
+    """Issue #538: the shared ``_run_grid_points`` worker loop returns results
+    in input order while firing ``on_result`` inside whichever worker finished
+    the point, across serial (``jobs <= 1``) and parallel (``jobs > 1``) counts.
+    """
+
+    def test_worker_counts_return_input_order_for_mixed_results(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
+        statuses = {
+            points[0].corner_id: "ok",
+            points[1].corner_id: "error",
+            points[2].corner_id: "failed",
+        }
+
+        def run_one(point):
+            return runner_mod.PointResult(point=point, status=statuses[point.corner_id])
+
+        for jobs in (0, 1, 2, 8):
+            with self.subTest(jobs=jobs):
+                callbacks = []
+                results = runner_mod._run_grid_points(
+                    points, run_one, jobs=jobs, on_result=callbacks.append
+                )
+                self.assertEqual(
+                    [r.point.corner_id for r in results],
+                    [p.corner_id for p in points],
+                )
+                self.assertEqual([r.status for r in results], ["ok", "error", "failed"])
+                self.assertCountEqual(
+                    [r.point.corner_id for r in callbacks],
+                    [p.corner_id for p in points],
+                )
+
+    def test_empty_grid_never_calls_worker_or_callback(self):
+        def run_one(point):
+            self.fail(f"worker called for empty grid: {point}")
+
+        def on_result(result):
+            self.fail(f"callback called for empty grid: {result}")
+
+        for jobs in (0, 1, 2, 8):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(
+                    runner_mod._run_grid_points(
+                        [], run_one, jobs=jobs, on_result=on_result
+                    ),
+                    [],
+                )
+
+    def test_parallel_callbacks_fire_in_completion_order_while_results_keep_input_order(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
+        for jobs in (2, 8):
+            with self.subTest(jobs=jobs):
+                second_reported = threading.Event()
+                callbacks = []
+
+                def on_result(result):
+                    callbacks.append(result)
+                    if result.point.corner_id == points[1].corner_id:
+                        second_reported.set()
+
+                def run_one(point):
+                    if point.corner_id == points[0].corner_id:
+                        self.assertTrue(second_reported.wait(timeout=10))
+                        return runner_mod.PointResult(point=point, status="ok")
+                    return runner_mod.PointResult(
+                        point=point, status="error", message="boom"
+                    )
+
+                results = runner_mod._run_grid_points(
+                    points, run_one, jobs=jobs, on_result=on_result
+                )
+                self.assertEqual(
+                    [r.point.corner_id for r in results],
+                    [p.corner_id for p in points],
+                )
+                self.assertEqual([r.status for r in results], ["ok", "error"])
+                self.assertEqual(
+                    [r.point.corner_id for r in callbacks],
+                    [p.corner_id for p in reversed(points)],
+                )
+
+    def test_none_callback_is_allowed(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                results = runner_mod._run_grid_points(
+                    points,
+                    lambda p: runner_mod.PointResult(point=p, status="ok"),
+                    jobs=jobs,
+                    on_result=None,
+                )
+                self.assertEqual(
+                    [r.point.corner_id for r in results],
+                    [p.corner_id for p in points],
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

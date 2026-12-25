@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""Tests for flow/pnr_tmds_encoder.py's evidence-record renderer (issue #469).
+"""Tests for flow/pnr_tmds_encoder.py's evidence record (issues #469, #946).
 
 Stdlib ``unittest``, no PDK, no ``klt``, no ``openroad`` -- run by
 ``python3 -m unittest discover -s flow/tests`` locally and by CI's PDK-free
 ``test`` job. ``render_record`` is a pure string renderer and ``build_tcl`` a
 pure template, so both are exercised directly with a stub PDK and sample
-paths; ``main()`` and every OpenROAD-touching helper are never called.
+paths; every OpenROAD-touching helper is never called.
 
-The load-bearing regression is the record's timing description. The driver
-saves the exact OpenROAD Tcl it ran (``flow/tmds_encoder/reports/<record
+``main()`` is called for its flag handling only (``SkipGdsRecordTest``): the
+PDK lookup, the netlist preprocessing, OpenROAD and the GDS merge are stubbed,
+and every output path -- ``synth.RECORDS_DIR`` included, so nothing lands in
+the tracked, append-only ``flow/tmds_encoder/records/`` -- is pointed at a
+temporary directory. The regression there is issue #946: ``--skip-gds`` used
+to skip the merge and still mint the record, whose claim is "DEF + merged
+GDS" and whose links include a merge log the run never wrote. A full run is
+the control that proves this harness sees a record when one is written.
+
+The other load-bearing regression is the record's timing description. The
+driver saves the exact OpenROAD Tcl it ran (``flow/tmds_encoder/reports/<record
 id>.pnr.tcl``), but the record used to carry a second, hand-maintained prose
 copy of that recipe, which drifted from the Tcl: it omitted the setup-repair
 pass, and asserted the hold pass "actively fixes" violations even when the
@@ -21,21 +30,28 @@ the artifact links.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import io
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 import pnr_tmds_encoder as pnr  # noqa: E402
+import synth_tmds_encoder as synth  # noqa: E402
 
 #: A record ID no committed record uses, so a citation of any *other* run's
 #: Tcl (a hard-coded or stale one) shows up as a mismatch.
 RID = "20990101-000000-0a1b2c3"
+SHA = "0a1b2c3d"
 TCL_PATH = f"flow/tmds_encoder/reports/{RID}.pnr.tcl"
 WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
 PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
@@ -123,6 +139,112 @@ class SavedTclRecipeTest(unittest.TestCase):
         self.assertRegex(tcl, r"(?m)^repair_timing -setup -setup_margin ")
         self.assertRegex(tcl, r"(?m)^repair_timing -hold -hold_margin ")
         self.assertLess(tcl.index("repair_timing -setup"), tcl.index("repair_timing -hold"))
+
+
+def touch(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    return path
+
+
+class SkipGdsRecordTest(unittest.TestCase):
+    """``main()`` under ``--skip-gds``, with OpenROAD and the GDS merge stubbed
+    (issue #946): the run must leave no record, say so, and ``--help`` must
+    say so too. A full run is the control.
+
+    ``--help`` is captured in-process at a fixed 200-column terminal, wide
+    enough that argparse does not wrap the flag's help mid-token: at the
+    default 80 columns it splits ``--no-record`` after ``--no-``."""
+
+    #: Enough of an OpenROAD log for ``parse_utilization`` to find a metric.
+    LOG_TEXT = "Number of instances: 7\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.records = root / "records"
+        self.final_def = root / "pnr" / "tmds_encoder.def"
+        self.final_gds = root / "gds" / "tmds_encoder.gds"
+        self.merge = mock.Mock(side_effect=lambda *args: touch(self.final_gds))
+
+        def route(script, log_path):
+            touch(self.final_def)
+            return 0, self.LOG_TEXT
+
+        self.launch = mock.Mock(side_effect=route)
+        pdk_files = tuple(Path("/nonexistent/pdk") / name for name in "abcde")
+        for patcher in (
+            mock.patch.object(pnr, "BUILD_DIR", root / "build"),
+            mock.patch.object(pnr, "REPORTS_DIR", root / "reports"),
+            mock.patch.object(pnr, "FINAL_DEF", self.final_def),
+            mock.patch.object(pnr, "FINAL_GDS", self.final_gds),
+            mock.patch.object(pnr, "find_pdk", lambda: PDK),
+            mock.patch.object(pnr, "lef_paths", lambda pdk: pdk_files),
+            mock.patch.object(pnr, "preprocess_netlist_for_openroad", lambda src, dst: None),
+            mock.patch.object(pnr, "run_openroad", self.launch),
+            mock.patch.object(pnr, "merge_gds", self.merge),
+            mock.patch.object(synth, "RECORDS_DIR", self.records),
+            mock.patch.object(synth, "record_id", lambda when: RID),
+            mock.patch.object(synth, "_git", lambda *args: SHA),
+            mock.patch.object(synth, "working_tree_dirty", lambda: False),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def drive(self, *argv) -> tuple[int, str, str]:
+        """``(exit code, stdout, stderr)`` of ``pnr.main()`` run with ``argv``."""
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", ["pnr_tmds_encoder.py", *argv]),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = pnr.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def records_written(self) -> list[Path]:
+        return sorted(self.records.glob("*.md")) if self.records.is_dir() else []
+
+    def test_skip_gds_alone_runs_pnr_and_leaves_no_record(self):
+        code, _out, err = self.drive("--skip-gds")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.launch.call_count, 1)
+        self.merge.assert_not_called()
+        self.assertEqual(self.records_written(), [])
+
+    def test_skip_gds_alone_says_that_no_record_was_written(self):
+        _code, out, _err = self.drive("--skip-gds")
+        self.assertIn("no evidence record written", out)
+
+    def test_skip_gds_with_no_record_leaves_no_record(self):
+        code, _out, err = self.drive("--skip-gds", "--no-record")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.launch.call_count, 1)
+        self.assertEqual(self.records_written(), [])
+
+    def test_full_run_merges_the_gds_and_mints_the_record_that_claims_it(self):
+        code, _out, err = self.drive()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.launch.call_count, 1)
+        self.assertEqual(self.merge.call_count, 1)
+        (record,) = self.records_written()
+        self.assertEqual(record.name, f"{RID}.md")
+        text = prose(record.read_text())
+        self.assertIn("(DEF + merged GDS)", text)
+        self.assertIn(f"flow/tmds_encoder/reports/{RID}.gds_merge.log", text)
+
+    def test_help_says_skip_gds_implies_no_record(self):
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"COLUMNS": "200"}),
+            mock.patch.object(sys, "argv", ["pnr_tmds_encoder.py", "--help"]),
+            contextlib.redirect_stdout(out),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            pnr.main()
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertRegex(prose(out.getvalue()), r"--skip-gds run P&R only.*?implies --no-record")
 
 
 if __name__ == "__main__":

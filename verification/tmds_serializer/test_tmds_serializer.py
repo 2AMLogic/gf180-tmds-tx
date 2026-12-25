@@ -23,6 +23,18 @@ Both legs run at BOTH ratified operating points (720p60's 742.5 Mbps and
 480p's 270 Mbps -- spec/tmds-tx.md #1), because a reduction shown to work at
 one rate has not been shown to work at the other.
 
+Leg 2.5 -- **the final multiplexer's input phase (DR-0022).** Both legs above
+read `ser` once per `clk_half` period, so they cannot see where inside the
+period a bit moves. The custom 2:1 multiplexer passes `ser[0]` while
+`clk_half` is high and `ser[1]` while it is low, and needs each bit settled
+for the whole half-period it is passed in. `tmds_tx_chain.v` therefore
+attaches a behavioural mux (`final_mux_model.v`) with a non-zero delay on
+`ser` and none on the clock, and the mux-model tests assert that its output
+changes only AT a `clk_half` edge and, read once per half-period, is the
+encoder's character stream LSB first. Before DR-0022 the RTL launched both
+bits on the rising edge and these tests fail on it: every violation is
+`ser[0]` moving a delay into the high half that selects it.
+
 Leg 3 (negative control) is not in this file: runner.py runs this exact same
 test module, unmodified, against negative_control/tmds_serializer_broken.v and
 asserts it FAILS -- the same three-leg discipline verification/README.md
@@ -38,11 +50,16 @@ depend only on the exact 10:1 clk_bit-to-clk_pix ratio, not on the absolute
 frequency. Whether the logic closes timing at the real frequency is a static
 timing question, not a simulation one -- `flow/serializer_rate_feasibility.py`
 and DR-0014 answer that one with measured library arcs, and their answer is
-the reason DR-0014 exists.
+the reason DR-0014 exists. The one absolute number in this bench is the
+mux model's 337 ps delay on `ser` (DR-0022), picked to sit inside the
+tightest half-period it runs, 1348 ps at 720p60: what it checks is the ORDER
+of events -- a bit settles before the half-period that selects it opens --
+and the real clock-to-Q budget is that script's half-period check.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import random
 import sys
@@ -395,6 +412,168 @@ async def test_ser_word_pairs_are_lsb_first(dut):
             )
     finally:
         clocks.stop()
+
+
+# ---------------------------------------------------------------------------
+# DR-0022: the final multiplexer's input contract, watched for the whole of
+# every half-period through a behavioural 2:1 mux
+# ---------------------------------------------------------------------------
+
+#: Every `clk_half` edge, as (time ps, level `clk_half` takes at that edge).
+#: One window of the mux runs from one entry to the next.
+Edge = tuple[int, int]
+
+#: Every `wire_bit` change, as (time ps, new value).
+Change = tuple[int, int]
+
+
+async def _watch(handle, log: list) -> None:
+    """Append (sim time ps, value) on every change of `handle`, forever."""
+    while True:
+        await handle.value_change
+        log.append((_now_ps(), int(handle.value)))
+
+
+async def _mux_window_log(dut, n_edges: int) -> tuple[list[Edge], list[Change], int]:
+    """Record `clk_half` edges and `wire_bit` changes over `n_edges` edges.
+
+    Returns the edge log, the change log, and the `wire_bit` value in effect
+    when logging started (the value the first window inherits unless a
+    change at its opening edge replaces it).
+    """
+    changes: list[Change] = []
+    initial = int(dut.wire_bit.value)
+    watcher = cocotb.start_soon(_watch(dut.wire_bit, changes))
+    edges: list[Edge] = await _divider_edge_log(dut, n_edges)
+    watcher.cancel()
+    try:
+        await watcher
+    except asyncio.CancelledError:
+        pass
+    await Timer(READ_DELAY_PS, unit="ps")
+    return edges, changes, initial
+
+
+def _mux_windows(edges: list[Edge], changes: list[Change], initial: int) -> tuple[list[int], list[tuple[int, int, int]]]:
+    """Split the mux output into one bit per half-period, plus its violations.
+
+    Window `i` opens at `edges[i]` and closes at `edges[i + 1]`. Its bit is
+    the value in effect just after the opening edge -- a change AT an edge
+    is the clock steering the mux to the other input and is exactly what a
+    compliant serializer produces; a change strictly inside a window is the
+    selected input moving under the mux, which is the defect this leg exists
+    for. Returns `(bits, inside)` with one bit per window and, per
+    violation, `(window index, ps after the opening edge, clk_half level)`.
+    """
+    bits: list[int] = []
+    inside: list[tuple[int, int, int]] = []
+    value = initial
+    change_idx = 0
+    for i in range(len(edges) - 1):
+        t_open, level = edges[i]
+        t_close = edges[i + 1][0]
+        while change_idx < len(changes) and changes[change_idx][0] <= t_open:
+            value = changes[change_idx][1]
+            change_idx += 1
+        bits.append(value)
+        while change_idx < len(changes) and changes[change_idx][0] < t_close:
+            inside.append((i, changes[change_idx][0] - t_open, level))
+            value = changes[change_idx][1]
+            change_idx += 1
+    return bits, inside
+
+
+async def _mux_phase_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int) -> None:
+    rng = random.Random(0xD2A1 ^ t_bit)
+    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks.start()
+    try:
+        await reset_dut(dut)
+
+        driver = cocotb.start_soon(_drive_symbols(dut, n_chars + 10, rng))
+        chars_task = cocotb.start_soon(_collect_characters(dut, n_chars))
+        mux_task = cocotb.start_soon(_mux_window_log(dut, 10 * (n_chars + 4)))
+
+        chars = await chars_task
+        edges, changes, initial = await mux_task
+        await driver
+
+        observed, inside = _mux_windows(edges, changes, initial)
+        half_ps = t_bit
+        assert not inside, (
+            f"{label}: the bit the final multiplexer is passing changed {len(inside)} time(s) "
+            "inside its own selection window instead of at a clk_half edge -- a ser bit "
+            "is launched on the edge that selects it, so the mux output moves mid-half-UI "
+            "(a late edge or a runt pulse at the pad). First violations "
+            "(window, ps after the opening edge, clk_half level; ser[0] is passed on 1, "
+            f"ser[1] on 0), half-period {half_ps} ps: {inside[:8]}"
+        )
+
+        # Same skip as _reduction_check: the first two characters are emitted
+        # while the shift register still holds reset zeros.
+        expected = model.chars_to_bitstream(chars[2:])
+        offset = model.find_alignment(observed, expected)
+        assert offset >= 0, (
+            f"{label}: the encoder's character stream never appears on the wire bit.\n"
+            f"  expected (first 30 bits): {expected[:30]}\n"
+            f"  observed (first 60 half-periods): {observed[:60]}"
+        )
+        end = offset + len(expected)
+        assert end <= len(observed), (
+            f"{label}: aligned at window {offset} but only {len(observed)} half-periods "
+            f"were captured for {len(expected)} expected -- capture too short"
+        )
+        assert observed[offset:end] == expected, (
+            f"{label}: wire stream mismatch at half-period "
+            + str(
+                next(
+                    i
+                    for i, (a, b) in enumerate(zip(observed[offset:end], expected))
+                    if a != b
+                )
+            )
+        )
+
+        # The character's FIRST bit is passed while clk_half is high (ser[0]),
+        # and the halves alternate from there: LSB-first on the wire.
+        levels = [edges[offset + k][1] for k in range(len(expected))]
+        assert set(levels[0::2]) == {1} and set(levels[1::2]) == {0}, (
+            f"{label}: the wire stream aligns to the mux's half-periods at window {offset} "
+            f"(clk_half {'high' if levels[0] else 'low'}), but the even-position bits are "
+            f"passed on levels {sorted(set(levels[0::2]))} and the odd on "
+            f"{sorted(set(levels[1::2]))} -- a character's first bit must be passed on a "
+            "high half (ser[0]), the second on a low half (ser[1])"
+        )
+
+        wire_changes = sum(1 for a, b in zip(observed[offset:end], observed[offset + 1 : end]) if a != b)
+        dut._log.info(
+            "%s: mux input phase OK -- %d half-periods, %d wire transitions, all at "
+            "clk_half edges; %d encoder characters (%d bits) reproduced on the wire bit "
+            "at window %d; ser delay through the mux model 337 ps of a %d ps half-period",
+            label,
+            len(observed),
+            wire_changes,
+            len(chars) - 2,
+            len(expected),
+            offset,
+            half_ps,
+        )
+    finally:
+        clocks.stop()
+
+
+@cocotb.test()
+async def test_mux_input_stable_while_selected_720p60(dut):
+    """DR-0022: through a behavioural 2:1 mux with delayed `ser`, no bit moves
+    while it is the selected input, and the wire stream is the encoder's
+    characters LSB first. At the 720p60 point."""
+    await _mux_phase_check(dut, "720p60", 1348, 13480, n_chars=48)
+
+
+@cocotb.test()
+async def test_mux_input_stable_while_selected_480p(dut):
+    """The same check at the 480p point (spec/tmds-tx.md #1)."""
+    await _mux_phase_check(dut, "480p", 3704, 37040, n_chars=48)
 
 
 # ---------------------------------------------------------------------------

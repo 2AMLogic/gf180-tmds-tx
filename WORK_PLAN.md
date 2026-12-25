@@ -7,19 +7,23 @@ outside the markers is touched. See `.claude/skills/loom-guide/guide.md`
 for the generation logic.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T16:30:18Z (snapshot; compare against live labels)_
+_Generated: 2026-12-24T12:31:49Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest *(held)*
+- **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target *(held: champion merge-risk hold)*
+- **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope *(held)*
+- **#938**: docs: correct SDF re-simulation claims in spec and report *(held)*
+- **#951**: docs: state T1 item 7 per partition in README and re-attest item 10 *(held)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
 - **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(held)*
-- **#796**: cml-driver-eye does not converge on the post-#210 assembly DUT: trapezoidal abort at the first switching edge, method=gear needed
+- **#900**: cml-driver-eye: method=gear aborts on the post-#210 assembly DUT; the #796 gear-pass job ran neither gear nor the committed DUT *(held)*
 
 ## Important
 
@@ -27,21 +31,16 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#230**: T1 item 7 (analog): klt pex report on the post-clamp pad-ring assembly *(held)*
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI
-- **#826**: Reject zero readings from the pad-clamp capacitance probes
-- **#827**: Measure row 5 transition times between 10% and 90% of each observed output swing
+- **#313**: docs: complete the README repo-layout tree and re-attest item 10
 - **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
-- **#832**: Require the five named MOS corners before labeling a PVT grid complete
-- **#834**: Grade the post-clamp assembly’s combined pad capacitance against the 2 pF limit *(held)*
+- **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(held)*
+- **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#826**: Reject zero readings from the pad-clamp capacitance probes
-- **#827**: Measure row 5 transition times between 10% and 90% of each observed output swing
-- **#830**: Drop two never-read parameters from the yield request writer and the evidence record lint
-- **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
-- **#832**: Require the five named MOS corners before labeling a PVT grid complete
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -53,27 +52,29 @@ Human-approved issues (`loom:issue`) ready for implementation — excluding held
 
 Issues currently being built (`loom:building`).
 
-- **#796**: cml-driver-eye does not converge on the post-#210 assembly DUT: trapezoidal abort at the first switching edge, method=gear needed
-- **#819**: Verify the reported process and temperature before labeling a batch PVT point
-- **#822**: Show how many corner pairs contributed to each reported measurement delta
-- **#825**: Close DR-0017's open duty-cycle jitter term: no bench measures it, and the row-4 DJ checks are blind to clock duty
-- **#829**: Correct the PLL hookup in the Chipalooza submission brief
+- **#313**: docs: complete the README repo-layout tree and re-attest item 10
+- **#831**: Draft DR-0021 (Proposed): a ratifiable yield target for DR-0013 rows 1, 2 and 9, the missing decision holding T1 item 6 (analog) at partial_coverage
+- **#858**: spec/tmds-tx.md's decision-record index omits DR-0019
+- **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget
+- **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/
+- **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met`
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#828**: fix: verify a batch receipt's process and temperature per point
-- **#833**: docs: correct the proposed 480p clock hookup in the Chipalooza brief
-- **#835**: feat: measure clock-duty jitter at the TMDS pads
-- **#837**: feat: add opt-in --solver-method to the sim harness
+- **#862**: docs: complete README layout tree and re-attest item 10 envelope *(held)*
+- **#895**: feat(layout): add 444 um two-leg clamp candidate and sizing DRs *(held)*
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#368**: fix(signoff): stop README churn drifting item 10; add pin tripwire and re-attest — closes #306 *(held)*
-- **#821**: docs: refresh the roadmap to 2026-12-21
+- **#856**: docs(spec): propose DR-0021, a per-corner mismatch yield target — closes #831 *(held: champion merge-risk hold)*
+- **#873**: docs(spec): index DR-0019 and re-attest the item 10 envelope — closes #858 *(held)*
+- **#938**: docs: correct SDF re-simulation claims in spec and report — closes #930 *(held)*
+- **#951**: docs: state T1 item 7 per partition in README and re-attest item 10 — closes #943 *(held)*
 
 ## Proposed
 
@@ -81,15 +82,34 @@ Issues carrying `loom:curated`.
 
 - **#222**: Re-run post-layout eye records and measure pd2nw clamp C-V after VDD-side clamp (#210) *(curated)* *(held)*
 - **#306**: Guide docs passes that touch README.md drift T1 item 10 and red-line CI *(curated)*
-- **#313**: docs: point the item 7 digital blocker at klayout-tools#5002 and complete the README repo-layout tree *(curated)*
-- **#796**: cml-driver-eye does not converge on the post-#210 assembly DUT: trapezoidal abort at the first switching edge, method=gear needed *(curated)*
+- **#313**: docs: complete the README repo-layout tree and re-attest item 10 *(curated)*
+- **#825**: Close DR-0017's open duty-cycle jitter term: no bench measures it, and the row-4 DJ checks are blind to clock duty *(curated)* *(held)*
+- **#846**: Measure how the extracted final mux changes its drive swing and the driver output across PVT *(curated)* *(held)*
+- **#858**: spec/tmds-tx.md's decision-record index omits DR-0019 *(curated)*
+- **#859**: Size both output-pad clamp legs at 444 um: DR-0011 successor and a measured two-leg candidate against the 2 pF budget *(curated)*
+- **#900**: cml-driver-eye: method=gear aborts on the post-#210 assembly DUT; the #796 gear-pass job ran neither gear nor the committed DUT *(curated)* *(held)*
+- **#930**: docs: qualify the remaining SDF-annotated citations in measurements/ and spec/ *(curated)*
+- **#943**: docs: README still grades T1 item 7 `no_evidence` on both partitions; digital is `met` *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#834**: Grade the post-clamp assembly’s combined pad capacitance against the 2 pF limit *(architect)* *(held)*
 - **#608**: Build klt transcripts only when writing PVT logs *(hermit)* *(held)*
-- **#838**: Generate one swept PEX request per bench instead of one per supply and rate *(hermit)* *(held)*
-- **#839**: Keep record status out of the esd-diode-clamp-cv testbench files *(hermit)*
+- **#860**: Retire the single-use Spot campaign runner now that the batch backend records full grids *(hermit)* *(held)*
+- **#897**: Remove the custom ABC script from encoder synthesis: the retime step it drops is a no-op *(hermit)* *(held)*
+- **#910**: Submit a batch record leg as one swept klt sim request instead of one fleet job per point *(hermit)* *(held)*
+- **#912**: Remove the sim harness --solver-method flag: no bench, record or run uses it *(hermit)* *(held)*
+- **#928**: Remove the three device-level evidence writers from sim/harness/report.py: no caller since run_mc.py was retired *(hermit)* *(held)*
+- **#944**: Remove the seven call-count tests from the pex request generator's suite: they fail only when its output is unchanged *(hermit)* *(held)*
+- **#945**: Remove the .txt twins of the layout DRC/LVS reports: one guard rule reads them, and two are JSON copies *(hermit)* *(held)*
+- **#952**: Replace the README's two status paragraphs with pointers: they draw 92% of README edits and each edit re-attests T1 item 10 *(hermit)* *(held)*
+- **#964**: Stop generating WORK_LOG.md and WORK_PLAN.md: 28% of merged PRs maintain them and nothing in the repo reads them *(hermit)* *(held)*
+- **#967**: Remove the bare driver-core simulation netlist and its generator: one August record used it, and the assembly netlist holds the same transistors *(hermit)* *(held)*
+- **#968**: Stop pinning the characterization report's hash in T1 item 8: every report edit forces three signoff edits and the verdict never depends on it *(hermit)* *(held)*
+- **#974**: Stop pinning the netlist driver scripts' hashes in T1 item 1: all four PRs that edited one failed CI, and the recipe never changed *(hermit)* *(held)*
+- **#976**: Remove the pre-route input mode from the encoder LVS reference generator: its output cannot match the layout, and only its own tests run it *(hermit)* *(held)*
+- **#979**: Stop committing the generated klt pex requests: eye bench edits must regenerate them, and they cause all six merge conflicts on #841 *(hermit)* *(held)*
+- **#981**: Retire the pad-pitch fit-study generator: its tiles now fail DRC under the pinned deck and only tests import it *(hermit)* *(held)*
+- **#989**: Retire the diode-clamp draft pad cell: pad_v2 now proves the same extraction, and nothing runs the draft *(hermit)* *(held)*
 
 ## Epics
 
@@ -99,15 +119,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 5 |
 | Very important | 2 |
-| Important | 7 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 5 |
-| In Progress (`loom:building`) | 5 |
-| Held, no other bucket | 2 |
-| PRs awaiting review | 4 |
-| Approved PRs awaiting merge | 2 |
-| Curated | 4 |
-| Architect / Hermit proposals | 4 |
+| Important | 6 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 6 |
+| Held, no other bucket | 3 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 5 |
+| Curated | 10 |
+| Architect / Hermit proposals | 17 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->

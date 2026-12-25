@@ -73,7 +73,6 @@ convention `gen_pad_min.py`/`gen_pad_diode_draft.py` already established.
 from __future__ import annotations
 
 import argparse
-from math import ceil
 
 import klayout.db as db
 
@@ -81,17 +80,18 @@ import klayout.db as db
 # gf180mcu GDS layer/datatype pairs (klayout_tools/decks/gf180mcu.py
 # EXTRACTION_DECK/DECK and the installed PDK's own layers_def.py).
 # ---------------------------------------------------------------------------
-from gf180_layers import (
-    COMP,
-    CONTACT,
-    CONTACT_SIZE,
-    DBU,
-    METAL1,
-    METAL1_LABEL,
-    PPLUS,
-    make_drawers,
+from gf180_layers import DBU, METAL1, PPLUS, make_drawers
+from pad_ring_cells import (
+    TAP_M1_HALF_UM,
+    TAP_MAX_PITCH_UM,  # re-exported: layout/tests/test_gen_pad_v2.py pins the pitch bound
+    TAP_WIDTH_UM,
+    _draw_production_pad,
+    _draw_tap,
+    _row_span,
+    clamp_rows,
+    tap_count,  # re-exported: layout/tests/test_gen_pad_v2.py pins the tap count
+    tap_positions,
 )
-from pad_ring_cells import _draw_production_pad, _row_span, clamp_rows
 
 N_FINGERS = 20  # this cell's clamp size; pad/clamp geometry lives in pad_ring_cells
 
@@ -99,21 +99,11 @@ N_FINGERS = 20  # this cell's clamp size; pad/clamp geometry lives in pad_ring_c
 # within 15um of a PCOMP substrate tap. The rule gained deck coverage after
 # this cell's signoff (issue #422) and flagged 13 of the 20 fingers against
 # the single one-end tap the cell originally drew, so taps are now
-# distributed along the finger row instead. Via cuts come from the shared
-# helper's 0.26um `via*.width.1`-fixed default for the same reason: this
-# cell's old 0.30um override violated the max side of that very rule.
-TAP_WIDTH_UM = 2.0
-TAP_MAX_PITCH_UM = 25.0  # worst finger point lands ~11.4um from a tap (rule: 15um)
-
-
-def tap_count(row_span: float) -> int:
-    """Taps needed so adjacent-tap pitch never exceeds ``TAP_MAX_PITCH_UM``.
-
-    Taps span ``row_span - TAP_WIDTH_UM`` (first tap's left edge to last tap's
-    left edge) in ``n - 1`` equal gaps, so the pitch bound needs
-    ``ceil(span / pitch) + 1`` taps, not ``ceil(row_span / pitch)``.
-    """
-    return max(2, ceil((row_span - TAP_WIDTH_UM) / TAP_MAX_PITCH_UM) + 1)
+# distributed along the finger row instead. The pitch arithmetic
+# (`TAP_MAX_PITCH_UM`, `tap_count`) and the tap drawing are pad_ring_cells'
+# (issue #851). Via cuts come from the shared helper's 0.26um `via*.width.1`-
+# fixed default for the same reason: this cell's old 0.30um override violated
+# the max side of that very rule.
 
 
 def build(shorted: bool = False) -> db.Layout:
@@ -122,12 +112,11 @@ def build(shorted: bool = False) -> db.Layout:
     top_name = "gf180_tmds_pad_v2_shorted" if shorted else "gf180_tmds_pad_v2"
     top = layout.create_cell(top_name)
 
-    L, rect, label = make_drawers(layout, top)
+    L, rect, _ = make_drawers(layout, top)
 
     # -- diode_nd2ps_06v0 clamp + 25x25um bond pad (shared with the ring) ---
     _draw_production_pad(top, L, 0.0, 0.0, "PAD", N_FINGERS)
     array_x0 = 0.0
-    margin = 0.16  # PPLUS-over-COMP margin (same convention as the clamp's NPLUS)
     bus_y0 = 0.39 - 0.13  # bottom edge of the clamp's Metal1 bus (DEFAULT_BUS_WIDTH_UM)
 
     # -- Substrate taps: Pplus-covered Comp outside every Nwell, tied to VSS -
@@ -135,32 +124,12 @@ def build(shorted: bool = False) -> db.Layout:
     # NCOMP-to-PCOMP reach, issue #422), each contacted and VSS-labelled so
     # the deck's substrate global stays promoted onto a real, verified net.
     row_span = _row_span(max(clamp_rows(N_FINGERS)))
-    n_taps = tap_count(row_span)
     tap_y0, tap_y1 = -3.0, -1.0  # >=1.0um clear of the diode array (y=0..FINGER_DEPTH)
-    tap_m1_half = 0.31
+    tap_cy = (tap_y0 + tap_y1) / 2
     bridge_cx = bridge_cy = 0.0  # anchor of the _shorted bridge: the LAST tap
-    for i in range(n_taps):
-        tap_x0 = array_x0 + i * (row_span - TAP_WIDTH_UM) / (n_taps - 1)
-        tap_x1 = tap_x0 + TAP_WIDTH_UM
-        rect(COMP, tap_x0, tap_y0, tap_x1, tap_y1)
-        rect(PPLUS, tap_x0 - margin, tap_y0 - margin, tap_x1 + margin, tap_y1 + margin)
-        tap_cx = (tap_x0 + tap_x1) / 2
-        tap_cy = (tap_y0 + tap_y1) / 2
-        rect(
-            CONTACT,
-            tap_cx - CONTACT_SIZE / 2,
-            tap_cy - CONTACT_SIZE / 2,
-            tap_cx + CONTACT_SIZE / 2,
-            tap_cy + CONTACT_SIZE / 2,
-        )
-        rect(
-            METAL1,
-            tap_cx - tap_m1_half,
-            tap_cy - tap_m1_half,
-            tap_cx + tap_m1_half,
-            tap_cy + tap_m1_half,
-        )
-        label(METAL1_LABEL, "VSS", tap_cx, tap_cy)
+    for pos in tap_positions(row_span):
+        tap_cx = array_x0 + pos + TAP_WIDTH_UM / 2
+        _draw_tap(top, L, tap_cx, tap_cy, PPLUS, "VSS")
         bridge_cx, bridge_cy = tap_cx, tap_cy  # last iteration wins, by intent
 
     # -- Negative control: short PAD to VSS with one extra Metal1 bridge ----
@@ -172,9 +141,9 @@ def build(shorted: bool = False) -> db.Layout:
         overlap = 0.10
         rect(
             METAL1,
-            bridge_cx - tap_m1_half - overlap,
-            bridge_cy + tap_m1_half - overlap,
-            bridge_cx + tap_m1_half + overlap,
+            bridge_cx - TAP_M1_HALF_UM - overlap,
+            bridge_cy + TAP_M1_HALF_UM - overlap,
+            bridge_cx + TAP_M1_HALF_UM + overlap,
             bus_y0 + overlap,
         )
 
