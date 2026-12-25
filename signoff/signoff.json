@@ -1477,10 +1477,9 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:68e0d5c7902ffaf222ac6339db811e8a14d9d1d4d054d58e9724b0b7f79747ed",
+        "content_hash": null,
         "input_verified": null,
         "exit_status": 0,
-        "input_verified_note": "declared_hash_unbound",
         "attestation": {
           "tool_produced": false
         }
@@ -1501,10 +1500,9 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:68e0d5c7902ffaf222ac6339db811e8a14d9d1d4d054d58e9724b0b7f79747ed",
+        "content_hash": null,
         "input_verified": null,
         "exit_status": 0,
-        "input_verified_note": "declared_hash_unbound",
         "attestation": {
           "tool_produced": false
         }

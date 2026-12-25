@@ -27,7 +27,7 @@ As of this commit the grade is **18/22 T1 items met** (per-partition rows,
 | --- | --- |
 | #3 DRC clean — analog + digital | `klt drc` `status: clean`, layout hash pinned, on both partitions. The analog citation was re-signed off under the pin for issue #851 (`../layout/README.md`, "The analog streams are signed off under one release"): the cited report's deck is the pinned release's own (`09232d1d…`, `released: true`), 76 rules checked, and the grader re-hashes the stream (`input_verified: true`). The digital citation reads `input_verified: null`: its klt 0.2.0 report names the layout as `gds/tmds_encoder.gds`, relative to `layout/`, which the grader cannot resolve from the repo root or the report's own directory, so it re-hashed nothing. The committed stream still matches the pin (`sha256sum layout/gds/tmds_encoder.gds`) |
 | #4 LVS clean — analog + digital | `klt lvs` `status: match` (regenerated 2026-09-21 under the pinned build; identical 0-error verdicts; the analog pair re-signed off 2026-12-22 for #851 with the same verdicts), layout-hash pinned, `input_verified: true` |
-| #8 characterization report — analog + digital | the hand-rolled `kind: "generic"` wrapper over `measurements/characterization.md`, its `content_hash` pinned in both the manifest and the envelope |
+| #8 characterization report — analog + digital | the hand-rolled `kind: "generic"` wrapper over `measurements/characterization.md`. The citation is **not pinned to a report revision** (issue #968): neither the envelope nor the manifest carries a hash of the report |
 | #11 power delivery — analog | **`met`** (issue #210, after #207's `unmet` / `supply_not_continuous`). `11.analog` = `layout/erc_reports/gf180_tmds_pad_ring_assembly.erc.json` + the item-4 LVS report, both pinned to the assembly GDS hash. The DVDD ring strap now carries a `VDD` label at two Nwell taps and is tied to real devices (a `diode_pd2nw_06v0` VDD-side clamp per output pad); the ERC report has zero findings, `VDD` and `VSS` each one island, and both `nwell_vdd_tap` and `substrate_vss_tap` checked (none skipped); the LVS reference carries `VDD` and the report pairs it in `net_correspondence`. `VDD` stayed declared throughout — it was neither omitted nor relabelled to turn the row green; the row moved because the geometry and the reference now carry the supply. Since issue #851 the four ERC reports are produced by the pinned build itself, each clamp row carries a distributed tap row landed on its strap (so `VDD` and `VSS` stay one island), and the pad-ring specs declare `common_native_substrate` so the 0.10.0 substrate-path `erc.supply_short` is evaluated (`substrate_continuity: checked`) rather than disclosed undecidable; see `../layout/README.md`, "T1 item 11 (analog)" |
 | #11 power delivery — digital | **`met`** (issue #206). `klt erc` on `layout/erc-supply-spec.json` now declares both well ties: `erc_finding_count 0`, `erc.missing_tie` for `nwell_vdd_tap` and `lvpwell_vss_tap` both checked and none skipped, pinned to the committed GDS hash. Branch that graded it: **no place-and-route citation, so the PDN branch is not selected** (`power_delivery.pdn: false`; this block's P&R is `flow/pnr_tmds_encoder.py` driving OpenROAD directly and has no `klt place-and-route` response to cite, and none is fabricated). The grader instead takes the ERC + LVS pair: the cited LVS report is the SPICE-reference `layout/lvs_reports/tmds_encoder.lvs.json` (`power_connectivity: unchecked`, but its reference carries `VDD`/`VSS`, `supply_nets` `["VDD","VSS"]`), which suffices on that branch. The gate-level `tmds_encoder_gate.lvs.json` (`match`) is not the cited report |
 | #1 design sources — analog + digital | **`met`** via `klt signoff --attest 1` envelopes (`envelopes/item1-{analog,digital}.json`) pinning versioned inventories (`attest/item1-*.json`): each source is present and each derived netlist passes its freshness check. Analog: the xschem schematics/symbols and `design/netlist/*.spice`, stamped after `klt netlist --check` (xschem 3.4.4) matched. For the digital encoder, Yosys reproduced the committed synthesis netlist apart from its version header. OpenROAD reproduced the post-route netlist byte for byte from the committed routed DEF. The serializer has a committed pre-layout Yosys netlist (480p only, DR-0014); `rtl/tmds_tx_lane.v` is a listed source with no synthesized netlist. See "Item 1 freshness" below |
@@ -84,19 +84,18 @@ to state which committed evidence covers which silicon.
 
 | file | what it is |
 | --- | --- |
-| `manifest.json` | The block manifest: `block` (fleet-rollup identity for 2AMLogic/2am#956, which consumes exactly this file), required `kind: "mixed-signal"`, and the per-item `evidence` citations with pinned `content_hash` on every one |
+| `manifest.json` | The block manifest: `block` (fleet-rollup identity for 2AMLogic/2am#956, which consumes exactly this file), required `kind: "mixed-signal"`, and the per-item `evidence` citations with a pinned `content_hash` on each, except item 8's (see below) |
 | `signoff.json` | The committed evidence record — `klt signoff --format json` output, byte-for-byte as the graded build emitted it |
-| `characterization-envelope.json` | Item 8's `kind: "generic"` wrapper (the only T1 item with no `klt` verb), asserting `measurements/characterization.md`'s own verdict — **generated** by `gen_characterization_envelope.py`, never hand-edited |
+| `characterization-envelope.json` | Item 8's `kind: "generic"` wrapper (the only T1 item with no `klt` verb), asserting `measurements/characterization.md`'s own verdict. Written by hand, with no `provenance`: the citation is not pinned to a report revision |
 | `attest/item{1,9}-{analog,digital}.json`, `attest/item10.json` | The versioned attestation inventories `klt signoff --attest` reads (schema `t1-attestation-inventory`); the envelope pins each inventory's raw-byte hash |
 | `envelopes/item{1,9,10}*.json` | **Tool-produced** attestation envelopes (`klt signoff --attest N --inventory … -o …`). Never hand-edit |
 | `envelopes/item2-{analog,digital}.json` | Artifact-anchored generic envelopes bound to each partition's committed GDS (no producer verb for item 2; written by hand, graded by re-hashing the stream) |
 | `derived_stamps.py`, `derived-stamps.json` | The toolchain-free item-1 freshness tripwire (below) |
-| `gen_characterization_envelope.py` | Regenerates that envelope deterministically from the committed report; `--check` is the CI mode (the same convention lint step 4 uses for generated DUTs) |
 | `analog-spec.json` | The committed DR-0013 §3 row-to-measure map (#372, extended by #383): every row id, disposition, and target text — the targets are matched against DR-0013 §3's own Target cells by `sim/tests/test_analog_spec.py`, so map and decision record cannot silently disagree. Since #229 it is also the source of the item-5 envelopes' `spec_row` tags (`sim/run_envelope.py` reads each row's `checks` per bench), and its gaps are restated in the manifest's `spec_rows."5.analog"` |
 | `sim/<bench>/envelopes/<ID>.{body.spice,request.json,json}` | **Tool-produced** item-5 evidence (#229): the whole-grid `klt sim` request, its circuit body, and the report the batch fleet run wrote with `--report-out`. Append-only like `records/`; `sim/run_envelope.py verify` is the offline check. Never hand-edit |
 | `sim/cml-driver-mismatch/yield/<ID>/` | **Tool-produced** item-6 evidence (#229): per process corner the nominal and negative-control `klt sim` Monte Carlo reports, the `klt yield-samples` document derived from both, and the `klt yield` report (`yield_<corner>.json` is what the manifest cites). Never hand-edit |
 | `check_gap_issues.py` | Read-only `closes_with` liveness check (#383), below |
-| `../layout/erc-supply-spec.json`, `../layout/drc_reports/`, `../layout/lvs_reports/`, `../layout/erc_reports/` | The cited envelopes. Every manifest citation pins the envelope's own recorded input `content_hash`, and the grader re-hashes the artifact where the envelope names a path it can resolve (`input_verified: true` on the regenerated LVS citations) |
+| `../layout/erc-supply-spec.json`, `../layout/drc_reports/`, `../layout/lvs_reports/`, `../layout/erc_reports/` | The cited envelopes. Each of these citations pins the envelope's own recorded input `content_hash`, and the grader re-hashes the artifact where the envelope names a path it can resolve (`input_verified: true` on the regenerated LVS citations) |
 
 ## The pinned grading build
 
@@ -150,7 +149,6 @@ python3 -m venv .venv-cocotb && .venv-cocotb/bin/pip install \
 # (klayout-tools#4192), so the item-9 cold start's bare `python3` must
 # resolve to an interpreter that already has it.
 export PATH="$PWD/.venv-cocotb/bin:$PWD/.venv-klt/bin:$PATH"
-python3 signoff/gen_characterization_envelope.py   # if item 8's input changed
 python3 signoff/derived_stamps.py --refresh        # if a design source/netlist moved (runs klt netlist --check)
 klt signoff --attest 1  --inventory signoff/attest/item1-analog.json  -o signoff/envelopes/item1-analog.json    # and the other four
 klt signoff --manifest signoff/manifest.json --format json > signoff/signoff.json
@@ -236,7 +234,12 @@ a check outcome or the envelope), runs `derived_stamps.py --check`, then
 re-grades the manifest with `klt signoff --manifest … --check signoff/signoff.json`
 against the committed record (that mode ignores the `build` block, which names
 the install rather than the commit). Anything that would silently invalidate a
-published verdict instead breaks the build:
+published verdict instead breaks the build. The one exception is item 8: its
+citation is **not pinned to a report revision** (issue #968), so editing
+`measurements/characterization.md` changes nothing here and only git ties
+`signoff.json` to the report text it graded. The check that every evidence
+record is cited by the report (`sim/check_record_citations.py`, lint step 7)
+is separate and still runs.
 
 - **a cited artifact changes** (a regenerated GDS, an edited LVS envelope) —
   either the citation's pinned `content_hash` no longer matches the
@@ -244,12 +247,6 @@ published verdict instead breaks the build:
   envelope no longer matches the artifact on disk (`input_verified` flips
   to `false` in the record, the #2196 disclosure the grader re-hashes for
   native kinds); both change the record bytes, so the byte-compare fails;
-- **`measurements/characterization.md` changes** — `klt signoff` never
-  re-hashes a generic citation's input (its provenance field names are the
-  author's choice by contract), so the same gate is enforced one link
-  earlier and mechanically: `python3 signoff/gen_characterization_envelope.py
-  --check` fails until the envelope is regenerated (which itself flips the
-  item-8 pin to `stale_evidence` until the manifest follows, then the record);
 - **the manifest cites something new or drops a citation** — the verdict
   rows themselves change, same failure;
 - **the checklist or grader changes under the pin** — `source_doc_content_hash`

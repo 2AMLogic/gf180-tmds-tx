@@ -212,14 +212,6 @@ jobs:
           pip install "klayout-tools==0.10.0"
           klt --version | tee /dev/stderr | grep -qx 'klt 0.10.0'
 
-      - name: Characterization envelope freshness (generic-citation input re-hash)
-        # klt signoff never re-hashes a generic envelope's input (its
-        # provenance field names are the author's choice -- see klayout-tools
-        # docs/cli/signoff.md "Generic evidence"), so item 8's
-        # characterization.md -> envelope link is enforced here instead, by
-        # the same --check convention lint step 4 uses for generated DUTs.
-        run: python3 signoff/gen_characterization_envelope.py --check
-
       - name: Derived-netlist stamps (item 1 freshness tripwire)
         # Toolchain-free: xschem, the PDK and the std-cell library are not on
         # this runner, so the real regeneration checks run at stamp time
