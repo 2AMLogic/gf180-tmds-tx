@@ -7,6 +7,11 @@
 below are transposed; see DR-0019 (`spec/decisions/0019-pad-pitch-depth-correction.md`).
 The decision text is unchanged.
 
+**Sizing (2026-12-22)**: the clamp width this record leaves to the
+capacitance budget is proposed at 444 µm per leg by DR-0024 (Proposed,
+`spec/decisions/0024-clamp-sizing-444um-both-legs.md`); the decision text
+is unchanged.
+
 **Numbering note**: see DR-0010's "Renumbering note" — this record was
 issue #9's originally-drafted `DR-0007`, renumbered to avoid colliding with
 the already-ratified, unrelated `DR-0007` (`spec/tmds-tx.md`'s

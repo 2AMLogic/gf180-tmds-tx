@@ -1030,6 +1030,7 @@ drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json            klt extract 
 lvs_reports/gf180_tmds_pad_ring_assembly*.lvs.{json,txt}            klt lvs reports, both cells
 lvs/gf180_tmds_pad_ring_assembly*.ref.spice           hand-written reference netlists for LVS
 lvs/gf180_tmds_pad_ring_assembly*.lvs_request.json    klt lvs request documents
+scripts/pad_cap_totals.py, gds/*_n222.gds, drc_reports/*_n222.*  the 444 µm two-leg candidate (issue #859; its own section below)
 ```
 
 Regenerate and re-run signoff (under `klayout-tools==0.10.0`; the
@@ -1102,6 +1103,7 @@ per leg. At 668 µm per leg with the pad at the 3.3 V receiver rail, even
 the lower-bound totals exceed the budget at 2.223 pF on OUTP and 2.205 pF
 on OUTN. The junction measurements, bias conditions and metal estimates
 are in [the capacitance budget, §10.5b](../design/esd-capacitance-budget.md#105b-issue-850-the-two-leg-pad-across-the-hbm-sizing-window).
+The 444 µm candidate below replaces that estimate with a measurement.
 
 **The block-level LVS signoff regression (issue #143 finding) is resolved
 (issue #149).** The redraw below was blocked on a `klt lvs`
@@ -1158,6 +1160,78 @@ deck (`content_hash sha256:79e71a1e…`, the same "restored" deck
 to the drawn `VSS` net rather than a synthesized `vsubs` global (five
 repeated `klt lvs` re-runs against the intact cell all agreed `match`, no
 `#1185` flakiness observed this round).
+
+### The 444 µm two-leg candidate (issue #859, DR-0024)
+
+DR-0024 (Proposed, `spec/decisions/0024-clamp-sizing-444um-both-legs.md`)
+sizes both clamp legs of every output pad at 444 µm — 222 fingers each —
+and leaves this signed-off assembly at 20 fingers until it is ratified.
+The sized clamp is drawn as a **separate candidate stream** from the same
+generator: `--n-fingers` (default 20, so the committed streams above do
+not move — re-drawn, they are `klt diff` `status: equivalent`) draws both
+legs per pad and gives any other size its own top-cell name,
+`gf180_tmds_pad_ring_assembly_n` followed by the finger count. It also
+prints each slot's whole two-leg extent, measured from the flattened GDS.
+
+```
+scripts/gen_pad_ring_assembly.py --n-fingers N     the candidate's generator switch
+scripts/pad_cap_totals.py                          per-PVT-point pad totals: the #850 junction records + the candidate's measured metal
+gds/gf180_tmds_pad_ring_assembly_n222.gds           the 444 µm two-leg candidate (not signed off)
+drc_reports/gf180_tmds_pad_ring_assembly_n222.drc.{json,txt}      klt drc reports
+drc_reports/gf180_tmds_pad_ring_assembly_n222.extract.json        klt extract report (device recognition, connectivity)
+drc_reports/gf180_tmds_pad_ring_assembly_n222.parasitics.json     klt extract --parasitics report (pad-node metal capacitance)
+```
+
+Regenerate and re-measure under `klayout-tools==0.10.0`, from `layout/`
+with `PY` the pinned venv's Python (the generator needs its `klayout.db`)
+and `K` its `klt`:
+
+```bash
+PY=<pinned venv>/bin/python; K=<pinned venv>/bin/klt; C=gf180_tmds_pad_ring_assembly_n222
+$PY scripts/gen_pad_ring_assembly.py -o gds/$C.gds --driver-gds gds/cml_driver_core.gds --n-fingers 222
+$K drc --deck gf180mcu gds/$C.gds --format json > drc_reports/$C.drc.json
+$K drc --deck gf180mcu gds/$C.gds --format text > drc_reports/$C.drc.txt
+$K extract --deck gf180mcu --pdk gf180mcuD gds/$C.gds --top $C --format json > drc_reports/$C.extract.json
+$K extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/$C.gds --top $C --format json > drc_reports/$C.parasitics.json
+rm -f gds/$C.spice    # klt extract's default netlist; not committed for the candidate
+$K drc --check drc_reports/$C.drc.json                  # status: match
+$K extract --check drc_reports/$C.extract.json          # status: match
+$K extract --check drc_reports/$C.parasitics.json       # status: match
+cd .. && python3 layout/scripts/pad_cap_totals.py --parasitics layout/drc_reports/$C.parasitics.json --fingers 222
+```
+
+A regenerated GDS carries a new header timestamp, so its sha256 and every
+report's `provenance.input.content_hash` move together: regenerate all
+four reports from the one stream, never mix them.
+
+**Committed result (2026-12-22).** Stream sha256
+`0c359202c2141928b0348eccdf3d5f84367c422ea09851439c281beaebfbb980`; each
+report's `provenance.input.content_hash` is that hash, and each `--check`
+above prints `status: match` under the pin.
+
+- **DRC**: `status: clean`, 0 violations, 76 rules checked, the deck
+  `09232d1d…` the signed-off assembly is clean on.
+- **Extraction**: `diode_nd2ps_06v0: 444`, `diode_pd2nw_06v0: 444`,
+  `nfet: 338`; every finger `A = 2.0 µm²`, `P = 6.0 µm`; per pad 222
+  nd2ps (a = `VSS`, c = `OUTP` or `OUTN`) and 222 pd2nw (a = `OUTP` or
+  `OUTN`, c = `VDD`); 8 nets, 8 pins, no dead metal. LVS and ERC are not
+  run on the candidate: their requests and references exist for the
+  20-finger stream only.
+- **Slot**: the whole two-leg structure is **329.500 µm of the 350 µm
+  slot** per pad (x 8.200–337.700 and 358.200–687.700; 8.2 µm west and
+  12.3 µm east spare), 27.1 µm deep above the supply straps (y
+  18.800–45.900). The committed 20-finger structure measures 69.500 µm.
+  Under DR-0019 (Proposed) the stock cell is 75 µm along the ring, which
+  329.5 µm does not fit.
+- **Metal** (`capacitance_ff`, Metal1–Metal5): **164.027 fF (`OUTP`),
+  142.728 fF (`OUTN`)**, against 56.893 / 35.595 fF at 20 fingers.
+- **Pad totals** at the binding corner `ss_125c_2.97v`, both legs'
+  junctions from the #850 records: **1.383 / 1.361 pF with the pad at
+  VDD** and **1.551 / 1.529 pF with it at 3.3 V**; below 2 pF at all 45
+  PVT points, 22.5 % headroom in the worst case.
+
+The 45-point table, the model-coverage limits and what this does not
+establish are in [the capacitance budget, §10.5c](../design/esd-capacitance-budget.md).
 
 ### Post-layout electrical/PVT simulation of this assembly (issue #154)
 

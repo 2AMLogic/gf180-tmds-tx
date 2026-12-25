@@ -1414,6 +1414,213 @@ testbench `sim/esd-diode-clamp-cv/testbench/esd_diode_clamp_cv.spice`,
 `sim/esd-diode-clamp-cv/testbench/tb.json`. Metal terms re-used unchanged
 from §10.3 and §10.5a.
 
+### 10.5c. Issue #859: the 444 µm two-leg candidate, drawn and measured (2026-12-22)
+
+§10.5b left the window verdict open at its conservative end and sent the
+choice to a decision: #859. The fleet's attended `--yolo` round
+`20261222-r47` auto-selected `size-444` — keep the 2 pF budget and the
+2 kV HBM target and size both legs at 444 µm (3 mA/µm) — which is recorded
+as **DR-0024 (Proposed)**,
+`spec/decisions/0024-clamp-sizing-444um-both-legs.md`, with the margin it
+gives up at the 2 mA/µm end; DR-0025 (Proposed) corrects DR-0015's
+"across the full window" statement. This section measures that candidate:
+it is the drawn-and-extracted counterpart of §10.5b's lower-bound metal,
+and it changes no limit. The committed 20-finger assembly is untouched.
+
+**The candidate.** `layout/scripts/gen_pad_ring_assembly.py` gained
+`--n-fingers`, and the same generator that draws the signed-off assembly
+draws the sized one, both legs per pad, as a separate stream
+(`gf180_tmds_pad_ring_assembly_n222`; the default 20-finger streams
+re-draw `klt diff`-`equivalent`). Its 222 fingers per leg are
+`clamp_rows(222)` = `[120, 102]`, the fold of §10.2. Everything below was
+produced under the pinned grading build `klayout-tools==0.10.0` (deck
+`gf180mcu` `sha256:09232d1d…`, `released: true`; PDK `gf180mcuD` at
+open_pdks `f6eeac7dad08`), from
+`layout/gds/gf180_tmds_pad_ring_assembly_n222.gds`, sha256
+`0c359202c2141928b0348eccdf3d5f84367c422ea09851439c281beaebfbb980` —
+the `provenance.input.content_hash` of all three reports, each
+`status: match` under `klt drc --check` / `klt extract --check`. Commands:
+`layout/README.md`, "The 444 µm two-leg candidate".
+
+**The whole structure against the slot.** `--n-fingers` prints each slot's
+whole two-leg extent from the flattened GDS — every shape above the supply
+straps, both clamp arrays with their implants and markers, contacts, gather
+buses and spines, both tap rows and their bars, the Nwell and its landing
+tap, the via stack and the Metal5 plate and opening:
+
+| | along the ring (x) | depth (y) |
+|---|---|---|
+| 222-finger candidate, per slot | **329.500 µm** of the 350 µm slot (x 8.200–337.700; 8.2 µm west, 12.3 µm east spare) | 18.800–45.900 µm above the straps (27.1 µm); with the straps at y 2–16, the slot's content ends 29.1 µm short of the 75 µm depth |
+| committed 20-finger assembly, per slot | 69.500 µm (x 138.200–207.700) | 18.000–43.000 µm (25.0 µm) |
+
+329.5 µm is `require_fits_pad_pitch(222)`'s 325.4 µm plus the 4.1 µm the
+Nwell tap and margin add west of the array — the term the one-leg
+arithmetic does not carry, and why the structure sits 8.2 µm from one slot
+edge and 12.3 µm from the other. The two slots' structures sit 20.5 µm
+apart across the slot boundary, Nwell to Nwell 33.8 µm (the west pad's ends
+at x = 324.4, the east pad's begins at x = 358.2). **Under DR-0019
+(Proposed)** the stock cell is 75 µm along
+the ring and 350 µm deep; a 329.5 µm structure does not fit one 75 µm
+slot, and the depth is not what limits it. A pass against 350 µm therefore
+does not show this pad fits the ring as DR-0019 reads it; the committed
+20-finger structure, at 69.5 µm, still does. Which reading the ring takes
+is DR-0019's follow-up, not this section's.
+
+**DRC and extraction.** `klt drc --deck gf180mcu`: `status: clean`, 0
+violations, 76 rules checked, the same rule set the signed-off assembly
+is clean on. `klt extract --deck gf180mcu --pdk gf180mcuD`:
+`diode_nd2ps_06v0: 444`, `diode_pd2nw_06v0: 444`, `nfet: 338`; every
+clamp finger extracts at `area_um2 = 2.0`, `perimeter_um = 6.0`, the
+geometry the #850 records simulate, so per leg 444 µm² and 1332 µm.
+Polarity and connectivity, per pad: 222 `diode_nd2ps_06v0` with anode
+`VSS` and cathode `OUTP` (resp. `OUTN`), and 222 `diode_pd2nw_06v0` with
+anode `OUTP` (resp. `OUTN`) and cathode `VDD`. 8 nets, 8 pins, no dead
+metal, no merged or split net labels. No failure to report. LVS and ERC
+were not run on the candidate: their request documents and reference
+netlists exist for the 20-finger stream only, and the candidate is not a
+signed-off cell.
+
+**Metal, measured.** `klt extract --deck gf180mcu --parasitics --pdk
+gf180mcuD`, each output net's own `capacitance_ff`:
+
+| Net | Metal1 (`metal0`) | Metal2 | Metal3 | Metal4 | Metal5 plate | **Total** | 20-finger assembly, same pin | §10.5b's lower bound |
+|---|---|---|---|---|---|---|---|---|
+| `OUTP` | 130.136 fF | 26.923 fF | 0.159 fF | 0.146 fF | 6.662 fF | **164.027 fF** | 56.893 fF | 108.1 fF |
+| `OUTN` | 130.136 fF | 5.625 fF | 0.159 fF | 0.146 fF | 6.662 fF | **142.728 fF** | 35.595 fF | 89.8 fF |
+
+`by_layer` is indexed over the deck's metals, `metal0` = Metal1 through
+`metal4` = Metal5; every other term is the 20-finger assembly's own, and
+the whole growth is Metal1: +82.5 fF, both arrays' gather buses at a
+311.4 µm row span against 51.4 µm and the tap bars with them. §10.5b's
+metal was **55.9 fF (`OUTP`) / 52.9 fF (`OUTN`) too low** — it carried
+the VDD-side array's metal as the 20-finger spine's increment — which is
+why its totals were a lower bound and are superseded here for 444 µm.
+
+*Junction capacitance is not counted twice.* The deck's parasitic table
+covers Metal1–Metal5 only; there is no diffusion entry in `by_layer`, so
+the junction enters these totals once, from the ngspice records. *Model
+coverage.* The extraction is a first-order lumped R-C (§6): the deck
+curates no lateral, same-layer sidewall coupling coefficient for any
+metal level, so every coupled pair reports `lateral_levels: []`, and the
+inter-level coupling it does list is the 20-finger assembly's own
+(`OUTP`: 2.692 fF to `VSS`, 0.760 fF to `TAIL`, 0.083 fF to `VDD`;
+`OUTN`: 0.097 fF to `VSS`, 0.083 fF to `VDD`) although the candidate's
+Metal1 capacitance is 2.7× the 20-finger assembly's. Those terms are
+bias-dependent and are listed,
+not added; the lateral coupling a 329 µm bus beside its supply straps
+would add is not modelled by this tool.
+
+**Per-pad totals over PVT.** Metal as measured above (PVT-independent);
+junctions from the three #850 records of §10.5b on the same finger
+geometry — `20261221-183056-1363542` (the grid),
+`20261221-194457-1363542` (the `ss` points at 27 and 125 °C) and
+`20261221-195609-d1d3a61` (the `fs` points at −40 and 27 °C) — a point
+read from whichever record measured it:
+
+- pad = VDD: `cap_f222_opv` + `cap_pd2nw_f222_padopv` from the same point.
+- pad = 3.3 V: `cap_f222_opv` from the same process and temperature on the
+  3.30 V supply + `cap_pd2nw_f222_padnom` from the target point.
+
+Reproduce with `python3 layout/scripts/pad_cap_totals.py --parasitics
+layout/drc_reports/gf180_tmds_pad_ring_assembly_n222.parasitics.json
+--fingers 222`; the last column names the records each row reads.
+
+| corner-id | OUTP, pad = VDD [fF] | OUTN, pad = VDD [fF] | OUTP, pad = 3.3 V [fF] | OUTN, pad = 3.3 V [fF] | records |
+|---|---|---|---|---|---|
+| `tt_-40c_2.97v` | 1125.099 | 1103.800 | 1188.114 | 1166.815 | 183056 |
+| `tt_-40c_3.30v` | 1118.824 | 1097.526 | 1118.824 | 1097.526 | 183056 |
+| `tt_-40c_3.63v` | 1113.183 | 1091.885 | 1077.594 | 1056.296 | 183056 |
+| `tt_27c_2.97v` | 1187.185 | 1165.887 | 1273.717 | 1252.418 | 183056 |
+| `tt_27c_3.30v` | 1180.594 | 1159.296 | 1180.594 | 1159.296 | 183056 |
+| `tt_27c_3.63v` | 1174.685 | 1153.387 | 1130.390 | 1109.091 | 183056 |
+| `tt_125c_2.97v` | 1271.907 | 1250.608 | 1424.522 | 1403.224 | 183056 |
+| `tt_125c_3.30v` | 1264.952 | 1243.654 | 1264.952 | 1243.654 | 183056 |
+| `tt_125c_3.63v` | 1258.743 | 1237.444 | 1195.856 | 1174.557 | 183056 |
+| `ff_-40c_2.97v` | 1028.992 | 1007.693 | 1085.705 | 1064.407 | 183056 |
+| `ff_-40c_3.30v` | 1023.344 | 1002.046 | 1023.344 | 1002.046 | 183056 |
+| `ff_-40c_3.63v` | 1018.268 | 996.969 | 986.237 | 964.939 | 183056 |
+| `ff_27c_2.97v` | 1084.869 | 1063.571 | 1162.748 | 1141.449 | 183056 |
+| `ff_27c_3.30v` | 1078.937 | 1057.639 | 1078.937 | 1057.639 | 183056 |
+| `ff_27c_3.63v` | 1073.619 | 1052.321 | 1033.753 | 1012.455 | 183056 |
+| `ff_125c_2.97v` | 1161.119 | 1139.820 | 1298.472 | 1277.174 | 183056 |
+| `ff_125c_3.30v` | 1154.859 | 1133.561 | 1154.859 | 1133.561 | 183056 |
+| `ff_125c_3.63v` | 1149.271 | 1127.973 | 1092.673 | 1071.375 | 183056 |
+| `ss_-40c_2.97v` | 1221.206 | 1199.908 | 1290.522 | 1269.224 | 183056 |
+| `ss_-40c_3.30v` | 1214.304 | 1193.005 | 1214.304 | 1193.005 | 183056 |
+| `ss_-40c_3.63v` | 1208.099 | 1186.801 | 1168.951 | 1147.652 | 183056 |
+| `ss_27c_2.97v` | 1289.501 | 1268.202 | 1384.686 | 1363.387 | 194457 |
+| `ss_27c_3.30v` | 1282.251 | 1260.953 | 1282.251 | 1260.953 | 194457 |
+| `ss_27c_3.63v` | 1275.751 | 1254.453 | 1227.026 | 1205.728 | 194457 |
+| `ss_125c_2.97v` | **1382.695** | **1361.396** | **1550.573** | **1529.275** | 194457 |
+| `ss_125c_3.30v` | 1375.044 | 1353.746 | 1375.044 | 1353.746 | 194457 |
+| `ss_125c_3.63v` | 1368.214 | 1346.916 | 1299.039 | 1277.740 | 183056, 194457 |
+| `fs_-40c_2.97v` | 1125.099 | 1103.800 | 1188.114 | 1166.815 | 183056, 195609 |
+| `fs_-40c_3.30v` | 1118.824 | 1097.526 | 1118.824 | 1097.526 | 195609 |
+| `fs_-40c_3.63v` | 1113.183 | 1091.885 | 1077.594 | 1056.296 | 195609 |
+| `fs_27c_2.97v` | 1187.185 | 1165.887 | 1273.717 | 1252.418 | 183056, 195609 |
+| `fs_27c_3.30v` | 1180.594 | 1159.296 | 1180.594 | 1159.296 | 183056 |
+| `fs_27c_3.63v` | 1174.685 | 1153.387 | 1130.390 | 1109.091 | 183056, 195609 |
+| `fs_125c_2.97v` | 1271.907 | 1250.608 | 1424.522 | 1403.224 | 183056 |
+| `fs_125c_3.30v` | 1264.952 | 1243.654 | 1264.952 | 1243.654 | 183056 |
+| `fs_125c_3.63v` | 1258.743 | 1237.444 | 1195.856 | 1174.557 | 183056 |
+| `sf_-40c_2.97v` | 1125.099 | 1103.800 | 1188.114 | 1166.815 | 183056 |
+| `sf_-40c_3.30v` | 1118.824 | 1097.526 | 1118.824 | 1097.526 | 183056 |
+| `sf_-40c_3.63v` | 1113.183 | 1091.885 | 1077.594 | 1056.296 | 183056 |
+| `sf_27c_2.97v` | 1187.185 | 1165.887 | 1273.717 | 1252.418 | 183056 |
+| `sf_27c_3.30v` | 1180.594 | 1159.296 | 1180.594 | 1159.296 | 183056 |
+| `sf_27c_3.63v` | 1174.685 | 1153.387 | 1130.390 | 1109.091 | 183056 |
+| `sf_125c_2.97v` | 1271.907 | 1250.608 | 1424.522 | 1403.224 | 183056 |
+| `sf_125c_3.30v` | 1264.952 | 1243.654 | 1264.952 | 1243.654 | 183056 |
+| `sf_125c_3.63v` | 1258.743 | 1237.444 | 1195.856 | 1174.557 | 183056 |
+
+`183056` = `20261221-183056-1363542`, `194457` =
+`20261221-194457-1363542`, `195609` = `20261221-195609-d1d3a61`. A row
+names two records when its own point came from a re-run and the 3.30 V
+point its pad-at-3.3 V VSS-side leg is read from came from the grid, or
+the reverse.
+
+**Worst case against 2 pF.** Every column's maximum is at
+`ss_125c_2.97v`, §9.4's binding corner, where the metal-free junction
+sums reproduce §10.5b's table to the fF (1382.695 − 164.027 = 1218.668
+against 1218.7; 1550.573 − 164.027 = 1386.546 against 1386.5):
+
+| | `OUTP` | `OUTN` |
+|---|---|---|
+| pad = VDD | **1.383 pF**, 617.3 fF (30.9 %) headroom | **1.361 pF**, 638.6 fF (31.9 %) headroom |
+| pad = 3.3 V | **1.551 pF**, 449.4 fF (22.5 %) headroom | **1.529 pF**, 470.7 fF (23.5 %) headroom |
+
+All 180 totals of the table are below 2 pF. The tightest margin is
+`OUTP` with the pad at the receiver rail: 449.4 fF, 22.5 %.
+
+**Verdict.** With both legs at 444 µm and its metal measured rather than
+bounded, the pad fits the ≤ 2 pF budget at every one of the 45 PVT points
+at both pad voltages, with 22.5 % to spare in the worst case — against
+the 25–26 % the lower-bound metal of §10.5b implied, and 31–32 % with the
+pad at VDD. The structure fits DR-0011's 350 µm slot with 8.2 µm to
+spare, and is DRC-clean and extracts as 444 + 444 fingers of the simulated
+geometry. This is the evidence for DR-0024's width; it is not a
+qualification (DR-0015), and no ratified text changes until that record
+is ratified.
+
+**What this does not establish.**
+
+- **Adoption.** The signed-off assembly still draws 20 fingers per leg;
+  moving it to 222 is DR-0024's follow-up, with the LVS/ERC re-sign-off
+  and the post-layout evidence taken on the new DUTs.
+- **The pitch as DR-0019 reads it.** The candidate fits a 350 µm
+  along-ring slot; it does not fit a 75 µm one.
+- **The current the forward-biased VDD-side leg returns** (#848) at 222
+  fingers per leg, where the leg has 11.1× the drawn area.
+- **HBM and CDM robustness.** The width rests on a literature density the
+  PDK does not source; 3 mA/µm is the middle of its range, and the 2 kV
+  target is not covered if the true density is 2 mA/µm (DR-0024, "What
+  this gives up").
+
+Artifacts: `layout/gds/gf180_tmds_pad_ring_assembly_n222.gds`,
+`layout/drc_reports/gf180_tmds_pad_ring_assembly_n222.{drc.json,drc.txt,extract.json,parasitics.json}`,
+`layout/scripts/pad_cap_totals.py`; junction records and testbench as in
+§10.5b. No new simulation was run for this section.
+
 ### 10.5d. Issue #834: the drawn pad graded against 2 pF (2026-12-23)
 
 `sim/pad-cap-budget` measures each output pad's total capacitance in one AC
