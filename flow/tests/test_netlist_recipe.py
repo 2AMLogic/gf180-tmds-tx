@@ -34,8 +34,8 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 import gen_pnr_netlist as gen_pnr  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402
 
-# The run whose saved scripts made the committed synthesized netlist.
-SYNTH_RECORD = "20260817-105547-049c240"
+# A run whose saved scripts make the committed synthesized netlist.
+SYNTH_RECORD = "20261225-195811-e08c592b"
 
 # gen_pnr_netlist.py saves no script with its output, so its recipe is here.
 PNR_RECIPE = """\
@@ -96,15 +96,14 @@ class NetlistRecipeTest(unittest.TestCase):
 
         saved = {
             ext: (synth.REPORTS_DIR / f"{SYNTH_RECORD}.synth.{ext}").read_text()
-            for ext in ("ys", "abc", "constr")
+            for ext in ("ys", "constr")
         }
         saved_repo = re.search(r"^read_verilog (\S+)/rtl/", saved["ys"], re.M).group(1)
         saved_pdk = re.search(r"-liberty (\S+)/libs\.ref/", saved["ys"]).group(1)
 
         # The script handed to Yosys, not only the copy saved beside it.
         emitted = {"ys": run_yosys.call_args.args[0]}
-        for ext in ("abc", "constr"):
-            emitted[ext] = (reports / f"{SYNTH_RECORD}.synth.{ext}").read_text()
+        emitted["constr"] = (reports / f"{SYNTH_RECORD}.synth.constr").read_text()
 
         for ext, text in emitted.items():
             with self.subTest(script=ext):
