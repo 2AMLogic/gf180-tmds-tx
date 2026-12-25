@@ -702,13 +702,13 @@
         "command": null,
         "kind": "generic",
         "check_status": "pass",
-        "content_hash": "sha256:440496dc3374c819f4767bde7dd4f4b75edcaf4b79e264d471349743f09a8496",
+        "content_hash": "sha256:dfcc6faada43f8906ef8cac458a00ea4d288e6ae9cf0a5c8fa15188da4b93d17",
         "input_verified": true,
         "exit_status": 0,
         "artifact_binding": {
           "t1_item": 1,
           "path": null,
-          "content_hash": "sha256:440496dc3374c819f4767bde7dd4f4b75edcaf4b79e264d471349743f09a8496",
+          "content_hash": "sha256:dfcc6faada43f8906ef8cac458a00ea4d288e6ae9cf0a5c8fa15188da4b93d17",
           "input_verified": true,
           "members": [
             {
@@ -745,6 +745,14 @@
             },
             {
               "path": {
+                "path": "flow/tmds_serializer/netlist/tmds_serializer.synth.v",
+                "scope": "repo"
+              },
+              "content_hash": "sha256:1c92927d80d5b034553747f94e0dfcc4d88c766fd9d8d0788a2a45f9187ca43a",
+              "status": "verified"
+            },
+            {
+              "path": {
                 "path": "rtl/tmds_encoder.v",
                 "scope": "repo"
               },
@@ -772,18 +780,18 @@
                 "path": "signoff/attest/item1-digital.json",
                 "scope": "repo"
               },
-              "content_hash": "sha256:8aee0ce99f355adcfd788f80fe02f0c35eba0b9237d255c322a94c3ce962a09a",
+              "content_hash": "sha256:b59bf98296825efea4164f19bb9c5a708d814817b6263103019c8f7bc0ea9766",
               "status": "verified"
             }
           ],
-          "summary": "T1 item 1 (Design sources): 9/9 attestation checks passed (klt signoff --attest)",
+          "summary": "T1 item 1 (Design sources): 11/11 attestation checks passed (klt signoff --attest)",
           "source": "signoff/attest/item1-digital.json",
           "attestation": {
             "producer": "klt signoff --attest",
             "inventory_schema_version": 1,
-            "check_count": 9,
-            "passed_count": 9,
-            "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it. The freshness checks verify file hashes. For issue #745, Yosys reproduced the committed synthesis netlist apart from the version header. OpenROAD regenerated the post-route netlist byte for byte from the committed routed DEF. rtl/tmds_serializer.v and rtl/tmds_tx_lane.v are listed as sources but have no committed synthesized netlist (DR-0014 moves the serializer to the custom domain)."
+            "check_count": 11,
+            "passed_count": 11,
+            "description": "Digital partition: encoder RTL and the Yosys/OpenROAD gate-level netlists derived from it, and the serializer's Yosys netlist. The freshness checks verify file hashes. For issue #745, Yosys reproduced the committed synthesis netlist apart from the version header. OpenROAD regenerated the post-route netlist byte for byte from the committed routed DEF. The serializer netlist is pre-layout and applies to 480p only (DR-0014 moves the serializer to the custom domain at 720p60). rtl/tmds_tx_lane.v is listed as a source but has no committed synthesized netlist."
           }
         }
       }

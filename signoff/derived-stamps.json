@@ -100,6 +100,17 @@
       }
     },
     {
+      "id": "digital.tmds_serializer.synth",
+      "basis": "flow record 20261225-140705-956ae1f1 (Yosys 0.67+post b8e7da6f, gf180mcuD open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7) wrote this netlist from rtl/tmds_serializer.v. The synthesis driver is not pinned here; the record gives its hash.",
+      "check_argv": null,
+      "sources": {
+        "rtl/tmds_serializer.v": "sha256:d5ab6c456d4bfcd46f6adb566fce1967b4bbd7f106be1812e8f6237466b80a70"
+      },
+      "derived": {
+        "flow/tmds_serializer/netlist/tmds_serializer.synth.v": "sha256:1c92927d80d5b034553747f94e0dfcc4d88c766fd9d8d0788a2a45f9187ca43a"
+      }
+    },
+    {
       "id": "digital.tmds_encoder.pnr",
       "basis": "For issue #745, flow/gen_pnr_netlist.py at 30bea31e and c091c473 read the committed routed DEF from flow record 20260817-110611-37e197a with the gf180mcuD LEFs (open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7). OpenROAD 26Q2-1164-g08f67ee5ec emitted 1,339 cell instances in each run. Both outputs matched the committed post-route netlist byte for byte.",
       "check_argv": null,
