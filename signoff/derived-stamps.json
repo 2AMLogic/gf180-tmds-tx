@@ -89,7 +89,7 @@
     },
     {
       "id": "digital.tmds_encoder.synth",
-      "basis": "For issue #745, flow/synth_tmds_encoder.py --no-record at 30bea31e and c091c473 produced byte-identical netlists using Yosys 0.67+post (b8e7da6f) and gf180mcuD (open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7). Both matched the committed netlist from line 2 through EOF. Line 1 identifies the committed generator as Yosys 0.68+post. The committed file retains the hash cited by flow record 20260817-110611-37e197a.",
+      "basis": "For issue #745, flow/synth_tmds_encoder.py --no-record at 30bea31e and c091c473 produced byte-identical netlists using Yosys 0.67+post (b8e7da6f) and gf180mcuD (open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7). Both matched the committed netlist from line 2 through EOF. Line 1 identifies the committed generator as Yosys 0.68+post. The committed file retains the hash cited by flow record 20260817-110611-37e197a. For issue #897 (custom ABC script replaced by `abc -D 10268`, Yosys's default recipe), flow/synth_tmds_encoder.py --no-record was run in disposable checkouts with gf180mcuD (open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7). Host Yosys 0.67+post (b8e7da6f): the netlist matched the committed one from line 2 through EOF. Yosys 0.68+post (git sha1 UNKNOWN, image openroad/orfs@sha256:bb7f31697fb8), the committed generator: the old and new drivers each reproduced the committed netlist byte for byte, header included. A different 0.68 build (yowasp-yosys 0.68.0.0.post1208) produced identical netlists from the old and new drivers, but that netlist differs from the committed one.",
       "check_argv": null,
       "sources": {
         "rtl/tmds_encoder.v": "sha256:ff658e3dbadbd865f2a2c1cd45b0445835ba6306596d2efffb4d453ab144bff7"
