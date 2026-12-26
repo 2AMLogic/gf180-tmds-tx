@@ -12,8 +12,9 @@ the fallback; 480p is the only rate with a clock path today (DR-0017,
 Proposed).
 
 Status as of 2026-12-23, `main` @ `16feb52c`, except the item 6 analog, #846
-and #816 entries, checked 2026-12-25, `main` @ `b8852774`. This file orders
-the work. The graded verdict lives in
+and #816 entries, checked 2026-12-25, `main` @ `b8852774`, and the #846
+status and PR #895 entries, rechecked 2026-12-26, `main` @ `700ca93b`. This
+file orders the work. The graded verdict lives in
 [`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
 grade in [`signoff/README.md`](../signoff/README.md), and the per-row evidence
 in [`measurements/characterization.md`](../measurements/characterization.md);
@@ -118,8 +119,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   444 µm of clamp per leg and exceeds it at the 668 µm end (2.223 pF with
   the pad at the receiver rail, `ss`, 125 °C, 2.97 V); that finding is
   #859, approved and in progress. Its PR #895 draws a 444 µm-per-leg
-  candidate and is open for review and the owner's approval. #222 keeps the
-  post-clamp eye records.
+  candidate; Judge-approved, it waits on the owner's approval. #222 keeps
+  the post-clamp eye records.
 - DR-0017 (PLL sourcing, 135 MHz half-rate clock, 480p first), DR-0018 (lane
   external character interface), DR-0019 (pad pitch/depth correction),
   DR-0020 (encoder I/O setup-margin wording) and DR-0022 (serializer output
@@ -202,16 +203,29 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` each have
   full-grid records paired with a matched schematic baseline. For extracted
   runs, pass `--dut layout/sim/tmds_output_stage_dut.spice` to select the
-  composite that #820 (PR #824) delivered. It combines the extracted mux
-  with the schematic `cml_driver` and uses the PDK poly resistor model
-  from #842 (PR #867). Both sides of the driver comparison use #827's
-  level-relative row 5 measure. The resistor-corner pairs and the `ss`/`sf`
+  composite that #820 (PR #824) delivered, regenerated from the #851
+  re-signed-off mux. It combines the extracted mux with the schematic
+  `cml_driver` and uses the PDK poly resistor model from #842 (PR #867).
+  Both sides of the driver comparison use #827's level-relative row 5
+  measure. The resistor-corner pairs (`res_ff`/`res_ss`) and the `ss`/`sf`
   pairs are recorded on both benches, each on the full
   temperature/supply/rate matrix; the `tt`/`ff`/`fs` pairs are not. The
   batch backend writes a record only after a leg's last point, and an
   extracted record must hold as many raw logs as the baseline it supersedes
   (`sim/check_records.py`), so each pair is sized to finish inside one
-  session.
+  session. The issue is approved (`loom:issue`, `loom:very-important`) and
+  not blocked. A launch was admitted again on the evening of 2026-12-25,
+  after the batch admission outage, but capacity may still be tight. For
+  sizing the remaining legs, from the 2026-12-22 readings: a launch took
+  about 4.5 minutes and the fleet admitted about six at a time, so with
+  eight submits in flight a refused one took 6 to 14 minutes to launch and
+  a 36-point leg did not fit a session next to three others. Six-point
+  legs, six submits in flight in all, each finished in about 15 minutes.
+  On an idle fleet later that day the two 36-point `ss`/`sf` extracted legs
+  ran side by side, two submits in flight each, in 36 and 45 minutes with
+  no refusal. One refused submit does not park the issue: the harness
+  resubmits a refused point (`sim/README.md`, "A capacity refusal is
+  resubmitted, then stops the leg").
 
 ## Later
 
@@ -238,24 +252,6 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   requested in 2AMLogic/2am#10063 (open). #230: blocked on #222. So analog
   item 7 waits on that engine fix. None of the three waits on the layout any
   more: the #851 re-sign-off landed the corrected analog streams.
-- Final-mux post-layout records (#846): the composite DUT is in place
-  (#820, #842 closed) and regenerated from the #851 re-signed-off mux. The
-  resistor-corner pairs (`res_ff`/`res_ss`) and the `ss`/`sf` pairs are
-  recorded on both benches, each on the full temperature/supply/rate
-  matrix; the `tt`/`ff`/`fs` legs remain. The issue is `loom:blocked` on the
-  batch admission outage, 2AMLogic/2am#10289 (open): the fleet refused the
-  submits of two attempts on 2026-12-25, and no record came of either. It can
-  resume once a `sim` launch is admitted. For sizing those legs: on 2026-12-22
-  a launch took about
-  4.5 minutes and the fleet admitted about six at a time, so with eight
-  submits in flight a refused one took 6 to 14 minutes to launch and a
-  36-point leg did not fit a session next to three others. Six-point legs,
-  six submits in flight in all, each finished in about 15 minutes. On an
-  idle fleet later that day the two 36-point `ss`/`sf` extracted legs ran
-  side by side, two submits in flight each, in 36 and 45 minutes with no
-  refusal. One refused submit does not park the issue: the harness
-  resubmits a refused point (`sim/README.md`, "A capacity refusal is
-  resubmitted, then stops the leg").
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   deferred. Option `defer` was recorded on 2026-12-23, auto-selected under
   `--yolo`; it is not an operator ruling. Revisit when a decision record names
@@ -276,8 +272,9 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 - Item 5 analog rows 3, 7 and 11: declared gaps with no issue in this
   repository that closes them (`signoff/signoff.json`, `spec_rows`).
 - Item 5 analog row 10: #859 owns the open leg, an HBM-sized pad in the
-  signed-off assembly (see Next). Its PR #895 waits on review and the
-  owner's approval, and conflicts with `main`.
+  signed-off assembly (see Next). Its PR #895 is Judge-approved at head
+  `7237258c` and has no conflict with `main`; it waits on the owner's
+  approval and merge.
 - DR-0017, DR-0018, DR-0019, DR-0020, DR-0022: ratification. A Status line
   is not flipped by hand.
 - #158: a maintainer digest issue, not design work.
