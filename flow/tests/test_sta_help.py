@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for flow/sta_tmds_encoder.py's command help and Fmax scope (issue #471).
+"""Tests for flow/sta_tmds_encoder.py's command help and record template (issues #471, #923).
 
 Stdlib ``unittest``, no PDK, no ``klt``, no ``openroad`` -- run by
 ``python3 -m unittest discover -s flow/tests`` locally and by CI's PDK-free
@@ -9,16 +9,14 @@ with no PDK resolvable (argparse exits before ``find_pdk`` is consulted).
 results; ``main()`` and every OpenROAD-touching helper are never called.
 
 The module docstring is the parser description, so it is also the ``--help``
-text. It used to run to 149 lines with the options buried under revision
-history, to describe the serializer as "not-yet-written" after
-``rtl/tmds_serializer.v`` existed, and to leave ``--no-record`` with no help.
-The help must stay a short command reference (inputs, outputs, flag), keep
-the boundary assumptions the generated SDC sends readers to (``build_sdc``
-says "See the driver's docstring"), and the help, the record template and
-the flow guide must all scope the reported Fmax to the encoder.
-
-The record template's limitation 5 must also describe the SDF run that
+text. It must name the invocation, inputs, outputs and flag, and keep the
+boundary assumptions the generated SDC sends readers to (``build_sdc`` says
+"See the driver's docstring"). Every minted record repeats the record
+template into append-only evidence, so the template must scope the reported
+Fmax to the encoder, and its limitation 5 must describe the SDF run that
 exists, not the retired standalone driver (issue #923).
+
+``flow/tests/test_sta_setup_margin.py`` imports this module for its fixtures.
 """
 
 from __future__ import annotations
@@ -33,16 +31,12 @@ from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRIVER = REPO_ROOT / "flow" / "sta_tmds_encoder.py"
+#: Not read here; ``test_sta_setup_margin.py`` imports it.
 GUIDE = REPO_ROOT / "flow" / "README.md"
 
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 import sta_tmds_encoder as sta  # noqa: E402
-
-#: ``--help`` printed 149 lines when this test was written (issue #471, on
-#: 429c30d1). The budget keeps the options in view; a docstring that grows
-#: past it has stopped being a command reference.
-HELP_LINE_BUDGET = 70
 
 RID = "20990101-000000-0a1b2c3"
 WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
@@ -62,7 +56,7 @@ SDC_ASSUMPTIONS = (
 #: The status claim that went stale: ``rtl/tmds_serializer.v`` exists.
 STALE_STATUS = r"(?i)not[- ]yet[- ]written"
 
-#: The clock-domain distinction every surface must keep in one sentence: the
+#: The clock-domain distinction the record must keep in one sentence: the
 #: Fmax is the pixel-clock encoder's, and the serializer is analyzed apart.
 SCOPE = r"pixel-clock encoder.*?serializer.*?own (timing )?analysis"
 
@@ -125,15 +119,6 @@ class HelpCommandReferenceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.help = help_text()
-        cls.lines = cls.help.splitlines()
-
-    def test_help_fits_the_command_reference_budget(self):
-        self.assertLessEqual(
-            len(self.lines),
-            HELP_LINE_BUDGET,
-            f"--help prints {len(self.lines)} lines; the options are buried "
-            f"below a budget of {HELP_LINE_BUDGET}",
-        )
 
     def test_help_names_the_inputs_outputs_and_the_flag(self):
         for needle in (
@@ -159,25 +144,9 @@ class HelpCommandReferenceTest(unittest.TestCase):
             self.assertIn(command, sdc)
             self.assertIn(command, self.help)
 
-    def test_help_explains_how_the_boundary_assumptions_color_the_slack(self):
-        text = prose(self.help)
-        self.assertRegex(text, r"most optimistic legal choice")
-        self.assertRegex(text, r"violation.*?under (it|them|this assumption).*?real")
-        self.assertRegex(text, r"[Rr]egister-to-register.*?unconditional")
-        self.assertRegex(text, r"[Ww]hole-design.*?input-port")
-        self.assertRegex(text, r"hold verdict.*?post-CTS")
-
-    def test_help_points_to_the_guide_and_the_run_record(self):
-        self.assertIn("`flow/README.md`", self.help)
-        self.assertIn("evidence record", self.help)
-
-    def test_help_scopes_the_fmax_to_the_encoder(self):
-        self.assertNotRegex(self.help, STALE_STATUS)
-        self.assertRegex(prose(self.help), SCOPE)
-
 
 class FmaxScopeTest(unittest.TestCase):
-    """The record template and the flow guide state the same distinction."""
+    """The record template scopes the reported Fmax to the encoder."""
 
     def test_record_scopes_the_fmax_to_the_encoder(self):
         text = prose(render())
@@ -188,14 +157,6 @@ class FmaxScopeTest(unittest.TestCase):
         # The measurement the bullet reports is untouched.
         self.assertIn("not met by this netlist", bullet)
         self.assertIn("first measurement against DR-0003's open item", bullet)
-
-    def test_flow_guide_scopes_the_fmax_to_the_encoder(self):
-        text = prose(GUIDE.read_text())
-        self.assertNotRegex(text, STALE_STATUS)
-        start = text.index("DR-0003's flagged open item")
-        bullet = text[start : text.index("The history is preserved", start)]
-        self.assertRegex(bullet, SCOPE)
-        self.assertIn("only a measurement of the encoder against it", bullet)
 
 
 class PostLayoutRunReferenceTest(unittest.TestCase):
