@@ -94,7 +94,6 @@ to state which committed evidence covers which silicon.
 | `analog-spec.json` | The committed DR-0013 §3 row-to-measure map (#372, extended by #383): every row id, disposition, and target text — the targets are matched against DR-0013 §3's own Target cells by `sim/tests/test_analog_spec.py`, so map and decision record cannot silently disagree. Since #229 it is also the source of the item-5 envelopes' `spec_row` tags (`sim/run_envelope.py` reads each row's `checks` per bench), and its gaps are restated in the manifest's `spec_rows."5.analog"` |
 | `sim/<bench>/envelopes/<ID>.{body.spice,request.json,json}` | **Tool-produced** item-5 evidence (#229): the whole-grid `klt sim` request, its circuit body, and the report the batch fleet run wrote with `--report-out`. Append-only like `records/`; `sim/run_envelope.py verify` is the offline check. Never hand-edit |
 | `sim/cml-driver-mismatch/yield/<ID>/` | **Tool-produced** item-6 evidence (#229): per process corner the nominal and negative-control `klt sim` Monte Carlo reports, the `klt yield-samples` document derived from both, and the `klt yield` report (`yield_<corner>.json` is what the manifest cites). Never hand-edit |
-| `check_gap_issues.py` | Read-only `closes_with` liveness check (#383), below |
 | `../layout/erc-supply-spec.json`, `../layout/drc_reports/`, `../layout/lvs_reports/`, `../layout/erc_reports/` | The cited envelopes. Each of these citations pins the envelope's own recorded input `content_hash`, and the grader re-hashes the artifact where the envelope names a path it can resolve (`input_verified: true` on the regenerated LVS citations) |
 
 ## The pinned grading build
@@ -199,31 +198,15 @@ invoking process's working directory (the same convention
 klayout-tools `examples/signoff/` documents), and the reports record their
 inputs repo-relative only when invoked that way.
 
-## Gap-closer liveness: `check_gap_issues.py` (analog map, #383)
+## Gap-closer liveness (analog map, #383)
 
 A declared gap in `analog-spec.json` must name the **open** issue that
-would close it. The offline suite (`sim/tests/test_analog_spec.py`)
-checks the key exists and the target text matches DR-0013 §3; whether the
-named closer is *still open* is a live question, so it is a read-only
-command the signoff reviewer runs when consuming the map — never CI, and
-never an automated write to GitHub:
-
-```bash
-python3 signoff/check_gap_issues.py            # queries 2AMLogic/gf180-tmds-tx via gh api
-python3 signoff/check_gap_issues.py --spec signoff/analog-spec.json --repo OWNER/NAME
-```
-
-- Each gap with a positive-integer `closes_with` is looked up once and
-  must be an **open issue**; an explicit `null` is skipped with no request
-  (it records "no open issue would close this row" in the gap text).
-- Closed, missing, malformed and pull-request references are reported
-  with their row and reference.
-- Exit `0` = every non-null closer is open; `1` = problems found; `2` =
-  **the GitHub API could not be queried** (no `gh`, no network, bad
-  credentials) — a distinct, retryable diagnostic, not a verdict on the
-  map. Re-run when the API is reachable.
-- Offline fixture coverage lives in `sim/tests/test_gap_issue_check.py`;
-  no unit test touches the network.
+would close it; `sim/tests/test_analog_spec.py` only checks that the
+`closes_with` key is present, and whether the named closer is *still open*
+is a live question with no committed command for it (the on-demand script
+#383 added was retired by #1005), so the signoff reviewer confirms by
+hand, when consuming the map, that every row with a non-null `closes_with`
+still names an open issue (`gh issue view <N> --json state`).
 
 ## CI: the record cannot rot
 
