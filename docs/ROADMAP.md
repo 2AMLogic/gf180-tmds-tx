@@ -11,11 +11,12 @@ silicon" rungs of the README's maturity ladder. 720p60 is the target and 480p
 the fallback; 480p is the only rate with a clock path today (DR-0017,
 Proposed).
 
-Status as of 2026-12-23, `main` @ `16feb52c`. This file orders the work. The
-graded verdict lives in [`signoff/signoff.json`](../signoff/signoff.json), the
-reasons behind each grade in [`signoff/README.md`](../signoff/README.md), and
-the per-row evidence in
-[`measurements/characterization.md`](../measurements/characterization.md);
+Status as of 2026-12-23, `main` @ `16feb52c`, except the item 6 analog, #846
+and #816 entries, checked 2026-12-25, `main` @ `b8852774`. This file orders
+the work. The graded verdict lives in
+[`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
+grade in [`signoff/README.md`](../signoff/README.md), and the per-row evidence
+in [`measurements/characterization.md`](../measurements/characterization.md);
 this file points at them and does not restate their numbers.
 
 ## Where it stands
@@ -56,8 +57,9 @@ Why the three analog items are still unmet, per `signoff/README.md`:
   each grades `met`, but DR-0013 ratifies no yield target, so under the pinned
   grader they do not cover a ratified row (klayout-tools#5490).
 - **Item 7.** No `klt pex` report with a schematic-versus-extracted
-  comparison exists. #371 committed the `klt pex`-shaped requests in
-  [`sim/pex/`](../sim/pex/README.md) and an extract-only report on the
+  comparison exists. #371 added the `klt pex`-shaped requests in
+  [`sim/pex/`](../sim/pex/README.md), generated when a run is made and not
+  committed (#979), and committed an extract-only report on the
   assembly
   (`layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`:
   `status` `not_checked`, no corners, no delta rows; regenerated on the
@@ -152,7 +154,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    leaving two corners over the bound between fixed ±0.4 V thresholds. #827
    measures the same edges between 10 % and 90 % of their own levels: all 90
    corners pass, the worst (`ss`, 125 °C, 2.97 V, 742.5 Mbps, 2 pF) with
-   0.0026 UI (3.5 ps) to spare. That margin is what #816 now has to weigh.
+   0.0026 UI (3.5 ps) to spare. #816, which weighs that margin, is deferred
+   (see Blocked and waiting).
    #846's extracted leg has since read that point at 0.2034 UI, 0.0034 UI
    over the bound, with the drawn mux in front of the schematic driver.
 3. **Docs churn against the item 10 attestation (#306, PR #368).** Ruled
@@ -239,11 +242,11 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   (#820, #842 closed) and regenerated from the #851 re-signed-off mux. The
   resistor-corner pairs (`res_ff`/`res_ss`) and the `ss`/`sf` pairs are
   recorded on both benches, each on the full temperature/supply/rate
-  matrix; the `tt`/`ff`/`fs` legs remain. The issue is `loom:blocked`: it
-  was parked on 2026-12-23 by a worker that cannot submit to the batch
-  fleet, and it waits to be requeued onto one that can, not on the fleet's
-  launch rate. The capability request it cites, 2AMLogic/2am#9353, has
-  closed. For sizing those legs: on 2026-12-22 a launch took about
+  matrix; the `tt`/`ff`/`fs` legs remain. The issue is `loom:blocked` on the
+  batch admission outage, 2AMLogic/2am#10289 (open): the fleet refused the
+  submits of two attempts on 2026-12-25, and no record came of either. It can
+  resume once a `sim` launch is admitted. For sizing those legs: on 2026-12-22
+  a launch took about
   4.5 minutes and the fleet admitted about six at a time, so with eight
   submits in flight a refused one took 6 to 14 minutes to launch and a
   36-point leg did not fit a session next to three others. Six-point legs,
@@ -254,7 +257,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   resubmits a refused point (`sim/README.md`, "A capacity refusal is
   resubmitted, then stops the leg").
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
-  waits on an operator decision, below. Its baseline is in: between fixed
+  deferred. Option `defer` was recorded on 2026-12-23, auto-selected under
+  `--yolo`; it is not an operator ruling. Revisit when a decision record names
+  a 720p60 clock path, or when #846 finishes the remaining corners. The issue
+  is `loom:blocked`. Its baseline is in: between fixed
   ±0.4 V thresholds the two corners read 0.2276 and 0.2147 UI (#404);
   between 10 % and 90 % of their own levels they read 0.1974 and 0.1913 UI
   (#827). With the device-only extracted mux in front of the schematic
@@ -263,10 +269,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 - #608 (transcript allocation in the harness): deferred by operator ruling,
   2026-12-19.
 - PR #368: waits on operator approval (#306), and conflicts with `main`.
-- Item 6 analog: waits on a ratified yield target for rows 1, 2 and 9. #831
-  drafts one as DR-0021 (Proposed) in PR #856, which is Judge-approved and
-  held for the operator. Merging it adds a Proposed record only; ratifying
-  the target is a separate operator step.
+- Item 6 analog: unmet, waiting on a ratified yield target for rows 1, 2 and
+  9. [DR-0021](../spec/decisions/0021-mismatch-yield-target.md) (#831, PR
+  #856) drafts one and is on `main` with **Status: Proposed**. It awaits
+  ratification, which is a separate operator step.
 - Item 5 analog rows 3, 7 and 11: declared gaps with no issue in this
   repository that closes them (`signoff/signoff.json`, `spec_rows`).
 - Item 5 analog row 10: #859 owns the open leg, an HBM-sized pad in the
@@ -291,7 +297,10 @@ For what is dispatchable right now, read the live queue, not this section.
 ## Open direction questions
 
 1. Should the 742.5 Mbps row-5 edge-rate gap (#816) be closed now, or deferred
-   until a 720p60 clock path is selected? #816 recommends deferring. Measured
+   until a 720p60 clock path is selected? Deferred for now: option `defer`,
+   recorded on 2026-12-23, was auto-selected under `--yolo` and is not an
+   operator ruling. It is to be revisited when a decision record names a 720p60
+   clock path, or when #846 finishes the remaining corners. Measured
    level-relative (#827) the schematic real-mux bench passes row 5 at every
    corner, but by 0.0026 UI at the worst one, before any layout parasitics.
    With the device-only extracted mux (#846; drawn junction geometry, no

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "sha256": "0880ac8b99bd69805ac53d15baa08f6a3de82c01e57c75fe9dee93e44a464465",
+      "size": 37209,
+      "kind": "evidence",
+      "producer": {
+        "tool": "klt",
+        "version": "0.10.12.dev16+g9ff9a5764e1a",
+        "loom.repo": "2AMLogic/gf180-tmds-tx",
+        "commit": "4331703ab31ae54e072e69ce98dcf206d0ddb4a6"
+      },
+      "uri": "artifact:evidence/2AMLogic__gf180-tmds-tx/08/0880ac8b99bd69805ac53d15baa08f6a3de82c01e57c75fe9dee93e44a464465",
+      "name": "sim/final-mux-stdcell-skew/corners/20261225-163119-4331703/ss_125c_2.97v_270mbps.log",
+      "media_type": "text/plain"
+    }
+  ]
+}

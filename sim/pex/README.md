@@ -13,16 +13,21 @@ multi-corner fleet run (issue #371, the same split #312 made for #222):
    below (the leg `klt pex` swaps) and the `--reference-netlist` of the
    committed extract-only report
    (`layout/pex_reports/gf180_tmds_pad_ring_assembly.pex_extract.json`).
-2. **`requests/`** — committed `klt sim` request JSONs (one per bench, or
-   one per rate for a bench whose transient window differs by rate: three
-   in all) plus their SPICE bodies under `requests/bodies/`, all
-   **generated** by `gen_requests.py` from the existing bench definitions —
-   never hand-edited:
+2. **`gen_requests.py`** — **generates** the `klt sim` request JSONs (one per
+   bench, or one per rate for a bench whose transient window differs by rate:
+   three in all) and their SPICE bodies under `bodies/`, from the existing
+   bench definitions. The generated files are not committed (issue #979) and
+   are never hand-edited:
 
    ```sh
-   python3 sim/pex/gen_requests.py          # regenerate requests + bodies
-   python3 sim/pex/gen_requests.py --check  # offline freshness check (npm run lint)
+   python3 sim/pex/gen_requests.py               # write into sim/.work/pex/ (git-ignored)
+   python3 sim/pex/gen_requests.py --outdir DIR  # write into DIR instead
+   python3 sim/pex/gen_requests.py --check       # offline structural check (npm run lint)
    ```
+
+   A run whose report is committed generates into a fresh
+   `sim/pex/runs/<record-id>/` and commits that folder beside the report (see
+   "What #230 runs").
 
 Each request runs its bench's mandated PVT matrix *inside* the request, over
 one body: 5 process corners × 3 temperatures × a zipped (supply, rate)
@@ -205,10 +210,17 @@ coverage. The one tool-behaviour finding of this issue — the Linux-ngspice
 
 ## What #230 runs (step 8 of the issue)
 
+Generate into a new `runs/<record-id>/` folder (`<record-id>` as in
+`sim/README.md`), and commit that folder with the report. Do not run from the
+scratch default: `klt pex` records a request left there as external, with
+`path: null`, instead of by its repo path.
+
 ```sh
+run=sim/pex/runs/<record-id> &&
+python3 sim/pex/gen_requests.py --outdir "$run" &&
 pex_dir=$(mktemp -d) &&
 klt pex layout/gds/gf180_tmds_pad_ring_assembly.gds \
-  sim/pex/requests/cml-driver-eye.json sim/pex/requests/cml-driver-eye-mask_*.json \
+  "$run"/cml-driver-eye.json "$run"/cml-driver-eye-mask_*.json \
   --deck gf180mcu --pdk gf180mcuD --top gf180_tmds_pad_ring_assembly \
   -o "$pex_dir/gf180_tmds_pad_ring_assembly.spice" \
   --pins IBIAS,INN,INP,OUTN,OUTP,VDD,VSS --wait-for-capacity 600

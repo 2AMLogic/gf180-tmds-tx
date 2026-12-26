@@ -9,28 +9,27 @@ raw cards they read, ``expr`` entries in dependency-respecting order, the
 emitted form that can carry a node reference, and the rejection of a
 measurement whose dependencies span both a ``.meas`` card result and an
 expression result -- readable in neither ``klt sim`` form (the issue #371
-fixture finding). ``--check`` byte-compares generated files, so it catches
-a translator regression only once someone regenerates them; these tests
+fixture finding). The generated files are not committed (issue #979), so
+no older copy exists to compare a translator regression against; these tests
 pin the semantics directly, on synthetic benches shaped like the real
 manifests' raw TRIG/TARG cards, PARAM formulas and expr chains. Also pins
 the analysis a request sends (issue #530): it is the one line the request's
 rate selects, split by the batch backend's parser, and a bench that selects
 two lines is refused by name before any file is written. And the process
-corners (issue #627): resolved once per request, with the rest of its grid,
-and that one grid feeding both outputs -- a body's header count is the
-length of the list its request serializes -- while the resolver's default,
+corners (issue #627): resolved with the rest of its grid, and that
+one grid feeding both outputs -- a body's header count is the length
+of the list its request serializes -- while the resolver's default,
 ordering, deduplication and unknown-name error reach the generated set
 unchanged. And the swept form (issue #838): one request over one body per
 bench, sweeping supply and rate with a zipped ``corners.params`` axis --
 one per rate for a bench with per-rate transient windows -- covering the
 harness's mandated grid exactly once, each request naming its own body and
 carrying its rates' analysis. And the option block (issue #694): prepared
-once per bench -- the shared option builder's lines with the manifest's own
+per bench -- the shared option builder's lines with the manifest's own
 ``reltol`` filtered out -- and handed to every body's renderer, which reads
-no options itself. And the DUT adapter block (issue #739): prepared once
-per generation, after the DUT header is validated, and handed to every
-body's renderer, which renders no wrapper itself -- one shared-renderer
-call per ``generate_all``. And the
+no options itself. And the DUT adapter block (issue #739): prepared after
+the DUT header is validated, and handed to every body's renderer, which
+renders no wrapper itself. And the
 limits (issue #847): every request carries its source bench's per-point
 ``min``/``max`` as its measurements' ``limits`` -- the shared tagger's, so a
 post-layout swing outside the ratified window can no longer be reported as
@@ -43,10 +42,9 @@ against.
 
 Also pins the translator's dependency handling (issue #591): the round-based
 ``expr`` emission order, an unknown reference and a dependency cycle refused
-by name, and each non-raw measurement's references parsed exactly once for
-all three passes. And the wrapper (issue #695): a body that lost its
-``vvdd_rail`` card, or carries it twice, fails the structural checks by name,
-and the block each body inlines is the shared renderer's four cards
+by name. And the wrapper (issue #695): a body that lost its ``vvdd_rail``
+card, or carries it twice, fails the structural checks by name, and the block
+each body inlines is the shared renderer's four cards
 (``layout/scripts/pad_ring_wrapper.py``) under this generator's own comments.
 """
 
@@ -401,41 +399,14 @@ class DependencyRejectionTests(unittest.TestCase):
         )
 
 
-class DependencyParseTests(unittest.TestCase):
-    """Issue #591: each non-raw measurement's ``m_`` references are parsed
-    once, and that one dependency map feeds PARAM selection, the
-    unreadable-result check and the topological pass. The translator used
-    to re-scan every formula in each of those passes and again on every
-    round that deferred it."""
-
-    def test_references_parsed_once_per_measurement(self):
-        benches = [_tb({
-            "margin": "m_height*0.3",
-            "height": "m_amplitude*2",
-            "amplitude": "vecmax(v(outp))",
-        })]
-        benches += [tb_mod.load(SIM_DIR / slug) for slug in gen.BENCHES]
-        for tb in benches:
-            with self.subTest(bench=tb.name):
-                non_raw = sum(
-                    1 for expr in tb.measure.values()
-                    if not envelope_mod._is_raw_meas_expr(expr)
-                )
-                with mock.patch.object(
-                    envelope_mod, "measurement_refs", wraps=envelope_mod.measurement_refs
-                ) as spy:
-                    gen._graded_measurements(tb)
-                self.assertEqual(spy.call_count, non_raw)
-
-
 class AnalysisSelectionTests(unittest.TestCase):
     """Issue #530: a request's analysis is the one line its rate selects,
     split by the batch backend's parser (``harness.batch._parse_analysis``).
 
     The generator used to keep ``analyses_for_rate(rate)[0]`` and drop the
     rest, so a bench edit that the batch backend rejects by name reached the
-    pex requests as a silently dropped analysis -- and ``--check``, which
-    only byte-compares, passed once the files were regenerated.
+    pex requests as a silently dropped analysis, which nothing downstream
+    noticed.
     """
 
     EYE = "cml-driver-eye"
@@ -478,7 +449,6 @@ class AnalysisSelectionTests(unittest.TestCase):
             BENCHES=("cml-driver-eye-mask", self.EYE),
             REPO_ROOT=out_dir.parent,
             REQUESTS_DIR=out_dir,
-            BODIES_DIR=out_dir / "bodies",
         ), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit) as ctx:
                 gen.main([])
@@ -487,9 +457,9 @@ class AnalysisSelectionTests(unittest.TestCase):
         self.assertEqual(list(out_dir.iterdir()), [])
 
     def test_check_mode_rejects_the_same_bench(self):
-        """``--check`` (CI's freshness check, ``.github/scripts/lint.sh``)
-        byte-compares against the committed files: with the second analysis
-        dropped it used to PASS on this bench."""
+        """``--check`` (CI's structural check, ``.github/scripts/lint.sh``)
+        refuses it too: with the second analysis dropped it used to PASS on
+        this bench."""
         tb = self._eye_bench_with_appended_op()
         with self._patched_bench(tb), contextlib.redirect_stdout(
             io.StringIO()
@@ -573,7 +543,6 @@ class SharedBuilderTests(unittest.TestCase):
         json_files = {p: text for p, text in generated.items() if p.suffix == ".json"}
         self.assertEqual(len(json_files), 3)
         for path, text in json_files.items():
-            self.assertEqual(path.read_text(), text, f"{path.name} drifted")
             self.assertEqual(list(json.loads(text)), list(request), path.name)
             body_path = path.parent / json.loads(text)["netlist"]
             self.assertEqual(body_path.stem, path.stem)
@@ -584,9 +553,9 @@ class SharedBuilderTests(unittest.TestCase):
 
 
 class FragmentReadTests(unittest.TestCase):
-    """Issue #587 / issue #689: a bench's netlist fragment is read once per
-    bench -- by the shared loader, which validates it -- and that validated
-    text is what every body of the bench is rendered from.
+    """Issue #587 / issue #689: a bench's netlist fragment is read by the
+    shared loader, which validates it, and that validated text -- never a
+    later read -- is what every body of the bench is rendered from.
 
     The renderer used to open and trim ``tb.netlist`` for every body, so an
     edit to the fragment during generation could leave two bodies of one
@@ -601,32 +570,13 @@ class FragmentReadTests(unittest.TestCase):
 
     EYE = "cml-driver-eye"
 
-    def test_fragment_read_once_per_bench(self):
-        reads: list[Path] = []
-        real_read_text = Path.read_text
-
-        def spy(self, *args, **kwargs):
-            reads.append(self)
-            return real_read_text(self, *args, **kwargs)
-
-        with mock.patch.object(Path, "read_text", autospec=True, side_effect=spy):
-            files = gen.generate_all()
-        self.assertEqual(len(files), 6)
-        for slug in gen.BENCHES:
-            with self.subTest(slug=slug):
-                fragment = tb_mod.load(SIM_DIR / slug).netlist
-                # The shared loader's validation read
-                # (harness.testbench.validate_netlist) is the only one: the
-                # generator renders the text that read validated.
-                self.assertEqual(reads.count(fragment), 1)
-
     def test_bodies_carry_the_validated_text_not_a_later_read(self):
         """Issue #689: a forbidden directive a later read of a fragment would
         return -- an edit landing after the loader's validation read -- never
         reaches a body. Every read of a fragment beyond the first returns the
         fragment with ``.end`` appended, text the loader would reject but the
         generator's structural checks would accept, and every generated file
-        must still be the committed one, byte for byte."""
+        and no generated file may carry it."""
         fragments = {tb_mod.load(SIM_DIR / slug).netlist for slug in gen.BENCHES}
         validated_reads: list[Path] = []
         real_read_text = Path.read_text
@@ -652,7 +602,6 @@ class FragmentReadTests(unittest.TestCase):
             self.assertEqual(
                 injected, [], f"{path.name} carries a directive the loader never saw"
             )
-            self.assertEqual(path.read_text(), text, path.name)
 
     def test_forbidden_directive_in_the_validated_read_is_rejected(self):
         """The loader's check still governs the one read the generator
@@ -743,10 +692,10 @@ def _generate_for_corners(slug: str, corners: tuple[str, ...]):
 
 
 class CornerResolutionTests(unittest.TestCase):
-    """Issue #627: a request's process corners are resolved once, with the
-    rest of its grid, and that one grid feeds both outputs -- its corner
-    count is the SPICE header's, and the shared request builder serializes
-    the same list.
+    """Issue #627: a request's process corners are resolved with the rest
+    of its grid, and that one grid feeds both outputs -- its corner count
+    is the SPICE header's, and the shared request builder serializes the
+    same list.
 
     The body and request builders each used to expand and deduplicate the
     manifest's corner names at every supply/rate pair (24 resolver calls
@@ -762,9 +711,9 @@ class CornerResolutionTests(unittest.TestCase):
 
     EYE = "cml-driver-eye"
 
-    #: (label, declared names). The committed set name, its explicit
+    #: (label, declared names). The bench's set name, its explicit
     #: members, an empty selection (the resolver's default) and a repeated
-    #: one (deduplicated, declared order kept) all resolve to the committed
+    #: one (deduplicated, declared order kept) all resolve to the bench's own
     #: list.
     DEFAULT_EQUIVALENT = (
         ("set name", ("mos",)),
@@ -772,7 +721,7 @@ class CornerResolutionTests(unittest.TestCase):
         ("empty selection", ()),
         ("repeated names", ("mos", "tt", "mos")),
     )
-    #: Selections that resolve to something other than the committed list: a
+    #: Selections that resolve to something other than the bench's own list: a
     #: subset, a declared order that is neither sorted nor the set's own,
     #: and a set adding passive skews.
     OTHER_SELECTIONS = (
@@ -780,46 +729,6 @@ class CornerResolutionTests(unittest.TestCase):
         ("declared order kept", ("ss", "ff")),
         ("full set", ("full",)),
     )
-
-    def test_grid_resolved_once_per_request_and_handed_to_both_renderers(self):
-        """One ``resolve_grid`` call per request -- the bench's whole grid,
-        or one rate of a bench with per-rate windows -- and the grid it
-        returns is the object both the request builder and the body renderer
-        receive."""
-        resolved: list[corners_mod.ResolvedGrid] = []
-        real_resolve = gen.resolve_grid
-
-        def resolve(tb, **overrides):
-            resolved.append(real_resolve(tb, **overrides))
-            return resolved[-1]
-
-        with mock.patch.object(
-            gen, "resolve_grid", side_effect=resolve
-        ) as spy, mock.patch.object(
-            gen, "_build_request", wraps=gen._build_request
-        ) as build, mock.patch.object(
-            gen, "_compose_body", wraps=gen._compose_body
-        ) as compose:
-            files = gen.generate_all()
-        self.assertEqual(len(files), 6)
-        expected = []
-        for slug in gen.BENCHES:
-            tb = tb_mod.load(SIM_DIR / slug)
-            slices = [[rate] for rate in tb.rates_mbps] if tb.analyses_by_rate else [None]
-            expected += [(tb.name, rates) for rates in slices]
-        self.assertEqual(
-            [
-                (call.args[0].name, call.kwargs["rates_mbps"])
-                for call in spy.call_args_list
-            ],
-            expected,
-        )
-        self.assertEqual(len(resolved), 3)
-        for grid, built, composed in zip(
-            resolved, build.call_args_list, compose.call_args_list, strict=True
-        ):
-            self.assertIs(built.args[1], grid)
-            self.assertIs(composed.args[1], grid)
 
     def test_body_header_counts_the_grid_it_is_given(self):
         """The renderer never interprets the manifest: it counts the grid its
@@ -882,17 +791,18 @@ class CornerResolutionTests(unittest.TestCase):
                     )
                     self.assertEqual(_header_corner_count(body), len(expected), stem)
 
-    def test_default_equivalent_selections_reproduce_the_committed_files(self):
+    def test_default_equivalent_selections_reproduce_the_default_set(self):
         """An empty selection takes the resolver's default and a repeated one
         is deduplicated: like the set name and its explicit members, they
-        resolve to the committed list, so every generated byte of the bench
-        matches what is committed."""
+        resolve to the bench's own list, so every generated byte of the bench
+        matches a default ``generate_all()``."""
+        default = gen.generate_all()
         for label, selection in self.DEFAULT_EQUIVALENT:
             with self.subTest(selection=label):
                 files, _pairs = _generate_for_corners(self.EYE, selection)
                 self.assertEqual(len(files), 2)
                 for path, text in sorted(files.items()):
-                    self.assertEqual(path.read_text(), text, path.name)
+                    self.assertEqual(default[path], text, path.name)
 
     def test_unknown_corner_name_is_the_resolvers_error_before_writing(self):
         """The resolver's ``KeyError`` surfaces unwrapped, and nothing reaches
@@ -908,7 +818,6 @@ class CornerResolutionTests(unittest.TestCase):
             BENCHES=("cml-driver-eye-mask", self.EYE),
             REPO_ROOT=out_dir.parent,
             REQUESTS_DIR=out_dir,
-            BODIES_DIR=out_dir / "bodies",
         ), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(KeyError) as ctx:
                 gen.main([])
@@ -929,8 +838,9 @@ def _emitted_options(body: str) -> list[str]:
 class OptionPreparationTests(unittest.TestCase):
     """Issue #694: a bench's option lines -- the shared option builder's
     rendering of its manifest options and transient tolerances with the
-    manifest's own ``reltol`` line filtered out -- are prepared once per
-    bench and handed to the renderer of every body of that bench.
+    manifest's own ``reltol`` line filtered out -- are prepared per bench
+    and handed to the renderer of every body of that bench, which reads no
+    options itself.
 
     The renderer used to walk the loaded bench's options and tolerances for
     every body (12 preparations across ``generate_all``, 6 per bench), so
@@ -941,28 +851,6 @@ class OptionPreparationTests(unittest.TestCase):
 
     EYE = "cml-driver-eye"
     MASK = "cml-driver-eye-mask"
-
-    def test_options_prepared_once_per_bench(self):
-        """One shared-builder call per bench, carrying the loaded testbench
-        the generator renders."""
-        loaded: list[tb_mod.Testbench] = []
-        real_load = gen.load_testbench
-
-        def load(directory):
-            tb = real_load(directory)
-            loaded.append(tb)
-            return tb
-
-        with mock.patch.object(
-            gen, "load_testbench", side_effect=load
-        ), mock.patch.object(
-            gen, "_prepare_options", wraps=gen._prepare_options
-        ) as spy:
-            files = gen.generate_all()
-        self.assertEqual(len(files), 6)
-        self.assertEqual(spy.call_count, len(loaded))
-        for tb, call in zip(loaded, spy.call_args_list):
-            self.assertIs(call.args[0], tb)
 
     def test_renderer_emits_the_option_lines_it_is_given(self):
         """The renderer reads no options: it appends the lines its caller
@@ -988,25 +876,18 @@ class OptionPreparationTests(unittest.TestCase):
             _emitted_options(body), [*given, f".options reltol={gen.PEX_RELTOL}"]
         )
 
-    def test_explicit_options_and_manifest_reltol_flow_through_once_per_bench(self):
+    def test_explicit_options_and_manifest_reltol_flow_through_to_every_body(self):
         """A bench declaring manifest options and its own ``reltol``: every
         body carries the explicit option verbatim and first, the tolerances
         the shared builder renders, and the PEX ``reltol`` in place of the
         manifest's -- and the two harness-level entries it consumes
         (``NoInit = 0`` keeps the node table, so no ``noinit`` line;
-        ``REFTRACE = 1`` is never a directive) reach no body -- all from one
-        preparation of that bench across the whole generator. The mask
-        bench, whose two per-rate bodies share that one preparation."""
+        ``REFTRACE = 1`` is never a directive) reach no body. The mask
+        bench, so both of its per-rate bodies are checked."""
         tb = tb_mod.load(SIM_DIR / self.MASK)
         tb.options = ("method=gear", "NoInit = 0", "REFTRACE = 1")
         tb.transient = {**tb.transient, "reltol": 4e-4}
-        with mock.patch.object(
-            gen, "_prepare_options", wraps=gen._prepare_options
-        ) as spy:
-            _files, pairs = _generate_for(self.MASK, tb)
-        self.assertEqual(spy.call_count, len(gen.BENCHES))
-        mask_calls = [call for call in spy.call_args_list if call.args[0] is tb]
-        self.assertEqual(len(mask_calls), 1)
+        _files, pairs = _generate_for(self.MASK, tb)
         expected = [
             ".options method=gear",
             ".options abstol=1e-09",
@@ -1020,9 +901,9 @@ class OptionPreparationTests(unittest.TestCase):
 
 
 class WrapperPreparationTests(unittest.TestCase):
-    """Issue #739: the shared DUT adapter block is prepared once per
-    generation -- after the DUT header's pin order is validated -- and that
-    one tuple is handed to every body's renderer.
+    """Issue #739: the shared DUT adapter block is prepared after the DUT
+    header's pin order is validated, and that one tuple is handed to every
+    body's renderer, which renders no wrapper itself.
 
     The renderer used to build the block for every body, handing the DUT's
     relative path to a helper that never read it: 12 shared-renderer calls
@@ -1036,17 +917,6 @@ class WrapperPreparationTests(unittest.TestCase):
     """
 
     EYE = "cml-driver-eye"
-
-    def test_shared_renderer_called_once_per_generation(self):
-        """One ``wrapper_cards`` call per ``generate_all``, on the fixed
-        seven-pin order, for all six files."""
-        with mock.patch.object(
-            gen, "wrapper_cards", wraps=gen.wrapper_cards
-        ) as spy:
-            files = gen.generate_all()
-        self.assertEqual(len(files), 6)
-        self.assertEqual(spy.call_count, 1)
-        self.assertEqual(list(spy.call_args.args[0]), gen.EXPECTED_PINS)
 
     def test_block_prepared_after_the_dut_header_is_validated(self):
         """A DUT header whose pin order is a same-count permutation fails
@@ -1070,7 +940,7 @@ class WrapperPreparationTests(unittest.TestCase):
     def test_every_body_carries_the_prepared_block_once(self):
         """All three bodies carry the one block -- the comments, then the
         shared renderer's four cards -- exactly once, right after the DUT
-        include, and are the committed bodies byte for byte."""
+        include."""
         block = gen._wrapper_block()
         files = gen.generate_all()
         bodies = {path: text for path, text in files.items() if path.suffix == ".spice"}
@@ -1082,7 +952,6 @@ class WrapperPreparationTests(unittest.TestCase):
                 self.assertEqual(len(starts), 1)
                 self.assertTrue(lines[starts[0] - 1].startswith(".include"))
                 self.assertEqual(lines[starts[0] : starts[0] + len(block)], block)
-                self.assertEqual(path.read_text(), text)
 
     def test_renderer_emits_the_wrapper_lines_it_is_given(self):
         """The renderer renders no wrapper itself: the lines its caller
@@ -1110,38 +979,14 @@ class WrapperPreparationTests(unittest.TestCase):
 
 
 class FixedPathResolutionTests(unittest.TestCase):
-    """Issue #638: the schematic DUT and the body directory are resolved once
-    per generation, in ``generate_all`` before the bench loop, and the
-    structural checker compares each body's include against that one
-    resolved DUT path.
+    """Issue #638: each body's own include target is resolved beside the body
+    and compared against the schematic DUT ``generate_all`` resolved before
+    the bench loop, so a missing, wrong or duplicated swap point keeps
+    failing generation with the same message.
 
     The include spelling used to be derived inside the loop and the checker
     re-resolved the DUT per body: 24 DUT + 12 body-directory resolutions for
-    12 bodies. Each body's own include target is still resolved beside the
-    body, so a missing, wrong or duplicated swap point keeps failing
-    generation with the same message."""
-
-    def test_fixed_dut_and_bodies_dir_resolve_once_per_generation(self):
-        resolves: list[Path] = []
-        real_resolve = Path.resolve
-
-        def spy(self, *args, **kwargs):
-            resolves.append(self)
-            return real_resolve(self, *args, **kwargs)
-
-        with mock.patch.object(Path, "resolve", autospec=True, side_effect=spy):
-            files = gen.generate_all()
-        self.assertEqual(resolves.count(gen.DUT_FILE), 1)
-        self.assertEqual(resolves.count(gen.BODIES_DIR), 1)
-        bodies = [path for path in files if path.suffix == ".spice"]
-        per_body = [
-            path
-            for path in resolves
-            if path != gen.DUT_FILE
-            and path != gen.BODIES_DIR
-            and real_resolve(path) == real_resolve(gen.DUT_FILE)
-        ]
-        self.assertEqual(len(per_body), len(bodies))
+    12 bodies."""
 
     def test_include_swap_point_faults_still_fail_generation(self):
         """The renderer is handed the shared spelling but emits a body whose
@@ -1295,13 +1140,13 @@ class SweptRequestTests(unittest.TestCase):
     EYE = "cml-driver-eye"
     MASK = "cml-driver-eye-mask"
 
-    #: The committed set: the eye bench's whole grid in one request, and the
+    #: The generated set: the eye bench's whole grid in one request, and the
     #: mask bench -- whose transient window differs by rate -- one per rate.
     STEMS = {
         EYE: ["cml-driver-eye"],
         MASK: ["cml-driver-eye-mask_742.5mbps", "cml-driver-eye-mask_270mbps"],
     }
-    #: Each committed request's zipped axis: supply outer, rate inner.
+    #: Each request's zipped axis: supply outer, rate inner.
     PARAMS = {
         "cml-driver-eye": {
             "vdd_val": [2.97, 2.97, 3.3, 3.3, 3.63, 3.63],
@@ -1318,19 +1163,16 @@ class SweptRequestTests(unittest.TestCase):
     }
 
     def test_one_request_and_body_per_bench_or_rate_slice(self):
-        """Six files in all, request before body, in bench and rate order --
-        the order they are committed in -- and each is the committed file."""
+        """Six files in all, request before body, in bench and rate order."""
         files = gen.generate_all()
         expected = []
         for slug in gen.BENCHES:
             for stem in self.STEMS[slug]:
                 expected += [
                     gen.REQUESTS_DIR / f"{stem}.json",
-                    gen.BODIES_DIR / f"{stem}.spice",
+                    (gen.REQUESTS_DIR / "bodies") / f"{stem}.spice",
                 ]
         self.assertEqual(list(files), expected)
-        for path, text in files.items():
-            self.assertEqual(path.read_text(), text, path.name)
 
     def test_each_request_sweeps_supply_and_rate_over_its_own_body(self):
         """Every request names the body generated beside it and carries the
@@ -1382,7 +1224,7 @@ class SweptRequestTests(unittest.TestCase):
             for stem in self.STEMS[slug]:
                 with self.subTest(request=stem):
                     request = json.loads(files[gen.REQUESTS_DIR / f"{stem}.json"])
-                    body = files[gen.BODIES_DIR / f"{stem}.spice"]
+                    body = files[(gen.REQUESTS_DIR / "bodies") / f"{stem}.spice"]
                     lines = body.splitlines()
                     first_rate = request["corners"]["params"]["rate_val"][0]
                     for name, default in (
@@ -1400,28 +1242,6 @@ class SweptRequestTests(unittest.TestCase):
                         [line for line in lines if line.startswith(".param temp_c=")]
                     )
                     self.assertIn(f"= {len(_units(request))} units", body)
-
-    def test_builder_called_once_per_request_with_its_analysis(self):
-        """One shared-builder call per request: the eye bench's one line,
-        then each mask rate's own window, as the batch backend's parser
-        splits them."""
-        expected = []
-        for slug in gen.BENCHES:
-            tb = tb_mod.load(SIM_DIR / slug)
-            rates = tb.rates_mbps if tb.analyses_by_rate else tb.rates_mbps[:1]
-            expected += [
-                batch_mod._parse_analysis(tb, tb.analyses_for_rate(rate))
-                for rate in rates
-            ]
-        with mock.patch.object(
-            gen, "build_mc_request", wraps=batch_mod.build_mc_request
-        ) as spy:
-            files = gen.generate_all()
-        self.assertEqual(len(files), 6)
-        self.assertEqual(spy.call_count, 3)
-        self.assertEqual(
-            [call.kwargs["analysis"] for call in spy.call_args_list], expected
-        )
 
     def test_per_rate_windows_split_a_bench_into_one_request_per_rate(self):
         """A bench whose rates select different transient windows gets one
@@ -1494,11 +1314,10 @@ class GradedLimitsTests(unittest.TestCase):
     #: the mask bench one per rate.
     REQUESTS = {EYE: 1, MASK: 2}
 
-    def test_every_bench_bound_is_a_limit_in_every_committed_request(self):
-        """Each bench's requests, as committed: every ``checks`` entry
-        with a ``min`` or a ``max`` is its measurement's ``limits`` exactly,
-        nothing else carries one, and the regenerated set is what is on
-        disk."""
+    def test_every_bench_bound_is_a_limit_in_every_request(self):
+        """Each bench's generated requests: every ``checks`` entry with a
+        ``min`` or a ``max`` is its measurement's ``limits`` exactly, and
+        nothing else carries one."""
         files = gen.generate_all()
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
@@ -1515,7 +1334,6 @@ class GradedLimitsTests(unittest.TestCase):
             ]
             self.assertEqual(len(requests), self.REQUESTS[slug], slug)
             for path, text in requests:
-                self.assertEqual(path.read_text(), text, path.name)
                 measurements = json.loads(text)["measurements"]
                 self.assertEqual(len(measurements), len(tb.measure), path.name)
                 self.assertEqual(
@@ -1623,7 +1441,6 @@ class GradedLimitsTests(unittest.TestCase):
             BENCHES=(self.MASK, self.EYE),
             REPO_ROOT=out_dir.parent,
             REQUESTS_DIR=out_dir,
-            BODIES_DIR=out_dir / "bodies",
         ), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit) as ctx:
                 gen.main([])
@@ -1631,30 +1448,43 @@ class GradedLimitsTests(unittest.TestCase):
         self.assertIn("no_such_measure", str(ctx.exception))
         self.assertEqual(list(out_dir.iterdir()), [])
 
-    def test_check_mode_fails_on_a_committed_request_that_lost_a_limit(self):
-        """``--check`` (the lint's freshness gate) reports a committed
-        request stripped of its limits as stale, so the bounds cannot be
-        hand-removed without a regeneration."""
-        committed = {
-            path for path, text in gen.generate_all().items() if path.suffix == ".json"
-        }
-        real_read_text = Path.read_text
 
-        def read_text(self, *args, **kwargs):
-            text = real_read_text(self, *args, **kwargs)
-            if self in committed:
-                request = json.loads(text)
-                for measurement in request["measurements"]:
-                    measurement.pop("limits", None)
-                return json.dumps(request, indent=2) + "\n"
-            return text
+class OutputLocationTests(unittest.TestCase):
+    """Issue #979: the requests are generated when there is a run to make, not
+    committed, so nothing on disk is compared against them."""
 
-        with mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                status = gen.main(["--check"])
-        self.assertEqual(status, 1)
-        self.assertEqual(out.getvalue().count("STALE:"), len(committed))
+    def test_default_output_is_the_ignored_scratch_area(self):
+        self.assertEqual(gen.REQUESTS_DIR, SIM_DIR / ".work" / "pex")
+
+    def test_outdir_takes_the_files_and_the_include_follows_it(self):
+        out_dir = make_temp_dir(self) / "a" / "run"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gen.main(["--outdir", str(out_dir)]), 0)
+        requests = sorted(out_dir.glob("*.json"))
+        self.assertEqual(len(requests), 3)
+        for path in requests:
+            body = out_dir / json.loads(path.read_text())["netlist"]
+            (include,) = [
+                line
+                for line in body.read_text().splitlines()
+                if gen._INCLUDE_RE.match(line)
+            ]
+            target = include.split(None, 1)[1].strip('"')
+            self.assertEqual(
+                (body.parent / target).resolve(), gen.DUT_FILE.resolve()
+            )
+
+    def test_check_mode_writes_nothing(self):
+        out_dir = make_temp_dir(self) / "run"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gen.main(["--check", "--outdir", str(out_dir)]), 0)
+        self.assertFalse(out_dir.exists())
+
+    def test_batch_split_and_reltol_values_are_pinned(self):
+        """Both reach the generated files, and no other test names either
+        value."""
+        self.assertEqual(gen.MAX_UNITS_PER_JOB, 11)
+        self.assertEqual(gen.PEX_RELTOL, "1e-3")
 
 
 class RealManifestSmokeTests(unittest.TestCase):

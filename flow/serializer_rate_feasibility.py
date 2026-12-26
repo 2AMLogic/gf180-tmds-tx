@@ -33,9 +33,9 @@ rate on this library").
 
 A PASS here is **necessary, not sufficient** -- it says the floor does not
 already rule the rate out, not that a real synthesized netlist has been
-measured against it (no synthesis/P&R/STA run of `rtl/tmds_serializer.v`
-exists yet at either rate; DR-0014's "Consequences" discloses this
-explicitly). A FAIL here **is** sufficient -- no combinational network,
+measured against it. The netlist measurement is separate and pre-layout
+(`flow/sta_tmds_serializer.py`, records under `flow/tmds_serializer/records/`);
+no P&R or post-route STA of `rtl/tmds_serializer.v` exists at either rate. A FAIL here **is** sufficient -- no combinational network,
 however small, can beat two flip-flops' own clock-to-Q and setup arcs.
 
 DR-0022 adds a second, shorter path to check. The serializer registers

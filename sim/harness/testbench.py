@@ -68,6 +68,12 @@ expression measurements ahead of the manifest's own ``measure`` entries
 (``harness/transitions.py`` documents the block and every name it expands
 to), so every backend, record and envelope sees plain ``measure`` entries.
 
+## Pad crossings (issue #998)
+
+A manifest may declare a ``crossings`` block: crossing count, edge
+displacement and shortest pulse of one or more signals, expanded like
+``transitions`` into expression measurements (``harness/crossings.py``).
+
 ## Per-rate transient windows (issue #405)
 
 A transient bench whose operating points need different ``.tran`` windows
@@ -106,6 +112,7 @@ from .corners import (
     DEFAULT_SUPPLY_TOLERANCE,
     DEFAULT_TEMPERATURES_C,
 )
+from .crossings import expand as expand_crossings
 from .transitions import expand as expand_transitions
 
 MANIFEST_NAME = "tb.json"
@@ -532,6 +539,17 @@ def load(
                 "that the 'transitions' block expands to"
             )
     measure.update(declared)
+    # A 'crossings' block (harness/crossings.py) reads only node vectors and
+    # its own entries, so it follows the manifest's measurements.
+    if "crossings" in manifest:
+        crossings = expand_crossings(manifest["crossings"], str(manifest_path))
+        clash = sorted(set(crossings) & set(measure))
+        if clash:
+            raise ValueError(
+                f"{manifest_path}: measurement(s) {clash} are also expanded by "
+                "the 'crossings' block"
+            )
+        measure.update(crossings)
     for key in measure:
         if not key.replace("_", "").isalnum():
             raise ValueError(

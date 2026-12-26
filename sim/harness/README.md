@@ -342,7 +342,7 @@ the node table, the third keeps the solver progress trace:
 |---|---|
 | `"noinit=0"` | **Keep** the node table. Consumed by the harness, never emitted — ngspice treats `noinit` as a presence-only flag, so `.options noinit=0` suppresses the table exactly as `.options noinit` does (verified on ngspice-47); the only way to keep it is for no `noinit` to reach the deck. Whitespace- and case-insensitive. |
 | anything else naming `noinit` | The testbench is wording the directive itself: its entry is emitted verbatim and the harness does not add a second one. |
-| `"reftrace=1"` | **Keep** ngspice's ` Reference value :` transient solver progress trace (issue #317). Consumed by the harness, never emitted — there is no ngspice directive for it, so `runner.run_point` (local backend) and `report.write_device_corner_log` drop these lines from the log at write time (`runner.filter_progress_trace`, the one shared filter) unless this entry is present. Everything else in the log survives byte for byte. Whitespace- and case-insensitive. |
+| `"reftrace=1"` | **Keep** ngspice's ` Reference value :` transient solver progress trace (issue #317). Consumed by the harness, never emitted — there is no ngspice directive for it, so `runner.run_point` (local backend) drops these lines from the log at write time (`runner.filter_progress_trace`) unless this entry is present. Everything else in the log survives byte for byte. Whitespace- and case-insensitive. |
 
 Local and batch grids prepare the option lines and the trace setting once
 per testbench run. Standalone decks and batch bodies use the same option
@@ -529,6 +529,14 @@ an amplitude-scaled copy of a waveform reports the same times.
 `min_spread_pct` is a harness-integrity check: if `.temp` or a `.lib` section
 silently failed to apply, a strongly PVT-sensitive measurement would come back
 flat, and this catches that instead of reporting a suspiciously perfect result.
+
+### Pad crossings: the `crossings` block
+
+`crossings` (issue #998) counts a signal's threshold crossings inside a gate
+window and reports the peak-to-peak edge displacement from the bit grid and
+the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
+ordinary `measure` expressions. `harness/crossings.py` documents the block
+and every name it expands to.
 
 ## What a run writes
 

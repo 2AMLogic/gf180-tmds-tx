@@ -11,18 +11,16 @@ that file had only structural DRC/LVS signoff (`measurements/
 characterization.md` item 2); no electrical/PVT simulation of the assembled
 block existed.
 
-Unlike `gen_cml_driver_core_dut.py` (the bare `cml_driver_core` extraction,
-which required rebinding the klt extraction-deck's `nfet` class to
-`nfet_03v3` by hand), this extraction is **already bound to real PDK
-subcircuits**: every MOSFET is an `X`-card naming `nfet_03v3` directly, every
-ESD clamp diode is a `D`-card naming `diode_nd2ps_06v0` directly, and the
-deck-synthesized substrate net `vsubs` is not exposed as a pin at all -- it
-is DC-tied internally (`Rvsubs_dctie vsubs 0 1e+12`), because the assembly
-draws a real substrate tap wired into the DVSS ring strap (`layout/scripts/
-gen_pad_ring_assembly.py`'s own docstring, "A substrate tap on a real net").
-So of the three translations `gen_cml_driver_core_dut.py` documents (model
-binding, body-net tie, cell-boundary adaptation), only a narrow parameter-
-name variant of the first, plus the third, apply here:
+This extraction is **already bound to real PDK subcircuits**: every MOSFET
+is an `X`-card naming `nfet_03v3` directly, every ESD clamp diode is a `D`-card
+naming `diode_nd2ps_06v0` directly, and the deck-synthesized substrate net
+`vsubs` is not exposed as a pin at all -- it is DC-tied internally
+(`Rvsubs_dctie vsubs 0 1e+12`), because the assembly draws a real substrate tap
+wired into the DVSS ring strap (`layout/scripts/gen_pad_ring_assembly.py`'s own
+docstring, "A substrate tap on a real net"). So of the three translations an
+extracted netlist can need (1. model binding, 2. body-net tie, 3. cell-boundary
+adaptation), only a narrow parameter-name variant of the first, plus the third,
+apply here:
 
 1'. **Diode parameter naming.** klt's extraction deck writes each clamp
     diode's junction geometry as `D<name> <a> <c> diode_nd2ps_06v0 A=<area>
@@ -120,10 +118,9 @@ DEFAULT_INPUT = REPO_ROOT / "layout" / "gds" / "gf180_tmds_pad_ring_assembly.spi
 DEFAULT_OUTPUT = REPO_ROOT / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_dut.spice"
 
 #: Device classes this extraction is allowed to carry -- already bound to
-#: real gf180mcu PDK subcircuits, unlike gen_cml_driver_core_dut.py's input
-#: (which still names the klt extraction-deck's bare 'nfet' class). Anything
-#: else is an error: silently passing an unrecognized class through would
-#: produce a deck that either fails to parse or simulates the wrong device.
+#: real gf180mcu PDK subcircuits rather than the klt extraction-deck's bare
+#: 'nfet' class. Anything else is an error: silently passing an unrecognized
+#: class through would produce a deck that either fails to parse or simulates the wrong device.
 KNOWN_X_MODELS = ("nfet_03v3", "diode_nd2ps_06v0", "diode_pd2nw_06v0")
 
 #: ESD clamp diode models the D-cards may name: the VSS-side n+/p-sub leg and

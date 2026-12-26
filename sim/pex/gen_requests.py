@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the ``klt pex`` testbench requests under ``sim/pex/requests/``.
+"""Generate the ``klt pex`` testbench requests for the pad-ring assembly.
 
 ``klt pex <layout> <testbench>...`` re-runs ``klt sim`` request JSON files
 unmodified on a schematic leg and an extracted leg, swapping only each
@@ -9,15 +9,21 @@ body's single DUT ``.include`` for the freshly extracted netlist (issue
 generator derives those requests from the *existing* eye-bench definitions
 -- ``sim/harness``'s parameter/option helpers and the two benches' manifests
 and netlist fragments -- rather than hand-copying them, so a bench edit
-flows into the pex requests with one regen:
+flows into the next generation. The generated files are not committed (issue
+#979): they are written when there is a run to make, by default into the
+git-ignored ``sim/.work/pex/``:
 
-    python3 sim/pex/gen_requests.py            # (re)write requests + bodies
-    python3 sim/pex/gen_requests.py --check    # offline freshness check
+    python3 sim/pex/gen_requests.py                 # write requests + bodies
+    python3 sim/pex/gen_requests.py --outdir DIR    # ... under DIR instead
+    python3 sim/pex/gen_requests.py --check         # offline structural check
+
+A run whose report is to be committed generates into a fresh
+``sim/pex/runs/<record-id>/`` and commits that folder beside the report:
+``klt pex`` records a request left in scratch as external, with no repo path.
 
 ``--check`` needs no PDK and no network (run by ``npm run lint`` via
-``.github/scripts/lint.sh``, beside the assembly-DUT freshness check): it
-regenerates everything in memory, diffs it byte-for-byte against what is
-committed, and re-asserts the structural contracts ``klt pex`` holds.
+``.github/scripts/lint.sh``): it generates everything in memory, asserts the
+structural contracts ``klt pex`` holds, and writes nothing.
 
 ## What it emits, per source bench (sim/cml-driver-eye, sim/cml-driver-eye-mask)
 
@@ -38,8 +44,8 @@ A request carries one analysis, so a bench that declares per-rate transient
 windows (``analyses_by_rate`` -- the mask bench) gets one request and body
 per rate instead, each sweeping the three supplies at its own rate: the rule
 the item 5 envelopes follow. Today that is three requests and three bodies
-for 180 units (90 + 45 + 45), committed under ``requests/`` and
-``requests/bodies/``. (Until issue #838 the generator wrote one request and
+for 180 units (90 + 45 + 45), written to the output folder and its
+``bodies/`` subfolder. (Until issue #838 the generator wrote one request and
 one body per (supply, rate) point -- 12 of each -- on the mistaken ground
 that an ``alterparam`` could not re-time the stimuli.)
 
@@ -128,8 +134,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 from pad_ring_wrapper import wrapper_cards  # noqa: E402
 
 PEX_DIR = SIM_DIR / "pex"
-REQUESTS_DIR = PEX_DIR / "requests"
-BODIES_DIR = REQUESTS_DIR / "bodies"
+#: Default output folder, under the git-ignored simulation scratch root.
+REQUESTS_DIR = SIM_DIR / ".work" / "pex"
 
 #: The schematic assembly DUT (issue #371 step 1). Its ``.SUBCKT`` header
 #: must declare exactly this pin list, in this order: it is the order
@@ -375,11 +381,15 @@ def _build_request(
     return request
 
 
-def generate_all() -> dict[Path, str]:
+def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
     """Every generated file (path -> bytes-as-text), plus structural checks.
 
+    ``requests_dir`` (default ``REQUESTS_DIR``) takes the requests, and its
+    ``bodies/`` subfolder the bodies. Nothing is written here. Each body's
+    DUT include is relative to that subfolder, so it follows the location.
+
     The structural checks run at generation time too, so a regeneration that
-    violates a ``klt pex`` contract fails loudly instead of committing a
+    violates a ``klt pex`` contract fails loudly instead of writing a
     request #230 cannot use.
 
     The schematic DUT and the body directory are resolved once here, before
@@ -423,8 +433,11 @@ def generate_all() -> dict[Path, str]:
             "positionally -- fix the DUT header, not the expectation)"
         )
 
+    if requests_dir is None:
+        requests_dir = REQUESTS_DIR
+    bodies_dir = requests_dir / "bodies"
     dut_path = DUT_FILE.resolve()
-    dut_rel = Path(os.path.relpath(dut_path, BODIES_DIR.resolve())).as_posix()
+    dut_rel = Path(os.path.relpath(dut_path, bodies_dir.resolve())).as_posix()
     wrapper_lines = tuple(_wrapper_block())
 
     files: dict[Path, str] = {}
@@ -449,8 +462,8 @@ def generate_all() -> dict[Path, str]:
             grid = resolve_grid(tb, rates_mbps=rates)
             stem = tb.name if rates is None else f"{tb.name}_{rates[0]:g}mbps"
             request = _build_request(tb, grid, f"bodies/{stem}.spice", measurements)
-            files[REQUESTS_DIR / f"{stem}.json"] = json.dumps(request, indent=2) + "\n"
-            files[BODIES_DIR / f"{stem}.spice"] = _compose_body(
+            files[requests_dir / f"{stem}.json"] = json.dumps(request, indent=2) + "\n"
+            files[bodies_dir / f"{stem}.spice"] = _compose_body(
                 tb,
                 grid,
                 dut_rel,
@@ -520,7 +533,7 @@ def _structural_checks(
         if path.suffix != ".json":
             continue
         request = json.loads(text)
-        body = REQUESTS_DIR / request["netlist"]
+        body = path.parent / request["netlist"]
         if body not in files:
             raise SystemExit(
                 f"{path.name}: netlist {request['netlist']} has no generated body"
@@ -532,35 +545,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="verify the committed files are current and structurally valid;"
-        " change nothing (no PDK needed)",
+        help="generate in memory and run the structural checks only; write"
+        " nothing (no PDK needed)",
+    )
+    parser.add_argument(
+        "--outdir",
+        type=Path,
+        help="folder to write the requests into, bodies/ beneath it"
+        " (default: sim/.work/pex, which git ignores)",
     )
     args = parser.parse_args(argv)
 
-    files = generate_all()
+    out_dir = args.outdir or REQUESTS_DIR
+    files = generate_all(out_dir)
 
     if args.check:
-        stale = 0
-        for path, text in sorted(files.items()):
-            rel = path.relative_to(REPO_ROOT)
-            if not path.is_file():
-                print(f"MISSING: {rel}")
-                stale += 1
-            elif path.read_text() != text:
-                print(f"STALE:   {rel}")
-                stale += 1
-        for path in sorted(set(REQUESTS_DIR.glob("**/*")) - set(files)):
-            if path.is_file():
-                print(f"EXTRA:   {path.relative_to(REPO_ROOT)}")
-                stale += 1
-        if stale:
-            print(
-                f"FAIL: {stale} file(s) missing/stale/extra -- regenerate with:"
-                " python3 sim/pex/gen_requests.py"
-            )
-            return 1
         print(
-            f"PASS: {len(files)} generated pex request/body files current"
+            f"PASS: {len(files)} pex request/body files generate"
             f" ({len(BENCHES)} benches, structural checks clean)."
         )
         return 0
@@ -568,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
     for path, text in sorted(files.items()):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-    print(f"wrote {len(files)} files under {REQUESTS_DIR.relative_to(REPO_ROOT)}/")
+    print(f"wrote {len(files)} files under {out_dir}/")
     return 0
 
 

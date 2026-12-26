@@ -1,32 +1,29 @@
 #!/usr/bin/env python3
-"""Shared dead-tie assignment validation for ``tmds_encoder.synth.v`` (issue #384).
+"""Dead-tie assignment validation for ``tmds_encoder.synth.v`` (issue #384).
 
 The synthesized netlist Yosys writes carries a handful of top-level
-continuous assignments (``  assign cnt[0] = 1'h0;`` and friends). Two
-consumers drop them -- OpenROAD's simplified Verilog reader rejects
-continuous assignments it cannot fold, and the LVS reference generator
-translates cell instances only -- so both must first prove that dropping
-each assignment loses no driver:
-
-- ``flow/pnr_tmds_encoder.py`` runs the validator before stripping the
-  assignments for its OpenROAD input copy
-  (``preprocess_netlist_for_openroad``);
-- ``layout/scripts/gen_tmds_encoder_ref.py`` runs it before translating a
-  synthesized netlist without ``--from-pnr`` (the post-P&R input has
-  already been through the P&R preprocessing, so ``--from-pnr`` skips it).
+continuous assignments (``  assign cnt[0] = 1'h0;`` and friends). OpenROAD's
+simplified Verilog reader rejects continuous assignments it cannot fold, so
+``flow/pnr_tmds_encoder.py`` drops them for its OpenROAD input copy -- but
+only after proving that dropping each assignment loses no driver: it runs
+this validator before stripping the assignments
+(``preprocess_netlist_for_openroad``).
 
 Both checks lived privately in ``pnr_tmds_encoder.py`` until issue #384,
-whose reported defect was the reference generator re-implementing them
-badly: a word-boundary regex that cannot see an instance connection (there
-is no word boundary between ``]`` and ``)``) and a single-bit scope let a
-netlist whose cell read an assign-driven bit translate "successfully",
-writing the connection while silently omitting its driver. Both consumers
-now run the same text-only validator from here, so the two can no longer
-disagree about what "dead" means.
+whose reported defect was the reference generator
+(``layout/scripts/gen_tmds_encoder_ref.py``) re-implementing them badly in
+its pre-P&R input mode: a word-boundary regex that cannot see an instance
+connection (there is no word boundary between ``]`` and ``)``) and a
+single-bit scope let a netlist whose cell read an assign-driven bit
+translate "successfully", writing the connection while silently omitting
+its driver. Both consumers then ran the same text-only validator from here,
+so the two could no longer disagree about what "dead" means. That second
+consumer was removed in issue #976 -- a reference built from the pre-P&R
+netlist cannot match the routed layout -- leaving the P&R driver the only
+one.
 
 Stdlib only (``re``), no PDK and no ``klt`` -- imported by CI's PDK-free
-``test`` job through ``flow/tests/test_synth_assign_check.py`` and
-``layout/tests/test_gen_tmds_encoder_ref.py``.
+``test`` job through ``flow/tests/test_synth_assign_check.py``.
 """
 
 from __future__ import annotations
@@ -56,11 +53,10 @@ def validate_dead_tie_assigns(text: str) -> None:
     form and (2) dead -- no bit it drives is read by anything else in the
     same text.
 
-    Run this before dropping assignments (the P&R input copy) or
-    translating around them (the synth-mode LVS reference). A violation
+    Run this before dropping assignments (the P&R input copy). A violation
     means dropping the assignment would change the netlist's connectivity,
     which is a real structural delta to investigate, not a mechanical
-    preprocessing step either consumer is allowed to apply silently.
+    preprocessing step the consumer is allowed to apply silently.
     """
     all_assigns = re.findall(r"^  assign .*$", text, re.MULTILINE)
     recognized = len(ASSIGN_RE.findall(text))

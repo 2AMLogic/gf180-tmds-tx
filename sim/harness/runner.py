@@ -55,7 +55,7 @@ ngspice's `` Reference value :  <float>`` transient solver progress trace --
 not suppressible by any netlist directive, so the write path is the only
 lever, and it carries no measurement anyway. See
 ``filter_progress_trace`` for what is dropped and what provably is not
-(every other byte survives unchanged), the two raw-ngspice-text write sites
+(every other byte survives unchanged), the raw-ngspice-text write site
 it is applied at, and the manifest escape hatch that keeps the trace.
 
 A sixth adaptation, added for issue #415: ``run_grid`` seeds the grid work
@@ -376,7 +376,7 @@ def _testbench_include_lines(tb: Testbench) -> list[str]:
 
 
 # --------------------------------------------------------------------------
-# The log write path's one shared filter (issue #317)
+# The log write path's filter (issue #317)
 #
 # ngspice's transient solver prints its progress as `` Reference value :
 #  <float>`` lines into stdout -- one per accepted internal step, on every
@@ -387,12 +387,11 @@ def _testbench_include_lines(tb: Testbench) -> list[str]:
 # The lines carry no measurement -- a bare step value whose time axis is
 # already pinned by ``No. of Data Rows`` and the ``targ=``/``trig=`` times
 # on the ``m_*`` lines -- and nothing in the tree reads them (``git grep
-# "Reference value" -- ':!*.log'``: no matches), so both write sites through
-# which raw ngspice text reaches a log -- ``run_point`` below and
-# ``report.write_device_corner_log`` -- drop them through the one shared
-# ``filter_progress_trace`` rather than each growing its own. The batch
-# backend is deliberately not covered: its log is a klt CLI wrapper around
-# klt's own JSON report, and raw ngspice text never reaches that write.
+# "Reference value" -- ':!*.log'``: no matches), so the write site through
+# which raw ngspice text reaches a log -- ``run_point`` below -- drops them
+# through ``filter_progress_trace``. The batch backend is deliberately not
+# covered: its log is a klt CLI wrapper around klt's own JSON report, and
+# raw ngspice text never reaches that write.
 # --------------------------------------------------------------------------
 
 #: Matches one progress-trace line *and its newline*, anchored on both ends:

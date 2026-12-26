@@ -3,14 +3,14 @@
   "kind": "generic",
   "status": "pass",
   "t1_item": 9,
-  "summary": "T1 item 9 (Testbenches shipped): 53/53 attestation checks passed (klt signoff --attest)",
+  "summary": "T1 item 9 (Testbenches shipped): 61/61 attestation checks passed (klt signoff --attest)",
   "source": "signoff/attest/item9-analog.json",
   "attestation": {
     "producer": "klt signoff --attest",
     "inventory_schema_version": 1,
     "hash_algorithm": "sha256-raw-bytes",
-    "check_count": 53,
-    "passed_count": 53,
+    "check_count": 61,
+    "passed_count": 61,
     "checks": [
       {
         "check": "present",
@@ -116,6 +116,34 @@
         "path": "sim/esd-diode-clamp-cv/testbench/tb.json",
         "passed": true,
         "content_hash": "sha256:ebd9b41d6e375dcb261a5bd883c3ce76cecc042df61220c033e31334be2ff716"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/final-mux-stdcell-skew/testbench/final_mux_stdcell_skew.spice",
+        "passed": true,
+        "content_hash": "sha256:eccf3f95623a9acda5a41a3281094da73413c832b7d29f2fc0a57fa28d43086a"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/final-mux-stdcell-skew/testbench/tb.json",
+        "passed": true,
+        "content_hash": "sha256:2f6c30fe65fd99f5cb8a350404c279ffd97a36d32b79ab50e26240a8dd028923"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/final-mux-stdcell/testbench/final_mux_stdcell.spice",
+        "passed": true,
+        "content_hash": "sha256:68687fe55dff3817aea57bd9598973c7720ebfeb3775c172c20536dc298687b2"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/final-mux-stdcell/testbench/tb.json",
+        "passed": true,
+        "content_hash": "sha256:14a83e57c71eee16a4fa0499f68bba2de12e2f3fc9fcb28d8520f72a9e82a242"
       },
       {
         "check": "present",
@@ -307,6 +335,34 @@
       {
         "check": "dependency_binding",
         "role": "testbench",
+        "testbench": "sim/final-mux-stdcell-skew/testbench/final_mux_stdcell_skew.spice",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "sim/final-mux-stdcell-skew/testbench/tb.json",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "sim/final-mux-stdcell/testbench/final_mux_stdcell.spice",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
+        "testbench": "sim/final-mux-stdcell/testbench/tb.json",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
         "testbench": "sim/pad-cap-budget/testbench/pad_cap_budget.spice",
         "declared": 0,
         "passed": true
@@ -407,7 +463,7 @@
         "path": "signoff/attest/item9-analog.json",
         "scope": "repo"
       },
-      "content_hash": "sha256:d5fb0e3c3d100e056a636e8fc44052f58a9a41abd7f360f981adef3100c062df"
+      "content_hash": "sha256:938e11b3c2b53ea9e205151d2ff4fae3d2b05e5954b3011f417df7ad8d6f78c4"
     }
   }
 }
