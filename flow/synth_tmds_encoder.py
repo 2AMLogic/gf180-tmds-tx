@@ -265,19 +265,35 @@ def build_constr_file() -> str:
     return f"set_driving_cell {DRIVING_CELL}\nset_load {CONSTR_LOAD_FF}\n"
 
 
-def build_yosys_script(timing_liberty: Path, nominal_liberty: Path, constr_path: Path) -> str:
-    """Generic ASIC mapping recipe: proc/opt/fsm/memory/techmap, then
+def build_yosys_script(
+    *,
+    rtl_source: Path,
+    top: str,
+    abc_target_ps: int,
+    netlist_path: Path,
+    timing_liberty: Path,
+    nominal_liberty: Path,
+    constr_path: Path,
+) -> str:
+    """The one Yosys mapping recipe both synthesis drivers render (issue #1028).
+
+    Generic ASIC mapping recipe: proc/opt/fsm/memory/techmap, then
     dfflibmap+abc against the *worst-setup-corner* liberty file
-    (`timing_liberty`), with an explicit ABC delay target and I/O boundary
+    (`timing_liberty`), with an explicit ABC delay target (`abc_target_ps`) and I/O boundary
     constraint (`-constr`), using Yosys's default ABC recipe for that case
     -- see this module's docstring "Timing-driven mapping" section for why the
     worst corner, not the nominal one DR-0003 names, drives the mapping itself. `nominal_liberty` (tt_025C_3v30) is used only
     for the post-mapping `stat` area/cell report, for provenance continuity
     with prior records.
+
+    Everything design-specific -- the RTL read (`rtl_source`), the top
+    module, the ABC delay target and the netlist written -- is a parameter,
+    so ``flow/synth_tmds_serializer.py`` renders this same command sequence
+    instead of keeping a copy of it.
     """
     return f"""\
-read_verilog {RTL_SOURCE}
-hierarchy -check -top {TOP}
+read_verilog {rtl_source}
+hierarchy -check -top {top}
 proc
 opt
 fsm
@@ -287,14 +303,14 @@ opt
 techmap
 opt
 dfflibmap -liberty {timing_liberty}
-abc -liberty {timing_liberty} -constr {constr_path} -D {ABC_TARGET_PS}
+abc -liberty {timing_liberty} -constr {constr_path} -D {abc_target_ps}
 opt_clean -purge
 clean
 setundef -zero
 stat -liberty {nominal_liberty}
 select -assert-none t:$_*
 check -noinit
-write_verilog -noattr {NETLIST_PATH}
+write_verilog -noattr {netlist_path}
 """
 
 
@@ -527,7 +543,15 @@ def main() -> int:
     constr_path = REPORTS_DIR / f"{rid}.synth.constr"
     constr_path.write_text(build_constr_file())
 
-    script = build_yosys_script(timing_liberty, liberty, constr_path)
+    script = build_yosys_script(
+        rtl_source=RTL_SOURCE,
+        top=TOP,
+        abc_target_ps=ABC_TARGET_PS,
+        netlist_path=NETLIST_PATH,
+        timing_liberty=timing_liberty,
+        nominal_liberty=liberty,
+        constr_path=constr_path,
+    )
     ys_path.write_text(script)
 
     print(
