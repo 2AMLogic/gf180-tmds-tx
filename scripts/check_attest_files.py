@@ -19,6 +19,8 @@ iverilog and are the ``signoff`` job's business. It reads the envelopes and the
 pinned files only (never ``signoff/signoff.json`` or ``signoff/manifest.json``),
 and needs no ``klt`` or network. It asks git which files are tracked, so an
 untracked draft envelope is ignored and a pin on an untracked file is a problem.
+A symlink, as an envelope or a pinned path (or a directory on the way to one), is
+also a problem: reading it can return bytes that git does not track.
 
 Deliberately NOT a step of ``.github/scripts/lint.sh``: that script is itself one
 of item 10's attested ``command`` checks, so during a re-attest this check would
@@ -54,9 +56,16 @@ def tracked_files(root: Path) -> set[str]:
     return set(filter(None, out.split("\0")))
 
 
+def through_symlink(path: Path, root: Path) -> bool:
+    """Whether opening ``path`` would follow a symlink below ``root``."""
+    return any(p.is_symlink() for p in (path, *path.parents) if p != root and root in p.parents)
+
+
 def envelope_problems(envelope: Path, root: Path, tracked: set[str]) -> list[str]:
     """Every pinned path entry of ``envelope`` that departs from the file on disk."""
     rel = envelope.relative_to(root).as_posix()
+    if through_symlink(envelope, root):
+        return [f"{rel}: envelope is reached through a symlink"]
     try:
         doc = json.loads(envelope.read_text())
     except (OSError, ValueError) as exc:
@@ -70,7 +79,9 @@ def envelope_problems(envelope: Path, root: Path, tracked: set[str]) -> list[str
             continue
         path, pinned = entry["path"], entry.get("content_hash")
         target = root / path
-        if not target.is_file():
+        if through_symlink(target, root):
+            problems.append(f"{rel}: pinned file {path} is reached through a symlink")
+        elif not target.is_file():
             problems.append(f"{rel}: pinned file {path} is missing")
         elif path not in tracked:
             problems.append(f"{rel}: pinned file {path} is not tracked by git")

@@ -99,10 +99,34 @@ class CheckAttestFiles(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("notes.md is not tracked", err)
 
-    def test_live_tree_matches(self):
-        # Guards the committed state: envelopes agree with the files they pin.
-        live = Path(__file__).resolve().parents[2]
-        self.assertEqual(checker.main(["--root", str(live)]), 0)
+    def test_pinned_symlink_to_untracked_file_is_refused(self):
+        (self.root / "generated.md").write_bytes(b"hello\n")
+        (self.root / "link.md").symlink_to("generated.md")
+        self.git("add", "link.md")
+        self.envelope([self.pin(path="link.md")])
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("link.md is reached through a symlink", err)
+
+    def test_pin_under_symlinked_directory_is_refused(self):
+        (self.root / "docs").mkdir()
+        (self.root / "docs/a.md").write_bytes(b"hello\n")
+        self.git("add", "docs/a.md")
+        (self.root / "docs").rename(self.root / "generated")
+        (self.root / "docs").symlink_to("generated")
+        self.envelope([self.pin(path="docs/a.md")])
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("docs/a.md is reached through a symlink", err)
+
+    def test_symlinked_envelope_is_refused(self):
+        draft = self.root / "draft.json"
+        draft.write_text(json.dumps({"attestation": {"checks": [self.pin()]}}))
+        (self.root / "signoff/envelopes/item10.json").symlink_to(draft)
+        self.git("add", "signoff/envelopes/item10.json")
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("item10.json: envelope is reached through a symlink", err)
 
 
 if __name__ == "__main__":

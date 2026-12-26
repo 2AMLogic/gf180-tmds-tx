@@ -260,7 +260,8 @@ Editing any of them drifts `envelopes/item10.json` and reds the `signoff` job.
   body names the hygiene files changed, the owner reviews and approves it, and no
   agent merges it (`loom:operator`). A Judge approval is not the owner's.
 - **Fast tripwire.** `python3 scripts/check_attest_files.py` (CI `lint` job,
-  `npm run check:attest`) names the drifted file without `klt`. It is a report
+  `npm run check:attest`) names the drifted file without `klt`, and refuses a
+  pin or envelope reached through a symlink. It is a report
   only and is deliberately not a `lint.sh` step: `lint.sh` is itself an attested
   item-10 check, so the tripwire would make the envelope unregenerable.
 - **Measured 2026-11-14** (`klayout-tools==0.8.0`): after a hygiene edit only
