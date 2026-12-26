@@ -248,8 +248,9 @@ it is grader output or it is nothing.
 Editing any of them drifts `envelopes/item10.json` and reds the `signoff` job.
 
 - **Volatile prose does not belong in `README.md`.** Status, commit refs and
-  verdict counts go in `WORK_PLAN.md` / `WORK_LOG.md` (not inventoried); the
-  verdict of record is `signoff.json`. Guide's docs passes must not stage
+  verdict counts do not go there; project status and next work are in
+  `docs/ROADMAP.md` (not inventoried), and the verdict of record is
+  `signoff.json`. Guide's docs passes must not stage
   `README.md` (`guide.docsMaintenance.pinnedPaths` in `.loom/config.json`).
 - **Re-attesting is the owner's sign-off action, not an agent's.** Per
   klayout-tools `docs/cli/signoff.md` ("Item 10") an agent never regenerates the

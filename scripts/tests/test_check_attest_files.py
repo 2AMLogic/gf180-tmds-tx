@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -28,10 +29,17 @@ class CheckAttestFiles(unittest.TestCase):
         self.root = Path(self._tmp.name)
         (self.root / "signoff/envelopes").mkdir(parents=True)
         (self.root / "README.md").write_bytes(b"hello\n")
+        self.git("init", "-q")
+        self.git("add", "README.md")
 
-    def envelope(self, checks, name="item10.json"):
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), *args], check=True)
+
+    def envelope(self, checks, name="item10.json", tracked=True):
         doc = {"attestation": {"checks": checks}}
         (self.root / "signoff/envelopes" / name).write_text(json.dumps(doc))
+        if tracked:
+            self.git("add", f"signoff/envelopes/{name}")
 
     def run_main(self):
         out, err = io.StringIO(), io.StringIO()
@@ -73,9 +81,23 @@ class CheckAttestFiles(unittest.TestCase):
 
     def test_unreadable_envelope_is_reported(self):
         (self.root / "signoff/envelopes/bad.json").write_text("{nope")
+        self.git("add", "signoff/envelopes/bad.json")
         code, _, err = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn("bad.json", err)
+
+    def test_untracked_draft_envelope_is_ignored(self):
+        self.envelope([self.pin()])
+        self.envelope([self.pin(path="LICENSE")], name="draft.json", tracked=False)
+        (self.root / "signoff/envelopes/broken.json").write_text("{nope")
+        self.assertEqual(self.run_main()[0], 0)
+
+    def test_pin_on_untracked_file_is_reported(self):
+        (self.root / "notes.md").write_bytes(b"hello\n")
+        self.envelope([self.pin(path="notes.md")])
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("notes.md is not tracked", err)
 
     def test_live_tree_matches(self):
         # Guards the committed state: envelopes agree with the files they pin.

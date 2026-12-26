@@ -3,7 +3,7 @@
 
     python3 scripts/check_attest_files.py [--root DIR]
 
-Every ``signoff/envelopes/*.json`` that carries an ``attestation.checks`` list
+Every git-tracked ``signoff/envelopes/*.json`` that carries an ``attestation.checks`` list
 pins, for each *path* entry, the raw-byte ``sha256`` of a tracked file (item 10
 pins ``README.md``, ``spec/tmds-tx.md``, ``LICENSE`` and
 ``.github/workflows/ci.yml``). Editing a pinned file drifts the envelope, and the
@@ -17,7 +17,8 @@ escalate -- it prints no regeneration command, and there is no ``--fix`` mode.
 Only entries with a ``path`` are compared; ``command`` entries need cocotb /
 iverilog and are the ``signoff`` job's business. It reads the envelopes and the
 pinned files only (never ``signoff/signoff.json`` or ``signoff/manifest.json``),
-and needs no ``klt``, network or git.
+and needs no ``klt`` or network. It asks git which files are tracked, so an
+untracked draft envelope is ignored and a pin on an untracked file is a problem.
 
 Deliberately NOT a step of ``.github/scripts/lint.sh``: that script is itself one
 of item 10's attested ``command`` checks, so during a re-attest this check would
@@ -30,10 +31,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-ENVELOPE_GLOB = "signoff/envelopes/*.json"
+ENVELOPE_DIR = PurePosixPath("signoff/envelopes")
 ESCALATION = (
     "escalate to the repo owner -- re-attesting an envelope is a sign-off action; "
     "do not regenerate it to clear this check (signoff/README.md, 'CI: the record cannot rot')"
@@ -44,7 +46,15 @@ def sha256_of(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def envelope_problems(envelope: Path, root: Path) -> list[str]:
+def tracked_files(root: Path) -> set[str]:
+    """Paths git tracks under ``root``, relative to it."""
+    out = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True, text=True
+    ).stdout
+    return set(filter(None, out.split("\0")))
+
+
+def envelope_problems(envelope: Path, root: Path, tracked: set[str]) -> list[str]:
     """Every pinned path entry of ``envelope`` that departs from the file on disk."""
     rel = envelope.relative_to(root).as_posix()
     try:
@@ -62,6 +72,8 @@ def envelope_problems(envelope: Path, root: Path) -> list[str]:
         target = root / path
         if not target.is_file():
             problems.append(f"{rel}: pinned file {path} is missing")
+        elif path not in tracked:
+            problems.append(f"{rel}: pinned file {path} is not tracked by git")
         elif pinned != sha256_of(target):
             problems.append(f"{rel}: pinned file {path} has changed since it was attested")
     return problems
@@ -72,8 +84,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     root = parser.parse_args(argv).root.resolve()
     problems: list[str] = []
-    for envelope in sorted(root.glob(ENVELOPE_GLOB)):
-        problems += envelope_problems(envelope, root)
+    try:
+        tracked = tracked_files(root)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"cannot list tracked files under {root}: {exc}", file=sys.stderr)
+        return 1
+    for name in sorted(tracked):
+        rel = PurePosixPath(name)
+        if rel.parent == ENVELOPE_DIR and rel.suffix == ".json":
+            problems += envelope_problems(root / rel, root, tracked)
     if problems:
         print("attestation drift:", file=sys.stderr)
         for problem in problems:
