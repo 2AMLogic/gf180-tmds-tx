@@ -81,7 +81,7 @@ class CliCoverageCheckTests(unittest.TestCase):
             mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
             mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
             mock.patch.object(runner_mod, "run_grid", side_effect=grid),
-            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_swept", side_effect=grid),
             mock.patch.object(report_mod, "matrix_conformance", side_effect=check),
             mock.patch.object(report_mod, "build_record", side_effect=build),
             mock.patch.object(evidence_store_mod, "preflight") as preflight,
@@ -236,8 +236,13 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
         self.assertEqual(run["conformance"], [])
         grid = corners_mod.resolve_grid(tb, corners=["tt"], temperatures_c=[27.0])
-        self.assertEqual(run["out"], batch_mod.dry_run_text(tb, fake_pdk(), list(grid.points)))
-        self.assertIn("# 6 request(s); nothing submitted", run["err"])
+        self.assertEqual(
+            run["out"],
+            batch_mod.dry_run_swept_text(
+                tb, fake_pdk(), list(grid.points), max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
+            ),
+        )
+        self.assertIn("# 1 request(s) over 6 point(s); nothing submitted", run["err"])
         self.assertFalse(run["dispatched"])
         self.assertIsNone(run["record"])
 
@@ -293,7 +298,7 @@ class CliDutDriftTests(unittest.TestCase):
             mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
             mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
             mock.patch.object(runner_mod, "run_grid", side_effect=grid),
-            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_swept", side_effect=grid),
             mock.patch.object(report_mod, "build_record", side_effect=build),
             mock.patch.object(evidence_store_mod, "preflight") as preflight,
             mock.patch.object(
@@ -464,7 +469,7 @@ class PdkConfigRefusalTests(unittest.TestCase):
         with (
             mock.patch.object(runner_mod, "ngspice_version") as ngspice,
             mock.patch.object(runner_mod, "run_grid") as grid,
-            mock.patch.object(batch_mod, "run_grid") as batch_grid,
+            mock.patch.object(batch_mod, "run_swept") as batch_grid,
         ):
             code, out, err = self._main([str(exp)])
         self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err)
@@ -533,7 +538,7 @@ class SolverMethodCliTests(unittest.TestCase):
             mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
             mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
             mock.patch.object(runner_mod, "run_grid", side_effect=grid),
-            mock.patch.object(batch_mod, "run_grid", side_effect=grid),
+            mock.patch.object(batch_mod, "run_swept", side_effect=grid),
             mock.patch.object(report_mod, "build_record", side_effect=build),
             mock.patch.object(evidence_store_mod, "preflight"),
             mock.patch.object(
@@ -617,7 +622,12 @@ class SolverMethodCliTests(unittest.TestCase):
         self.assertIn("method=gear", run["err"])
         self.assertIn(".options method=", run["err"])
         points = list(corners_mod.resolve_grid(plain).points)
-        self.assertEqual(run["out"], batch_mod.dry_run_text(plain, fake_pdk(), points))
+        self.assertEqual(
+            run["out"],
+            batch_mod.dry_run_swept_text(
+                plain, fake_pdk(), points, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
+            ),
+        )
         self.assertNotIn("method=", run["out"])
 
 
@@ -694,7 +704,7 @@ class CliManifestResolutionTests(unittest.TestCase):
             with self.subTest(form=label):
                 code, out, err = self._dry_run(form)
                 self.assertEqual(code, cli_mod.EXIT_OK, err)
-                self.assertIn("# point ", out)
+                self.assertIn("# request swept: ", out)
                 self.assertIn("nothing submitted", err)
                 outputs[label] = (out, err)
         self.assertEqual(len(set(outputs.values())), 1, "dry-run output differs across input forms")

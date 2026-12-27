@@ -66,14 +66,15 @@ batch and PEX request builders already ship as ``options.ngspice_init``.
 See ``_ensure_local_startup`` for why the file must exist before ngspice
 opens the deck (and why the deck's own ``.control`` block is too late).
 
-A seventh adaptation, added for issue #710: both ``run_grid`` backends read
-and hash the DUT once per nonempty grid and hand every point the provenance
-comment and include rendered from that read (``_prepare_dut``), as they
-already hand it the option lines and the PDK version. The grid used to read
-and hash the same DUT file for every point -- 90 reads of a post-layout
-extracted DUT for the 90-point eye grid. Standalone decks, bodies and points
-still prepare their own, through the same helper. The simulators open the
-included file by path, so every result carries the digest its deck cited
+A seventh adaptation, added for issue #710: ``run_grid`` and the batch
+backend's ``batch.run_swept`` read and hash the DUT once per nonempty grid
+and compose every deck or body from the provenance comment and include
+rendered from that read (``_prepare_dut``), as they already do from the
+option lines and the PDK version. The grids used to read and hash the same
+DUT file for every point -- 90 reads of a post-layout extracted DUT for the
+90-point eye grid. Standalone decks and bodies still prepare their own,
+through the same helper. The simulators open the included file by path, so
+every result carries the digest its deck cited
 (``PointResult.dut_sha256``) and a publication refuses to record when the DUT
 no longer hashes to it (``report.dut_digest_drift``).
 
@@ -339,13 +340,13 @@ def _prepare_dut(tb: Testbench) -> PreparedDut:
     """Read and hash the DUT once and render its comment and include from
     that digest.
 
-    ``run_grid`` (both backends) calls this once per nonempty grid, before
-    any point's worker starts, and shares the result across its points
-    (issue #710), the way it shares the option lines and the PDK version.
-    ``compose_deck``, ``batch.compose_body`` and both ``run_point`` called
-    standalone, handed no preparation, call it for their one deck, body or
-    point -- the same ``PreparedDut`` the grid hands its points, so there is
-    one rendering of the comment and include, not a second path to it.
+    ``run_grid`` and the batch backend's ``batch.run_swept`` call this once
+    per nonempty grid, before any deck or body is composed, and share the
+    result across the grid (issue #710), the way they share the option lines
+    and the PDK version. ``compose_deck`` and ``batch.compose_body`` called
+    standalone, handed no preparation, call it for their one deck or body --
+    the same ``PreparedDut`` the grid composes from, so there is one
+    rendering of the comment and include, not a second path to it.
     Nothing caches it beyond the grid, so a later grid reads the current
     DUT again. ``sha256`` is the digest the simulators are expected to have
     opened: they read the included file by path, so a publication compares
@@ -760,13 +761,13 @@ def _run_grid_points(
 ) -> list[PointResult]:
     """Run ``run_one`` for every point; results come back in input order.
 
-    Shared by :func:`run_grid` and ``batch.run_grid``. Each point is
-    accounted for once, by its worker's return: serial points (``jobs <= 1``)
-    through a list comprehension, parallel points through ``pool.map``,
-    which yields in input order. ``on_result`` fires inside the worker that
-    finished the point, so with ``jobs > 1`` progress appears in completion
-    order (a later point that finishes first is reported at once) while the
-    returned list stays in grid order.
+    The local backend's ordered worker collection, behind :func:`run_grid`.
+    Each point is accounted for once, by its worker's return: serial points
+    (``jobs <= 1``) through a list comprehension, parallel points through
+    ``pool.map``, which yields in input order. ``on_result`` fires inside the
+    worker that finished the point, so with ``jobs > 1`` progress appears in
+    completion order (a later point that finishes first is reported at once)
+    while the returned list stays in grid order.
     """
     def _one(point: PvtPoint) -> PointResult:
         result = run_one(point)

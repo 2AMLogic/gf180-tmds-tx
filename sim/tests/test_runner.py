@@ -807,11 +807,15 @@ class SolverMethodOptionTests(unittest.TestCase):
         tb = dataclasses.replace(self._bench(options=["method=trap"]), solver_method="gear")
         pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
         workdir = make_temp_dir(self)
-        with mock.patch.object(runner_mod, "_run_grid_points") as run_points:
-            for grid in (runner_mod.run_grid, batch_mod.run_grid):
+        with (
+            mock.patch.object(runner_mod, "_run_grid_points") as run_points,
+            mock.patch.object(batch_mod, "_exec_klt") as submit,
+        ):
+            for grid in (runner_mod.run_grid, batch_mod.run_swept):
                 with self.subTest(grid=grid.__module__), self.assertRaises(ValueError):
                     grid(tb, pdk, [point], workdir)
             run_points.assert_not_called()
+            submit.assert_not_called()
         # ``run_grid`` seeds the scratch ``.spiceinit`` before it prepares the
         # options (``_ensure_local_startup``); no deck or log is ever written.
         self.assertEqual(sorted(workdir.glob("*.spice")), [])

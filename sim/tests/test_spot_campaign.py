@@ -1854,6 +1854,7 @@ class DefaultGridTests(unittest.TestCase):
                 points_,
                 timeout_,
                 stage_model_inputs=False,
+                max_concurrent_jobs=None,
                 _captured=captured,
             ):
                 _captured["points"] = list(points_)
@@ -1861,7 +1862,7 @@ class DefaultGridTests(unittest.TestCase):
 
             with (
                 patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-                patch.object(batch_mod, "dry_run_text", side_effect=fake_dry_run),
+                patch.object(batch_mod, "dry_run_swept_text", side_effect=fake_dry_run),
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
