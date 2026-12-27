@@ -16,7 +16,9 @@ and #816 entries, checked 2026-12-25, `main` @ `b8852774`, the #846 status
 and PR #895 entries, rechecked 2026-12-26, `main` @ `700ca93b`, the
 #846 `tt` entry, recorded 2026-12-27 on `main` @ `cd0abaf3`, and the
 #846 `ff`/`fs` entry that closes that campaign, recorded 2026-12-27 on
-`main` @ `adb0605e`. This file orders the work. The graded verdict lives in
+`main` @ `adb0605e`, and the #816 and #846 entries, rechecked 2026-12-27 on
+`main` @ `d7d8c0e0` after #846 closed and #816 was returned to the
+operator. This file orders the work. The graded verdict lives in
 [`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
 grade in [`signoff/README.md`](../signoff/README.md), and the per-row evidence
 in [`measurements/characterization.md`](../measurements/characterization.md);
@@ -150,8 +152,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    leaving two corners over the bound between fixed ±0.4 V thresholds. #827
    measures the same edges between 10 % and 90 % of their own levels: all 90
    corners pass, the worst (`ss`, 125 °C, 2.97 V, 742.5 Mbps, 2 pF) with
-   0.0026 UI (3.5 ps) to spare. #816, which weighs that margin, is deferred
-   (see Blocked and waiting).
+   0.0026 UI (3.5 ps) to spare. #816, which weighs that margin, awaits the
+   operator's re-decision (see Blocked and waiting).
    #846's extracted leg has since read that point at 0.2034 UI, 0.0034 UI
    over the bound, with the drawn mux in front of the schematic driver;
    at the other four MOS corners the same row passes on the extracted
@@ -197,7 +199,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   `7.analog` is cited. The requests and the extract-only report are in
   place (#371). Blocked on #222.
 - **Final-mux post-layout re-simulation (#846).** Complete as of
-  2026-12-27 (`main` @ `adb0605e`), pending the merge of its closing PR.
+  2026-12-27 (`main` @ `adb0605e`) and closed the same day; its closing PR
+  #1037 is merged (`main` @ `f3c27bb6`).
   `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` each hold
   full-grid records paired with a matched schematic baseline at every
   DR-0013 process corner: the resistor-corner pairs (`res_ff`/`res_ss`,
@@ -253,11 +256,14 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   item 7 waits on that engine fix. None of the three waits on the layout any
   more: the #851 re-sign-off landed the corrected analog streams.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
-  deferred. Option `defer` was recorded on 2026-12-23, auto-selected under
-  `--yolo`; it is not an operator ruling. Revisit when a decision record names
-  a 720p60 clock path, or when #846 finishes the remaining corners —
-  which it has (2026-12-27), so that revisit condition is met and the
-  decision is the operator's. The issue is `loom:blocked`. Its baseline is
+  awaiting the operator's re-decision. Option `defer` was recorded on
+  2026-12-23, auto-selected under `--yolo`; it is not an operator ruling.
+  It was to be revisited when a decision record names a 720p60 clock path, or
+  when #846 finishes the remaining corners — which it has (2026-12-27), so
+  that revisit condition is met and the issue was returned to the operator.
+  The issue carries `loom:operator` and `loom:important`, and its decision
+  block was refreshed with #846's extracted-leg readings; it still
+  recommends `defer`, and no decision has been made since. Its baseline is
   in: between fixed ±0.4 V thresholds the two corners read 0.2276 and
   0.2147 UI (#404); between 10 % and 90 % of their own levels they read
   0.1974 and 0.1913 UI (#827). With the device-only extracted mux in front
@@ -297,11 +303,12 @@ For what is dispatchable right now, read the live queue, not this section.
 ## Open direction questions
 
 1. Should the 742.5 Mbps row-5 edge-rate gap (#816) be closed now, or deferred
-   until a 720p60 clock path is selected? Deferred for now: option `defer`,
-   recorded on 2026-12-23, was auto-selected under `--yolo` and is not an
-   operator ruling. It is to be revisited when a decision record names a 720p60
-   clock path, or when #846 finishes the remaining corners — met on
-   2026-12-27, so the question is now open for the operator. Measured
+   until a 720p60 clock path is selected? Awaiting the operator's re-decision,
+   with no decision recorded since: option `defer`, recorded on 2026-12-23,
+   was auto-selected under `--yolo` and is not an operator ruling. It was to
+   be revisited when a decision record names a 720p60 clock path, or when
+   #846 finishes the remaining corners — met on 2026-12-27, so the question
+   is now open for the operator. Measured
    level-relative (#827) the schematic real-mux bench passes row 5 at every
    corner, but by 0.0026 UI at the worst one, before any layout parasitics.
    With the device-only extracted mux (#846; drawn junction geometry, no
