@@ -19,16 +19,15 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
-    DEFAULT_TRAN_LINE,
     SOLVER_METHOD_TRANSIENT,
     _experiment,
     _write_manifest,
     dut_testbench,
     fake_pdk,
-    load_testbench,
     make_point,
     make_temp_dir,
     options_testbench,
+    transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
@@ -46,18 +45,6 @@ class CliCoverageCheckTests(unittest.TestCase):
     #594); a ``--no-write`` debug run makes no coverage check (issue #685)."""
 
     REASON = "debugging one corner; not a full-matrix claim"
-
-    def _transient_tb(self) -> tb_mod.Testbench:
-        return load_testbench(
-            self,
-            {
-                "netlist": "frag.spice",
-                "analyses": [DEFAULT_TRAN_LINE],
-                "measure": {"vout": "v(out)"},
-                "rates_mbps": [742.5, 270.0],
-                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
-            },
-        )
 
     def _cli(
         self, tb: tb_mod.Testbench, *extra: str, netlist_after_grid: bytes | None = None
@@ -119,7 +106,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         }
 
     def test_a_full_matrix_run_checks_coverage_once_and_records_that_result(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         run = self._cli(tb)
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
         self.assertEqual(run["conformance"], [{"full": True, "missing": []}])
@@ -130,7 +117,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertTrue(run["stored"])
 
     def test_a_justified_subset_checks_coverage_once_and_keeps_its_reason(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         run = self._cli(tb, "--corners", "tt", "--temps", "27", "--subset-reason", self.REASON)
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
         [conformance] = run["conformance"]
@@ -151,7 +138,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         """Issue #832: three distinct corner names are not the full matrix.
         Every temperature, supply and declared rate is kept, so the process
         axis is the only gap."""
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         for corners, gap in (
             (("tt", "ff", "ss"), "process: missing MOS corners fs, sf"),
             (("tt", "res_ff", "res_ss"), "process: missing MOS corners ff, ss, fs, sf"),
@@ -171,7 +158,7 @@ class CliCoverageCheckTests(unittest.TestCase):
                 self.assertIsNone(run["record"])
 
     def test_a_justified_process_subset_records_its_missing_mos_corners(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         gap = "process: missing MOS corners fs, sf"
         run = self._cli(tb, "--corners", "tt", "ff", "ss", "--subset-reason", self.REASON)
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
@@ -190,7 +177,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertTrue(run["stored"])
 
     def test_the_mos_set_with_passive_skews_records_as_the_full_matrix(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         run = self._cli(tb, "--corner-set", "full")
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
         self.assertEqual(run["conformance"], [{"full": True, "missing": []}])
@@ -202,7 +189,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertFalse([line for line in lines if "Subset of the mandated" in line])
 
     def test_an_unjustified_subset_is_refused_before_the_grid_runs(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         run = self._cli(tb, "--corners", "tt", "--temps", "27")
         self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
         self.assertIn("this run is a subset of the PVT matrix CLAUDE.md mandates", run["err"])
@@ -214,7 +201,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertIsNone(run["record"])
 
     def test_a_no_write_subset_runs_without_a_reason_and_stores_nothing(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
         self.assertEqual(run["conformance"], [])
@@ -226,7 +213,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertIn("evidence  : not recorded (--no-write)", run["out"])
 
     def test_no_write_summarizes_a_run_after_the_netlist_changes_to_non_utf8(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         replacement = b"* regenerated with a Latin-1 comment: \xb5\n"
         run = self._cli(
             tb,
@@ -244,7 +231,7 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertFalse(run["stored"])
 
     def test_a_batch_preview_prints_its_requests_without_checking_coverage(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         run = self._cli(tb, "--backend", "batch", "--dry-run", "--corners", "tt", "--temps", "27")
         self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
         self.assertEqual(run["conformance"], [])
