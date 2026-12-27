@@ -364,6 +364,7 @@ fleet). Implemented in `sim/harness/batch.py`; the default remains
 python3 sim/run_corners.py esd-clamp-cv --backend batch --dry-run   # print requests, submit nothing
 python3 sim/run_corners.py esd-clamp-cv --backend batch             # submit one job per PVT point
 python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models  # ... with this client's model closure
+python3 sim/run_corners.py esd-clamp-cv --backend batch --swept      # ... or one swept request per analysis (#910)
 ```
 
 For a single-point fleet probe, select one process corner, temperature and
@@ -374,7 +375,8 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
     --corners tt --temps 27 --supply 3.30 --supply-tol 0 --no-write
 ```
 
-- **One `klt sim` request per `PvtPoint`**, built from the same pieces
+- **One `klt sim` request per `PvtPoint`** (the default; `--swept` below is
+  the other form), built from the same pieces
   `compose_deck` uses: the `.param` block, the PDK design include, the DUT and
   testbench includes and `tb.measure` go into a generated circuit body; the
   PDK model library, the corner's `.lib` sections, the temperature, the
@@ -448,6 +450,42 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   rendered as a "Model inputs" line): staged / image models / unknown for a
   receipt that predates the metadata. This is worker evidence, kept separate
   from the local PDK provenance the record also carries.
+- **The swept form (`--swept`, issue #910).** `--backend batch --swept` submits
+  the grid as one `klt sim` request per analysis the grid runs, instead of
+  one request per point. Each request is built by `batch.build_swept_request`
+  from the same `build_mc_request` layout, PDK, `ngspice_init`, timeout and
+  `--stage-models` option as the per-point requests, with the grid's
+  (supply, rate) pairs as one `corners.params` axis and `temperature_param`
+  binding the body's `temp_c`; `batch.compose_swept_body` composes its one
+  circuit body through the per-point `compose_body` at a nominal point, so
+  the two forms describe the same circuit (`--dut` and `--solver-method`
+  included) and a bench with no `dut` composes as before. Every CLI subset
+  override reaches it unchanged: the grid has to be a full process x
+  temperature x (supply, rate) product, which every `--corners`, `--temps`,
+  `--supply`, `--supply-tol` and `--rates` subset is, and the preview and
+  the submission refuse one that is not. A bench with per-rate windows takes
+  one request per distinct window. `batch.job_ceiling_check: split` has klt
+  itself split a wide grid into balanced jobs that fit the fleet's whole-job
+  ceiling (90 points at the 300 s timeout: 9 jobs of 10), `-j` (default 2)
+  bounds how many are in flight, and klt's own capacity retry passes and
+  `--resume` cover a refused or lost shard. The record is built under the
+  per-point rules: the grid exactly once (`batch.assemble`), a completed
+  limit failure kept as a measured point, and one log per corner holding the
+  submit transcripts, that corner's report entry and the fleet's job ids.
+  A corner's `batch job` is the shard job that ran it, read from the shard
+  map klt writes under the output directory; the staging state is that
+  job's. Because every corner echoes its process, temperature, supply and
+  rate, a receipt confirms all four where a per-point receipt confirms two.
+  Nothing is recorded from a leg that did not measure every point: a
+  request refused outright for capacity is resubmitted up to 3 times and
+  then stops the leg as above; a report with corners that never ran
+  (`lost_shard`, `batch_job_interrupted`, ...) gets one `--resume` when klt
+  kept state to resume from, and corners still unrun after it stop the leg
+  with `batch.LegIncomplete` (exit 2, no record; klt's shard map stays in
+  the scratch directory the message names). The per-point form stays the
+  default until an extracted-DUT leg has recorded through this one and no
+  matched pair straddles the change (#222); until then `--swept` selects it.
+  Per-corner progress rows print when a request returns, not as points do.
 - Limits: one analysis per testbench (the `klt sim` request contract); a
   result reproduces the local one only if ngspice resolves the same models.
   The 2026-11-20 `tt_27c_3.30v` probe (job `klt-sim-0521bf3eb1ac`) shows

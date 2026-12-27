@@ -1,0 +1,838 @@
+"""The swept form of a batch record leg -- a stubbed ``klt`` expands requests.
+
+    python3 -m unittest sim.tests.test_batch_swept -v
+
+No PDK, ngspice, AWS or network is used (issue #910). The stub is a tiny
+Python script standing in for ``klt``: it reads the swept request ``klt sim``
+is given, expands ``corners.process`` x ``temperature_c`` x ``corners.params``
+the way ``klt sim`` does, splits the units into shard jobs of at most 11 (the
+fleet ceiling against a 300 s unit timeout), writes the shard map a split run
+leaves under ``-o``, and answers with one ``klt sim`` JSON report whose
+corners echo the process, temperature and ``params`` they ran. Its mode --
+one answer for every submit, or a list with one answer per submit -- comes
+from the ``SWEEP_STUB_MODES`` file, keyed by request stem.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import itertools
+import json
+import os
+import stat
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SIM_DIR = Path(__file__).resolve().parents[1]
+TESTS_DIR = Path(__file__).resolve().parent
+for _dir in (SIM_DIR, TESTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
+
+from _harness_fixtures import (  # noqa: E402
+    counted_byte_reads,
+    dut_testbench,
+    fake_pdk,
+    load_testbench,
+    make_point,
+    make_temp_dir,
+    per_rate_testbench,
+    transient_testbench,
+)
+from harness import batch as batch_mod  # noqa: E402
+from harness import cli as cli_mod  # noqa: E402
+from harness import corners as corners_mod  # noqa: E402
+from harness import evidence_store as evidence_store_mod  # noqa: E402
+from harness import report as report_mod  # noqa: E402
+from harness import runner as runner_mod  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
+
+REFUSED = "refused"
+LOST = "lost"
+LOST_FOREVER = "lostforever"
+INTERRUPTED = "interrupted"
+
+STUB = '''import json, math, os, sys
+argv = sys.argv[1:]
+assert argv[0] == "sim" and argv[argv.index("--backend") + 1] == "batch"
+assert argv[argv.index("--wait-for-capacity") + 1] == "600"
+request_path = argv[1]
+resume = "--resume" in argv
+out_dir = argv[argv.index("-o") + 1]
+stem = os.path.basename(request_path)[: -len(".request.json")]
+modes_path = os.environ["SWEEP_STUB_MODES"]
+counter_path = modes_path + "." + stem + ".submits"
+with open(counter_path, "a") as fh:
+    fh.write("x")
+submit = len(open(counter_path).read())
+mode = json.load(open(modes_path)).get(stem, "ok")
+if isinstance(mode, list):
+    mode = mode[min(submit, len(mode)) - 1]
+if mode == "refused":
+    error = {"command": "sim", "message": "batch backend failed: no capacity in any pool", "code": "batch_no_capacity"}
+    sys.stderr.write("klt sim: waiting for capacity\\n")
+    sys.stderr.write(json.dumps({"schema_version": 1, "error": error}, indent=2) + "\\n")
+    sys.exit(1)
+if mode == "jsonerr":
+    error = {"command": "sim", "message": "batch backend failed: launch template missing"}
+    sys.stderr.write(json.dumps({"schema_version": 1, "error": error}, indent=2) + "\\n")
+    sys.exit(1)
+request = json.load(open(request_path))
+corners = request["corners"]
+names = [m["name"] for m in request["measurements"]]
+params = corners.get("params") or {}
+rows = [dict(zip(params, row)) for row in zip(*params.values())] if params else [{}]
+units = [(proc["name"], temp, {**row, "temp_c": temp})
+         for proc in corners["process"] for temp in corners["temperature_c"] for row in rows]
+per_job = max(1, math.ceil(len(units) / math.ceil(len(units) / 11)))
+njobs = math.ceil(len(units) / per_job)
+
+def klt_id(name, temp, p):
+    return name + "/novdd/" + str(temp) + "C/params:" + ",".join(k + "=" + str(v) for k, v in p.items())
+
+def entry(name, temp, p, status="pass", drop=(), diagnostics=()):
+    return {"corner_id": klt_id(name, temp, p), "process": name, "temperature_c": temp, "params": p,
+            "status": status, "runtime_s": 1.5, "diagnostics": list(diagnostics),
+            "measurements": [{"name": n, "value": 1.0e-13, "status": status} for n in names if n not in drop]}
+
+entries = [entry(*unit) for unit in units]
+lost_now = mode in ("lost", "lostforever", "interrupted") and not (resume and mode in ("lost", "interrupted"))
+if lost_now:
+    code = "batch_job_interrupted" if mode == "interrupted" else "lost_shard"
+    for i in range(len(entries) - per_job, len(entries)):
+        entries[i] = entry(*units[i], status="error", drop=names,
+                           diagnostics=[{"code": code, "message": "shard never returned"}])
+if mode == "fail":
+    entries[0] = entry(*units[0], status="fail", diagnostics=[{"code": "limit_failed", "message": "vswing below min"}])
+if mode == "error":
+    entries[0] = entry(*units[0], status="error", drop=names, diagnostics=[{"code": "ngspice_error", "message": "unknown subcircuit"}])
+if mode == "missing":
+    entries[0] = entry(*units[0], drop=names[:1])
+if mode == "extra":
+    entries.append(entry("tt", 27.0, {"vdd_val": 1.0, "temp_c": 27.0}))
+if mode == "drop":
+    entries.pop(0)
+if mode == "noidentity":
+    entries[0].pop("process")
+    entries[0].pop("temperature_c")
+if mode == "wrongidentity":
+    entries[0]["process"] = "ss"
+staged_mode = mode.startswith("staged:") and mode.split(":", 1)[1]
+fleet = []
+for j in range(njobs):
+    if lost_now and j == njobs - 1:
+        fleet.append(None)
+        continue
+    job = {"job_id": "job-" + stem + "-" + str(j), "state": "done"}
+    if staged_mode:
+        job["worker_environment"] = {"pdk": {"models_staged": (j % 2 == 0) if staged_mode == "mixed" else staged_mode == "true"}}
+    if mode == "nojob":
+        job.pop("job_id")
+    fleet.append(job)
+remote = {"fleet": fleet, "job_ids": [f["job_id"] for f in fleet if f and "job_id" in f]}
+if lost_now:
+    remote.update(resumable=True, unrun_units=per_job, shard_map=os.path.join(out_dir, "batch-shards.json"))
+if mode == "nojob":
+    remote.pop("job_ids")
+statuses = {e["status"] for e in entries}
+status = "pass" if statuses == {"pass"} else ("error" if "error" in statuses else "fail")
+sys.stderr.write("klt sim: batch job job-" + stem + "-0: submitted\\n")
+os.makedirs(out_dir, exist_ok=True)
+if mode != "nomap":
+    shards = [{"job_id": "job-" + stem + "-" + str(j), "state": "submitted" if (lost_now and j == njobs - 1) else "collected",
+               "units": [e["corner_id"] for e in entries[j * per_job:(j + 1) * per_job]]} for j in range(njobs)]
+    with open(os.path.join(out_dir, "batch-shards.json"), "w") as fh:
+        json.dump({"schema_version": 1, "shards": shards}, fh)
+with open(os.path.join(out_dir, "report.json"), "w") as fh:
+    json.dump({"status": status}, fh)
+print(json.dumps({"status": status, "corners": entries, "environment": {"engine_version": "46", "remote": remote}}))
+sys.exit(0 if status == "pass" else (3 if status == "fail" else 4))
+'''
+
+
+def grid_of(tb: tb_mod.Testbench, **overrides) -> list[corners_mod.PvtPoint]:
+    """The resolver's grid for ``tb`` under the CLI's subset overrides."""
+    return list(corners_mod.resolve_grid(tb, **overrides).points)
+
+
+def corner_ids(tb: tb_mod.Testbench, points, **runner_kw) -> list[str]:
+    """The harness corner ids a swept leg over ``points`` would cover: the
+    stub expands the request, and its report is mapped back the way a record
+    is built from it."""
+    results = batch_mod.run_swept(tb, fake_pdk(), points, **runner_kw)
+    return [r.point.corner_id for r in results]
+
+
+class SweptAxesTests(unittest.TestCase):
+    """Issue #910, verification step 1: for a rate bench, a per-rate bench,
+    a bench with no ``dut`` and a corner subset, the leg's request covers
+    the resolver's corner ids exactly once."""
+
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+
+    def groups(self, tb, points):
+        prepared = batch_mod._preflight(tb, points)
+        return batch_mod._analysis_groups(points, prepared.analyses)
+
+    def expanded_ids(self, group) -> list[str]:
+        """The corner ids ``klt sim`` expands one group's request to."""
+        axes = batch_mod.swept_axes(group)
+        pairs = zip(axes.supplies, axes.rates_mbps or [None] * len(axes.supplies))
+        return [
+            corners_mod.PvtPoint(corner=c, temp_c=t, vdd=v, rate_mbps=r).corner_id
+            for c, t, (v, r) in itertools.product(axes.corners, axes.temperatures_c, pairs)
+        ]
+
+    def check_cover(self, tb, points, requests):
+        groups = self.groups(tb, points)
+        self.assertEqual(len(groups), requests)
+        expanded = [cid for _, group in groups for cid in self.expanded_ids(group)]
+        self.assertCountEqual(expanded, [p.corner_id for p in points])
+        self.assertEqual(len(expanded), len(set(expanded)))
+
+    def test_a_rate_bench_is_one_request_over_the_whole_grid(self):
+        tb = transient_testbench(self)
+        self.check_cover(tb, grid_of(tb), 1)
+
+    def test_a_per_rate_bench_is_one_request_per_rate_window(self):
+        tb = per_rate_testbench(self)
+        self.check_cover(tb, grid_of(tb), 2)
+        groups = self.groups(tb, grid_of(tb))
+        self.assertEqual([analysis for analysis, _ in groups], [("tran", "2e-12 5e-9"), ("tran", "2e-12 20e-9")])
+        self.assertEqual(
+            [sorted({p.rate_mbps for p in group}) for _, group in groups], [[742.5], [270.0]]
+        )
+
+    def test_rates_declaring_the_same_window_share_one_request(self):
+        tb = per_rate_testbench(
+            self, analyses_by_rate={"742.5": "tran 2e-12 20e-9"},
+            transient={"tstep_s": 2e-12, "tstop_s": 20e-9},
+        )
+        self.check_cover(tb, grid_of(tb), 1)
+
+    def test_a_bench_without_a_dut_and_without_a_rate_axis_is_one_request(self):
+        tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
+        self.assertIsNone(tb.dut)
+        self.check_cover(tb, grid_of(tb), 1)
+        body = batch_mod.compose_swept_body(tb, fake_pdk(), grid_of(tb))
+        self.assertNotIn("* provenance:", body)
+        self.assertEqual(sum(line.startswith(".include ") for line in body.splitlines()), 2)
+        self.assertNotIn(".param rate_val", body)
+        self.assertEqual(batch_mod.swept_axes(grid_of(tb)).rates_mbps, None)
+
+    def test_a_corner_subset_that_is_a_product_is_covered_exactly_once(self):
+        tb = transient_testbench(self)
+        points = grid_of(tb, corners=["res_ff", "res_ss"])
+        self.assertEqual(len(points), 36)
+        self.check_cover(tb, points, 1)
+        self.assertEqual(
+            [c.name for c in batch_mod.swept_axes(points).corners], ["res_ff", "res_ss"]
+        )
+
+    def test_every_cli_subset_override_stays_a_product(self):
+        tb = per_rate_testbench(self)
+        for overrides, requests in (
+            ({"corners": ["tt"], "temperatures_c": [27.0]}, 2),
+            ({"supply_tolerance": 0}, 2),
+            ({"rates_mbps": [270.0], "corner_set": "full"}, 1),
+            ({"nominal_supply_v": 3.0, "supply_tolerance": 0.2, "corners": ["fs", "sf"]}, 2),
+        ):
+            with self.subTest(overrides=overrides):
+                self.check_cover(tb, grid_of(tb, **overrides), requests)
+
+    def test_a_grid_that_is_not_a_product_is_refused(self):
+        points = grid_of(transient_testbench(self), corners=["tt"], temperatures_c=[27.0])
+        with self.assertRaisesRegex(batch_mod.BatchError, "full process x temperature"):
+            batch_mod.swept_axes(points[:5] + points[6:])
+        with self.assertRaisesRegex(batch_mod.BatchError, "full process x temperature"):
+            batch_mod.swept_axes(points + points[:1])
+        with self.assertRaisesRegex(batch_mod.BatchError, "mixes rateless and rated"):
+            batch_mod.swept_axes(points[:1] + [make_point(temp_c=125.0)])
+
+    def test_the_preview_refuses_what_the_submission_refuses(self):
+        tb = transient_testbench(self)
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])[:3]
+        with self.assertRaisesRegex(batch_mod.BatchError, "full process x temperature"):
+            batch_mod.dry_run_swept_text(tb, fake_pdk(), points)
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=AssertionError("should not run")):
+            with self.assertRaisesRegex(batch_mod.BatchError, "full process x temperature"):
+                batch_mod.run_swept(tb, fake_pdk(), points, self.tmp / "work", klt="/fake/klt")
+
+
+class SweptRequestTests(unittest.TestCase):
+    """The one request a leg submits: ``build_mc_request``'s layout with the
+    envelope's swept axis on top, against the PDK the per-point path names."""
+
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+        self.tb = transient_testbench(self)
+        self.points = grid_of(self.tb, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0])
+        self.prepared = batch_mod._preflight(self.tb, self.points)
+        [(self.analysis, self.group)] = batch_mod._analysis_groups(self.points, self.prepared.analyses)
+
+    def request(self, **kw) -> dict:
+        return batch_mod.build_swept_request(
+            self.tb, fake_pdk(), self.group, "swept.body.spice",
+            measurements=self.prepared.measurements, analysis=self.analysis, **kw,
+        )
+
+    def test_the_request_sweeps_the_grids_axes_over_one_body(self):
+        request = self.request()
+        self.assertEqual(request["netlist"], "swept.body.spice")
+        self.assertEqual(request["backend"], "batch")
+        self.assertEqual(request["engine"], "ngspice")
+        self.assertEqual(request["models"], {"pdk": "gf180mcuD", "lib": "libs.tech/ngspice/sm141064.ngspice"})
+        self.assertEqual([c["name"] for c in request["corners"]["process"]], ["tt", "ff"])
+        self.assertEqual(request["corners"]["temperature_c"], [-40.0, 27.0])
+        self.assertEqual(
+            request["corners"]["params"],
+            {"vdd_val": [2.97, 2.97, 3.3, 3.3, 3.63, 3.63], "rate_val": [742.5, 270.0] * 3},
+        )
+        self.assertEqual(request["corners"]["temperature_param"], "temp_c")
+        self.assertEqual(request["analysis"], {"kind": "tran", "args": "2e-12 20e-9"})
+        self.assertEqual([m["name"] for m in request["measurements"]], list(self.tb.measure))
+        self.assertEqual(request["options"]["ngspice_init"], list(batch_mod.GF180_NGSPICE_INIT))
+        self.assertEqual(request["options"]["timeout_s"], runner_mod.DEFAULT_TIMEOUT_S)
+        self.assertTrue(request["options"]["keep_artifacts"])
+        self.assertNotIn("monte_carlo", request)
+        self.assertNotIn("netlist_source", request)
+        self.assertNotIn("param_file", request["models"])
+
+    def test_the_batch_block_splits_under_the_ceiling_and_bounds_jobs_in_flight(self):
+        request = self.request(max_concurrent_jobs=2)
+        self.assertEqual(
+            request["batch"],
+            {"capacity_wait_s": 600, "job_ceiling_check": "split", "max_concurrent_jobs": 2},
+        )
+        self.assertNotIn("max_concurrent_jobs", self.request()["batch"])
+        self.assertEqual(self.request(max_concurrent_jobs=0)["batch"]["max_concurrent_jobs"], 1)
+
+    def test_the_per_point_options_pass_through(self):
+        request = self.request(timeout_s=77, stage_model_inputs=True)
+        self.assertEqual(request["options"]["timeout_s"], 77)
+        self.assertIs(request["options"]["stage_model_inputs"], True)
+        self.assertNotIn("stage_model_inputs", self.request()["options"])
+
+    def test_a_rateless_grid_sweeps_no_rate(self):
+        tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        prepared = batch_mod._preflight(tb, points)
+        [(analysis, group)] = batch_mod._analysis_groups(points, prepared.analyses)
+        request = batch_mod.build_swept_request(
+            tb, fake_pdk(), group, "b.spice", measurements=prepared.measurements, analysis=analysis
+        )
+        self.assertEqual(request["corners"]["params"], {"vdd_val": [2.97, 3.3, 3.63]})
+        self.assertEqual(request["analysis"], {"kind": "ac", "args": "lin 1 100meg 100meg"})
+
+    def test_a_manifest_defining_a_swept_parameter_is_refused(self):
+        manifest = {
+            "netlist": "frag.spice", "analyses": ["tran 2e-12 20e-9"], "measure": {"vout": "v(out)"},
+            "rates_mbps": [742.5, 270.0], "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+        }
+        for name in ("vdd_val", "rate_val", "temp_c"):
+            with self.subTest(name=name):
+                tb = load_testbench(self, {**manifest, "params": {name: "1"}})
+                with self.assertRaisesRegex(batch_mod.BatchError, f"already defines the swept parameter {name!r}"):
+                    batch_mod.build_swept_request(
+                        tb, fake_pdk(), grid_of(tb, corners=["tt"], temperatures_c=[27.0]), "b.spice"
+                    )
+
+    def test_the_body_is_the_per_point_body_at_a_nominal_point(self):
+        pdk = fake_pdk()
+        body = batch_mod.compose_swept_body(self.tb, pdk, self.group)
+        per_point = batch_mod.compose_body(self.tb, pdk, self.group[0])
+        shared = lambda text: [line for line in text.splitlines() if line.strip() and not line.startswith("*")]  # noqa: E731
+        self.assertEqual(
+            [(a, b) for a, b in zip(shared(body), shared(per_point)) if a != b],
+            [(".param vdd_val=3.3", ".param vdd_val=2.97")],
+        )
+        self.assertEqual(len(shared(body)), len(shared(per_point)))
+        self.assertIn(".param temp_c=-40.0\n", body)
+        self.assertIn(".param rate_val=742.5\n", body)
+        self.assertIn(f"* {self.tb.name} -- swept over 24 corners -- GENERATED by sim/harness (batch), do not edit\n", body)
+        self.assertIn("the .param lines below are the defaults each corner overrides with alterparam.", body)
+        self.assertNotIn(".control", body)
+        self.assertNotIn(".temp ", body)
+
+    def test_the_solver_method_rides_in_the_body_once_and_not_in_the_request(self):
+        tb = tb_mod.load(SIM_DIR / "tmds-final-mux-eye", solver_method="gear")
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        [(analysis, group)] = batch_mod._analysis_groups(points, batch_mod._preflight(tb, points).analyses)
+        body = batch_mod.compose_swept_body(tb, fake_pdk(), group)
+        self.assertEqual(body.count(".options method=gear"), 1)
+        request = batch_mod.build_swept_request(tb, fake_pdk(), group, "b.spice", analysis=analysis)
+        self.assertNotIn("method", json.dumps(request))
+
+    def test_a_dut_is_cited_in_the_body(self):
+        tb, dut_path = dut_testbench(self, rates_mbps=[742.5], transient={"tstep_s": 1e-12, "tstop_s": 5e-9}, analyses=["tran 1e-12 5e-9"])
+        points = grid_of(tb, temperatures_c=[27.0])
+        [(analysis, group)] = batch_mod._analysis_groups(points, batch_mod._preflight(tb, points).analyses)
+        body = batch_mod.compose_swept_body(tb, fake_pdk(), group)
+        self.assertIn(f'* provenance: schematic  sha256 {tb.dut_sha256}\n', body)
+        self.assertIn(f'.include "{dut_path}"\n', body)
+
+    def test_the_preview_prints_the_submission_request_under_a_heading(self):
+        text = batch_mod.dry_run_swept_text(self.tb, fake_pdk(), self.points, max_concurrent_jobs=2)
+        heading, _, document = text.partition("\n")
+        self.assertEqual(heading, "# request swept: 24 unit(s), analysis tran 2e-12 20e-9")
+        self.assertEqual(json.loads(document), self.request(max_concurrent_jobs=2))
+        self.assertTrue(text.endswith("\n"))
+
+    def test_the_preview_prints_one_request_per_rate_window(self):
+        tb = per_rate_testbench(self)
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        text = batch_mod.dry_run_swept_text(tb, fake_pdk(), points)
+        self.assertEqual(
+            [line for line in text.splitlines() if line.startswith("# request ")],
+            ["# request swept-1: 3 unit(s), analysis tran 2e-12 5e-9",
+             "# request swept-2: 3 unit(s), analysis tran 2e-12 20e-9"],
+        )
+        self.assertEqual(batch_mod.swept_request_count(tb, points), 2)
+
+
+class SweptLegTests(unittest.TestCase):
+    """``run_swept`` against the stub: what comes back is a record's points."""
+
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+        self.tb = transient_testbench(self)
+        self.points = grid_of(self.tb, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0])
+        self.modes = self.tmp / "modes.json"
+        self.set_modes({})
+        self.klt = self.tmp / "klt-stub"
+        self.klt.write_text(f"#!{sys.executable}\n" + STUB)
+        self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
+        self.env = mock.patch.dict(os.environ, {"SWEEP_STUB_MODES": str(self.modes)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def set_modes(self, modes):
+        self.modes.write_text(json.dumps(modes))
+
+    def submits(self, stem="swept"):
+        counter = Path(f"{self.modes}.{stem}.submits")
+        return len(counter.read_text()) if counter.exists() else 0
+
+    def run_leg(self, points=None, tb=None, **kw):
+        kw.setdefault("klt", str(self.klt))
+        points = self.points if points is None else points
+        return batch_mod.run_swept(tb or self.tb, fake_pdk(), points, self.tmp / "work", **kw)
+
+    def record(self, results, tb=None, points=None):
+        return report_mod.build_record(
+            tb=tb or self.tb, points=points or self.points, results=results,
+            env=report_mod.environment(
+                mock.MagicMock(provenance=lambda: {}), batch_mod.engine_summary(results),
+                self.tmp, {"commit": "x", "branch": "feature/x", "dirty": False},
+            ),
+            record_id="r", started_utc="t", wall_seconds=1.0, backend="batch",
+        )
+
+    def test_every_point_comes_back_ok_in_grid_order_with_its_shards_job(self):
+        self.set_modes({"swept": "staged:true"})
+        seen = []
+        results = self.run_leg(on_result=seen.append, log_dir=self.tmp / "logs")
+        self.assertEqual([r.point.corner_id for r in results], [p.corner_id for p in self.points])
+        self.assertEqual([r.status for r in results], ["ok"] * 24)
+        self.assertEqual([r.point for r in seen], [p for p in self.points])
+        # klt balances 24 units under the 11-unit ceiling into three jobs of
+        # eight; the shard map says which ran which corner.
+        self.assertEqual([r.job_id for r in results], ["job-swept-0"] * 8 + ["job-swept-1"] * 8 + ["job-swept-2"] * 8)
+        self.assertTrue(all(r.models_staged is True for r in results))
+        self.assertTrue(all(r.engine_version == "46" for r in results))
+        self.assertEqual({r.dut_sha256 for r in results}, {""})
+        self.assertEqual({r.backend for r in results}, {"batch"})
+        record = self.record(results)
+        self.assertEqual(record["status"], "pass")
+        self.assertEqual(record["environment"]["ngspice"], "ngspice-46")
+        self.assertEqual(record["environment"]["models_staged"], True)
+        self.assertEqual([p["batch_job_id"] for p in record["points"]], [r.job_id for r in results])
+        self.assertEqual(self.submits(), 1)
+        self.assertFalse((self.tmp / "logs" / "swept.no-report.log").exists())
+
+    def test_one_log_per_corner_holds_the_transcript_and_that_corners_entry(self):
+        results = self.run_leg(log_dir=self.tmp / "logs")
+        logs = sorted(p.name for p in (self.tmp / "logs").iterdir())
+        self.assertEqual(logs, sorted(f"{p.corner_id}.log" for p in self.points))
+        log = (self.tmp / "logs" / f"{self.points[0].corner_id}.log").read_text()
+        self.assertIn(f"$ {self.klt} sim ", log)
+        self.assertIn(" --wait-for-capacity 600 --format json -o ", log)
+        self.assertNotIn("--resume", log)
+        self.assertIn("exit=0\n--- stderr ---\nklt sim: batch job job-swept-0: submitted\n\n--- report corner ---\n", log)
+        entry = json.loads(log.split("--- report corner ---\n", 1)[1].split("\n--- fleet ---", 1)[0])
+        self.assertEqual(entry["process"], self.points[0].corner.name)
+        self.assertEqual(entry["params"], {"vdd_val": 2.97, "rate_val": 742.5, "temp_c": -40.0})
+        self.assertIn('--- fleet ---\n{\n  "job_ids": [\n    "job-swept-0",\n    "job-swept-1",\n    "job-swept-2"\n  ]\n}\n', log)
+        # The whole report is not copied into every corner's log.
+        self.assertEqual(log.count('"corner_id"'), 1)
+        self.assertEqual((self.tmp / "logs" / f"{self.points[-1].corner_id}.log").read_text().count('"corner_id"'), 1)
+
+    def test_staging_state_is_read_from_the_job_that_ran_the_corner(self):
+        self.set_modes({"swept": "staged:mixed"})
+        results = self.run_leg()
+        self.assertEqual([r.models_staged for r in results[:8]], [True] * 8)
+        self.assertEqual([r.models_staged for r in results[8:16]], [False] * 8)
+        self.assertEqual([r.models_staged for r in results[16:]], [True] * 8)
+        self.assertEqual(self.record(results)["environment"]["models_staged"], "mixed")
+
+    def test_without_a_shard_map_every_corner_takes_the_receipts_jobs(self):
+        self.set_modes({"swept": "nomap"})
+        results = self.run_leg()
+        self.assertEqual({r.job_id for r in results}, {"job-swept-0, job-swept-1, job-swept-2"})
+        self.assertEqual([r.status for r in results], ["ok"] * 24)
+
+    def test_a_receipt_naming_no_job_makes_every_point_an_error(self):
+        self.set_modes({"swept": "nojob"})
+        results = self.run_leg()
+        self.assertEqual({r.status for r in results}, {"error"})
+        self.assertEqual({r.message for r in results}, {"report names no batch job_id"})
+        self.assertTrue(all(r.measurements == {} for r in results))
+        self.assertEqual(self.record(results)["status"], "error")
+
+    def test_a_completed_limit_failure_is_a_measured_point_and_a_fail_record(self):
+        self.set_modes({"swept": "fail"})
+        results = self.run_leg()
+        self.assertEqual([r.status for r in results], ["ok"] * 24)
+        self.assertTrue(all(r.measurements for r in results))
+        record = self.record(results)
+        self.assertEqual(record["status"], "pass")
+        # The verdict is the harness's own: the stub's 1e-13 values are below
+        # whatever the bench checks, so let a check say so.
+        tb = dataclasses_replace_checks(self.tb, {"vout": {"min": 1.0}})
+        results = self.run_leg(tb=tb, points=grid_of(tb, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0]))
+        record = self.record(results, tb=tb)
+        self.assertEqual((record["status"], record["grid"]["points_ok"]), ("fail", 24))
+        self.assertEqual(len(record["checks"]["failures"]), 24)
+
+    def test_an_errored_corner_is_an_error_point_not_an_incomplete_leg(self):
+        self.set_modes({"swept": "error"})
+        results = self.run_leg()
+        self.assertEqual(results[0].status, "error")
+        self.assertEqual(results[0].message, "unknown subcircuit")
+        self.assertEqual(results[0].missing, list(self.tb.measure))
+        self.assertEqual([r.status for r in results[1:]], ["ok"] * 23)
+        self.assertEqual(self.record(results)["status"], "error")
+
+    def test_a_corner_that_left_a_measurement_out_is_failed(self):
+        self.set_modes({"swept": "missing"})
+        results = self.run_leg()
+        self.assertEqual(results[0].status, "failed")
+        self.assertEqual(results[0].missing, list(self.tb.measure)[:1])
+        self.assertEqual(self.record(results)["status"], "error")
+
+    def test_a_report_that_does_not_map_onto_the_grid_exactly_once_records_nothing(self):
+        for mode in ("extra", "drop", "noidentity", "wrongidentity"):
+            with self.subTest(mode=mode):
+                self.set_modes({"swept": mode})
+                with self.assertRaises(batch_mod.BatchError) as caught:
+                    self.run_leg()
+                message = str(caught.exception)
+                if mode == "noidentity":
+                    self.assertIn("unknown process corner ''", message)
+                else:
+                    self.assertIn("batch grid not fully accounted for", message)
+
+    def test_a_lost_shard_is_resumed_once_and_the_leg_records(self):
+        self.set_modes({"swept": LOST})
+        results = self.run_leg(log_dir=self.tmp / "logs")
+        self.assertEqual(self.submits(), 2)
+        self.assertEqual([r.status for r in results], ["ok"] * 24)
+        self.assertEqual({r.job_id for r in results}, {"job-swept-0", "job-swept-1", "job-swept-2"})
+        log = (self.tmp / "logs" / f"{self.points[-1].corner_id}.log").read_text()
+        self.assertEqual(log.count("$ " + str(self.klt) + " sim "), 2)
+        self.assertIn("=== resume after 8 corner(s) that never ran ===\n", log)
+        self.assertIn("exit=4\n", log)
+        self.assertIn(" --resume\nexit=0\n", log.split("=== resume", 1)[1])
+
+    def test_a_reclaimed_shard_is_resumed_once_too(self):
+        self.set_modes({"swept": INTERRUPTED})
+        results = self.run_leg()
+        self.assertEqual(self.submits(), 2)
+        self.assertEqual([r.status for r in results], ["ok"] * 24)
+
+    def test_a_shard_still_unrun_after_the_resume_stops_the_leg_with_its_logs_kept(self):
+        self.set_modes({"swept": LOST_FOREVER})
+        reported = []
+        with self.assertRaises(batch_mod.LegIncomplete) as caught:
+            self.run_leg(on_result=reported.append, log_dir=self.tmp / "logs")
+        self.assertEqual(self.submits(), 2)
+        self.assertEqual(reported, [])
+        message = str(caught.exception)
+        self.assertIn("batch leg incomplete: 8 of this request's 24 unit(s) never ran on the fleet", message)
+        self.assertIn("lost_shard: 8 corner(s) (" + self.points[-8].corner_id, message)
+        self.assertIn(f"resumed the request once and kept its shard map under {self.tmp / 'work' / 'swept.out'}", message)
+        self.assertIn("nothing may be recorded", message)
+        self.assertEqual(len(list((self.tmp / "logs").glob("*.log"))), 24)
+        log = (self.tmp / "logs" / f"{self.points[-1].corner_id}.log").read_text()
+        self.assertIn('"code": "lost_shard"', log)
+        self.assertIn('"resumable": true', log)
+        self.assertNotIsInstance(caught.exception, batch_mod.CapacityRefused)
+
+    def test_an_unrun_shard_klt_cannot_resume_is_not_resubmitted(self):
+        self.set_modes({"swept": LOST})
+        with mock.patch.object(batch_mod, "_resumable", return_value=False):
+            with self.assertRaises(batch_mod.LegIncomplete) as caught:
+                self.run_leg()
+        self.assertEqual(self.submits(), 1)
+        self.assertIn("klt sim kept its shard map under", str(caught.exception))
+
+    def test_a_whole_request_refused_for_capacity_is_resubmitted_then_stops_the_leg(self):
+        self.set_modes({"swept": [REFUSED] * 4})
+        with self.assertRaises(batch_mod.CapacityRefused) as caught:
+            self.run_leg(log_dir=self.tmp / "logs")
+        self.assertEqual(self.submits(), 4)
+        message = str(caught.exception)
+        self.assertIn("batch leg stopped on a fleet capacity refusal: the swept request was still refused after 3 resubmits [batch_no_capacity]", message)
+        self.assertIn("0 of 24 points measured, 24 not measured (1 request refused for capacity)", message)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "logs").iterdir()), ["swept.no-report.log"])
+        log = (self.tmp / "logs" / "swept.no-report.log").read_text()
+        self.assertEqual(log.count('"code": "batch_no_capacity"'), 4)
+        self.assertIn("=== resubmit 3 of 3 after capacity refusal [batch_no_capacity] ===\n", log)
+
+    def test_a_request_refused_once_then_launched_records_normally(self):
+        self.set_modes({"swept": [REFUSED, "ok"]})
+        results = self.run_leg(log_dir=self.tmp / "logs")
+        self.assertEqual(self.submits(), 2)
+        self.assertEqual([r.status for r in results], ["ok"] * 24)
+        log = (self.tmp / "logs" / f"{self.points[0].corner_id}.log").read_text()
+        self.assertIn("=== resubmit 1 of 3 after capacity refusal [batch_no_capacity] ===\n", log)
+        self.assertIn('"code": "batch_no_capacity"', log)
+        self.assertNotIn("--resume", log)
+
+    def test_a_request_that_prints_no_report_for_another_reason_is_a_batch_error(self):
+        self.set_modes({"swept": "jsonerr"})
+        with self.assertRaisesRegex(batch_mod.BatchError, "klt sim exit 1, no JSON report: batch backend failed: launch template missing") as caught:
+            self.run_leg()
+        self.assertNotIsInstance(caught.exception, batch_mod.CapacityRefused)
+        self.assertEqual(self.submits(), 1)
+        self.assertTrue((self.tmp / "work" / "swept.no-report.log").exists())
+
+    def test_a_missing_klt_is_a_batch_error_and_never_a_local_run(self):
+        with mock.patch("subprocess.run", wraps=subprocess.run) as run, self.assertRaisesRegex(
+            batch_mod.BatchError, "no local fallback"
+        ):
+            self.run_leg(klt=str(self.tmp / "nope"))
+        for call in run.call_args_list:
+            self.assertNotIn("ngspice", str(call.args[0][0]))
+
+    def test_the_leg_writes_one_body_and_one_request_per_analysis(self):
+        tb = per_rate_testbench(self)
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        results = self.run_leg(tb=tb, points=points)
+        work = self.tmp / "work"
+        self.assertEqual(
+            sorted(p.name for p in work.iterdir() if p.suffix in (".spice", ".json")),
+            ["swept-1.body.spice", "swept-1.request.json", "swept-2.body.spice", "swept-2.request.json"],
+        )
+        first = json.loads((work / "swept-1.request.json").read_text())
+        second = json.loads((work / "swept-2.request.json").read_text())
+        self.assertEqual(first["analysis"]["args"], "2e-12 5e-9")
+        self.assertEqual(second["analysis"]["args"], "2e-12 20e-9")
+        self.assertEqual(first["corners"]["params"], {"vdd_val": [2.97, 3.3, 3.63], "rate_val": [742.5] * 3})
+        self.assertEqual(second["corners"]["params"], {"vdd_val": [2.97, 3.3, 3.63], "rate_val": [270.0] * 3})
+        self.assertIn(".param rate_val=742.5\n", (work / "swept-1.body.spice").read_text())
+        self.assertIn(".param rate_val=270.0\n", (work / "swept-2.body.spice").read_text())
+        self.assertEqual([r.status for r in results], ["ok"] * 6)
+        self.assertEqual([r.job_id for r in results], ["job-swept-1-0", "job-swept-2-0"] * 3)
+        self.assertEqual(self.submits("swept-1"), 1)
+        self.assertEqual(self.submits("swept-2"), 1)
+
+    def test_the_shared_grid_preparation_reaches_the_request_and_the_results(self):
+        tb, dut_path = dut_testbench(self, rates_mbps=[742.5], transient={"tstep_s": 1e-12, "tstop_s": 5e-9}, analyses=["tran 1e-12 5e-9"])
+        points = grid_of(tb, temperatures_c=[27.0])
+        with counted_byte_reads(dut_path) as reads, mock.patch.object(
+            batch_mod, "_prepare_options", wraps=batch_mod._prepare_options
+        ) as options:
+            results = self.run_leg(tb=tb, points=points, timeout_s=99, stage_model_inputs=True)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(options.call_count, 1)
+        self.assertEqual({r.dut_sha256 for r in results}, {tb.dut_sha256})
+        request = json.loads((self.tmp / "work" / "swept.request.json").read_text())
+        self.assertEqual(request["options"]["timeout_s"], 99)
+        self.assertIs(request["options"]["stage_model_inputs"], True)
+        self.assertIn(".param rate_val=742.5", (self.tmp / "work" / "swept.body.spice").read_text())
+
+    def test_jobs_bound_the_shard_jobs_in_flight(self):
+        self.run_leg(jobs=5)
+        request = json.loads((self.tmp / "work" / "swept.request.json").read_text())
+        self.assertEqual(request["batch"]["max_concurrent_jobs"], 5)
+        self.run_leg(jobs=0)
+        request = json.loads((self.tmp / "work" / "swept.request.json").read_text())
+        self.assertEqual(request["batch"]["max_concurrent_jobs"], 1)
+
+    def test_an_empty_grid_submits_nothing(self):
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=AssertionError("should not run")):
+            self.assertEqual(self.run_leg(points=[]), [])
+
+    def test_a_non_product_grid_is_refused_before_any_submit(self):
+        points = self.points[:5]
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=AssertionError("should not run")):
+            with self.assertRaisesRegex(batch_mod.BatchError, "full process x temperature"):
+                self.run_leg(points=points)
+
+
+def dataclasses_replace_checks(tb, checks):
+    """``tb`` with its ``checks`` replaced (a frozen dataclass)."""
+    import dataclasses
+
+    return dataclasses.replace(tb, checks=checks)
+
+
+class SweptCliTests(unittest.TestCase):
+    """``run_corners.py --backend batch --swept`` end to end against the stub."""
+
+    REASON = "debugging the swept form, not evidence"
+
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+        self.tb = per_rate_testbench(self)
+        self.modes = self.tmp / "modes.json"
+        self.modes.write_text("{}")
+        self.klt = self.tmp / "klt-stub"
+        self.klt.write_text(f"#!{sys.executable}\n" + STUB)
+        self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
+
+    def cli(self, *extra, tb=None):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"SWEEP_STUB_MODES": str(self.modes)}),
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "WORK_DIR", self.tmp / "scratch" / "work"),
+            mock.patch.object(evidence_store_mod, "STAGE_ROOT", self.tmp / "scratch" / "stage"),
+            mock.patch.object(batch_mod, "KLT", str(self.klt)),
+            mock.patch.object(evidence_store_mod, "preflight") as preflight,
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m", "entries": []}
+            ) as store,
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")) as snapshot,
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main(
+                [str((tb or self.tb).directory), "--backend", "batch", "--swept", "--corners", "tt", "--temps", "27"]
+                + list(extra)
+            )
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "record": write.call_args.args[0] if write.called else None,
+            "preflighted": preflight.called,
+            "stored": store.called,
+            "snapshotted": snapshot.called,
+            "stored_logs": store.call_args.args[2] if store.called else None,
+        }
+
+    def test_the_preview_prints_the_swept_requests_and_submits_nothing(self):
+        tb = transient_testbench(self)
+        run = self.cli("--dry-run", tb=tb)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        self.assertEqual(
+            run["out"],
+            batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT),
+        )
+        self.assertIn("# 1 request(s) over 6 point(s); nothing submitted", run["err"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["stored"])
+        self.assertEqual(self.submits(), 0)
+
+    def test_j_reaches_the_request_in_the_preview(self):
+        tb = transient_testbench(self)
+        run = self.cli("--dry-run", "-j", "4", tb=tb)
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        self.assertEqual(run["out"], batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=4))
+
+    def test_swept_needs_the_batch_backend(self):
+        for extra in (("--backend", "local", "--swept"), ("--swept",), ("--backend", "batch", "--swept", "--dry-run", "--backend", "local")):
+            with self.subTest(extra=extra):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli_mod.main([str(self.tb.directory), *extra])
+                self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT)
+                self.assertRegex(err.getvalue(), r"--(swept|dry-run) is only meaningful with --backend batch")
+
+    def submits(self, stem="swept"):
+        for path in self.tmp.glob(f"**/modes.json.{stem}.submits"):
+            return len(path.read_text())
+        return 0
+
+    def test_a_leg_records_every_point_with_its_job_and_one_log_per_corner(self):
+        run = self.cli("--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        record = run["record"]
+        self.assertEqual((record["grid"]["points"], record["grid"]["points_ok"]), (6, 6))
+        self.assertEqual(record["status"], "pass")
+        self.assertEqual(record["environment"]["backend"], "batch")
+        self.assertEqual(record["environment"]["ngspice"], "ngspice-46")
+        self.assertEqual(record["environment"]["models_staged"], None)
+        rows = record["points"]
+        self.assertEqual([row["corner_id"] for row in rows], [p.corner_id for p in grid_of(self.tb, corners=["tt"], temperatures_c=[27.0])])
+        self.assertEqual([row["batch_job_id"] for row in rows], ["job-swept-1-0", "job-swept-2-0"] * 3)
+        self.assertEqual([row["log"] for row in rows], [f"{row['corner_id']}.log" for row in rows])
+        text = report_mod.render_record(record, self.tb.experiment)
+        self.assertEqual(
+            [line for line in text.splitlines() if line.startswith("  - batch job ")],
+            [f"  - batch job `{row['batch_job_id']}`: `{row['corner_id']}`" for row in rows],
+        )
+        staged = sorted(p.name for p in run["stored_logs"].iterdir())
+        self.assertEqual(staged, sorted(f"{row['corner_id']}.log" for row in rows))
+        self.assertTrue(run["preflighted"] and run["stored"] and run["snapshotted"])
+        self.assertIn("backend   : batch (swept: one klt sim request per analysis)\n", run["out"])
+        self.assertIn("summary (6/6 points ok", run["out"])
+        self.assertEqual(run["out"].count("ok   "), 6)
+        request = json.loads(next(self.tmp.glob("**/swept-1.request.json")).read_text())
+        self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
+
+    def test_an_incomplete_leg_exits_nonzero_and_writes_nothing(self):
+        self.modes.write_text(json.dumps({"swept-2": LOST_FOREVER}))
+        run = self.cli("--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["snapshotted"])
+        self.assertFalse(run["stored"])
+        self.assertIn("error: batch leg incomplete: 3 of this request's 3 unit(s) never ran on the fleet (lost_shard: 3 corner(s)", run["err"])
+        self.assertIn("nothing recorded", run["err"])
+        self.assertIn(str(self.tmp / "scratch" / "stage"), run["err"])
+        self.assertNotIn("summary (", run["out"])
+        [log_dir] = [p.parent for p in self.tmp.glob("**/stage/**/tt_27c_2.97v_270mbps.log")]
+        self.assertIn(str(log_dir), run["err"])
+        self.assertEqual(len(list(log_dir.glob("*.log"))), 6)
+        self.assertIn('"code": "lost_shard"', (log_dir / "tt_27c_2.97v_270mbps.log").read_text())
+
+    def test_a_refused_leg_exits_nonzero_and_writes_nothing(self):
+        self.modes.write_text(json.dumps({"swept-1": [REFUSED] * 4}))
+        run = self.cli("--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+        self.assertIn("error: batch leg stopped on a fleet capacity refusal: the swept request was still refused after 3 resubmits [batch_no_capacity]", run["err"])
+        self.assertIn("nothing recorded", run["err"])
+        self.assertIsNone(run["record"])
+        self.assertEqual(self.submits("swept-1"), 4)
+        self.assertEqual(self.submits("swept-2"), 0)
+
+    def test_a_limit_failure_records_a_fail_record(self):
+        # The stub's ``fail`` verdicts complete every measurement at 1e-13,
+        # which the bench's own check then grades: a measured, ``fail`` record.
+        tb = per_rate_testbench(self, checks={"x": {"min": 1.0}})
+        self.modes.write_text(json.dumps({"swept-1": "fail", "swept-2": "fail"}))
+        run = self.cli("--subset-reason", self.REASON, tb=tb)
+        self.assertEqual(run["code"], cli_mod.EXIT_CHECK_FAILED, run["err"])
+        self.assertEqual((run["record"]["status"], run["record"]["grid"]["points_ok"]), ("fail", 6))
+        self.assertEqual(len(run["record"]["checks"]["failures"]), 6)
+
+    def test_a_no_write_run_records_nothing(self):
+        run = self.cli("--no-write")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["preflighted"] or run["stored"] or run["snapshotted"])
+        self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -227,6 +227,15 @@ limit therefore completes with `klt sim` exit 3 beside a `fail` report;
 `evaluate_results` turns it into a `fail` record) and treats any other
 nonzero exit as an error. Grid-level spread checks stay with the harness.
 
+The swept form of a record leg (`run_corners.py --backend batch --swept`,
+issue #910; `batch.run_swept`) submits the same grid as one request per
+analysis over one body composed through the per-point `compose_body`, with
+the envelope's swept (supply, rate) axis on top of `build_mc_request`, and
+builds the record from the returned corners under the per-point rules above.
+`sim/README.md`'s batch backend section documents its contract; the
+per-point path stays the default until an extracted-DUT leg has recorded
+through it.
+
 ## Staging the client's model inputs (`--stage-models`)
 
 By default a batch request names only the PDK variant and the model library
