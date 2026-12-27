@@ -316,6 +316,33 @@ def per_rate_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
     return load_testbench(case, manifest)
 
 
+def transient_testbench(case: unittest.TestCase) -> tb_mod.Testbench:
+    """Two-rate transient manifest on the default ``.tran`` window at both
+    rates: ``per_rate_testbench`` without the per-rate overrides."""
+    return load_testbench(
+        case,
+        {
+            "netlist": "frag.spice",
+            "analyses": [DEFAULT_TRAN_LINE],
+            "measure": {"vout": "v(out)"},
+            "rates_mbps": [742.5, 270.0],
+            "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+        },
+    )
+
+
+def dc_testbench(case: unittest.TestCase) -> tb_mod.Testbench:
+    """``op``-only manifest: the DC bench, whose grid has no rate axis."""
+    return load_testbench(
+        case,
+        {
+            "netlist": "frag.spice",
+            "analyses": ["op"],
+            "measure": {"vout": "v(out)"},
+        },
+    )
+
+
 def both_options_lines(
     case: unittest.TestCase, **extra
 ) -> tuple[list[str], list[str]]:

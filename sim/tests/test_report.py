@@ -21,14 +21,15 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
-    DEFAULT_TRAN_LINE,
     FROZEN_UTC,
+    dc_testbench,
     fake_pdk,
     frozen_clock,
     init_git_repo,
     load_testbench,
     make_point,
     make_temp_dir,
+    transient_testbench,
 )
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
@@ -879,31 +880,9 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
 
 
 class ConsoleGridLinesTests(unittest.TestCase):
-    def _transient_tb(self) -> tb_mod.Testbench:
-        return load_testbench(
-            self,
-            {
-                "netlist": "frag.spice",
-                "analyses": [DEFAULT_TRAN_LINE],
-                "measure": {"vout": "v(out)"},
-                "rates_mbps": [742.5, 270.0],
-                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
-            },
-        )
-
-    def _dc_tb(self) -> tb_mod.Testbench:
-        return load_testbench(
-            self,
-            {
-                "netlist": "frag.spice",
-                "analyses": ["op"],
-                "measure": {"vout": "v(out)"},
-            },
-        )
-
     def test_axes_keep_their_resolved_order_and_a_zero_tolerance_lists_one_rail(self):
         grid = corners_mod.resolve_grid(
-            self._transient_tb(),
+            transient_testbench(self),
             corners=["ff", "tt"],
             temperatures_c=[125.0, -40.0],
             nominal_supply_v=3.2,
@@ -922,7 +901,7 @@ class ConsoleGridLinesTests(unittest.TestCase):
         )
 
     def test_manifest_defaults_list_every_rail_and_no_rate_row_for_a_dc_bench(self):
-        grid = corners_mod.resolve_grid(self._dc_tb())
+        grid = corners_mod.resolve_grid(dc_testbench(self))
         self.assertEqual(
             report_mod.console_grid_lines(grid, 8),
             [
@@ -935,7 +914,7 @@ class ConsoleGridLinesTests(unittest.TestCase):
 
     def test_sorted_corners_and_supplies_alphabetizes_corners_and_lists_rails_once(self):
         grid = corners_mod.resolve_grid(
-            self._dc_tb(), corners=["tt", "ff", "ss", "fs", "sf"], supply_tolerance=1e-9
+            dc_testbench(self), corners=["tt", "ff", "ss", "fs", "sf"], supply_tolerance=1e-9
         )
         self.assertEqual(
             report_mod.console_grid_lines(grid, 8),
@@ -958,7 +937,7 @@ class ConsoleGridLinesTests(unittest.TestCase):
 
     def test_sorted_corners_and_supplies_leaves_temperatures_and_rates_in_resolved_order(self):
         grid = corners_mod.resolve_grid(
-            self._transient_tb(),
+            transient_testbench(self),
             corners=["ss", "tt", "ff"],
             temperatures_c=[27.0, -40.0, 125.0],
             rates_mbps=[742.5, 270.0, 742.5],
