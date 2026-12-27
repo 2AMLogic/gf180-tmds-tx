@@ -139,6 +139,15 @@ def build_parser() -> argparse.ArgumentParser:
         "(requires --backend batch)",
     )
     parser.add_argument(
+        "--swept",
+        action="store_true",
+        help="with --backend batch, submit the grid as one swept klt sim "
+        "request per analysis the grid runs (process x temperature x "
+        "(supply, rate) over one circuit body, split into fleet jobs by klt) "
+        "instead of one request per point; the record is built the same way "
+        "(issue #910)",
+    )
+    parser.add_argument(
         "--stage-models",
         action="store_true",
         help="set options.stage_model_inputs on every request so the fleet "
@@ -277,7 +286,11 @@ def run(args: argparse.Namespace) -> int:
     if args.stage_models and args.backend != "batch":
         print("error: --stage-models is only meaningful with --backend batch", file=sys.stderr)
         return EXIT_ENVIRONMENT
+    if args.swept and args.backend != "batch":
+        print("error: --swept is only meaningful with --backend batch", file=sys.stderr)
+        return EXIT_ENVIRONMENT
     batch = args.backend == "batch"
+    swept = batch and args.swept
     try:
         pdk = find_pdk()
         # The batch runner reports its own ngspice version; none runs here.
@@ -299,12 +312,21 @@ def run(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         try:
-            print(
-                batch_mod.dry_run_text(
-                    tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models
-                ),
-                end="",
-            )
+            if swept:
+                print(
+                    batch_mod.dry_run_swept_text(
+                        tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models,
+                        max_concurrent_jobs=args.jobs or batch_mod.MAX_IN_FLIGHT,
+                    ),
+                    end="",
+                )
+            else:
+                print(
+                    batch_mod.dry_run_text(
+                        tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models
+                    ),
+                    end="",
+                )
         except batch_mod.BatchError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
@@ -317,7 +339,11 @@ def run(args: argparse.Namespace) -> int:
                 "this preview does not compose",
                 file=sys.stderr,
             )
-        print(f"# {len(points)} request(s); nothing submitted", file=sys.stderr)
+        count = (
+            f"{batch_mod.swept_request_count(tb, points)} request(s) over {len(points)} point(s)"
+            if swept else f"{len(points)} request(s)"
+        )
+        print(f"# {count}; nothing submitted", file=sys.stderr)
         return EXIT_OK
 
     subset_reason = args.subset_reason or tb.subset_reason
@@ -352,7 +378,10 @@ def run(args: argparse.Namespace) -> int:
 
     jobs = args.jobs or min(8, (os.cpu_count() or 2))
     if batch:
-        jobs = min(jobs, batch_mod.MAX_IN_FLIGHT)
+        # The per-point form keeps at most MAX_IN_FLIGHT submits in flight;
+        # the swept form's jobs are klt's split shard jobs, which default to
+        # the same modest count and take -j as given (issue #910).
+        jobs = (args.jobs or batch_mod.MAX_IN_FLIGHT) if swept else min(jobs, batch_mod.MAX_IN_FLIGHT)
     started = _dt.datetime.now(_dt.timezone.utc)
     # Sample git state *before* the run: the record must describe the tree
     # the netlist was generated from. (Raw per-corner logs are staged under
@@ -369,7 +398,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"experiment: {tb.experiment}"
               + (f"  ({tb.description})" if tb.description else ""))
         print(f"pdk       : {pdk.variant} @ {pdk.version}  ({pdk.path})")
-        print(f"backend   : {args.backend}")
+        print(f"backend   : {args.backend}" + (" (swept: one klt sim request per analysis)" if swept else ""))
         if not batch:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
@@ -395,7 +424,12 @@ def run(args: argparse.Namespace) -> int:
     wall_start = time.monotonic()
     stage_kw = {"stage_model_inputs": args.stage_models} if batch else {}
     try:
-        grid_runner = batch_mod.run_grid if batch else runner.run_grid
+        if swept:
+            grid_runner = batch_mod.run_swept
+        elif batch:
+            grid_runner = batch_mod.run_grid
+        else:
+            grid_runner = runner.run_grid
         results = grid_runner(
             tb,
             pdk,
@@ -417,7 +451,17 @@ def run(args: argparse.Namespace) -> int:
         print(
             f"error: {exc}\nnothing recorded: no record, netlist snapshot or artifact "
             "manifest was written. Submit the leg again when the fleet has capacity; "
-            f"the per-point klt transcripts are in {workdir if log_dir is None else log_dir}",
+            f"the klt sim transcripts are in {workdir if log_dir is None else log_dir}",
+            file=sys.stderr,
+        )
+        return EXIT_SIM_ERROR
+    except batch_mod.LegIncomplete as exc:
+        # The swept leg's request came back with corners that never ran, so
+        # the grid holds points it did not measure (issue #910). Nothing is
+        # recorded from it; klt's shard map and the transcripts stay in scratch.
+        print(
+            f"error: {exc}\nnothing recorded: no record, netlist snapshot or artifact "
+            f"manifest was written; the klt transcripts are in {log_dir}",
             file=sys.stderr,
         )
         return EXIT_SIM_ERROR
