@@ -1682,7 +1682,8 @@ class LocalGridDutPreparationTests(unittest.TestCase):
     def test_prepared_lines_preserve_an_extracted_duts_class_path_and_digest(self):
         """The tracked post-layout pad-ring DUT renders exactly as before the
         grid shared it: the ``extracted`` class read off its ``layout/``
-        path, the repo-relative include and the digest of its bytes."""
+        path, the repo-relative include and the digest of its bytes. A
+        standalone deck consumes that same preparation's lines directly."""
         dut = SIM_DIR.parent / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_dut.spice"
         tb = dataclasses.replace(self.tb, dut=dut)
         prepared = runner_mod._prepare_dut(tb)
@@ -1697,7 +1698,9 @@ class LocalGridDutPreparationTests(unittest.TestCase):
                 digest,
             ),
         )
-        self.assertEqual(runner_mod._dut_lines(tb), list(prepared.lines))
+        deck = runner_mod.compose_deck(tb, fake_pdk(), self.points[0])
+        for line in prepared.lines:
+            self.assertIn(line, deck.splitlines())
         self.assertIsInstance(prepared.lines, tuple)
         with self.assertRaises(dataclasses.FrozenInstanceError):
             prepared.sha256 = "0" * 64
