@@ -12,8 +12,9 @@ the fallback; 480p is the only rate with a clock path today (DR-0017,
 Proposed).
 
 Status as of 2026-12-23, `main` @ `16feb52c`, except the item 6 analog, #846
-and #816 entries, checked 2026-12-25, `main` @ `b8852774`, and the #846
-status and PR #895 entries, rechecked 2026-12-26, `main` @ `700ca93b`. This
+and #816 entries, checked 2026-12-25, `main` @ `b8852774`, the #846 status
+and PR #895 entries, rechecked 2026-12-26, `main` @ `700ca93b`, and the
+#846 `tt` entry, recorded 2026-12-27 on `main` @ `cd0abaf3`. This
 file orders the work. The graded verdict lives in
 [`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
 grade in [`signoff/README.md`](../signoff/README.md), and the per-row evidence
@@ -108,8 +109,12 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   changes at the driver output: row 5 at the 2 pF pad load reads 0.2034 UI
   on the extracted leg against 0.1974 UI on the schematic at `ss`, 125 °C,
   2.97 V, 742.5 Mbps, over the Proposed 0.2 UI bound (#816); at `sf` the
-  same row reads 0.1958 UI and passes. The `tt`/`ff`/`fs` pairs remain open
-  under #846.
+  same row reads 0.1958 UI and passes. A third MOS corner, `tt`, is paired
+  on the full temperature/supply/rate matrix in two legs (6 points at
+  125 °C, 12 at −40/27 °C, per bench), with no graded verdict changing,
+  the lowest extracted mux swing at 0.8759 V and row 5 at 2 pF reading
+  0.1875 UI at `tt`, 125 °C, 2.97 V, 742.5 Mbps. The `ff`/`fs` pairs
+  remain open under #846.
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
   leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
   record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with
@@ -209,11 +214,13 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   Both sides of the driver comparison use #827's level-relative row 5
   measure. The resistor-corner pairs (`res_ff`/`res_ss`) and the `ss`/`sf`
   pairs are recorded on both benches, each on the full
-  temperature/supply/rate matrix; the `tt`/`ff`/`fs` pairs are not. The
-  batch backend writes a record only after a leg's last point, and an
-  extracted record must hold as many raw logs as the baseline it supersedes
-  (`sim/check_records.py`), so each pair is sized to finish inside one
-  session. The issue is approved (`loom:issue`, `loom:very-important`) and
+  temperature/supply/rate matrix, and so is the `tt` pair, in two legs
+  (6 points at 125 °C, 12 at −40/27 °C, per bench; no graded verdict
+  change). Still open: the `ff`/`fs` pairs (18 points per corner per
+  bench, neither leg). The batch backend writes a record only after a
+  leg's last point, and an extracted record must hold as many raw logs as
+  the baseline it supersedes (`sim/check_records.py`), so each pair is
+  sized to finish inside one session. The issue is approved (`loom:issue`, `loom:very-important`) and
   not blocked. A launch was admitted again on the evening of 2026-12-25,
   after the batch admission outage, but capacity may still be tight. For
   sizing the remaining legs, from the 2026-12-22 readings: a launch took
@@ -223,9 +230,17 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   legs, six submits in flight in all, each finished in about 15 minutes.
   On an idle fleet later that day the two 36-point `ss`/`sf` extracted legs
   ran side by side, two submits in flight each, in 36 and 45 minutes with
-  no refusal. One refused submit does not park the issue: the harness
-  resubmits a refused point (`sim/README.md`, "A capacity refusal is
-  resubmitted, then stops the leg").
+  no refusal. On 2026-12-27 (17:34–19:30Z) the fleet was oversubscribed
+  for most of the session: a launch waited 15 to 25 minutes for admission,
+  then the fleet drained twice for ten to fifteen minutes and admitted in
+  about a minute each time. The 36-point `ff fs` and 18-point `tt` legs
+  launched into the first hour did not finish and were stopped without a
+  record; the 6-point and 12-point `tt` legs launched into the drains did,
+  both legs of each pair. Size the remaining legs to that: a 12-point leg
+  fits a drain, a 36-point leg does not. One refused submit
+  does not park the issue: the harness resubmits a refused point
+  (`sim/README.md`, "A capacity refusal is resubmitted, then stops the
+  leg").
 
 ## Later
 
