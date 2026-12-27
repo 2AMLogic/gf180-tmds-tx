@@ -224,7 +224,7 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   after a leg's last point while an extracted record must hold as many
   raw logs as the baseline it supersedes (`sim/check_records.py`). One
   refused submit does not park an issue: the harness resubmits a refused
-  point (`sim/README.md`, "A capacity refusal is resubmitted, then stops
+  submit (`sim/README.md`, "A capacity refusal is resubmitted, then stops
   the leg").
 
 ## Later

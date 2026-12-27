@@ -8,9 +8,10 @@ the Spot batch fleet, recorded manifest-forward on the submitting worker.
 Why there is a third way to run a grid. Dispatch workers must not hand-launch
 ``ngspice -b`` grids, and the recording CLI (``sim/run_corners.py``) does
 exactly that under its default backend, so nobody on a worker can mint a
-record from a full local grid. The per-point batch backend
-(``--backend batch``) sends each point as its own ``klt sim`` job and needs
-the broker before it simulates. A campaign splits the work the other way:
+record from a full local grid. The batch backend (``--backend batch``)
+sends the grid as swept ``klt sim`` request(s) that the fleet splits into
+jobs, and needs the broker before it simulates. A campaign splits the work
+the other way:
 the *whole* grid runs as one ``repo-script`` job on a Spot instance -- where
 a local grid is what the operator ruled for -- through the same
 ``runner.run_grid`` the local backend uses, and the submitting worker does

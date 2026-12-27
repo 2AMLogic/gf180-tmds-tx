@@ -73,7 +73,8 @@ Each body carries:
 
 And each request is built through ``harness.batch.build_mc_request`` --
 sharing engine, common options, process-corner serialization and batch
-capacity wait with the per-point PVT and Monte Carlo paths (issue #536) --
+capacity wait with the swept record leg's and the Monte Carlo requests
+(issue #536) --
 with ``harness.pdk``'s offline pinned ``Pdk`` stand-in (``PINNED_PDK``, no
 install looked up) and PEX's three fields (``models.param_file`` for the PDK
 design include, the bench's full ``temperatures_c`` list, and
@@ -236,8 +237,8 @@ def _graded_measurements(tb) -> list[dict]:
     ``expr`` entries) with this generator's wrapper node rewrites
     (``NODE_REWRITES``), each entry then carrying the ``limits`` of its
     ``checks`` entry (issue #847): ``harness.klt_envelope.tag_measurements``,
-    the same per-point ``min``/``max`` the item 5 envelopes and the
-    per-point batch path attach, so ``klt sim`` grades a completed
+    the same per-corner ``min``/``max`` the item 5 envelopes and the batch
+    record leg attach, so ``klt sim`` grades a completed
     measurement outside its window as a failed limit on every unit of each
     pex leg instead of reporting it as a pass. A 65 ohm termination drove
     ``swing_c0`` to 658 mV, above DR-0002's 600 mV ceiling, and the ungraded

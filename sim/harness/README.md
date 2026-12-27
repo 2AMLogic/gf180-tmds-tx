@@ -192,9 +192,9 @@ minting a record:
   `klt sim` request per bench with `harness.klt_envelope` (one per rate for
   a bench declaring `analyses_by_rate`): the body is composed once
   with nominal `.param` defaults and the request — `batch.build_mc_request`'s
-  deterministic branch over the resolved grid, the builder the per-point and
-  PEX requests share, extended with the envelope's swept axis and collection
-  fields — sweeps process × temperature × a zipped (supply, rate)
+  deterministic branch over the resolved grid, the builder the batch record
+  leg and the PEX requests share, extended with the envelope's swept axis and
+  collection fields — sweeps process × temperature × a zipped (supply, rate)
   `corners.params` axis over it, so
   `alterparam` + `reset` re-times the PWL stimuli per corner (the
   `min_spread_pct` check in `tb.json` proves it did — `verify` re-applies
@@ -218,23 +218,23 @@ minting a record:
   reference); `derive <ID>` runs `klt yield-samples` and `klt yield` per
   corner and refuses a report that would not grade.
 
-The per-point `--backend batch` path (`batch._measurements`, issue #406)
-goes through the same translator and tagger: each point's request carries
-the three forms for the kind its own analysis selected and the `limits` of
-every `checks` entry, with no `spec_row` tags. A corner that violates a
-limit therefore completes with `klt sim` exit 3 beside a `fail` report;
-`batch.run_point` keeps that point as a graded result (the harness's
-`evaluate_results` turns it into a `fail` record) and treats any other
-nonzero exit as an error. Grid-level spread checks stay with the harness.
+The `--backend batch` record leg (`batch._measurements`, issue #406) goes
+through the same translator and tagger: each request carries the three
+forms for the kind of its analysis and the `limits` of every `checks`
+entry, with no `spec_row` tags. A corner that violates a limit therefore
+completes as a `fail` corner; `batch.swept_results` keeps that point as a
+graded result (the harness's `evaluate_results` turns it into a `fail`
+record), and an `error` or `inconclusive` corner is an error point.
+Grid-level spread checks stay with the harness.
 
-The swept form of a record leg (`run_corners.py --backend batch --swept`,
-issue #910; `batch.run_swept`) submits the same grid as one request per
-analysis over one body composed through the per-point `compose_body`, with
-the envelope's swept (supply, rate) axis on top of `build_mc_request`, and
-builds the record from the returned corners under the per-point rules above.
-`sim/README.md`'s batch backend section documents its contract; the
-per-point path stays the default until an extracted-DUT leg has recorded
-through it.
+A record leg (`run_corners.py --backend batch`, issue #910;
+`batch.run_swept`) submits the grid as one swept request per analysis the
+grid runs, over one body composed through `compose_body` at a nominal point,
+with the envelope's swept (supply, rate) axis on top of `build_mc_request`,
+and builds the record from the returned corners. It replaced the earlier
+one-request-per-point form once an extracted-DUT leg had recorded through
+it (`tmds-final-mux-eye` record `20261227-222348-5b5d448`).
+`sim/README.md`'s batch backend section documents its contract.
 
 ## Staging the client's model inputs (`--stage-models`)
 
@@ -245,11 +245,11 @@ that is not the tree the client validated against, `klt sim` offers
 model inputs"): the submitter's `models.lib` and its full `.include`/`.lib`
 closure ship with the job, so the fleet executes the client's own models.
 
-`run_corners.py --backend batch --stage-models` sets it on every per-point
-request (`build_mc_request` never sets it on a local single-unit request,
+`run_corners.py --backend batch --stage-models` sets it on every request the
+leg submits (`build_mc_request` never sets it on a local single-unit request,
 which already runs this host's own models). Default off: without the
 flag the built requests and the `--dry-run` output are unchanged, and both
-`build_request` and `build_mc_request` omit the option entirely.
+`build_swept_request` and `build_mc_request` omit the option entirely.
 
 The batch record then carries the *worker's* staging report, not just the
 request's intent: `environment.models_staged` (and a per-point
