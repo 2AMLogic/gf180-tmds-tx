@@ -709,13 +709,133 @@ capacitance again. Across all 18 `tt` points on the extracted DUT the
 lowest `vswing_m` is 0.875910 V (125 °C, 2.97 V, 270 Mbps), so the floor
 is cleared by at least 75.9 mV everywhere at this corner.
 
-**What this subsection does not cover**: the `ff`/`fs` corners on either
-DUT under matched settings — the September 90-point records above remain
-schematic-level at those two corners, ran on ngspice-46 and state no
-`method=` — so the DR-0013 minimum grid is still open post-layout at `ff`
-and `fs` (see §3). `bjt_ff`/`bjt_ss` were not run: neither DUT instantiates
-a BJT, and those corners select the typical MOS and resistor sections, so
-they reproduce the `tt` pairs above.
+**What this increment left open**: the `ff`/`fs` pairs on either DUT under
+matched settings, recorded in the fifth increment below. `bjt_ff`/`bjt_ss`
+were not run: neither DUT instantiates a BJT, and those corners select the
+typical MOS and resistor sections, so they reproduce the `tt` pairs above.
+
+**The `ff` and `fs` MOS corners (fifth increment of #846; the DR-0013 matrix
+closes).** The two fast MOS corners are paired in two legs split at
+temperature, the split the `tt` pairs used. All four legs ran on the batch
+fleet from one clean tree (`adb0605e`, all four records report `(clean)`)
+with `--stage-models` and `--solver-method trap` (ngspice-47, `method=trap`
+under **Transient settings**, model inputs staged from the client), the
+extracted ones against the DUT digest `117179d8…` every earlier pair cites.
+Both DUT generators pass `--check`, and the dry run paired each pair's legs
+request for request: the 12 and 24 `klt sim` request documents are
+byte-identical between the two legs of a pair, and every generated circuit
+body differs only in its provenance comment and DUT include. The fleet sat
+at its shared vCPU budget for part of the session (the refusals name
+320–512 vCPU running and 128–352 vCPU in flight against a 640 vCPU bound):
+41 of the 144 points waited for admission inside `klt sim`'s own 600 s
+capacity wait (66 `batch_no_capacity` refusals in all, at most six on one
+point, the longest wait 520 s), and every one launched on its first
+submit — no point was resubmitted, refused to the harness or lost. With
+the eight legs in flight together the 12-point legs took 12 to 25 minutes
+and the 24-point legs 28 to 41.
+
+**At 125 °C** — the full 2.97/3.30/3.63 V × 742.5/270 Mbps grid at both
+corners, 12 points each, 12 of 12 completed:
+
+- schematic baseline
+  [`20261227-204143-adb0605`](../sim/tmds-final-mux-eye/records/20261227-204143-adb0605.md)
+  — 12 of 12 points, **PASS**
+- extracted leg
+  [`20261227-204408-adb0605`](../sim/tmds-final-mux-eye/records/20261227-204408-adb0605.md)
+  — 12 of 12 points, **PASS**, **Supersedes** the baseline
+
+`python3 sim/compare_records.py tmds-final-mux-eye
+20261227-204143-adb0605 20261227-204408-adb0605` finds 12/12 finite pairs
+for all 24 measurements and **no per-corner verdict change**. The worst
+`vswing` per corner, pattern and rate, against the 0.8 V floor:
+
+| Corner | Pattern | Rate | Schematic worst | Extracted worst | Clearance over 0.8 V (extracted) |
+|---|---|---|---|---|---|
+| `ff` | `vswing_m` (clock-alternating) | 742.5 Mbps | 0.900990 V (`ff_125c_2.97v`) | 0.900379 V (`ff_125c_2.97v`) | +100.4 mV |
+| `ff` | `vswing_m` | 270 Mbps | 0.896693 V (`ff_125c_2.97v`) | 0.896833 V (`ff_125c_2.97v`) | +96.8 mV |
+| `ff` | `vswing_s` (word-alternating) | 742.5 Mbps | 0.909104 V (`ff_125c_2.97v`) | 0.912480 V (`ff_125c_2.97v`) | +112.5 mV |
+| `ff` | `vswing_s` | 270 Mbps | 0.897742 V (`ff_125c_2.97v`) | 0.898139 V (`ff_125c_2.97v`) | +98.1 mV |
+| `fs` | `vswing_m` | 742.5 Mbps | 0.927084 V (`fs_125c_2.97v`) | 0.925628 V (`fs_125c_2.97v`) | +125.6 mV |
+| `fs` | `vswing_m` | 270 Mbps | 0.923118 V (`fs_125c_2.97v`) | 0.923281 V (`fs_125c_2.97v`) | +123.3 mV |
+| `fs` | `vswing_s` | 742.5 Mbps | 0.941605 V (`fs_125c_2.97v`) | 0.945563 V (`fs_125c_2.97v`) | +145.6 mV |
+| `fs` | `vswing_s` | 270 Mbps | 0.924429 V (`fs_125c_2.97v`) | 0.924961 V (`fs_125c_2.97v`) | +125.0 mV |
+
+The DC operating point is unchanged (`vswing_dc` within 0.14 mV, `icell_dc`
+within 0.5 µA). `vswing_m` moves by −1.13 mV to +0.16 mV at `ff` and −1.75 mV
+to +0.16 mV at `fs`, falling at the three 742.5 Mbps points of each corner
+and rising at the three 270 Mbps ones; `vswing_s` rises at all twelve, by up
+to 7.27 mV (`ff`) and 8.95 mV (`fs`), both at 125 °C, 3.63 V, 742.5 Mbps. The
+mux edges are slower at every point: `trise_m`/`tfall_m` grow by 5.9–7.0 %
+at `ff` (59.3–67.1 ps on the schematic, 62.7–71.8 ps extracted) and by
+8.0–9.3 % at `fs` (60.7–69.1 ps, 65.6–75.4 ps), the unloaded copy by
+6.1–6.6 % and 8.5–9.2 %. The drawn junction capacitance is the same absolute
+addition it was at every corner; on the faster edge of the fast corners it
+is a smaller share.
+
+**At −40 and 27 °C** — the same grid, 12 points per corner, 24 per leg, 24
+of 24 completed:
+
+- schematic baseline
+  [`20261227-204522-adb0605`](../sim/tmds-final-mux-eye/records/20261227-204522-adb0605.md)
+  — 24 of 24 points, **PASS**. Against the September `ff` record
+  (`20260906-084713-fdb10c5`) both graded swings and every timing
+  measurement are identical at all eighteen `ff` points (the six above and
+  these twelve); at `fs` (`20260906-084753-fdb10c5`) `vswing_m` and every
+  timing measurement are identical at all eighteen and `vswing_s` reads 1 µV
+  lower at three of them (`fs_125c_2.97v` at both rates and
+  `fs_27c_2.97v_742p5mbps`). `dj_ui_m` differs at all eighteen points of
+  both corners: lower at all eighteen `ff` points (−61 % to −0.5 %) and
+  lower at fourteen `fs` points, higher at four (−39 % to +20 %). The two
+  records differ in ngspice version (46 against 47) and solver-method
+  setting (unstated against `trap`); which of these moves `dj_ui_m` was not
+  isolated. Its readings are more than three orders of magnitude under the
+  0.15 UI budget
+- extracted leg
+  [`20261227-204527-adb0605`](../sim/tmds-final-mux-eye/records/20261227-204527-adb0605.md)
+  — 24 of 24 points, **PASS**, **Supersedes** the baseline
+
+`python3 sim/compare_records.py tmds-final-mux-eye
+20261227-204522-adb0605 20261227-204527-adb0605` finds 24/24 finite pairs
+for all 24 measurements and **no per-corner verdict change**. The worst
+`vswing` per corner, pattern and rate over the twelve points of each, against
+the 0.8 V floor (every one of them at 27 °C):
+
+| Corner | Pattern | Rate | Schematic worst | Extracted worst | Clearance over 0.8 V (extracted) |
+|---|---|---|---|---|---|
+| `ff` | `vswing_m` | 742.5 Mbps | 0.943860 V (`ff_27c_2.97v`) | 0.944702 V (`ff_27c_2.97v`) | +144.7 mV |
+| `ff` | `vswing_m` | 270 Mbps | 0.932300 V (`ff_27c_2.97v`) | 0.932472 V (`ff_27c_2.97v`) | +132.5 mV |
+| `ff` | `vswing_s` | 742.5 Mbps | 0.951698 V (`ff_27c_2.97v`) | 0.956565 V (`ff_27c_2.97v`) | +156.6 mV |
+| `ff` | `vswing_s` | 270 Mbps | 0.933037 V (`ff_27c_2.97v`) | 0.933417 V (`ff_27c_2.97v`) | +133.4 mV |
+| `fs` | `vswing_m` | 742.5 Mbps | 0.947139 V (`fs_27c_2.97v`) | 0.947035 V (`fs_27c_2.97v`) | +147.0 mV |
+| `fs` | `vswing_m` | 270 Mbps | 0.933885 V (`fs_27c_2.97v`) | 0.934126 V (`fs_27c_2.97v`) | +134.1 mV |
+| `fs` | `vswing_s` | 742.5 Mbps | 0.959886 V (`fs_27c_2.97v`) | 0.965538 V (`fs_27c_2.97v`) | +165.5 mV |
+| `fs` | `vswing_s` | 270 Mbps | 0.934845 V (`fs_27c_2.97v`) | 0.935356 V (`fs_27c_2.97v`) | +135.4 mV |
+
+The same three findings repeat. The DC operating point is unchanged
+(`vswing_dc` within 0.06 mV, `icell_dc` within 0.4 µA). `vswing_m` moves by
+−1.16 mV to +1.59 mV at `ff` and −2.45 mV to +1.02 mV at `fs`, and
+`vswing_s` rises at all twenty-four, by up to 7.23 mV (`ff`) and 8.53 mV
+(`fs`). The mux edges are slower at every point, by 5.9–7.0 % on
+`trise_m`/`tfall_m` at `ff` (46.0–58.4 ps on the schematic, 48.9–62.2 ps
+extracted) and 6.9–8.5 % at `fs` (50.1–62.3 ps, 53.6–67.4 ps), and by
+7.2–9.6 % and 9.5–11.8 % on the unloaded copy.
+
+**Over all 36 `ff`/`fs` points on the extracted DUT** the lowest
+`vswing_m` is 0.896833 V (`ff_125c_2.97v_270mbps`) and the lowest
+`vswing_s` 0.898139 V (`ff_125c_2.97v_270mbps`), so the floor is cleared by
+at least 96.8 mV everywhere at the two corners, and no graded verdict
+changes at any of them. `vswing_m` falls at fourteen of the 36 points, all
+of them at 742.5 Mbps and none of them below 0.900 V. With these pairs the
+five MOS corners and the two isolated resistor corners are all paired on the
+full DR-0013 matrix, and `sf` (0.821723 V) remains the lowest-swing MOS
+corner on the extracted DUT, then `ss` (0.831008 V), `tt` (0.875910 V),
+`ff` (0.896833 V) and `fs` (0.923281 V), all at 125 °C, 2.97 V, 270 Mbps.
+
+**What this subsection does not cover**: `bjt_ff`/`bjt_fs` were not run:
+neither DUT instantiates a BJT, and those corners select the typical MOS and
+resistor sections, so they reproduce the `tt` pairs above. The extraction
+itself remains device-only — drawn junction geometry and the four poly
+bodies, with interconnect RC omitted — as every pair above states.
 
 ### DR-0002 — driver rows re-measured with the real DR-0003 mux (issue #159, process axis extended issue #163, re-verified against issue #169's RL fix by issue #173)
 
@@ -1150,9 +1270,166 @@ leg-mismatch copy). The drawn mux costs these twelve points 7.8 % of the
 (9.5 %, 4.2 %, 1.8 %) and at `ss` (10.9 %, 5.6 %, 3.1 %), the same
 mechanism on a faster edge.
 
-**What this subsection does not cover**: the `ff`/`fs` corners on either
-DUT under matched settings (see §3), and `bjt_ff`/`bjt_ss`, for the reason
-given under DR-0003 above.
+**What this increment left open**: the `ff`/`fs` pairs on either DUT under
+matched settings, recorded in the fifth increment below, and
+`bjt_ff`/`bjt_ss`, for the reason given under DR-0003 above.
+
+**The `ff` and `fs` MOS corners (fifth increment of #846; the matrix
+closes).** The same two-leg pairing as the DR-0003 subsection above, with the
+same 105 measurements and #827's row 5 on both sides, from the same clean
+tree `adb0605e` and under the same settings (`--stage-models`,
+`--solver-method trap`, ngspice-47, `method=trap`, DUT digest `117179d8…`
+on the extracted side).
+
+**At 125 °C** — the full 2.97/3.30/3.63 V × 742.5/270 Mbps grid at both
+corners, 12 points each, 12 of 12 measured:
+
+- schematic baseline
+  [`20261227-204143-adb0605`](../sim/cml-driver-eye-realmux/records/20261227-204143-adb0605.md)
+  — 12 of 12 points, **PASS**
+- extracted leg
+  [`20261227-204408-adb0605`](../sim/cml-driver-eye-realmux/records/20261227-204408-adb0605.md)
+  — **Supersedes** the baseline; 12 of 12 points **PASS**, so the record
+  reads **Overall: PASS**
+
+The baseline's graded `swing_c0`/`c1`/`c2`, `swing_cmis`, `vcm_c0`/`c1`/`c2`
+and `itail_dc` readings reproduce the September `ff` and `fs` records
+(`20260906-085007-fdb10c5`, `20260906-085134-fdb10c5`) at every point of
+the two legs within two units in the last printed digit (`swing` within
+2 µV at the 24 readings that differ, `vcm` within 10 µV at seven,
+`itail_dc` identical at all 36); those records predate #827 and carry no
+row-5 reading. `python3
+sim/compare_records.py cml-driver-eye-realmux 20261227-204143-adb0605
+20261227-204408-adb0605` finds 12/12 finite pairs for all 105 measurements
+and **no per-corner verdict change**. Row 5 at the 2 pF pad load, the row
+closest to its bound, reads 0.178159 UI on the extracted leg at
+`ff_125c_2.97v_742p5mbps` against 0.176516 UI on the schematic — +0.001643
+UI (+0.93 %), 21.8 mUI under the Proposed 0.2 UI bound — and 0.180474 UI
+against 0.178216 UI at `fs_125c_2.97v_742p5mbps`, +0.002258 UI (+1.27 %),
+19.5 mUI under it. In absolute terms the level-relative 10–90 % rise there
+is 239.94 ps against 237.73 ps at `ff` and 243.06 ps against 240.02 ps at
+`fs`, in a 1346.80 ps UI, and the row's two measurement-integrity guards
+hold at both points (`lvspan_c2` 0.135 and 0.153 mV against 1 mV,
+`xbrk_c2` 17.42 and 14.07 ps inside the 21 ps bound). Both corners sit
+further under the bound than `tt` (0.187455 UI), `sf` (0.195819 UI) and
+`ss` (0.20341 UI, over it) at the same operating point. The driver-output
+rows over each corner's six points, worst on each side:
+
+| Row (driver output), `ff` | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.503981–0.515804 V | 0.504036–0.515998 V | +0.19 mV (+0.038 %) at 0 pF | `ff_125c_3.63v_742p5mbps` |
+| `swing_cmis` (1 pF leg mismatch) | 0.4–0.6 V | 0.503976–0.514479 V | 0.504030–0.514601 V | +0.12 mV (+0.024 %) | same |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04210–3.04707 V | 3.04201–3.04704 V | −0.09 mV (−0.003 %) | same |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 2.46×10⁻⁵ UI | ≤ 2.40×10⁻⁵ UI | +1.45×10⁻⁵ UI at 1 pF | `ff_125c_3.30v_742p5mbps` |
+| `dj_ui_cmis` | ≤ 0.15 UI | ≤ 3.67×10⁻⁴ UI | ≤ 4.42×10⁻⁴ UI | +1.07×10⁻⁴ UI | `ff_125c_3.63v_742p5mbps` |
+| `trise_ui_c0` / `tfall_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0535 UI | ≤ 0.0572 UI | +0.0037 UI (+6.9 %) | `ff_125c_2.97v_742p5mbps` |
+| `trise_ui_c1` / `tfall_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.1022 UI | ≤ 0.1049 UI | +0.0027 UI (+2.7 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1765 UI | ≤ 0.1782 UI | +0.0016 UI (+0.9 %) | same |
+| `lvspan_c0` / `c1` / `c2` (row-5 level guard) | ≤ 1 mV | ≤ 0.274 mV | ≤ 0.301 mV | +0.027 mV at 1 pF | `ff_125c_3.63v_742p5mbps` |
+| `xbrk_ref` / `c0` / `c1` / `c2` (row-5 crossing guard) | 0–21 ps | ≤ 20.0 ps | ≤ 20.0 ps | −2.6 ps at 2 pF (20.00 → 17.42) | `ff_125c_2.97v_742p5mbps` |
+| `itail_dc` | 8–12 mA | 10.107–10.273 mA | 10.107–10.273 mA | 0 | — |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.430 V | ≤ 2.433 V | −8.4 mV (−0.40 %) | `ff_125c_3.63v_270mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 2.01692 / 1.40696 V | ≤ 2.01749 / 1.40473 V | +0.6 / −2.3 mV | `ff_125c_2.97v_742p5mbps` / `ff_125c_3.63v_742p5mbps` |
+| `vgs_tail_max` / `vds_tail_max` | ≤ 3.63 V | ≤ 0.983952 / 1.67293 V | ≤ 0.983941 / 1.67200 V | −0.06 / −1.6 mV | `ff_125c_3.30v_270mbps` / `ff_125c_3.30v_742p5mbps` |
+
+| Row (driver output), `fs` | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.502360–0.514710 V | 0.502434–0.515522 V | +0.81 mV (+0.16 %) at 0 pF | `fs_125c_3.63v_742p5mbps` |
+| `swing_cmis` (1 pF leg mismatch) | 0.4–0.6 V | 0.502354–0.513117 V | 0.502425–0.513301 V | +0.18 mV (+0.036 %) | same |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04265–3.04802 V | 3.04225–3.04798 V | −0.40 mV (−0.013 %) | same |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 3.27×10⁻⁵ UI | ≤ 3.60×10⁻⁵ UI | +2.25×10⁻⁵ UI at 2 pF | `fs_125c_3.30v_742p5mbps` |
+| `dj_ui_cmis` | ≤ 0.15 UI | ≤ 5.85×10⁻⁴ UI | ≤ 6.25×10⁻⁴ UI | +1.13×10⁻⁴ UI | `fs_125c_3.63v_742p5mbps` |
+| `trise_ui_c0` / `tfall_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0573 UI | ≤ 0.0623 UI | +0.0050 UI (+8.8 %) | `fs_125c_2.97v_742p5mbps` |
+| `trise_ui_c1` / `tfall_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.1052 UI | ≤ 0.1089 UI | +0.0037 UI (+3.6 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1782 UI | ≤ 0.1805 UI | +0.0023 UI (+1.3 %) | same |
+| `lvspan_c0` / `c1` / `c2` (row-5 level guard) | ≤ 1 mV | ≤ 0.329 mV | ≤ 0.366 mV | +0.037 mV at 1 pF | `fs_125c_3.63v_742p5mbps` |
+| `xbrk_ref` / `c0` / `c1` / `c2` (row-5 crossing guard) | 0–21 ps | ≤ 20.0 ps | ≤ 20.0 ps | −4.5 ps at 2 pF (18.78 → 14.28) | `fs_125c_3.63v_742p5mbps` |
+| `itail_dc` | 8–12 mA | 10.067–10.240 mA | 10.067–10.240 mA | 0 | — |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.471 V | ≤ 2.474 V | −4.8 mV (−0.23 %) | `fs_125c_3.63v_270mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 2.03666 / 1.45244 V | ≤ 2.03680 / 1.45030 V | −0.5 / −2.4 mV | `fs_125c_3.63v_270mbps` / `fs_125c_2.97v_270mbps` |
+| `vgs_tail_max` / `vds_tail_max` | ≤ 3.63 V | ≤ 1.02597 / 1.63842 V | ≤ 1.02590 / 1.63680 V | −0.11 / −2.4 mV | `fs_125c_3.30v_270mbps` / `fs_125c_3.30v_742p5mbps` |
+
+**At −40 and 27 °C** — the same grid, 12 points per corner, 24 per leg, 24
+of 24 measured:
+
+- schematic baseline
+  [`20261227-204522-adb0605`](../sim/cml-driver-eye-realmux/records/20261227-204522-adb0605.md)
+  — 24 of 24 points, **PASS**
+- extracted leg
+  [`20261227-204527-adb0605`](../sim/cml-driver-eye-realmux/records/20261227-204527-adb0605.md)
+  — **Supersedes** the baseline; 24 of 24 points **PASS**, so the record
+  reads **Overall: PASS**
+
+`python3 sim/compare_records.py cml-driver-eye-realmux
+20261227-204522-adb0605 20261227-204527-adb0605` finds 24/24 finite pairs
+for all 105 measurements and **no per-corner verdict change**, so with the
+125 °C pairs above the `ff` and `fs` corners are now paired on the full
+DR-0013 matrix on this bench too, and no graded verdict changes at any of
+their 72 points. Row 5 at 2 pF reads 0.171517 UI at `ff_27c_2.97v_742p5mbps`
+against 0.170914 UI on the schematic (+0.000603 UI, +0.35 %, 28.5 mUI
+under the bound; 231.00 ps against 230.19 ps; `lvspan_c2` 0.063 mV,
+`xbrk_c2` 18.32 ps) and 0.173559 UI at `fs_27c_2.97v_742p5mbps` against
+0.172346 UI (+0.001213 UI, +0.70 %, 26.4 mUI under; 233.75 ps against
+232.12 ps; `lvspan_c2` 0.066 mV, `xbrk_c2` 14.02 ps). The driver-output
+rows over each corner's twelve points, worst on each side:
+
+| Row (driver output), `ff` | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.506290–0.518481 V | 0.506385–0.518839 V | +0.36 mV (+0.069 %) at 0 pF | `ff_-40c_3.63v_742p5mbps` |
+| `swing_cmis` (1 pF leg mismatch) | 0.4–0.6 V | 0.506290–0.516317 V | 0.506384–0.516487 V | +0.17 mV (+0.033 %) | same |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04080–3.04685 V | 3.04062–3.04680 V | −0.18 mV (−0.006 %) | same |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 2.72×10⁻⁵ UI | ≤ 2.95×10⁻⁵ UI | +1.25×10⁻⁵ UI at 2 pF | `ff_27c_3.63v_742p5mbps` |
+| `dj_ui_cmis` | ≤ 0.15 UI | ≤ 2.33×10⁻⁴ UI | ≤ 2.66×10⁻⁴ UI | +8.7×10⁻⁵ UI (−1.07×10⁻⁴ UI at `ff_-40c_3.63v_742p5mbps`, the larger change in the other direction) | `ff_27c_2.97v_742p5mbps` |
+| `trise_ui_c0` / `tfall_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0389 UI | ≤ 0.0412 UI | +0.0023 UI (+5.8 %) | `ff_27c_2.97v_742p5mbps` |
+| `trise_ui_c1` / `tfall_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.0932 UI | ≤ 0.0948 UI | +0.0016 UI (+1.7 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1709 UI | ≤ 0.1715 UI | +0.0008 UI (+0.47 %) | `ff_27c_3.30v_742p5mbps` |
+| `lvspan_c0` / `c1` / `c2` (row-5 level guard) | ≤ 1 mV | ≤ 0.405 mV | ≤ 0.449 mV | +0.044 mV at 1 pF | `ff_-40c_3.63v_742p5mbps` |
+| `xbrk_ref` / `c0` / `c1` / `c2` (row-5 crossing guard) | 0–21 ps | ≤ 20.0 ps | ≤ 20.0 ps | +2.2 ps at 2 pF (17.8 → 20.0) | `ff_-40c_3.63v_270mbps` |
+| `itail_dc` | 8–12 mA | 10.113–10.305 mA | 10.113–10.305 mA | 0 | — |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.404 V | ≤ 2.403 V | −10.0 mV (−0.42 %) | `ff_-40c_2.97v_270mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 2.07561 / 1.36813 V | ≤ 2.07756 / 1.36603 V | +2.0 / −2.3 mV | `ff_-40c_2.97v_742p5mbps` / `ff_27c_2.97v_742p5mbps` |
+| `vgs_tail_max` / `vds_tail_max` | ≤ 3.63 V | ≤ 1.00794 / 1.74701 V | ≤ 1.00783 / 1.74536 V | −0.12 / −2.3 mV | `ff_-40c_3.30v_270mbps` / `ff_-40c_3.30v_742p5mbps` |
+
+| Row (driver output), `fs` | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.504580–0.516979 V | 0.504699–0.517594 V | +0.66 mV (+0.13 %) at 0 pF | `fs_27c_3.63v_742p5mbps` |
+| `swing_cmis` (1 pF leg mismatch) | 0.4–0.6 V | 0.504579–0.514861 V | 0.504698–0.515079 V | +0.23 mV (+0.044 %) | `fs_27c_3.63v_742p5mbps` |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04155–3.04771 V | 3.04124–3.04765 V | −0.33 mV (−0.011 %) | same |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 2.79×10⁻⁵ UI | ≤ 4.12×10⁻⁵ UI | +1.93×10⁻⁵ UI at 2 pF | `fs_-40c_2.97v_742p5mbps` |
+| `dj_ui_cmis` | ≤ 0.15 UI | ≤ 4.27×10⁻⁴ UI | ≤ 5.01×10⁻⁴ UI | +1.10×10⁻⁴ UI | `fs_27c_3.63v_742p5mbps` |
+| `trise_ui_c0` / `tfall_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0425 UI | ≤ 0.0455 UI | +0.0031 UI (+7.3 %) | `fs_27c_2.97v_742p5mbps` |
+| `trise_ui_c1` / `tfall_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.0957 UI | ≤ 0.0977 UI | +0.0020 UI (+2.1 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1723 UI | ≤ 0.1736 UI | +0.0012 UI (+0.70 %) | same |
+| `lvspan_c0` / `c1` / `c2` (row-5 level guard) | ≤ 1 mV | ≤ 0.451 mV | ≤ 0.502 mV | +0.051 mV at 1 pF | `fs_27c_3.63v_742p5mbps` |
+| `xbrk_ref` / `c0` / `c1` / `c2` (row-5 crossing guard) | 0–21 ps | ≤ 20.0 ps | ≤ 20.0 ps | −3.5 ps at 2 pF (20.00 → 16.46) | `fs_-40c_2.97v_742p5mbps` |
+| `itail_dc` | 8–12 mA | 10.075–10.270 mA | 10.075–10.270 mA | 0 | — |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.439 V | ≤ 2.443 V | −6.9 mV (−0.31 %) | `fs_-40c_3.30v_270mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 2.06391 / 1.41358 V | ≤ 2.06528 / 1.41126 V | +1.4 / −2.7 mV | `fs_-40c_2.97v_742p5mbps` / `fs_27c_2.97v_742p5mbps` |
+| `vgs_tail_max` / `vds_tail_max` | ≤ 3.63 V | ≤ 1.04576 / 1.71745 V | ≤ 1.04562 / 1.71527 V | −0.17 / −2.9 mV | `fs_-40c_3.30v_270mbps` / `fs_-40c_3.30v_742p5mbps` |
+
+Over all 36 `ff`/`fs` points the three findings of the earlier pairs repeat
+with the same signs. **Swing, common mode and tail current are unchanged:**
+the three pad loads move by at most 0.36 mV at `ff` and 0.81 mV at `fs`, the
+common mode by 0.18 mV and 0.40 mV, and the tail current not at all. The
+lowest swing of the two corners is 0.502425 V (extracted, `swing_cmis` at
+`fs_125c_2.97v_742p5mbps`; `ff` reads 0.504030 V at the same point), 100 mV
+above the 0.4 V bound. **The edge-rate change is smallest at the fast
+corners:** at 125 °C, 2.97 V, 742.5 Mbps the driver-output rise time grows
+by 6.9 % at 0 pF, 2.7 % at 1 pF and 0.9 % at 2 pF at `ff`, and by 8.8 %,
+3.6 % and 1.3 % at `fs`, against 9.5 %, 4.2 % and 1.8 % at `tt` and 10.9 %,
+5.6 % and 3.1 % at `ss`. The dilution with pad load is the same mechanism,
+and the drawn junction capacitance is a smaller share of a faster edge.
+**Jitter stays three orders below the budget:** the 0/1/2 pF rows read at
+most 4.12×10⁻⁵ UI and the leg-mismatch copy 6.25×10⁻⁴ UI on the extracted
+leg, against 0.15 UI. The mux-side rows this bench carries agree:
+`spa_mux`/`spb_mux` move by 20 fs and `vmux_dc` by 0.14 mV.
+
+**What this subsection does not cover**: `bjt_ff`/`bjt_fs`, for the reason
+given under DR-0003 above. With these pairs every DR-0013 MOS corner and
+both isolated resistor corners are paired on this bench on the full matrix;
+the one graded verdict change of the campaign remains the `ss` one above
+(row 5 at 2 pF, 0.20341 UI, over the Proposed 0.2 UI bound that #816 holds
+for an operator decision).
 
 ### DR-0022 boundary — final mux driven by standard cells: complement skew (issue #998)
 
@@ -1762,26 +2039,25 @@ following gaps are stated by name rather than left as silent omissions:
 
    **What is not yet covered**: no Monte Carlo/mismatch claim on this cell
    (out of scope for a corner-matrix bench); **the post-layout
-   re-simulation is recorded at the resistor corners and at three of the
-   five MOS corners** — issue #846 paired `sim/tmds-final-mux-eye` and
+   re-simulation is now recorded at every DR-0013 process corner** —
+   issue #846 paired `sim/tmds-final-mux-eye` and
    `sim/cml-driver-eye-realmux` against `layout/sim/tmds_output_stage_dut.spice`
-   at `res_ff`/`res_ss`, `ss`, `sf` and `tt`, each on the full
-   temperature/supply/rate matrix, the `tt` pairs in two temperature legs
-   (no graded verdict changed at any of them; §1's two issue-#846
-   subsections above). On the mux bench the swing clears the
+   at `res_ff`/`res_ss`, `ss`, `sf`, `tt`, `ff` and `fs`, each on the full
+   temperature/supply/rate matrix, the `tt` and `ff`/`fs` pairs in two
+   temperature legs (§1's two issue-#846 subsections above; the campaign
+   is complete). On the mux bench the swing clears the
    0.8 V floor on both DUTs at every point of those pairs, the lowest
    extracted reading being 0.821723 V at `sf`, 125 °C, 2.97 V, 270 Mbps
-   (`sf`, not `ss`, is the lowest-swing MOS corner, and `tt` the highest,
-   0.875910 V at the same point), and **one graded verdict changes at the
+   (`sf`, not `ss`, is the lowest-swing MOS corner; the order at that point
+   is `sf` 0.821723 V, `ss` 0.831008 V, `tt` 0.875910 V, `ff` 0.896833 V,
+   `fs` 0.923281 V), and **one graded verdict changes at the
    driver output**: row 5 at the 2 pF pad load reads 0.20341 UI on the
    extracted leg against 0.197366 UI on the schematic at `ss`, 125 °C,
    2.97 V, 742.5 Mbps, over the Proposed 0.2 UI bound that #816 holds for
-   an operator decision; at `sf` the same row reads 0.195819 UI and at
-   `tt` 0.187455 UI, both passing. `ff`/`fs` have neither leg under matched
-   settings, so the five-corner tables of this section are still
-   schematic-level at those two corners and the DR-0013 minimum grid —
-   `tt`/`ff`/`ss`/`fs`/`sf` — remains open against the extracted DUT on
-   both benches at `ff` and `fs`; no isolated
+   an operator decision; at `sf` the same row reads 0.195819 UI, at `tt`
+   0.187455 UI, at `fs` 0.180474 UI and at `ff` 0.178159 UI, all four
+   passing, and no graded verdict changes at any `tt`, `ff` or `fs` point.
+   Still open on this cell: no isolated
    clock-pair commutation sweep in isolation from the end-to-end
    measurement; and the 10:1→2:1 reduction stage upstream of this cell's
    `D0`/`D1` inputs is still modelled as an ideal source (the reduction
