@@ -109,13 +109,12 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   changes at the driver output: row 5 at the 2 pF pad load reads 0.2034 UI
   on the extracted leg against 0.1974 UI on the schematic at `ss`, 125 °C,
   2.97 V, 742.5 Mbps, over the Proposed 0.2 UI bound (#816); at `sf` the
-  same row reads 0.1958 UI and passes. A third MOS corner is paired at
-  125 °C only: `tt`, on the full supply/rate grid (6 points per leg, both
-  benches), with no graded verdict changing, the lowest extracted mux
-  swing at 0.8759 V and row 5 at 2 pF reading 0.1875 UI at `tt`, 125 °C,
-  2.97 V, 742.5 Mbps. The `tt` points at −40 and 27 °C have a matched
-  schematic baseline on each bench (12 points, 12 of 12 PASS) and no
-  extracted leg. The `ff`/`fs` pairs remain open under #846.
+  same row reads 0.1958 UI and passes. A third MOS corner, `tt`, is paired
+  on the full temperature/supply/rate matrix in two legs (6 points at
+  125 °C, 12 at −40/27 °C, per bench), with no graded verdict changing,
+  the lowest extracted mux swing at 0.8759 V and row 5 at 2 pF reading
+  0.1875 UI at `tt`, 125 °C, 2.97 V, 742.5 Mbps. The `ff`/`fs` pairs
+  remain open under #846.
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
   leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
   record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with
@@ -215,16 +214,13 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   Both sides of the driver comparison use #827's level-relative row 5
   measure. The resistor-corner pairs (`res_ff`/`res_ss`) and the `ss`/`sf`
   pairs are recorded on both benches, each on the full
-  temperature/supply/rate matrix, and the `tt` pair is recorded at 125 °C
-  on the full supply/rate grid (6 points per leg, both benches, no graded
-  verdict change). Still open: the extracted `tt` legs at −40 and 27 °C
-  (12 points per bench; their schematic baselines,
-  `20261227-185004-cd0abaf` on each bench, are recorded and have no
-  extracted leg to supersede them yet) and the `ff`/`fs` pairs (18 points
-  per corner per bench, neither leg). The batch backend writes a record
-  only after a leg's last point, and an extracted record must hold as many
-  raw logs as the baseline it supersedes (`sim/check_records.py`), so each
-  pair is sized to finish inside one session. The issue is approved (`loom:issue`, `loom:very-important`) and
+  temperature/supply/rate matrix, and so is the `tt` pair, in two legs
+  (6 points at 125 °C, 12 at −40/27 °C, per bench; no graded verdict
+  change). Still open: the `ff`/`fs` pairs (18 points per corner per
+  bench, neither leg). The batch backend writes a record only after a
+  leg's last point, and an extracted record must hold as many raw logs as
+  the baseline it supersedes (`sim/check_records.py`), so each pair is
+  sized to finish inside one session. The issue is approved (`loom:issue`, `loom:very-important`) and
   not blocked. A launch was admitted again on the evening of 2026-12-25,
   after the batch admission outage, but capacity may still be tight. For
   sizing the remaining legs, from the 2026-12-22 readings: a launch took
@@ -239,9 +235,9 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   then the fleet drained twice for ten to fifteen minutes and admitted in
   about a minute each time. The 36-point `ff fs` and 18-point `tt` legs
   launched into the first hour did not finish and were stopped without a
-  record; the 6-point `tt`, 125 °C pairs and the 12-point `tt`, −40/27 °C
-  baselines launched into the drains did. Size the remaining legs to that:
-  a 12-point leg fits a drain, a 36-point leg does not. One refused submit
+  record; the 6-point and 12-point `tt` legs launched into the drains did,
+  both legs of each pair. Size the remaining legs to that: a 12-point leg
+  fits a drain, a 36-point leg does not. One refused submit
   does not park the issue: the harness resubmits a refused point
   (`sim/README.md`, "A capacity refusal is resubmitted, then stops the
   leg").

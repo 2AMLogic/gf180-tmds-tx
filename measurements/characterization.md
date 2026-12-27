@@ -618,7 +618,7 @@ minutes at a time, and the batch backend writes a record only after a
 leg's last point; the 36-point `ff fs` and 18-point `tt` legs launched
 first could not finish inside the session and were stopped without a
 record, and nothing from them is cited here. Every leg below ran on the
-batch fleet from one clean tree (`cd0abaf3`, all four records report
+batch fleet from one clean tree (`cd0abaf3`, all six records report
 `(clean)`) with `--stage-models` and `--solver-method trap` (ngspice-47,
 `method=trap` under **Transient settings**, model inputs staged from the
 client), the extracted one against the DUT digest `117179d8…` the earlier
@@ -670,8 +670,8 @@ the highest-swing MOS corner measured on the extracted DUT: its lowest
 `vswing_m`, 0.875910 V at `tt_125c_2.97v_270mbps`, sits 54.2 mV above the
 `sf` reading and 44.9 mV above the `ss` reading at the same point.
 
-**At −40 and 27 °C** — the same grid, 12 points: only the schematic side
-is recorded.
+**At −40 and 27 °C** — the same grid, 12 points each, 12 of 12 completed,
+launched into the second fleet drain:
 
 - schematic baseline
   [`20261227-185004-cd0abaf`](../sim/tmds-final-mux-eye/records/20261227-185004-cd0abaf.md)
@@ -680,22 +680,42 @@ is recorded.
   points; `vswing_n`, `vswing_dc`, `vcm_m_frac`, `vgs_mu_max` and
   `vds_mu_max` differ only in the last printed digit, at one or two points
   each; `dj_ui_m` differs at all twelve, by −36 % to +16 %
-- extracted leg — **not recorded.** The 12-point extracted leg that
-  supersedes this baseline did not finish inside the session; until it
-  does, the −40 and 27 °C `tt` points have no post-layout reading, and the
-  baseline's own figures (lowest `vswing_m` 0.884876 V at
-  `tt_27c_2.97v_270mbps`, `trise_m` 55.4–69.7 ps) are schematic-level
-  evidence only.
+- extracted leg
+  [`20261227-191827-cd0abaf`](../sim/tmds-final-mux-eye/records/20261227-191827-cd0abaf.md)
+  — 12 of 12 points, **PASS**, **Supersedes** the baseline
+
+`python3 sim/compare_records.py tmds-final-mux-eye 20261227-185004-cd0abaf
+20261227-191827-cd0abaf` finds 12/12 finite pairs for all 24 measurements
+and **no per-corner verdict change**, so with the 125 °C pair above the
+`tt` corner is now paired on the full DR-0013 matrix and no graded verdict
+changes at any of its 18 points. The worst `vswing` per pattern and rate
+over the twelve points, against the 0.8 V floor:
+
+| Pattern | Rate | Schematic worst | Extracted worst | Clearance over 0.8 V (extracted) |
+|---|---|---|---|---|
+| `vswing_m` (clock-alternating) | 742.5 Mbps | 0.898492 V (`tt_27c_2.97v`) | 0.899321 V (`tt_27c_2.97v`) | +99.3 mV |
+| `vswing_m` | 270 Mbps | 0.884876 V (`tt_27c_2.97v`) | 0.885094 V (`tt_27c_2.97v`) | +85.1 mV |
+| `vswing_s` (word-alternating) | 742.5 Mbps | 0.920568 V (`tt_27c_2.97v`) | 0.927476 V (`tt_27c_2.97v`) | +127.5 mV |
+| `vswing_s` | 270 Mbps | 0.886351 V (`tt_27c_2.97v`) | 0.887334 V (`tt_27c_2.97v`) | +87.3 mV |
+
+The same three findings repeat. The DC operating point is unchanged
+(`vswing_dc` within 0.03 mV, `icell_dc` within 0.3 µA). `vswing_m` moves by
+−1.35 mV to +1.48 mV, rising at ten points, and `vswing_s` rises at all
+twelve, by up to 8.19 mV; the two falling `vswing_m` points both read
+1.20 V or more, far from the floor. The mux edges are slower at every point, by
+6.9–9.2 % on `trise_m`/`tfall_m` (55.4–69.7 ps on the schematic, 59.3–75.9
+ps extracted) and 9.6–12.1 % on the unloaded copy — the drawn junction
+capacitance again. Across all 18 `tt` points on the extracted DUT the
+lowest `vswing_m` is 0.875910 V (125 °C, 2.97 V, 270 Mbps), so the floor
+is cleared by at least 75.9 mV everywhere at this corner.
 
 **What this subsection does not cover**: the `ff`/`fs` corners on either
-DUT under matched settings and the `tt` points at −40 and 27 °C on the
-extracted DUT — the September 90-point records above remain schematic-level
-at those corners, ran on ngspice-46 and state no `method=` — so the DR-0013
-minimum grid is still open post-layout at `ff` and `fs` and at two of the
-three `tt` temperatures (see §3). `bjt_ff`/`bjt_ss` were not run: neither
-DUT instantiates a BJT, and those corners select the typical MOS and
-resistor sections, so they would reproduce `tt` once that corner is
-recorded on the extracted DUT at every temperature.
+DUT under matched settings — the September 90-point records above remain
+schematic-level at those two corners, ran on ngspice-46 and state no
+`method=` — so the DR-0013 minimum grid is still open post-layout at `ff`
+and `fs` (see §3). `bjt_ff`/`bjt_ss` were not run: neither DUT instantiates
+a BJT, and those corners select the typical MOS and resistor sections, so
+they reproduce the `tt` pairs above.
 
 ### DR-0002 — driver rows re-measured with the real DR-0003 mux (issue #159, process axis extended issue #163, re-verified against issue #169's RL fix by issue #173)
 
@@ -1078,8 +1098,8 @@ The driver-output rows over the six points, worst on each side:
    most 4.85×10⁻⁵ UI and the leg-mismatch copy 7.78×10⁻⁴ UI on the
    extracted leg, against 0.15 UI.
 
-**At −40 and 27 °C** — the same grid, 12 points: only the schematic side
-is recorded.
+**At −40 and 27 °C** — the same grid, 12 points each, 12 of 12 measured,
+launched into the second fleet drain:
 
 - schematic baseline
   [`20261227-185004-cd0abaf`](../sim/cml-driver-eye-realmux/records/20261227-185004-cd0abaf.md)
@@ -1088,18 +1108,51 @@ is recorded.
   in the last printed digit at two readings: `swing_c2` (1 µV, at
   `tt_-40c_2.97v_742p5mbps`) and `vcm_c0` (10 µV, at
   `tt_27c_2.97v_742p5mbps`)
-- extracted leg — **not recorded.** The 12-point extracted leg that
-  supersedes this baseline did not finish inside the session; until it
-  does, the −40 and 27 °C `tt` points have no post-layout reading. On the
-  baseline alone, row 5 at 2 pF reads at most 0.175638 UI at
-  `tt_27c_2.97v_742p5mbps` (24.4 mUI under the bound), `swing_c0`/`c1`/`c2`
-  0.5003–0.5124 V and `itail_dc` 9.992–10.188 mA — schematic-level
-  evidence only.
+- extracted leg
+  [`20261227-191927-cd0abaf`](../sim/cml-driver-eye-realmux/records/20261227-191927-cd0abaf.md)
+  — **Supersedes** the baseline; 12 of 12 points **PASS**, so the record
+  reads **Overall: PASS**
+
+`python3 sim/compare_records.py cml-driver-eye-realmux
+20261227-185004-cd0abaf 20261227-191927-cd0abaf` finds 12/12 finite pairs
+for all 105 measurements and **no per-corner verdict change**, so with the
+125 °C pair above the `tt` corner is now paired on the full DR-0013 matrix
+on this bench too, and no graded verdict changes at any of its 18 points.
+The closest any `tt` point comes to a limit on the extracted DUT is row 5
+at 2 pF, 0.177388 UI at `tt_27c_2.97v_742p5mbps` against 0.175638 UI on
+the schematic — +0.001750 UI (+1.00 %), 22.6 mUI under the Proposed 0.2 UI
+bound (236.55 ps against 238.91 ps in a 1346.80 ps UI; `lvspan_c2` 0.100 mV,
+`xbrk_c2` 15.91 ps, both guards holding). The driver-output rows over the
+twelve points, worst on each side:
+
+| Row (driver output) | Limit | Schematic | Extracted | Worst Δ | at corner |
+|---|---|---|---|---|---|
+| `swing_c0` / `c1` / `c2` (0 / 1 / 2 pF) | 0.4–0.6 V | 0.5003–0.5124 V | 0.5004–0.5127 V | +0.40 mV (+0.08 %) at 0 pF | `tt_27c_3.63v_742p5mbps` |
+| `swing_cmis` (1 pF leg mismatch) | 0.4–0.6 V | 0.5003–0.5109 V | 0.5004–0.5111 V | +0.21 mV (+0.04 %) | `tt_-40c_3.63v_742p5mbps` |
+| `vcm_c0` / `c1` / `c2` | 2.8–3.3 V | 3.04385–3.04980 V | 3.04369–3.04975 V | −0.21 mV (−0.007 %) | `tt_27c_3.63v_742p5mbps` |
+| `dj_ui_c0` / `c1` / `c2` (mux-plus-driver) | ≤ 0.15 UI | ≤ 4.01×10⁻⁵ UI | ≤ 4.18×10⁻⁵ UI | +2.12×10⁻⁵ UI at 2 pF | `tt_27c_3.30v_742p5mbps` |
+| `dj_ui_cmis` | ≤ 0.15 UI | ≤ 5.82×10⁻⁴ UI | ≤ 6.57×10⁻⁴ UI | +9.2×10⁻⁵ UI | same |
+| `trise_ui_c0` / `tfall_ui_c0` (row 5, 0 pF) | ≤ 0.2 UI | ≤ 0.0483 UI | ≤ 0.0520 UI | +0.0038 UI (+7.8 %) | `tt_27c_2.97v_742p5mbps` |
+| `trise_ui_c1` / `tfall_ui_c1` (row 5, 1 pF) | ≤ 0.2 UI | ≤ 0.1002 UI | ≤ 0.1027 UI | +0.0024 UI (+2.4 %) | same |
+| `trise_ui_c2` / `tfall_ui_c2` (row 5, 2 pF) | ≤ 0.2 UI | ≤ 0.1756 UI | ≤ 0.1774 UI | +0.0018 UI (+1.0 %) | same |
+| `lvspan_c0` / `c1` / `c2` (row-5 level guard) | ≤ 1 mV | ≤ 0.454 mV | ≤ 0.501 mV | +0.047 mV at 1 pF | `tt_-40c_3.63v_742p5mbps` |
+| `xbrk_ref` / `c0` / `c1` / `c2` (row-5 crossing guard) | 0–21 ps | ≤ 20.0 ps | ≤ 20.0 ps | −4.4 ps at 2 pF | `tt_-40c_2.97v_742p5mbps` |
+| `itail_dc` | 8–12 mA | 9.992–10.188 mA | 9.992–10.188 mA | 0 | — |
+| `vds_sw_max` | ≤ 3.63 V | ≤ 2.518 V | ≤ 2.522 V | −7.2 mV (−0.31 %) | `tt_-40c_3.30v_742p5mbps` |
+| `vgd_sw_max` / `vgs_sw_max` | ≤ 3.63 V | ≤ 1.99210 / 1.51887 V | ≤ 1.99398 / 1.51598 V | +1.9 / −2.9 mV | `tt_-40c_2.97v_742p5mbps` / `tt_27c_2.97v_270mbps` |
+| `vgs_tail_max` / `vds_tail_max` | ≤ 3.63 V | ≤ 1.13799 / 1.64838 V | ≤ 1.13784 / 1.64598 V | −0.17 / −3.0 mV | `tt_27c_3.63v_270mbps` / `tt_-40c_3.63v_742p5mbps` |
+
+Swing, common mode and tail current are unchanged as at every earlier pair
+(at most 0.40 mV, 0.21 mV and 0), and the jitter rows stay three orders
+below the budget (4.18×10⁻⁵ UI on the 0/1/2 pF rows, 6.57×10⁻⁴ UI on the
+leg-mismatch copy). The drawn mux costs these twelve points 7.8 % of the
+0 pF rise time at most, 2.4 % at 1 pF and 1.0 % at 2 pF — less than at 125 °C
+(9.5 %, 4.2 %, 1.8 %) and at `ss` (10.9 %, 5.6 %, 3.1 %), the same
+mechanism on a faster edge.
 
 **What this subsection does not cover**: the `ff`/`fs` corners on either
-DUT under matched settings and the `tt` points at −40 and 27 °C on the
-extracted DUT (see §3), and `bjt_ff`/`bjt_ss`, for the reason given under
-DR-0003 above.
+DUT under matched settings (see §3), and `bjt_ff`/`bjt_ss`, for the reason
+given under DR-0003 above.
 
 ### DR-0022 boundary — final mux driven by standard cells: complement skew (issue #998)
 
@@ -1709,14 +1762,13 @@ following gaps are stated by name rather than left as silent omissions:
 
    **What is not yet covered**: no Monte Carlo/mismatch claim on this cell
    (out of scope for a corner-matrix bench); **the post-layout
-   re-simulation is recorded at the resistor corners, at two of the five
-   MOS corners on the full matrix and at a third at 125 °C** — issue #846
-   paired `sim/tmds-final-mux-eye` and `sim/cml-driver-eye-realmux` against
-   `layout/sim/tmds_output_stage_dut.spice` at `res_ff`/`res_ss` on the full
-   temperature/supply/rate matrix (no graded verdict changed), at `ss` and
-   `sf`, each on the full temperature/supply/rate matrix, and at `tt` at
-   125 °C on the full supply/rate grid (no graded verdict changed; §1's
-   two issue-#846 subsections above). On the mux bench the swing clears the
+   re-simulation is recorded at the resistor corners and at three of the
+   five MOS corners** — issue #846 paired `sim/tmds-final-mux-eye` and
+   `sim/cml-driver-eye-realmux` against `layout/sim/tmds_output_stage_dut.spice`
+   at `res_ff`/`res_ss`, `ss`, `sf` and `tt`, each on the full
+   temperature/supply/rate matrix, the `tt` pairs in two temperature legs
+   (no graded verdict changed at any of them; §1's two issue-#846
+   subsections above). On the mux bench the swing clears the
    0.8 V floor on both DUTs at every point of those pairs, the lowest
    extracted reading being 0.821723 V at `sf`, 125 °C, 2.97 V, 270 Mbps
    (`sf`, not `ss`, is the lowest-swing MOS corner, and `tt` the highest,
@@ -1725,13 +1777,11 @@ following gaps are stated by name rather than left as silent omissions:
    extracted leg against 0.197366 UI on the schematic at `ss`, 125 °C,
    2.97 V, 742.5 Mbps, over the Proposed 0.2 UI bound that #816 holds for
    an operator decision; at `sf` the same row reads 0.195819 UI and at
-   `tt` 0.187455 UI, both passing. The `tt` points at −40 and 27 °C have a
-   matched schematic baseline on each bench but no extracted leg, and
-   `ff`/`fs` have neither, so the five-corner tables of this section are
-   still schematic-level at those corners and the DR-0013 minimum grid —
+   `tt` 0.187455 UI, both passing. `ff`/`fs` have neither leg under matched
+   settings, so the five-corner tables of this section are still
+   schematic-level at those two corners and the DR-0013 minimum grid —
    `tt`/`ff`/`ss`/`fs`/`sf` — remains open against the extracted DUT on
-   both benches at `ff`, `fs` and the `tt` points at −40 and 27 °C; no
-   isolated
+   both benches at `ff` and `fs`; no isolated
    clock-pair commutation sweep in isolation from the end-to-end
    measurement; and the 10:1→2:1 reduction stage upstream of this cell's
    `D0`/`D1` inputs is still modelled as an ideal source (the reduction
