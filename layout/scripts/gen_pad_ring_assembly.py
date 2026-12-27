@@ -65,6 +65,9 @@ guarantee it finishes in one PR"):
   (`clamp_rows`/`_draw_production_pad`) means a future larger clamp is a
   constant change here, not a redesign -- issue #143 already checked the
   whole HBM-sizing window folds inside DR-0011's ratified 350 um pitch.
+  Since issue #859 `--n-fingers` draws any such size as a separate
+  `_n<fingers>` candidate, both legs per pad, under its own cell name, and
+  prints each slot's whole two-leg extent; the committed default stays 20.
 
 Layer numbers and DRC thresholds are taken from `klt`'s own curated gf180mcu
 deck (`klayout_tools/decks/gf180mcu.py`), not assumed -- see DR-0011 and
@@ -177,6 +180,50 @@ NWELL_TAP_X_UM = -3.4
 # Nplus row above the VDD-side `diode_pd2nw_06v0` array inside the same
 # Nwell -- the remedy `gen_pad_v2.py` applies to the standalone pad (#422).
 TAP_ROW_GAP_UM = 1.0
+
+# Top-cell name of the committed assembly. A clamp-size candidate drawn with
+# `--n-fingers` (issue #859) takes an `_n<fingers>` suffix, so its reports
+# name a top cell no committed report does.
+CELL_NAME = "gf180_tmds_pad_ring_assembly"
+
+
+def cell_name(n_fingers: int, shorted: bool = False) -> str:
+    """Top-cell name for a clamp size: the committed name at `N_FINGERS`,
+    `CELL_NAME_n<fingers>` for any other size."""
+    size = "" if n_fingers == N_FINGERS else f"_n{n_fingers}"
+    return f"{CELL_NAME}{size}{'_shorted' if shorted else ''}"
+
+
+def pad_structure_bbox_um(layout: db.Layout, slot: int) -> tuple[float, float, float, float]:
+    """Bounding box, in um, of one slot's whole two-leg pad structure in the
+    flattened `build()` output -- the extent DR-0011's slot has to hold.
+
+    It is every shape that overlaps the slot's PAD_PITCH_UM span in x and
+    starts at or above the supply straps (`DVDD_BAND`'s top edge): both
+    clamp arrays with their implants and markers, the contacts, the Metal1
+    gather buses and spines, the two tap rows and their bars, the Nwell and
+    its landing tap, the via stack, and the Metal5 plate and opening. The
+    ring straps and their stitches, the routes landing on them and the
+    driver below y = 0 all start lower and are left out. Overlap, not
+    containment, decides membership, so a structure that overruns its slot
+    is measured doing so rather than dropped from the measurement.
+    """
+    top = layout.top_cell()
+    dbu = layout.dbu
+    x_lo, x_hi = slot * PAD_PITCH_UM, (slot + 1) * PAD_PITCH_UM
+    y_lo = DVDD_BAND[1]
+    bbox = None
+    for layer in layout.layer_indexes():
+        for shape in top.shapes(layer).each():
+            if not shape.is_box():
+                continue
+            box = shape.box
+            if box.right * dbu <= x_lo or box.left * dbu >= x_hi or box.bottom * dbu < y_lo:
+                continue
+            bbox = box if bbox is None else bbox + box
+    if bbox is None:  # pragma: no cover - every slot build() draws has one
+        raise ValueError(f"slot {slot} holds no pad structure above the supply straps")
+    return (bbox.left * dbu, bbox.bottom * dbu, bbox.right * dbu, bbox.top * dbu)
 
 
 def _draw_vdd_clamp(
@@ -322,8 +369,7 @@ def build(
 
     layout = db.Layout()
     layout.dbu = DBU
-    top_name = "gf180_tmds_pad_ring_assembly_shorted" if shorted else "gf180_tmds_pad_ring_assembly"
-    top = layout.create_cell(top_name)
+    top = layout.create_cell(cell_name(n_fingers, shorted))
 
     L = layer_cache(layout)
 
@@ -542,13 +588,35 @@ def main() -> None:
         action="store_true",
         help="emit the LVS negative-control (OUTP-shorted-to-VSS) variant",
     )
+    ap.add_argument(
+        "--n-fingers",
+        type=int,
+        default=N_FINGERS,
+        help=(
+            "clamp fingers per leg per pad (default: %(default)s, the committed assembly). "
+            "Any other size is a candidate drawn under its own cell name, "
+            f"{CELL_NAME}_n<fingers>; DR-0011's pitch guard still applies"
+        ),
+    )
     args = ap.parse_args()
+    if args.n_fingers < 1:
+        ap.error("--n-fingers must be >= 1")
 
-    layout = build(args.driver_gds, shorted=args.shorted)
+    layout = build(args.driver_gds, shorted=args.shorted, n_fingers=args.n_fingers)
     layout.write(args.output)
     top = layout.top_cell()
     bbox = top.bbox()
     print(f"wrote {args.output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")
+    for slot in (0, 1):
+        x0, y0, x1, y1 = pad_structure_bbox_um(layout, slot)
+        slot_x0 = slot * PAD_PITCH_UM
+        print(
+            f"pad structure, slot {slot}: x {x0:.3f}..{x1:.3f} um "
+            f"({x1 - x0:.3f} um of the {PAD_PITCH_UM:.0f} um slot, "
+            f"{x0 - slot_x0:.3f} um west / {slot_x0 + PAD_PITCH_UM - x1:.3f} um east spare), "
+            f"y {y0:.3f}..{y1:.3f} um above the supply straps "
+            f"({y1 - y0:.3f} um of the {RING_DEPTH_UM:.0f} um ring depth)"
+        )
 
 
 if __name__ == "__main__":
