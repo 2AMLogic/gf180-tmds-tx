@@ -634,9 +634,18 @@ each, 6 of 6 completed:
   [`20261227-183214-cd0abaf`](../sim/tmds-final-mux-eye/records/20261227-183214-cd0abaf.md)
   — 6 of 6 points, **PASS**, **Supersedes** the baseline
 
-The baseline reproduces the September `tt` record
-(`20260906-084639-fdb10c5`) at all six points, as the `ss` baseline did
-for its corner. `python3 sim/compare_records.py tmds-final-mux-eye
+Against the September `tt` record (`20260906-084639-fdb10c5`), both graded
+swings and every timing measurement of the baseline are identical at all six
+points. `vih_m`, `vih_m_frac`, `vds_mu_max` and `icell_dc` differ only in the
+last printed digit, at one or two points each. `dj_ui_m` differs at all six:
+it reads 26–43 % lower at the three 270 Mbps points, where the September
+values are multiples of 2.7e-6 UI and these are not, and 0.7–2.5 % lower at
+the three 742.5 Mbps points. The two records differ in ngspice version
+(46 against 47) and solver-method setting (unstated against `trap`); which
+of these moves `dj_ui_m` was not isolated. Its readings are more than three
+orders of magnitude under the 0.15 UI budget.
+
+`python3 sim/compare_records.py tmds-final-mux-eye
 20261227-180119-cd0abaf 20261227-183214-cd0abaf` finds 6/6 finite pairs
 for all 24 measurements and **no per-corner verdict change**. The worst
 `vswing` per pattern and rate, against the 0.8 V floor:
@@ -666,8 +675,11 @@ is recorded.
 
 - schematic baseline
   [`20261227-185004-cd0abaf`](../sim/tmds-final-mux-eye/records/20261227-185004-cd0abaf.md)
-  — 12 of 12 points, **PASS**; reproduces the September `tt` record at all
-  twelve points
+  — 12 of 12 points, **PASS**. Against the September `tt` record, both
+  graded swings and every timing measurement are identical at all twelve
+  points; `vswing_n`, `vswing_dc`, `vcm_m_frac`, `vgs_mu_max` and
+  `vds_mu_max` differ only in the last printed digit, at one or two points
+  each; `dj_ui_m` differs at all twelve, by −36 % to +16 %
 - extracted leg — **not recorded.** The 12-point extracted leg that
   supersedes this baseline did not finish inside the session; until it
   does, the −40 and 27 °C `tt` points have no post-layout reading, and the
@@ -1072,7 +1084,10 @@ is recorded.
 - schematic baseline
   [`20261227-185004-cd0abaf`](../sim/cml-driver-eye-realmux/records/20261227-185004-cd0abaf.md)
   — 12 of 12 points, **PASS**; its `swing_c0`/`c1`/`c2` and `vcm_c0`/`c2`
-  reproduce the September `tt` record to within 1 µV at all twelve points
+  match the September `tt` record at all twelve points except for one unit
+  in the last printed digit at two readings: `swing_c2` (1 µV, at
+  `tt_-40c_2.97v_742p5mbps`) and `vcm_c0` (10 µV, at
+  `tt_27c_2.97v_742p5mbps`)
 - extracted leg — **not recorded.** The 12-point extracted leg that
   supersedes this baseline did not finish inside the session; until it
   does, the −40 and 27 °C `tt` points have no post-layout reading. On the
