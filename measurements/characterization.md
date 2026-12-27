@@ -820,6 +820,19 @@ The same three findings repeat. The DC operating point is unchanged
 extracted) and 6.9–8.5 % at `fs` (50.1–62.3 ps, 53.6–67.4 ps), and by
 7.2–9.6 % and 9.5–11.8 % on the unloaded copy.
 
+The extracted leg was run a second time as the #910 proof leg for the swept
+submission path:
+[`20261227-222348-5b5d448`](../sim/tmds-final-mux-eye/records/20261227-222348-5b5d448.md)
+— the same 24-point grid, DUT, staged models, solver method and measurement
+definitions as `20261227-204527-adb0605`, submitted as one `klt sim` request
+(`run_corners.py --backend batch --swept`; klt split it into three fleet jobs
+of eight units) instead of one request per point; 24 of 24 points, **PASS**.
+`python3 sim/compare_records.py tmds-final-mux-eye
+20261227-204527-adb0605 20261227-222348-5b5d448` finds Δ = 0 on all 24
+measurements at all 24 corners and **no per-corner verdict change**: the two
+submission paths read the same circuit. It makes no new claim and supersedes
+nothing.
+
 **Over all 36 `ff`/`fs` points on the extracted DUT** the lowest
 `vswing_m` is 0.896833 V (`ff_125c_2.97v_270mbps`) and the lowest
 `vswing_s` 0.898139 V (`ff_125c_2.97v_270mbps`), so the floor is cleared by
