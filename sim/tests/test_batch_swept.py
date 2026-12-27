@@ -462,7 +462,7 @@ class SweptLegTests(unittest.TestCase):
         self.assertEqual([r.status for r in results], ["ok"] * 24)
         self.assertEqual([r.point for r in seen], [p for p in self.points])
         # klt balances 24 units under the 11-unit ceiling into three jobs of
-        # eight; the shard map says which ran which corner.
+        # eight; the artifacts path says which ran which corner.
         self.assertEqual([r.job_id for r in results], ["job-swept-0"] * 8 + ["job-swept-1"] * 8 + ["job-swept-2"] * 8)
         self.assertTrue(all(r.models_staged is True for r in results))
         self.assertTrue(all(r.engine_version == "46" for r in results))
@@ -502,7 +502,7 @@ class SweptLegTests(unittest.TestCase):
         self.assertEqual(self.record(results)["environment"]["models_staged"], "mixed")
 
     def test_a_corner_nothing_attributes_takes_the_receipts_jobs(self):
-        # Neither an artifacts path nor a shard map names its job.
+        # No artifacts path names its job.
         self.set_modes({"swept": "nomap"})
         results = self.run_leg()
         self.assertEqual({r.job_id for r in results}, {"job-swept-0, job-swept-1, job-swept-2"})
@@ -570,7 +570,7 @@ class SweptLegTests(unittest.TestCase):
                 },
             },
         }
-        results = batch_mod.swept_results(report, tb, Path("/no/such/dir"))
+        results = batch_mod.swept_results(report, tb)
         self.assertEqual([r.point for r in results], points)
         self.assertEqual([r.status for r in results], ["ok"] * 24)
         self.assertEqual([r.job_id for r in results[:8]], [jobs[0]] * 8)

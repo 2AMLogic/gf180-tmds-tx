@@ -115,10 +115,6 @@ UNRUN_CODES = frozenset({
     "batch_poll_timeout",
     INTERRUPTED_CODE,
 })
-#: The shard map ``klt sim`` writes under ``-o`` for a split batch run: one
-#: entry per fleet job naming its ``job_id`` and the ``units`` (klt corner
-#: ids) it ran, which is how a swept leg attributes a corner to its job.
-SHARD_MAP_NAME = "batch-shards.json"
 #: The stem of the one swept request's files when a leg has one request;
 #: several (a bench with per-rate windows) take ``swept-1``, ``swept-2`` ...
 SWEPT_STEM = "swept"
@@ -1177,9 +1173,9 @@ def run_grid(
 # temperature binding on top, built against the PDK the per-point path names
 # and carrying the same ``ngspice_init``, timeout and staging option, so the
 # two forms of a leg describe the same circuit and ask the fleet the same
-# things. What the form gives up -- one receipt per point -- the report and
-# the shard map give back: every corner echoes the process, temperature,
-# supply and rate it ran, and the map names the job that ran it.
+# things. What the form gives up -- one receipt per point -- the report
+# gives back: every corner echoes the process, temperature, supply and rate
+# it ran, and its artifacts path names the job that ran it.
 
 
 @dataclass(frozen=True)
@@ -1411,33 +1407,6 @@ def job_ids_from_report(report: dict) -> list[str]:
     return [job_id] if job_id else []
 
 
-def shard_jobs(out_dir: Path) -> dict[str, str]:
-    """``klt corner id -> job id`` from the shard map a split run left under
-    ``out_dir`` (:data:`SHARD_MAP_NAME`), each entry naming the units its job
-    ran. ``{}`` when there is no map or it cannot be read. klt keeps the map
-    while a run is incomplete -- the state :func:`_resumable` resumes from --
-    and replaces it with a completion record when every shard returns, so a
-    completed run's corners are attributed by :func:`_job_of_corner`
-    instead; a corner the map does not name falls back to the receipt's
-    roll-up."""
-    try:
-        entries = json.loads((out_dir / SHARD_MAP_NAME).read_text())["shards"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
-    jobs: dict[str, str] = {}
-    if not isinstance(entries, list):
-        return jobs
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        job_id, units = entry.get("job_id"), entry.get("units")
-        if isinstance(job_id, str) and job_id and isinstance(units, list):
-            for unit in units:
-                if isinstance(unit, str):
-                    jobs.setdefault(unit, job_id)
-    return jobs
-
-
 def _job_of_corner(entry: dict, job_ids: Iterable[str]) -> str:
     """The fleet job that ran one report corner, read from where ``klt sim``
     kept its artifacts: a split run writes each job's units under
@@ -1601,9 +1570,7 @@ def _agreed(values: Iterable[bool | None]) -> bool | None:
     return known.pop() if len(known) == 1 else None
 
 
-def swept_results(
-    report: dict, tb: Testbench, out_dir: Path | None = None
-) -> list[PointResult]:
+def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
     """``report``'s corner entries as harness results, in report order.
 
     The record path's rules over a multi-corner report. Each corner's point
@@ -1619,16 +1586,14 @@ def swept_results(
 
     The job id is the shard job that ran the corner -- read from the
     corner's artifacts path (:func:`_job_of_corner`), which every completed
-    split run carries, else from the shard map under ``out_dir`` while one
-    is kept (:func:`shard_jobs`) -- and otherwise the receipt's job id(s)
-    for every corner: a corner nothing attributes takes every job the
-    receipt names, joined, rather than none. A receipt that names no job at
-    all makes every corner an error, as it does a per-point result. The
-    engine version is the report's; the staging state is the one its own
-    job's receipt reported, else the state every job agreed on, else
-    unknown -- never a guess.
+    split run carries -- and otherwise the receipt's job id(s) for every
+    corner: a corner nothing attributes takes every job the receipt names,
+    joined, rather than none. A receipt that names no job at all makes
+    every corner an error, as it does a per-point result. The engine version
+    is the report's; the staging state is the one its own job's receipt
+    reported, else the state every job agreed on, else unknown -- never a
+    guess.
     """
-    jobs_by_unit = shard_jobs(out_dir) if out_dir is not None else {}
     job_ids = job_ids_from_report(report)
     staging_by_job: dict[str, bool | None] = {}
     for receipt in fleet_receipts(report):
@@ -1652,10 +1617,7 @@ def swept_results(
         if not job_ids:
             status, values, missing = "error", {}, []
             message = (message + "; " if message else "") + "report names no batch job_id"
-        own = (
-            _job_of_corner(entry, job_ids)
-            or jobs_by_unit.get(str(entry.get("corner_id")), "")
-        )
+        own = _job_of_corner(entry, job_ids)
         results.append(
             PointResult(
                 point=point,
@@ -1812,7 +1774,7 @@ def run_swept(
             ) from exc
         group_results: list[PointResult] = []
         if report is not None:
-            group_results = swept_results(report, tb, out_dir)
+            group_results = swept_results(report, tb)
             _write_swept_logs(group_results, attempts, report, log_dir)
             results += group_results
             unrun = _unrun_corners(report)
