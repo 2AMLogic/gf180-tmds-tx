@@ -72,10 +72,10 @@ comment and include rendered from that read (``_prepare_dut``), as they
 already hand it the option lines and the PDK version. The grid used to read
 and hash the same DUT file for every point -- 90 reads of a post-layout
 extracted DUT for the 90-point eye grid. Standalone decks, bodies and points
-still render their own. The simulators open the included file by path, so
-every result carries the digest its deck cited (``PointResult.dut_sha256``)
-and a publication refuses to record when the DUT no longer hashes to it
-(``report.dut_digest_drift``).
+still prepare their own, through the same helper. The simulators open the
+included file by path, so every result carries the digest its deck cited
+(``PointResult.dut_sha256``) and a publication refuses to record when the DUT
+no longer hashes to it (``report.dut_digest_drift``).
 
 An eighth adaptation, added for issue #796: ``_prepare_options`` renders the
 run's ``--solver-method`` selection (``Testbench.solver_method``) as one
@@ -342,6 +342,10 @@ def _prepare_dut(tb: Testbench) -> PreparedDut:
     ``run_grid`` (both backends) calls this once per nonempty grid, before
     any point's worker starts, and shares the result across its points
     (issue #710), the way it shares the option lines and the PDK version.
+    ``compose_deck``, ``batch.compose_body`` and both ``run_point`` called
+    standalone, handed no preparation, call it for their one deck, body or
+    point -- the same ``PreparedDut`` the grid hands its points, so there is
+    one rendering of the comment and include, not a second path to it.
     Nothing caches it beyond the grid, so a later grid reads the current
     DUT again. ``sha256`` is the digest the simulators are expected to have
     opened: they read the included file by path, so a publication compares
@@ -357,17 +361,6 @@ def _prepare_dut(tb: Testbench) -> PreparedDut:
         ),
         digest,
     )
-
-
-def _dut_lines(tb: Testbench) -> list[str]:
-    """The DUT provenance comment and include -- empty when there is no DUT
-    (a testbench that instantiates its devices inline).
-
-    The standalone rendering ``compose_deck`` and ``batch.compose_body``
-    fall back to when they are handed no preparation; a grid's points take
-    the lines ``_prepare_dut`` rendered once for them instead.
-    """
-    return list(_prepare_dut(tb).lines)
 
 
 def _testbench_include_lines(tb: Testbench) -> list[str]:
@@ -499,15 +492,16 @@ def compose_deck(
     The directives this shares with the batch backend's ``compose_body`` come
     from the helpers above, not from a second copy -- see their comment.
 
-    A standalone deck derives its control commands, options and DUT lines
-    from the testbench and reads the current PDK version for its annotation.
-    Grid callers supply all four values.
+    A standalone deck derives its control commands, options and DUT
+    preparation from the testbench and reads the current PDK version for its
+    annotation. Grid callers supply all four values.
     """
     if commands is None:
         commands = _control_commands(tb)
     if options is None:
         options = _prepare_options(tb)
-    dut_lines = _dut_lines(tb) if dut is None else dut.lines
+    if dut is None:
+        dut = _prepare_dut(tb)
     if pdk_version is None:
         pdk_version = pdk.version
     lines: list[str] = [
@@ -533,12 +527,12 @@ def compose_deck(
     ]
     lines += options.lines
 
-    if dut_lines:
+    if dut.lines:
         lines += [
             "",
             "* ---- device under test ----------------------------------------------",
         ]
-        lines += dut_lines
+        lines += dut.lines
 
     lines += [
         "",
@@ -669,8 +663,9 @@ def run_point(
     error extraction are all taken from the unfiltered text.
 
     Grid callers supply the control commands, options, PDK version and DUT
-    lines. A standalone point prepares its own. The result's ``dut_sha256``
-    is the digest the deck cited, whatever the point's outcome.
+    preparation. A standalone point prepares its own. The result's
+    ``dut_sha256`` is the digest the deck cited, whatever the point's
+    outcome.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     log_dir = workdir if log_dir is None else log_dir

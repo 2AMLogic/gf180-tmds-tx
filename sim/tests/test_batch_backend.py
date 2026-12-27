@@ -2715,11 +2715,11 @@ def _provenance_lines(text: str) -> list[str]:
     """The ``* provenance:`` comment lines of a composer's output.
 
     ``_deck_shared_lines`` and ``_body_shared_lines`` strip every comment, so
-    the provenance line ``runner._dut_lines`` emits above the DUT ``.include``
-    never reaches that comparison -- a wrong ``sha256`` or provenance class on
-    either side would go unnoticed. This is its dedicated check: the two
-    composers must emit the identical provenance list, one line for a bench
-    with a DUT and none for a bench without one.
+    the provenance line ``runner._prepare_dut`` renders above the DUT
+    ``.include`` never reaches that comparison -- a wrong ``sha256`` or
+    provenance class on either side would go unnoticed. This is its dedicated
+    check: the two composers must emit the identical provenance list, one
+    line for a bench with a DUT and none for a bench without one.
     """
     return [
         line for line in text.splitlines() if line.startswith("* provenance:")
@@ -2777,8 +2777,8 @@ class SharedCompositionTests(unittest.TestCase):
                     expected_provenance,
                     f"{tb.name} @ {point.corner_id}: expected "
                     f"{expected_provenance} provenance comment on the deck -- "
-                    f"_provenance_lines no longer matches what _dut_lines "
-                    f"emits",
+                    f"_provenance_lines no longer matches what _prepare_dut "
+                    f"renders",
                 )
                 self.assertEqual(
                     len(body_provenance),
@@ -2786,7 +2786,7 @@ class SharedCompositionTests(unittest.TestCase):
                     f"{tb.name} @ {point.corner_id}: expected "
                     f"{expected_provenance} provenance comment on the batch "
                     f"body -- _provenance_lines no longer matches what "
-                    f"_dut_lines emits",
+                    f"_prepare_dut renders",
                 )
                 checked += 1
         self.assertGreater(checked, 0)
@@ -2824,35 +2824,36 @@ class SharedCompositionTests(unittest.TestCase):
         """The provenance check fails when the composers' DUT comments drift.
 
         Mirrors ``test_a_directive_added_to_only_one_composer_is_caught``:
-        patching ``runner._dut_lines`` moves ``compose_deck`` only -- ``batch``
-        holds its own import-time reference. The bench must have a DUT or no
-        provenance line exists to diverge. The bogus line is derived from
-        production output (``real(t)[0]``), not a hard-coded literal, so a
-        renamed provenance prefix empties both sides and the closing
-        assertion fails too (issue #340). The divergence is confined to the
-        comment (the ``.include`` stays shared), so the directive comparison
-        stays green and only ``_provenance_lines`` can catch this.
+        ``compose_deck`` is handed an explicit preparation whose provenance
+        comment was tampered with, so the deck alone moves -- ``compose_body``,
+        handed nothing, prepares its own from the current DUT. The bench must
+        have a DUT or no provenance line exists to diverge. The bogus line is
+        derived from production output (``prepared.lines[0]``), not a
+        hard-coded literal, so a renamed provenance prefix leaves the
+        tampered comment identical to the real one, empties both sides and
+        the closing assertion fails too (issue #340). The divergence is
+        confined to the comment (the ``.include`` stays shared), so the
+        directive comparison stays green and only ``_provenance_lines`` can
+        catch this.
         """
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
         point = _bench_grid(tb)[0]
         pdk = fake_pdk()
-        real = runner_mod._dut_lines
+        prepared = runner_mod._prepare_dut(tb)
+        self.assertTrue(prepared.lines, "the bench must have a DUT to diverge")
+        tampered = runner_mod.PreparedDut(
+            (prepared.lines[0].replace("sha256 ", "sha256 bogus"), *prepared.lines[1:]),
+            prepared.sha256,
+        )
 
-        def tampered_comment(t):
-            lines = real(t)
-            if not lines:
-                return lines
-            return [lines[0].replace("sha256 ", "sha256 bogus"), *lines[1:]]
-
-        with mock.patch.object(runner_mod, "_dut_lines", tampered_comment):
-            deck = runner_mod.compose_deck(tb, pdk, point)
-            body = batch_mod.compose_body(tb, pdk, point)
-            self.assertEqual(
-                _deck_shared_lines(deck),
-                _body_shared_lines(body),
-                "the directive comparison strips comments, so it must stay "
-                "green on a comment-only divergence",
-            )
+        deck = runner_mod.compose_deck(tb, pdk, point, dut=tampered)
+        body = batch_mod.compose_body(tb, pdk, point)
+        self.assertEqual(
+            _deck_shared_lines(deck),
+            _body_shared_lines(body),
+            "the directive comparison strips comments, so it must stay "
+            "green on a comment-only divergence",
+        )
         self.assertNotEqual(_provenance_lines(deck), _provenance_lines(body))
 
 
