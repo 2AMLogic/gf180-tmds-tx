@@ -6,11 +6,13 @@ No PDK, ngspice, AWS or network is used (issue #910). The stub is a tiny
 Python script standing in for ``klt``: it reads the swept request ``klt sim``
 is given, expands ``corners.process`` x ``temperature_c`` x ``corners.params``
 the way ``klt sim`` does, splits the units into shard jobs of at most 11 (the
-fleet ceiling against a 300 s unit timeout), writes the shard map a split run
-leaves under ``-o``, and answers with one ``klt sim`` JSON report whose
-corners echo the process, temperature and ``params`` they ran. Its mode --
-one answer for every submit, or a list with one answer per submit -- comes
-from the ``SWEEP_STUB_MODES`` file, keyed by request stem.
+fleet ceiling against a 300 s unit timeout), keeps each job's unit artifacts
+under ``<outdir>/<job id>/`` as a ``keep_artifacts`` run does, writes the
+shard map while the run is incomplete, and answers with one ``klt sim`` JSON
+report whose corners echo the process, temperature and ``params`` they ran
+and name their artifacts. Its mode -- one answer for every submit, or a list
+with one answer per submit -- comes from the ``SWEEP_STUB_MODES`` file, keyed
+by request stem.
 """
 
 from __future__ import annotations
@@ -133,23 +135,42 @@ for j in range(njobs):
     if mode == "nojob":
         job.pop("job_id")
     fleet.append(job)
-remote = {"fleet": fleet, "job_ids": [f["job_id"] for f in fleet if f and "job_id" in f]}
+if mode == "flat":
+    remote = {"job_id": "job-" + stem}
+else:
+    remote = {"fleet": fleet, "job_ids": [f["job_id"] for f in fleet if f and "job_id" in f]}
 if lost_now:
     remote.update(resumable=True, unrun_units=per_job, shard_map=os.path.join(out_dir, "batch-shards.json"))
 if mode == "nojob":
     remote.pop("job_ids")
+if mode != "nomap":
+    # Like klt with keep_artifacts, each job's units keep their log and deck
+    # under <outdir>/<job id>/<unit>/.
+    for j in range(njobs):
+        if lost_now and j == njobs - 1:
+            continue
+        for e in entries[j * per_job:(j + 1) * per_job]:
+            unit = "".join(c if c.isalnum() or c in "-." else "_" for c in e["corner_id"])
+            unit_dir = os.path.join(out_dir, "job-" + stem + "-" + str(j), unit)
+            e["artifacts"] = {"log": os.path.join(unit_dir, "ngspice.log"), "deck": os.path.join(unit_dir, "corner.cir")}
 statuses = {e["status"] for e in entries}
 status = "pass" if statuses == {"pass"} else ("error" if "error" in statuses else "fail")
 sys.stderr.write("klt sim: batch job job-" + stem + "-0: submitted\\n")
 os.makedirs(out_dir, exist_ok=True)
-if mode != "nomap":
-    shards = [{"job_id": "job-" + stem + "-" + str(j), "state": "submitted" if (lost_now and j == njobs - 1) else "collected",
-               "units": [e["corner_id"] for e in entries[j * per_job:(j + 1) * per_job]]} for j in range(njobs)]
+# klt keeps the shard map while the run is incomplete and replaces it with a
+# completion record once every shard has returned.
+shards = [{"job_id": "job-" + stem + "-" + str(j), "state": "submitted" if (lost_now and j == njobs - 1) else "collected",
+           "units": [e["corner_id"] for e in entries[j * per_job:(j + 1) * per_job]]} for j in range(njobs)]
+if lost_now:
     with open(os.path.join(out_dir, "batch-shards.json"), "w") as fh:
         json.dump({"schema_version": 1, "shards": shards}, fh)
+else:
+    with open(os.path.join(out_dir, "batch-complete.json"), "w") as fh:
+        json.dump({"schema_version": 1, "corners": [e["corner_id"] for e in entries]}, fh)
+report = {"status": status, "corners": entries, "environment": {"engine_version": "46", "remote": remote}}
 with open(os.path.join(out_dir, "report.json"), "w") as fh:
-    json.dump({"status": status}, fh)
-print(json.dumps({"status": status, "corners": entries, "environment": {"engine_version": "46", "remote": remote}}))
+    json.dump(report, fh)
+print(json.dumps(report))
 sys.exit(0 if status == "pass" else (3 if status == "fail" else 4))
 '''
 
@@ -480,11 +501,86 @@ class SweptLegTests(unittest.TestCase):
         self.assertEqual([r.models_staged for r in results[16:]], [True] * 8)
         self.assertEqual(self.record(results)["environment"]["models_staged"], "mixed")
 
-    def test_without_a_shard_map_every_corner_takes_the_receipts_jobs(self):
+    def test_a_corner_nothing_attributes_takes_the_receipts_jobs(self):
+        # Neither an artifacts path nor a shard map names its job.
         self.set_modes({"swept": "nomap"})
         results = self.run_leg()
         self.assertEqual({r.job_id for r in results}, {"job-swept-0, job-swept-1, job-swept-2"})
         self.assertEqual([r.status for r in results], ["ok"] * 24)
+
+    def test_an_unsplit_run_attributes_every_corner_to_its_one_job(self):
+        self.set_modes({"swept": "flat"})
+        results = self.run_leg()
+        self.assertEqual({r.job_id for r in results}, {"job-swept"})
+        self.assertEqual([r.models_staged for r in results], [None] * 24)
+
+    def test_the_job_is_read_from_the_completed_runs_artifacts_not_a_map(self):
+        # A completed run leaves no shard map: klt replaced it. The corner's
+        # artifacts path names the job, and the deck path does when the log
+        # path does not.
+        self.run_leg()
+        out = self.tmp / "work" / "swept.out"
+        self.assertFalse((out / "batch-shards.json").exists())
+        self.assertTrue((out / "batch-complete.json").exists())
+        report = json.loads((out / "report.json").read_text())
+        for entry in report["corners"]:
+            entry["artifacts"] = {"log": None, "deck": entry["artifacts"]["deck"]}
+        job_ids = batch_mod.job_ids_from_report(report)
+        self.assertEqual(
+            [batch_mod._job_of_corner(entry, job_ids) for entry in report["corners"]],
+            ["job-swept-0"] * 8 + ["job-swept-1"] * 8 + ["job-swept-2"] * 8,
+        )
+        entry = {"corner_id": "x", "artifacts": {"log": "/a/b/ngspice.log", "deck": None}}
+        self.assertEqual(batch_mod._job_of_corner(entry, job_ids), "")
+        self.assertEqual(batch_mod._job_of_corner({"corner_id": "x"}, job_ids), "")
+
+    def test_a_fleet_report_is_read_into_record_points(self):
+        """The shape of the first swept leg's report (record
+        20261227-222348-5b5d448), abbreviated: a split run's receipt with
+        ``fleet[]`` beside the ``job_ids`` roll-up, per-job worker
+        environments and per-corner artifacts under the job's directory."""
+        tb = tb_mod.load(SIM_DIR / "tmds-final-mux-eye", dut="layout/sim/tmds_output_stage_dut.spice", solver_method="trap")
+        points = grid_of(tb, corners=["ff", "fs"], temperatures_c=[-40.0, 27.0])
+        jobs = ["klt-sim-5ed5f3149f9d", "klt-sim-6b1d19f46b3b", "klt-sim-ef3ffd578c4e"]
+        corners = []
+        for i, p in enumerate(points):
+            job = jobs[i * 3 // len(points)]
+            corners.append({
+                "corner_id": f"{p.corner.name}/novdd/{p.temp_c}C/params:rate_val={p.rate_mbps},temp_c={p.temp_c},vdd_val={p.vdd}",
+                "process": p.corner.name, "supply_v": {}, "temperature_c": p.temp_c,
+                "params": {"rate_val": p.rate_mbps, "temp_c": p.temp_c, "vdd_val": p.vdd},
+                "status": "pass", "runtime_s": 72.6, "engine_exit_code": 0,
+                "engine_killed_by_signal": None, "diagnostics": [], "monte_carlo": None,
+                "artifacts": {"log": f"/w/swept.out/{job}/ff_novdd_n40C_params_c568/ngspice.log",
+                              "raw": None, "waveform": None, "deck": None},
+                "measurements": [{"name": name, "value": 1.0, "status": "pass"} for name in tb.measure],
+            })
+        report = {
+            "status": "pass", "corners": corners,
+            "environment": {
+                "engine_version": "47",
+                "remote": {
+                    "job_ids": jobs, "runner_compatibility": "match", "max_concurrent_jobs": 2,
+                    "capacity_retry_passes": [0, 0, 0],
+                    "fleet": [
+                        {"job_id": job, "state": "done", "resumed": False,
+                         "worker_environment": {"pdk": {"models_staged": j != 1}}}
+                        for j, job in enumerate(jobs)
+                    ],
+                },
+            },
+        }
+        results = batch_mod.swept_results(report, tb, Path("/no/such/dir"))
+        self.assertEqual([r.point for r in results], points)
+        self.assertEqual([r.status for r in results], ["ok"] * 24)
+        self.assertEqual([r.job_id for r in results[:8]], [jobs[0]] * 8)
+        self.assertEqual([r.job_id for r in results[8:16]], [jobs[1]] * 8)
+        self.assertEqual([r.job_id for r in results[16:]], [jobs[2]] * 8)
+        self.assertEqual([r.models_staged for r in results[:8]], [True] * 8)
+        self.assertEqual([r.models_staged for r in results[8:16]], [False] * 8)
+        self.assertEqual([r.models_staged for r in results[16:]], [True] * 8)
+        self.assertTrue(all(r.engine_version == "47" and r.seconds == 72.6 for r in results))
+        self.assertEqual(batch_mod.assemble(points, results), results)
 
     def test_a_receipt_naming_no_job_makes_every_point_an_error(self):
         self.set_modes({"swept": "nojob"})

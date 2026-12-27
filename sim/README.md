@@ -472,9 +472,11 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   per-point rules: the grid exactly once (`batch.assemble`), a completed
   limit failure kept as a measured point, and one log per corner holding the
   submit transcripts, that corner's report entry and the fleet's job ids.
-  A corner's `batch job` is the shard job that ran it, read from the shard
-  map klt writes under the output directory; the staging state is that
-  job's. Because every corner echoes its process, temperature, supply and
+  A corner's `batch job` is the shard job that ran it, read from the
+  corner's artifacts path in the report (klt keeps each job's units under
+  `<outdir>/<job id>/`; a shard map klt still holds says the same while a
+  run is incomplete); the staging state is that job's. A corner nothing
+  attributes lists every job the receipt names. Because every corner echoes its process, temperature, supply and
   rate, a receipt confirms all four where a per-point receipt confirms two.
   Nothing is recorded from a leg that did not measure every point: a
   request refused outright for capacity is resubmitted up to 3 times and
