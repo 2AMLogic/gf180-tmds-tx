@@ -106,7 +106,10 @@
   ],
   "guide": {
     "docsMaintenance": {
-      "skipDocs": ["WORK_LOG.md", "WORK_PLAN.md"]
+      "skipDocs": ["WORK_LOG.md", "WORK_PLAN.md"],
+      "pinnedPaths": [
+        "README.md"
+      ]
     }
   },
   "champion": {
