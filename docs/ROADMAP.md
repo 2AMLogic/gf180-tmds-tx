@@ -18,7 +18,9 @@ and PR #895 entries, rechecked 2026-12-26, `main` @ `700ca93b`, the
 #846 `ff`/`fs` entry that closes that campaign, recorded 2026-12-27 on
 `main` @ `adb0605e`, and the #816 and #846 entries, rechecked 2026-12-27 on
 `main` @ `d7d8c0e0` after #846 closed and #816 was returned to the
-operator. This file orders the work. The graded verdict lives in
+operator, and the PR #368 and PR #895 entries, rechecked 2026-12-28 on
+`main` @ `46f415d8`, the commit that merged PR #368. This file orders the
+work. The graded verdict lives in
 [`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
 grade in [`signoff/README.md`](../signoff/README.md), and the per-row evidence
 in [`measurements/characterization.md`](../measurements/characterization.md);
@@ -116,8 +118,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   444 µm of clamp per leg and exceeds it at the 668 µm end (2.223 pF with
   the pad at the receiver rail, `ss`, 125 °C, 2.97 V); that finding is
   #859, approved and in progress. Its PR #895 draws a 444 µm-per-leg
-  candidate; Judge-approved, it waits on the owner's approval. #222 keeps
-  the post-clamp eye records.
+  candidate; Judge-approved, it conflicts with `main` and waits on the
+  owner's approval. #222 keeps the post-clamp eye records.
 - DR-0017 (PLL sourcing, 135 MHz half-rate clock, 480p first), DR-0018 (lane
   external character interface), DR-0019 (pad pitch/depth correction),
   DR-0020 (encoder I/O setup-margin wording) and DR-0022 (serializer output
@@ -158,11 +160,7 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    over the bound, with the drawn mux in front of the schematic driver;
    at the other four MOS corners the same row passes on the extracted
    leg (`measurements/characterization.md` §1).
-3. **Docs churn against the item 10 attestation (#306, PR #368).** Ruled
-   2026-11-18: the Builder re-attests item 10 inside the PR and the operator
-   approves it. PR #368 is Judge-approved and waits on the operator; it now
-   also conflicts with `main`.
-4. **Point stale references at their live targets (#313).** `signoff/README.md`
+3. **Point stale references at their live targets (#313).** `signoff/README.md`
    and the README repo-layout tree (which omits `signoff/`, `docs/` and
    `manifests/`).
 
@@ -273,7 +271,6 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   0.1805 UI at the same point, all under it.
 - #608 (transcript allocation in the harness): deferred by operator ruling,
   2026-12-19.
-- PR #368: waits on operator approval (#306), and conflicts with `main`.
 - Item 6 analog: unmet, waiting on a ratified yield target for rows 1, 2 and
   9. [DR-0021](../spec/decisions/0021-mismatch-yield-target.md) (#831, PR
   #856) drafts one and is on `main` with **Status: Proposed**. It awaits
@@ -282,7 +279,9 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   repository that closes them (`signoff/signoff.json`, `spec_rows`).
 - Item 5 analog row 10: #859 owns the open leg, an HBM-sized pad in the
   signed-off assembly (see Next). Its PR #895 is Judge-approved at head
-  `7237258c` and has no conflict with `main`; it waits on the owner's
+  `7237258c` and conflicts with `main` in `signoff/envelopes/item10.json`,
+  the item 10 re-attestation that PR #368 also changed; it carries
+  `loom:merge-conflict` and `loom:operator`, and waits on the owner's
   approval and merge.
 - DR-0017, DR-0018, DR-0019, DR-0020, DR-0022: ratification. A Status line
   is not flipped by hand.
