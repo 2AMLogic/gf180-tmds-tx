@@ -91,10 +91,18 @@ reduction cannot be synthesized on this library at that rate and DR-0014
 moves it to the custom domain. The same script checks the one half-period
 path DR-0022 adds (`sh[0]` -> `ser_q0`, rising edge to falling edge): at
 480p it closes across the clock's 45-55 % duty band, with +0.21 ns to spare
-at 45 % against the post-route floor. **No synthesis, place-and-route or
-STA run of `rtl/tmds_serializer.v` has been recorded** at either rate. The
-serializer's status is therefore: at 480p, a synthesizable implementation
-of DR-0003; at 720p60, an executable reference model for the custom stage.
+at 45 % against the post-route floor.
+
+The module has since been synthesized alone and timed **pre-layout** (ideal
+clocks, no wire load) at 480p:
+[`flow/tmds_serializer/records/20261225-140706-96055957.md`](../flow/tmds_serializer/records/20261225-140706-96055957.md).
+The `clk_half`-domain data paths meet timing, but **the divider's own
+`clk_bit` path violates by 0.354 ns at `ss_125C_3v00`**, the full-period
+margin is smaller than the floor predicted, and `clk_pix` sampled by `pix_d`
+is not timeable. No place-and-route or post-route STA of it exists. The
+serializer's status is therefore: at 480p, synthesizable but **not shown to
+close timing**; at 720p60, an executable reference model for the custom
+stage.
 
 No spec changes were made or needed while implementing the encoder: the
 DVI 1.0 encoding algorithm did not contradict anything DR-0003 already

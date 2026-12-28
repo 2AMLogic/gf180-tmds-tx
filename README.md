@@ -26,7 +26,9 @@ target, so under the pinned grader they do not close the item.
 Item 5 (analog, corner verification) covers every DR-0013 row outside
 the declared gaps (rows 3, 7, 10, 11) with passing `klt sim` envelopes.
 Rows 5 and 6 are still Proposed (#229). Verdict of record:
-[`signoff/signoff.json`](signoff/signoff.json), 18/22 T1 items met. The
+[`signoff/signoff.json`](signoff/signoff.json) (read the record for the
+current count; project status and next work are in
+[`docs/ROADMAP.md`](docs/ROADMAP.md)). The
 serializer/final-mux stage joining the digital and analog partitions is
 designed, analog-verified across all five process corners, and laid out and
 DRC/LVS-signed-off (post-layout re-simulation of this cell remains open).**
@@ -221,7 +223,6 @@ measurements/  silicon characterization (empty until tape-out)
 signoff/       machine-graded T1 verdict of record (klt signoff) + attestation envelopes
 docs/          program-level notes (roadmap, Chipalooza proposal)
 scripts/       repo-level checks (artifact-manifest validation) + their tests
-work_log/      archived WORK_LOG.md sections, moved byte-for-byte by loom-daemon
 ```
 
 ## License

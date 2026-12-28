@@ -13,6 +13,10 @@ serializer plus a custom CML driver — so both flows apply.
   its ESD structure must be drawn and must satisfy pad-pitch and ESD rules.
   Nothing in the fleet has done this. Expect the tools to be weakest here and
   file accordingly.
+- **Hash-pinned hygiene files**: `README.md`, `spec/tmds-tx.md`, `LICENSE` and
+  `.github/workflows/ci.yml` are pinned by T1 item 10; editing one drifts it
+  (see `signoff/README.md`). Put volatile status prose in `docs/ROADMAP.md`,
+  never `README.md`.
 - **Scope discipline.** The PLL comes from a sibling canary. Do not design one
   here. Specify the interface to it — including the jitter budget this block
   requires — and stop.
@@ -39,8 +43,7 @@ this repo, and do not imply any HDMI certification or compliance.
 ## Direction
 
 Where this project is going, and what is next, is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
-Read it before proposing or planning work. `WORK_PLAN.md` is a generated
-snapshot of the tracker, not direction.
+Read it before proposing or planning work.
 
 <!-- BEGIN LOOM ORCHESTRATION -->
 This repository uses [Loom](https://github.com/rjwalters/loom) for AI-powered development orchestration — see the Loom repository for the full guide (roles, labels, worktrees, configuration). When installed, Loom also writes a locally-substituted copy of that guide to `.loom/CLAUDE.md`.

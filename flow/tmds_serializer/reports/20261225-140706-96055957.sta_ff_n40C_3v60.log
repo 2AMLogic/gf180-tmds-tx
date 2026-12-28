@@ -1,0 +1,1894 @@
+##### session 480p_duty45 #####
+OpenROAD 26Q3-1510-g6cb3f2b704 
+Features included (+) or not (-): +GPU +GUI +Python
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via1 :"
+  	EOLENCLOSURE 0.34 0.06 ;"
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via2 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via3 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via4 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef, created 15 layers, 56 vias
+[WARNING ODB-0220] WARNING (LEFPARS-2008): NOWIREEXTENSIONATPIN statement is obsolete in version 5.6 or later.
+The NOWIREEXTENSIONATPIN statement will be ignored. See file /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef at line 2.
+
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef, created 229 library cells
+=== R2R_SETUP ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0857    0.4836    0.4836 v _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0857    0.0000    0.4836 v _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        0.4836   data arrival time
+
+                    0.0000    3.3333    3.3333   clock clk_half (fall edge)
+                              0.0000    3.3333   clock network delay (ideal)
+                              0.0000    3.3333   clock reconvergence pessimism
+                                        3.3333 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                             -0.2139    3.1194   library setup time
+                                        3.1194   data required time
+-------------------------------------------------------------------------------------
+                                        3.1194   data required time
+                                       -0.4836   data arrival time
+-------------------------------------------------------------------------------------
+                                        2.6358   slack (MET)
+
+
+=== R2R_HOLD ===
+Startpoint: _51_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _51_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0855    0.4834    0.4834 v _51_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0855    0.0000    0.4834 v _60_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.4834   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.4834   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4676   slack (MET)
+
+
+=== FULL_SETUP ===
+Startpoint: _49_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _49_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0055    0.1163    0.4912    0.4912 ^ _49_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     3    0.0207    0.2124    0.1654    0.6567 v _29_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+     8    0.0656    0.4278    0.3186    0.9753 ^ _31_/ZN (gf180mcu_fd_sc_mcu9t5v0__nand2_2)
+     1    0.0041    0.1134    0.3649    1.3402 v _39_/Z (gf180mcu_fd_sc_mcu9t5v0__mux2_1)
+                    0.1134    0.0000    1.3402 v _50_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        1.3402   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                                        7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                             -0.1753    7.2321   library setup time
+                                        7.2321   data required time
+-------------------------------------------------------------------------------------
+                                        7.2321   data required time
+                                       -1.3402   data arrival time
+-------------------------------------------------------------------------------------
+                                        5.8920   slack (MET)
+
+
+=== FULL_HOLD ===
+Startpoint: _51_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _51_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0855    0.4834    0.4834 v _51_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0855    0.0000    0.4834 v _60_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.4834   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.4834   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4676   slack (MET)
+
+
+=== XFER_SETUP ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0857    0.4836    0.4836 v _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0857    0.0000    0.4836 v _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        0.4836   data arrival time
+
+                    0.0000    3.3333    3.3333   clock clk_half (fall edge)
+                              0.0000    3.3333   clock network delay (ideal)
+                              0.0000    3.3333   clock reconvergence pessimism
+                                        3.3333 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                             -0.2139    3.1194   library setup time
+                                        3.1194   data required time
+-------------------------------------------------------------------------------------
+                                        3.1194   data required time
+                                       -0.4836   data arrival time
+-------------------------------------------------------------------------------------
+                                        2.6358   slack (MET)
+
+
+=== XFER_HOLD ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                    0.0000    0.0000    7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.1034    0.4825    7.8899 ^ _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.1034    0.0000    7.8899 ^ _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        7.8899   data arrival time
+
+                    0.0000    3.3333    3.3333   clock clk_half (fall edge)
+                              0.0000    3.3333   clock network delay (ideal)
+                              0.0000    3.3333   clock reconvergence pessimism
+                                        3.3333 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                              0.0884    3.4217   library hold time
+                                        3.4217   data required time
+-------------------------------------------------------------------------------------
+                                        3.4217   data required time
+                                       -7.8899   data arrival time
+-------------------------------------------------------------------------------------
+                                        4.4682   slack (MET)
+
+
+=== TMDS_SETUP ===
+Startpoint: tmds[0] (input port clocked by clk_pix)
+Endpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_pix (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              2.3452    2.3452 v input external delay
+     1    0.0039    0.0382    0.0116    2.3568 v tmds[0] (in)
+     1    0.0041    0.1134    0.3092    2.6660 v _39_/Z (gf180mcu_fd_sc_mcu9t5v0__mux2_1)
+                    0.1134    0.0000    2.6660 v _50_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        2.6660   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                                        7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                             -0.1753    7.2321   library setup time
+                                        7.2321   data required time
+-------------------------------------------------------------------------------------
+                                        7.2321   data required time
+                                       -2.6660   data arrival time
+-------------------------------------------------------------------------------------
+                                        4.5661   slack (MET)
+
+
+=== TMDS_HOLD ===
+Startpoint: tmds[8] (input port clocked by clk_pix)
+Endpoint: _58_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_pix (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 v input external delay
+     1    0.0037    0.0375    0.0112    0.0112 v tmds[8] (in)
+     1    0.0041    0.0854    0.2152    0.2264 v _30_/Z (gf180mcu_fd_sc_mcu9t5v0__and3_1)
+                    0.0854    0.0000    0.2264 v _58_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.2264   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _58_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.2264   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.2106   slack (MET)
+
+
+=== SER0_SETUP ===
+Startpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[0] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    3.3333    3.3333   clock clk_half (fall edge)
+                              0.0000    3.3333   clock network delay (ideal)
+                    0.0000    0.0000    3.3333 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+     1    0.0273    0.3150    0.7055    4.0388 ^ _47_/Q (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                    0.3150    0.0000    4.0388 ^ ser[0] (out)
+                                        4.0388   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                              0.0000    7.4074   output external delay
+                                        7.4074   data required time
+-------------------------------------------------------------------------------------
+                                        7.4074   data required time
+                                       -4.0388   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.3686   slack (MET)
+
+
+=== SER1_SETUP ===
+Startpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[1] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0273    0.3141    0.6198    0.6198 ^ _60_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.3141    0.0000    0.6198 ^ ser[1] (out)
+                                        0.6198   data arrival time
+
+                    0.0000    3.3333    3.3333   clock clk_half (fall edge)
+                              0.0000    3.3333   clock network delay (ideal)
+                              0.0000    3.3333   clock reconvergence pessimism
+                              0.0000    3.3333   output external delay
+                                        3.3333   data required time
+-------------------------------------------------------------------------------------
+                                        3.3333   data required time
+                                       -0.6198   data arrival time
+-------------------------------------------------------------------------------------
+                                        2.7135   slack (MET)
+
+
+=== RECOVERY ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _48_ (recovery check against rising-edge clock clk_half)
+Path Group: asynchronous
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    3.7037    3.7037   clock clk_bit (rise edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037 v input external delay
+     6    0.0319    0.1834    0.0989    3.8026 v rst (in)
+    10    0.0552    0.3136    0.3784    4.1810 v _19_/Z (gf180mcu_fd_sc_mcu9t5v0__buf_1)
+     1    0.0082    0.1572    0.1465    4.3275 ^ _41_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+                    0.1572    0.0000    4.3275 ^ _48_/RN (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        4.3275   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                                        7.4074 ^ _48_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.1682    7.5756   library recovery time
+                                        7.5756   data required time
+-------------------------------------------------------------------------------------
+                                        7.5756   data required time
+                                       -4.3275   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.2481   slack (MET)
+
+
+=== REMOVAL ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _49_ (removal check against rising-edge clock clk_half)
+Path Group: asynchronous
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 v input external delay
+     6    0.0319    0.1834    0.0989    0.0989 v rst (in)
+     1    0.0082    0.1312    0.1181    0.2170 ^ _45_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+                    0.1312    0.0000    0.2170 ^ _49_/RN (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.2170   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _49_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.3048    0.3048   library removal time
+                                        0.3048   data required time
+-------------------------------------------------------------------------------------
+                                        0.3048   data required time
+                                       -0.2170   data arrival time
+-------------------------------------------------------------------------------------
+                                       -0.0878   slack (VIOLATED)
+
+
+=== CHECK_SETUP ===
+Warning: There is 1 input port missing set_input_delay.
+  clk_pix
+Warning: There is 1 output port missing set_output_delay.
+  clk_half
+Warning: There are 2 unconstrained endpoints.
+  clk_half
+  _48_/D
+=== LIMITS ===
+=== UNCONSTRAINED_PIX ===
+Startpoint: clk_pix (input port)
+Endpoint: _48_ (rising edge-triggered flip-flop)
+Path Group: unconstrained
+Path Type: max
+
+  Delay    Time   Description
+---------------------------------------------------------
+   0.00    0.00 ^ input external delay
+   0.00    0.00 ^ clk_pix (in)
+   0.00    0.00 ^ _48_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+           0.00   data arrival time
+---------------------------------------------------------
+(Path is unconstrained)
+
+
+=== END ===
+##### session 480p_duty50 #####
+OpenROAD 26Q3-1510-g6cb3f2b704 
+Features included (+) or not (-): +GPU +GUI +Python
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via1 :"
+  	EOLENCLOSURE 0.34 0.06 ;"
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via2 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via3 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via4 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef, created 15 layers, 56 vias
+[WARNING ODB-0220] WARNING (LEFPARS-2008): NOWIREEXTENSIONATPIN statement is obsolete in version 5.6 or later.
+The NOWIREEXTENSIONATPIN statement will be ignored. See file /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef at line 2.
+
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef, created 229 library cells
+=== R2R_SETUP ===
+Startpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[0] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    3.7037    3.7037   clock clk_half (fall edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                    0.0000    0.0000    3.7037 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+     1    0.0273    0.3150    0.7055    4.4092 ^ _47_/Q (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                    0.3150    0.0000    4.4092 ^ ser[0] (out)
+                                        4.4092   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                              0.0000    7.4074   output external delay
+                                        7.4074   data required time
+-------------------------------------------------------------------------------------
+                                        7.4074   data required time
+                                       -4.4092   data arrival time
+-------------------------------------------------------------------------------------
+                                        2.9982   slack (MET)
+
+
+=== R2R_HOLD ===
+Startpoint: _51_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _51_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0855    0.4834    0.4834 v _51_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0855    0.0000    0.4834 v _60_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.4834   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.4834   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4676   slack (MET)
+
+
+=== FULL_SETUP ===
+Startpoint: _49_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _49_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0055    0.1163    0.4912    0.4912 ^ _49_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     3    0.0207    0.2124    0.1654    0.6567 v _29_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+     8    0.0656    0.4278    0.3186    0.9753 ^ _31_/ZN (gf180mcu_fd_sc_mcu9t5v0__nand2_2)
+     1    0.0041    0.1134    0.3649    1.3402 v _39_/Z (gf180mcu_fd_sc_mcu9t5v0__mux2_1)
+                    0.1134    0.0000    1.3402 v _50_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        1.3402   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                                        7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                             -0.1753    7.2321   library setup time
+                                        7.2321   data required time
+-------------------------------------------------------------------------------------
+                                        7.2321   data required time
+                                       -1.3402   data arrival time
+-------------------------------------------------------------------------------------
+                                        5.8920   slack (MET)
+
+
+=== FULL_HOLD ===
+Startpoint: _51_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _51_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0855    0.4834    0.4834 v _51_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0855    0.0000    0.4834 v _60_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.4834   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.4834   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4676   slack (MET)
+
+
+=== XFER_SETUP ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0857    0.4836    0.4836 v _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0857    0.0000    0.4836 v _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        0.4836   data arrival time
+
+                    0.0000    3.7037    3.7037   clock clk_half (fall edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037   clock reconvergence pessimism
+                                        3.7037 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                             -0.2139    3.4898   library setup time
+                                        3.4898   data required time
+-------------------------------------------------------------------------------------
+                                        3.4898   data required time
+                                       -0.4836   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.0062   slack (MET)
+
+
+=== XFER_HOLD ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                    0.0000    0.0000    7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.1034    0.4825    7.8899 ^ _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.1034    0.0000    7.8899 ^ _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        7.8899   data arrival time
+
+                    0.0000    3.7037    3.7037   clock clk_half (fall edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037   clock reconvergence pessimism
+                                        3.7037 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                              0.0884    3.7921   library hold time
+                                        3.7921   data required time
+-------------------------------------------------------------------------------------
+                                        3.7921   data required time
+                                       -7.8899   data arrival time
+-------------------------------------------------------------------------------------
+                                        4.0978   slack (MET)
+
+
+=== TMDS_SETUP ===
+Startpoint: tmds[0] (input port clocked by clk_pix)
+Endpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_pix (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              2.3452    2.3452 v input external delay
+     1    0.0039    0.0382    0.0116    2.3568 v tmds[0] (in)
+     1    0.0041    0.1134    0.3092    2.6660 v _39_/Z (gf180mcu_fd_sc_mcu9t5v0__mux2_1)
+                    0.1134    0.0000    2.6660 v _50_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        2.6660   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                                        7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                             -0.1753    7.2321   library setup time
+                                        7.2321   data required time
+-------------------------------------------------------------------------------------
+                                        7.2321   data required time
+                                       -2.6660   data arrival time
+-------------------------------------------------------------------------------------
+                                        4.5661   slack (MET)
+
+
+=== TMDS_HOLD ===
+Startpoint: tmds[8] (input port clocked by clk_pix)
+Endpoint: _58_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_pix (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 v input external delay
+     1    0.0037    0.0375    0.0112    0.0112 v tmds[8] (in)
+     1    0.0041    0.0854    0.2152    0.2264 v _30_/Z (gf180mcu_fd_sc_mcu9t5v0__and3_1)
+                    0.0854    0.0000    0.2264 v _58_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.2264   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _58_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.2264   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.2106   slack (MET)
+
+
+=== SER0_SETUP ===
+Startpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[0] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    3.7037    3.7037   clock clk_half (fall edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                    0.0000    0.0000    3.7037 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+     1    0.0273    0.3150    0.7055    4.4092 ^ _47_/Q (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                    0.3150    0.0000    4.4092 ^ ser[0] (out)
+                                        4.4092   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                              0.0000    7.4074   output external delay
+                                        7.4074   data required time
+-------------------------------------------------------------------------------------
+                                        7.4074   data required time
+                                       -4.4092   data arrival time
+-------------------------------------------------------------------------------------
+                                        2.9982   slack (MET)
+
+
+=== SER1_SETUP ===
+Startpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[1] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0273    0.3141    0.6198    0.6198 ^ _60_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.3141    0.0000    0.6198 ^ ser[1] (out)
+                                        0.6198   data arrival time
+
+                    0.0000    3.7037    3.7037   clock clk_half (fall edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037   clock reconvergence pessimism
+                              0.0000    3.7037   output external delay
+                                        3.7037   data required time
+-------------------------------------------------------------------------------------
+                                        3.7037   data required time
+                                       -0.6198   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.0839   slack (MET)
+
+
+=== RECOVERY ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _48_ (recovery check against rising-edge clock clk_half)
+Path Group: asynchronous
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    3.7037    3.7037   clock clk_bit (rise edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037 v input external delay
+     6    0.0319    0.1834    0.0989    3.8026 v rst (in)
+    10    0.0552    0.3136    0.3784    4.1810 v _19_/Z (gf180mcu_fd_sc_mcu9t5v0__buf_1)
+     1    0.0082    0.1572    0.1465    4.3275 ^ _41_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+                    0.1572    0.0000    4.3275 ^ _48_/RN (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        4.3275   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                                        7.4074 ^ _48_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.1682    7.5756   library recovery time
+                                        7.5756   data required time
+-------------------------------------------------------------------------------------
+                                        7.5756   data required time
+                                       -4.3275   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.2481   slack (MET)
+
+
+=== REMOVAL ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _47_ (removal check against falling-edge clock clk_half)
+Path Group: asynchronous
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    3.7037    3.7037   clock clk_bit (rise edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037 v input external delay
+     6    0.0319    0.1834    0.0989    3.8026 v rst (in)
+     1    0.0087    0.1357    0.1216    3.9242 ^ _43_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+                    0.1357    0.0000    3.9242 ^ _47_/RN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        3.9242   data arrival time
+
+                    0.0000    3.7037    3.7037   clock clk_half (fall edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037   clock reconvergence pessimism
+                                        3.7037 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                              0.4405    4.1442   library removal time
+                                        4.1442   data required time
+-------------------------------------------------------------------------------------
+                                        4.1442   data required time
+                                       -3.9242   data arrival time
+-------------------------------------------------------------------------------------
+                                       -0.2200   slack (VIOLATED)
+
+
+=== CHECK_SETUP ===
+Warning: There is 1 input port missing set_input_delay.
+  clk_pix
+Warning: There is 1 output port missing set_output_delay.
+  clk_half
+Warning: There are 2 unconstrained endpoints.
+  clk_half
+  _48_/D
+=== LIMITS ===
+=== UNCONSTRAINED_PIX ===
+Startpoint: clk_pix (input port)
+Endpoint: _48_ (rising edge-triggered flip-flop)
+Path Group: unconstrained
+Path Type: max
+
+  Delay    Time   Description
+---------------------------------------------------------
+   0.00    0.00 ^ input external delay
+   0.00    0.00 ^ clk_pix (in)
+   0.00    0.00 ^ _48_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+           0.00   data arrival time
+---------------------------------------------------------
+(Path is unconstrained)
+
+
+=== END ===
+##### session 480p_duty55 #####
+OpenROAD 26Q3-1510-g6cb3f2b704 
+Features included (+) or not (-): +GPU +GUI +Python
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via1 :"
+  	EOLENCLOSURE 0.34 0.06 ;"
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via2 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via3 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via4 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef, created 15 layers, 56 vias
+[WARNING ODB-0220] WARNING (LEFPARS-2008): NOWIREEXTENSIONATPIN statement is obsolete in version 5.6 or later.
+The NOWIREEXTENSIONATPIN statement will be ignored. See file /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef at line 2.
+
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef, created 229 library cells
+=== R2R_SETUP ===
+Startpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[0] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    4.0741    4.0741   clock clk_half (fall edge)
+                              0.0000    4.0741   clock network delay (ideal)
+                    0.0000    0.0000    4.0741 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+     1    0.0273    0.3150    0.7055    4.7796 ^ _47_/Q (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                    0.3150    0.0000    4.7796 ^ ser[0] (out)
+                                        4.7796   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                              0.0000    7.4074   output external delay
+                                        7.4074   data required time
+-------------------------------------------------------------------------------------
+                                        7.4074   data required time
+                                       -4.7796   data arrival time
+-------------------------------------------------------------------------------------
+                                        2.6278   slack (MET)
+
+
+=== R2R_HOLD ===
+Startpoint: _51_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _51_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0855    0.4834    0.4834 v _51_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0855    0.0000    0.4834 v _60_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.4834   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.4834   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4676   slack (MET)
+
+
+=== FULL_SETUP ===
+Startpoint: _49_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _49_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0055    0.1163    0.4912    0.4912 ^ _49_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     3    0.0207    0.2124    0.1654    0.6567 v _29_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+     8    0.0656    0.4278    0.3186    0.9753 ^ _31_/ZN (gf180mcu_fd_sc_mcu9t5v0__nand2_2)
+     1    0.0041    0.1134    0.3649    1.3402 v _39_/Z (gf180mcu_fd_sc_mcu9t5v0__mux2_1)
+                    0.1134    0.0000    1.3402 v _50_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        1.3402   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                                        7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                             -0.1753    7.2321   library setup time
+                                        7.2321   data required time
+-------------------------------------------------------------------------------------
+                                        7.2321   data required time
+                                       -1.3402   data arrival time
+-------------------------------------------------------------------------------------
+                                        5.8920   slack (MET)
+
+
+=== FULL_HOLD ===
+Startpoint: _51_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _51_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0855    0.4834    0.4834 v _51_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0855    0.0000    0.4834 v _60_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.4834   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.4834   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4676   slack (MET)
+
+
+=== XFER_SETUP ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0857    0.4836    0.4836 v _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0857    0.0000    0.4836 v _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        0.4836   data arrival time
+
+                    0.0000    4.0741    4.0741   clock clk_half (fall edge)
+                              0.0000    4.0741   clock network delay (ideal)
+                              0.0000    4.0741   clock reconvergence pessimism
+                                        4.0741 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                             -0.2139    3.8602   library setup time
+                                        3.8602   data required time
+-------------------------------------------------------------------------------------
+                                        3.8602   data required time
+                                       -0.4836   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.3766   slack (MET)
+
+
+=== XFER_HOLD ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                    0.0000    0.0000    7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.1034    0.4825    7.8899 ^ _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.1034    0.0000    7.8899 ^ _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        7.8899   data arrival time
+
+                    0.0000    4.0741    4.0741   clock clk_half (fall edge)
+                              0.0000    4.0741   clock network delay (ideal)
+                              0.0000    4.0741   clock reconvergence pessimism
+                                        4.0741 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                              0.0884    4.1625   library hold time
+                                        4.1625   data required time
+-------------------------------------------------------------------------------------
+                                        4.1625   data required time
+                                       -7.8899   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.7274   slack (MET)
+
+
+=== TMDS_SETUP ===
+Startpoint: tmds[0] (input port clocked by clk_pix)
+Endpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_pix (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              2.3452    2.3452 v input external delay
+     1    0.0039    0.0382    0.0116    2.3568 v tmds[0] (in)
+     1    0.0041    0.1134    0.3092    2.6660 v _39_/Z (gf180mcu_fd_sc_mcu9t5v0__mux2_1)
+                    0.1134    0.0000    2.6660 v _50_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        2.6660   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                                        7.4074 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                             -0.1753    7.2321   library setup time
+                                        7.2321   data required time
+-------------------------------------------------------------------------------------
+                                        7.2321   data required time
+                                       -2.6660   data arrival time
+-------------------------------------------------------------------------------------
+                                        4.5661   slack (MET)
+
+
+=== TMDS_HOLD ===
+Startpoint: tmds[8] (input port clocked by clk_pix)
+Endpoint: _58_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_pix (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 v input external delay
+     1    0.0037    0.0375    0.0112    0.0112 v tmds[8] (in)
+     1    0.0041    0.0854    0.2152    0.2264 v _30_/Z (gf180mcu_fd_sc_mcu9t5v0__and3_1)
+                    0.0854    0.0000    0.2264 v _58_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.2264   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _58_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.2264   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.2106   slack (MET)
+
+
+=== SER0_SETUP ===
+Startpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[0] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    4.0741    4.0741   clock clk_half (fall edge)
+                              0.0000    4.0741   clock network delay (ideal)
+                    0.0000    0.0000    4.0741 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+     1    0.0273    0.3150    0.7055    4.7796 ^ _47_/Q (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                    0.3150    0.0000    4.7796 ^ ser[0] (out)
+                                        4.7796   data arrival time
+
+                    0.0000    7.4074    7.4074   clock clk_half (rise edge)
+                              0.0000    7.4074   clock network delay (ideal)
+                              0.0000    7.4074   clock reconvergence pessimism
+                              0.0000    7.4074   output external delay
+                                        7.4074   data required time
+-------------------------------------------------------------------------------------
+                                        7.4074   data required time
+                                       -4.7796   data arrival time
+-------------------------------------------------------------------------------------
+                                        2.6278   slack (MET)
+
+
+=== SER1_SETUP ===
+Startpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[1] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0273    0.3141    0.6198    0.6198 ^ _60_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.3141    0.0000    0.6198 ^ ser[1] (out)
+                                        0.6198   data arrival time
+
+                    0.0000    4.0741    4.0741   clock clk_half (fall edge)
+                              0.0000    4.0741   clock network delay (ideal)
+                              0.0000    4.0741   clock reconvergence pessimism
+                              0.0000    4.0741   output external delay
+                                        4.0741   data required time
+-------------------------------------------------------------------------------------
+                                        4.0741   data required time
+                                       -0.6198   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.4543   slack (MET)
+
+
+=== RECOVERY ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _47_ (recovery check against falling-edge clock clk_half)
+Path Group: asynchronous
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    3.7037    3.7037   clock clk_bit (rise edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037 v input external delay
+     6    0.0319    0.1834    0.0989    3.8026 v rst (in)
+     1    0.0087    0.1357    0.1216    3.9242 ^ _43_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+                    0.1357    0.0000    3.9242 ^ _47_/RN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        3.9242   data arrival time
+
+                    0.0000    4.0741    4.0741   clock clk_half (fall edge)
+                              0.0000    4.0741   clock network delay (ideal)
+                              0.0000    4.0741   clock reconvergence pessimism
+                                        4.0741 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                              0.2764    4.3505   library recovery time
+                                        4.3505   data required time
+-------------------------------------------------------------------------------------
+                                        4.3505   data required time
+                                       -3.9242   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4263   slack (MET)
+
+
+=== REMOVAL ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _49_ (removal check against rising-edge clock clk_half)
+Path Group: asynchronous
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 v input external delay
+     6    0.0319    0.1834    0.0989    0.0989 v rst (in)
+     1    0.0082    0.1312    0.1181    0.2170 ^ _45_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+                    0.1312    0.0000    0.2170 ^ _49_/RN (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.2170   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _49_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.3048    0.3048   library removal time
+                                        0.3048   data required time
+-------------------------------------------------------------------------------------
+                                        0.3048   data required time
+                                       -0.2170   data arrival time
+-------------------------------------------------------------------------------------
+                                       -0.0878   slack (VIOLATED)
+
+
+=== CHECK_SETUP ===
+Warning: There is 1 input port missing set_input_delay.
+  clk_pix
+Warning: There is 1 output port missing set_output_delay.
+  clk_half
+Warning: There are 2 unconstrained endpoints.
+  clk_half
+  _48_/D
+=== LIMITS ===
+=== UNCONSTRAINED_PIX ===
+Startpoint: clk_pix (input port)
+Endpoint: _48_ (rising edge-triggered flip-flop)
+Path Group: unconstrained
+Path Type: max
+
+  Delay    Time   Description
+---------------------------------------------------------
+   0.00    0.00 ^ input external delay
+   0.00    0.00 ^ clk_pix (in)
+   0.00    0.00 ^ _48_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+           0.00   data arrival time
+---------------------------------------------------------
+(Path is unconstrained)
+
+
+=== END ===
+##### session 480p_div #####
+OpenROAD 26Q3-1510-g6cb3f2b704 
+Features included (+) or not (-): +GPU +GUI +Python
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via1 :"
+  	EOLENCLOSURE 0.34 0.06 ;"
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via2 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via3 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via4 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef, created 15 layers, 56 vias
+[WARNING ODB-0220] WARNING (LEFPARS-2008): NOWIREEXTENSIONATPIN statement is obsolete in version 5.6 or later.
+The NOWIREEXTENSIONATPIN statement will be ignored. See file /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef at line 2.
+
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef, created 229 library cells
+=== DIV_SETUP ===
+Startpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Endpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Path Group: clk_bit
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+    16    0.1014    1.0150    0.9597    0.9597 ^ _61_/Q (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+     1    0.0037    0.2531    0.1136    1.0733 v _40_/ZN (gf180mcu_fd_sc_mcu9t5v0__nor2_1)
+                    0.2531    0.0000    1.0733 v _61_/D (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                                        1.0733   data arrival time
+
+                    0.0000    3.7037    3.7037   clock clk_bit (rise edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037   clock reconvergence pessimism
+                                        3.7037 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                             -0.1761    3.5276   library setup time
+                                        3.5276   data required time
+-------------------------------------------------------------------------------------
+                                        3.5276   data required time
+                                       -1.0733   data arrival time
+-------------------------------------------------------------------------------------
+                                        2.4543   slack (MET)
+
+
+=== DIV_HOLD ===
+Startpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Endpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Path Group: clk_bit
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+    16    0.1014    1.0150    0.9597    0.9597 ^ _61_/Q (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+     1    0.0037    0.1158    0.1136    1.0733 v _40_/ZN (gf180mcu_fd_sc_mcu9t5v0__nor2_1)
+                    0.1158    0.0000    1.0733 v _61_/D (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                                        1.0733   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                              0.0658    0.0658   library hold time
+                                        0.0658   data required time
+-------------------------------------------------------------------------------------
+                                        0.0658   data required time
+                                       -1.0733   data arrival time
+-------------------------------------------------------------------------------------
+                                        1.0075   slack (MET)
+
+
+=== RST_DIV_SETUP ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Path Group: clk_bit
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 v input external delay
+     6    0.0319    0.1834    0.0989    0.0989 v rst (in)
+     1    0.0037    0.2117    0.1368    0.2357 ^ _40_/ZN (gf180mcu_fd_sc_mcu9t5v0__nor2_1)
+                    0.2117    0.0000    0.2357 ^ _61_/D (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                                        0.2357   data arrival time
+
+                    0.0000    3.7037    3.7037   clock clk_bit (rise edge)
+                              0.0000    3.7037   clock network delay (ideal)
+                              0.0000    3.7037   clock reconvergence pessimism
+                                        3.7037 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                             -0.2058    3.4979   library setup time
+                                        3.4979   data required time
+-------------------------------------------------------------------------------------
+                                        3.4979   data required time
+                                       -0.2357   data arrival time
+-------------------------------------------------------------------------------------
+                                        3.2622   slack (MET)
+
+
+=== RST_DIV_HOLD ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Path Group: clk_bit
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 ^ input external delay
+     6    0.0319    0.3473    0.1820    0.1820 ^ rst (in)
+     1    0.0037    0.1158    0.0799    0.2620 v _40_/ZN (gf180mcu_fd_sc_mcu9t5v0__nor2_1)
+                    0.1158    0.0000    0.2620 v _61_/D (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                                        0.2620   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                              0.0658    0.0658   library hold time
+                                        0.0658   data required time
+-------------------------------------------------------------------------------------
+                                        0.0658   data required time
+                                       -0.2620   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.1961   slack (MET)
+
+
+=== CHECK_SETUP ===
+Warning: There are 11 input ports missing set_input_delay.
+  clk_pix
+  tmds[0]
+  tmds[1]
+  tmds[2]
+  tmds[3]
+  tmds[4]
+  tmds[5]
+  tmds[6]
+  tmds[7]
+  tmds[8]
+  tmds[9]
+Warning: There are 3 output ports missing set_output_delay.
+  clk_half
+  ser[0]
+  ser[1]
+Warning: There are 14 unclocked register/latch pins.
+  _47_/CLKN
+  _48_/CLK
+  _49_/CLK
+  _50_/CLK
+  _51_/CLK
+  _52_/CLK
+  _53_/CLK
+  _54_/CLK
+  _55_/CLK
+  _56_/CLK
+  _57_/CLK
+  _58_/CLK
+  _59_/CLK
+  _60_/CLK
+Warning: There are 17 unconstrained endpoints.
+  clk_half
+  ser[0]
+  ser[1]
+  _47_/D
+  _48_/D
+  _49_/D
+  _50_/D
+  _51_/D
+  _52_/D
+  _53_/D
+  _54_/D
+  _55_/D
+  _56_/D
+  _57_/D
+  _58_/D
+  _59_/D
+  _60_/D
+=== LIMITS ===
+=== END ===
+##### session 720p60_duty50 #####
+OpenROAD 26Q3-1510-g6cb3f2b704 
+Features included (+) or not (-): +GPU +GUI +Python
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via1 :"
+  	EOLENCLOSURE 0.34 0.06 ;"
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via2 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via3 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via4 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef, created 15 layers, 56 vias
+[WARNING ODB-0220] WARNING (LEFPARS-2008): NOWIREEXTENSIONATPIN statement is obsolete in version 5.6 or later.
+The NOWIREEXTENSIONATPIN statement will be ignored. See file /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef at line 2.
+
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef, created 229 library cells
+=== R2R_SETUP ===
+Startpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[0] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    1.3468    1.3468   clock clk_half (fall edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                    0.0000    0.0000    1.3468 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+     1    0.0273    0.3150    0.7055    2.0523 ^ _47_/Q (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                    0.3150    0.0000    2.0523 ^ ser[0] (out)
+                                        2.0523   data arrival time
+
+                    0.0000    2.6936    2.6936   clock clk_half (rise edge)
+                              0.0000    2.6936   clock network delay (ideal)
+                              0.0000    2.6936   clock reconvergence pessimism
+                              0.0000    2.6936   output external delay
+                                        2.6936   data required time
+-------------------------------------------------------------------------------------
+                                        2.6936   data required time
+                                       -2.0523   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.6413   slack (MET)
+
+
+=== R2R_HOLD ===
+Startpoint: _51_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _51_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0855    0.4834    0.4834 v _51_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0855    0.0000    0.4834 v _60_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.4834   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.4834   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4676   slack (MET)
+
+
+=== FULL_SETUP ===
+Startpoint: _49_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _49_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0055    0.1163    0.4912    0.4912 ^ _49_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     3    0.0207    0.2124    0.1654    0.6567 v _29_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+     8    0.0656    0.4278    0.3186    0.9753 ^ _31_/ZN (gf180mcu_fd_sc_mcu9t5v0__nand2_2)
+     1    0.0041    0.1134    0.3649    1.3402 v _39_/Z (gf180mcu_fd_sc_mcu9t5v0__mux2_1)
+                    0.1134    0.0000    1.3402 v _50_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        1.3402   data arrival time
+
+                    0.0000    2.6936    2.6936   clock clk_half (rise edge)
+                              0.0000    2.6936   clock network delay (ideal)
+                              0.0000    2.6936   clock reconvergence pessimism
+                                        2.6936 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                             -0.1753    2.5183   library setup time
+                                        2.5183   data required time
+-------------------------------------------------------------------------------------
+                                        2.5183   data required time
+                                       -1.3402   data arrival time
+-------------------------------------------------------------------------------------
+                                        1.1782   slack (MET)
+
+
+=== FULL_HOLD ===
+Startpoint: _51_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _51_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0855    0.4834    0.4834 v _51_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0855    0.0000    0.4834 v _60_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.4834   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.4834   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.4676   slack (MET)
+
+
+=== XFER_SETUP ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.0857    0.4836    0.4836 v _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.0857    0.0000    0.4836 v _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        0.4836   data arrival time
+
+                    0.0000    1.3468    1.3468   clock clk_half (fall edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                              0.0000    1.3468   clock reconvergence pessimism
+                                        1.3468 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                             -0.2139    1.1329   library setup time
+                                        1.1329   data required time
+-------------------------------------------------------------------------------------
+                                        1.1329   data required time
+                                       -0.4836   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.6493   slack (MET)
+
+
+=== XFER_HOLD ===
+Startpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    2.6936    2.6936   clock clk_half (rise edge)
+                              0.0000    2.6936   clock network delay (ideal)
+                    0.0000    0.0000    2.6936 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0041    0.1034    0.4825    3.1761 ^ _50_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.1034    0.0000    3.1761 ^ _47_/D (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        3.1761   data arrival time
+
+                    0.0000    1.3468    1.3468   clock clk_half (fall edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                              0.0000    1.3468   clock reconvergence pessimism
+                                        1.3468 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                              0.0884    1.4352   library hold time
+                                        1.4352   data required time
+-------------------------------------------------------------------------------------
+                                        1.4352   data required time
+                                       -3.1761   data arrival time
+-------------------------------------------------------------------------------------
+                                        1.7409   slack (MET)
+
+
+=== TMDS_SETUP ===
+Startpoint: tmds[0] (input port clocked by clk_pix)
+Endpoint: _50_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_pix (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              2.3452    2.3452 v input external delay
+     1    0.0039    0.0382    0.0116    2.3568 v tmds[0] (in)
+     1    0.0041    0.1134    0.3092    2.6660 v _39_/Z (gf180mcu_fd_sc_mcu9t5v0__mux2_1)
+                    0.1134    0.0000    2.6660 v _50_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        2.6660   data arrival time
+
+                    0.0000    2.6936    2.6936   clock clk_half (rise edge)
+                              0.0000    2.6936   clock network delay (ideal)
+                              0.0000    2.6936   clock reconvergence pessimism
+                                        2.6936 ^ _50_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                             -0.1753    2.5183   library setup time
+                                        2.5183   data required time
+-------------------------------------------------------------------------------------
+                                        2.5183   data required time
+                                       -2.6660   data arrival time
+-------------------------------------------------------------------------------------
+                                       -0.1477   slack (VIOLATED)
+
+
+=== TMDS_HOLD ===
+Startpoint: tmds[8] (input port clocked by clk_pix)
+Endpoint: _58_ (rising edge-triggered flip-flop clocked by clk_half)
+Path Group: clk_half
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_pix (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 v input external delay
+     1    0.0037    0.0375    0.0112    0.0112 v tmds[8] (in)
+     1    0.0041    0.0854    0.2152    0.2264 v _30_/Z (gf180mcu_fd_sc_mcu9t5v0__and3_1)
+                    0.0854    0.0000    0.2264 v _58_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        0.2264   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _58_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.0158    0.0158   library hold time
+                                        0.0158   data required time
+-------------------------------------------------------------------------------------
+                                        0.0158   data required time
+                                       -0.2264   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.2106   slack (MET)
+
+
+=== SER0_SETUP ===
+Startpoint: _47_ (falling edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[0] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    1.3468    1.3468   clock clk_half (fall edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                    0.0000    0.0000    1.3468 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+     1    0.0273    0.3150    0.7055    2.0523 ^ _47_/Q (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                    0.3150    0.0000    2.0523 ^ ser[0] (out)
+                                        2.0523   data arrival time
+
+                    0.0000    2.6936    2.6936   clock clk_half (rise edge)
+                              0.0000    2.6936   clock network delay (ideal)
+                              0.0000    2.6936   clock reconvergence pessimism
+                              0.0000    2.6936   output external delay
+                                        2.6936   data required time
+-------------------------------------------------------------------------------------
+                                        2.6936   data required time
+                                       -2.0523   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.6413   slack (MET)
+
+
+=== SER1_SETUP ===
+Startpoint: _60_ (rising edge-triggered flip-flop clocked by clk_half)
+Endpoint: ser[1] (output port clocked by clk_half)
+Path Group: clk_half
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_half (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _60_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+     1    0.0273    0.3141    0.6198    0.6198 ^ _60_/Q (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                    0.3141    0.0000    0.6198 ^ ser[1] (out)
+                                        0.6198   data arrival time
+
+                    0.0000    1.3468    1.3468   clock clk_half (fall edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                              0.0000    1.3468   clock reconvergence pessimism
+                              0.0000    1.3468   output external delay
+                                        1.3468   data required time
+-------------------------------------------------------------------------------------
+                                        1.3468   data required time
+                                       -0.6198   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.7270   slack (MET)
+
+
+=== RECOVERY ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _48_ (recovery check against rising-edge clock clk_half)
+Path Group: asynchronous
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    1.3468    1.3468   clock clk_bit (rise edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                              0.0000    1.3468 v input external delay
+     6    0.0319    0.1834    0.0989    1.4457 v rst (in)
+    10    0.0552    0.3136    0.3784    1.8241 v _19_/Z (gf180mcu_fd_sc_mcu9t5v0__buf_1)
+     1    0.0082    0.1572    0.1465    1.9706 ^ _41_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+                    0.1572    0.0000    1.9706 ^ _48_/RN (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                                        1.9706   data arrival time
+
+                    0.0000    2.6936    2.6936   clock clk_half (rise edge)
+                              0.0000    2.6936   clock network delay (ideal)
+                              0.0000    2.6936   clock reconvergence pessimism
+                                        2.6936 ^ _48_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+                              0.1682    2.8618   library recovery time
+                                        2.8618   data required time
+-------------------------------------------------------------------------------------
+                                        2.8618   data required time
+                                       -1.9706   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.8912   slack (MET)
+
+
+=== REMOVAL ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _47_ (removal check against falling-edge clock clk_half)
+Path Group: asynchronous
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    1.3468    1.3468   clock clk_bit (rise edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                              0.0000    1.3468 v input external delay
+     6    0.0319    0.1834    0.0989    1.4457 v rst (in)
+     1    0.0087    0.1357    0.1216    1.5673 ^ _43_/ZN (gf180mcu_fd_sc_mcu9t5v0__clkinv_1)
+                    0.1357    0.0000    1.5673 ^ _47_/RN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                                        1.5673   data arrival time
+
+                    0.0000    1.3468    1.3468   clock clk_half (fall edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                              0.0000    1.3468   clock reconvergence pessimism
+                                        1.3468 v _47_/CLKN (gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1)
+                              0.4405    1.7873   library removal time
+                                        1.7873   data required time
+-------------------------------------------------------------------------------------
+                                        1.7873   data required time
+                                       -1.5673   data arrival time
+-------------------------------------------------------------------------------------
+                                       -0.2200   slack (VIOLATED)
+
+
+=== CHECK_SETUP ===
+Warning: There is 1 input port missing set_input_delay.
+  clk_pix
+Warning: There is 1 output port missing set_output_delay.
+  clk_half
+Warning: There are 2 unconstrained endpoints.
+  clk_half
+  _48_/D
+=== LIMITS ===
+=== UNCONSTRAINED_PIX ===
+Startpoint: clk_pix (input port)
+Endpoint: _48_ (rising edge-triggered flip-flop)
+Path Group: unconstrained
+Path Type: max
+
+  Delay    Time   Description
+---------------------------------------------------------
+   0.00    0.00 ^ input external delay
+   0.00    0.00 ^ clk_pix (in)
+   0.00    0.00 ^ _48_/D (gf180mcu_fd_sc_mcu9t5v0__dffrnq_1)
+           0.00   data arrival time
+---------------------------------------------------------
+(Path is unconstrained)
+
+
+=== END ===
+##### session 720p60_div #####
+OpenROAD 26Q3-1510-g6cb3f2b704 
+Features included (+) or not (-): +GPU +GUI +Python
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via1 :"
+  	EOLENCLOSURE 0.34 0.06 ;"
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via2 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via3 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via4 :" EOLENCLOSURE 0.34 0.06 ; "
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef, created 15 layers, 56 vias
+[WARNING ODB-0220] WARNING (LEFPARS-2008): NOWIREEXTENSIONATPIN statement is obsolete in version 5.6 or later.
+The NOWIREEXTENSIONATPIN statement will be ignored. See file /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef at line 2.
+
+[INFO ODB-0227] LEF file: /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef, created 229 library cells
+=== DIV_SETUP ===
+Startpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Endpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Path Group: clk_bit
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+    16    0.1014    1.0150    0.9597    0.9597 ^ _61_/Q (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+     1    0.0037    0.2531    0.1136    1.0733 v _40_/ZN (gf180mcu_fd_sc_mcu9t5v0__nor2_1)
+                    0.2531    0.0000    1.0733 v _61_/D (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                                        1.0733   data arrival time
+
+                    0.0000    1.3468    1.3468   clock clk_bit (rise edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                              0.0000    1.3468   clock reconvergence pessimism
+                                        1.3468 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                             -0.1761    1.1707   library setup time
+                                        1.1707   data required time
+-------------------------------------------------------------------------------------
+                                        1.1707   data required time
+                                       -1.0733   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.0974   slack (MET)
+
+
+=== DIV_HOLD ===
+Startpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Endpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Path Group: clk_bit
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0000    0.0000    0.0000 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+    16    0.1014    1.0150    0.9597    0.9597 ^ _61_/Q (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+     1    0.0037    0.1158    0.1136    1.0733 v _40_/ZN (gf180mcu_fd_sc_mcu9t5v0__nor2_1)
+                    0.1158    0.0000    1.0733 v _61_/D (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                                        1.0733   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                              0.0658    0.0658   library hold time
+                                        0.0658   data required time
+-------------------------------------------------------------------------------------
+                                        0.0658   data required time
+                                       -1.0733   data arrival time
+-------------------------------------------------------------------------------------
+                                        1.0075   slack (MET)
+
+
+=== RST_DIV_SETUP ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Path Group: clk_bit
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 v input external delay
+     6    0.0319    0.1834    0.0989    0.0989 v rst (in)
+     1    0.0037    0.2117    0.1368    0.2357 ^ _40_/ZN (gf180mcu_fd_sc_mcu9t5v0__nor2_1)
+                    0.2117    0.0000    0.2357 ^ _61_/D (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                                        0.2357   data arrival time
+
+                    0.0000    1.3468    1.3468   clock clk_bit (rise edge)
+                              0.0000    1.3468   clock network delay (ideal)
+                              0.0000    1.3468   clock reconvergence pessimism
+                                        1.3468 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                             -0.2058    1.1410   library setup time
+                                        1.1410   data required time
+-------------------------------------------------------------------------------------
+                                        1.1410   data required time
+                                       -0.2357   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.9053   slack (MET)
+
+
+=== RST_DIV_HOLD ===
+Startpoint: rst (input port clocked by clk_bit)
+Endpoint: _61_ (rising edge-triggered flip-flop clocked by clk_bit)
+Path Group: clk_bit
+Path Type: min
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000 ^ input external delay
+     6    0.0319    0.3473    0.1820    0.1820 ^ rst (in)
+     1    0.0037    0.1158    0.0799    0.2620 v _40_/ZN (gf180mcu_fd_sc_mcu9t5v0__nor2_1)
+                    0.1158    0.0000    0.2620 v _61_/D (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                                        0.2620   data arrival time
+
+                    0.0000    0.0000    0.0000   clock clk_bit (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                              0.0000    0.0000   clock reconvergence pessimism
+                                        0.0000 ^ _61_/CLK (gf180mcu_fd_sc_mcu9t5v0__dffq_1)
+                              0.0658    0.0658   library hold time
+                                        0.0658   data required time
+-------------------------------------------------------------------------------------
+                                        0.0658   data required time
+                                       -0.2620   data arrival time
+-------------------------------------------------------------------------------------
+                                        0.1961   slack (MET)
+
+
+=== CHECK_SETUP ===
+Warning: There are 11 input ports missing set_input_delay.
+  clk_pix
+  tmds[0]
+  tmds[1]
+  tmds[2]
+  tmds[3]
+  tmds[4]
+  tmds[5]
+  tmds[6]
+  tmds[7]
+  tmds[8]
+  tmds[9]
+Warning: There are 3 output ports missing set_output_delay.
+  clk_half
+  ser[0]
+  ser[1]
+Warning: There are 14 unclocked register/latch pins.
+  _47_/CLKN
+  _48_/CLK
+  _49_/CLK
+  _50_/CLK
+  _51_/CLK
+  _52_/CLK
+  _53_/CLK
+  _54_/CLK
+  _55_/CLK
+  _56_/CLK
+  _57_/CLK
+  _58_/CLK
+  _59_/CLK
+  _60_/CLK
+Warning: There are 17 unconstrained endpoints.
+  clk_half
+  ser[0]
+  ser[1]
+  _47_/D
+  _48_/D
+  _49_/D
+  _50_/D
+  _51_/D
+  _52_/D
+  _53_/D
+  _54_/D
+  _55_/D
+  _56_/D
+  _57_/D
+  _58_/D
+  _59_/D
+  _60_/D
+=== LIMITS ===
+=== END ===

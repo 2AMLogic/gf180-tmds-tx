@@ -192,9 +192,9 @@ minting a record:
   `klt sim` request per bench with `harness.klt_envelope` (one per rate for
   a bench declaring `analyses_by_rate`): the body is composed once
   with nominal `.param` defaults and the request — `batch.build_mc_request`'s
-  deterministic branch over the resolved grid, the builder the per-point and
-  PEX requests share, extended with the envelope's swept axis and collection
-  fields — sweeps process × temperature × a zipped (supply, rate)
+  deterministic branch over the resolved grid, the builder the batch record
+  leg and the PEX requests share, extended with the envelope's swept axis and
+  collection fields — sweeps process × temperature × a zipped (supply, rate)
   `corners.params` axis over it, so
   `alterparam` + `reset` re-times the PWL stimuli per corner (the
   `min_spread_pct` check in `tb.json` proves it did — `verify` re-applies
@@ -218,14 +218,23 @@ minting a record:
   reference); `derive <ID>` runs `klt yield-samples` and `klt yield` per
   corner and refuses a report that would not grade.
 
-The per-point `--backend batch` path (`batch._measurements`, issue #406)
-goes through the same translator and tagger: each point's request carries
-the three forms for the kind its own analysis selected and the `limits` of
-every `checks` entry, with no `spec_row` tags. A corner that violates a
-limit therefore completes with `klt sim` exit 3 beside a `fail` report;
-`batch.run_point` keeps that point as a graded result (the harness's
-`evaluate_results` turns it into a `fail` record) and treats any other
-nonzero exit as an error. Grid-level spread checks stay with the harness.
+The `--backend batch` record leg (`batch._measurements`, issue #406) goes
+through the same translator and tagger: each request carries the three
+forms for the kind of its analysis and the `limits` of every `checks`
+entry, with no `spec_row` tags. A corner that violates a limit therefore
+completes as a `fail` corner; `batch.swept_results` keeps that point as a
+graded result (the harness's `evaluate_results` turns it into a `fail`
+record), and an `error` or `inconclusive` corner is an error point.
+Grid-level spread checks stay with the harness.
+
+A record leg (`run_corners.py --backend batch`, issue #910;
+`batch.run_swept`) submits the grid as one swept request per analysis the
+grid runs, over one body composed through `compose_body` at a nominal point,
+with the envelope's swept (supply, rate) axis on top of `build_mc_request`,
+and builds the record from the returned corners. It replaced the earlier
+one-request-per-point form once an extracted-DUT leg had recorded through
+it (`tmds-final-mux-eye` record `20261227-222348-5b5d448`).
+`sim/README.md`'s batch backend section documents its contract.
 
 ## Staging the client's model inputs (`--stage-models`)
 
@@ -236,11 +245,11 @@ that is not the tree the client validated against, `klt sim` offers
 model inputs"): the submitter's `models.lib` and its full `.include`/`.lib`
 closure ship with the job, so the fleet executes the client's own models.
 
-`run_corners.py --backend batch --stage-models` sets it on every per-point
-request (`build_mc_request` never sets it on a local single-unit request,
+`run_corners.py --backend batch --stage-models` sets it on every request the
+leg submits (`build_mc_request` never sets it on a local single-unit request,
 which already runs this host's own models). Default off: without the
 flag the built requests and the `--dry-run` output are unchanged, and both
-`build_request` and `build_mc_request` omit the option entirely.
+`build_swept_request` and `build_mc_request` omit the option entirely.
 
 The batch record then carries the *worker's* staging report, not just the
 request's intent: `environment.models_staged` (and a per-point
@@ -342,7 +351,7 @@ the node table, the third keeps the solver progress trace:
 |---|---|
 | `"noinit=0"` | **Keep** the node table. Consumed by the harness, never emitted — ngspice treats `noinit` as a presence-only flag, so `.options noinit=0` suppresses the table exactly as `.options noinit` does (verified on ngspice-47); the only way to keep it is for no `noinit` to reach the deck. Whitespace- and case-insensitive. |
 | anything else naming `noinit` | The testbench is wording the directive itself: its entry is emitted verbatim and the harness does not add a second one. |
-| `"reftrace=1"` | **Keep** ngspice's ` Reference value :` transient solver progress trace (issue #317). Consumed by the harness, never emitted — there is no ngspice directive for it, so `runner.run_point` (local backend) and `report.write_device_corner_log` drop these lines from the log at write time (`runner.filter_progress_trace`, the one shared filter) unless this entry is present. Everything else in the log survives byte for byte. Whitespace- and case-insensitive. |
+| `"reftrace=1"` | **Keep** ngspice's ` Reference value :` transient solver progress trace (issue #317). Consumed by the harness, never emitted — there is no ngspice directive for it, so `runner.run_point` (local backend) drops these lines from the log at write time (`runner.filter_progress_trace`) unless this entry is present. Everything else in the log survives byte for byte. Whitespace- and case-insensitive. |
 
 Local and batch grids prepare the option lines and the trace setting once
 per testbench run. Standalone decks and batch bodies use the same option
@@ -529,6 +538,14 @@ an amplitude-scaled copy of a waveform reports the same times.
 `min_spread_pct` is a harness-integrity check: if `.temp` or a `.lib` section
 silently failed to apply, a strongly PVT-sensitive measurement would come back
 flat, and this catches that instead of reporting a suspiciously perfect result.
+
+### Pad crossings: the `crossings` block
+
+`crossings` (issue #998) counts a signal's threshold crossings inside a gate
+window and reports the peak-to-peak edge displacement from the bit grid and
+the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
+ordinary `measure` expressions. `harness/crossings.py` documents the block
+and every name it expands to.
 
 ## What a run writes
 

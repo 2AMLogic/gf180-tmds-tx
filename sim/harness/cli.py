@@ -135,8 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="print the klt sim request for every point and submit nothing "
-        "(requires --backend batch)",
+        help="print the swept klt sim request(s) the grid submits and submit "
+        "nothing (requires --backend batch)",
     )
     parser.add_argument(
         "--stage-models",
@@ -146,7 +146,14 @@ def build_parser() -> argparse.ArgumentParser:
         ".include/.lib tree) instead of the fleet image's PDK; requires "
         "--backend batch",
     )
-    parser.add_argument("-j", "--jobs", type=int, default=0, help="parallel ngspice runs")
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=0,
+        help="parallel ngspice runs (local) or fleet jobs in flight at once "
+        "(batch); 0 takes the backend's default",
+    )
     parser.add_argument(
         "--timeout",
         type=int,
@@ -300,8 +307,9 @@ def run(args: argparse.Namespace) -> int:
     if args.dry_run:
         try:
             print(
-                batch_mod.dry_run_text(
-                    tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models
+                batch_mod.dry_run_swept_text(
+                    tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models,
+                    max_concurrent_jobs=args.jobs or batch_mod.MAX_IN_FLIGHT,
                 ),
                 end="",
             )
@@ -309,15 +317,16 @@ def run(args: argparse.Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
         if tb.solver_method:
-            # The method rides in each point's circuit body, which a preview
+            # The method rides in the request's circuit body, which a preview
             # does not compose; say so, or the flag would look to be ignored.
             print(
                 f"# solver method={tb.solver_method} (--solver-method): one .options "
-                f"method={tb.solver_method} line in every point's circuit body, which "
+                f"method={tb.solver_method} line in the request's circuit body, which "
                 "this preview does not compose",
                 file=sys.stderr,
             )
-        print(f"# {len(points)} request(s); nothing submitted", file=sys.stderr)
+        count = f"{batch_mod.swept_request_count(tb, points)} request(s) over {len(points)} point(s)"
+        print(f"# {count}; nothing submitted", file=sys.stderr)
         return EXIT_OK
 
     subset_reason = args.subset_reason or tb.subset_reason
@@ -352,7 +361,9 @@ def run(args: argparse.Namespace) -> int:
 
     jobs = args.jobs or min(8, (os.cpu_count() or 2))
     if batch:
-        jobs = min(jobs, batch_mod.MAX_IN_FLIGHT)
+        # A batch leg's jobs are klt's split shard jobs, which default to the
+        # same modest count and take -j as given (issue #910).
+        jobs = args.jobs or batch_mod.MAX_IN_FLIGHT
     started = _dt.datetime.now(_dt.timezone.utc)
     # Sample git state *before* the run: the record must describe the tree
     # the netlist was generated from. (Raw per-corner logs are staged under
@@ -369,7 +380,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"experiment: {tb.experiment}"
               + (f"  ({tb.description})" if tb.description else ""))
         print(f"pdk       : {pdk.variant} @ {pdk.version}  ({pdk.path})")
-        print(f"backend   : {args.backend}")
+        print(f"backend   : {args.backend}" + (" (one klt sim request per analysis)" if batch else ""))
         if not batch:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
@@ -395,7 +406,10 @@ def run(args: argparse.Namespace) -> int:
     wall_start = time.monotonic()
     stage_kw = {"stage_model_inputs": args.stage_models} if batch else {}
     try:
-        grid_runner = batch_mod.run_grid if batch else runner.run_grid
+        if batch:
+            grid_runner = batch_mod.run_swept
+        else:
+            grid_runner = runner.run_grid
         results = grid_runner(
             tb,
             pdk,
@@ -411,13 +425,23 @@ def run(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
     except batch_mod.CapacityRefused as exc:
-        # The fleet was still refusing a point after its resubmits, so the
-        # leg stopped with points that never ran (issue #899). Nothing is
-        # recorded from it; the refused launches' transcripts stay in scratch.
+        # The fleet was still refusing the leg's request after its resubmits,
+        # so the leg stopped with points that never ran (issue #899). Nothing
+        # is recorded from it; the refused launches' transcripts stay in scratch.
         print(
             f"error: {exc}\nnothing recorded: no record, netlist snapshot or artifact "
             "manifest was written. Submit the leg again when the fleet has capacity; "
-            f"the per-point klt transcripts are in {workdir if log_dir is None else log_dir}",
+            f"the klt sim transcripts are in {workdir if log_dir is None else log_dir}",
+            file=sys.stderr,
+        )
+        return EXIT_SIM_ERROR
+    except batch_mod.LegIncomplete as exc:
+        # The leg's request came back with corners that never ran, so the
+        # grid holds points it did not measure (issue #910). Nothing is
+        # recorded from it; klt's shard map and the transcripts stay in scratch.
+        print(
+            f"error: {exc}\nnothing recorded: no record, netlist snapshot or artifact "
+            f"manifest was written; the klt transcripts are in {log_dir}",
             file=sys.stderr,
         )
         return EXIT_SIM_ERROR

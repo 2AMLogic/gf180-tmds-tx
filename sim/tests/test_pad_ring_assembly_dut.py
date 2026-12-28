@@ -11,14 +11,12 @@ gf180_tmds_pad_ring_assembly.spice` (`klt extract --deck gf180mcu
 post-layout records for the *assembled block* (as opposed to the bare
 `cml_driver_core` cell) are taken against, via `run_corners.py --dut`.
 
-This mirrors `sim/tests/test_extracted_dut.py`'s rationale for
-`gen_cml_driver_core_dut.py` -- the translation is exactly the kind of step
-that fails silently (a wrong diode-parameter rename, a body net left
-floating, a wrapper pin order that transposes OUTP/OUTN would all still
-converge in ngspice and still produce plausible-looking numbers) -- adapted
-for what is different about this extraction: it is already bound to real
-PDK subcircuits (unlike `cml_driver_core.spice`'s bare `nfet` class), it
-carries real ESD clamp diodes needing their own parameter rename, and its
+The translation is exactly the kind of step that fails silently (a wrong
+diode-parameter rename, a body net left floating, a wrapper pin order that
+transposes OUTP/OUTN would all still converge in ngspice and still produce
+plausible-looking numbers). This extraction is already bound to real PDK
+subcircuits, it carries real ESD clamp diodes needing their own parameter
+rename, and its
 substrate net is DC-tied internally rather than exposed as a wrapper pin.
 """
 
