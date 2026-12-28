@@ -2,12 +2,10 @@
 
 Dispatch workers must not hand-launch ``ngspice -b`` grids (see the host
 rules), so the local ``runner.run_grid`` cannot produce a recorded PVT result
-there. This module is the boundary that turns each ``PvtPoint`` into a
-``klt sim`` request, submits it to the Spot batch fleet, and maps the returned
-report back into the existing ``PointResult`` shape so ``report.py`` (and
-``check_records.py``) work unchanged. It follows the sibling sky130-bandgap
-``sim/bin/batch_sim.py`` boundary: one request per point, submit, collect,
-assemble -- and **no local fallback**, ever.
+there. This module is the boundary that turns a grid of ``PvtPoint`` into
+``klt sim`` requests, submits them to the Spot batch fleet, and maps the
+returned reports back into the existing ``PointResult`` shape so ``report.py``
+(and ``check_records.py``) work unchanged -- and **no local fallback**, ever.
 
 Request construction reuses the same pieces ``runner.compose_deck`` uses (the
 ``.param`` block, the PDK design include, tolerances, the DUT and testbench
@@ -18,23 +16,39 @@ pieces that ``compose_deck`` puts in a full deck go into a generated body file
 and the model library / process sections / temperature / analysis go into the
 request fields.
 
-Loud failure: every problem (klt missing, submit refused, unparseable report,
-a point with no corner, several corners for one point, a corner that names
-another process or temperature than the point requested or names none, a
-missing measurement) becomes a non-``ok`` ``PointResult``; ``assemble``
-additionally refuses a result list that does not cover the grid exactly once.
-A record built from such results has status ``error`` -- never ``pass``.
+A record leg is one swept request per analysis the grid runs (issue #910):
+``run_swept`` composes one circuit body per analysis and submits each as one
+``klt sim`` request whose ``corners`` block sweeps process x temperature x
+(supply, rate) over it -- the shape the signoff envelopes and the PEX
+generator already use -- so a 90-point leg is a few split fleet jobs instead
+of 90 launches, klt's own capacity retries and resume cover the shards, and
+every receipt echoes the supply and rate it ran. This replaced the earlier
+one-request-per-point form once an extracted-DUT leg had recorded through it
+(``sim/tmds-final-mux-eye/records/20261227-222348-5b5d448.md``, zero delta
+against the per-point leg beside it). The record is built from the returned
+corners: the grid exactly once (``assemble``), a completed limit failure kept
+as a measured point, one log per corner, a job id per corner read from where
+klt kept its artifacts, and nothing recorded from a leg with a point that
+never ran.
 
-A fleet capacity refusal started nothing, so ``run_point`` submits the point
-again, up to ``CAPACITY_RESUBMITS`` times (issue #899). A point still refused
-after that stops the leg. ``run_grid`` raises ``CapacityRefused`` before the leg
-writes its record. A reclaimed Spot job gets one receipt-aware resume before
-its point is recorded (issue #942), when the interruption report's corner is
-confirmed as that point's own.
+Loud failure: every problem (klt missing, submit refused, unparseable report,
+a report that does not map onto the grid exactly once, a corner whose echo
+names no point, a missing measurement) ends the leg with a ``BatchError``
+before any result leaves ``run_swept``, or makes that corner a non-``ok``
+``PointResult``. A record built from such results has status ``error`` --
+never ``pass``.
+
+A fleet capacity refusal started nothing, so a refused request is submitted
+again, up to ``CAPACITY_RESUBMITS`` times (issue #899); one still refused
+after that raises ``CapacityRefused`` before the leg writes its record. A
+report whose corners never ran on the fleet gets one ``--resume`` when klt
+kept state to resume from (issue #942); corners still unrun after it raise
+``LegIncomplete``. Neither leaves a record to build.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -45,20 +59,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from .corners import PvtPoint
+from .corners import CORNERS, Corner, PvtPoint
 from .pdk import GF180_NGSPICE_INIT, Pdk
 from .runner import (
     DEFAULT_TIMEOUT_S,
     PointResult,
     PreparedDut,
     PreparedOptions,
-    _dut_lines,
     _param_lines,
     _pdk_include_lines,
     _prepare_dut,
     _prepare_options,
     _rate_note,
-    _run_grid_points,
     _testbench_include_lines,
 )
 from .testbench import Testbench
@@ -67,8 +79,9 @@ KLT = os.environ.get("KLT_BIN", "klt")
 #: Seconds `klt sim` waits for fleet capacity per submit (host rule: every
 #: batch `klt sim` passes --wait-for-capacity 600).
 CAPACITY_WAIT_S = 600
-#: Submits are cheap (they wait on the fleet, they do not simulate here); keep
-#: the in-flight count modest anyway so a burst does not trip the vCPU budget.
+#: Default bound on the fleet jobs klt keeps in flight for one leg's request
+#: (``-j`` overrides it): a burst of split shards trips the fleet's shared
+#: vCPU budget, so the count stays modest.
 MAX_IN_FLIGHT = 2
 #: ``error.code`` of the ``klt sim`` exit-1 envelope that reports a fleet
 #: capacity refusal (klt docs/cli/sim.md, "Capacity refusal and
@@ -76,16 +89,33 @@ MAX_IN_FLIGHT = 2
 #: nothing, so the request is safe to submit again. Matched on the code,
 #: never on the message.
 CAPACITY_REFUSAL_CODES = frozenset({"batch_no_capacity", "batch_concurrency_cap"})
-#: Times one point is submitted again after a capacity refusal before its
+#: Times one request is submitted again after a capacity refusal before its
 #: leg stops (issue #899) -- the count ``klt sim`` itself defaults to for a
 #: sharded request's capacity-retry passes. Every submit waits up to
 #: ``CAPACITY_WAIT_S`` inside ``klt sim``, so the resubmits add at most
-#: ``CAPACITY_RESUBMITS * CAPACITY_WAIT_S`` (30 minutes) to a refused point.
+#: ``CAPACITY_RESUBMITS * CAPACITY_WAIT_S`` (30 minutes) to a refused request.
 CAPACITY_RESUBMITS = 3
-#: ``klt sim``'s verdict exit for a corner or measurement that failed its
-#: limits with nothing errored; exit 4 is its errored / inconclusive verdict.
-LIMIT_FAILED_EXIT = 3
+#: The ``batch_job_interrupted`` diagnostic: a corner's shard job was
+#: reclaimed by Spot. One of :data:`UNRUN_CODES`.
 INTERRUPTED_CODE = "batch_job_interrupted"
+#: ``klt sim`` corner diagnostics that say a unit never ran on the fleet:
+#: its shard job was lost (a capacity refusal after klt's own retry passes
+#: included), never launched, failed, was killed at the whole-job ceiling,
+#: polled out, or was reclaimed by Spot (klt docs/cli/sim.md, "Lost and
+#: interrupted shards are resumable too"). Matched on the code, never on the
+#: message. A corner carrying one has no measurement, so a swept leg that
+#: ends with any of them has points it did not measure.
+UNRUN_CODES = frozenset({
+    "lost_shard",
+    "batch_launch_credentials",
+    "batch_job_failed",
+    "batch_job_timeout",
+    "batch_poll_timeout",
+    INTERRUPTED_CODE,
+})
+#: The stem of the one swept request's files when a leg has one request;
+#: several (a bench with per-rate windows) take ``swept-1``, ``swept-2`` ...
+SWEPT_STEM = "swept"
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -95,34 +125,23 @@ class BatchError(RuntimeError):
 
 
 class CapacityRefused(BatchError):
-    """The leg stopped on a fleet capacity refusal: a point was still
+    """The leg stopped on a fleet capacity refusal: a request was still
     refused after its resubmits, so the grid holds points that never ran
     and nothing may be recorded from it (issue #899)."""
 
 
-class LegCapacity:
-    """The capacity refusals the points of one leg share (issue #899).
-
-    ``refused`` maps the corner id of each point whose submits ended on a
-    capacity refusal to ``(error.code, resubmits made)``, in the order the
-    points gave up. Its first entry stops the leg: from then on
-    :func:`run_grid` submits no further point and :func:`run_point`
-    resubmits none, so the leg ends with the submits already in flight.
-    """
-
-    def __init__(self) -> None:
-        self.refused: dict[str, tuple[str, int]] = {}
-
-    @property
-    def stopped(self) -> bool:
-        return bool(self.refused)
+class LegIncomplete(BatchError):
+    """The leg ended with points that never ran on the fleet (issue #910):
+    klt's own capacity retry passes and the leg's one resume did not
+    bring every unit back, so the grid holds points that never ran and
+    nothing may be recorded from it."""
 
 
 def _parse_analysis(tb: Testbench, analyses: tuple[str, ...]) -> tuple[str, str]:
     """Split one analysis list into the ``(kind, args)`` of a ``klt sim``
     request, refusing every length but exactly one line.
 
-    The one parser for both the per-point request builder and the grid
+    The one parser for both the swept request builder and the grid
     preflight (issue #504), so the ``--dry-run`` preview and the submission
     read the ``analyses`` / ``analyses_by_rate`` lines through the same rule.
     """
@@ -144,7 +163,7 @@ def _analysis(tb: Testbench, point: PvtPoint) -> tuple[str, str]:
 @dataclass(frozen=True)
 class GridPreflight:
     """What :func:`_preflight` prepares once for a batch grid and every
-    point's request then takes read-only: the grid's one measurements
+    request of the grid then takes read-only: the grid's one measurements
     rendering (issue #610) and, keyed by the rate that selects it, the
     ``(kind, args)`` each distinct rate's analysis parsed to (issue #665).
     """
@@ -166,9 +185,9 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
     then dependency-ordered ``expr`` entries. Each entry then takes the
     ``limits`` of its ``checks`` entry (:func:`klt_envelope.tag_measurements`,
     no ``spec_row`` tags: those grade an envelope), so ``klt sim`` reports a
-    completed limit failure as exit 3 beside a ``fail`` report, which
-    :func:`run_point` keeps as a graded point. The grid-level spread checks
-    are not per-corner limits and stay with the harness.
+    completed limit failure as a ``fail`` corner that :func:`swept_results`
+    keeps as a graded point. The grid-level spread checks are not per-corner
+    limits and stay with the harness.
 
     The batch-only shape guards run first -- a ``klt sim`` measurement
     name, a one-line expression -- then the translator's own refusals
@@ -200,7 +219,7 @@ def _preflight(tb: Testbench, points: list[PvtPoint]) -> GridPreflight:
     operator catches an invalid grid before attempting a fleet run.
 
     Returns what every request of the grid then takes instead of deriving
-    it again per point: the one measurements rendering, validated for the
+    it again per request: the one measurements rendering, validated for the
     kind every analysis agreed on (issue #610), and the ``(kind, args)``
     each distinct rate's analysis parsed to, keyed by that rate (issue
     #665). A point's analysis is selected by its rate alone, so the rates
@@ -239,6 +258,7 @@ def compose_body(
     pdk_version: str | None = None,
     options: PreparedOptions | None = None,
     dut: PreparedDut | None = None,
+    header: list[str] | None = None,
 ) -> str:
     """Circuit body for one point: the pieces of ``compose_deck`` that are not
     request fields (no ``.lib``, ``.temp``, ``.control`` or ``.end``).
@@ -253,67 +273,29 @@ def compose_body(
     annotation, as ``runner.compose_deck`` takes it (issue #675); ``None``
     reads the current one here. ``dut`` is the grid's preparation of the DUT
     comment and include (``runner._prepare_dut``, issue #710), likewise;
-    ``None`` renders them here.
+    ``None`` prepares it here, as ``compose_deck`` does. ``header`` replaces
+    the two comment lines the body opens with -- the swept body
+    (:func:`compose_swept_body`) says over its own header what its ``.param``
+    defaults are, and everything after the header is composed here for both
+    bodies alike.
     """
     if pdk_version is None:
         pdk_version = pdk.version
     if options is None:
         options = _prepare_options(tb)
-    dut_lines = _dut_lines(tb) if dut is None else dut.lines
-    lines = [
+    if dut is None:
+        dut = _prepare_dut(tb)
+    lines = list(header) if header is not None else [
         f"* {tb.name} @ {point.corner_id} -- GENERATED by sim/harness (batch), do not edit",
         f"* temp={point.temp_c} C  vdd={point.vdd} V  rate={_rate_note(point)}  pdk={pdk.variant}@{pdk_version}",
     ]
     lines += _param_lines(tb, point)
     lines += _pdk_include_lines(pdk)
     lines += options.lines
-    lines += dut_lines
+    lines += dut.lines
     lines += _testbench_include_lines(tb)
     lines += options.after_includes
     return "\n".join(lines) + "\n"
-
-
-def build_request(
-    tb: Testbench,
-    pdk: Pdk,
-    point: PvtPoint,
-    netlist_name: str,
-    timeout_s: int = DEFAULT_TIMEOUT_S,
-    stage_model_inputs: bool = False,
-    measurements: tuple[dict, ...] | None = None,
-    analysis: tuple[str, str] | None = None,
-) -> dict:
-    """The ``klt sim`` request document for one PVT point.
-
-    A single PVT point expressed as the degenerate ``build_mc_request``: one
-    process corner, no ``monte_carlo`` block, the batch backend. Both paths
-    share the one builder so the per-point and Monte Carlo request documents
-    cannot drift apart; the point's ``GF180_NGSPICE_INIT`` rides along as
-    ``options.ngspice_init`` exactly as a Monte Carlo request's own lines do.
-
-    ``measurements`` and ``analysis`` are the grid preflight's preparation
-    for the grid this point belongs to (:func:`_preflight`): the one
-    measurements rendering, which already validated every entry for the one
-    analysis kind that grid runs -- this point's kind too, since the
-    preflight refused any other -- and this point's rate's parsed ``(kind,
-    args)``, a per-rate transient window included. A grid hands them to
-    every point so both are derived once per grid (issues #610, #665). A
-    standalone request leaves them ``None`` and renders and parses its own.
-
-    ``stage_model_inputs`` adds ``options.stage_model_inputs: true`` so the
-    submitter's ``models.lib`` and its full ``.include``/``.lib`` closure
-    ship with the job and the fleet executes the client's own models
-    (klt docs/cli/sim.md, "Staging the request's model inputs") instead of
-    the fleet image's PDK tree. The worker uses its image models by default.
-    """
-    kind, args = _analysis(tb, point) if analysis is None else analysis
-    return build_mc_request(
-        pdk, [point.corner], netlist_name,
-        measurements=_measurements(tb, kind) if measurements is None else measurements,
-        temp_c=point.temp_c,
-        analysis=(kind, args), ngspice_init=GF180_NGSPICE_INIT,
-        backend="batch", timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
-    )
 
 
 def _pdk_relative(pdk: Pdk, path: str | Path) -> str:
@@ -350,8 +332,8 @@ def build_mc_request(
 
     The one request builder for all ``klt sim`` request callers: the yield
     campaign (``sim/cml-driver-mismatch/run_yield.py``) and
-    ``sim/pex/gen_requests.py`` call it directly, ``build_request`` calls
-    it for one PVT point, and the whole-grid envelope writer
+    ``sim/pex/gen_requests.py`` call it directly, ``build_swept_request``
+    calls it for a record leg's grid, and the whole-grid envelope writer
     (``klt_envelope.build_request``) calls it for a bench's resolved grid,
     so a change to the engine, common options, process-corner serialization
     or batch capacity wait reaches every caller.
@@ -374,8 +356,8 @@ def build_mc_request(
     compatibility mode such as ``set ngbehavior=hsa`` instead of relying on a
     host ``~/.spiceinit``. ``stage_model_inputs`` adds
     ``options.stage_model_inputs: true`` on batch requests only (see
-    ``build_request``); a local single-unit run already executes this host's
-    own models, so staging it would be meaningless.
+    :func:`build_swept_request`); a local single-unit run already executes
+    this host's own models, so staging it would be meaningless.
     """
     if (temp_c is None) == (temperatures_c is None):
         raise ValueError("pass exactly one of temp_c or temperatures_c")
@@ -435,116 +417,6 @@ def build_mc_request(
     return request
 
 
-def _body_name(point: PvtPoint) -> str:
-    """The basename of ``point``'s circuit body file: the one spelling of it,
-    so a request's ``netlist`` names the file the submission writes and the
-    preview shows the same name (issue #690)."""
-    return f"{point.corner_id}.body.spice"
-
-
-def _point_request(
-    tb: Testbench,
-    pdk: Pdk,
-    point: PvtPoint,
-    timeout_s: int = DEFAULT_TIMEOUT_S,
-    stage_model_inputs: bool = False,
-    measurements: tuple[dict, ...] | None = None,
-    analysis: tuple[str, str] | None = None,
-) -> str:
-    """``point``'s ``klt sim`` request document, serialized as the request
-    file and the preview print it (issue #690).
-
-    The one rendering behind :func:`write_point_files` and
-    :func:`dry_run_text`: the ``netlist`` is :func:`_body_name`'s basename
-    and the document is :func:`build_request`'s, handed the per-point options
-    and the grid preflight's preparation when the caller has one -- ``None``
-    has ``build_request`` derive them, as a standalone request does. A change
-    to the body filename or the serialization therefore reaches the operator's
-    preview and the submitted file together. Composes no body and writes
-    nothing, so the preview stays independent of both. Callers that name
-    their own body file call :func:`build_request` directly.
-    """
-    request = build_request(
-        tb, pdk, point, _body_name(point), timeout_s=timeout_s,
-        stage_model_inputs=stage_model_inputs, measurements=measurements, analysis=analysis,
-    )
-    return json.dumps(request, indent=2)
-
-
-def write_point_files(
-    tb: Testbench,
-    pdk: Pdk,
-    point: PvtPoint,
-    workdir: Path,
-    timeout_s: int = DEFAULT_TIMEOUT_S,
-    stage_model_inputs: bool = False,
-    measurements: tuple[dict, ...] | None = None,
-    analysis: tuple[str, str] | None = None,
-    pdk_version: str | None = None,
-    options: PreparedOptions | None = None,
-    dut: PreparedDut | None = None,
-) -> Path:
-    """Write the body and request for ``point`` under ``workdir``; return the request path.
-
-    ``measurements`` and ``analysis`` are the grid preflight's preparation
-    for ``point``'s grid, passed through to :func:`build_request`; ``None``
-    derives them here. ``pdk_version`` is the grid's reading of
-    ``pdk.version`` for the body's ``pdk=`` annotation and ``dut`` the
-    grid's preparation of its DUT comment and include, both passed through
-    to :func:`compose_body` (issues #675, #710); ``None`` derives each
-    here. The body goes to :func:`_body_name`'s file, the one the request's
-    ``netlist`` names (issue #690).
-    """
-    workdir.mkdir(parents=True, exist_ok=True)
-    (workdir / _body_name(point)).write_text(
-        compose_body(tb, pdk, point, pdk_version, options=options, dut=dut)
-    )
-    path = workdir / f"{point.corner_id}.request.json"
-    path.write_text(
-        _point_request(
-            tb, pdk, point, timeout_s, stage_model_inputs, measurements, analysis
-        )
-        + "\n"
-    )
-    return path
-
-
-def dry_run_text(
-    tb: Testbench,
-    pdk: Pdk,
-    points: list[PvtPoint],
-    timeout_s: int = DEFAULT_TIMEOUT_S,
-    stage_model_inputs: bool = False,
-) -> str:
-    """Printable requests for every point; submits nothing.
-
-    Runs the same grid preflight as :func:`run_grid` first, so the preview
-    refuses exactly the grids a submission would refuse (issue #504), and
-    like it hands every request the preflight's one measurements rendering
-    (issue #610) and its own rate's parsed analysis (issue #665). Each
-    point's document is the one :func:`write_point_files` renders (issue
-    #690), under a ``# point <corner id>`` heading; no body is composed and
-    nothing is written.
-    """
-    prepared = _preflight(tb, points)
-    chunks = []
-    for point in points:
-        chunks.append(
-            f"# point {point.corner_id}\n"
-            + _point_request(
-                tb, pdk, point, timeout_s, stage_model_inputs,
-                prepared.measurements, prepared.analyses[point.rate_mbps],
-            )
-        )
-    return "\n".join(chunks) + "\n"
-
-
-def _failed(point: PvtPoint, status: str, message: str, seconds: float = 0.0, log: str = "") -> PointResult:
-    return PointResult(
-        point=point, status=status, seconds=seconds, log=log, message=message, backend="batch"
-    )
-
-
 def models_staged_from_report(report: dict) -> bool | None:
     """The worker-reported model-staging state of a ``klt sim`` report.
 
@@ -573,133 +445,11 @@ def job_id_from_report(report: dict) -> str:
     """The fleet job id one ``klt sim`` report's worker receipt names:
     ``environment.remote.job_id``, or ``""`` when the report has no
     environment, no (or a null) ``remote`` receipt, or no (or a null) id.
-    The one reader of the receipt's layout; batch PVT (:func:`_parse_report`)
-    makes an empty id a point error."""
+    The one reader of the receipt's layout; batch PVT
+    (:func:`job_ids_from_report`, for :func:`swept_results`) makes an empty
+    id a point error."""
     remote = (report.get("environment") or {}).get("remote") or {}
     return str(remote.get("job_id") or "")
-
-
-def _identity_value(value):
-    """One identity value as it is compared and quoted: a real number as a
-    float, so an integer echo of a requested ``27.0`` is that value and reads
-    like it. Anything else -- a boolean included -- comes back as it is, and
-    so is no number of degrees, volts or Mbps."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    return value
-
-
-def _identity_text(values: dict) -> str:
-    return ", ".join(f"{name}={value!r}" for name, value in values.items())
-
-
-def _identity_problem(point: PvtPoint, corner: dict) -> str:
-    """Why ``corner`` cannot be taken as ``point``'s own result, or ``""``
-    when the receipt confirms it (issue #819).
-
-    ``klt sim`` echoes the request's process corner name and temperature on
-    every report corner, as the structured ``process`` and ``temperature_c``
-    fields. Both are compared with the point in their native units -- the
-    name as a string, the temperature as a number of degrees C -- rather
-    than through a formatted corner id:
-
-    - an echo that differs is an ``identity mismatch``, quoting what the
-      point requested and what the report returned;
-    - a field the corner leaves out or states as null, with no other echo
-      differing, is ``identity unverified``, naming the fields left out.
-
-    Either way the caller records the point as an error, so a point counts
-    as covered only when its receipt names it.
-
-    Supply and rate are different. A per-point request writes them into the
-    SPICE body (``runner._param_lines``), where ``klt sim`` cannot see them,
-    so its receipt echoes neither and they cannot be checked here. They are
-    compared only when the corner does echo them, under the ``params`` names
-    the whole-grid requests sweep (``klt_envelope.SUPPLY_PARAM`` and
-    ``RATE_PARAM``, imported here because that module imports this one); a
-    rateless point is not the point of a receipt that echoes a rate.
-    """
-    from .klt_envelope import RATE_PARAM, SUPPLY_PARAM
-
-    requested = {"process": point.corner.name, "temperature_c": _identity_value(point.temp_c)}
-    returned = {name: _identity_value(corner.get(name)) for name in requested}
-    params = corner.get("params")
-    for name, value in ((SUPPLY_PARAM, point.vdd), (RATE_PARAM, point.rate_mbps)):
-        echo = params.get(name) if isinstance(params, dict) else None
-        if echo is not None:
-            requested[name], returned[name] = _identity_value(value), _identity_value(echo)
-    absent = [name for name, echo in returned.items() if echo is None]
-    differs = any(
-        echo is not None and (type(echo) is not type(requested[name]) or echo != requested[name])
-        for name, echo in returned.items()
-    )
-    if differs:
-        return (
-            f"identity mismatch: requested {_identity_text(requested)}; "
-            f"report returned {_identity_text(returned)}"
-        )
-    if absent:
-        return (
-            f"identity unverified: report corner names no {', '.join(absent)} "
-            f"(requested {_identity_text(requested)})"
-        )
-    return ""
-
-
-def _parse_report(point: PvtPoint, tb: Testbench, report: dict, log_name: str) -> PointResult:
-    """``report``'s one corner as ``point``'s result.
-
-    The corner's measurements are taken only when its identity is confirmed
-    (:func:`_identity_problem`, issue #819). Otherwise the requested point
-    stays in the grid as an ``error`` whose message names the problem after
-    the corner's own diagnosis, with no measurements: values that belong to
-    another corner, or that no receipt field ties to this one, are never
-    recorded under the requested point. The job id, engine version, staging
-    state and log name the receipt gives are kept, so the job that answered
-    can still be traced.
-    """
-    corners = report.get("corners")
-    if not isinstance(corners, list):
-        return _failed(point, "error", "klt sim report has no corners list")
-    if len(corners) != 1:
-        kind = "missing" if not corners else "duplicate"
-        return _failed(
-            point, "error", f"{kind} point: expected exactly 1 corner, report has {len(corners)}"
-        )
-    corner = corners[0]
-    job_id = job_id_from_report(report)
-    engine = engine_version_from_report(report)
-    models_staged = models_staged_from_report(report)
-    values, missing = corner_coverage(corner, tb.measure)
-    seconds = float(corner.get("runtime_s") or 0.0)
-    status = "ok"
-    message = ""
-    if corner.get("status") in ("error", "inconclusive") or report.get("status") == "error":
-        status = "error"
-    if missing:
-        status = "failed" if status == "ok" else status
-    if status != "ok":
-        message = diagnostic_summary(corner) or f"klt sim corner status {corner.get('status')!r}"
-    identity = _identity_problem(point, corner)
-    if identity:
-        status, values, missing = "error", {}, []
-        message = (message + "; " if message else "") + identity
-    if job_id == "":
-        status, message = "error", (message + "; " if message else "") + "report names no batch job_id"
-    result = PointResult(
-        point=point,
-        status=status,
-        measurements=values,
-        missing=missing,
-        seconds=seconds,
-        log=log_name,
-        message=message,
-        backend="batch",
-        job_id=job_id,
-        engine_version=engine,
-        models_staged=models_staged,
-    )
-    return result
 
 
 def _exec_klt(
@@ -778,25 +528,6 @@ def _resubmit_count(count: int) -> str:
     return f"{count} resubmit" + ("" if count == 1 else "s")
 
 
-def _job_interrupted(point: PvtPoint, report: dict) -> bool:
-    """Whether ``report`` says ``point``'s own job was reclaimed: its single
-    corner carries the :data:`INTERRUPTED_CODE` diagnostic and the receipt
-    confirms that corner as ``point`` (:func:`_identity_problem`).
-
-    An interruption reported for another corner, or for one the receipt does
-    not name, is no ground to resume ``point``: the report stays the identity
-    error :func:`_parse_report` makes of it, under the job that answered.
-    """
-    corners = report.get("corners")
-    if not isinstance(corners, list) or len(corners) != 1:
-        return False
-    corner = corners[0]
-    return any(
-        isinstance(diagnostic, dict) and diagnostic.get("code") == INTERRUPTED_CODE
-        for diagnostic in corner.get("diagnostics") or []
-    ) and not _identity_problem(point, corner)
-
-
 def _no_json_message(proc: subprocess.CompletedProcess) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
     exit status and the reason klt gave on stderr -- a JSON error envelope's
@@ -810,130 +541,6 @@ def _no_json_message(proc: subprocess.CompletedProcess) -> str:
         code, message = error
         reason = f"[{code}] {message}" if code else message
     return f"klt sim exit {proc.returncode}, no JSON report: {reason}"
-
-
-def run_point(
-    tb: Testbench,
-    pdk: Pdk,
-    point: PvtPoint,
-    workdir: Path,
-    timeout_s: int = DEFAULT_TIMEOUT_S,
-    log_dir: Path | None = None,
-    klt: str | None = None,
-    stage_model_inputs: bool = False,
-    measurements: tuple[dict, ...] | None = None,
-    analysis: tuple[str, str] | None = None,
-    pdk_version: str | None = None,
-    options: PreparedOptions | None = None,
-    dut: PreparedDut | None = None,
-    leg: LegCapacity | None = None,
-) -> PointResult:
-    """Submit one point to the batch fleet. Never raises for a sim failure and
-    never runs ngspice locally.
-
-    ``measurements`` and ``analysis`` are the grid preflight's preparation
-    for ``point``'s grid, passed through to :func:`build_request`; ``None``
-    derives them here. ``pdk_version`` is the grid's reading of
-    ``pdk.version`` for the body's ``pdk=`` annotation and ``dut`` the
-    grid's preparation of its DUT comment and include (issues #675, #710);
-    ``None`` derives each here. The result's ``dut_sha256`` is the digest
-    the body cited, whatever the point's outcome.
-
-    A nonzero exit beside a complete report is an error, with one exception
-    (issue #406): exit :data:`LIMIT_FAILED_EXIT` beside a ``fail`` report is
-    ``klt sim``'s completed limit verdict -- every measurement answered and
-    one violated its ``limits`` -- so the point stays ``ok`` and
-    ``report.build_record`` grades the harness's own checks over its values
-    into a ``fail`` record. A report that is incomplete or errored keeps
-    the non-``ok`` status :func:`_parse_report` gave it under that exit too.
-
-    A submit the fleet refuses for capacity (:func:`_capacity_refusal`) is
-    made again, up to :data:`CAPACITY_RESUBMITS` times (issue #899): each is
-    a fresh ``klt sim`` run of the same request, with its own capacity wait
-    and its own job id. A reclaimed job gets one ``--resume`` on its original
-    request and output directory, so klt can recover or replace that job.
-    The resume is spent only on an interruption whose report corner the
-    receipt confirms as this point (:func:`_job_interrupted`); one that
-    names another corner, or none, ends the point on that submit as its
-    identity error. The log keeps every attempt. A point still refused when
-    its submits end
-    is an ``error`` with no measurements. ``leg`` is the state the points of one grid share:
-    such a point is entered in it, and a point of a leg that has already
-    stopped is not resubmitted again.
-    """
-    if dut is None:
-        dut = _prepare_dut(tb)
-    klt = klt or KLT
-    log_dir = workdir if log_dir is None else log_dir
-    log_dir.mkdir(parents=True, exist_ok=True)
-    request_path = write_point_files(
-        tb, pdk, point, workdir, timeout_s, stage_model_inputs=stage_model_inputs,
-        measurements=measurements, analysis=analysis, pdk_version=pdk_version, options=options,
-        dut=dut,
-    )
-    out_dir = workdir / f"{point.corner_id}.out"
-    log_name = f"{point.corner_id}.log"
-    log_text = ""
-    resubmits = 0
-    resume = False
-    resume_used = False
-    try:
-        while True:
-            proc, transcript = _exec_klt(request_path, out_dir, klt=klt, resume=resume)
-            log_text += transcript
-            (log_dir / log_name).write_text(log_text)
-            refusal = _capacity_refusal(proc)
-            try:
-                report = json.loads(proc.stdout)
-            except ValueError:
-                report = None
-            interrupted = (
-                proc.returncode == 4
-                and isinstance(report, dict)
-                and _job_interrupted(point, report)
-            )
-            if leg is not None and leg.stopped:
-                break
-            if interrupted and not resume_used:
-                resume = resume_used = True
-                log_text += f"=== resume after [{INTERRUPTED_CODE}] ===\n"
-            elif refusal and resubmits < CAPACITY_RESUBMITS:
-                resume = False
-                resubmits += 1
-                log_text += (
-                    f"=== resubmit {resubmits} of {CAPACITY_RESUBMITS} after capacity "
-                    f"refusal [{refusal}] ===\n"
-                )
-            else:
-                break
-    except FileNotFoundError:
-        result = _failed(
-            point,
-            "error",
-            f"{klt!r} not found on PATH; batch backend needs klt (no local fallback)",
-        )
-    else:
-        if not isinstance(report, dict):
-            message = _no_json_message(proc)
-            if refusal:
-                message += f"; still refused after {_resubmit_count(resubmits)}"
-                if resubmits < CAPACITY_RESUBMITS:
-                    message += " (no more: the leg had stopped on a capacity refusal)"
-                if leg is not None:
-                    leg.refused[point.corner_id] = (refusal, resubmits)
-            result = _failed(point, "error", message, log=log_name)
-        else:
-            result = _parse_report(point, tb, report, log_name)
-            if interrupted:
-                result.status = "error"
-                if INTERRUPTED_CODE not in result.message:
-                    result.message = f"[{INTERRUPTED_CODE}] {result.message}"
-            limit_verdict = proc.returncode == LIMIT_FAILED_EXIT and report.get("status") == "fail"
-            if proc.returncode != 0 and result.status == "ok" and not limit_verdict:
-                result.status = "error"
-                result.message = f"klt sim exit {proc.returncode} despite a complete report"
-    result.dut_sha256 = dut.sha256
-    return result
 
 
 def corner_values(corner: dict) -> dict[str, float]:
@@ -995,7 +602,7 @@ def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, fl
     answer: ``(values, missing)``.
 
     The one measurement-coverage rule behind both ``klt sim`` corner
-    readers -- batch PVT (:func:`_parse_report`) and the item 5 envelope
+    readers -- batch PVT (:func:`swept_results`) and the item 5 envelope
     verifier (``klt_envelope.report_points``) -- so the two cannot disagree
     on which of the bench's measurements a corner left out (issue #782).
     ``values`` is :func:`corner_values`' decoding; ``missing`` lists the
@@ -1015,9 +622,9 @@ def diagnostic_summary(corner: dict) -> str:
     message is empty or absent. ``""`` when the entry carries none.
 
     The one diagnostic formatter for both corner readers (issue #782). How
-    the text is used stays with each: batch PVT reads it only for a point
+    the text is used stays with each: batch PVT reads it only for a corner
     that is not ``ok`` and falls back to the corner's status when it is
-    empty (:func:`_parse_report`); the envelope mapper keeps it on every
+    empty (:func:`swept_results`); the envelope mapper keeps it on every
     point, for ``klt_envelope.grid_problems`` to quote in a failing
     corner's problem.
     """
@@ -1043,11 +650,558 @@ def assemble(points: list[PvtPoint], results: list[PointResult]) -> list[PointRe
     return list(coverage.ordered)
 
 
-def run_grid(
+# ---- The swept leg (issue #910) ---------------------------------------------
+#
+# One ``klt sim`` request per analysis the grid runs, over one circuit body.
+# The request is ``build_mc_request``'s deterministic branch over the grid's
+# own axes with the envelope's swept (supply, rate) axis and temperature
+# binding on top, carrying the PDK, ``ngspice_init``, timeout and staging
+# option every batch request of this module takes. What a single receipt per
+# point would have made explicit, the report gives back: every corner echoes
+# the process, temperature, supply and rate it ran, and its artifacts path
+# names the job that ran it.
+
+
+@dataclass(frozen=True)
+class SweptAxes:
+    """The axes one swept request expands to a grid's points exactly, each in
+    the grid's first-seen order: its process corners, temperatures, and the
+    (supply, rate) pairs zipped as one ``corners.params`` axis -- ``rates_mbps``
+    is ``None`` for a grid with no rate axis."""
+
+    corners: tuple[Corner, ...]
+    temperatures_c: tuple[float, ...]
+    supplies: tuple[float, ...]
+    rates_mbps: tuple[float, ...] | None
+
+
+def swept_axes(points: list[PvtPoint]) -> SweptAxes:
+    """The :class:`SweptAxes` a swept request over ``points`` sweeps.
+
+    ``klt sim`` expands ``corners.process`` x ``temperature_c`` x ``params``,
+    so the grid has to be that product: the distinct corners, temperatures
+    and (supply, rate) pairs are taken in first-seen order -- the harness's
+    own grid order, supply outer and rate inner -- and the product they stand
+    for is checked against the points before anything is built. A grid that
+    is not a full product (a corner run at one supply only, a duplicated
+    point, rateless points beside rated ones) cannot be expressed as one
+    request and is refused here, by the ``--dry-run`` preview and the
+    submission alike. A subset that is itself a product (``--corners res_ff
+    res_ss``, a rate or temperature slice) passes unchanged.
+    """
+    corners = tuple(dict.fromkeys(p.corner for p in points))
+    temperatures = tuple(dict.fromkeys(p.temp_c for p in points))
+    pairs = tuple(dict.fromkeys((p.vdd, p.rate_mbps) for p in points))
+    rates = {rate for _, rate in pairs}
+    if None in rates and len(rates) > 1:
+        raise BatchError(
+            "a swept request sweeps one rate axis; the grid mixes rateless and "
+            "rated points"
+        )
+    supplies = tuple(vdd for vdd, _ in pairs)
+    rates_mbps = None if pairs[0][1] is None else tuple(rate for _, rate in pairs)
+    product = set(itertools.product(corners, temperatures, supplies, rates_mbps or (None,)))
+    have = {(p.corner, p.temp_c, p.vdd, p.rate_mbps) for p in points}
+    if product != have or len(have) != len(points):
+        raise BatchError(
+            "a swept request needs a full process x temperature x (supply, rate) "
+            f"grid; {len(points)} points do not form one ({len(product)} points in "
+            "the product of the grid's own axes)"
+        )
+    return SweptAxes(corners, temperatures, supplies, rates_mbps)
+
+
+def _analysis_groups(
+    points: list[PvtPoint], analyses: Mapping[float | None, tuple[str, str]]
+) -> list[tuple[tuple[str, str], list[PvtPoint]]]:
+    """``points`` grouped by the parsed analysis the preflight selected for
+    each, in the first-seen order of the analyses: one swept request runs
+    one analysis line, so a bench with per-rate windows (issue #405) takes
+    one request per distinct window -- rates that declare the same line
+    share a request."""
+    groups: dict[tuple[str, str], list[PvtPoint]] = {}
+    for point in points:
+        groups.setdefault(analyses[point.rate_mbps], []).append(point)
+    return list(groups.items())
+
+
+def _swept_stem(index: int, count: int) -> str:
+    """The file stem of the ``index``-th (1-based) of the leg's ``count``
+    swept requests: ``swept`` when the leg has one, ``swept-<index>`` otherwise."""
+    return SWEPT_STEM if count == 1 else f"{SWEPT_STEM}-{index}"
+
+
+def compose_swept_body(
+    tb: Testbench,
+    pdk: Pdk,
+    points: list[PvtPoint],
+    pdk_version: str | None = None,
+    options: PreparedOptions | None = None,
+    dut: PreparedDut | None = None,
+) -> str:
+    """The one circuit body a swept request sweeps ``points`` over.
+
+    :func:`compose_body` at a nominal point -- the grid's first corner and
+    temperature, its nominal supply when the grid has one and its first rate
+    -- under a header that says so: the ``.param`` block holds the defaults
+    every corner overrides with ``alterparam`` (``corners.params`` and
+    ``corners.temperature_param`` in the request), and everything after it
+    is composed by :func:`compose_body` from the same shared helpers the
+    local deck's composer uses, so the two backends cannot describe
+    different circuits. A bench with no ``dut`` composes here as it does
+    there: nothing to include, nothing to refuse. ``pdk_version`` is the
+    leg's one reading of ``pdk.version`` for the header's ``pdk=``
+    annotation, as ``compose_body`` takes it; ``None`` reads the current one
+    here, once, for the header and the body alike.
+    """
+    if pdk_version is None:
+        pdk_version = pdk.version
+    axes = swept_axes(points)
+    nominal_vdd = next(
+        (vdd for vdd in axes.supplies if vdd == round(tb.nominal_supply_v, 6)),
+        axes.supplies[0],
+    )
+    nominal = PvtPoint(
+        corner=axes.corners[0],
+        temp_c=axes.temperatures_c[0],
+        vdd=nominal_vdd,
+        rate_mbps=axes.rates_mbps[0] if axes.rates_mbps is not None else None,
+    )
+    header = [
+        f"* {tb.name} -- swept over {len(points)} corners -- GENERATED by sim/harness (batch), do not edit",
+        f"* temp={nominal.temp_c} C  vdd={nominal.vdd} V  rate={_rate_note(nominal)}  "
+        f"pdk={pdk.variant}@{pdk_version}: the defaults",
+        "* swept in the request JSON (corners.process / temperature_c / params) over this one",
+        "* body; the .param lines below are the defaults each corner overrides with alterparam.",
+    ]
+    return compose_body(tb, pdk, nominal, pdk_version, options=options, dut=dut, header=header)
+
+
+def build_swept_request(
+    tb: Testbench,
+    pdk: Pdk,
+    points: list[PvtPoint],
+    body_name: str,
+    *,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    stage_model_inputs: bool = False,
+    measurements: tuple[dict, ...] | None = None,
+    analysis: tuple[str, str] | None = None,
+    max_concurrent_jobs: int | None = None,
+) -> dict:
+    """The ``klt sim`` request document that sweeps ``points`` over the body
+    file ``body_name`` (resolved by ``klt sim`` beside the request).
+
+    :func:`build_mc_request`'s deterministic branch over :func:`swept_axes`,
+    with the PDK, ``ngspice_init``, per-unit timeout and staging option the
+    Monte Carlo and PEX requests carry, extended the way the envelope writer
+    extends it: the zipped (supply, rate) axis as ``corners.params`` and
+    ``temperature_param`` binding the body's ``temp_c`` to the sweep, so
+    every returned corner echoes all four of its conditions. A manifest that
+    already defines one of those three parameters is refused: the sweep
+    would override it on every corner and the body would say otherwise.
+
+    ``measurements`` and ``analysis`` are the grid preflight's preparation
+    for the grid this request's points come from; ``None`` derives them here
+    from the first point, as a standalone request does. ``batch`` carries
+    ``job_ceiling_check: "split"`` -- the fleet's whole-job ceiling against a
+    300 s per-unit timeout fits 11 units, so klt itself splits a wide grid
+    into balanced jobs of that size, each its own launch, and retries and
+    resumes lost shards -- and ``max_concurrent_jobs`` bounds how many of
+    those jobs are in flight at once when given.
+    """
+    from .klt_envelope import RATE_PARAM, SUPPLY_PARAM, TEMP_PARAM
+
+    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
+        if name in tb.params:
+            raise BatchError(
+                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
+            )
+    axes = swept_axes(points)
+    kind, args = _analysis(tb, points[0]) if analysis is None else analysis
+    request = build_mc_request(
+        pdk, axes.corners, body_name,
+        measurements=_measurements(tb, kind) if measurements is None else measurements,
+        temperatures_c=axes.temperatures_c,
+        analysis=(kind, args), ngspice_init=GF180_NGSPICE_INIT,
+        backend="batch", timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
+    )
+    params = {SUPPLY_PARAM: list(axes.supplies)}
+    if axes.rates_mbps is not None:
+        params[RATE_PARAM] = list(axes.rates_mbps)
+    request["corners"]["params"] = params
+    request["corners"]["temperature_param"] = TEMP_PARAM
+    request["batch"]["job_ceiling_check"] = "split"
+    if max_concurrent_jobs is not None:
+        request["batch"]["max_concurrent_jobs"] = max(1, max_concurrent_jobs)
+    return request
+
+
+def dry_run_swept_text(
+    tb: Testbench,
+    pdk: Pdk,
+    points: list[PvtPoint],
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    stage_model_inputs: bool = False,
+    max_concurrent_jobs: int | None = None,
+) -> str:
+    """Printable swept request(s) for the grid; submits nothing.
+
+    Runs the same grid preflight as :func:`run_swept` and groups the grid
+    the same way, so the preview refuses exactly the grids a submission
+    would refuse -- an inexpressible grid, one that is not a full product --
+    and prints, under a ``# request`` heading naming the units and the
+    analysis, the one document :func:`run_swept` writes. No body is composed
+    and nothing is written.
+    """
+    prepared = _preflight(tb, points)
+    groups = _analysis_groups(points, prepared.analyses)
+    chunks = []
+    for index, (analysis, group) in enumerate(groups, 1):
+        request = build_swept_request(
+            tb, pdk, group, f"{_swept_stem(index, len(groups))}.body.spice",
+            timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
+            measurements=prepared.measurements, analysis=analysis,
+            max_concurrent_jobs=max_concurrent_jobs,
+        )
+        chunks.append(
+            f"# request {_swept_stem(index, len(groups))}: {len(group)} unit(s), "
+            f"analysis {analysis[0]} {analysis[1]}\n" + json.dumps(request, indent=2)
+        )
+    return "\n".join(chunks) + "\n"
+
+
+def fleet_receipts(report: dict) -> list[dict]:
+    """The ``environment.remote`` receipt of each fleet job one ``klt sim``
+    report names: the ``fleet[]`` entries of a split run -- ``klt sim`` leaves
+    a ``null`` slot for a shard that never returned, skipped here -- or the
+    one flat receipt of an unsplit run. ``[]`` when the report names none."""
+    remote = (report.get("environment") or {}).get("remote") or {}
+    fleet = remote.get("fleet")
+    if isinstance(fleet, list):
+        return [entry for entry in fleet if isinstance(entry, dict)]
+    return [remote] if remote else []
+
+
+def job_ids_from_report(report: dict) -> list[str]:
+    """Every fleet job id one ``klt sim`` report names: the ``job_ids``
+    roll-up a split run's receipt carries beside ``fleet[]``, else the one
+    ``job_id`` of an unsplit run (:func:`job_id_from_report`); ``[]`` when it
+    names none."""
+    remote = (report.get("environment") or {}).get("remote") or {}
+    rollup = remote.get("job_ids")
+    if isinstance(rollup, list):
+        return [str(job_id) for job_id in rollup if job_id]
+    job_id = job_id_from_report(report)
+    return [job_id] if job_id else []
+
+
+def _job_of_corner(entry: dict, job_ids: Iterable[str]) -> str:
+    """The fleet job that ran one report corner, read from where ``klt sim``
+    kept its artifacts: a split run writes each job's units under
+    ``<outdir>/<job_id>/``, so the corner's ``artifacts.log`` or ``deck``
+    path names its job among the receipt's ``job_ids``. ``""`` when neither
+    path names one of them (an unsplit run keeps the flat layout; the
+    caller then uses the receipt's one job id or its roll-up)."""
+    known = set(job_ids)
+    artifacts = entry.get("artifacts")
+    for key in ("log", "deck"):
+        path = artifacts.get(key) if isinstance(artifacts, dict) else None
+        if isinstance(path, str):
+            segment = next((part for part in re.split(r"[\\/]", path) if part in known), "")
+            if segment:
+                return segment
+    return ""
+
+
+def _unrun_corners(report: dict) -> list[dict]:
+    """The report corners that never ran on the fleet: one carrying any
+    :data:`UNRUN_CODES` diagnostic."""
+    return [
+        corner
+        for corner in report.get("corners") or []
+        if isinstance(corner, dict)
+        and any(
+            isinstance(d, dict) and d.get("code") in UNRUN_CODES
+            for d in corner.get("diagnostics") or []
+        )
+    ]
+
+
+def _resumable(report: dict) -> bool:
+    """Whether klt says it kept state to resume the run from:
+    ``environment.remote.resumable`` is exactly ``True`` (an older client
+    that writes no such field is not taken as resumable)."""
+    remote = (report.get("environment") or {}).get("remote") or {}
+    return remote.get("resumable") is True
+
+
+def _unrun_summary(unrun: list[dict]) -> str:
+    """``code: n corner(s) (a, b, c, ...)`` per diagnostic code, a corner
+    counted under each of its unrun codes and named by its harness corner
+    id where its echo gives one (klt's own id otherwise), at most three
+    per code."""
+    by_code: dict[str, list[str]] = {}
+    for corner in unrun:
+        codes = {
+            d.get("code") for d in corner.get("diagnostics") or [] if isinstance(d, dict)
+        } & UNRUN_CODES
+        try:
+            name = _swept_point(corner).corner_id
+        except BatchError:
+            name = str(corner.get("corner_id"))
+        for code in sorted(codes):
+            by_code.setdefault(code, []).append(name)
+    parts = []
+    for code, ids in by_code.items():
+        named = ", ".join(ids[:3]) + (", ..." if len(ids) > 3 else "")
+        parts.append(f"{code}: {len(ids)} corner(s) ({named})")
+    return "; ".join(parts)
+
+
+def _submit_swept(
+    request_path: Path, out_dir: Path, klt: str
+) -> tuple[dict | None, list[tuple[str, subprocess.CompletedProcess]], str, int]:
+    """Submit one swept request; return ``(report, attempts, refusal, resubmits)``.
+
+    ``attempts`` is every ``klt sim`` run in order as ``(separator,
+    process)``, the separator naming why that run was made ("" for the
+    first) -- what the per-corner logs are written from. The fleet's own
+    capacity wait runs inside each submit. A whole request that ``klt sim``
+    exits ``1`` on with a capacity code (:func:`_capacity_refusal`) is
+    submitted again, up to :data:`CAPACITY_RESUBMITS` times; ``refusal`` is
+    the last code and ``resubmits`` how many were made. A report that came
+    back with corners that never ran (:func:`_unrun_corners`) gets one
+    ``--resume`` when klt kept state to resume from -- its own capacity
+    retry passes have run by then -- the one receipt-aware resume of issue
+    #942; the resume stays set on any later resubmit, so the shards already
+    finished are harvested, not rerun. ``report`` is the last run's,
+    complete or not, or ``None`` when it printed none; what either means for
+    the leg is :func:`run_swept`'s to decide.
+    """
+    resubmits = 0
+    resume = False
+    separator = ""
+    attempts: list[tuple[str, subprocess.CompletedProcess]] = []
+    while True:
+        proc, _transcript = _exec_klt(request_path, out_dir, klt=klt, resume=resume)
+        attempts.append((separator, proc))
+        separator = ""
+        try:
+            report = json.loads(proc.stdout)
+        except ValueError:
+            report = None
+        refusal = _capacity_refusal(proc)
+        if isinstance(report, dict):
+            unrun = _unrun_corners(report)
+            if not unrun or resume or not _resumable(report):
+                break
+            resume = True
+            separator = f"=== resume after {len(unrun)} corner(s) that never ran ===\n"
+        elif refusal and resubmits < CAPACITY_RESUBMITS:
+            resubmits += 1
+            separator = (
+                f"=== resubmit {resubmits} of {CAPACITY_RESUBMITS} after capacity "
+                f"refusal [{refusal}] ===\n"
+            )
+        else:
+            break
+    return (report if isinstance(report, dict) else None), attempts, refusal, resubmits
+
+
+def _swept_point(entry: dict) -> PvtPoint:
+    """The :class:`PvtPoint` one report corner says it ran, read from the
+    identity ``klt sim`` echoes on every corner of a swept request: the
+    ``process`` name, ``temperature_c``, and ``params``' supply and (when
+    the grid has a rate axis) rate. Refuses a corner whose echo cannot name
+    a point -- an unknown process, or a missing or non-numeric temperature or
+    supply -- as the :class:`BatchError` the leg stops on: a measurement no
+    receipt ties to a condition is never recorded under any point."""
+    from .klt_envelope import RATE_PARAM, SUPPLY_PARAM
+
+    name = str(entry.get("process") or "")
+    params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
+
+    def number(value) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    if name not in CORNERS:
+        raise BatchError(
+            f"report corner {entry.get('corner_id')!r}: unknown process corner {name!r}"
+        )
+    unnamed = [
+        label
+        for label, value in (
+            ("temperature_c", entry.get("temperature_c")),
+            (SUPPLY_PARAM, params.get(SUPPLY_PARAM)),
+        )
+        if not number(value)
+    ]
+    rate = params.get(RATE_PARAM)
+    if rate is not None and not number(rate):
+        unnamed.append(RATE_PARAM)
+    if unnamed:
+        raise BatchError(
+            f"report corner {entry.get('corner_id')!r} names no {', '.join(unnamed)}"
+        )
+    return PvtPoint(
+        corner=CORNERS[name],
+        temp_c=float(entry["temperature_c"]),
+        vdd=float(params[SUPPLY_PARAM]),
+        rate_mbps=None if rate is None else float(rate),
+    )
+
+
+def _agreed(values: Iterable[bool | None]) -> bool | None:
+    """The one state every known value in ``values`` agrees on, else ``None``."""
+    known = {value for value in values if value is not None}
+    return known.pop() if len(known) == 1 else None
+
+
+def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
+    """``report``'s corner entries as harness results, in report order.
+
+    The record path's rules over a multi-corner report. Each corner's point
+    is the one its echo names (:func:`_swept_point`); its measurements and
+    the ones it left out come from the shared corner readers
+    (:func:`corner_coverage`). A corner ``klt sim`` completed is ``ok`` when
+    it answered every measurement -- a ``fail`` verdict included, since the
+    record grades the harness's own checks over its values into a ``fail``
+    record (issue #406) -- and ``failed`` when it did not; an ``error`` or
+    ``inconclusive`` corner is ``error``. Only a corner's own status counts,
+    never the report's aggregate, which one failed or errored corner
+    anywhere sets.
+
+    The job id is the shard job that ran the corner -- read from the
+    corner's artifacts path (:func:`_job_of_corner`), which every completed
+    split run carries -- and otherwise the receipt's job id(s) for every
+    corner: a corner nothing attributes takes every job the receipt names,
+    joined, rather than none. A receipt that names no job at all makes
+    every corner an error. The engine version is the report's; the staging
+    state is the one its own job's receipt reported, else the state every
+    job agreed on, else unknown -- never a guess.
+    """
+    job_ids = job_ids_from_report(report)
+    staging_by_job: dict[str, bool | None] = {}
+    for receipt in fleet_receipts(report):
+        job_id = receipt.get("job_id")
+        if isinstance(job_id, str) and job_id:
+            staging_by_job[job_id] = models_staged_from_report(
+                {"environment": {"remote": receipt}}
+            )
+    agreed = _agreed(staging_by_job.values())
+    engine = engine_version_from_report(report)
+    results = []
+    for entry in report.get("corners") or []:
+        point = _swept_point(entry)
+        values, missing = corner_coverage(entry, tb.measure)
+        status = "ok" if entry.get("status") in ("pass", "fail") else "error"
+        if missing and status == "ok":
+            status = "failed"
+        message = ""
+        if status != "ok":
+            message = diagnostic_summary(entry) or f"klt sim corner status {entry.get('status')!r}"
+        if not job_ids:
+            status, values, missing = "error", {}, []
+            message = (message + "; " if message else "") + "report names no batch job_id"
+        own = _job_of_corner(entry, job_ids)
+        results.append(
+            PointResult(
+                point=point,
+                status=status,
+                measurements=values,
+                missing=missing,
+                seconds=float(entry.get("runtime_s") or 0.0),
+                log=f"{point.corner_id}.log",
+                message=message,
+                backend="batch",
+                job_id=own or ", ".join(job_ids),
+                engine_version=engine,
+                models_staged=staging_by_job[own] if own in staging_by_job else agreed,
+            )
+        )
+    return results
+
+
+def _command_line(proc: subprocess.CompletedProcess) -> str:
+    """The ``klt sim`` command line a completed process ran, as
+    ``subprocess.run`` was given it (``proc.args``); ``""`` when the process
+    object names none."""
+    args = proc.args
+    return " ".join(str(arg) for arg in args) if isinstance(args, (list, tuple)) else str(args or "")
+
+
+def _write_swept_logs(
+    results: list[PointResult],
+    attempts: list[tuple[str, subprocess.CompletedProcess]],
+    report: dict,
+    log_dir: Path,
+) -> None:
+    """One log per corner under ``log_dir``, from the leg's ``attempts``.
+
+    Each log is every submit's command line, exit status and stderr -- klt's
+    own progress, job ids and capacity waits, with the separator saying why
+    the request was submitted again -- and then, from the final report, the
+    corner's own entry and the receipt's job ids. The request's full stdout
+    report holds every corner; it stays in ``report.json`` under the output
+    directory rather than being copied into each corner's log. The entry is
+    found by the identity it echoes, which is how :func:`swept_results`
+    matched it to its point.
+    """
+    entries = {_swept_point(entry).corner_id: entry for entry in report.get("corners") or []}
+    remote = (report.get("environment") or {}).get("remote") or {}
+    fleet = {
+        key: remote[key]
+        for key in ("job_ids", "job_id", "unrun_units", "unlaunched_shards", "resumable", "shard_map")
+        if key in remote
+    }
+    head = ""
+    for separator, proc in attempts:
+        head += (
+            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
+            f"--- stderr ---\n{proc.stderr}\n"
+        )
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for result in results:
+        entry = entries.get(result.point.corner_id)
+        body = json.dumps(entry, indent=2) if entry is not None else "(no report corner for this point)"
+        (log_dir / result.log).write_text(
+            f"{head}--- report corner ---\n{body}\n--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
+        )
+
+
+def swept_request_count(tb: Testbench, points: list[PvtPoint]) -> int:
+    """How many swept requests :func:`run_swept` submits for ``points``: one
+    per distinct analysis the grid preflight selects (issue #405), so the
+    ``--dry-run`` summary can say so without composing a request. Refuses
+    the grids the preflight refuses."""
+    return len(_analysis_groups(points, _preflight(tb, points).analyses))
+
+
+def _write_no_report_log(
+    attempts: list[tuple[str, subprocess.CompletedProcess]], log_dir: Path, stem: str
+) -> None:
+    """Keep every submit's transcript of a request that printed no report
+    under ``log_dir`` as ``<stem>.no-report.log``: nothing is recorded from
+    such a leg, so no corner log is written, and this is where what klt
+    said stays. A stage directory of a recorded leg never holds it -- the
+    evidence store takes ``*.log`` by corner id."""
+    text = ""
+    for separator, proc in attempts:
+        text += (
+            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
+            f"--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
+        )
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / f"{stem}.no-report.log").write_text(text)
+
+
+def run_swept(
     tb: Testbench,
     pdk: Pdk,
     points: list[PvtPoint],
     workdir: Path,
+    *,
     jobs: int = MAX_IN_FLIGHT,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     on_result=None,
@@ -1055,69 +1209,93 @@ def run_grid(
     klt: str | None = None,
     stage_model_inputs: bool = False,
 ) -> list[PointResult]:
-    """Submit every point; results come back in grid order.
+    """Submit the grid as swept request(s); results come back in grid order.
 
-    The preflight's one measurements rendering and its parsed analysis for
-    each rate go to every point's request, so both are derived once per
-    grid (issues #610, #665). The body writers share the grid's prepared
-    options, PDK version and DUT comment and include -- the DUT is read and
-    hashed once here, before any point's worker starts (issue #710).
+    The batch backend's one record leg (issue #910), beside the local
+    backend's ``runner.run_grid``. The preflight prepares the one
+    measurements rendering once; the grid's options, DUT preparation and PDK
+    version are read once, before any body is composed (issues #675, #710);
+    and the points are grouped by their analysis (:func:`_analysis_groups`):
+    each group's body is composed once and its request submitted once
+    (:func:`_submit_swept`), ``jobs`` bounding the shard jobs klt keeps in
+    flight. Every returned corner becomes a result under the record path's
+    rules (:func:`swept_results`) and gets its log written; then
+    :func:`assemble` holds the whole grid to exactly once and ``on_result``
+    fires per point, in grid order, once the leg is complete.
 
-    A point still refused for fleet capacity after its resubmits stops the
-    leg (issue #899): no point is submitted after it, a point in flight is
-    not resubmitted again, and once those submits return this raises
-    :class:`CapacityRefused`, naming each refused point's code and how many
-    points were and were not measured. No result list comes back, so no
-    record can be built from a leg whose points never ran. ``on_result``
-    fires only for the points that were submitted.
+    Nothing is recorded from a leg that did not measure every point: a
+    request still refused for capacity raises :class:`CapacityRefused`, one
+    that printed no report for any other reason raises :class:`BatchError`
+    with klt's diagnosis, and one whose final report still holds corners
+    that never ran raises :class:`LegIncomplete` -- each before any result
+    leaves this function, and each after the leg's logs are written, so the
+    transcripts of what the fleet said stay in ``log_dir``.
     """
+    if not points:
+        return []
+    klt = klt or KLT
+    log_dir = workdir if log_dir is None else log_dir
+    workdir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
     prepared = _preflight(tb, points)
-    options = _prepare_options(tb) if points else None
-    dut = _prepare_dut(tb) if points else None
-    pdk_version = pdk.version if points else None
-    jobs = max(1, min(jobs, MAX_IN_FLIGHT))
-    leg = LegCapacity()
-    unsubmitted: set[str] = set()
-
-    def run_one(point: PvtPoint) -> PointResult:
-        if leg.stopped:
-            unsubmitted.add(point.corner_id)
-            return _failed(
-                point, "error", "not submitted: the leg had stopped on a capacity refusal"
-            )
-        return run_point(
-            tb, pdk, point, workdir, timeout_s, log_dir, klt,
+    options = _prepare_options(tb)
+    dut = _prepare_dut(tb)
+    pdk_version = pdk.version
+    groups = _analysis_groups(points, prepared.analyses)
+    results: list[PointResult] = []
+    for index, (analysis, group) in enumerate(groups, 1):
+        stem = _swept_stem(index, len(groups))
+        (workdir / f"{stem}.body.spice").write_text(
+            compose_swept_body(tb, pdk, group, pdk_version, options=options, dut=dut)
+        )
+        request = build_swept_request(
+            tb, pdk, group, f"{stem}.body.spice", timeout_s=timeout_s,
             stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
-            analysis=prepared.analyses[point.rate_mbps], pdk_version=pdk_version, options=options,
-            dut=dut, leg=leg,
+            analysis=analysis, max_concurrent_jobs=jobs,
         )
-
-    def report_submitted(result: PointResult) -> None:
-        if result.point.corner_id not in unsubmitted:
+        request_path = workdir / f"{stem}.request.json"
+        request_path.write_text(json.dumps(request, indent=2) + "\n")
+        out_dir = workdir / f"{stem}.out"
+        try:
+            report, attempts, refusal, resubmits = _submit_swept(request_path, out_dir, klt)
+        except FileNotFoundError as exc:
+            raise BatchError(
+                f"{klt!r} not found on PATH; batch backend needs klt (no local fallback)"
+            ) from exc
+        group_results: list[PointResult] = []
+        if report is not None:
+            group_results = swept_results(report, tb)
+            _write_swept_logs(group_results, attempts, report, log_dir)
+            results += group_results
+            unrun = _unrun_corners(report)
+            if not unrun:
+                continue
+            resumed = any(separator.startswith("=== resume") for separator, _ in attempts)
+            raise LegIncomplete(
+                f"batch leg incomplete: {len(unrun)} of this request's {len(group)} unit(s) "
+                f"never ran on the fleet ({_unrun_summary(unrun)}), so nothing may be "
+                f"recorded from the leg. klt sim "
+                f"{'resumed the request once and kept' if resumed else 'kept'} its shard map "
+                f"under {out_dir}; submit the leg again when the fleet has capacity"
+            )
+        if refusal:
+            _write_no_report_log(attempts, log_dir, stem)
+            raise CapacityRefused(
+                f"batch leg stopped on a fleet capacity refusal: the swept request "
+                f"was still refused after {_resubmit_count(resubmits)} [{refusal}] "
+                f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
+                f"for capacity). 0 of {len(points)} points measured, {len(points)} not measured "
+                f"(1 request refused for capacity)"
+            )
+        _write_no_report_log(attempts, log_dir, stem)
+        raise BatchError(_no_json_message(attempts[-1][1]))
+    ordered = assemble(points, results)
+    for result in ordered:
+        result.dut_sha256 = dut.sha256
+    if on_result is not None:
+        for result in ordered:
             on_result(result)
-
-    results = _run_grid_points(
-        points,
-        run_one,
-        jobs=jobs,
-        on_result=None if on_result is None else report_submitted,
-    )
-    if leg.stopped:
-        measured = sum(r.status == "ok" for r in results)
-        unmeasured = len(points) - measured
-        refused = "; ".join(
-            f"{corner_id} [{code}] after {_resubmit_count(count)}"
-            for corner_id, (code, count) in leg.refused.items()
-        )
-        raise CapacityRefused(
-            f"batch leg stopped on a fleet capacity refusal: {refused} "
-            f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
-            f"for capacity). {measured} of {len(points)} points measured, "
-            f"{unmeasured} not measured ({len(leg.refused)} refused for capacity, "
-            f"{unmeasured - len(leg.refused) - len(unsubmitted)} failed otherwise, "
-            f"{len(unsubmitted)} never submitted)"
-        )
-    return assemble(points, results)
+    return ordered
 
 
 def engine_from_versions(versions) -> str:

@@ -3,8 +3,10 @@
 
 Same library, mapping corner, ABC recipe (Yosys's default) and I/O boundary
 assumption as ``flow/synth_tmds_encoder.py``, which this module imports the
-library, corner and boundary from. The only difference in the recipe is ABC's
-``-D`` target: the 480p ``clk_half`` period
+library, corner, boundary and the Yosys script renderer
+(``build_yosys_script``) from: both drivers render the one mapping recipe,
+and the only differences are the RTL source, top module and netlist this
+driver passes it, and ABC's ``-D`` target -- the 480p ``clk_half`` period
 (135 MHz) less the same measured sequential overhead. DR-0014 rules out
 synthesizing this module at 720p60, so there is no 720p60 netlist.
 
@@ -63,30 +65,6 @@ def sequential_counts(counts: dict[str, int]) -> tuple[dict[str, int], dict[str,
     )
 
 
-def build_yosys_script(timing_liberty: Path, nominal_liberty: Path, constr: Path) -> str:
-    return f"""\
-read_verilog {RTL_SOURCE}
-hierarchy -check -top {TOP}
-proc
-opt
-fsm
-opt
-memory
-opt
-techmap
-opt
-dfflibmap -liberty {timing_liberty}
-abc -liberty {timing_liberty} -constr {constr} -D {ABC_TARGET_PS}
-opt_clean -purge
-clean
-setundef -zero
-stat -liberty {nominal_liberty}
-select -assert-none t:$_*
-check -noinit
-write_verilog -noattr {NETLIST_PATH}
-"""
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-record", action="store_true", help="write the netlist and reports, no record")
@@ -111,7 +89,17 @@ def main() -> int:
         directory.mkdir(parents=True, exist_ok=True)
     paths = {ext: REPORTS_DIR / f"{rid}.synth.{ext}" for ext in ("ys", "constr", "log")}
     paths["constr"].write_text(enc.build_constr_file())
-    paths["ys"].write_text(build_yosys_script(timing, nominal, paths["constr"]))
+    paths["ys"].write_text(
+        enc.build_yosys_script(
+            rtl_source=RTL_SOURCE,
+            top=TOP,
+            abc_target_ps=ABC_TARGET_PS,
+            netlist_path=NETLIST_PATH,
+            timing_liberty=timing,
+            nominal_liberty=nominal,
+            constr_path=paths["constr"],
+        )
+    )
 
     result = subprocess.run(
         ["yosys", "-s", str(paths["ys"])], cwd=REPO_ROOT, capture_output=True, text=True, check=False

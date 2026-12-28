@@ -356,13 +356,13 @@ late for model binding — so a local run needs no `~/.spiceinit` on the host
 ## Batch backend (`--backend batch`)
 
 Dispatch workers must not hand-launch `ngspice -b` grids, so the harness can
-also run each PVT point through `klt sim --backend batch` (the Spot batch
+also run a PVT grid through `klt sim --backend batch` (the Spot batch
 fleet). Implemented in `sim/harness/batch.py`; the default remains
 `--backend local` and is unchanged.
 
 ```
-python3 sim/run_corners.py esd-clamp-cv --backend batch --dry-run   # print requests, submit nothing
-python3 sim/run_corners.py esd-clamp-cv --backend batch             # submit one job per PVT point
+python3 sim/run_corners.py esd-clamp-cv --backend batch --dry-run   # print the request, submit nothing
+python3 sim/run_corners.py esd-clamp-cv --backend batch             # submit it: one klt sim request, split by klt
 python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models  # ... with this client's model closure
 ```
 
@@ -374,74 +374,110 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
     --corners tt --temps 27 --supply 3.30 --supply-tol 0 --no-write
 ```
 
-- **One `klt sim` request per `PvtPoint`**, built from the same pieces
-  `compose_deck` uses: the `.param` block, the PDK design include, the DUT and
-  testbench includes and `tb.measure` go into a generated circuit body; the
-  PDK model library, the corner's `.lib` sections, the temperature, the
-  analysis and the measurements go into the request. `--dry-run` prints every
-  request and submits nothing (it needs no ngspice).
+- **One `klt sim` request per analysis the grid runs** (issue #910). The grid
+  goes to the fleet as one swept request: one `klt sim` request whose
+  `corners` block sweeps process × temperature × (supply, rate) over one
+  circuit body, the shape the signoff envelopes and the PEX generator
+  already use. A bench with per-rate windows (`analyses_by_rate`) takes one
+  request per distinct window; rates that declare the same line share one.
+  Each request is built by `batch.build_swept_request` from the
+  `build_mc_request` layout the Monte Carlo and PEX requests share, carrying
+  the PDK, `options.ngspice_init`, the per-unit timeout and the
+  `--stage-models` option, with the grid's (supply, rate) pairs as one
+  `corners.params` axis and `temperature_param` binding the body's `temp_c`.
+  `batch.compose_swept_body` composes its one circuit body through
+  `compose_body` at a nominal point, from the same pieces `compose_deck`
+  uses: the `.param` block (the defaults each corner overrides with
+  `alterparam`), the PDK design include, the DUT and testbench includes and
+  `tb.measure` go into the body; the PDK model library, the process sections,
+  the temperatures, the analysis and the measurements go into the request.
+  `--dut` and `--solver-method` ride in the body, and a bench with no `dut`
+  composes as before. `--dry-run` prints the request(s), exactly as the
+  submission writes them, and submits nothing (it needs no ngspice). Every
+  CLI subset override reaches it unchanged: the grid has to be a full
+  process × temperature × (supply, rate) product, which every `--corners`,
+  `--temps`, `--supply`, `--supply-tol` and `--rates` subset is, and the
+  preview and the submission refuse one that is not.
+
+  A 90-point leg is a handful of fleet jobs instead of 90 launches:
+  `batch.job_ceiling_check: split` has klt itself split a wide grid into
+  balanced jobs that fit the fleet's whole-job ceiling (90 points at the
+  300 s timeout: 9 jobs of 10), `-j` (default 2) bounds how many are in
+  flight, and klt's own capacity retry passes and `--resume` cover a refused
+  or lost shard. Progress rows print once the leg's last request returns,
+  not as points do.
+
+  This replaced the earlier one-request-per-point form, which launched one
+  16-vCPU Spot instance per point, once an extracted-DUT leg had recorded
+  through the swept path with zero delta against the per-point leg beside
+  it: `tmds-final-mux-eye` records `20261227-222348-5b5d448` and
+  `20261227-204527-adb0605` (`measurements/characterization.md` §1).
 - Every submit passes `--wait-for-capacity 600` (and sets
-  `batch.capacity_wait_s`); at most two submits are in flight.
-- Each per-point request supplies `options.ngspice_init`, as the PEX
+  `batch.capacity_wait_s`).
+- Each request supplies `options.ngspice_init`, as the PEX
   requests do. `set wnflag=1` selects gf180mcu MOS model bins by width per
   finger. For the `w=222u nf=111` clamp, ngspice looks up the bin at 2 µm.
   `set num_threads=1` runs the solver single-threaded. These settings apply
   with either staged or image models.
 - **A capacity refusal is resubmitted, then stops the leg.** A submit that
   `klt sim` ends with `error.code` `batch_no_capacity` or
-  `batch_concurrency_cap` launched nothing, so the point is submitted again:
-  up to 3 resubmits (`batch.CAPACITY_RESUBMITS`), each a fresh `klt sim` run
-  with its own 600 s capacity wait and its own job id. A resubmit that runs
-  makes the point `ok` like any other. Its log keeps every submit's
-  transcript, with a `=== resubmit N of 3 after capacity refusal [code] ===`
-  line before each resubmit, so the refused launches are stored with the
-  record. Worst case, a point the fleet keeps refusing adds 30 minutes
-  (3 × 600 s) to the 600 s its first submit waited. A point still refused
-  after that stops the leg: no further point is submitted, a point in flight
-  is not resubmitted again, and `run_corners.py` exits 2 with a message
+  `batch_concurrency_cap` launched nothing, so the request is submitted
+  again: up to 3 resubmits (`batch.CAPACITY_RESUBMITS`), each a fresh
+  `klt sim` run with its own 600 s capacity wait and its own job ids. A
+  resubmit that runs records normally. Each corner's log keeps every
+  submit's transcript, with a `=== resubmit N of 3 after capacity refusal
+  [code] ===` line before each resubmit, so the refused launches are stored
+  with the record. Worst case, a request the fleet keeps refusing adds 30
+  minutes (3 × 600 s) to the 600 s its first submit waited. A request still
+  refused after that stops the leg: `run_corners.py` exits 2 with a message
   naming the refusal code and how many points were and were not measured. It
   writes no record, netlist snapshot or artifact manifest, and the
   transcripts stay in the scratch directory the message names. Run the leg
-  again when the fleet has capacity; a stopped leg does not resume from the
-  points it measured.
-- **A reclaimed Spot job gets one resume attempt.** If the fleet's relaunch
-  grace expires and the point reports `batch_job_interrupted`, the harness
-  runs `klt sim --resume` with the same request and output directory. This
-  lets klt consult the receipt to collect a result or launch a replacement.
-  The harness resumes once because a later fleet relaunch of the old job
-  could incur a second charge. The log keeps both attempts. The record uses
-  the answering job's ID and measurements. A second interruption leaves one
-  error naming `batch_job_interrupted`, and the leg finishes its other points.
-  A poll timeout can mean the job is still running and gets no resume. Neither
-  does an interruption report whose corner names another process or
-  temperature, or leaves either out: the point ends on that submit as the
-  `identity mismatch` or `identity unverified` error described under
-  **Receipt identity** below, with that job's ID and log. The receipt lookup
-  is the single-job `--resume` contract klt documents in `docs/cli/sim.md`
-  as of `0.10.11.dev396+gade847473ac6`, the client that produced the #942
-  evidence. The harness does not check the client's version, so confirm that
-  contract on an older klt before relying on this rule.
-- **No local fallback.** Any other submit failure, an unparseable report, a
-  missing or duplicate corner, or a missing measurement makes that point
-  `error`/`failed` on its first submit, so the record's status is `error`
-  and never `pass`. A grid that is not accounted for exactly once is refused
-  (`batch.assemble`).
-- **Receipt identity.** A point takes its receipt's measurements only when
-  the report corner's `process` and `temperature_c` name the corner and
-  temperature the point requested. A corner that names another is an
-  `identity mismatch` error quoting both; one that leaves either field out
-  is an `identity unverified` error, so a point no receipt confirms is never
-  counted as covered. Either way the requested point stays in the record
-  with its job id and log and none of the returned measurements. Supply and
-  rate travel in the circuit body, which `klt sim` does not echo, so a
-  per-point receipt cannot confirm them; they are checked only when a
-  receipt echoes them as `params`.
+  again when the fleet has capacity; a stopped leg does not resume.
+- **A lost or reclaimed shard gets one resume attempt** (issue #942). After
+  klt's own capacity retry passes, a report whose corners never ran
+  (`lost_shard`, `batch_job_interrupted`, ...) gets one `klt sim --resume` on
+  the same request and output directory, when klt kept state to resume from
+  (`environment.remote.resumable`): klt collects the shards that finished
+  and submits only the rest. klt kept no such state, the leg is not
+  resubmitted. The harness resumes once because a later fleet relaunch of
+  the old job could incur a second charge. Corners still unrun after that
+  resume stop the leg with `batch.LegIncomplete`: `run_corners.py` exits 2,
+  writes no record, and klt's shard map stays in the scratch directory the
+  message names; submit the leg again when the fleet has capacity. The
+  receipt lookup is the `--resume` contract klt documents in
+  `docs/cli/sim.md` as of `0.10.11.dev396+gade847473ac6`, the client that
+  produced the #942 evidence. The harness does not check the client's
+  version, so confirm that contract on an older klt before relying on this
+  rule.
+- **No local fallback.** Any other submit failure or an unparseable report
+  ends the leg with klt's diagnosis (`batch.BatchError`, exit 2, nothing
+  recorded). An errored corner, or one that answers fewer measurements than
+  the bench declares, is an `error`/`failed` point, so the record's status
+  is `error` and never `pass`. A report that does not map onto the grid
+  exactly once is refused (`batch.assemble`).
+- **Receipt identity.** A corner is recorded under the point its receipt
+  names: every corner of a swept report echoes its `process`,
+  `temperature_c` and `params` (`vdd_val`, `rate_val`), so all four of a
+  point's conditions are confirmed -- the per-point form, whose supply and
+  rate travelled in the circuit body where `klt sim` could not echo them,
+  could confirm only process and temperature. A corner whose echo names no
+  known point (an unknown process, a missing or non-numeric condition) is
+  refused outright, and a report that names the grid back anything but
+  exactly once is refused by `batch.assemble`: nothing is recorded under a
+  guess.
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
-  reported (not this host's). Otherwise the record format is unchanged, so
-  `check_records.py` and `check_record_citations.py` apply as before.
+  reported (not this host's). A corner's `batch job` is the shard job that
+  ran it, read from the corner's artifacts path in the report (klt keeps each
+  job's units under `<outdir>/<job id>/`); a corner nothing attributes lists
+  every job the receipt names. One log per corner holds the submit
+  transcripts, that corner's report entry and the fleet's job ids; the whole
+  report stays in `report.json` under the scratch output directory.
+  Otherwise the record format is unchanged, so `check_records.py` and
+  `check_record_citations.py` apply as before.
 - **`--stage-models`** sets `options.stage_model_inputs: true` on every
-  per-point request, so the submitter's `models.lib` and its full
+  request, so the submitter's `models.lib` and its full
   `.include`/`.lib` closure ship with the job and the fleet executes this
   client's own models. By default the worker uses the fleet image's PDK. A
   batch record notes what the *worker* reported (`environment.models_staged`,

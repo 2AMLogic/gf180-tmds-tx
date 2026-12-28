@@ -7,8 +7,9 @@ recipe. These tests run each driver up to the point where it would launch its
 tool, and compare the script it wrote with the expected one, ignoring the
 checkout and PDK path prefixes.
 
-A deliberate recipe change must regenerate the netlist and, for synthesis,
-point `SYNTH_RECORD` at the new run's record.
+A deliberate recipe change must regenerate both netlists and point
+`SYNTH_RECORD` and `SERIALIZER_RECORD` at the new runs' records: both
+synthesis drivers render the one recipe, `synth_tmds_encoder.build_yosys_script`.
 
 Stdlib only; runs with no PDK, Yosys or OpenROAD. The PDK is a tree of empty
 files and everything is written under a temporary directory.

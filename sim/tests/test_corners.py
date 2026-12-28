@@ -17,16 +17,15 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
-    DEFAULT_TRAN_LINE,
+    dc_testbench,
     fake_pdk,
-    load_testbench,
     make_point,
+    transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
-from harness import testbench as tb_mod  # noqa: E402
 
 
 class CornerIdRateAxisTests(unittest.TestCase):
@@ -185,30 +184,8 @@ class CornerIdRateAxisTests(unittest.TestCase):
 
 
 class ManifestGridResolverTests(unittest.TestCase):
-    def _transient_tb(self) -> tb_mod.Testbench:
-        return load_testbench(
-            self,
-            {
-                "netlist": "frag.spice",
-                "analyses": [DEFAULT_TRAN_LINE],
-                "measure": {"vout": "v(out)"},
-                "rates_mbps": [742.5, 270.0],
-                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
-            },
-        )
-
-    def _dc_tb(self) -> tb_mod.Testbench:
-        return load_testbench(
-            self,
-            {
-                "netlist": "frag.spice",
-                "analyses": ["op"],
-                "measure": {"vout": "v(out)"},
-            },
-        )
-
     def test_resolve_grid_uses_manifest_defaults_with_rate_axis(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         grid = corners_mod.resolve_grid(tb)
         self.assertEqual([c.name for c in grid.corners], ["tt", "ff", "ss", "fs", "sf"])
         self.assertEqual(grid.temperatures_c, (-40.0, 27.0, 125.0))
@@ -222,7 +199,7 @@ class ManifestGridResolverTests(unittest.TestCase):
         self.assertEqual(grid.points[-1].corner_id, "sf_125c_3.63v_270mbps")
 
     def test_resolve_grid_omits_rate_axis_for_dc_bench(self):
-        tb = self._dc_tb()
+        tb = dc_testbench(self)
         grid = corners_mod.resolve_grid(tb)
         self.assertIsNone(grid.rates_mbps)
         self.assertEqual(len(grid.points), 45)
@@ -231,7 +208,7 @@ class ManifestGridResolverTests(unittest.TestCase):
         self.assertEqual(grid.points[-1].corner_id, "sf_125c_3.63v")
 
     def test_resolve_grid_corner_precedence(self):
-        tb = self._dc_tb()
+        tb = dc_testbench(self)
         from_corners = corners_mod.resolve_grid(
             tb, corners=["ff", "tt"], corner_set="full"
         )
@@ -250,7 +227,7 @@ class ManifestGridResolverTests(unittest.TestCase):
         )
 
     def test_resolve_grid_preserves_explicit_axis_order_and_zero_tolerance(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         grid = corners_mod.resolve_grid(
             tb,
             corners=["ff", "tt"],
@@ -277,20 +254,20 @@ class ManifestGridResolverTests(unittest.TestCase):
         )
 
     def test_resolve_grid_rejects_empty_rates_override(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         with self.assertRaises(ValueError):
             corners_mod.resolve_grid(tb, rates_mbps=[])
 
     def test_cli_explicit_overrides_and_corner_precedence_in_dry_run(self):
         captured: dict[str, list[corners_mod.PvtPoint]] = {}
 
-        def fake_dry_run(tb_, pdk_, points_, timeout_, stage_model_inputs=False):
+        def fake_dry_run(tb_, pdk_, points_, timeout_, stage_model_inputs=False, max_concurrent_jobs=None):
             captured["points"] = list(points_)
             return ""
 
         with (
             mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-            mock.patch.object(batch_mod, "dry_run_text", side_effect=fake_dry_run),
+            mock.patch.object(batch_mod, "dry_run_swept_text", side_effect=fake_dry_run),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
@@ -333,7 +310,7 @@ class ManifestGridResolverTests(unittest.TestCase):
         )
 
     def test_cli_summary_reports_resolved_axes(self):
-        tb = self._transient_tb()
+        tb = transient_testbench(self)
         stdout = io.StringIO()
 
         def fake_run_grid(tb_, pdk_, points_, workdir_, **kwargs):
