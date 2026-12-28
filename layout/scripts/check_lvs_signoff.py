@@ -79,7 +79,7 @@ DOCUMENTED_MISMATCHES: dict[str, str] = {
     # P&R-inserted standard-cell types (fill/tie/endcap/CTS/hold- and
     # setup-repair) that the *pre*-P&R reference netlist had no counterpart
     # for. The reference is now derived from the post-P&R netlist instead
-    # (`layout/scripts/gen_tmds_encoder_ref.py --from-pnr`), the report is a
+    # (`layout/scripts/gen_tmds_encoder_ref.py`), the report is a
     # real `match`, and the entry is deliberately not replaced by a weaker
     # one -- an allowlist entry that outlives the mismatch it excused is how
     # the next genuine regression gets waved through.

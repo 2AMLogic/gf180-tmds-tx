@@ -1,0 +1,513 @@
+
+ /----------------------------------------------------------------------------\
+ |  yosys -- Yosys Open SYnthesis Suite                                       |
+ |  Copyright (C) 2012 - 2026  Claire Xenia Wolf <claire@yosyshq.com>         |
+ |  Distributed under an ISC-like license, type "license" to see terms        |
+ \----------------------------------------------------------------------------/
+ Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)
+
+-- Executing script file `/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/flow/tmds_serializer/reports/20261225-214606-0eea7190.synth.ys' --
+
+1. Executing Verilog-2005 frontend: /home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v
+Parsing Verilog input from `/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v' to AST representation.
+Generating RTLIL representation for module `\tmds_serializer'.
+Successfully finished Verilog frontend.
+
+2. Executing HIERARCHY pass (managing design hierarchy).
+
+2.1. Analyzing design hierarchy..
+Top module:  \tmds_serializer
+
+2.2. Analyzing design hierarchy..
+Top module:  \tmds_serializer
+Removed 0 unused modules.
+
+3. Executing PROC pass (convert processes to netlists).
+
+3.1. Executing PROC_CLEAN pass (remove empty switches from decision trees).
+Cleaned up 0 empty switches.
+
+3.2. Executing PROC_RMDEAD pass (remove dead branches from decision trees).
+Marked 1 switch rules as full_case in process $proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:248$7 in module tmds_serializer.
+Marked 1 switch rules as full_case in process $proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:234$5 in module tmds_serializer.
+Marked 1 switch rules as full_case in process $proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:202$1 in module tmds_serializer.
+Removed a total of 0 dead cases.
+
+3.3. Executing PROC_PRUNE pass (remove redundant assignments in processes).
+Removed 6 redundant assignments.
+Promoted 0 assignments to connections.
+
+3.4. Executing PROC_INIT pass (extract init attributes).
+
+3.5. Executing PROC_ARST pass (detect async resets in processes).
+Found async reset \rst in `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:248$7'.
+Found async reset \rst in `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:234$5'.
+
+3.6. Executing PROC_ROM pass (convert switches to ROMs).
+Converted 0 switches.
+<suppressed ~1 debug messages>
+
+3.7. Executing PROC_MUX pass (convert decision trees to multiplexers).
+Creating decoders for process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:248$7'.
+     1/1: $0\ser_q0[0:0]
+Creating decoders for process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:234$5'.
+     1/4: $0\ser_q1[0:0]
+     2/4: $0\sh[9:0]
+     3/4: $0\pix_dd[0:0]
+     4/4: $0\pix_d[0:0]
+Creating decoders for process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:202$1'.
+     1/1: $0\div_q[0:0]
+
+3.8. Executing PROC_DLATCH pass (convert process syncs to latches).
+
+3.9. Executing PROC_DFF pass (convert process syncs to FFs).
+Creating register for signal `\tmds_serializer.\ser_q0' using process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:248$7'.
+  created $adff cell `$procdff$13' with negative edge clock and positive level reset.
+Creating register for signal `\tmds_serializer.\pix_d' using process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:234$5'.
+  created $adff cell `$procdff$16' with positive edge clock and positive level reset.
+Creating register for signal `\tmds_serializer.\pix_dd' using process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:234$5'.
+  created $adff cell `$procdff$19' with positive edge clock and positive level reset.
+Creating register for signal `\tmds_serializer.\sh' using process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:234$5'.
+  created $adff cell `$procdff$22' with positive edge clock and positive level reset.
+Creating register for signal `\tmds_serializer.\ser_q1' using process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:234$5'.
+  created $adff cell `$procdff$25' with positive edge clock and positive level reset.
+Creating register for signal `\tmds_serializer.\div_q' using process `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:202$1'.
+  created $dff cell `$procdff$26' with positive edge clock.
+
+3.10. Executing PROC_MEMWR pass (convert process memory writes to cells).
+
+3.11. Executing PROC_CLEAN pass (remove empty switches from decision trees).
+Removing empty process `tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:248$7'.
+Removing empty process `tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:234$5'.
+Found and cleaned up 1 empty switch in `\tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:202$1'.
+Removing empty process `tmds_serializer.$proc$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:202$1'.
+Cleaned up 1 empty switch.
+
+3.12. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+<suppressed ~5 debug messages>
+
+4. Executing OPT pass (performing simple optimizations).
+
+4.1. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+4.2. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 11 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+4.3. Executing OPT_MUXTREE pass (detect dead branches in mux trees).
+Running muxtree optimizer on module \tmds_serializer..
+  Creating internal representation of mux trees.
+  Evaluating internal representation of mux trees.
+  Analyzing evaluation results.
+Removed 0 multiplexer ports.
+<suppressed ~4 debug messages>
+
+4.4. Executing OPT_REDUCE pass (consolidate $*mux and $reduce_* inputs).
+  Optimizing cells in module \tmds_serializer.
+Performed a total of 0 changes.
+
+4.5. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 11 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+4.6. Executing OPT_DFF pass (perform DFF optimizations).
+Adding SRST signal on $procdff$26 ($dff) from module tmds_serializer (D = $not$/home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/rtl/tmds_serializer.v:204$2_Y, Q = \div_q, rval = 1'0).
+
+4.7. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+Removed 1 unused cells and 14 unused wires.
+<suppressed ~2 debug messages>
+
+4.8. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+4.9. Rerunning OPT passes. (Maybe there is more to do..)
+
+4.10. Executing OPT_MUXTREE pass (detect dead branches in mux trees).
+Running muxtree optimizer on module \tmds_serializer..
+  Creating internal representation of mux trees.
+  Evaluating internal representation of mux trees.
+  Analyzing evaluation results.
+Removed 0 multiplexer ports.
+<suppressed ~2 debug messages>
+
+4.11. Executing OPT_REDUCE pass (consolidate $*mux and $reduce_* inputs).
+  Optimizing cells in module \tmds_serializer.
+Performed a total of 0 changes.
+
+4.12. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 10 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+4.13. Executing OPT_DFF pass (perform DFF optimizations).
+
+4.14. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+
+4.15. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+4.16. Finished fast OPT passes. (There is nothing left to do.)
+
+5. Executing FSM pass (extract and optimize FSM).
+
+5.1. Executing FSM_DETECT pass (finding FSMs in design).
+
+5.2. Executing FSM_EXTRACT pass (extracting FSM from design).
+
+5.3. Executing FSM_OPT pass (simple optimizations of FSMs).
+
+5.4. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+
+5.5. Executing FSM_OPT pass (simple optimizations of FSMs).
+
+5.6. Executing FSM_RECODE pass (re-assigning FSM state encoding).
+
+5.7. Executing FSM_INFO pass (dumping all available information on FSM cells).
+
+5.8. Executing FSM_MAP pass (mapping FSMs to basic logic).
+
+6. Executing OPT pass (performing simple optimizations).
+
+6.1. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+6.2. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 10 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+6.3. Executing OPT_MUXTREE pass (detect dead branches in mux trees).
+Running muxtree optimizer on module \tmds_serializer..
+  Creating internal representation of mux trees.
+  Evaluating internal representation of mux trees.
+  Analyzing evaluation results.
+Removed 0 multiplexer ports.
+<suppressed ~2 debug messages>
+
+6.4. Executing OPT_REDUCE pass (consolidate $*mux and $reduce_* inputs).
+  Optimizing cells in module \tmds_serializer.
+Performed a total of 0 changes.
+
+6.5. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 10 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+6.6. Executing OPT_DFF pass (perform DFF optimizations).
+
+6.7. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+
+6.8. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+6.9. Finished fast OPT passes. (There is nothing left to do.)
+
+7. Executing MEMORY pass.
+
+7.1. Executing OPT_MEM pass (optimize memories).
+Performed a total of 0 transformations.
+
+7.2. Executing OPT_MEM_PRIORITY pass (removing unnecessary memory write priority relations).
+Performed a total of 0 transformations.
+
+7.3. Executing OPT_MEM_FEEDBACK pass (finding memory read-to-write feedback paths).
+
+7.4. Executing MEMORY_BMUX2ROM pass (converting muxes to ROMs).
+
+7.5. Executing MEMORY_DFF pass (merging $dff cells to $memrd).
+
+7.6. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+
+7.7. Executing MEMORY_SHARE pass (consolidating $memrd/$memwr cells).
+
+7.8. Executing OPT_MEM_WIDEN pass (optimize memories where all ports are wide).
+Performed a total of 0 transformations.
+
+7.9. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+
+7.10. Executing MEMORY_COLLECT pass (generating $mem cells).
+
+7.11. Executing MEMORY_MAP pass (converting memories to logic and flip-flops).
+
+8. Executing OPT pass (performing simple optimizations).
+
+8.1. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+8.2. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 10 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+8.3. Executing OPT_MUXTREE pass (detect dead branches in mux trees).
+Running muxtree optimizer on module \tmds_serializer..
+  Creating internal representation of mux trees.
+  Evaluating internal representation of mux trees.
+  Analyzing evaluation results.
+Removed 0 multiplexer ports.
+<suppressed ~2 debug messages>
+
+8.4. Executing OPT_REDUCE pass (consolidate $*mux and $reduce_* inputs).
+  Optimizing cells in module \tmds_serializer.
+Performed a total of 0 changes.
+
+8.5. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 10 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+8.6. Executing OPT_DFF pass (perform DFF optimizations).
+
+8.7. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+
+8.8. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+8.9. Finished fast OPT passes. (There is nothing left to do.)
+
+9. Executing TECHMAP pass (map to technology primitives).
+
+9.1. Executing Verilog-2005 frontend: /home/ubuntu/.cache/yosys-0.67/bin/../share/yosys/techmap.v
+Parsing Verilog input from `/home/ubuntu/.cache/yosys-0.67/bin/../share/yosys/techmap.v' to AST representation.
+Generating RTLIL representation for module `\_90_simplemap_bool_ops'.
+Generating RTLIL representation for module `\_90_simplemap_reduce_ops'.
+Generating RTLIL representation for module `\_90_simplemap_logic_ops'.
+Generating RTLIL representation for module `\_90_simplemap_compare_ops'.
+Generating RTLIL representation for module `\_90_simplemap_various'.
+Generating RTLIL representation for module `\_90_simplemap_registers'.
+Generating RTLIL representation for module `\_90_shift_ops_shr_shl_sshl_sshr'.
+Generating RTLIL representation for module `\_90_shift_shiftx'.
+Generating RTLIL representation for module `\_90_fa'.
+Generating RTLIL representation for module `\_90_lcu_brent_kung'.
+Generating RTLIL representation for module `\_90_alu'.
+Generating RTLIL representation for module `\_90_macc'.
+Generating RTLIL representation for module `\_90_alumacc'.
+Generating RTLIL representation for module `$__div_mod_u'.
+Generating RTLIL representation for module `$__div_mod_trunc'.
+Generating RTLIL representation for module `\_90_div'.
+Generating RTLIL representation for module `\_90_mod'.
+Generating RTLIL representation for module `$__div_mod_floor'.
+Generating RTLIL representation for module `\_90_divfloor'.
+Generating RTLIL representation for module `\_90_modfloor'.
+Generating RTLIL representation for module `\_90_pow'.
+Generating RTLIL representation for module `\_90_demux'.
+Generating RTLIL representation for module `\_90_lut'.
+Generating RTLIL representation for module `$connect'.
+Generating RTLIL representation for module `$input_port'.
+Successfully finished Verilog frontend.
+
+9.2. Continuing TECHMAP pass.
+Using extmapper simplemap for cells of type $sdff.
+Using extmapper simplemap for cells of type $not.
+Using extmapper simplemap for cells of type $and.
+Using extmapper simplemap for cells of type $mux.
+Using extmapper simplemap for cells of type $adff.
+No more expansions possible.
+<suppressed ~87 debug messages>
+
+10. Executing OPT pass (performing simple optimizations).
+
+10.1. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+10.2. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 28 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+10.3. Executing OPT_MUXTREE pass (detect dead branches in mux trees).
+Running muxtree optimizer on module \tmds_serializer..
+  Creating internal representation of mux trees.
+  No muxes found in this module.
+Removed 0 multiplexer ports.
+
+10.4. Executing OPT_REDUCE pass (consolidate $*mux and $reduce_* inputs).
+  Optimizing cells in module \tmds_serializer.
+Performed a total of 0 changes.
+
+10.5. Executing OPT_MERGE pass (detect identical cells).
+Finding identical cells in module `\tmds_serializer'.
+Computing hashes of 28 cells of `\tmds_serializer'.
+Finding duplicate cells in `\tmds_serializer'.
+Removed a total of 0 cells.
+
+10.6. Executing OPT_DFF pass (perform DFF optimizations).
+
+10.7. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+
+10.8. Executing OPT_EXPR pass (perform const folding).
+Optimizing module tmds_serializer.
+
+10.9. Finished fast OPT passes. (There is nothing left to do.)
+
+11. Executing DFFLIBMAP pass (mapping DFF cells to sequential cells from liberty file).
+  cell gf180mcu_fd_sc_mcu9t5v0__dffnq_1 (noninv, pins=3, area=84.67) is a direct match for cell type $_DFF_N_.
+  cell gf180mcu_fd_sc_mcu9t5v0__dffq_1 (noninv, pins=3, area=79.03) is a direct match for cell type $_DFF_P_.
+  cell gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1 (noninv, pins=4, area=90.32) is a direct match for cell type $_DFF_NN0_.
+  cell gf180mcu_fd_sc_mcu9t5v0__dffnsnq_1 (noninv, pins=4, area=101.61) is a direct match for cell type $_DFF_NN1_.
+  cell gf180mcu_fd_sc_mcu9t5v0__dffrnq_1 (noninv, pins=4, area=90.32) is a direct match for cell type $_DFF_PN0_.
+  cell gf180mcu_fd_sc_mcu9t5v0__dffsnq_1 (noninv, pins=4, area=101.61) is a direct match for cell type $_DFF_PN1_.
+  cell gf180mcu_fd_sc_mcu9t5v0__dffnrsnq_1 (noninv, pins=5, area=107.25) is a direct match for cell type $_DFFSR_NNN_.
+  cell gf180mcu_fd_sc_mcu9t5v0__dffrsnq_1 (noninv, pins=5, area=104.43) is a direct match for cell type $_DFFSR_PNN_.
+  final dff cell mappings:
+    \gf180mcu_fd_sc_mcu9t5v0__dffnq_1 _DFF_N_ (.CLKN( C), .D( D), .Q( Q));
+    \gf180mcu_fd_sc_mcu9t5v0__dffq_1 _DFF_P_ (.CLK( C), .D( D), .Q( Q));
+    \gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1 _DFF_NN0_ (.CLKN( C), .D( D), .Q( Q), .RN( R));
+    \gf180mcu_fd_sc_mcu9t5v0__dffnsnq_1 _DFF_NN1_ (.CLKN( C), .D( D), .Q( Q), .SETN( R));
+    unmapped dff cell: $_DFF_NP0_
+    unmapped dff cell: $_DFF_NP1_
+    \gf180mcu_fd_sc_mcu9t5v0__dffrnq_1 _DFF_PN0_ (.CLK( C), .D( D), .Q( Q), .RN( R));
+    \gf180mcu_fd_sc_mcu9t5v0__dffsnq_1 _DFF_PN1_ (.CLK( C), .D( D), .Q( Q), .SETN( R));
+    unmapped dff cell: $_DFF_PP0_
+    unmapped dff cell: $_DFF_PP1_
+    unmapped dff cell: $_DFFE_NN_
+    unmapped dff cell: $_DFFE_NP_
+    unmapped dff cell: $_DFFE_PN_
+    unmapped dff cell: $_DFFE_PP_
+    \gf180mcu_fd_sc_mcu9t5v0__dffnrsnq_1 _DFFSR_NNN_ (.CLKN( C), .D( D), .Q( Q), .RN( R), .SETN( S));
+    unmapped dff cell: $_DFFSR_NNP_
+    unmapped dff cell: $_DFFSR_NPN_
+    unmapped dff cell: $_DFFSR_NPP_
+    \gf180mcu_fd_sc_mcu9t5v0__dffrsnq_1 _DFFSR_PNN_ (.CLK( C), .D( D), .Q( Q), .RN( R), .SETN( S));
+    unmapped dff cell: $_DFFSR_PNP_
+    unmapped dff cell: $_DFFSR_PPN_
+    unmapped dff cell: $_DFFSR_PPP_
+
+11.1. Executing DFFLEGALIZE pass (convert FFs to types supported by the target).
+<suppressed ~12 debug messages>
+Mapping DFF cells in module `\tmds_serializer':
+  mapped 1 $_DFF_NN0_ cells to \gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1 cells.
+  mapped 13 $_DFF_PN0_ cells to \gf180mcu_fd_sc_mcu9t5v0__dffrnq_1 cells.
+  mapped 1 $_DFF_P_ cells to \gf180mcu_fd_sc_mcu9t5v0__dffq_1 cells.
+
+12. Executing ABC pass (technology mapping using ABC).
+
+12.1. Extracting gate netlist of module `\tmds_serializer' to `<abc-temp-dir>/input.blif'..
+ABC: using cached merged SCL: /tmp/yosys-liberty-scl-cache/yosys_merged_1b0f00f1.scl (1 files)
+
+12.1.1. Executed ABC.
+Extracted 28 gates and 51 wires to a netlist network with 22 inputs and 25 outputs.
+Running ABC script: <abc-temp-dir>/abc.script
+ABC: UC Berkeley, ABC 1.01 (compiled Nov 22 2026 07:08:23)
+ABC: abc 01> empty
+ABC: abc 01> source <abc-temp-dir>/abc.script
+ABC: + read_blif <abc-temp-dir>/input.blif 
+ABC: + read_scl /tmp/yosys-liberty-scl-cache/yosys_merged_1b0f00f1.scl 
+ABC: Warning: Detected 6 multi-output cells (for example, "gf180mcu_fd_sc_mcu9t5v0__addf_1").
+ABC: + read_constr -v /home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/pr-1008/flow/tmds_serializer/reports/20261225-214606-0eea7190.synth.constr 
+ABC: Setting driving cell to be "gf180mcu_fd_sc_mcu9t5v0__inv_1".
+ABC: Setting output load to be 27.252001.
+ABC: + strash 
+ABC: + &get -n 
+ABC: + &fraig -x 
+ABC: + &put 
+ABC: + scorr 
+ABC: Warning: The network is combinational (run "fraig" or "fraig_sweep").
+ABC: + dc2 
+ABC: + dretime 
+ABC: + retime -o -D 4207 
+ABC: + strash 
+ABC: + &get -n 
+ABC: + &dch -f 
+ABC: + &nf -D 4207 
+ABC: + &put 
+ABC: + buffer 
+ABC: + upsize -D 4207 
+ABC: Current delay (3272.91 ps) does not exceed the target delay (4207.00 ps). Upsizing is not performed.
+ABC: + dnsize -D 4207 
+ABC: + stime -p 
+ABC: WireLoad = "none"  Gates =     28 ( 57.1 %)   Cap = 19.1 ff (  2.8 %)   Area =      578.59 ( 92.9 %)   Delay =  3272.91 ps  ( 35.7 %)               
+ABC: Path  0 --      21 : 0    1 pi                                A =   0.00  Df =  92.7  -47.3 ps  S = 285.0 ps  Cin =  0.0 ff  Cout =   5.6 ff  Cmax =   0.0 ff  G =    0  
+ABC: Path  1 --      58 : 1    3 gf180mcu_fd_sc_mcu9t5v0__clkinv_1 A =  11.29  Df = 569.2  -56.2 ps  S = 711.2 ps  Cin =  5.6 ff  Cout =  21.2 ff  Cmax = 450.3 ff  G =  379  
+ABC: Path  2 --      60 : 2    8 gf180mcu_fd_sc_mcu9t5v0__nand2_2  A =  25.40  Df =1551.3 -341.5 ps  S =1272.8 ps  Cin = 13.3 ff  Cout =  66.0 ff  Cmax = 805.6 ff  G =  496  
+ABC: Path  3 --      61 : 3    1 gf180mcu_fd_sc_mcu9t5v0__mux2_1   A =  36.69  Df =3272.9 -362.6 ps  S = 941.3 ps  Cin =  5.3 ff  Cout =  27.3 ff  Cmax = 460.0 ff  G =  517  
+ABC: Start-point = pi20 (\pix_dd).  End-point = po10 ($0\sh[9:0] [7]).
+ABC: + write_blif <abc-temp-dir>/output.blif 
+ABC: 
+ABC: YOSYS_ABC_DONE 
+
+12.1.2. Re-integrating ABC results.
+ABC RESULTS:   gf180mcu_fd_sc_mcu9t5v0__and3_1 cells:        2
+ABC RESULTS:   gf180mcu_fd_sc_mcu9t5v0__buf_1 cells:        1
+ABC RESULTS:   gf180mcu_fd_sc_mcu9t5v0__clkinv_1 cells:       15
+ABC RESULTS:   gf180mcu_fd_sc_mcu9t5v0__mux2_1 cells:        8
+ABC RESULTS:   gf180mcu_fd_sc_mcu9t5v0__nand2_2 cells:        1
+ABC RESULTS:   gf180mcu_fd_sc_mcu9t5v0__nor2_1 cells:        1
+ABC RESULTS:        internal signals:        4
+ABC RESULTS:           input signals:       22
+ABC RESULTS:          output signals:       25
+Removing temp directory.
+Removing global temp directory.
+
+13. Executing OPT_CLEAN pass (remove unused cells and wires).
+Finding unused cells or wires in module \tmds_serializer..
+Removed 0 unused cells and 53 unused wires.
+<suppressed ~5 debug messages>
+
+14. Executing SETUNDEF pass (replace undef values with defined constants).
+
+15. Printing statistics.
+
+=== tmds_serializer ===
+
+        +----------Local Count, excluding submodules.
+        |        +-Local Area, excluding submodules.
+        |        | 
+       28        - wires
+       56        - wire bits
+        9        - public wires
+       28        - public wire bits
+        6        - ports
+       16        - port bits
+       43 1.92E+03 cells
+        2   56.448   gf180mcu_fd_sc_mcu9t5v0__and3_1
+        1   16.934   gf180mcu_fd_sc_mcu9t5v0__buf_1
+       15  169.344   gf180mcu_fd_sc_mcu9t5v0__clkinv_1
+        1   90.317   gf180mcu_fd_sc_mcu9t5v0__dffnrnq_1
+        1   79.027   gf180mcu_fd_sc_mcu9t5v0__dffq_1
+       13 1.17E+03   gf180mcu_fd_sc_mcu9t5v0__dffrnq_1
+        8   293.53   gf180mcu_fd_sc_mcu9t5v0__mux2_1
+        1   25.402   gf180mcu_fd_sc_mcu9t5v0__nand2_2
+        1   16.934   gf180mcu_fd_sc_mcu9t5v0__nor2_1
+
+   Chip area for module '\tmds_serializer': 1922.054400
+     of which used for sequential elements: 1343.462400 (69.90%)
+
+16. Executing CHECK pass (checking for obvious problems).
+Checking module tmds_serializer...
+Warning: Wire tmds_serializer.\clk_half is used but has no driver.
+Warning: Wire tmds_serializer.\ser [1] is used but has no driver.
+Warning: Wire tmds_serializer.\ser [0] is used but has no driver.
+Found and reported 3 problems.
+
+17. Executing Verilog backend.
+
+17.1. Executing BMUXMAP pass.
+
+17.2. Executing DEMUXMAP pass.
+Dumping module `\tmds_serializer'.
+
+Warnings: 3 unique messages, 3 total
+End of script. Logfile hash: 6c0d0e8f66, time: 0.51s, user: 0.30s, system: 0.03s, MEM: 64.70 MB peak
+Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)
+Time spent: 33% 1x stat (0 sec), 31% 1x abc (0 sec), ...

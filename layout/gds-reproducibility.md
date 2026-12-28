@@ -384,11 +384,8 @@ klayout engine and the PDK revision, and should expect to cover:
   `layout/gds/tmds_final_mux{,_shorted}.gds`. The pad pair needs nothing.
 - CML pair reports: `layout/drc_reports/cml_driver_core{,_shorted}.drc.{json,txt}`
   and `.extract.json`, `layout/gds/cml_driver_core{,_shorted}.spice`,
-  `layout/lvs_reports/cml_driver_core{,_shorted}.lvs.{json,txt}`; the
-  derived `layout/sim/cml_driver_core_dut.spice` (lint step 4 fails if it
-  is not regenerated) and a new post-layout eye record, because
-  `sim/cml-driver-eye/records/20260815-072956-34e5253.md` cites the
-  current DUT.
+  `layout/lvs_reports/cml_driver_core{,_shorted}.lvs.{json,txt}`. No
+  simulatable DUT is derived from the bare core (removed, issue #967).
 - Both `layout/gds/gf180_tmds_pad_ring_assembly{,_shorted}.gds` import
   the intact CML core. Rebuild both assemblies and rerun DRC, LVS, extract,
   parasitics and ERC as applicable, then regenerate the assembly DUT

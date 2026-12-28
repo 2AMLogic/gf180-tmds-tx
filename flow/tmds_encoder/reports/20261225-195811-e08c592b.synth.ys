@@ -1,0 +1,19 @@
+read_verilog /home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/issue-897/rtl/tmds_encoder.v
+hierarchy -check -top tmds_encoder
+proc
+opt
+fsm
+opt
+memory
+opt
+techmap
+opt
+dfflibmap -liberty /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lib/gf180mcu_fd_sc_mcu9t5v0__ss_125C_3v00.lib
+abc -liberty /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lib/gf180mcu_fd_sc_mcu9t5v0__ss_125C_3v00.lib -constr /home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/issue-897/flow/tmds_encoder/reports/20261225-195811-e08c592b.synth.constr -D 10268
+opt_clean -purge
+clean
+setundef -zero
+stat -liberty /home/ubuntu/.ciel/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lib/gf180mcu_fd_sc_mcu9t5v0__tt_025C_3v30.lib
+select -assert-none t:$_*
+check -noinit
+write_verilog -noattr /home/ubuntu/GitHub/gf180-tmds-tx/.loom/worktrees/issue-897/flow/tmds_encoder/netlist/tmds_encoder.synth.v

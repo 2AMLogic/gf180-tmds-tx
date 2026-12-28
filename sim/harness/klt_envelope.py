@@ -35,10 +35,10 @@ the bench's records:
   ngspice reads no ambient init, and without it every corner aborts with
   ``could not find a valid modelname`` (klayout-tools#5593).
 - **One request layout.** The request is ``batch.build_mc_request``'s
-  deterministic branch over the resolved grid -- the builder the per-point
-  and PEX requests come from too -- extended with the envelope's own swept
-  axis and collection fields, so a change to the common request schema
-  reaches the envelopes with every other caller.
+  deterministic branch over the resolved grid -- the builder the batch
+  record leg and the PEX requests come from too -- extended with the
+  envelope's own swept axis and collection fields, so a change to the common
+  request schema reaches the envelopes with every other caller.
 
 The body is composed for ``models.param_file`` (the PDK's design include as
 a request field) and repo-relative ``.include``s, so a committed body carries
@@ -135,8 +135,8 @@ def analysis_of(tb, rate: float | None = None) -> tuple[str, str]:
     """``(kind, args)`` of the bench's single analysis line for the rate.
 
     The selected list is validated and split by the batch backend's one
-    parser (:func:`batch._parse_analysis`), exactly as the per-point
-    requests and the PEX generator's are (issue #805), so the accepted
+    parser (:func:`batch._parse_analysis`), exactly as the batch record
+    leg's requests and the PEX generator's are (issue #805), so the accepted
     analysis syntax is kept in one place. The selection stays the
     envelope's own: the rate's line when a rate is given, else the default
     list -- falling back to a bare ``tran`` for a measurement-only fixture
@@ -218,8 +218,8 @@ def translate_measurements(
 
     ``kind`` is the analysis kind every ``.meas`` card is emitted for.
     Omitted, it is the bench's own analysis (:func:`analysis_of`), as the
-    envelope and PEX callers want. The per-point batch path
-    (``batch._measurements``) has already selected the kind its point
+    envelope and PEX callers want. The batch record leg
+    (``batch._measurements``) has already selected the kind its request
     runs -- a per-rate override may differ from the default -- and passes
     that, so the cards and the request's ``analysis`` cannot disagree.
     """
@@ -523,7 +523,7 @@ def build_request(
     the request).
 
     Built through :func:`batch.build_mc_request`'s deterministic branch, like
-    the per-point PVT and the PEX requests (issue #536), so the engine,
+    the batch record leg's and the PEX requests (issue #536), so the engine,
     model configuration, process-corner and temperature serialization,
     options and batch capacity wait are the harness's one request layout
     rather than a parallel one kept in step by hand (issues #771, #775).
@@ -577,7 +577,7 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
     sim`` passed it and it reports every measurement of the bench. Which
     measurements a corner left out and how its diagnostics read come from
     the batch module's corner readers -- the ones batch PVT's
-    ``_parse_report`` uses (issue #782) -- while the grading stays here: an
+    ``swept_results`` uses (issue #782) -- while the grading stays here: an
     envelope point is ``error`` unless ``klt sim`` passed the corner
     outright, whereas a batch point with ``ok`` status can still be graded
     into a ``fail`` record.

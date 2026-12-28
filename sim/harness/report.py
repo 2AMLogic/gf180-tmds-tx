@@ -61,7 +61,7 @@ from .evidence_lint import (
     _git,
 )
 from .pdk import Pdk
-from .runner import PointResult, filter_progress_trace
+from .runner import PointResult
 from .testbench import SpiceInput, SpiceInputs, Testbench, digest_and_text
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
@@ -700,9 +700,7 @@ class RecordExists(RuntimeError):
     """Refused to overwrite an existing append-only record."""
 
 
-def _create_exclusive(
-    path: Path, payload: str | bytes, message: str, *, encoding: str | None = None
-) -> None:
+def _create_exclusive(path: Path, payload: str, message: str) -> None:
     """Shared append-only writer: create ``path`` and write ``payload`` in one
     step, or raise :class:`RecordExists` if it is already there.
 
@@ -715,17 +713,11 @@ def _create_exclusive(
     *before* the destination is claimed, so an input failure leaves no empty
     evidence file behind.
 
-    A ``str`` is written as text, the bytes ``Path.write_text`` produces (in
-    ``encoding``, or the platform default); ``bytes`` are written verbatim.
+    ``payload`` is text, written as the bytes ``Path.write_text`` produces (in
+    the platform default encoding).
     """
-    if isinstance(payload, bytes):
-        mode = "xb"
-    elif isinstance(payload, str):
-        mode = "x"
-    else:
-        raise TypeError(f"payload must be str or bytes, not {type(payload).__name__}")
     try:
-        with path.open(mode, encoding=encoding) as handle:
+        with path.open("x") as handle:
             handle.write(payload)
     except FileExistsError:
         raise RecordExists(message) from None
@@ -1136,95 +1128,5 @@ def write_record(record: dict, experiment_dir: Path) -> Path:
     body = render_record(record, experiment_dir.name)
     _create_exclusive(
         path, body, f"{path} already exists; records are append-only -- mint a new record-id"
-    )
-    return path
-
-
-# --------------------------------------------------------------------------
-# Device-level evidence plumbing
-#
-# The ``sim/device-*/run_*.py`` experiments (none exist in this repo yet) do
-# not go through the ``tb.json``/``PvtPoint``-grid contract the functions
-# above serve (they would sweep DC tables, run Monte Carlo, or interpolate at
-# a current criterion), so they compose and run their own decks. What they
-# would share with each other is the *evidence* plumbing below: where a
-# corner log is written, and freezing the deck as a record's netlist
-# snapshot. The corner-log comment header is deliberately *not* shared --
-# each device-level experiment composes its own banner, because the fields
-# worth recording differ per experiment (a Monte Carlo run records its seed
-# and mismatch switches; a DC sweep does not).
-# --------------------------------------------------------------------------
-
-
-def write_device_corner_log(
-    dest_dir: Path,
-    cid: str,
-    header: str,
-    log: str,
-    *,
-    keep_progress_trace: bool = False,
-) -> Path:
-    """Write ``<dest-dir>/<corner-id>.log`` -- one ngspice output per corner.
-
-    The destination directory is supplied *flat*, with no per-record nesting:
-    a manifest-forward device bench passes the artifact store's stage
-    directory (``evidence_store.stage_dir(bench, record_id)`` -- its
-    record-id path component already encodes the run, and ``store_run`` globs
-    the directory flat, so a nested ``<record-id>/`` level here would hide
-    the staged logs from it). A legacy committed-log layout passes
-    ``corners_dir / record_id`` instead.
-
-    ngspice's `` Reference value :`` transient solver progress trace is
-    dropped from ``log`` here, through the same one shared filter the local
-    backend applies at its own write site, so the two paths through which
-    raw ngspice text reaches a log cannot drift apart on what they drop
-    (see ``runner.filter_progress_trace``; issue #317). A device-level
-    debug run that wants the trace back passes ``keep_progress_trace=True``
-    -- the harness-level spelling of that escape hatch is the manifest
-    ``options`` entry ``runner.KEEP_PROGRESS_TRACE_OPTION``.
-    """
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    path = dest_dir / f"{cid}.log"
-    path.write_text(
-        header + filter_progress_trace(log, keep=keep_progress_trace),
-        encoding="utf-8",
-    )
-    return path
-
-
-def write_device_netlist_snapshot(snapshot_dir: Path, record: str, deck: bytes) -> Path:
-    """Freeze ``deck`` as ``netlist-snapshots/<record-id>.spice``.
-
-    A device testbench is a single self-contained file with no separate DUT to
-    fold in, so unlike :func:`write_netlist_snapshot` this is a verbatim copy
-    of ``deck``: the bytes the caller already read, not a path this writer
-    reads again. A caller that hashes the same buffer for its record thereby
-    publishes a digest that describes the snapshot even if the file changes
-    in between.
-    """
-    snapshot_dir.mkdir(parents=True, exist_ok=True)
-    path = snapshot_dir / f"{record}.spice"
-    _create_exclusive(
-        path, deck, f"{path} already exists; append-only evidence is never rewritten"
-    )
-    return path
-
-
-def device_write_record(records_dir: Path, record: str, body: str) -> Path:
-    """Write ``records/<record-id>.md``, refusing to overwrite (append-only).
-
-    Unlike :func:`write_record`, which renders a structured ``dict`` via
-    :func:`render_record` for the ``tb.json``/``PvtPoint``-grid record model,
-    a ``device-*`` experiment composes its own pre-rendered markdown ``body``
-    string and just needs an append-only-guarded string writer.
-    """
-    records_dir.mkdir(parents=True, exist_ok=True)
-    path = records_dir / f"{record}.md"
-    _create_exclusive(
-        path,
-        body,
-        f"refusing to overwrite existing record {path} -- sim/ is append-only; "
-        "a re-run must mint a new record ID",
-        encoding="utf-8",
     )
     return path
