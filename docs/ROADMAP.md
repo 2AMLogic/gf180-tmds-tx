@@ -19,7 +19,9 @@ and PR #895 entries, rechecked 2026-12-26, `main` @ `700ca93b`, the
 `main` @ `adb0605e`, and the #816 and #846 entries, rechecked 2026-12-27 on
 `main` @ `d7d8c0e0` after #846 closed and #816 was returned to the
 operator, and the PR #368 and PR #895 entries, rechecked 2026-12-28 on
-`main` @ `46f415d8`, the commit that merged PR #368. This file orders the
+`main` @ `46f415d8`, the commit that merged PR #368, and the #816 entries,
+rechecked 2026-12-29 on `main` @ `e84b9043` after #816 was closed as
+deferred. This file orders the
 work. The graded verdict lives in
 [`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
 grade in [`signoff/README.md`](../signoff/README.md), and the per-row evidence
@@ -106,9 +108,9 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   at every one of the 126 corner points on each bench; the drawn junction
   geometry slows the mux edge at every point and reaches the driver output
   as a longer row-5 rise time, diluted by the pad load; and exactly one
-  graded verdict changes over the whole campaign, the `ss` one already held for
-  #816's operator decision (row 5 at 2 pF, over the Proposed 0.2 UI bound
-  at `ss`, 125 °C, 2.97 V, 742.5 Mbps).
+  graded verdict changes over the whole campaign, the `ss` one covered by
+  #816's deferral (row 5 at 2 pF, over the Proposed 0.2 UI bound at `ss`,
+  125 °C, 2.97 V, 742.5 Mbps).
 - `sim/esd-diode-clamp-cv` measures both clamp legs (#312), and the pd2nw
   leg's full-grid C-V is on file: #850 (PR #861) superseded the 25-of-45
   record `sim/esd-diode-clamp-cv/records/20261221-071332-d655221.md` with
@@ -154,8 +156,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    leaving two corners over the bound between fixed ±0.4 V thresholds. #827
    measures the same edges between 10 % and 90 % of their own levels: all 90
    corners pass, the worst (`ss`, 125 °C, 2.97 V, 742.5 Mbps, 2 pF) with
-   0.0026 UI (3.5 ps) to spare. #816, which weighs that margin, awaits the
-   operator's re-decision (see Blocked and waiting).
+   0.0026 UI (3.5 ps) to spare. #816, which weighed that margin, is closed
+   as deferred (see Blocked and waiting).
    #846's extracted leg has since read that point at 0.2034 UI, 0.0034 UI
    over the bound, with the drawn mux in front of the schematic driver;
    at the other four MOS corners the same row passes on the extracted
@@ -212,8 +214,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   (PR #867); both sides of the driver comparison use #827's
   level-relative row 5 measure. The results live in
   `measurements/characterization.md` §1 (two issue-#846 subsections) and
-  §3; `signoff/` is unchanged, and the #816 decision, #222 and #230 stay
-  with their own owners. Nothing remains to run under this issue.
+  §3; `signoff/` is unchanged, #816 is closed as deferred, and #222 and #230
+  stay with their own owners. Nothing remains to run under this issue.
   For later campaigns on the same fleet, the pacing that sized these
   legs is recorded in §1's `tt` and `ff`/`fs` passages: a 12- or 24-point
   leg with two submits in flight finishes inside 41 minutes even when
@@ -254,14 +256,14 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   item 7 waits on that engine fix. None of the three waits on the layout any
   more: the #851 re-sign-off landed the corrected analog streams.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
-  awaiting the operator's re-decision. Option `defer` was recorded on
-  2026-12-23, auto-selected under `--yolo`; it is not an operator ruling.
-  It was to be revisited when a decision record names a 720p60 clock path, or
-  when #846 finishes the remaining corners — which it has (2026-12-27), so
-  that revisit condition is met and the issue was returned to the operator.
-  The issue carries `loom:operator` and `loom:important`, and its decision
-  block was refreshed with #846's extracted-leg readings; it still
-  recommends `defer`, and no decision has been made since. Its baseline is
+  deferred, and
+  [closed as not planned](https://github.com/2AMLogic/gf180-tmds-tx/issues/816#issuecomment-8173330182)
+  on 2026-12-29. The option is `defer` (480p first), auto-selected under
+  `--yolo` at 80 % confidence; it is not an operator ruling, and reopening
+  the issue undoes it. Revisit when a decision record names a 720p60 clock
+  path. An earlier deferral (2026-12-23) also named #846 finishing the
+  remaining corners as a revisit condition; that was met on 2026-12-27, and
+  the 2026-12-29 closure followed it. Its baseline is
   in: between fixed ±0.4 V thresholds the two corners read 0.2276 and
   0.2147 UI (#404); between 10 % and 90 % of their own levels they read
   0.1974 and 0.1913 UI (#827). With the device-only extracted mux in front
@@ -301,29 +303,15 @@ For what is dispatchable right now, read the live queue, not this section.
 
 ## Open direction questions
 
-1. Should the 742.5 Mbps row-5 edge-rate gap (#816) be closed now, or deferred
-   until a 720p60 clock path is selected? Awaiting the operator's re-decision,
-   with no decision recorded since: option `defer`, recorded on 2026-12-23,
-   was auto-selected under `--yolo` and is not an operator ruling. It was to
-   be revisited when a decision record names a 720p60 clock path, or when
-   #846 finishes the remaining corners — met on 2026-12-27, so the question
-   is now open for the operator. Measured
-   level-relative (#827) the schematic real-mux bench passes row 5 at every
-   corner, but by 0.0026 UI at the worst one, before any layout parasitics.
-   With the device-only extracted mux (#846; drawn junction geometry, no
-   interconnect RC) that corner reads 0.2034 UI and fails the Proposed bound
-   by 0.0034 UI; the other four MOS corners pass on the extracted leg,
-   and the five-corner readings are in `measurements/characterization.md`
-   §1.
-2. What closes T1 item 5 on the analog partition? Rows 3, 7 and 11 are
+1. What closes T1 item 5 on the analog partition? Rows 3, 7 and 11 are
    declared gaps that no issue in this repository closes, and
    `signoff/analog-spec.json` records row 7's disposition as undecided. Is
    T1 reachable for this block before silicon, or is a declared-gap verdict
    the intended end state?
-3. Will DR-0013 gain a ratified yield target so the committed `klt yield`
+2. Will DR-0013 gain a ratified yield target so the committed `klt yield`
    reports can close item 6, and will rows 5 and 6 be ratified as written?
-4. Which rate is the lane timing-closure target while DR-0017 is Proposed:
+3. Which rate is the lane timing-closure target while DR-0017 is Proposed:
    480p at 135 MHz only, or 720p60 as well once a clock source is named?
-5. Which of the open items in §8 of the Chipalooza proposal must close before
+4. Which of the open items in §8 of the Chipalooza proposal must close before
    a shuttle seat is pursued? (§8 item 2 still says the final multiplexer does
    not exist, which the README contradicts.)
