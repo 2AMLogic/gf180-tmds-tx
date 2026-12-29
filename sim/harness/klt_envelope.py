@@ -401,11 +401,6 @@ def _resolve_grid(tb: Testbench, rate: float | None, slice_rate: bool) -> Resolv
     return resolve_grid(tb, rates_mbps=[rate] if slice_rate else None)
 
 
-def _rates_of(grid: ResolvedGrid) -> list[float | None]:
-    """The grid's rate axis as a list (``[None]`` for a grid without one)."""
-    return list(grid.rates_mbps) if grid.rates_mbps is not None else [None]
-
-
 def grid_points(tb: Testbench, rate: float | None = None, *, slice_rate: bool = False) -> list[PvtPoint]:
     """The bench's mandated grid in harness order -- the same points
     ``sim/run_corners.py`` runs for the bench's Markdown records. With
@@ -464,7 +459,7 @@ def compose_body(tb: Testbench, body_dir: Path, rate: float | None = None, *, sl
     if tb.dut is None:
         raise EnvelopeError(f"{tb.name}: an envelope request needs the manifest's 'dut'")
     grid = _resolve_grid(tb, rate, slice_rate)
-    rates = _rates_of(grid)
+    rates = grid.rates_mbps if grid.rates_mbps is not None else (None,)
     nominal = PvtPoint(
         corner=grid.corners[0],
         temp_c=grid.temperatures_c[0],
