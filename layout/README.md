@@ -1076,17 +1076,16 @@ carrying that fix. Re-running the *identical* `klt lvs` invocation against
 the landed assembly **15 of 15** consecutive times returns `status: match`
 with the same `2`-finding, `0`-error result each time — no flakiness
 observed, a marked change from the pre-fix behaviour the historical section
-below documents. The committed `.txt`/`.json` pair is taken from **one**
-invocation: under the pinned release `klt lvs <request> -o X.lvs.json >
-X.lvs.txt` writes the JSON envelope to `-o` and leaves the text report on
-stdout, which is how every recipe in this file now produces a pair, so its
-two halves cannot come from different runs (the older two-run convention,
-and the cross-check it needed under the #1185 flakiness, are what the
-historical section describes). Both halves of the committed pair read
-`status: match`, `2` findings, both `severity: warning` `topology`,
-`nets 7/7 matched 7`, `devices 6/6 matched 6`, `pins layout=7
-reference=6 matched=7`, and `scripts/check_lvs_signoff.py` rule 1 fails
-the build on any pair whose halves disagree.
+below documents. Every recipe in this file now takes both formats of a
+report pair from **one** invocation (`klt lvs <request> -o X.lvs.json >
+X.lvs.txt`: `-o` takes the JSON envelope, stdout stays the text report).
+The committed assembly pair predates that convention: it was produced by
+two separate runs, which were checked to agree before committing, per the
+discipline the historical section describes. Both halves read `status:
+match`, `2` findings, both `severity: warning` `topology`,
+`nets 8/8 matched 8`, `devices 8/8 matched 8`, `pins layout=8 reference=7
+matched=8`. `scripts/check_lvs_signoff.py` rule 1 fails the build on any
+pair whose `status` or mismatch count disagree between halves.
 
 Note also that `scripts/gen_pad_ring_assembly.py` writes GDSII, whose header
 carries a modification timestamp, so a regenerated GDS has a different
