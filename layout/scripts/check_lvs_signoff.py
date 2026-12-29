@@ -35,13 +35,15 @@ slipping through as a green ``match``.
 What is checked, per ``layout/lvs_reports/<cell>.lvs.json``
 -----------------------------------------------------------
 1. The committed ``.json``/``.txt`` pair exists and **agrees** on ``status``
-   and on the mismatch count. ``klt lvs`` emits one format per invocation, so
-   the pair is necessarily two separate runs; ``layout/README.md``'s
-   ``gf180_tmds_pad_ring_assembly`` section documents a real upstream
-   flakiness (klayout-tools#1185) under which those two runs can land on
-   *different* verdicts, leaving a self-contradicting committed pair. That
-   agreement check is written down there as a manual step -- this makes it
-   mechanical.
+   and on the mismatch count. Every ``layout/README.md`` recipe takes both
+   formats from one run (``klt lvs <request> -o X.lvs.json > X.lvs.txt``:
+   ``-o`` gets the JSON envelope, stdout is the text report), so a committed
+   pair cannot disagree unless one half was re-run or edited without the
+   other. The pair used to be two runs, and under the upstream flakiness
+   (klayout-tools#1185) that ``layout/README.md``'s
+   ``gf180_tmds_pad_ring_assembly`` section documents as history, those two
+   runs could land on *different* verdicts, leaving a self-contradicting
+   committed pair. This makes that agreement check mechanical.
 2. A negative control (top cell ending in ``_shorted``) reports ``status:
    mismatch`` **and** carries at least one ``severity: error`` finding. The
    error-severity half matters: ``klt lvs`` also emits ``severity: warning``
@@ -97,8 +99,8 @@ DOCUMENTED_MISMATCHES: dict[str, str] = {
 # `layout/README.md`'s `tmds_encoder` section for the full rationale.
 NEGATIVE_CONTROL_SUFFIXES = ("_shorted", "_negctl")
 
-# Header lines `klt lvs --format text` writes, e.g. "status: mismatch" and
-# "mismatches: 7".
+# Header lines of the `klt lvs` text report (stdout when `-o` takes the
+# JSON envelope), e.g. "status: mismatch" and "mismatches: 7".
 _TXT_FIELD = re.compile(r"^(?P<key>[a-z_]+):\s*(?P<value>.+?)\s*$")
 
 
@@ -193,9 +195,11 @@ def check_report(path: Path) -> tuple[list[str], dict]:
         if txt_status != status:
             failures.append(
                 f"{txt_path}: status {txt_status!r} contradicts {path.name}'s "
-                f"{status!r} -- the .txt and .json come from two separate "
-                f"`klt lvs` runs that disagreed; re-run both and commit an "
-                f"agreeing pair (layout/README.md, klayout-tools#1185)"
+                f"{status!r} -- the .txt and .json are not from the same "
+                f"`klt lvs` run (one half was re-run or edited without the "
+                f"other); regenerate both from one run with `klt lvs "
+                f"<request> -o <report>.lvs.json > <report>.lvs.txt` and "
+                f"commit that pair (layout/README.md)"
             )
         txt_count = fields.get("mismatches")
         if txt_count is not None and str(count) != txt_count:
