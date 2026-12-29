@@ -45,8 +45,8 @@ python3 layout/scripts/check_lvs_signoff.py --list
 
 It reads the committed reports only (stdlib, no PDK, no `klt`, no KLayout),
 and runs on every PR as step 6/6 of `.github/scripts/lint.sh`. A `_shorted`
-report that says `match`, a `.json`/`.txt` pair from two runs that disagreed,
-or an intact cell's unexplained `mismatch` all fail the build. Issue #129 is
+report that says `match`, a `.json`/`.txt` pair whose halves disagree, or
+an intact cell's unexplained `mismatch` all fail the build. Issue #129 is
 why: an upstream extraction-deck drift silently flipped one negative control
 to `match` — a defeated control, reported by the tool as good news — and
 nothing in this repo noticed. The full episode is written up in the
@@ -318,18 +318,28 @@ lvs/gf180_tmds_pad_v2.lvs_request{,_shorted}.json          klt lvs request docum
 
 Regenerate and re-run signoff:
 
+Each `klt drc`/`klt lvs` line below is **one** run that writes both
+formats of a report pair: `-o` takes the JSON envelope, stdout is the text
+report. The committed `drc_reports/gf180_tmds_pad_v2{,_shorted}.drc.{json,txt}`
+pairs were regenerated that way under `klayout-tools==0.10.0` with its
+tested engine klayout 0.30.13
+(`uvx --from "klayout-tools==0.10.0" --with "klayout==0.30.13" klt …`,
+deck `sha256:09232d1d…`, `released: true`) — `status: clean`, 0 violations
+on both cells, as before; the previous JSON came from a `0.9.3.dev5396`
+build on an unreleased deck (`sha256:778e9a4e…`), and its `.txt` twin was a
+copy of the JSON rather than a text report.
+
 ```bash
 cd layout
 python3 scripts/gen_pad_v2.py -o gds/gf180_tmds_pad_v2.gds
 python3 scripts/gen_pad_v2.py -o gds/gf180_tmds_pad_v2_shorted.gds --shorted
-klt drc --deck gf180mcu gds/gf180_tmds_pad_v2.gds
+klt drc --deck gf180mcu gds/gf180_tmds_pad_v2.gds -o drc_reports/gf180_tmds_pad_v2.drc.json > drc_reports/gf180_tmds_pad_v2.drc.txt
+klt drc --deck gf180mcu gds/gf180_tmds_pad_v2_shorted.gds -o drc_reports/gf180_tmds_pad_v2_shorted.drc.json > drc_reports/gf180_tmds_pad_v2_shorted.drc.txt
 klt extract --deck gf180mcu gds/gf180_tmds_pad_v2.gds -o gds/gf180_tmds_pad_v2.spice
 klt extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_v2.gds --format json
-klt lvs lvs/gf180_tmds_pad_v2.lvs_request.json --format json > lvs_reports/gf180_tmds_pad_v2.lvs.json
-klt lvs lvs/gf180_tmds_pad_v2.lvs_request.json --format text > lvs_reports/gf180_tmds_pad_v2.lvs.txt
-# expect status: mismatch (negative control) from both of the next two:
-klt lvs lvs/gf180_tmds_pad_v2.lvs_request_shorted.json --format json > lvs_reports/gf180_tmds_pad_v2_shorted.lvs.json
-klt lvs lvs/gf180_tmds_pad_v2.lvs_request_shorted.json --format text > lvs_reports/gf180_tmds_pad_v2_shorted.lvs.txt
+klt lvs lvs/gf180_tmds_pad_v2.lvs_request.json -o lvs_reports/gf180_tmds_pad_v2.lvs.json > lvs_reports/gf180_tmds_pad_v2.lvs.txt
+# expect status: mismatch (negative control):
+klt lvs lvs/gf180_tmds_pad_v2.lvs_request_shorted.json -o lvs_reports/gf180_tmds_pad_v2_shorted.lvs.json > lvs_reports/gf180_tmds_pad_v2_shorted.lvs.txt
 python3 scripts/check_lvs_signoff.py --list   # verdicts must still be match / mismatch
 ```
 
@@ -598,11 +608,13 @@ cd layout
 K=/tmp/klt-pin/bin/klt
 python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core.gds --pdk gf180mcuD --klt "$K"
 python3 scripts/gen_cml_driver_core.py -o gds/cml_driver_core_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
-"$K" drc gds/cml_driver_core.gds --deck gf180mcu
+"$K" drc gds/cml_driver_core.gds --deck gf180mcu -o drc_reports/cml_driver_core.drc.json > drc_reports/cml_driver_core.drc.txt
+"$K" drc gds/cml_driver_core_shorted.gds --deck gf180mcu -o drc_reports/cml_driver_core_shorted.drc.json > drc_reports/cml_driver_core_shorted.drc.txt
 "$K" extract gds/cml_driver_core.gds --deck gf180mcu --top cml_driver_core -o gds/cml_driver_core.spice
-"$K" lvs lvs/cml_driver_core.lvs_request.json          # options.combine_devices folds the per-finger
-                                                       # extraction back into one device per schematic line
-"$K" lvs lvs/cml_driver_core.lvs_request_shorted.json  # expect status: mismatch (negative control)
+# options.combine_devices folds the per-finger extraction back into one
+# device per schematic line:
+"$K" lvs lvs/cml_driver_core.lvs_request.json -o lvs_reports/cml_driver_core.lvs.json > lvs_reports/cml_driver_core.lvs.txt
+"$K" lvs lvs/cml_driver_core.lvs_request_shorted.json -o lvs_reports/cml_driver_core_shorted.lvs.json > lvs_reports/cml_driver_core_shorted.lvs.txt   # expect status: mismatch (negative control)
 ```
 
 Current signoff status: **DRC-clean** and **LVS `status: match`** (3
@@ -698,18 +710,14 @@ cd layout
 K=/tmp/klt-pin/bin/klt
 python3 scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux.gds --pdk gf180mcuD --klt "$K"
 python3 scripts/gen_tmds_final_mux.py -o gds/tmds_final_mux_shorted.gds --pdk gf180mcuD --shorted --klt "$K"
-"$K" drc gds/tmds_final_mux.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux.drc.json
-"$K" drc gds/tmds_final_mux.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux.drc.txt
-"$K" drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format json > drc_reports/tmds_final_mux_shorted.drc.json
-"$K" drc gds/tmds_final_mux_shorted.gds --deck gf180mcu --format text > drc_reports/tmds_final_mux_shorted.drc.txt
+"$K" drc gds/tmds_final_mux.gds --deck gf180mcu -o drc_reports/tmds_final_mux.drc.json > drc_reports/tmds_final_mux.drc.txt
+"$K" drc gds/tmds_final_mux_shorted.gds --deck gf180mcu -o drc_reports/tmds_final_mux_shorted.drc.json > drc_reports/tmds_final_mux_shorted.drc.txt
 "$K" extract gds/tmds_final_mux.gds --deck gf180mcu --top tmds_final_mux \
   -o gds/tmds_final_mux.spice --format json > drc_reports/tmds_final_mux.extract.json
 "$K" extract gds/tmds_final_mux_shorted.gds --deck gf180mcu --top tmds_final_mux_shorted \
   -o gds/tmds_final_mux_shorted.spice --format json > drc_reports/tmds_final_mux_shorted.extract.json
-"$K" lvs lvs/tmds_final_mux.lvs_request.json --format json > lvs_reports/tmds_final_mux.lvs.json
-"$K" lvs lvs/tmds_final_mux.lvs_request.json --format text > lvs_reports/tmds_final_mux.lvs.txt
-"$K" lvs lvs/tmds_final_mux.lvs_request_shorted.json --format json > lvs_reports/tmds_final_mux_shorted.lvs.json   # expect status: mismatch
-"$K" lvs lvs/tmds_final_mux.lvs_request_shorted.json --format text > lvs_reports/tmds_final_mux_shorted.lvs.txt    # expect status: mismatch
+"$K" lvs lvs/tmds_final_mux.lvs_request.json -o lvs_reports/tmds_final_mux.lvs.json > lvs_reports/tmds_final_mux.lvs.txt
+"$K" lvs lvs/tmds_final_mux.lvs_request_shorted.json -o lvs_reports/tmds_final_mux_shorted.lvs.json > lvs_reports/tmds_final_mux_shorted.lvs.txt    # expect status: mismatch
 python3 scripts/check_lvs_signoff.py --list
 # The simulation input, separate from the LVS artifacts above (#842): the
 # same GDS, extracted PDK-bound, then translated into the simulatable DUT.
@@ -996,15 +1004,12 @@ cd layout
 PY=<pinned venv>/bin/python; K=<pinned venv>/bin/klt
 $PY scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly.gds --driver-gds gds/cml_driver_core.gds
 $PY scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly_shorted.gds --driver-gds gds/cml_driver_core.gds --shorted
-$K drc --deck gf180mcu gds/gf180_tmds_pad_ring_assembly.gds --format json > drc_reports/gf180_tmds_pad_ring_assembly.drc.json
-$K drc --deck gf180mcu gds/gf180_tmds_pad_ring_assembly.gds --format text > drc_reports/gf180_tmds_pad_ring_assembly.drc.txt
+$K drc --deck gf180mcu gds/gf180_tmds_pad_ring_assembly.gds -o drc_reports/gf180_tmds_pad_ring_assembly.drc.json > drc_reports/gf180_tmds_pad_ring_assembly.drc.txt
 # the committed .spice is the parasitics extraction the DUT fragment is derived from
 $K extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_ring_assembly.gds \
     --top gf180_tmds_pad_ring_assembly -o gds/gf180_tmds_pad_ring_assembly.spice --format json > drc_reports/gf180_tmds_pad_ring_assembly.extract.json
-$K lvs lvs/gf180_tmds_pad_ring_assembly.lvs_request.json --format json > lvs_reports/gf180_tmds_pad_ring_assembly.lvs.json   # expect status: match
-$K lvs lvs/gf180_tmds_pad_ring_assembly.lvs_request.json --format text > lvs_reports/gf180_tmds_pad_ring_assembly.lvs.txt
-$K lvs lvs/gf180_tmds_pad_ring_assembly_shorted.lvs_request.json --format json > lvs_reports/gf180_tmds_pad_ring_assembly_shorted.lvs.json   # expect status: mismatch (negative control)
-$K lvs lvs/gf180_tmds_pad_ring_assembly_shorted.lvs_request.json --format text > lvs_reports/gf180_tmds_pad_ring_assembly_shorted.lvs.txt
+$K lvs lvs/gf180_tmds_pad_ring_assembly.lvs_request.json -o lvs_reports/gf180_tmds_pad_ring_assembly.lvs.json > lvs_reports/gf180_tmds_pad_ring_assembly.lvs.txt   # expect status: match
+$K lvs lvs/gf180_tmds_pad_ring_assembly_shorted.lvs_request.json -o lvs_reports/gf180_tmds_pad_ring_assembly_shorted.lvs.json > lvs_reports/gf180_tmds_pad_ring_assembly_shorted.lvs.txt   # expect status: mismatch (negative control)
 $K extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_ring_assembly.gds \
     --top gf180_tmds_pad_ring_assembly --format json > drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json
 $PY scripts/gen_pad_ring_assembly_dut.py
@@ -1071,15 +1076,17 @@ carrying that fix. Re-running the *identical* `klt lvs` invocation against
 the landed assembly **15 of 15** consecutive times returns `status: match`
 with the same `2`-finding, `0`-error result each time — no flakiness
 observed, a marked change from the pre-fix behaviour the historical section
-below documents. `klt lvs` still emits one format per invocation (`--format
-text` or `--format json`, no combined mode), so the committed
-`.txt`/`.json` pair is still produced by two separate runs; both were
-checked to agree (`status: match`, `2` findings, both `severity: warning`
-`topology`, `nets 7/7 matched 7`, `devices 6/6 matched 6`, `pins layout=7
-reference=6 matched=7`) before committing, per the same discipline the
-historical section describes — that discipline is retained even though the
-underlying flakiness this build exhibits appears resolved, since a
-regenerated report pair should always be cross-checked regardless.
+below documents. The committed `.txt`/`.json` pair is taken from **one**
+invocation: under the pinned release `klt lvs <request> -o X.lvs.json >
+X.lvs.txt` writes the JSON envelope to `-o` and leaves the text report on
+stdout, which is how every recipe in this file now produces a pair, so its
+two halves cannot come from different runs (the older two-run convention,
+and the cross-check it needed under the #1185 flakiness, are what the
+historical section describes). Both halves of the committed pair read
+`status: match`, `2` findings, both `severity: warning` `topology`,
+`nets 7/7 matched 7`, `devices 6/6 matched 6`, `pins layout=7
+reference=6 matched=7`, and `scripts/check_lvs_signoff.py` rule 1 fails
+the build on any pair whose halves disagree.
 
 Note also that `scripts/gen_pad_ring_assembly.py` writes GDSII, whose header
 carries a modification timestamp, so a regenerated GDS has a different
@@ -1270,8 +1277,7 @@ checkout — see this file's opening note on which build):
 for n in 20 111 222 334; do
   python3 scripts/pad_pitch_fit_study.py -o gds/pad_pitch_fit_n$n.gds \
       --clamp-fingers $n --report drc_reports/pad_pitch_fit_n$n.fit.json
-  klt drc --deck gf180mcu gds/pad_pitch_fit_n$n.gds --format json > drc_reports/pad_pitch_fit_n$n.drc.json
-  klt drc --deck gf180mcu gds/pad_pitch_fit_n$n.gds --format text > drc_reports/pad_pitch_fit_n$n.drc.txt
+  klt drc --deck gf180mcu gds/pad_pitch_fit_n$n.gds -o drc_reports/pad_pitch_fit_n$n.drc.json > drc_reports/pad_pitch_fit_n$n.drc.txt
   klt extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/pad_pitch_fit_n$n.gds \
       --top gf180_tmds_pad_pitch_fit --format json > drc_reports/pad_pitch_fit_n$n.parasitics.json
 done
@@ -1488,7 +1494,7 @@ Docker image -- see `flow/README.md`'s "Pinned toolchain" -- plus the
 
 ```bash
 python3 flow/pnr_tmds_encoder.py
-klt drc --deck gf180mcu layout/gds/tmds_encoder.gds --format json > layout/drc_reports/tmds_encoder.drc.json
+klt drc --deck gf180mcu layout/gds/tmds_encoder.gds -o layout/drc_reports/tmds_encoder.drc.json > layout/drc_reports/tmds_encoder.drc.txt
 klt extract --deck gf180mcu layout/gds/tmds_encoder.gds --top tmds_encoder \
   --abstract-cells 'gf180mcu_fd_sc_mcu9t5v0__*' -o layout/gds/tmds_encoder.lvs_extracted.spice
 
@@ -1504,10 +1510,8 @@ python3 layout/scripts/gen_tmds_encoder_ref.py \
   --subckt-headers-from layout/gds/tmds_encoder.lvs_extracted.spice \
   -o layout/lvs/tmds_encoder_negctl.ref.spice
 
-klt lvs layout/lvs/tmds_encoder.lvs_request.json --format json > layout/lvs_reports/tmds_encoder.lvs.json
-klt lvs layout/lvs/tmds_encoder.lvs_request.json --format text > layout/lvs_reports/tmds_encoder.lvs.txt
-klt lvs layout/lvs/tmds_encoder.lvs_request_negctl.json --format json > layout/lvs_reports/tmds_encoder_negctl.lvs.json
-klt lvs layout/lvs/tmds_encoder.lvs_request_negctl.json --format text > layout/lvs_reports/tmds_encoder_negctl.lvs.txt
+klt lvs layout/lvs/tmds_encoder.lvs_request.json -o layout/lvs_reports/tmds_encoder.lvs.json > layout/lvs_reports/tmds_encoder.lvs.txt
+klt lvs layout/lvs/tmds_encoder.lvs_request_negctl.json -o layout/lvs_reports/tmds_encoder_negctl.lvs.json > layout/lvs_reports/tmds_encoder_negctl.lvs.txt
 
 # Layout-side negative control (issue #146): a real Metal4 bridge shorting
 # ctrl[0]/data[3], derived from the routed DEF's own PINS block, not
@@ -1518,8 +1522,7 @@ python3 layout/scripts/gen_tmds_encoder_shorted.py \
   -o layout/gds/tmds_encoder_shorted.gds
 klt extract --deck gf180mcu layout/gds/tmds_encoder_shorted.gds --top tmds_encoder_shorted \
   --abstract-cells 'gf180mcu_fd_sc_mcu9t5v0__*' -o layout/gds/tmds_encoder_shorted.lvs_extracted.spice
-klt lvs layout/lvs/tmds_encoder.lvs_request_shorted.json --format json > layout/lvs_reports/tmds_encoder_shorted.lvs.json
-klt lvs layout/lvs/tmds_encoder.lvs_request_shorted.json --format text > layout/lvs_reports/tmds_encoder_shorted.lvs.txt
+klt lvs layout/lvs/tmds_encoder.lvs_request_shorted.json -o layout/lvs_reports/tmds_encoder_shorted.lvs.json > layout/lvs_reports/tmds_encoder_shorted.lvs.txt
 
 # T1 item 11 (structural power delivery) supply read -- see the ERC section
 # at the end of this tmds_encoder writeup. NOTE: the committed reports were
@@ -1562,8 +1565,7 @@ klt erc layout/gds/tmds_encoder.gds layout/erc-tie-spec.known-gap.json \
 # note (a klt carrying klayout-tools#10160, merge cb299d592 -- no PyPI
 # release has it. The reference is the unfiltered post-P&R netlist, read
 # directly: the interim utility-cell pre-filter is gone, issue #869).
-klt lvs layout/lvs/tmds_encoder.lvs_request_gate.json --format json > layout/lvs_reports/tmds_encoder_gate.lvs.json
-klt lvs layout/lvs/tmds_encoder.lvs_request_gate.json --format text > layout/lvs_reports/tmds_encoder_gate.lvs.txt
+klt lvs layout/lvs/tmds_encoder.lvs_request_gate.json -o layout/lvs_reports/tmds_encoder_gate.lvs.json > layout/lvs_reports/tmds_encoder_gate.lvs.txt
 ```
 
 > **`klt` 0.3.0 needed the `klayout-tools#1366` fix (upstream PR #1374,
