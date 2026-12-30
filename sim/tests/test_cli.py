@@ -19,13 +19,17 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
+    LEGACY_SOURCES,
+    NAMED_SOURCES,
     SOLVER_METHOD_TRANSIENT,
     _experiment,
     _write_manifest,
+    counted_sources_reads,
     dut_testbench,
     fake_pdk,
     make_point,
     make_temp_dir,
+    metadata_pdk,
     options_testbench,
     transient_testbench,
 )
@@ -409,6 +413,78 @@ class CliDutDriftTests(unittest.TestCase):
             ),
             [],
         )
+
+
+class CliPdkRevisionTests(unittest.TestCase):
+    """Issue #1129: a local run samples the client PDK revision once, and its
+    startup line, decks and record all cite that sample, even when the
+    install changes while the grid runs. The next run samples afresh. The
+    real CLI and ``run_grid`` run with ngspice and the evidence writers
+    stubbed."""
+
+    def _cli(self, tb, pdk, *extra) -> dict:
+        real_run_grid = runner_mod.run_grid
+        work = make_temp_dir(self)
+        simulated = subprocess.CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+
+        def grid(*args, **kwargs):
+            (pdk.path / "SOURCES").write_text(LEGACY_SOURCES)
+            with mock.patch.object(runner_mod.subprocess, "run", return_value=simulated):
+                return real_run_grid(*args, **kwargs)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=pdk),
+            mock.patch.object(cli_mod, "WORK_DIR", work),
+            mock.patch.object(evidence_store_mod, "STAGE_ROOT", work / "stage"),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+            mock.patch.object(evidence_store_mod, "preflight"),
+            mock.patch.object(evidence_store_mod, "store_run", return_value={"manifest": "m"}),
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            counted_sources_reads() as reads,
+        ):
+            code = cli_mod.main(
+                [
+                    str(tb.directory), "--corners", "tt", "--temps", "27", "--supply-tol", "0",
+                    "--subset-reason", "not a full-matrix claim", *extra,
+                ]
+            )
+        self.assertEqual(code, cli_mod.EXIT_OK, err.getvalue())
+        return {
+            "out": out.getvalue(),
+            "reads": len(reads),
+            "decks": [deck.read_text() for deck in work.rglob("*.spice")],
+            "record": write.call_args.args[0] if write.called else None,
+        }
+
+    def assert_cites(self, run: dict, revision: str):
+        self.assertEqual(run["reads"], 1)
+        self.assertTrue(run["decks"])
+        for deck in run["decks"]:
+            self.assertIn(f"pdk=gf180mcuD@{revision}", deck)
+
+    def test_startup_decks_and_record_cite_one_sample_per_run(self):
+        tb = options_testbench(self)
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        for revision in ("9a8b7c6d", "legacy-install-2024-08-11"):
+            with self.subTest(revision=revision):
+                run = self._cli(tb, pdk)
+                self.assert_cites(run, revision)
+                self.assertIn(f"pdk       : gf180mcuD @ {revision}", run["out"])
+                self.assertEqual(
+                    run["record"]["environment"]["pdk"]["open_pdks_version"], revision
+                )
+
+    def test_quiet_no_write_run_reads_once(self):
+        run = self._cli(
+            options_testbench(self), metadata_pdk(self, NAMED_SOURCES), "--quiet", "--no-write"
+        )
+        self.assert_cites(run, "9a8b7c6d")
+        self.assertIsNone(run["record"])
 
 
 class PdkConfigRefusalTests(unittest.TestCase):
