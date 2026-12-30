@@ -58,6 +58,7 @@ from pathlib import Path
 from .batch import (
     BatchError,
     _parse_analysis,
+    apply_schematic_signoff_settings,
     build_mc_request,
     corner_coverage,
     diagnostic_summary,
@@ -554,10 +555,8 @@ def build_request(
     model configuration, process-corner and temperature serialization,
     options and batch capacity wait are the harness's one request layout
     rather than a parallel one kept in step by hand (issues #771, #775).
-    The whole-grid envelope adds its own fields on top: the swept (supply,
-    rate) axis and its temperature binding, no kept artifacts, the
-    ``split`` job-ceiling check and the schematic netlist source -- in the
-    key order the committed envelopes were written with.
+    The envelope adds its swept axes and temperature binding, then applies
+    the schematic signoff settings shared with the yield writer.
     """
     rate = grid.rates_mbps[0] if tb.analyses_by_rate else None
     kind, args = analysis_for(tb, rate)
@@ -575,12 +574,7 @@ def build_request(
         param_file=MODELS_PARAM_FILE,
     )
     request["corners"].update(_swept_axes(grid, tb))
-    # Artifacts name the collecting host's scratch directory; the committed
-    # envelope stays free of it (debug a failing corner with a separate
-    # keep_artifacts run).
-    request["options"]["keep_artifacts"] = False
-    request["batch"]["job_ceiling_check"] = "split"
-    request["netlist_source"] = "schematic"
+    apply_schematic_signoff_settings(request)
     return request
 
 

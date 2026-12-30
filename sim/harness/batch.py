@@ -369,6 +369,14 @@ def build_mc_request(
     return request
 
 
+def apply_schematic_signoff_settings(request: dict) -> None:
+    """Configure a batch request in place for committed schematic signoff evidence."""
+    # Kept artifacts would record the collecting host's scratch paths.
+    request["options"]["keep_artifacts"] = False
+    request["batch"]["job_ceiling_check"] = "split"
+    request["netlist_source"] = "schematic"
+
+
 def _models_staged_from_receipt(receipt: dict) -> bool | None:
     """The worker-reported model-staging state of one job's receipt.
 
