@@ -263,7 +263,7 @@ class ManifestGridResolverTests(unittest.TestCase):
 
         def fake_dry_run(tb_, pdk_, points_, timeout_, stage_model_inputs=False, max_concurrent_jobs=None):
             captured["points"] = list(points_)
-            return ""
+            return "", 0
 
         with (
             mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),

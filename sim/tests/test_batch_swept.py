@@ -408,7 +408,7 @@ class SweptRequestTests(unittest.TestCase):
         self.assertIn(f'.include "{dut_path}"\n', body)
 
     def test_the_preview_prints_the_submission_request_under_a_heading(self):
-        text = batch_mod.dry_run_swept_text(self.tb, fake_pdk(), self.points, max_concurrent_jobs=2)
+        text = batch_mod.dry_run_swept_text(self.tb, fake_pdk(), self.points, max_concurrent_jobs=2)[0]
         heading, _, document = text.partition("\n")
         self.assertEqual(heading, "# request swept: 24 unit(s), analysis tran 2e-12 20e-9")
         self.assertEqual(json.loads(document), self.request(max_concurrent_jobs=2))
@@ -417,13 +417,13 @@ class SweptRequestTests(unittest.TestCase):
     def test_the_preview_prints_one_request_per_rate_window(self):
         tb = per_rate_testbench(self)
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
-        text = batch_mod.dry_run_swept_text(tb, fake_pdk(), points)
+        text, count = batch_mod.dry_run_swept_text(tb, fake_pdk(), points)
         self.assertEqual(
             [line for line in text.splitlines() if line.startswith("# request ")],
             ["# request swept-1: 3 unit(s), analysis tran 2e-12 5e-9",
              "# request swept-2: 3 unit(s), analysis tran 2e-12 20e-9"],
         )
-        self.assertEqual(batch_mod.swept_request_count(tb, points), 2)
+        self.assertEqual(count, 2)
 
 
 class SweptLegTests(unittest.TestCase):
@@ -929,7 +929,7 @@ class SweptCliTests(unittest.TestCase):
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         self.assertEqual(
             run["out"],
-            batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT),
+            batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT)[0],
         )
         self.assertIn("# 1 request(s) over 6 point(s); nothing submitted", run["err"])
         self.assertIsNone(run["record"])
@@ -941,7 +941,7 @@ class SweptCliTests(unittest.TestCase):
         tb = transient_testbench(self)
         run = self.cli("--dry-run", "-j", "4", tb=tb)
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
-        self.assertEqual(run["out"], batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=4))
+        self.assertEqual(run["out"], batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=4)[0])
 
     def submits(self, stem="swept"):
         for path in self.tmp.glob(f"**/modes.json.{stem}.submits"):

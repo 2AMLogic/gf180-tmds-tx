@@ -797,15 +797,17 @@ def dry_run_swept_text(
     timeout_s: int = DEFAULT_TIMEOUT_S,
     stage_model_inputs: bool = False,
     max_concurrent_jobs: int | None = None,
-) -> str:
-    """Printable swept request(s) for the grid; submits nothing.
+) -> tuple[str, int]:
+    """Printable swept request(s) for the grid and how many there are;
+    submits nothing.
 
     Runs the same grid preflight as :func:`run_swept` and groups the grid
     the same way, so the preview refuses exactly the grids a submission
     would refuse -- an inexpressible grid, one that is not a full product --
     and prints, under a ``# request`` heading naming the units and the
     analysis, the one document :func:`run_swept` writes. No body is composed
-    and nothing is written.
+    and nothing is written. The count is one per distinct analysis the
+    preflight selects (issue #405), as :func:`run_swept` submits.
     """
     prepared = _preflight(tb, points)
     groups = _analysis_groups(points, prepared.analyses)
@@ -821,7 +823,7 @@ def dry_run_swept_text(
             f"# request {_swept_stem(index, len(groups))}: {len(group)} unit(s), "
             f"analysis {analysis[0]} {analysis[1]}\n" + json.dumps(request, indent=2)
         )
-    return "\n".join(chunks) + "\n"
+    return "\n".join(chunks) + "\n", len(chunks)
 
 
 def fleet_receipts(report: dict) -> list[dict]:
@@ -1122,14 +1124,6 @@ def _write_swept_logs(
         (log_dir / result.log).write_text(
             f"{head}--- report corner ---\n{body}\n--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
         )
-
-
-def swept_request_count(tb: Testbench, points: list[PvtPoint]) -> int:
-    """How many swept requests :func:`run_swept` submits for ``points``: one
-    per distinct analysis the grid preflight selects (issue #405), so the
-    ``--dry-run`` summary can say so without composing a request. Refuses
-    the grids the preflight refuses."""
-    return len(_analysis_groups(points, _preflight(tb, points).analyses))
 
 
 def _write_no_report_log(
