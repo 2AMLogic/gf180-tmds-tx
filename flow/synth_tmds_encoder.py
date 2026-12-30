@@ -354,9 +354,8 @@ def assert_fully_mapped(counts: dict[str, int]) -> None:
 
 #: Known-benign Yosys/ABC warnings, matched by regex, with the explanation
 #: this driver records rather than leaving unexplained (per issue #82's
-#: acceptance criteria). Extend this list, don't silently ignore a new
-#: warning -- an unrecognized one is reported verbatim in the record with a
-#: "not yet explained" flag instead of being dropped.
+#: acceptance criteria). An unrecognized warning is printed verbatim and
+#: fails the run before an evidence record is written.
 _KNOWN_WARNINGS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"^Warning: Detected \d+ multi-output cells"),
@@ -511,15 +510,6 @@ def main() -> int:
         action="store_true",
         help="run synthesis and write the netlist, but skip minting an evidence record",
     )
-    parser.add_argument(
-        "--allow-unexplained-warnings",
-        action="store_true",
-        help=(
-            "don't fail on a Warning: line this script doesn't recognize -- record it "
-            "as 'NOT YET EXPLAINED' instead of refusing to mint a record. Use only to "
-            "investigate a new warning; add it to _KNOWN_WARNINGS afterward."
-        ),
-    )
     args = parser.parse_args()
 
     try:
@@ -579,7 +569,7 @@ def main() -> int:
 
     warnings = extract_warnings(log_path.read_text())
     unexplained = [w for w in warnings if explain_warning(w).startswith("NOT YET EXPLAINED")]
-    if unexplained and not args.allow_unexplained_warnings:
+    if unexplained:
         print("ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS", file=sys.stderr)
         for w in unexplained:
             print(f"  {w}", file=sys.stderr)
