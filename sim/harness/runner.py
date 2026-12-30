@@ -98,7 +98,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -752,35 +752,6 @@ def _ensure_local_startup(workdir: Path) -> None:
     (workdir / ".spiceinit").write_text("\n".join(GF180_NGSPICE_INIT) + "\n")
 
 
-def _run_grid_points(
-    points: list[PvtPoint],
-    run_one: Callable[[PvtPoint], PointResult],
-    *,
-    jobs: int = 1,
-    on_result: Callable[[PointResult], object] | None = None,
-) -> list[PointResult]:
-    """Run ``run_one`` for every point; results come back in input order.
-
-    The local backend's ordered worker collection, behind :func:`run_grid`.
-    Each point is accounted for once, by its worker's return: serial points
-    (``jobs <= 1``) through a list comprehension, parallel points through
-    ``pool.map``, which yields in input order. ``on_result`` fires inside the
-    worker that finished the point, so with ``jobs > 1`` progress appears in
-    completion order (a later point that finishes first is reported at once)
-    while the returned list stays in grid order.
-    """
-    def _one(point: PvtPoint) -> PointResult:
-        result = run_one(point)
-        if on_result is not None:
-            on_result(result)
-        return result
-
-    if jobs <= 1:
-        return [_one(p) for p in points]
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        return list(pool.map(_one, points))
-
-
 def run_grid(
     tb: Testbench,
     pdk: Pdk,
@@ -791,26 +762,28 @@ def run_grid(
     on_result=None,
     log_dir: Path | None = None,
 ) -> list[PointResult]:
-    """Run every PVT point; results come back in grid order regardless of jobs.
+    """Run every PVT point and return the results in grid order.
 
-    Seeds the local work directory's ``.spiceinit`` before any point
-    launches, then delegates ordered worker collection and per-worker
-    ``on_result`` delivery to :func:`_run_grid_points`. Each point shares
-    the grid's prepared control commands, option lines, trace setting, PDK
-    version and DUT lines -- the DUT is read and hashed once here, before
-    any worker starts (issue #710).
+    Seed the work directory's ``.spiceinit`` and prepare the shared deck
+    inputs before launching workers. Each worker calls ``on_result``, if
+    supplied, as soon as its point finishes.
     """
     _ensure_local_startup(workdir)
     commands = _control_commands(tb) if points else None
     options = _prepare_options(tb) if points else None
     dut = _prepare_dut(tb) if points else None
     pdk_version = pdk.version if points else None
-    return _run_grid_points(
-        points,
-        lambda point: run_point(
+
+    def run_one(point: PvtPoint) -> PointResult:
+        result = run_point(
             tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir,
             commands=commands, pdk_version=pdk_version, options=options, dut=dut,
-        ),
-        jobs=jobs,
-        on_result=on_result,
-    )
+        )
+        if on_result is not None:
+            on_result(result)
+        return result
+
+    if jobs <= 1:
+        return [run_one(point) for point in points]
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(run_one, points))
