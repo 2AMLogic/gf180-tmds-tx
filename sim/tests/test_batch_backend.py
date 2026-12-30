@@ -663,8 +663,7 @@ def _deck_shared_lines(deck: str) -> list[str]:
     fields instead of body text -- the ``.lib`` process sections, ``.temp``,
     and the whole ``.control``/``.endc``/``.end`` measurement block -- plus
     the deck's comments, section banners and blank lines. What is left is
-    the shared circuit definition, which must match ``compose_body`` line
-    for line.
+    the shared circuit definition, which must match the swept body line for line.
     """
     out: list[str] = []
     in_control = False
@@ -685,7 +684,7 @@ def _deck_shared_lines(deck: str) -> list[str]:
 
 
 def _body_shared_lines(body: str) -> list[str]:
-    """``compose_body``'s own output minus its header comment and blanks."""
+    """The swept body's circuit directives, in order."""
     return [
         line
         for line in body.splitlines()
@@ -711,8 +710,8 @@ def _provenance_lines(text: str) -> list[str]:
 class SharedCompositionTests(unittest.TestCase):
     """The two composers must never drift apart (issue #308).
 
-    ``runner.compose_deck`` and ``batch.compose_body`` describe the same
-    circuit through two backends. If one gains a directive the other does not,
+    At each point, compare the local deck with a one-point sweep from
+    ``batch.compose_swept_body``. If one gains a directive the other does not,
     a batch record and a local record of the same bench stop describing the
     same circuit -- and nothing would announce it: both paths would still run,
     still measure, and still write a well-formed record. These tests are that
@@ -735,7 +734,7 @@ class SharedCompositionTests(unittest.TestCase):
         for tb in benches:
             for point in _bench_grid(tb):
                 deck = runner_mod.compose_deck(tb, pdk, point)
-                body = batch_mod.compose_body(tb, pdk, point)
+                body = batch_mod.compose_swept_body(tb, pdk, [point])
                 self.assertEqual(
                     _deck_shared_lines(deck),
                     _body_shared_lines(body),
@@ -796,27 +795,19 @@ class SharedCompositionTests(unittest.TestCase):
         with mock.patch.object(
             runner_mod, "_param_lines", lambda t, p: real(t, p) + [".param extra=1"]
         ):
-            # compose_deck reads the patched helper; compose_body holds its own
-            # reference to the real one, so the two now disagree.
+            # Only compose_deck reads the patched helper. The batch module
+            # imported its own reference to the original.
             deck = runner_mod.compose_deck(tb, pdk, point)
-            body = batch_mod.compose_body(tb, pdk, point)
+            body = batch_mod.compose_swept_body(tb, pdk, [point])
         self.assertNotEqual(_deck_shared_lines(deck), _body_shared_lines(body))
 
     def test_a_provenance_divergence_is_caught(self):
         """The provenance check fails when the composers' DUT comments drift.
 
-        Mirrors ``test_a_directive_added_to_only_one_composer_is_caught``:
-        ``compose_deck`` is handed an explicit preparation whose provenance
-        comment was tampered with, so the deck alone moves -- ``compose_body``,
-        handed nothing, prepares its own from the current DUT. The bench must
-        have a DUT or no provenance line exists to diverge. The bogus line is
-        derived from production output (``prepared.lines[0]``), not a
-        hard-coded literal, so a renamed provenance prefix leaves the
-        tampered comment identical to the real one, empties both sides and
-        the closing assertion fails too (issue #340). The divergence is
-        confined to the comment (the ``.include`` stays shared), so the
-        directive comparison stays green and only ``_provenance_lines`` can
-        catch this.
+        Give the local deck a tampered provenance comment and let the
+        one-point sweep read the DUT. The include and all other directives
+        must still match. Altering the rendered comment also checks that
+        the comparison recognizes its format (issue #340).
         """
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
         point = _bench_grid(tb)[0]
@@ -829,7 +820,7 @@ class SharedCompositionTests(unittest.TestCase):
         )
 
         deck = runner_mod.compose_deck(tb, pdk, point, dut=tampered)
-        body = batch_mod.compose_body(tb, pdk, point)
+        body = batch_mod.compose_swept_body(tb, pdk, [point])
         self.assertEqual(
             _deck_shared_lines(deck),
             _body_shared_lines(body),
@@ -1791,17 +1782,15 @@ class GridPreparationTests(unittest.TestCase):
                 for stem in ("swept-1", "swept-2"):
                     self.assertIn(f"  pdk=gf180mcuD@{version}: the defaults\n", (workdir / f"{stem}.body.spice").read_text())
 
-    def test_standalone_composers_read_the_current_version_themselves(self):
+    def test_standalone_body_reads_the_current_pdk_version_once(self):
         tb = transient_testbench(self)
         pdk = metadata_pdk(self, NAMED_SOURCES)
         points = _grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         [(_, group)] = self.groups(tb, points)
         with counted_sources_reads() as reads:
-            body = batch_mod.compose_body(tb, pdk, points[0])
-            swept = batch_mod.compose_swept_body(tb, pdk, group)
-        self.assertEqual(len(reads), 2)
-        self.assertIn("  pdk=gf180mcuD@9a8b7c6d\n", body)
-        self.assertIn("  pdk=gf180mcuD@9a8b7c6d: the defaults\n", swept)
+            body = batch_mod.compose_swept_body(tb, pdk, group)
+        self.assertEqual(len(reads), 1)
+        self.assertIn("  pdk=gf180mcuD@9a8b7c6d: the defaults\n", body)
 
     def test_the_preview_needs_no_version_lookup(self):
         pdk = metadata_pdk(self, NAMED_SOURCES)
@@ -1882,17 +1871,14 @@ class GridPreparationTests(unittest.TestCase):
         for result in results:
             self.assertNotIn("dut_sha256", result.as_dict())
 
-    def test_standalone_composers_read_the_current_dut_themselves(self):
+    def test_standalone_body_reads_the_current_dut_once(self):
         tb, dut = dut_testbench(self)
         points = _grid_of(tb, temperatures_c=[27.0])
         with counted_byte_reads(dut) as reads:
-            body = batch_mod.compose_body(tb, fake_pdk(), points[0])
-            swept = batch_mod.compose_swept_body(tb, fake_pdk(), points)
-        self.assertEqual(len(reads), 2)
+            body = batch_mod.compose_swept_body(tb, fake_pdk(), points)
+        self.assertEqual(len(reads), 1)
         digest = hashlib.sha256(dut.read_bytes()).hexdigest()
-        self.assertIn(f"* provenance: schematic  sha256 {digest}", body)
-        self.assertIn(f"* provenance: schematic  sha256 {digest}", swept)
-        self.assertEqual(_provenance_lines(body), _provenance_lines(swept))
+        self.assertEqual(_provenance_lines(body), [f"* provenance: schematic  sha256 {digest}"])
 
     def test_the_preview_needs_no_dut_read(self):
         tb, dut = dut_testbench(self)

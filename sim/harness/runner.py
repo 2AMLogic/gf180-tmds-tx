@@ -43,7 +43,7 @@ machine's real free RAM, which is why the fix is fewer requested vectors,
 not more memory).
 
 A fourth adaptation, added for issue #305: both this module's
-``compose_deck`` and ``batch.compose_body`` render their ``.options`` block
+``compose_deck`` and ``batch.compose_swept_body`` render their ``.options`` block
 from one shared ``_prepare_options``, which appends ``.options noinit`` so
 ngspice stops printing its operating-point node table into every log. See
 ``_prepare_options`` for what that removes (one block, nothing else), what it
@@ -164,7 +164,7 @@ def ngspice_version() -> str:
 
 # ---- shared netlist-assembly groups ---------------------------------------
 #
-# ``compose_deck`` (local backend, full deck) and ``batch.compose_body``
+# ``compose_deck`` (local backend, full deck) and ``batch.compose_swept_body``
 # (batch backend, circuit body for a ``klt sim`` request) must describe the
 # same circuit. A divergence between them would not announce itself: both
 # paths would still run, still measure, and still write a well-formed record
@@ -256,7 +256,7 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
     """Render the testbench's options and transient tolerances and select
     whether the local log keeps the solver progress trace.
 
-    Shared by ``compose_deck`` (local backend) and ``batch.compose_body``
+    Shared by ``compose_deck`` (local backend) and ``batch.compose_swept_body``
     (batch backend) so the two netlist-assembly paths cannot drift apart on
     what a deck asks ngspice for.
 
@@ -343,7 +343,7 @@ def _prepare_dut(tb: Testbench) -> PreparedDut:
     ``run_grid`` and the batch backend's ``batch.run_swept`` call this once
     per nonempty grid, before any deck or body is composed, and share the
     result across the grid (issue #710), the way they share the option lines
-    and the PDK version. ``compose_deck`` and ``batch.compose_body`` called
+    and the PDK version. ``compose_deck`` and ``batch.compose_swept_body`` called
     standalone, handed no preparation, call it for their one deck or body --
     the same ``PreparedDut`` the grid composes from, so there is one
     rendering of the comment and include, not a second path to it.
@@ -490,8 +490,8 @@ def compose_deck(
 ) -> str:
     """Build the complete, self-contained ngspice deck for one PVT point.
 
-    The directives this shares with the batch backend's ``compose_body`` come
-    from the helpers above, not from a second copy -- see their comment.
+    This deck and the batch backend's ``compose_swept_body`` use the helpers
+    above for their shared directives.
 
     A standalone deck derives its control commands, options and DUT
     preparation from the testbench and reads the current PDK version for its

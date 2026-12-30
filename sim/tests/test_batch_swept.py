@@ -372,10 +372,10 @@ class SweptRequestTests(unittest.TestCase):
                         tb, fake_pdk(), grid_of(tb, corners=["tt"], temperatures_c=[27.0]), "b.spice"
                     )
 
-    def test_the_body_is_compose_body_at_a_nominal_point(self):
+    def test_body_defaults_prefer_nominal_supply_when_present(self):
         pdk = fake_pdk()
         body = batch_mod.compose_swept_body(self.tb, pdk, self.group)
-        at_a_point = batch_mod.compose_body(self.tb, pdk, self.group[0])
+        at_a_point = batch_mod.compose_swept_body(self.tb, pdk, [self.group[0]])
         shared = lambda text: [line for line in text.splitlines() if line.strip() and not line.startswith("*")]  # noqa: E731
         self.assertEqual(
             [(a, b) for a, b in zip(shared(body), shared(at_a_point)) if a != b],
