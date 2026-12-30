@@ -385,12 +385,12 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   the PDK, `options.ngspice_init`, the per-unit timeout and the
   `--stage-models` option, with the grid's (supply, rate) pairs as one
   `corners.params` axis and `temperature_param` binding the body's `temp_c`.
-  `batch.compose_swept_body` composes its one circuit body through
-  `compose_body` at a nominal point, from the same pieces `compose_deck`
-  uses: the `.param` block (the defaults each corner overrides with
-  `alterparam`), the PDK design include, the DUT and testbench includes and
-  `tb.measure` go into the body; the PDK model library, the process sections,
-  the temperatures, the analysis and the measurements go into the request.
+  `batch.compose_swept_body` uses the same circuit directives as the local
+  `compose_deck`. It writes the nominal `.param` defaults, the PDK design
+  include, the options, the DUT include and provenance (when present), and
+  the testbench include. Each corner overrides the defaults with `alterparam`.
+  The request carries the PDK model library, process sections, temperatures,
+  analysis and measurements.
   `--dut` and `--solver-method` ride in the body, and a bench with no `dut`
   composes as before. `--dry-run` prints the request(s), exactly as the
   submission writes them, and submits nothing (it needs no ngspice). Every

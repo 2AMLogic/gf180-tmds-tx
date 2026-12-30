@@ -95,7 +95,7 @@ def _experiment(case: unittest.TestCase, name: str = "exp") -> tuple[Path, Path,
 def fake_pdk() -> Pdk:
     """The text-only-composition PDK stand-in.
 
-    A nonexistent path is fine: ``compose_deck``/``compose_body`` only ever
+    A nonexistent path is fine: ``compose_deck``/``compose_swept_body`` only ever
     render ``pdk.variant``/``pdk.version``/``pdk.design_include``/
     ``pdk.model_lib`` into deck text, and the batch request builders only
     relativize ``model_lib`` against ``path`` -- none of them reads these
@@ -350,7 +350,7 @@ def both_options_lines(
     tb = options_testbench(case, **extra)
     pdk, point = fake_pdk(), make_point()
     deck = runner_mod.compose_deck(tb, pdk, point)
-    body = batch_mod.compose_body(tb, pdk, point)
+    body = batch_mod.compose_swept_body(tb, pdk, [point])
     return (
         [ln.strip() for ln in deck.splitlines() if ln.strip().startswith(".options")],
         [ln.strip() for ln in body.splitlines() if ln.strip().startswith(".options")],
