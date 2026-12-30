@@ -26,7 +26,6 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -96,13 +95,9 @@ def main() -> int:
         )
     )
 
-    result = subprocess.run(
-        ["yosys", "-s", str(paths["ys"])], cwd=REPO_ROOT, capture_output=True, text=True, check=False
-    )
-    log = result.stdout + result.stderr
-    paths["log"].write_text(log)
-    if result.returncode != 0 or not NETLIST_PATH.is_file():
-        print(f"ERROR: yosys exited {result.returncode} -- see {paths['log']}", file=sys.stderr)
+    returncode, log = enc.run_yosys(["-s", str(paths["ys"])], paths["log"])
+    if returncode != 0 or not NETLIST_PATH.is_file():
+        print(f"ERROR: yosys exited {returncode} -- see {paths['log']}", file=sys.stderr)
         return 1
 
     try:
