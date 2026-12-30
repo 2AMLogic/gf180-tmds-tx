@@ -1118,6 +1118,55 @@ class RecordIdAllocationTests(unittest.TestCase):
         )
 
 
+class VerifyIncompleteFleetTests(unittest.TestCase):
+    """``verify`` on a split run that lost a shard (issue #1069): ``klt sim``
+    leaves a ``null`` ``fleet[]`` slot, and the verifier must still summarise
+    the receipts it has and reach the grid check."""
+
+    SLUG = "cml-driver-eye"
+
+    def verify(self, fleet):
+        root, _git = init_git_repo(self)
+        tb = replace(load_tb(SIM_DIR / self.SLUG), directory=root / "sim" / self.SLUG / "testbench")
+        report = _synthetic_report(tb, status="error")
+        report["corners"][0]["status"] = "error"
+        report["corners"][0]["measurements"] = []
+        report["corners"][0]["diagnostics"] = [{"code": "lost_shard", "message": "shard never returned"}]
+        report.update(passed=report["corner_count"] - 1, errored=1)
+        report["environment"] = {"remote": {"fleet": fleet}}
+        for m in report["measurements"]:
+            m["worst_case"] = {"value": 1.0, "margin": 0.0, "corner_id": "surviving"}
+        directory = tb.experiment_dir / "envelopes"
+        directory.mkdir(parents=True)
+        (directory / "r.json").write_text(json.dumps(report))
+        (directory / "r.request.json").write_text("{}")
+        out = io.StringIO()
+        with (
+            mock.patch.object(run_envelope, "REPO_ROOT", root),
+            mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+            contextlib.redirect_stdout(out),
+        ):
+            code = run_envelope.cmd_verify(self.SLUG, ["r"])
+        return code, out.getvalue()
+
+    def test_surviving_receipts_are_summarised_before_the_grid_failure(self):
+        survivor = {"job_id": "job-a", "worker_environment": {"pdk": {"stamp_text": "stamp-a"}}}
+        code, out = self.verify([survivor, None])
+        self.assertEqual(code, 1)
+        summary = out.splitlines()[0]
+        self.assertIn("fleet jobs job-a,", summary)
+        self.assertTrue(summary.endswith("worker PDK stamp-a"), summary)
+        self.assertIn("PROBLEM:", out)
+        self.assertIn("(shard never returned)", out)
+
+    def test_no_surviving_receipt_shows_the_fallbacks(self):
+        code, out = self.verify([None])
+        self.assertEqual(code, 1)
+        summary = out.splitlines()[0]
+        self.assertIn("fleet jobs none,", summary)
+        self.assertTrue(summary.endswith("worker PDK unreported"), summary)
+
+
 class CitedEnvelopeTests(unittest.TestCase):
     """The committed contract: every item-5 (analog) citation in
     ``signoff/manifest.json`` regenerates byte for byte from its bench and

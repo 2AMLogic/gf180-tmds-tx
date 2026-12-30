@@ -40,7 +40,7 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope  # noqa: E402
-from harness.batch import CAPACITY_WAIT_S  # noqa: E402
+from harness.batch import CAPACITY_WAIT_S, fleet_receipts  # noqa: E402
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
@@ -161,12 +161,6 @@ def _slice_of(tb, record_id: str) -> tuple[float | None, bool]:
     return rates.pop(), True
 
 
-def _job_ids(report: dict) -> list[str]:
-    remote = (report.get("environment") or {}).get("remote") or {}
-    entries = remote.get("fleet") or [remote]
-    return [str(e.get("job_id")) for e in entries if isinstance(e, dict) and e.get("job_id")]
-
-
 def _print_rows(report: dict, tb) -> None:
     """Per measurement the envelope grades: limits, worst case and its
     binding corner, and the DR-0013 row it grades."""
@@ -193,17 +187,18 @@ def _read_report(tb, record_id: str) -> tuple[float | None, dict]:
     path = _envelopes_dir(tb) / f"{record_id}.json"
     report = json.loads(path.read_text())
     environment = report.get("environment") or {}
-    remote = environment.get("remote") or {}
-    workers = [e.get("worker_environment") or {} for e in remote.get("fleet") or [remote]]
+    receipts = fleet_receipts(report)
+    job_ids = [str(r["job_id"]) for r in receipts if r.get("job_id")]
+    workers = [r.get("worker_environment") or {} for r in receipts]
     stamps = sorted({(w.get("pdk") or {}).get("stamp_text") or "unreported" for w in workers})
     rate, slice_rate = _slice_of(tb, record_id)
     print(
         f"{path.relative_to(REPO_ROOT)}: status {report.get('status')},"
         f" {report.get('corner_count')} corners ({report.get('passed')} passed,"
         f" {report.get('failed')} failed, {report.get('errored')} errored),"
-        f" fleet jobs {', '.join(_job_ids(report)) or 'none'},"
+        f" fleet jobs {', '.join(job_ids) or 'none'},"
         f" ngspice-{environment.get('engine_version')} on the worker,"
-        f" worker PDK {', '.join(stamps)}"
+        f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
     if slice_rate:
         print(f"rate slice {rate:g} Mbps/lane; analysis {klt_envelope.analysis_for(tb, rate)}")
