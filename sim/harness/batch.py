@@ -268,9 +268,6 @@ def build_mc_request(
     temperatures_c: Iterable[float] | None = None,
     n: int | None = None,
     seed: int | None = None,
-    vary: str = "mismatch",
-    seed_mode: str = "sequential",
-    seed_scope: str = "point",
     analysis: tuple[str, str] = ("op", ""),
     ngspice_init: tuple[str, ...] = (),
     backend: str = "batch",
@@ -357,9 +354,9 @@ def build_mc_request(
         request["monte_carlo"] = {
             "n": n,
             "seed": seed,
-            "vary": vary,
-            "seed_mode": seed_mode,
-            "seed_scope": seed_scope,
+            "vary": "mismatch",
+            "seed_mode": "sequential",
+            "seed_scope": "point",
         }
     if backend == "batch":
         batch_cfg = {"capacity_wait_s": CAPACITY_WAIT_S}
