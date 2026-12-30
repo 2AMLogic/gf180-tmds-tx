@@ -172,12 +172,12 @@ def analysis_of(tb, rate: float | None = None) -> tuple[str, str]:
         ) from exc
 
 
-def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
-    """Resolve the bench analysis, validating any documented exception."""
+def _resolve_analysis(tb: Testbench, rate: float | None) -> tuple[tuple[str, str], bool]:
+    """Return the effective analysis and whether it differs from the declaration."""
     declared = analysis_of(tb, rate)
     exception = TRANSIENT_WINDOWS.get(tb.experiment, {}).get(rate)
     if exception is None:
-        return declared
+        return declared, False
     expected, collected = exception
     if declared != _parse_analysis(tb, (expected,)):
         raise EnvelopeError(
@@ -185,7 +185,14 @@ def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
             f"the {collected!r} envelope window requires {expected!r}, "
             f"found {' '.join(declared)!r}. Re-evaluate the window exception."
         )
-    return _parse_analysis(tb, (collected,))
+    effective = _parse_analysis(tb, (collected,))
+    return effective, effective != declared
+
+
+def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
+    """Resolve the bench analysis, validating any documented exception."""
+    analysis, _ = _resolve_analysis(tb, rate)
+    return analysis
 
 
 def measurement_refs(expr: str) -> set[str]:
@@ -464,7 +471,7 @@ def render_envelope(
     slice_rate: bool = False,
     spec_rows: dict[str, str] | None = None,
 ) -> tuple[str, dict]:
-    """Render the SPICE body and its request from the same whole grid or rate slice."""
+    """Render the SPICE body and its request from one resolved grid and analysis."""
     if tb.dut is None:
         raise EnvelopeError(f"{tb.name}: an envelope request needs the manifest's 'dut'")
     per_rate = bool(tb.analyses_by_rate)
@@ -476,20 +483,30 @@ def render_envelope(
     if slice_rate and not per_rate:
         raise EnvelopeError(f"{tb.name}: single-request bench; there is no rate slice to build")
     grid = _resolve_grid(tb, rate, slice_rate)
+    analysis, window_overridden = _resolve_analysis(tb, rate if slice_rate else None)
     return (
-        compose_body(tb, grid, body_path.parent),
-        build_request(tb, grid, body_path.name, spec_rows=spec_rows),
+        compose_body(
+            tb, grid, body_path.parent, analysis=analysis, window_overridden=window_overridden
+        ),
+        build_request(tb, grid, body_path.name, analysis=analysis, spec_rows=spec_rows),
     )
 
 
-def compose_body(tb: Testbench, grid: ResolvedGrid, body_dir: Path) -> str:
+def compose_body(
+    tb: Testbench,
+    grid: ResolvedGrid,
+    body_dir: Path,
+    *,
+    analysis: tuple[str, str],
+    window_overridden: bool,
+) -> str:
     """The circuit body for ``tb``, with ``.include`` paths relative to
     ``body_dir`` (the directory the body will live in -- ngspice and every
     ``klt sim`` backend resolve a relative include beside the netlist).
 
-    :func:`render_envelope` supplies a bench with a DUT and its resolved
-    grid. The ``.param`` block carries that grid's nominal supply, first
-    temperature and first rate (or the sliced rate) as the defaults each
+    :func:`render_envelope` supplies the bench, grid and effective analysis.
+    The ``.param`` block carries the grid's nominal supply, first temperature
+    and first rate (or the sliced rate) as the defaults each
     corner overrides; the options block is the harness's own, so an envelope
     deck and the harness deck cannot drift into describing different
     circuits.
@@ -504,7 +521,6 @@ def compose_body(tb: Testbench, grid: ResolvedGrid, body_dir: Path) -> str:
     dut_rel = _relative_to(tb.dut, body_dir)
     netlist_rel = _relative_to(tb.netlist, body_dir)
     rate = nominal.rate_mbps if tb.analyses_by_rate else None
-    analysis = analysis_for(tb, rate)
     grid_note = (
         f" = {len(grid.points)} corners at {rate:g} Mbps/lane (one rate slice),"
         if rate is not None
@@ -525,7 +541,7 @@ def compose_body(tb: Testbench, grid: ResolvedGrid, body_dir: Path) -> str:
         "* body; the .param lines below are the defaults each corner overrides with",
         f"* alterparam (nominal supply, {default_note}, first declared temperature).",
         f"* analysis  : {analysis[0]} {analysis[1]}"
-        + ("" if analysis == analysis_of(tb, rate) else " (TRANSIENT_WINDOWS override of the manifest's window)"),
+        + (" (TRANSIENT_WINDOWS override of the manifest's window)" if window_overridden else ""),
         f"* DUT       : {dut_rel} ({tb.dut_provenance_class}, sha256 {tb.dut_sha256})",
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
@@ -543,12 +559,13 @@ def build_request(
     grid: ResolvedGrid,
     body_name: str,
     *,
+    analysis: tuple[str, str],
     spec_rows: dict[str, str] | None = None,
     timeout_s: int = TIMEOUT_S,
 ) -> dict:
     """The ``klt sim`` request for the resolved grid over ``body_name``, the
     body file beside the request. For a bench with per-rate analyses,
-    :func:`render_envelope` supplies the grid for one declared rate.
+    :func:`render_envelope` supplies the grid and analysis for one declared rate.
 
     Built through :func:`batch.build_mc_request`'s deterministic branch, like
     the batch record leg's and the PEX requests (issue #536), so the engine,
@@ -558,8 +575,6 @@ def build_request(
     The envelope adds its swept axes and temperature binding, then applies
     the schematic signoff settings shared with the yield writer.
     """
-    rate = grid.rates_mbps[0] if tb.analyses_by_rate else None
-    kind, args = analysis_for(tb, rate)
     _refuse_swept_params(tb, EnvelopeError)
     request = build_mc_request(
         PINNED_PDK,
@@ -567,7 +582,7 @@ def build_request(
         body_name,
         measurements=tag_measurements(translate_measurements(tb), tb, spec_rows),
         temperatures_c=grid.temperatures_c,
-        analysis=(kind, args),
+        analysis=analysis,
         ngspice_init=NGSPICE_INIT,
         backend="batch",
         timeout_s=timeout_s,
