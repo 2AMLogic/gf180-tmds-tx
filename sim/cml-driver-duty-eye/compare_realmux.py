@@ -153,13 +153,17 @@ def coverage_problems(report: dict, request: dict) -> list[str]:
     return problems
 
 
-def _worst_delta(pairs: list[tuple[Pvt, dict, dict]], ours: str, theirs: str) -> dict | None:
+#: A matched control: its ``Pvt``, then the duty and realmux ``values_of`` maps.
+Pair = tuple[Pvt, dict[str, object], dict[str, object]]
+
+
+def _worst_delta(pairs: list[Pair], ours: str, theirs: str) -> dict | None:
     """The matched pair whose ``|duty - realmux|`` is largest for one
     measurement of one load; ``None`` with no matched pair."""
     worst = None
     for pvt, duty, realmux in pairs:
-        a = values_of(duty)[ours]
-        b = values_of(realmux)[theirs]
+        a = duty[ours]
+        b = realmux[theirs]
         if worst is None or abs(a - b) > abs(worst["delta"]):
             worst = {"delta": a - b, "duty": a, "realmux": b, "pvt": pvt}
     return worst
@@ -173,12 +177,14 @@ def compare_controls(
     ``dj_ui_*`` (the same definition in both benches) and for the ideal-grid
     ``grid_dj_ui_*``. A control point with no realmux match is a problem."""
     by_pvt = {pvt_of(c): c for c in reference}
-    problems = [
-        f"control {pvt_of(c)}: no {RATE_MBPS:g} Mbps realmux corner to compare"
-        for c in control
-        if pvt_of(c) not in by_pvt
-    ]
-    pairs = [(pvt_of(c), c, by_pvt[pvt_of(c)]) for c in control if pvt_of(c) in by_pvt]
+    problems = []
+    pairs: list[Pair] = []
+    for corner in control:
+        pvt = pvt_of(corner)
+        if pvt not in by_pvt:
+            problems.append(f"control {pvt}: no {RATE_MBPS:g} Mbps realmux corner to compare")
+            continue
+        pairs.append((pvt, values_of(corner), values_of(by_pvt[pvt])))
     rows = {}
     for load in LOADS:
         rows[load] = {
