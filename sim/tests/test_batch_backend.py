@@ -1175,18 +1175,18 @@ class EngineVersionTests(unittest.TestCase):
 
 class JobIdTests(unittest.TestCase):
     """The job id of a ``klt sim`` receipt is read through the one
-    ``job_id_from_report`` reader (issue #660), so a receipt layout change
+    ``job_ids_from_report`` reader (issue #660), so a receipt layout change
     is one edit."""
 
     def test_reads_the_receipts_job_id(self):
         self.assertEqual(
-            batch_mod.job_id_from_report({"environment": {"remote": {"job_id": "job-a"}}}), "job-a"
+            batch_mod.job_ids_from_report({"environment": {"remote": {"job_id": "job-a"}}}), ["job-a"]
         )
 
     def test_numeric_job_id_reads_as_a_string(self):
         self.assertEqual(
-            batch_mod.job_id_from_report({"environment": {"remote": {"job_id": 20261214001}}}),
-            "20261214001",
+            batch_mod.job_ids_from_report({"environment": {"remote": {"job_id": 20261214001}}}),
+            ["20261214001"],
         )
 
     def test_absent_and_null_fields_read_as_empty(self):
@@ -1201,20 +1201,19 @@ class JobIdTests(unittest.TestCase):
         )
         for report in reports:
             with self.subTest(report=report):
-                self.assertEqual(batch_mod.job_id_from_report(report), "")
+                self.assertEqual(batch_mod.job_ids_from_report(report), [])
 
     def test_job_ids_roll_up_for_a_split_run_and_fall_back_to_the_one_job(self):
         """A split run's receipt names every fleet job in ``job_ids``; an
-        unsplit run names its one ``job_id``; a falsy id is no job."""
+        unsplit run names its one ``job_id``; a falsy id is no job; an empty
+        roll-up still takes precedence over a flat id."""
         self.assertEqual(
             batch_mod.job_ids_from_report({"environment": {"remote": {"job_ids": ["a", 0, None, "b"], "job_id": "z"}}}),
             ["a", "b"],
         )
         self.assertEqual(
-            batch_mod.job_ids_from_report({"environment": {"remote": {"job_id": "z"}}}), ["z"]
+            batch_mod.job_ids_from_report({"environment": {"remote": {"job_ids": [], "job_id": "z"}}}), []
         )
-        self.assertEqual(batch_mod.job_ids_from_report({"environment": {"remote": {"job_ids": []}}}), [])
-        self.assertEqual(batch_mod.job_ids_from_report({}), [])
 
     def test_fleet_receipts_skip_a_shard_that_never_returned(self):
         self.assertEqual(

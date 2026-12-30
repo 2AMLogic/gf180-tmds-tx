@@ -59,6 +59,19 @@ class FlipFlopArcTests(unittest.TestCase):
                     with self.assertRaises(srf.FeasibilityError):
                         read(_liberty(ff, omit), ff)
 
+class MarginTests(unittest.TestCase):
+    def test_margin_is_rounded_before_the_strict_pass_test(self):
+        for offset_ns, shown, passed in (
+            (0.0, "+0.0000 ns (+0.0 %)  FAIL", False),
+            (0.00004, "+0.0000 ns (+0.0 %)  FAIL", False),
+            (0.0001, "+0.0001 ns (+0.0 %)  PASS", True),
+        ):
+            with self.subTest(offset_ns=offset_ns):
+                self.assertEqual(
+                    srf._margin(4.0 + offset_ns, 4.0),
+                    (f"{4.0 + offset_ns:.4f} ns  margin={shown}", passed),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

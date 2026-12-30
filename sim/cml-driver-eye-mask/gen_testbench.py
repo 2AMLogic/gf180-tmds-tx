@@ -298,14 +298,12 @@ def gen_spice() -> str:
         return pts
 
     lines.append("* ---- stimulus: PRBS7 (see header) -----------------------------------------")
-    lines.append("vinp inp 0 PWL(" + pwl_points(True)[0])
-    for pt in pwl_points(True)[1:]:
-        lines.append("+ " + pt)
-    lines.append("+ r=0 td=0)")
-    lines.append("vinn inn 0 PWL(" + pwl_points(False)[0])
-    for pt in pwl_points(False)[1:]:
-        lines.append("+ " + pt)
-    lines.append("+ r=0 td=0)")
+    for node, levels_high_first in (("inp", True), ("inn", False)):
+        pts = pwl_points(levels_high_first)
+        lines.append(f"v{node} {node} 0 PWL(" + pts[0])
+        for pt in pts[1:]:
+            lines.append("+ " + pt)
+        lines.append("+ r=0 td=0)")
     lines.append("")
     lines.append(
         "* Differential input probe (VCVS workaround -- v(a,b) does not parse inside a"
@@ -348,7 +346,8 @@ def gen_spice() -> str:
     for i in range(N_PHASES):
         bin_lo = i / N_PHASES
         bin_hi = (i + 1) / N_PHASES
-        for bitval, occurrences, name in ((1, ones, f"comb1_{i}"), (0, zeros, f"comb0_{i}")):
+        for bitval, occurrences in ((1, ones), (0, zeros)):
+            name = f"comb{bitval}_{i}"
             pts: list[str] = ["0 0"]
             for k in occurrences:
                 gk = MEASURED_BASE + k  # global bit index
