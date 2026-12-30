@@ -907,10 +907,20 @@ def _unrun_summary(unrun: list[dict]) -> str:
     return "; ".join(parts)
 
 
-def _submit_swept(
-    request_path: Path, out_dir: Path, klt: str
-) -> tuple[dict | None, list[tuple[str, subprocess.CompletedProcess]], str, int]:
-    """Submit one swept request; return ``(report, attempts, refusal, resubmits)``.
+@dataclass(frozen=True)
+class _SweptSubmission:
+    """Final report and retry state for one swept request."""
+
+    report: dict | None
+    unrun: list[dict]
+    resumed: bool
+    attempts: list[tuple[str, subprocess.CompletedProcess]]
+    refusal: str
+    resubmits: int
+
+
+def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmission:
+    """Submit one swept request and keep its final report and retry state.
 
     ``attempts`` is every ``klt sim`` run in order as ``(separator,
     process)``, the separator naming why that run was made ("" for the
@@ -923,9 +933,8 @@ def _submit_swept(
     ``--resume`` when klt kept state to resume from -- its own capacity
     retry passes have run by then -- the one receipt-aware resume of issue
     #942; the resume stays set on any later resubmit, so the shards already
-    finished are harvested, not rerun. ``report`` is the last run's,
-    complete or not, or ``None`` when it printed none; what either means for
-    the leg is :func:`run_swept`'s to decide.
+    finished are harvested, not rerun. ``unrun`` holds the corners that
+    never ran in the final report, or is empty when there is no report.
     """
     resubmits = 0
     resume = False
@@ -953,8 +962,17 @@ def _submit_swept(
                 f"refusal [{refusal}] ===\n"
             )
         else:
+            report = None
+            unrun = []
             break
-    return (report if isinstance(report, dict) else None), attempts, refusal, resubmits
+    return _SweptSubmission(
+        report=report,
+        unrun=unrun,
+        resumed=resume,
+        attempts=attempts,
+        refusal=refusal,
+        resubmits=resubmits,
+    )
 
 
 def swept_point(entry: dict) -> PvtPoint:
@@ -1204,38 +1222,36 @@ def run_swept(
         request_path.write_text(json.dumps(request, indent=2) + "\n")
         out_dir = workdir / f"{stem}.out"
         try:
-            report, attempts, refusal, resubmits = _submit_swept(request_path, out_dir, klt)
+            submission = _submit_swept(request_path, out_dir, klt)
         except FileNotFoundError as exc:
             raise BatchError(
                 f"{klt!r} not found on PATH; batch backend needs klt (no local fallback)"
             ) from exc
-        group_results: list[PointResult] = []
+        report = submission.report
         if report is not None:
             group_results = swept_results(report, tb)
-            _write_swept_logs(group_results, attempts, report, log_dir)
+            _write_swept_logs(group_results, submission.attempts, report, log_dir)
             results += group_results
-            unrun = _unrun_corners(report)
+            unrun = submission.unrun
             if not unrun:
                 continue
-            resumed = any(separator.startswith("=== resume") for separator, _ in attempts)
             raise LegIncomplete(
                 f"batch leg incomplete: {len(unrun)} of this request's {len(group)} unit(s) "
                 f"never ran on the fleet ({_unrun_summary(unrun)}), so nothing may be "
                 f"recorded from the leg. klt sim "
-                f"{'resumed the request once and kept' if resumed else 'kept'} its shard map "
+                f"{'resumed the request once and kept' if submission.resumed else 'kept'} its shard map "
                 f"under {out_dir}; submit the leg again when the fleet has capacity"
             )
-        if refusal:
-            _write_no_report_log(attempts, log_dir, stem)
+        _write_no_report_log(submission.attempts, log_dir, stem)
+        if submission.refusal:
             raise CapacityRefused(
                 f"batch leg stopped on a fleet capacity refusal: the swept request "
-                f"was still refused after {_resubmit_count(resubmits)} [{refusal}] "
+                f"was still refused after {_resubmit_count(submission.resubmits)} [{submission.refusal}] "
                 f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
                 f"for capacity). 0 of {len(points)} points measured, {len(points)} not measured "
                 f"(1 request refused for capacity)"
             )
-        _write_no_report_log(attempts, log_dir, stem)
-        raise BatchError(_no_json_message(attempts[-1][1]))
+        raise BatchError(_no_json_message(submission.attempts[-1][1]))
     ordered = assemble(points, results)
     for result in ordered:
         result.dut_sha256 = dut.sha256
