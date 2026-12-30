@@ -240,7 +240,7 @@ class CliCoverageCheckTests(unittest.TestCase):
             run["out"],
             batch_mod.dry_run_swept_text(
                 tb, fake_pdk(), list(grid.points), max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
-            ),
+            )[0],
         )
         self.assertIn("# 1 request(s) over 6 point(s); nothing submitted", run["err"])
         self.assertFalse(run["dispatched"])
@@ -626,7 +626,7 @@ class SolverMethodCliTests(unittest.TestCase):
             run["out"],
             batch_mod.dry_run_swept_text(
                 plain, fake_pdk(), points, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
-            ),
+            )[0],
         )
         self.assertNotIn("method=", run["out"])
 

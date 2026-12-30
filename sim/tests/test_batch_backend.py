@@ -552,7 +552,7 @@ class MeasurementTranslationTests(unittest.TestCase):
             ) as translate,
         ):
             results = batch_mod.run_swept(self.eye, fake_pdk(), grid, workdir, jobs=2)
-            text = batch_mod.dry_run_swept_text(self.eye, fake_pdk(), grid)
+            text = batch_mod.dry_run_swept_text(self.eye, fake_pdk(), grid)[0]
         self.assertEqual([r.status for r in results], ["ok"] * len(grid))
         self.assertEqual(translate.call_count, 2)
         self.assertEqual([c.kwargs for c in translate.call_args_list], [{"kind": "tran"}] * 2)
@@ -1381,7 +1381,12 @@ class BatchCliFlagTests(unittest.TestCase):
 
     def test_the_default_preview_is_the_swept_requests_and_stages_no_models(self):
         tb = per_rate_testbench(self)
-        text, err = self._preview(tb)
+        with mock.patch.object(
+            envelope_mod, "translate_measurements", wraps=envelope_mod.translate_measurements
+        ) as translate:
+            text, err = self._preview(tb)
+        # Both documents and the summary's count come from one rendering.
+        translate.assert_called_once()
         grid = _grid_of(tb)
         # The printed documents are exactly what the submission would write,
         # byte for byte, and name no staging option.
@@ -1389,7 +1394,7 @@ class BatchCliFlagTests(unittest.TestCase):
             text,
             batch_mod.dry_run_swept_text(
                 tb, fake_pdk(), grid, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
-            ),
+            )[0],
         )
         self.assertNotIn("stage_model_inputs", text)
         self.assertEqual(text.count("# request "), 2)
@@ -1488,7 +1493,7 @@ class DryRunPreflightTests(unittest.TestCase):
             out,
             batch_mod.dry_run_swept_text(
                 tb, fake_pdk(), grid, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
-            ),
+            )[0],
         )
         chunks = out.split("# request ")[1:]
         self.assertEqual(len(chunks), 2)
@@ -1552,7 +1557,7 @@ class GridPreparationTests(unittest.TestCase):
             mock.patch.object(batch_mod, "_prepare_options") as options,
             mock.patch.object(batch_mod, "compose_swept_body") as compose,
         ):
-            text = batch_mod.dry_run_swept_text(self.tb, fake_pdk(), self.grid, stage_model_inputs=True)
+            text = batch_mod.dry_run_swept_text(self.tb, fake_pdk(), self.grid, stage_model_inputs=True)[0]
         options.assert_not_called()
         compose.assert_not_called()
         self.assertEqual(seen, ["tran"])
@@ -1570,7 +1575,7 @@ class GridPreparationTests(unittest.TestCase):
         the same job bound the leg submits with)."""
         text = batch_mod.dry_run_swept_text(
             self.tb, fake_pdk(), self.grid, stage_model_inputs=True, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
-        )
+        )[0]
         workdir = make_temp_dir(self) / "work"
         with (
             swept_submit() as submitted,
@@ -1806,7 +1811,7 @@ class GridPreparationTests(unittest.TestCase):
     def test_the_preview_needs_no_version_lookup(self):
         pdk = metadata_pdk(self, NAMED_SOURCES)
         with counted_sources_reads() as reads:
-            text = batch_mod.dry_run_swept_text(self.tb, pdk, self.grid)
+            text = batch_mod.dry_run_swept_text(self.tb, pdk, self.grid)[0]
         self.assertEqual(reads, [])
         self.assertEqual(text.count("# request "), 2)
         self.assertNotIn("pdk=gf180mcuD@", text)
@@ -1898,7 +1903,7 @@ class GridPreparationTests(unittest.TestCase):
         tb, dut = dut_testbench(self)
         points = _grid_of(tb, temperatures_c=[27.0])
         with counted_byte_reads(dut) as reads:
-            text = batch_mod.dry_run_swept_text(tb, fake_pdk(), points)
+            text = batch_mod.dry_run_swept_text(tb, fake_pdk(), points)[0]
         self.assertEqual(reads, [])
         self.assertEqual(text.count("# request "), 1)
         self.assertNotIn("provenance:", text)

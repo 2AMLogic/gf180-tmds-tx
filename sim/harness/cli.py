@@ -306,13 +306,11 @@ def run(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         try:
-            print(
-                batch_mod.dry_run_swept_text(
-                    tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models,
-                    max_concurrent_jobs=args.jobs or batch_mod.MAX_IN_FLIGHT,
-                ),
-                end="",
+            text, request_count = batch_mod.dry_run_swept_text(
+                tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models,
+                max_concurrent_jobs=args.jobs or batch_mod.MAX_IN_FLIGHT,
             )
+            print(text, end="")
         except batch_mod.BatchError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ENVIRONMENT
@@ -325,7 +323,7 @@ def run(args: argparse.Namespace) -> int:
                 "this preview does not compose",
                 file=sys.stderr,
             )
-        count = f"{batch_mod.swept_request_count(tb, points)} request(s) over {len(points)} point(s)"
+        count = f"{request_count} request(s) over {len(points)} point(s)"
         print(f"# {count}; nothing submitted", file=sys.stderr)
         return EXIT_OK
 

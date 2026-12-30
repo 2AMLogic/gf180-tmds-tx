@@ -1858,7 +1858,7 @@ class DefaultGridTests(unittest.TestCase):
                 _captured=captured,
             ):
                 _captured["points"] = list(points_)
-                return ""
+                return "", 0
 
             with (
                 patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
