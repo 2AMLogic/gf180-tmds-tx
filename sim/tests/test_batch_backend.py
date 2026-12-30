@@ -1565,8 +1565,14 @@ class GridPreparationTests(unittest.TestCase):
             swept_submit() as submitted,
             self.rendered_kinds() as seen,
             parsed_lists() as parsed,
+            mock.patch.object(batch_mod, "swept_axes", wraps=batch_mod.swept_axes) as validated,
         ):
             results = batch_mod.run_swept(self.tb, fake_pdk(), self.grid, workdir, stage_model_inputs=True)
+        # Each submitted group is validated once, for its body and request both.
+        self.assertEqual(
+            [c.args for c in validated.call_args_list],
+            [(group,) for _, group in self.groups(self.tb, self.grid)],
+        )
         self.assertEqual(seen, ["tran"])
         self.assertEqual(parsed, [self.tb.analyses, self.tb.analyses_for_rate(742.5)])
         self.assertEqual([r.status for r in results], ["ok"] * len(self.grid))
