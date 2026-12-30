@@ -297,6 +297,27 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         self.assertEqual([path.name for path in self.yield_root.iterdir()], [record_id])
         self.assertIn(f"run_yield.py derive {record_id}", out.getvalue())
 
+    def test_a_record_id_claimed_during_write_is_refused_and_left_alone(self):
+        record_id = "20990101-000000-abcdef0"
+        campaign = self.yield_root / record_id
+        real_mkdir = Path.mkdir
+
+        def claim_first(path, *args, **kwargs):
+            if path == campaign:
+                real_mkdir(path, parents=True)
+                (path / "winner").write_text("theirs\n")
+            return real_mkdir(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(Path, "mkdir", autospec=True, side_effect=claim_first),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            self.assertRaisesRegex(SystemExit, "already exists; yield campaigns are append-only"),
+        ):
+            run_yield.cmd_write(record_id, 200)
+        self.assertEqual([path.name for path in campaign.iterdir()], ["winner"])
+        self.assertEqual((campaign / "winner").read_text(), "theirs\n")
+        self.assertEqual(out.getvalue(), "")
+
 
 class ReportProblemTests(unittest.TestCase):
     def test_a_sized_detected_in_limit_report_has_no_problems(self):
