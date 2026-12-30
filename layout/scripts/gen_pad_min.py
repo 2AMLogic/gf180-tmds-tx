@@ -70,7 +70,7 @@ def build(shorted: bool = False) -> db.Layout:
     top_name = "gf180_tmds_pad_min_shorted" if shorted else "gf180_tmds_pad_min"
     top = layout.create_cell(top_name)
 
-    L, rect, label = make_drawers(layout, top)
+    _, rect, label = make_drawers(top)
 
     # -- Grounded-gate NMOS (GGNMOS) ESD clamp: drain=PAD, gate=source=VSS --
     W = 2.0  # transistor width (um)

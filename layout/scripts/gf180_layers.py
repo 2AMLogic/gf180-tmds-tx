@@ -57,11 +57,12 @@ def _box(layout, x0, y0, x1, y1):
     )
 
 
-def make_drawers(layout, top, *, origin=(0.0, 0.0), L=None):
+def make_drawers(top, *, origin=(0.0, 0.0), L=None):
     """Return (L, rect, label) for coordinates relative to origin (in µm).
 
     Supply an existing layer lookup L to share it across drawers.
     """
+    layout = top.layout()
     ox, oy = origin
     if L is None:
         L = layer_cache(layout)
