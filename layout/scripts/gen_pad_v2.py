@@ -115,9 +115,9 @@ def build(shorted: bool = False) -> db.Layout:
     L, rect, _ = make_drawers(top)
 
     # -- diode_nd2ps_06v0 clamp + 25x25um bond pad (shared with the ring) ---
-    _draw_production_pad(top, L, 0.0, 0.0, "PAD", N_FINGERS)
+    pad = _draw_production_pad(top, L, 0.0, 0.0, "PAD", N_FINGERS)
     array_x0 = 0.0
-    bus_y0 = 0.39 - 0.13  # bottom edge of the clamp's Metal1 bus (DEFAULT_BUS_WIDTH_UM)
+    bus_y0 = pad["bus_y0"]  # drawn bottom edge of the clamp's Metal1 bus
 
     # -- Substrate taps: Pplus-covered Comp outside every Nwell, tied to VSS -
     # One tap per TAP_MAX_PITCH_UM of finger row (DRM DF.14_MV's 15um
