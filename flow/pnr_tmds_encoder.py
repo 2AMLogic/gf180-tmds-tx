@@ -315,6 +315,24 @@ def preprocess_netlist_for_openroad(src: Path, dst: Path) -> None:
     dst.write_text(text)
 
 
+def build_io_constraints() -> str:
+    """Render the encoder I/O constraints shared by P&R and post-route STA."""
+    return f"""\
+# No block-boundary timing budget has been ratified for this block, so none
+# is assumed: the whole period is available to the I/O paths. This is the
+# most optimistic legal choice -- real surrounding logic can only make these
+# slacks worse -- so a violation reported under it is a real violation.
+set non_clk_inputs [get_ports {{data[*] ctrl[*] de rst}}]
+set_input_delay 0.0000 -clock clk $non_clk_inputs
+set_output_delay 0.0000 -clock clk [all_outputs]
+
+# Stated design assumptions, not measurements: drive every primary input
+# with the library's smallest inverter, and load every output with 4x that
+# inverter's own input capacitance ({synth.DRIVING_CELL_INPUT_CAP_PF} pF).
+set_driving_cell -lib_cell {synth.DRIVING_CELL} -pin {synth.DRIVING_CELL_PIN} $non_clk_inputs
+set_load {synth.OUTPUT_LOAD_PF} [all_outputs]"""
+
+
 def build_tcl(
     tech_lef: Path, sc_lef: Path, setup_liberty: Path, nominal_liberty: Path, pnr_input: Path
 ) -> str:
@@ -343,15 +361,10 @@ detailed_placement
 optimize_mirroring
 
 # Clock-tree synthesis (issue #100) -- see this module's docstring "Clock-tree
-# synthesis" section for the full recipe and rationale. Boundary constraint
-# assumptions below come from the same synth.DRIVING_CELL/OUTPUT_LOAD_PF
-# flow/sta_tmds_encoder.py's generated SDC uses.
+# synthesis" section for the full recipe and rationale.
 create_clock -name clk -period {CTS_PERIOD_NS:.4f} [get_ports clk]
-set non_clk_inputs [get_ports {{data[*] ctrl[*] de rst}}]
-set_input_delay 0.0000 -clock clk $non_clk_inputs
-set_output_delay 0.0000 -clock clk [all_outputs]
-set_driving_cell -lib_cell {synth.DRIVING_CELL} -pin {synth.DRIVING_CELL_PIN} $non_clk_inputs
-set_load {synth.OUTPUT_LOAD_PF} [all_outputs]
+
+{build_io_constraints()}
 
 # Placement-stage RC estimate (issue #115) -- see WIRE_RC_LAYERS.
 {chr(10).join(f"set_layer_rc -layer {layer} -resistance {r:.5E} -capacitance {c:.5E}" for layer, (r, c) in WIRE_RC_LAYERS.items())}

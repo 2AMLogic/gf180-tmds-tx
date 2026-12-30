@@ -296,19 +296,7 @@ create_clock -name clk -period {p:.4f} [get_ports clk]
 set_propagated_clock [all_clocks]
 set_clock_uncertainty 0.0000 [get_clocks clk]
 
-# No block-boundary timing budget has been ratified for this block, so none
-# is assumed: the whole period is available to the I/O paths. This is the
-# most optimistic legal choice -- real surrounding logic can only make these
-# slacks worse -- so a violation reported under it is a real violation.
-set non_clk_inputs [get_ports {{data[*] ctrl[*] de rst}}]
-set_input_delay 0.0000 -clock clk $non_clk_inputs
-set_output_delay 0.0000 -clock clk [all_outputs]
-
-# Stated design assumptions, not measurements: drive every primary input
-# with the library's smallest inverter, and load every output with 4x that
-# inverter's own input capacitance ({synth.DRIVING_CELL_INPUT_CAP_PF} pF).
-set_driving_cell -lib_cell {synth.DRIVING_CELL} -pin {synth.DRIVING_CELL_PIN} $non_clk_inputs
-set_load {synth.OUTPUT_LOAD_PF} [all_outputs]
+{pnr.build_io_constraints()}
 """
 
 
