@@ -102,17 +102,14 @@ def _write_new(path: Path, text: str) -> None:
 
 def _write_one(tb, record_id: str, rate: float | None, slice_rate: bool) -> None:
     directory = _envelopes_dir(tb)
-    body_name = f"{record_id}.body.spice"
+    body_path = directory / f"{record_id}.body.spice"
     request_path = directory / f"{record_id}.request.json"
-    body = klt_envelope.compose_body(tb, directory, rate, slice_rate=slice_rate)
-    request = json.dumps(
-        klt_envelope.build_request(
-            tb, body_name, spec_rows=spec_row_tags(tb), rate=rate, slice_rate=slice_rate
-        ),
-        indent=2,
-    ) + "\n"
-    _write_new(directory / body_name, body)
-    _write_new(request_path, request)
+    body, request = klt_envelope.render_envelope(
+        tb, body_path, rate=rate, slice_rate=slice_rate, spec_rows=spec_row_tags(tb)
+    )
+    request_text = json.dumps(request, indent=2) + "\n"
+    _write_new(body_path, body)
+    _write_new(request_path, request_text)
     report = directory / f"{record_id}.json"
     print(
         "run from the repo root:\n"

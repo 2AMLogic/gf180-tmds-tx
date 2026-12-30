@@ -165,17 +165,16 @@ class EnvelopeTests(unittest.TestCase):
     def test_committed_request_is_this_bench(self):
         """The body cites the bench's own hashes, so a new pad geometry fails
         here until the grid is re-run at it."""
-        body = f"{ENVELOPE_ID}.body.spice"
+        body_path = self.directory / f"{ENVELOPE_ID}.body.spice"
+        body, request = klt.render_envelope(self.tb, body_path)
+        self.assertEqual(body.encode(), body_path.read_bytes())
         self.assertEqual(
-            (self.directory / body).read_text(), klt.compose_body(self.tb, self.directory)
-        )
-        self.assertEqual(
-            json.loads((self.directory / f"{ENVELOPE_ID}.request.json").read_text()),
-            klt.build_request(self.tb, body),
+            (json.dumps(request, indent=2) + "\n").encode(),
+            (self.directory / f"{ENVELOPE_ID}.request.json").read_bytes(),
         )
         self.assertEqual(
             self.report["provenance"]["input"]["content_hash"],
-            "sha256:" + hashlib.sha256((self.directory / body).read_bytes()).hexdigest(),
+            "sha256:" + hashlib.sha256(body_path.read_bytes()).hexdigest(),
         )
 
     def test_envelope_claims_no_spec_row(self):
