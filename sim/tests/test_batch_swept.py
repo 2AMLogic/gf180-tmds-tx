@@ -184,14 +184,6 @@ def grid_of(tb: tb_mod.Testbench, **overrides) -> list[corners_mod.PvtPoint]:
     return list(corners_mod.resolve_grid(tb, **overrides).points)
 
 
-def corner_ids(tb: tb_mod.Testbench, points, **runner_kw) -> list[str]:
-    """The harness corner ids a swept leg over ``points`` would cover: the
-    stub expands the request, and its report is mapped back the way a record
-    is built from it."""
-    results = batch_mod.run_swept(tb, fake_pdk(), points, **runner_kw)
-    return [r.point.corner_id for r in results]
-
-
 class SweptAxesTests(unittest.TestCase):
     """Issue #910, verification step 1: for a rate bench, a per-rate bench,
     a bench with no ``dut`` and a corner subset, the leg's request covers
