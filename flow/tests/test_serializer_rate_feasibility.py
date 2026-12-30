@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the serializer rate check's flip-flop arc reader (DR-0022).
+"""Tests for the serializer rate check's mux and flip-flop arc readers.
 
 Stdlib ``unittest`` on a synthetic liberty fragment, no PDK.
 """
@@ -24,8 +24,8 @@ def _table(name: str, value: float) -> str:
 
 
 def _liberty(ff: srf.FlipFlop, omit: str = "") -> str:
-    def group(timing_type: str, tables: dict[str, float]) -> str:
-        body = " ".join(_table(n, v) for n, v in tables.items() if n != omit)
+    def group(timing_type: str, tables: dict[str, float], missing: str = "") -> str:
+        body = " ".join(_table(n, v) for n, v in tables.items() if n != missing)
         return (
             f'timing() {{ related_pin : "{ff.clock_pin}"; '
             f"timing_type : {timing_type}; {body} }}"
@@ -34,9 +34,32 @@ def _liberty(ff: srf.FlipFlop, omit: str = "") -> str:
     return (
         f"cell({ff.cell}) {{ "
         + group(f"{ff.edge}_edge", {"cell_rise": 2.0, "cell_fall": 1.5})
-        + group(f"setup_{ff.edge}", {"rise_constraint": 0.4, "fall_constraint": 0.7})
+        + group(f"{ff.edge}_edge", {"cell_rise": 1.0, "cell_fall": 1.2}, omit)
+        + group(f"setup_{ff.edge}", {"rise_constraint": 0.2, "fall_constraint": 0.3})
+        + group(f"setup_{ff.edge}", {"rise_constraint": 0.4, "fall_constraint": 0.7}, omit)
         + " }"
     )
+
+
+class MuxArcTests(unittest.TestCase):
+    def test_reads_first_matching_timing_group(self):
+        def group(kind: str, pin: str, select: int, delay: float) -> str:
+            return (
+                f"""{kind}() {{ related_pin : "{pin}"; sdf_cond : "I1===1'b{select}"; """
+                + _table("cell_fall", delay)
+                + " }"
+            )
+
+        text = (
+            f"cell({srf._MUX_CELL}) {{ "
+            + group("internal_power", "I0", 0, 9.0)
+            + group("timing", "I1", 0, 8.0)
+            + group("timing", "I0", 1, 7.0)
+            + group("timing", "I0", 0, 2.0)
+            + group("timing", "I0", 0, 3.0)
+            + " }"
+        )
+        self.assertEqual(srf.mux2_i0_to_z_fall_ns(text), 2.0)
 
 
 class FlipFlopArcTests(unittest.TestCase):
