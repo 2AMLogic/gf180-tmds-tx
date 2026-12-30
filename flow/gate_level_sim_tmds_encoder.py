@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Filtered gf180mcu vendor Verilog models for the `tmds_encoder` SDF
-gate-level run, and the inputs that run shares.
+"""Vendor Verilog models and test clock for the `tmds_encoder` SDF run.
 
 `flow/klt_fv_tmds_encoder.py` re-runs the *exact same, unmodified* cocotb
 testbench (`verification/tmds_encoder/test_tmds_encoder.py`) that already
@@ -9,12 +8,9 @@ verifies `rtl/tmds_encoder.v` -- against the routed gate-level netlist
 `flow/sdf_tmds_encoder.py` extracted
 (`flow/tmds_encoder/sta/tmds_encoder.sdf`) back-annotated through `klt`'s
 `options.sdf`. Icarus Verilog cannot compile the vendor cell-library
-Verilog as shipped, so this module builds the filtered copy that run reads
-(`build_filtered_library`) and locates the vendor `primitives.v` beside it
-(`primitives_path`), and holds the SDF path (`SDF_PATH`) and the test
-clock period (`CLOCK_PERIOD_NS`) that run uses. It is a library only:
-there is no command line, and nothing here invokes the simulator or
-writes a record.
+Verilog as shipped, so this module builds a filtered copy
+(`build_filtered_library`) and locates the vendor `primitives.v`
+(`primitives_path`). It also defines the test clock period (`CLOCK_PERIOD_NS`).
 
 The standalone `$sdf_annotate` driver this file used to carry is retired
 (issue #863). It was documented as an SDF-back-annotated re-simulation of
@@ -102,8 +98,6 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses STD_CELL_LIB/CORNER)
-
-SDF_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "sta" / "tmds_encoder.sdf"
 
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "gate_level_sim"
 
