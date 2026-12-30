@@ -283,7 +283,7 @@ def _route(top, L, waypoints: list[tuple[float, float]], width: float, metal_spe
             raise ValueError(f"non-Manhattan segment: ({x0},{y0}) -> ({x1},{y1})")
 
 
-def _land_via_stack(top, L, x: float, y: float, size: float = 0.4) -> None:
+def _land_via_stack(top, L, x: float, y: float) -> None:
     """Drop a Metal1<->Metal2 via1 stack at (x, y): a small Metal1 pad (to
     overlap whatever net already occupies that point -- a driver pin, or a
     pad's own cathode landing) plus Metal2 pad and the via1 cut joining
@@ -292,7 +292,7 @@ def _land_via_stack(top, L, x: float, y: float, size: float = 0.4) -> None:
     def rect(spec, x0, y0, x1, y1):
         top.shapes(L(spec)).insert(_box(top.layout(), x0, y0, x1, y1))
 
-    half = size / 2
+    half = 0.4 / 2
     rect(METAL1, x - half, y - half, x + half, y + half)
     rect(METAL2, x - half, y - half, x + half, y + half)
     via_half = VIA_HALF
