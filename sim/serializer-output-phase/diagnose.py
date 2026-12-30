@@ -235,7 +235,6 @@ class PadResult:
     ideal_crossings: int
     displacement_ui: float
     shortest_pulse_ui: float
-    swing_v: float
 
 
 def analyse_pad(wrdata: Path) -> PadResult:
@@ -291,7 +290,6 @@ def analyse_pad(wrdata: Path) -> PadResult:
         ideal_crossings=len(ideal),
         displacement_ui=disp_pp,
         shortest_pulse_ui=min(pulses) if pulses else float("nan"),
-        swing_v=hi - lo,
     )
 
 
