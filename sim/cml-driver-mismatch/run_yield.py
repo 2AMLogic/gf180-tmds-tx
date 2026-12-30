@@ -12,9 +12,11 @@
 ``sample_size.verdict`` is ``insufficient`` or whose declared negative
 control did not show the seeded degradation. This driver turns the
 ``sim/cml-driver-mismatch`` campaign (the DUT, fragment, switch and seeds
-of the committed Markdown mismatch records -- unchanged; the deck
-constants, seed schedule and probe expressions are ``campaign.py``'s) into
-that evidence:
+of the committed Markdown mismatch records -- unchanged) into that
+evidence. The deck settings, seed schedule and DC probes below are the ones
+those records ran from, so the yield campaign stays comparable to them; the
+records were written by ``run_mc.py``, a Monte Carlo sweep driver since
+retired (issue #865) and kept in git history (``signoff/README.md``, item 6).
 
 - **Per process corner, never pooled.** Each corner gets its own Monte
   Carlo request, its own negative-control request and therefore its own
@@ -68,21 +70,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from campaign import (  # noqa: E402
-    BASE_SEED,
-    DC_PROBES,
-    NEG_CTRL_PAR_TAIL,
-    NGSPICE_INIT,
-    PAR_MIRROR_NOMINAL,
-    PAR_PAIR_NOMINAL,
-    PAR_TAIL_NOMINAL,
-    TEMP_C,
-    first_sample_seed,
-    param_lines,
-    switch_param,
-)
 from harness import batch  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 from harness.klt_envelope import MODELS_PARAM_FILE  # noqa: E402
@@ -96,6 +84,25 @@ PROCESS_CORNERS = [CORNERS[name] for name in CORNER_SETS["mos"]]
 #: Samples per corner, nominal and control alike. 183 is the zero-failure
 #: 95 % Clopper-Pearson requirement for a +/-1 % half-width; 200 clears it.
 DEFAULT_N = 200
+TEMP_C = 27.0
+#: Nominal Pelgrom-area scale of the tail-mirror device (nf*m -- see
+#: cml_driver_dut_mismatch.spice's header for why this is the standard
+#: multi-finger/multi-copy mismatch-averaging convention, and why it is
+#: decoupled from the transistor's real electrical width/current). The
+#: nominal pair and mirror scales are fixed in ``compose_body``.
+PAR_TAIL_NOMINAL = 200
+#: Negative control: an artificially tiny par_tail_val on the SAME unmodified
+#: nfet_03v3_dss mismatch machinery (~1/2,000,000th of the nominal Pelgrom
+#: area term on the tail-mirror device), at a fixed seed empirically verified
+#: (see the record) to push swing_dc/vcm_dc outside DR-0002's window.
+NEG_CTRL_PAR_TAIL = 1e-4
+#: Deterministic base seed of the nominal draw, the one the Markdown
+#: mismatch records cite; the control seeds are offset from it.
+BASE_SEED = 20260814
+#: gf180mcu's vendor deck is HSPICE-style; the pre-migration record ran with
+#: ngspice's `hs a` compatibility mode from the host's ~/.spiceinit. Request it
+#: explicitly so the run does not depend on any host's init file.
+NGSPICE_INIT = ("set ngbehavior=hsa",)
 #: The control's seeds sit a fixed offset from the nominal campaign's so the
 #: two draws are independent (klt yield.md, "Negative control").
 CONTROL_SEED_OFFSET = 500_000
@@ -103,19 +110,12 @@ CONTROL_SEED_OFFSET = 500_000
 #: inside the fleet's whole-job ceiling as one job (200 x 15 s + 120 s).
 TIMEOUT_S = 15
 
-#: The spec row and the limits each DC probe is graded against (DR-0013 rows
-#: 1 and 2).
-_DC_ROWS = {"swing_dc": ("1", 0.4, 0.6), "vcm_dc": ("2", 2.8, 3.3)}
-
-
-def _graded_probe(name: str, expr: str) -> dict:
-    """One DC probe as ``klt yield`` grades it: the campaign's expression
-    under its own measurement name, with its spec row and limits."""
-    spec_row, low, high = _DC_ROWS[name]
-    return {"name": name, "expr": expr, "spec_row": spec_row, "limits": {"min": low, "max": high}}
-
-
-MEASUREMENTS = [_graded_probe(name, expr) for name, expr in DC_PROBES] + [
+#: The campaign's DC probes over the ``.op`` result -- the statically steered
+#: driver's single-ended swing, common mode and tail current -- each with the
+#: spec row (DR-0013) and limits ``klt yield`` grades it against.
+MEASUREMENTS = [
+    {"name": "swing_dc", "expr": "v(outn)-v(outp)", "spec_row": "1", "limits": {"min": 0.4, "max": 0.6}},
+    {"name": "vcm_dc", "expr": "(v(outn)+v(outp))/2", "spec_row": "2", "limits": {"min": 2.8, "max": 3.3}},
     {"name": "itail_dc", "expr": "((v(avcc)-v(outp))+(v(avcc)-v(outn)))/50", "spec_row": "9",
      "limits": {"min": 8e-3, "max": 12e-3}},
 ]
@@ -138,26 +138,33 @@ def _mint_record_id(directory: Path) -> str:
 
 
 def _seed(index: int, control: bool) -> int:
-    """First sample's seed of corner ``index``: the campaign's seed schedule
-    (``campaign.first_sample_seed``; with ``seed_mode: sequential`` sample
-    i then runs ``first + i - 1``), taken at ``BASE_SEED`` shifted by
-    ``CONTROL_SEED_OFFSET`` for the control."""
-    return first_sample_seed(BASE_SEED + (CONTROL_SEED_OFFSET if control else 0), index)
+    """First sample's seed of process corner ``index``:
+    ``base + index*1000 + 1``, where ``base`` is ``BASE_SEED``, shifted by
+    ``CONTROL_SEED_OFFSET`` for the control. With ``seed_mode: sequential``
+    sample ``j`` (0-based) runs ``.options seed=`` that seed + j, so sample
+    ``i`` (1..N) keeps the ``base + index*1000 + i`` seed the 20260815 record
+    states."""
+    return BASE_SEED + (CONTROL_SEED_OFFSET if control else 0) + index * 1000 + 1
 
 
 def compose_body(*, sw_stat_mismatch: int, par_tail: float, dut_rel: str, fragment_rel: str) -> str:
-    """One circuit body: the campaign's ``.param`` block (``campaign.py``)
-    and the mismatch switch, then the mismatch DUT and the static-steering
-    fragment. The model sections, the PDK design include
-    (``models.param_file``), ``.temp``, ``.options seed`` and the ``.op``
-    analysis are request fields ``klt sim`` writes."""
+    """One circuit body: the supply and Pelgrom-area ``.param`` lines and the
+    mismatch switch, then the mismatch DUT and the static-steering fragment.
+    The model sections, the PDK design include (``models.param_file``),
+    ``.temp``, ``.options seed`` and the ``.op`` analysis are request fields
+    ``klt sim`` writes. The switch is set here, after the request's design
+    include, because gf180mcu's ``design.ngspice`` defaults
+    ``sw_stat_mismatch`` to 0."""
     return "\n".join(
         [
             "* cml-driver-mismatch -- klt yield campaign body (T1 item 6, run_yield.py)",
             f"* sw_stat_mismatch={sw_stat_mismatch} par_tail_val={par_tail!r}"
-            f" par_pair_val={PAR_PAIR_NOMINAL!r} par_mirror_val={PAR_MIRROR_NOMINAL!r}",
-            *param_lines(par_pair=PAR_PAIR_NOMINAL, par_tail=par_tail, par_mirror=PAR_MIRROR_NOMINAL),
-            switch_param(sw_stat_mismatch),
+            f" par_pair_val=64 par_mirror_val=10",
+            ".param vdd_val=3.3",
+            ".param par_pair_val=64",
+            f".param par_tail_val={par_tail!r}",
+            ".param par_mirror_val=10",
+            f".param sw_stat_mismatch={sw_stat_mismatch}",
             f'.include "{dut_rel}"',
             f'.include "{fragment_rel}"',
             "",
