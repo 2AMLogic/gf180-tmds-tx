@@ -71,7 +71,6 @@ ROLE_NETS = {"div": "clk_half", "sh0": "sh[0]", "ser_q0": "ser[0]", "ser_q1": "s
 
 _INSTANCE_RE = re.compile(r"^  (\S+) (\S+) \(\n(.*?)\n  \);", re.MULTILINE | re.DOTALL)
 _PIN_RE = re.compile(r"\.(\w+)\((.*?)\)")
-_SLACK_RE = re.compile(r"(-?[0-9.]+)\s+slack \((MET|VIOLATED)\)")
 
 
 class StaError(RuntimeError):
@@ -182,10 +181,10 @@ def build_tcl(tech_lef: Path, sc_lef: Path, liberty: Path, netlist: Path, sdc: s
 
 def slack(log: str, name: str) -> float:
     """Slack of the one path a section reports; a missing path is an error."""
-    found = _SLACK_RE.search(encsta.section(log, name))
-    if not found:
+    found = encsta.first_slack(encsta.section(log, name))
+    if found is None:
         raise StaError(f"section {name} reports no constrained path")
-    return float(found.group(1))
+    return found[1]
 
 
 def sessions() -> list[tuple[str, str, str, float, float]]:
