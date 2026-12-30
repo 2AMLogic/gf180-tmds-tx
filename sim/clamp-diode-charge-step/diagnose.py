@@ -56,11 +56,11 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from sim.harness.corners import CORNERS  # noqa: E402
 from sim.harness.pdk import (  # noqa: E402
-    GF180_NGSPICE_INIT,
     Pdk,
     PdkConfigError,
     PdkNotFound,
     find_pdk,
+    write_local_ngspice_init,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -228,8 +228,7 @@ def engine_banner(ngspice: str) -> str:
 
 def run_case(case_dir: Path, ngspice: str, pdk: Pdk, model: str, temp_c: float) -> ChargeStep:
     """Sweep one (model, temperature) once and analyse it."""
-    case_dir.mkdir(parents=True, exist_ok=True)
-    (case_dir / ".spiceinit").write_text("\n".join(GF180_NGSPICE_INIT) + "\n")
+    write_local_ngspice_init(case_dir)
     out_data = case_dir / "qv.dat"
     (case_dir / "deck.spice").write_text(compose_deck(pdk, model, temp_c, out_data.name))
     # A sweep left by an earlier run must not stand in for this one.

@@ -81,9 +81,21 @@ LOCAL_CONFIG = "pdk.local.json"
 #: it in the working directory's ``.spiceinit``). Every path that starts
 #: ngspice therefore seeds its startup from this one tuple instead of
 #: relying on the host: the batch and PEX request builders ship it as
-#: ``options.ngspice_init``, and the local runner writes it into the grid's
-#: work directory as ``.spiceinit``.
+#: ``options.ngspice_init``, and the local launchers (the grid runner and the
+#: diagnostics) write it into ngspice's working directory as ``.spiceinit``
+#: through :func:`write_local_ngspice_init`.
 GF180_NGSPICE_INIT = ("set wnflag=1", "set num_threads=1")
+
+
+def write_local_ngspice_init(workdir: Path) -> None:
+    """Create ``workdir`` and write ``GF180_NGSPICE_INIT`` as its ``.spiceinit``.
+
+    Call before launching ngspice with ``workdir`` as its working directory.
+    It rewrites the file, so launchers that share a directory call it once,
+    before any of them starts.
+    """
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / ".spiceinit").write_text("\n".join(GF180_NGSPICE_INIT) + "\n")
 
 #: The device model library and the design include that precedes it, each
 #: PDK-relative (under the variant directory) so a ``klt sim`` request field

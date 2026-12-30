@@ -183,6 +183,7 @@ FAKE_NGSPICE = """\
 #!/bin/sh
 if [ "$1" = -v ]; then echo "ngspice-47 : a stand-in"; exit 0; fi
 pwd -P >> {ran}
+cp .spiceinit spiceinit.at-launch
 cp {sweep} qv.dat
 """
 
@@ -273,6 +274,16 @@ class CommandLineTests(unittest.TestCase):
         status, out, err = self._main("--ngspice", str(continuous), *CASE)
         self.assertEqual((status, err), (0, ""))
         self.assertIn("| continuous |", out)
+
+    def test_every_run_launches_with_the_pdk_startup_file_in_its_cwd(self):
+        engine = self._engine(self.root / "ngspice", _rows(*_sweep()))
+        seen = self.work / CASE_DIR / "spiceinit.at-launch"
+        for run in ("first", "rerun"):
+            with self.subTest(run=run):
+                seen.unlink(missing_ok=True)
+                status, _, err = self._main("--ngspice", str(engine), *CASE)
+                self.assertEqual((status, err), (0, ""))
+                self.assertEqual(seen.read_bytes(), b"set wnflag=1\nset num_threads=1\n")
 
     def test_a_sweep_holding_a_nan_is_exit_3_not_a_pass(self):
         # The stepping sweep with only its first row's charge unreadable. The
