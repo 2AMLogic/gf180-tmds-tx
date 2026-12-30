@@ -3,9 +3,10 @@
 
 T1 item 1 does not pin the source hash of `flow/synth_tmds_encoder.py` or
 `flow/gen_pnr_netlist.py` (issue #974): most driver edits do not touch the
-recipe. These tests run each driver up to the point where it would launch its
-tool, and compare the script it wrote with the expected one, ignoring the
-checkout and PDK path prefixes.
+recipe. These tests stub the tool subprocess and compare the script passed
+to it with the expected one, ignoring the checkout and PDK path prefixes.
+Both synthesis drivers must also save the failed process's output and report
+its exit code.
 
 A deliberate recipe change must regenerate both netlists and point
 `SYNTH_RECORD` and `SERIALIZER_RECORD` at the new runs' records: both
@@ -74,27 +75,40 @@ class NetlistRecipeTest(unittest.TestCase):
         self.tmp = Path(tmp.name).resolve()
         self.pdk = fake_pdk(self.tmp / "pdk")
 
-    def run_driver(self, driver, argv: list[str]) -> None:
-        output = io.StringIO()
+    def run_driver(self, driver, argv: list[str]) -> tuple[int, str]:
+        stderr = io.StringIO()
         with (
             mock.patch.object(driver, "find_pdk", return_value=self.pdk),
             mock.patch.object(sys, "argv", argv),
-            contextlib.redirect_stdout(output),
-            contextlib.redirect_stderr(output),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
         ):
-            driver.main()
+            status = driver.main()
+        return status, stderr.getvalue()
+
+    def run_failing_yosys(self, driver, rid: str) -> list[str]:
+        stopped = subprocess.CompletedProcess([], returncode=17, stdout="stdout\n", stderr="stderr\n")
+        with mock.patch.object(subprocess, "run", return_value=stopped) as run:
+            status, err = self.run_driver(driver, [f"synth_{driver.TOP}.py", "--no-record"])
+        run.assert_called_once()
+        log = driver.REPORTS_DIR / f"{rid}.synth.log"
+        self.assertTrue(driver.NETLIST_PATH.parent.is_dir())
+        self.assertEqual(log.read_text(), "stdout\nstderr\n")
+        self.assertEqual((status, err), (1, f"ERROR: yosys exited 17 -- see {log}\n"))
+        return run.call_args.args[0]
 
     def test_synthesis_recipe_matches_saved_scripts(self) -> None:
         fake_pdk(self.pdk.path, SYNTH_CORNERS)
-        reports = self.tmp / "reports"
-        stopped = subprocess.CompletedProcess([], returncode=1)
+        out = self.tmp / "encoder"
+        reports = out / "reports"
         with (
             mock.patch.object(synth, "REPORTS_DIR", reports),
+            mock.patch.object(synth, "NETLIST_PATH", out / "netlist" / synth.NETLIST_PATH.name),
             mock.patch.object(synth, "record_id", return_value=SYNTH_RECORD),
-            mock.patch.object(synth, "run_yosys", return_value=stopped) as run_yosys,
         ):
-            self.run_driver(synth, ["synth_tmds_encoder.py", "--no-record"])
-        run_yosys.assert_called_once()
+            argv = self.run_failing_yosys(synth, SYNTH_RECORD)
+        script = (reports / f"{SYNTH_RECORD}.synth.ys").read_text()
+        self.assertEqual(argv, ["yosys", "-p", script])
 
         saved = {
             ext: (synth.REPORTS_DIR / f"{SYNTH_RECORD}.synth.{ext}").read_text()
@@ -103,14 +117,15 @@ class NetlistRecipeTest(unittest.TestCase):
         saved_repo = re.search(r"^read_verilog (\S+)/rtl/", saved["ys"], re.M).group(1)
         saved_pdk = re.search(r"-liberty (\S+)/libs\.ref/", saved["ys"]).group(1)
 
-        # The script handed to Yosys, not only the copy saved beside it.
-        emitted = {"ys": run_yosys.call_args.args[0]}
-        emitted["constr"] = (reports / f"{SYNTH_RECORD}.synth.constr").read_text()
+        emitted = {
+            "ys": script,
+            "constr": (reports / f"{SYNTH_RECORD}.synth.constr").read_text(),
+        }
 
         for ext, text in emitted.items():
             with self.subTest(script=ext):
                 text = (
-                    text.replace(str(reports), "<repo>/flow/tmds_encoder/reports")
+                    text.replace(str(out), "<repo>/flow/tmds_encoder")
                     .replace(str(REPO_ROOT), "<repo>")
                     .replace(str(self.pdk.path), "<pdk>")
                 )
@@ -122,17 +137,16 @@ class NetlistRecipeTest(unittest.TestCase):
         out = self.tmp / "serializer"
         reports = out / "reports"
         netlist = out / "netlist" / f"{serializer.TOP}.synth.v"
-        stopped = subprocess.CompletedProcess([], returncode=1, stdout="", stderr="")
         with (
             mock.patch.object(serializer, "REPORTS_DIR", reports),
             mock.patch.object(serializer, "RECORDS_DIR", out / "records"),
             mock.patch.object(serializer, "NETLIST_PATH", netlist),
             mock.patch.object(serializer.enc, "record_id", return_value=SERIALIZER_RECORD),
             mock.patch.object(serializer.harness, "git_provenance", return_value={}),
-            mock.patch.object(serializer.subprocess, "run", return_value=stopped) as run,
         ):
-            self.run_driver(serializer, ["synth_tmds_serializer.py", "--no-record"])
-        run.assert_called_once()
+            argv = self.run_failing_yosys(serializer, SERIALIZER_RECORD)
+        script_path = reports / f"{SERIALIZER_RECORD}.synth.ys"
+        self.assertEqual(argv, ["yosys", "-s", str(script_path)])
 
         committed = REPO_ROOT / "flow" / "tmds_serializer" / "reports"
         saved = {
@@ -144,7 +158,7 @@ class NetlistRecipeTest(unittest.TestCase):
 
         # The script file handed to Yosys.
         emitted = {
-            "ys": Path(run.call_args.args[0][-1]).read_text(),
+            "ys": script_path.read_text(),
             "constr": (reports / f"{SERIALIZER_RECORD}.synth.constr").read_text(),
         }
 

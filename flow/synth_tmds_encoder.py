@@ -319,18 +319,18 @@ write_verilog -noattr {netlist_path}
 """
 
 
-def run_yosys(script: str, log_path: Path) -> subprocess.CompletedProcess:
-    NETLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+def run_yosys(args: list[str], log_path: Path) -> tuple[int, str]:
+    """Run Yosys and return its exit code and the transcript written to log_path."""
     result = subprocess.run(
-        ["yosys", "-p", script],
+        ["yosys", *args],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
-    log_path.write_text((result.stdout or "") + (result.stderr or ""))
-    return result
+    log_text = (result.stdout or "") + (result.stderr or "")
+    log_path.write_text(log_text)
+    return result.returncode, log_text
 
 
 def cell_counts(netlist_path: Path) -> dict[str, int]:
@@ -533,6 +533,7 @@ def main() -> int:
     when = _dt.datetime.now(_dt.timezone.utc)
     rid = record_id(when)
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    NETLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
     ys_path = REPORTS_DIR / f"{rid}.synth.ys"
     log_path = REPORTS_DIR / f"{rid}.synth.log"
     constr_path = REPORTS_DIR / f"{rid}.synth.constr"
@@ -553,9 +554,9 @@ def main() -> int:
         f"Synthesizing {TOP} against {timing_liberty} "
         f"(timing-driven, -D {ABC_TARGET_PS}ps target) ..."
     )
-    result = run_yosys(script, log_path)
-    if result.returncode != 0:
-        print(f"ERROR: yosys exited {result.returncode} -- see {log_path}", file=sys.stderr)
+    returncode, log_text = run_yosys(["-p", script], log_path)
+    if returncode != 0:
+        print(f"ERROR: yosys exited {returncode} -- see {log_path}", file=sys.stderr)
         return 1
 
     if not NETLIST_PATH.is_file():
@@ -572,7 +573,7 @@ def main() -> int:
     total = sum(counts.values())
     print(f"OK: {total} cell instances, 0 unmapped -- netlist written to {NETLIST_PATH}")
 
-    warnings = extract_warnings(log_path.read_text())
+    warnings = extract_warnings(log_text)
     unexplained = [w for w in warnings if explain_warning(w).startswith("NOT YET EXPLAINED")]
     if unexplained:
         print("ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS", file=sys.stderr)
