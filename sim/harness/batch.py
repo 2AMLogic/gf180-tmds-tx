@@ -48,7 +48,6 @@ kept state to resume from (issue #942); corners still unrun after it raise
 
 from __future__ import annotations
 
-import itertools
 import json
 import os
 import re
@@ -651,12 +650,14 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
         )
     supplies = tuple(vdd for vdd, _ in pairs)
     rates_mbps = None if pairs[0][1] is None else tuple(rate for _, rate in pairs)
-    product = set(itertools.product(corners, temperatures, supplies, rates_mbps or (None,)))
+    # Every point lies in the product of the grid's own axes, so the distinct
+    # points cover that product exactly when they number as many as it does.
+    expected = len(corners) * len(temperatures) * len(set(supplies)) * len(rates)
     have = {(p.corner, p.temp_c, p.vdd, p.rate_mbps) for p in points}
-    if product != have or len(have) != len(points):
+    if len(have) != expected or len(have) != len(points):
         raise BatchError(
             "a swept request needs a full process x temperature x (supply, rate) "
-            f"grid; {len(points)} points do not form one ({len(product)} points in "
+            f"grid; {len(points)} points do not form one ({expected} points in "
             "the product of the grid's own axes)"
         )
     return SweptAxes(corners, temperatures, supplies, rates_mbps)
