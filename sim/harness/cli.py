@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
-import os
 import sys
 import time
 from pathlib import Path
@@ -303,12 +302,16 @@ def run(args: argparse.Namespace) -> int:
         rates_mbps=args.rates,
     )
     points = list(grid.points)
+    # Resolved once, so a --dry-run preview shows what a submission sends. A
+    # batch leg's jobs are klt's split shard jobs, which default to a modest
+    # count and take -j as given (issue #910).
+    jobs = args.jobs or (batch_mod.MAX_IN_FLIGHT if batch else runner.default_local_jobs())
 
     if args.dry_run:
         try:
             text, request_count = batch_mod.dry_run_swept_text(
                 tb, pdk, points, args.timeout, stage_model_inputs=args.stage_models,
-                max_concurrent_jobs=args.jobs or batch_mod.MAX_IN_FLIGHT,
+                max_concurrent_jobs=jobs,
             )
             print(text, end="")
         except batch_mod.BatchError as exc:
@@ -357,11 +360,6 @@ def run(args: argparse.Namespace) -> int:
     experiment_dir = tb.experiment_dir
     records_dir = experiment_dir / report.RECORDS_DIR
 
-    jobs = args.jobs or min(8, (os.cpu_count() or 2))
-    if batch:
-        # A batch leg's jobs are klt's split shard jobs, which default to the
-        # same modest count and take -j as given (issue #910).
-        jobs = args.jobs or batch_mod.MAX_IN_FLIGHT
     started = _dt.datetime.now(_dt.timezone.utc)
     # Sample git state *before* the run: the record must describe the tree
     # the netlist was generated from. (Raw per-corner logs are staged under

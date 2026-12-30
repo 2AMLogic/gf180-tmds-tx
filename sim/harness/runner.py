@@ -94,6 +94,7 @@ cited schematic envelopes need no re-run. See ``_prepare_options``.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -109,6 +110,9 @@ from .testbench import Testbench, validate_solver_method
 
 NGSPICE = "ngspice"
 DEFAULT_TIMEOUT_S = 300
+#: Ceiling on the *default* local ngspice worker count; an explicit ``-j``
+#: above it is taken as given.
+MAX_DEFAULT_LOCAL_JOBS = 8
 
 # Matches both this harness's own `let`/`print` output for a length-1 vector
 # ("m_vout = 6.9043645202e-01", anchored to end of line) and ngspice's
@@ -740,6 +744,11 @@ def run_point(
         message=message,
         dut_sha256=dut.sha256,
     )
+
+
+def default_local_jobs() -> int:
+    """The worker count for local ngspice runs when no ``-j`` is given."""
+    return min(MAX_DEFAULT_LOCAL_JOBS, os.cpu_count() or 2)
 
 
 def run_grid(
