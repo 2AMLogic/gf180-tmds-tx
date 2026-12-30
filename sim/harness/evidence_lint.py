@@ -21,7 +21,7 @@ What is checked, per ``sim/<slug>/records/<record-id>.md``:
 - ``netlist-snapshots/<record-id>.spice`` and ``corners/<record-id>/`` exist,
   the latter holding at least one log;
 - every ``corners/<record-id>/<corner-id>.log`` name parses under the
-  corner-id grammar documented in ``sim/README.md`` (see ``parse_corner_id``);
+  corner-id grammar documented in ``sim/README.md``;
 - a record whose per-corner logs carry a bit-rate token (a transient/eye
   measurement run against one of spec/tmds-tx.md §1's two operating points)
   has non-empty **Operating point** and **Transient settings** fields, and
@@ -360,9 +360,9 @@ def decode_rate_token(token: str) -> float:
 def _parse_corner_id(corner_id: str) -> tuple[str | None, str | None]:
     """``(diagnostic, rate_token)`` for ``corner_id``, split into fields once.
 
-    ``diagnostic`` is ``None`` when ``corner_id`` parses under the grammar
-    ``parse_corner_id`` documents, else why it does not; ``rate_token`` is
-    the trailing ``<rate>`` field of an id that parses, else ``None``.
+    The corner-id grammar is documented in ``sim/README.md``. On success,
+    the diagnostic is ``None`` and the rate token is the optional trailing
+    ``<rate>`` field. On failure, return the diagnostic and ``None``.
 
     The id is split on its underscores a single time. Its last field is
     taken as the rate only when the three mandatory fields remain without
@@ -397,27 +397,6 @@ def _parse_corner_id(corner_id: str) -> tuple[str | None, str | None]:
             f"<node><volts>v (2.97v, nwell2p97v) nor the literal {NO_SUPPLY!r}"
         ), None
     return None, rate_token
-
-
-def parse_corner_id(corner_id: str) -> str | None:
-    """``None`` if ``corner_id`` parses, else why it does not.
-
-    The grammar is the one documented in ``sim/README.md``::
-
-        <corner-id> ::= <process> "_" <temp> "c" "_" <supply> ("_" <rate>)?
-        <process>   ::= token ("_" token)*        # tt, ss, bjt_ff, res_typical
-        <temp>      ::= "-"? digits ("." digits)? # -40c, 27c, 125c
-        <supply>    ::= "nosupply" | node? volts "v"   # 2.97v, nwell2p97v
-        <rate>      ::= digits ("p" digits)? "mbps"    # 742p5mbps, 270mbps
-
-    Splitting on the *last two* (or, with a rate field, three) underscores is
-    what lets the process field carry a device-family prefix; neither temp,
-    supply, nor rate may contain one.
-
-    This is the diagnostic half of ``_parse_corner_id``, which also returns
-    the rate an id carries, for the checks that cross-check it.
-    """
-    return _parse_corner_id(corner_id)[0]
 
 
 # --- collection -------------------------------------------------------------
