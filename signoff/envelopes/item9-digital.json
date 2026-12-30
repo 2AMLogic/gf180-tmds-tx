@@ -73,7 +73,7 @@
         "role": "testbench",
         "path": "verification/tmds_serializer/runner.py",
         "passed": true,
-        "content_hash": "sha256:8787e044028fa03b4d6123c6faf7e04719d2620b186a7342105617bba2a5b8c2"
+        "content_hash": "sha256:a885f5cfd842218459c8b46fca89ac6aa97491ad0ba8316e3a686df43ec722da"
       },
       {
         "check": "present",
@@ -87,7 +87,7 @@
         "role": "testbench",
         "path": "verification/tmds_serializer/test_tmds_serializer.py",
         "passed": true,
-        "content_hash": "sha256:419bc6ba571ae402b9ad5156bc09bc0facaa6680ddc35dd1b975f665d519cf92"
+        "content_hash": "sha256:6827fe23118e99e7df88f73680dd649fa09bdd3f2b2db0ea4d4243d0b459e198"
       },
       {
         "check": "present",
