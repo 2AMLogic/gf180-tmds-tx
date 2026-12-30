@@ -21,9 +21,6 @@ exists, not the retired standalone driver (issue #923).
 
 from __future__ import annotations
 
-import datetime
-import os
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -36,11 +33,10 @@ GUIDE = REPO_ROOT / "flow" / "README.md"
 
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fixtures import PDK, RID, WHEN, help_text  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
 
-RID = "20990101-000000-0a1b2c3"
-WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
-PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
 
 #: Every constraint command the generated SDC applies and then sends readers
 #: to the docstring for.
@@ -59,19 +55,6 @@ STALE_STATUS = r"(?i)not[- ]yet[- ]written"
 #: The clock-domain distinction the record must keep in one sentence: the
 #: Fmax is the pixel-clock encoder's, and the serializer is analyzed apart.
 SCOPE = r"pixel-clock encoder.*?serializer.*?own (timing )?analysis"
-
-
-def help_text() -> str:
-    """``--help`` as a user sees it, at a fixed 80-column terminal."""
-    proc = subprocess.run(
-        [sys.executable, str(DRIVER), "--help"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=REPO_ROOT,
-        env={**os.environ, "COLUMNS": "80"},
-    )
-    return proc.stdout
 
 
 def prose(text: str) -> str:
@@ -118,7 +101,7 @@ def render() -> str:
 class HelpCommandReferenceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.help = help_text()
+        cls.help = help_text(DRIVER)
 
     def test_help_names_the_inputs_outputs_and_the_flag(self):
         for needle in (

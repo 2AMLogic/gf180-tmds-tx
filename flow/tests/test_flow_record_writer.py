@@ -33,10 +33,10 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fixtures import RID  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402
 
-#: A record ID no committed record uses.
-RID = "20990101-000000-0a1b2c3"
 SHA = "0a1b2c3d"
 REFUSAL = "already exists -- refusing to overwrite"
 WRITTEN = "Evidence record written to"

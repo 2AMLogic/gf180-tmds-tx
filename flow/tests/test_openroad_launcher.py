@@ -37,6 +37,8 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fixtures import RID  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 import sdf_tmds_encoder as sdf  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
@@ -48,9 +50,6 @@ REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
 PNR_LOG = REPORTS_DIR / f"{sta.PNR_RECORD_ID}.pnr.log"
 SDF_LOG = REPORTS_DIR / f"{sta.SPEF_RECORD_ID}.sta.log"
 STA_ID = "20260817-110611-37e197a"
-
-#: A record id no committed record uses, so every run's log path is known.
-RID = "20990101-000000-0a1b2c3"
 
 STDOUT = "OpenROAD v0.0\n[INFO] placed 12 objects\n"
 STDERR = "[ERROR] no object found\n"

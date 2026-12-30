@@ -23,12 +23,10 @@ the replayed record is compared against the archived one, never written.
 
 from __future__ import annotations
 
-import datetime
 import re
 import sys
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
@@ -36,14 +34,14 @@ RECORDS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "records"
 
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fixtures import PDK, WHEN  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
 
 ARCHIVED_STA_ID = "20260817-110611-37e197a"
 ARCHIVED_RECORD = RECORDS_DIR / f"{ARCHIVED_STA_ID}.md"
 UPSTREAM_TCL = f"flow/tmds_encoder/reports/{sta.PNR_RECORD_ID}.pnr.tcl"
 
-WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
-PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
 
 #: The two counts of the upstream P&R corners that contradicted each other.
 CONFLICTING_COUNTS = ("single P&R corner", "two-corner", "corner its own liberty uses")
