@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from flow import synth_tmds_encoder as enc  # noqa: E402
+from flow.serializer_rate_feasibility import CLK_HALF_MHZ
 from sim.harness import report as harness  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
@@ -43,7 +44,7 @@ NETLIST_PATH = OUT_DIR / "netlist" / f"{TOP}.synth.v"
 REPORTS_DIR = OUT_DIR / "reports"
 RECORDS_DIR = OUT_DIR / "records"
 
-CLK_HALF_480P_MHZ = 135.0
+CLK_HALF_480P_MHZ = CLK_HALF_MHZ["480p"]
 ABC_TARGET_PS = round((1000.0 / CLK_HALF_480P_MHZ - enc.SEQUENTIAL_OVERHEAD_NS) * 1000)
 
 #: Sequential cell families of the library: flip-flops (``*dff*``) and latches.
@@ -141,7 +142,7 @@ def main() -> int:
 - **All cells**:
 {listing(counts)}
 - **Recipe**: the encoder's (`flow/synth_tmds_encoder.py`): Yosys's default ABC recipe, `-constr` boundary and
-  `{enc.TIMING_CORNER}` mapping corner; `-D {ABC_TARGET_PS}` ps (the 135 MHz `clk_half` period
+  `{enc.TIMING_CORNER}` mapping corner; `-D {ABC_TARGET_PS}` ps (the {CLK_HALF_480P_MHZ:g} MHz `clk_half` period
   less {enc.SEQUENTIAL_OVERHEAD_NS} ns sequential overhead).
 - **Source hashes (SHA-256)**:
   - `rtl/tmds_serializer.v`: `{enc.sha256(RTL_SOURCE)}`
