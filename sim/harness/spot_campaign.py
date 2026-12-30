@@ -798,21 +798,23 @@ def _campaign_record_id(
     records_dir: Path, started: _dt.datetime, short_sha: str, job_id: str, supersedes: str,
 ) -> str:
     """Reuse this publication's ID on retry, even if the last file already landed."""
-    while True:
-        record_id = report.format_record_id(short_sha, started)
-        record = records_dir / f"{record_id}.md"
+
+    def occupied(directory: Path, record_id: str) -> bool:
+        record = directory / f"{record_id}.md"
         if not record.exists():
-            return record_id
-        envelope = records_dir / f"{record_id}{ENVELOPE_SUFFIX}"
-        if envelope.is_file() and _read_json(envelope, "job envelope").get("job") == job_id:
-            fields, _ = parse_fields(record.read_text(encoding="utf-8"))
-            predecessor = fields.get("Supersedes")
-            if predecessor is None:
-                raise CampaignError(f"{record} is missing its Supersedes field")
-            if predecessor.value == (supersedes or "(none)"):
-                return record_id
-        # A distinct run or an explicit correction gets the next free timestamp.
-        started += _dt.timedelta(seconds=1)
+            return False
+        envelope = directory / f"{record_id}{ENVELOPE_SUFFIX}"
+        if not envelope.is_file() or _read_json(envelope, "job envelope").get("job") != job_id:
+            return True
+        fields, _ = parse_fields(record.read_text(encoding="utf-8"))
+        predecessor = fields.get("Supersedes")
+        if predecessor is None:
+            raise CampaignError(f"{record} is missing its Supersedes field")
+        return predecessor.value != (supersedes or "(none)")
+
+    return report.allocate_record_id(
+        REPO_ROOT, records_dir, when=started, git={"short": short_sha}, occupied=occupied,
+    )
 
 
 def _store_logs(

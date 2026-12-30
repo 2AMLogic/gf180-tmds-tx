@@ -186,18 +186,13 @@ def allocate_record_id(
     git: dict | None = None,
     occupied: Callable[[Path, str], bool] = _markdown_record_exists,
 ) -> str:
-    """Mint a fresh, unused ``<record-id>``.
+    """Find the first record ID available to this publication.
 
-    Append-only: if a record with this id already exists (same second, same
-    commit) we advance the timestamp until the id is free rather than
-    overwriting or inventing a non-conforming suffix.
-
-    ``occupied(records_dir, record_id)`` is that "already exists" test over
-    the directory the caller writes into -- the harness's Markdown record
-    by default. The ``klt`` envelope and yield writers
-    (``sim/run_envelope.py``, ``sim/cml-driver-mismatch/run_yield.py``)
-    pass the rule for the artifacts they write, so each keeps the
-    append-only check its own files need while sharing this one loop.
+    Advance the timestamp by one second while ``occupied(records_dir, record_id)``
+    returns true. By default, an existing Markdown record occupies the ID.
+    The envelope and yield writers check their own artifacts. The Spot
+    predicate treats an existing record as available when its job and
+    ``Supersedes`` value match the publication being retried.
 
     ``git`` defaults to :func:`git_identity`, not :func:`git_provenance`:
     the id carries the sha alone, so an allocation that only mints never
