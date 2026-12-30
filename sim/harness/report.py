@@ -355,7 +355,7 @@ def evaluate_results(
     return {"summary": summary, "failures": failures, "n_ok": n_ok, "status": status}
 
 
-def _models_staged_summary(results: list) -> object:
+def _models_staged_summary(results: list[PointResult]) -> object:
     """Collapse the per-point worker-reported staging states to one record value.
 
     ``True``/``False`` when every receipt agrees, ``None`` when no receipt
@@ -364,7 +364,10 @@ def _models_staged_summary(results: list) -> object:
     request was built against) so worker evidence stays distinguishable from
     client metadata.
     """
-    return models_staged_summary(r.models_staged for r in results)
+    states = {r.models_staged for r in results}
+    if len(states) == 1:
+        return states.pop()
+    return "mixed"
 
 
 def models_staged_state(staged) -> str:
@@ -374,15 +377,6 @@ def models_staged_state(staged) -> str:
     if staged is False:
         return "image models"
     return "unknown"
-
-
-def models_staged_summary(values) -> object:
-    """Collapse worker-reported staging states (True/False/None) to one value:
-    the common value, or ``"mixed"`` when they disagree."""
-    values = set(values)
-    if len(values) == 1:
-        return values.pop()
-    return "mixed"
 
 
 def models_staged_text(staged) -> str:

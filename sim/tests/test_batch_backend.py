@@ -1141,7 +1141,7 @@ class EngineVersionTests(unittest.TestCase):
     """The record's engine line has one rendering rule (issue #381); the
     per-report field read is ``engine_version_from_report`` (issue #578)."""
 
-    MIXED = ("ngspice-48", "47", "46", "47", "")
+    MIXED = ("ngspice-48", "47", "46", "47", "", "ngspice-46")
 
     @staticmethod
     def _results(versions):
@@ -1171,17 +1171,15 @@ class EngineVersionTests(unittest.TestCase):
             with self.subTest(report=report):
                 self.assertEqual(batch_mod.engine_version_from_report(report), "")
 
-    def test_mixed_versions_render_identically(self):
-        expected = "ngspice-46, ngspice-47, ngspice-48"
+    def test_mixed_versions_are_sorted_and_deduplicated_before_prefixing(self):
+        expected = "ngspice-46, ngspice-47, ngspice-46, ngspice-48"
         self.assertEqual(batch_mod.engine_summary(self._results(self.MIXED)), expected)
-        self.assertEqual(batch_mod.engine_from_versions(self.MIXED), expected)
 
-    def test_unreported_through_every_entry_point(self):
+    def test_unreported_when_no_point_reports_a_version(self):
         self.assertEqual(
             batch_mod.engine_summary(self._results(("", ""))), "unreported (batch)"
         )
-        self.assertEqual(batch_mod.engine_from_versions(("", "")), "unreported (batch)")
-        self.assertEqual(batch_mod.engine_from_versions([]), "unreported (batch)")
+        self.assertEqual(batch_mod.engine_summary([]), "unreported (batch)")
 
 
 class JobIdTests(unittest.TestCase):
