@@ -73,7 +73,15 @@ from .pdk import (
     PINNED_PDK,
 )
 from .report import evaluate_results
-from .runner import PointResult, _is_raw_meas_expr, _param_lines, _prepare_options
+from .runner import (
+    RATE_PARAM,
+    SUPPLY_PARAM,
+    TEMP_PARAM,
+    PointResult,
+    _is_raw_meas_expr,
+    _param_lines,
+    _prepare_options,
+)
 from .testbench import Testbench
 
 #: DR-0010 pins the PDK variant for this block; a committed request must not
@@ -95,12 +103,6 @@ MODELS_PARAM_FILE = GF180_NGSPICE_DESIGN_INCLUDE
 #: job (two jobs per bench) while still standing ~6x above the slowest
 #: measured unit (the PRBS7 mask bench, ~9 s).
 TIMEOUT_S = 60
-
-#: Harness parameters the request sweeps per corner (``corners.params`` /
-#: ``corners.temperature_param``).
-SUPPLY_PARAM = "vdd_val"
-RATE_PARAM = "rate_val"
-TEMP_PARAM = "temp_c"
 
 #: Documented envelope window exceptions, as (declared analysis, collected
 #: analysis) pairs. Issue #405 was closed by #412, which gave the mask bench
