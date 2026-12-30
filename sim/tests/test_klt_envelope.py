@@ -254,7 +254,9 @@ class DutySweepTests(unittest.TestCase):
         report["corners"] = entries
         self.assertEqual(klt.grid_problems([(None, report)], tb), [])
         entries[-1]["params"]["duty_pct"] = 45
-        errors = klt.grid_problems([(None, report)], tb)
+        with mock.patch.object(klt, "grid_points", wraps=klt.grid_points) as resolve:
+            errors = klt.grid_problems([(None, report)], tb)
+        resolve.assert_called_once()
         self.assertTrue(any("duty_pct=45:" in e and "2 report entries" in e for e in errors))
         self.assertTrue(any("duty_pct=44.375:" in e and "0 report entries" in e for e in errors))
 
@@ -885,13 +887,14 @@ class GridProblemTests(unittest.TestCase):
         # defect cannot pass one and fail the other.
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(tb)
+        expected = [p.corner_id for p in klt.grid_points(tb, None)]
         with mock.patch.object(klt, "grid_coverage", wraps=klt.grid_coverage) as coverage:
-            problems, ordered = klt._report_grid(report, tb, None)
+            problems, ordered = klt._report_grid(report, tb, expected)
         self.assertEqual(problems, [])
         self.assertEqual(len(ordered), len(report["corners"]))
         coverage.assert_called_once()
         expected_ids, results = coverage.call_args.args
-        self.assertEqual(expected_ids, [p.corner_id for p in klt.grid_points(tb, None)])
+        self.assertEqual(expected_ids, expected)
         self.assertEqual([r.point.corner_id for r in results], expected_ids)
 
     def test_flat_rate_axis_fails_the_spread_check_klt_sim_cannot_grade(self):
@@ -1026,6 +1029,9 @@ class RecordIdAllocationTests(unittest.TestCase):
             mock.patch.object(run_envelope, "load_testbench", return_value=tb),
             self.allocating() as git,
             mock.patch.object(klt, "resolve_grid", wraps=resolve_grid) as resolve,
+            mock.patch.object(
+                run_envelope, "spec_row_tags", wraps=run_envelope.spec_row_tags
+            ) as row_map,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             code = run_envelope.cmd_write(self.SLUG, None, None)
@@ -1038,6 +1044,10 @@ class RecordIdAllocationTests(unittest.TestCase):
         for record_id, rate in zip((self.id_at(0), self.id_at(1)), tb.rates_mbps):
             request = json.loads((self.directory / f"{record_id}.request.json").read_text())
             self.assertEqual(set(request["corners"]["params"]["rate_val"]), {rate})
+            tags = [m["spec_row"] for m in request["measurements"] if "spec_row" in m]
+            self.assertEqual(tags, ["6"] * 3)
+        # One read of the DR-0013 map covers both slices.
+        row_map.assert_called_once_with(tb)
         # git_identity's two lookups per slice, for both slices: still no
         # ``status``.
         self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse"] * 4)

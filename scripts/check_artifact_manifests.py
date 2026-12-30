@@ -118,8 +118,7 @@ def check(root: Path) -> CheckResult:
     tracked_set = set(tracked)
     problems: list[str] = []
     # size -> tracked paths, so a candidate is hashed only when its size matches.
-    by_size: dict[int, list[str]] = {}
-    sized = False
+    by_size: dict[int, list[str]] | None = None
     digests: dict[str, str] = {}
 
     for rel in manifests:
@@ -150,7 +149,8 @@ def check(root: Path) -> CheckResult:
             name = entry.get("name")
             if name and name in tracked_set:
                 problems.append(f"{where}: bytes are committed at {name} as well as stored")
-            if not sized:
+            if by_size is None:
+                by_size = {}
                 for path in tracked:
                     if path in manifests:
                         continue
@@ -158,7 +158,6 @@ def check(root: Path) -> CheckResult:
                         by_size.setdefault((root / path).stat().st_size, []).append(path)
                     except OSError:
                         continue
-                sized = True
             for path in by_size.get(entry["size"], []):
                 if path not in digests:
                     digests[path] = sha256_of(root / path)

@@ -1184,6 +1184,27 @@ class SweptRequestTests(unittest.TestCase):
                 )
                 self.assertEqual(request["corners"]["params"], params)
 
+    def test_request_naming_another_bench_body_fails_before_writing(self):
+        build_request = gen._build_request
+        expected = "bodies/cml-driver-eye-mask_742.5mbps.spice"
+        wrong = "bodies/cml-driver-eye.spice"
+
+        def misdirect(tb, grid, body_rel, measurements):
+            request = build_request(tb, grid, body_rel, measurements)
+            if body_rel == expected:
+                request["netlist"] = wrong
+            return request
+
+        with mock.patch.object(gen, "_build_request", misdirect):
+            for flags in ([], ["--check"]):
+                with self.subTest(flags=flags):
+                    out_dir = make_temp_dir(self) / "run"
+                    with self.assertRaises(SystemExit) as ctx:
+                        gen.main([*flags, "--outdir", str(out_dir)])
+                    self.assertIn(expected, str(ctx.exception))
+                    self.assertIn(wrong, str(ctx.exception))
+                    self.assertFalse(out_dir.exists())
+
     def test_requests_cover_the_mandated_grid_exactly_once(self):
         """Each bench's requests expand to its harness grid, every point
         once: 90 units per bench, 180 in all -- what the 12 per-point
