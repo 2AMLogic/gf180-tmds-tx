@@ -44,6 +44,7 @@ from _harness_fixtures import (  # noqa: E402
     counted_sources_reads,
     dut_testbench,
     fake_pdk,
+    grid_of,
     make_point,
     make_temp_dir,
     metadata_pdk,
@@ -61,22 +62,6 @@ BATCH_FAULT = "batch backend failed: launch template eda-batch-runner does not e
 
 
 _MC_MEAS = [{"name": "swing_dc", "expr": "v(outn)-v(outp)"}]
-
-
-def _bench_grid(tb: tb_mod.Testbench) -> list[corners_mod.PvtPoint]:
-    return corners_mod.build_grid(
-        corners_mod.resolve_corners(list(tb.corners)),
-        list(tb.temperatures_c),
-        corners_mod.supply_points(tb.nominal_supply_v, tb.supply_tolerance),
-        list(tb.rates_mbps) or None,
-    )
-
-
-def _grid_of(tb: tb_mod.Testbench, **overrides) -> list[corners_mod.PvtPoint]:
-    """The resolver's grid for ``tb`` under the CLI's subset overrides -- a
-    full process x temperature x (supply, rate) product, as a swept leg
-    needs."""
-    return list(corners_mod.resolve_grid(tb, **overrides).points)
 
 
 def _mc_request(**kw) -> dict:
@@ -253,7 +238,7 @@ class GridPreflightParseTests(unittest.TestCase):
 
     def test_committed_eye_mask_grid_parses_the_default_and_the_one_distinct_window(self):
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
-        grid = _bench_grid(tb)
+        grid = grid_of(tb)
         rates = dict.fromkeys(p.rate_mbps for p in grid)
         self.assertEqual(list(rates), [742.5, 270.0])
         self.assertGreater(len(grid), len(rates))
@@ -543,7 +528,7 @@ class MeasurementTranslationTests(unittest.TestCase):
         """Once per grid path, and the same rendering the standalone request
         builds: the submission and the preview agree with it request for
         request."""
-        grid = _grid_of(self.eye, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0])
+        grid = grid_of(self.eye, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0])
         workdir = make_temp_dir(self) / "work"
         with (
             swept_submit() as submitted,
@@ -732,7 +717,7 @@ class SharedCompositionTests(unittest.TestCase):
         self.assertGreaterEqual(len(benches), 2, "expected several benches to check")
         checked = 0
         for tb in benches:
-            for point in _bench_grid(tb):
+            for point in grid_of(tb):
                 deck = runner_mod.compose_deck(tb, pdk, point)
                 body = batch_mod.compose_swept_body(tb, pdk, [point])
                 self.assertEqual(
@@ -788,7 +773,7 @@ class SharedCompositionTests(unittest.TestCase):
         must break the comparison.
         """
         tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
-        point = _bench_grid(tb)[0]
+        point = grid_of(tb)[0]
         pdk = fake_pdk()
         real = runner_mod._param_lines
 
@@ -810,7 +795,7 @@ class SharedCompositionTests(unittest.TestCase):
         the comparison recognizes its format (issue #340).
         """
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
-        point = _bench_grid(tb)[0]
+        point = grid_of(tb)[0]
         pdk = fake_pdk()
         prepared = runner_mod._prepare_dut(tb)
         self.assertTrue(prepared.lines, "the bench must have a DUT to diverge")
@@ -1370,7 +1355,7 @@ class BatchCliFlagTests(unittest.TestCase):
             text, err = self._preview(tb)
         # Both documents and the summary's count come from one rendering.
         translate.assert_called_once()
-        grid = _grid_of(tb)
+        grid = grid_of(tb)
         # The printed documents are exactly what the submission would write,
         # byte for byte, and name no staging option.
         self.assertEqual(
@@ -1400,7 +1385,7 @@ class BatchCliFlagTests(unittest.TestCase):
         text, err = self._preview(
             tb, "--corners", "tt", "--temps", "27", "--supply", "3.30", "--supply-tol", "0"
         )
-        points = _grid_of(
+        points = grid_of(
             tb, corners=["tt"], temperatures_c=[27.0], nominal_supply_v=3.30, supply_tolerance=0
         )
         [point] = points
@@ -1470,7 +1455,7 @@ class DryRunPreflightTests(unittest.TestCase):
         tb = per_rate_testbench(self)
         code, out, _, submit = self._cli(tb, "--dry-run", "--corners", "tt", "--temps", "27")
         self.assertEqual(code, cli_mod.EXIT_OK)
-        grid = _grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        grid = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         # The preflight changed nothing about what a valid preview prints.
         self.assertEqual(
             out,
@@ -1511,7 +1496,7 @@ class GridPreparationTests(unittest.TestCase):
 
     def setUp(self):
         self.tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
-        self.grid = _grid_of(self.tb)
+        self.grid = grid_of(self.tb)
         self.rates = list(dict.fromkeys(p.rate_mbps for p in self.grid))
         self.assertEqual(len(self.grid), 90)
 
@@ -1599,7 +1584,7 @@ class GridPreparationTests(unittest.TestCase):
 
     def test_each_request_takes_the_shared_measurements_and_its_rates_own_analysis(self):
         tb = per_rate_testbench(self)
-        points = _grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         prepared = batch_mod._preflight(tb, points)
         groups = batch_mod._analysis_groups(points, prepared.analyses)
         requests = [
@@ -1620,7 +1605,7 @@ class GridPreparationTests(unittest.TestCase):
 
     def test_prepared_inputs_are_read_only_and_local_to_one_leg(self):
         tb = per_rate_testbench(self)
-        points = _grid_of(tb, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0])
+        points = grid_of(tb, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0])
         preflight = batch_mod._preflight
         build_request = batch_mod.build_swept_request
         prepared = before = None
@@ -1694,7 +1679,7 @@ class GridPreparationTests(unittest.TestCase):
         for options in (("method=gear",), ("NoInit = 0", " REFTRACE = 1 ")):
             with self.subTest(options=options):
                 tb = dataclasses.replace(per_rate_testbench(self), options=options)
-                points = _grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+                points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
                 workdir = make_temp_dir(self) / "work"
                 with (
                     mock.patch.object(
@@ -1726,7 +1711,7 @@ class GridPreparationTests(unittest.TestCase):
     def solver_leg(self, solver_method: str | None):
         plain, _ = dut_testbench(self, **self.TRANSIENT)
         tb = tb_mod.load(plain.directory, solver_method=solver_method) if solver_method else plain
-        points = _grid_of(tb, temperatures_c=[-40.0, 125.0])
+        points = grid_of(tb, temperatures_c=[-40.0, 125.0])
         workdir = make_temp_dir(self) / "work"
         with swept_submit() as requests:
             results = batch_mod.run_swept(tb, fake_pdk(), points, workdir)
@@ -1764,7 +1749,7 @@ class GridPreparationTests(unittest.TestCase):
         per leg (issue #675), after the preflight and before any body is
         composed."""
         tb = per_rate_testbench(self)
-        points = _grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         [(fast, fast_group), (slow, slow_group)] = self.groups(tb, points)
         for name, sources, version, reads in self.FORMATS:
             with self.subTest(sources=name):
@@ -1788,7 +1773,7 @@ class GridPreparationTests(unittest.TestCase):
     def test_standalone_body_reads_the_current_pdk_version_once(self):
         tb = transient_testbench(self)
         pdk = metadata_pdk(self, NAMED_SOURCES)
-        points = _grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         [(_, group)] = self.groups(tb, points)
         with counted_sources_reads() as reads:
             body = batch_mod.compose_swept_body(tb, pdk, group)
@@ -1818,7 +1803,7 @@ class GridPreparationTests(unittest.TestCase):
 
     def test_a_later_leg_observes_a_changed_sources_file(self):
         pdk = metadata_pdk(self, NAMED_SOURCES)
-        points = _grid_of(self.tb, corners=["tt"], temperatures_c=[27.0])
+        points = grid_of(self.tb, corners=["tt"], temperatures_c=[27.0])
 
         def leg(expect_reads: int) -> dict[str, str]:
             workdir = make_temp_dir(self) / "work"
@@ -1844,7 +1829,7 @@ class GridPreparationTests(unittest.TestCase):
         is composed; each body takes the provenance comment and include
         rendered from that read, and each result the digest it cited."""
         tb, dut = dut_testbench(self)
-        points = _grid_of(tb, temperatures_c=[-40.0, 27.0, 125.0])
+        points = grid_of(tb, temperatures_c=[-40.0, 27.0, 125.0])
         digest = hashlib.sha256(dut.read_bytes()).hexdigest()
         workdir = make_temp_dir(self) / "work"
         with swept_submit(), counted_byte_reads(dut) as reads:
@@ -1862,7 +1847,7 @@ class GridPreparationTests(unittest.TestCase):
         error point carries the digest the body cited like the passing
         ones; no result serialises the digest into the record."""
         tb, dut = dut_testbench(self)
-        points = _grid_of(tb, temperatures_c=[-40.0, 27.0, 125.0])
+        points = grid_of(tb, temperatures_c=[-40.0, 27.0, 125.0])
         digest = hashlib.sha256(dut.read_bytes()).hexdigest()
         workdir = make_temp_dir(self) / "work"
         with swept_submit(errored=1), counted_byte_reads(dut) as reads:
@@ -1876,7 +1861,7 @@ class GridPreparationTests(unittest.TestCase):
 
     def test_standalone_body_reads_the_current_dut_once(self):
         tb, dut = dut_testbench(self)
-        points = _grid_of(tb, temperatures_c=[27.0])
+        points = grid_of(tb, temperatures_c=[27.0])
         with counted_byte_reads(dut) as reads:
             body = batch_mod.compose_swept_body(tb, fake_pdk(), points)
         self.assertEqual(len(reads), 1)
@@ -1885,7 +1870,7 @@ class GridPreparationTests(unittest.TestCase):
 
     def test_the_preview_needs_no_dut_read(self):
         tb, dut = dut_testbench(self)
-        points = _grid_of(tb, temperatures_c=[27.0])
+        points = grid_of(tb, temperatures_c=[27.0])
         with counted_byte_reads(dut) as reads:
             text = batch_mod.dry_run_swept_text(tb, fake_pdk(), points)[0]
         self.assertEqual(reads, [])
@@ -1896,7 +1881,7 @@ class GridPreparationTests(unittest.TestCase):
     def test_a_bench_without_a_dut_reads_nothing_and_cites_nothing(self):
         tb = per_rate_testbench(self)
         never = make_temp_dir(self) / "never-read.spice"
-        points = _grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         with swept_submit(), counted_byte_reads(never) as reads:
             results = batch_mod.run_swept(tb, fake_pdk(), points, make_temp_dir(self) / "work")
         self.assertEqual(reads, [])
@@ -1905,7 +1890,7 @@ class GridPreparationTests(unittest.TestCase):
 
     def test_a_later_leg_observes_changed_dut_bytes(self):
         tb, dut = dut_testbench(self)
-        points = _grid_of(tb, temperatures_c=[-40.0, 27.0])
+        points = grid_of(tb, temperatures_c=[-40.0, 27.0])
         original = hashlib.sha256(dut.read_bytes()).hexdigest()
 
         def leg():
@@ -1935,7 +1920,7 @@ class GridPreparationTests(unittest.TestCase):
         swept document's whole key order is pinned too: it is what
         ``--dry-run`` prints, byte for byte."""
         tb = transient_testbench(self)
-        points = _grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         swept = batch_mod.build_swept_request(
             tb, fake_pdk(), points, "b.spice", stage_model_inputs=True
         )

@@ -45,6 +45,7 @@ from _harness_fixtures import (  # noqa: E402
     counted_sources_reads,
     dut_testbench,
     fake_pdk,
+    grid_of,
     load_testbench,
     make_point,
     make_temp_dir,
@@ -181,11 +182,6 @@ with open(os.path.join(out_dir, "report.json"), "w") as fh:
 print(json.dumps(report))
 sys.exit(0 if status == "pass" else (3 if status == "fail" else 4))
 '''
-
-
-def grid_of(tb: tb_mod.Testbench, **overrides) -> list[corners_mod.PvtPoint]:
-    """The resolver's grid for ``tb`` under the CLI's subset overrides."""
-    return list(corners_mod.resolve_grid(tb, **overrides).points)
 
 
 class SweptAxesTests(unittest.TestCase):
