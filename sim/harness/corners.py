@@ -312,6 +312,14 @@ class ResolvedGrid:
     rates_mbps: tuple[float, ...] | None
     points: tuple[PvtPoint, ...]
 
+    @property
+    def pvt_dimensions(self) -> str:
+        """The P x T x V axis counts, as worded in generated body headers."""
+        return (
+            f"{len(self.corners)} process corners x"
+            f" {len(self.temperatures_c)} temperatures x {len(self.supplies)} supplies"
+        )
+
 
 def resolve_grid(
     tb: Testbench,
