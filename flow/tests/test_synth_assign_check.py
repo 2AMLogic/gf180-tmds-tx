@@ -46,32 +46,33 @@ def read_an_assign_bit(text: str, bit: str) -> str:
     return mutated
 
 
-class SharedValidatorTest(unittest.TestCase):
-    """validate_dead_tie_assigns on the committed netlist and mutants."""
+class StripDeadTieAssignsTest(unittest.TestCase):
+    """Exercise the text transformation on the committed netlist and mutants."""
 
-    def test_committed_synth_netlist_passes(self):
-        synth_assign_check.validate_dead_tie_assigns(SYNTH_NETLIST.read_text())
+    def test_committed_synth_netlist_strips_only_assigns(self):
+        text = SYNTH_NETLIST.read_text()
+        expected = "".join(line for line in text.splitlines(keepends=True) if not line.startswith("  assign "))
+        self.assertEqual(synth_assign_check.strip_dead_tie_assigns(text), expected)
 
     def test_live_assign_target_bit_is_rejected(self):
         text = read_an_assign_bit(SYNTH_NETLIST.read_text(), "cnt[0]")
-        self.assertEqual(synth_assign_check.live_assign_targets(text), ["cnt[0]"])
         with self.assertRaises(synth_assign_check.SynthAssignError) as ctx:
-            synth_assign_check.validate_dead_tie_assigns(text)
-        self.assertIn("cnt[0]", str(ctx.exception))
+            synth_assign_check.strip_dead_tie_assigns(text)
+        self.assertIn("actually read: cnt[0] --", str(ctx.exception))
 
     def test_live_range_assign_target_bit_is_rejected(self):
         # word_keep_s3[9:8] is a *range* assign: its LHS never spells the
         # individual bits out, so occurrence-counting (the approach the old
         # private checker in gen_tmds_encoder_ref.py took) cannot see this.
         text = read_an_assign_bit(SYNTH_NETLIST.read_text(), "word_keep_s3[8]")
-        self.assertEqual(synth_assign_check.live_assign_targets(text), ["word_keep_s3[8]"])
-        with self.assertRaises(synth_assign_check.SynthAssignError):
-            synth_assign_check.validate_dead_tie_assigns(text)
+        with self.assertRaises(synth_assign_check.SynthAssignError) as ctx:
+            synth_assign_check.strip_dead_tie_assigns(text)
+        self.assertIn("actually read: word_keep_s3[8] --", str(ctx.exception))
 
     def test_unrecognized_assign_form_is_rejected(self):
         text = SYNTH_NETLIST.read_text() + "  assign whole_net = other_net;\n"
         with self.assertRaises(synth_assign_check.SynthAssignError) as ctx:
-            synth_assign_check.validate_dead_tie_assigns(text)
+            synth_assign_check.strip_dead_tie_assigns(text)
         self.assertIn("bit-select", str(ctx.exception))
 
 
@@ -83,7 +84,7 @@ class PnrEntryPointTest(unittest.TestCase):
             dst = Path(tmp) / "tmds_encoder.pnr_input.v"
             pnr.preprocess_netlist_for_openroad(SYNTH_NETLIST, dst)
             out = dst.read_text()
-            self.assertNotRegex(out, r"^  assign ", "assign lines must be stripped")
+            self.assertNotRegex(out, r"(?m)^  assign ", "assign lines must be stripped")
             self.assertNotIn("wire signed", out)
 
     def test_live_assign_reader_is_rejected(self):
@@ -91,9 +92,11 @@ class PnrEntryPointTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "mutated.synth.v"
             src.write_text(src_text)
+            dst = Path(tmp) / "out.v"
             with self.assertRaises(pnr.PnrError) as ctx:
-                pnr.preprocess_netlist_for_openroad(src, Path(tmp) / "out.v")
+                pnr.preprocess_netlist_for_openroad(src, dst)
             self.assertIn("cnt[0]", str(ctx.exception))
+            self.assertFalse(dst.exists())
 
 
 if __name__ == "__main__":
