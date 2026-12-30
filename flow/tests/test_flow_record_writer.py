@@ -6,7 +6,8 @@ Stdlib ``unittest``, no PDK, no ``yosys`` -- run by
 ``test`` job. ``write_flow_record`` is the shared evidence-record tail of the
 four flow drivers that mint records (synthesis, P&R, SDF extraction and STA),
 so it is exercised directly against a temporary records directory with git
-stubbed; ``main()`` and every tool-touching helper are never called.
+stubbed. The encoder provenance test also runs the synthesis driver's
+``main()`` with stubbed tool output to check the record it actually writes.
 
 The load-bearing regression is the same-ID race. The writer used to look the
 record up and then call ``Path.write_text``: two writers that both passed the
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import subprocess
 import sys
 import tempfile
 import threading
@@ -170,6 +172,59 @@ class FlowRecordWriterTest(unittest.TestCase):
 
         self.assertEqual(list(self.records.iterdir()), [])
         self.assertEqual((self.out.getvalue(), self.err.getvalue()), ("", ""))
+
+
+class EncoderRecordProvenanceTest(unittest.TestCase):
+    def record_provenance(self, first_sha, dirty):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        records = root / "records"
+        netlist = root / "netlist.v"
+        pdk = synth.Pdk(root / "pdk", "gf180mcuD", "test")
+        lib = pdk.path / "libs.ref" / synth.STD_CELL_LIB / "lib"
+        lib.mkdir(parents=True)
+        for corner in (synth.STD_CELL_CORNER, synth.TIMING_CORNER):
+            (lib / f"{synth.STD_CELL_LIB}__{corner}.lib").touch()
+
+        def run_yosys(script, log_path):
+            netlist.write_text(f"  {synth.CELL_PREFIX}inv_1 u1 (\n  );\n")
+            log_path.write_text("")
+            return subprocess.CompletedProcess([], 0)
+
+        repo = mock.Mock()
+        repo.git.side_effect = ["0a1b2c3", first_sha, "second"]
+        repo.dirty.return_value = dirty
+        with (
+            mock.patch.object(sys, "argv", ["synth_tmds_encoder.py"]),
+            mock.patch.multiple(
+                synth, NETLIST_PATH=netlist, REPORTS_DIR=root / "reports", RECORDS_DIR=records,
+                _git=repo.git, working_tree_dirty=repo.dirty,
+            ),
+            mock.patch.object(synth, "find_pdk", return_value=pdk),
+            mock.patch.object(synth, "run_yosys", run_yosys),
+            mock.patch.object(synth, "yosys_version", return_value="stub"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(synth.main(), 0)
+
+        [record] = records.glob("*-0a1b2c3.md")
+        line = next(line for line in record.read_text().splitlines() if "**Reproducibility**" in line)
+        self.assertEqual(repo.mock_calls, [
+            mock.call.git("rev-parse", "--short", "HEAD"),
+            mock.call.git("rev-parse", "HEAD"),
+            mock.call.dirty(),
+        ], line)
+        return line
+
+    def test_moving_head_keeps_writers_sha(self):
+        line = self.record_provenance("first", dirty=True)
+        self.assertIn("working tree DIRTY", line)
+        self.assertTrue(line.endswith("at commit `first`."), line)
+
+    def test_missing_head_keeps_writers_fallback(self):
+        line = self.record_provenance("", dirty=False)
+        self.assertIn("working tree clean at commit `unknown`.", line)
 
 
 if __name__ == "__main__":

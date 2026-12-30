@@ -424,6 +424,7 @@ def render_record(
     timing_liberty: Path,
     yosys_v: str,
     counts: dict[str, int],
+    sha: str,
     dirty: bool,
     warnings: list[str],
 ) -> str:
@@ -431,7 +432,6 @@ def render_record(
     seq_cells = sum(n for t, n in counts.items() if "dff" in t or "lat" in t)
     comb_cells = total_cells - seq_cells
     breakdown = "\n".join(f"  - `{t}`: {n}" for t, n in sorted(counts.items()))
-    sha = _git("rev-parse", "HEAD") or "unknown"
     if warnings:
         warnings_block = "\n".join(
             f"  - `{w}` -- {explain_warning(w)}" for w in warnings
@@ -593,6 +593,7 @@ def main() -> int:
                 timing_liberty=timing_liberty,
                 yosys_v=yosys_version(),
                 counts=counts,
+                sha=sha,
                 dirty=dirty,
                 warnings=warnings,
             ),
