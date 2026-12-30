@@ -62,8 +62,9 @@ from .batch import (
     corner_coverage,
     diagnostic_summary,
     grid_coverage,
+    swept_point,
 )
-from .corners import CORNERS, PvtPoint, ResolvedGrid, resolve_grid
+from .corners import PvtPoint, ResolvedGrid, resolve_grid
 from .pdk import (
     DEFAULT_VARIANT,
     GF180_NGSPICE_DESIGN_INCLUDE,
@@ -568,7 +569,9 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
     """``report``'s corner entries as harness results, in report order.
 
     Each corner's process, temperature and ``params`` echo map back onto the
-    bench's :class:`PvtPoint`; a corner's status is ``ok`` only when ``klt
+    bench's :class:`PvtPoint` through the batch module's
+    :func:`~.batch.swept_point`, so a coordinate the swept runner would refuse
+    is an :class:`EnvelopeError` here too; a corner's status is ``ok`` only when ``klt
     sim`` passed it and it reports every measurement of the bench. Which
     measurements a corner left out and how its diagnostics read come from
     the batch module's corner readers -- the ones batch PVT's
@@ -581,19 +584,10 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
     """
     results = []
     for entry in report.get("corners") or []:
-        name = str(entry.get("process") or "")
-        if name not in CORNERS:
-            raise EnvelopeError(
-                f"corner {entry.get('corner_id')!r}: unknown process corner {name!r}"
-            )
-        params = entry.get("params") or {}
-        rate = params.get(RATE_PARAM)
-        point = PvtPoint(
-            corner=CORNERS[name],
-            temp_c=float(entry.get("temperature_c")),
-            vdd=float(params[SUPPLY_PARAM]),
-            rate_mbps=float(rate) if rate is not None else None,
-        )
+        try:
+            point = swept_point(entry)
+        except BatchError as exc:
+            raise EnvelopeError(str(exc)) from exc
         values, missing = corner_coverage(entry, tb.measure)
         status = "ok" if entry.get("status") == "pass" and not missing else "error"
         results.append(
