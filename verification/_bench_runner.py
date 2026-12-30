@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Shared three-leg verification runner skeleton for this directory's benches.
 
-Each `<bench-name>/runner.py` keeps only what is genuinely bench-specific --
-its source layout, its `run_leg` build call, and its leg-1+2 configuration
-list -- and delegates everything that must never drift between benches to
-this module: the `--good-only` / `--broken-only` argument surface (and their
-mutual exclusion), the "real DUT must pass / negative control must fail"
-orchestration, the per-leg stdout format, and the OVERALL verdict + exit
-code. The three-leg plan itself is documented in verification/README.md:
+Each bench's `run_leg` supplies its ordered sources, top, test module and
+configuration to `run_icarus`. This module handles the Icarus build and
+cocotb test invocation, the `--good-only` / `--broken-only` flags, the
+per-leg stdout format, and the OVERALL verdict and exit code.
+The three-leg plan is documented in verification/README.md:
 
   - Leg 1 + Leg 2 (`--good-only` or default): the real DUT must pass
     every test with zero failures.
@@ -22,9 +20,11 @@ gates on (see .github/workflows/ci.yml).
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from cocotb_tools.runner import get_results, get_runner
 
 #: Repository root: this module lives at `<repo>/verification/_bench_runner.py`,
 #: and the runners print DUT paths relative to it.
@@ -49,6 +49,38 @@ class Leg:
     build_subdir: str
     label: str = ""
     run_kwargs: dict[str, object] = field(default_factory=dict)
+
+
+def run_icarus(
+    *,
+    bench_dir: Path,
+    build_subdir: str,
+    verilog_sources: Sequence[Path],
+    hdl_toplevel: str,
+    test_module: str,
+    parameters: Mapping[str, int] | None = None,
+    extra_env: Mapping[str, str] | None = None,
+) -> tuple[int, int]:
+    """Build and simulate one leg, returning (num_tests, num_failed)."""
+    build_dir = bench_dir / "sim_build" / build_subdir
+    runner = get_runner("icarus")
+    runner.build(
+        verilog_sources=verilog_sources,
+        hdl_toplevel=hdl_toplevel,
+        build_dir=build_dir,
+        always=True,
+        build_args=["-g2005"],  # Verilog-2005, no vendor extensions
+        timescale=("1ns", "1ps"),
+        **({"parameters": parameters} if parameters is not None else {}),
+    )
+    results_xml = runner.test(
+        test_module=test_module,
+        hdl_toplevel=hdl_toplevel,
+        build_dir=build_dir,
+        test_dir=bench_dir,
+        **({"extra_env": extra_env} if extra_env is not None else {}),
+    )
+    return get_results(results_xml)
 
 
 def run_three_leg_bench(
