@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
-import hashlib
 import re
 import subprocess
 import sys
@@ -51,10 +50,6 @@ ABC_TARGET_PS = round((1000.0 / CLK_HALF_480P_MHZ - enc.SEQUENTIAL_OVERHEAD_NS) 
 #: Sequential cell families of the library: flip-flops (``*dff*``) and latches.
 _FLIP_FLOP_RE = re.compile(r"__s?dff")
 _LATCH_RE = re.compile(r"__(?:i?lat|icgt)")
-
-
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def sequential_counts(counts: dict[str, int]) -> tuple[dict[str, int], dict[str, int]]:
@@ -154,11 +149,11 @@ def main() -> int:
   `{enc.TIMING_CORNER}` mapping corner; `-D {ABC_TARGET_PS}` ps (the 135 MHz `clk_half` period
   less {enc.SEQUENTIAL_OVERHEAD_NS} ns sequential overhead).
 - **Source hashes (SHA-256)**:
-  - `rtl/tmds_serializer.v`: `{sha256(RTL_SOURCE)}`
-  - `flow/synth_tmds_serializer.py`: `{sha256(Path(__file__))}`
-  - `flow/synth_tmds_encoder.py`: `{sha256(Path(enc.__file__))}`
-  - `{timing.name}`: `{sha256(timing)}`
-  - netlist written: `{sha256(NETLIST_PATH)}`
+  - `rtl/tmds_serializer.v`: `{enc.sha256(RTL_SOURCE)}`
+  - `flow/synth_tmds_serializer.py`: `{enc.sha256(Path(__file__))}`
+  - `flow/synth_tmds_encoder.py`: `{enc.sha256(Path(enc.__file__))}`
+  - `{timing.name}`: `{enc.sha256(timing)}`
+  - netlist written: `{enc.sha256(NETLIST_PATH)}`
 - **Tool versions**: `{enc.yosys_version()}`; PDK `{pdk.variant}`, open_pdks `{pdk.version}`.
 - **Warnings** (every distinct `Warning:` line in the log):
 {chr(10).join(f"  - `{w}`" for w in warnings) or "  - none"}
