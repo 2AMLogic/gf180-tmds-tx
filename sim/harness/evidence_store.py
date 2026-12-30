@@ -34,10 +34,6 @@ from .evidence_lint import _git
 #: Environment variable naming the artifact broker (read by ``klt artifact``).
 ENV_BROKER = "KLT_ARTIFACT_BROKER"
 
-#: Repo-relative directory holding committed manifests.
-MANIFEST_DIR = evidence_lint.MANIFEST_DIR
-MANIFEST_SUFFIX = evidence_lint.MANIFEST_SUFFIX
-
 #: Name of the staged-bytes directory under ``sim/.work/`` (git-ignored).
 STAGE_DIRNAME = ".stage"
 
@@ -60,11 +56,6 @@ MIN_KLT_VERSION = "0.10.1"
 
 class EvidenceStoreError(RuntimeError):
     """The evidence cannot be stored; nothing was recorded."""
-
-
-def manifest_rel_path(bench: str, run_id: str) -> str:
-    """Repo-relative manifest path for one run."""
-    return evidence_lint.manifest_rel_path(bench, run_id)
 
 
 def stage_dir(bench: str, run_id: str) -> Path:
@@ -149,7 +140,7 @@ def store_run(
         if log.stat().st_size == 0:
             raise EvidenceStoreError(f"{log.name} is empty; the store holds non-empty objects")
 
-    rel = manifest_rel_path(bench, run_id)
+    rel = evidence_lint.manifest_rel_path(bench, run_id)
     final = repo_root / rel
     if final.exists():
         raise EvidenceStoreError(f"{rel} already exists; manifests are append-only")
