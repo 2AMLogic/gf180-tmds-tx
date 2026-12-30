@@ -408,17 +408,25 @@ def runtime_metadata() -> dict:
     }
 
 
-def environment(pdk: Pdk, ngspice: str, repo_root: Path, git: dict | None = None) -> dict:
+def environment(
+    pdk: Pdk,
+    ngspice: str,
+    repo_root: Path,
+    git: dict | None = None,
+    pdk_provenance: dict | None = None,
+) -> dict:
     """Reproducibility provenance for the record.
 
     This host's :func:`runtime_metadata`, the PDK and ngspice the run used,
     and its git provenance. ``git`` should be sampled *before* the run
     starts: the record must describe the tree the netlist came from, not the
-    tree after the run wrote its evidence out of it.
+    tree after the run wrote its evidence out of it. ``pdk_provenance`` is
+    likewise the ``pdk.provenance()`` captured at run start, whose revision
+    the decks cite.
     """
     env = runtime_metadata()
     env["ngspice"] = ngspice
-    env["pdk"] = pdk.provenance()
+    env["pdk"] = pdk_provenance if pdk_provenance is not None else pdk.provenance()
     env["git"] = git if git is not None else git_provenance(repo_root)
     return env
 

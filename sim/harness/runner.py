@@ -761,18 +761,22 @@ def run_grid(
     timeout_s: int = DEFAULT_TIMEOUT_S,
     on_result=None,
     log_dir: Path | None = None,
+    pdk_version: str | None = None,
 ) -> list[PointResult]:
     """Run every PVT point and return the results in grid order.
 
     Seed the work directory's ``.spiceinit`` and prepare the shared deck
     inputs before launching workers. Each worker calls ``on_result``, if
-    supplied, as soon as its point finishes.
+    supplied, as soon as its point finishes. A caller that also publishes
+    the PDK revision passes the ``pdk_version`` it captured; otherwise a
+    nonempty grid reads it here.
     """
     _ensure_local_startup(workdir)
     commands = _control_commands(tb) if points else None
     options = _prepare_options(tb) if points else None
     dut = _prepare_dut(tb) if points else None
-    pdk_version = pdk.version if points else None
+    if pdk_version is None and points:
+        pdk_version = pdk.version
 
     def run_one(point: PvtPoint) -> PointResult:
         result = run_point(
