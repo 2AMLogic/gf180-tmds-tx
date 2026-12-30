@@ -761,13 +761,9 @@ def build_swept_request(
     resumes lost shards -- and ``max_concurrent_jobs`` bounds how many of
     those jobs are in flight at once when given.
     """
-    from .klt_envelope import RATE_PARAM, SUPPLY_PARAM, TEMP_PARAM
+    from .klt_envelope import RATE_PARAM, SUPPLY_PARAM, TEMP_PARAM, _refuse_swept_params
 
-    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
-        if name in tb.params:
-            raise BatchError(
-                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
-            )
+    _refuse_swept_params(tb, BatchError)
     axes = swept_axes(points)
     kind, args = _analysis(tb, points[0]) if analysis is None else analysis
     request = build_mc_request(
