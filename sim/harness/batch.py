@@ -1107,11 +1107,10 @@ def _write_swept_logs(
             f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
             f"--- stderr ---\n{proc.stderr}\n"
         )
+    foot = f"--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
     log_dir.mkdir(parents=True, exist_ok=True)
     for result, entry in zip(results, report.get("corners") or [], strict=True):
-        (log_dir / result.log).write_text(
-            f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
-        )
+        (log_dir / result.log).write_text(f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n{foot}")
 
 
 def _write_no_report_log(
