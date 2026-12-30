@@ -214,9 +214,11 @@ def cmd_write(record_id: str | None, n: int) -> int:
     directory = root / record_id
     rel = os.path.relpath(directory, REPO_ROOT)
     files = campaign_files(directory, n, PINNED_PDK)
-    if directory.exists():
-        raise SystemExit(f"{rel} already exists; yield campaigns are append-only")
-    directory.mkdir(parents=True)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        directory.mkdir()
+    except FileExistsError:
+        raise SystemExit(f"{rel} already exists; yield campaigns are append-only") from None
     for name, text in files.items():
         (directory / name).write_text(text)
         print(f"wrote {rel}/{name}")
