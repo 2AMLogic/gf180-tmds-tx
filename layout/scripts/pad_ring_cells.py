@@ -415,7 +415,9 @@ def _draw_production_pad(
     Returns the absolute (x, y) of row 0's own Metal1 gather-bus centre, for
     the assembly's top-level router to connect the driver's output pin to
     (scope item 5: "land the driver->pad Metal2 routes on the row-0 Metal1
-    bus centre"); the fit study ignores it.
+    bus centre"), and `bus_y0`, the absolute Y of that bus's bottom edge, for
+    `gen_pad_v2`'s shorted negative control to overlap; the fit study ignores
+    all three.
     """
 
     _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
@@ -444,4 +446,4 @@ def _draw_production_pad(
     # Row 0's own Metal1 gather-bus centre (row_y0 == 0 for row 0): the
     # landing point the top-level router connects to (scope item 5).
     row0_x0, row0_x1 = -0.10, via_cx + 0.60
-    return {"x": ox + (row0_x0 + row0_x1) / 2, "y": oy + bus_cy}
+    return {"x": ox + (row0_x0 + row0_x1) / 2, "y": oy + bus_cy, "bus_y0": oy + bus_dy0}

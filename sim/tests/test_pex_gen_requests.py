@@ -914,6 +914,17 @@ class WrapperPreparationTests(unittest.TestCase):
 
     EYE = "cml-driver-eye"
 
+    def test_dut_pins_selects_first_matching_assembly_header(self):
+        dut = f"""* .SUBCKT {gen.DUT_SUBCKT} commented
+.SUBCKT another_cell foreign
+.ends
+  .SuBcKt {gen.DUT_SUBCKT.upper()} OutP   InN
+.ends
+.subckt {gen.DUT_SUBCKT} later
+.ends
+"""
+        self.assertEqual(gen._dut_pins(dut), ["OutP", "InN"])
+
     def test_block_prepared_after_the_dut_header_is_validated(self):
         """A DUT header whose pin order is a same-count permutation fails
         generation before the adapter is rendered."""

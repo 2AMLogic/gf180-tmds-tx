@@ -174,9 +174,7 @@ def ngspice_version() -> str:
 # and the ``.control`` block for the full deck; the request fields for the
 # batch body).
 #
-# These helpers emit no blank lines and no section banners -- whitespace and
-# banners stay at the call sites. That is what lets both composers keep their
-# existing output byte for byte while sharing one definition of the circuit.
+# Only the local deck requests section banners between groups of directives.
 
 
 #: Harness parameters a ``klt sim`` request sweeps per corner
@@ -373,9 +371,19 @@ def _prepare_dut(tb: Testbench) -> PreparedDut:
     )
 
 
-def _testbench_include_lines(tb: Testbench) -> list[str]:
-    """The testbench netlist include."""
-    return [f'.include "{tb.netlist}"']
+def _options_and_include_lines(
+    tb: Testbench, options: PreparedOptions, dut: PreparedDut, *, section_banners: bool = False
+) -> list[str]:
+    """Emit the solver override last so it takes precedence over either include."""
+    lines = list(options.lines)
+    if section_banners and dut.lines:
+        lines += ["", "* ---- device under test ----------------------------------------------"]
+    lines.extend(dut.lines)
+    if section_banners:
+        lines += ["", "* ---- testbench ------------------------------------------------------"]
+    lines.append(f'.include "{tb.netlist}"')
+    lines.extend(options.after_includes)
+    return lines
 
 
 # --------------------------------------------------------------------------
@@ -535,21 +543,7 @@ def compose_deck(
         "",
         f".temp {point.temp_c!r}",
     ]
-    lines += options.lines
-
-    if dut.lines:
-        lines += [
-            "",
-            "* ---- device under test ----------------------------------------------",
-        ]
-        lines += dut.lines
-
-    lines += [
-        "",
-        "* ---- testbench ------------------------------------------------------",
-    ]
-    lines += _testbench_include_lines(tb)
-    lines += options.after_includes
+    lines += _options_and_include_lines(tb, options, dut, section_banners=True)
     lines += [
         "",
         "* ---- measurement ----------------------------------------------------",

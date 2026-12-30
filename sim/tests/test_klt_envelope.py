@@ -19,7 +19,6 @@ breaks the build until a fresh envelope is minted and cited.
 from __future__ import annotations
 
 import contextlib
-import datetime as _dt
 import importlib.util
 import io
 import itertools
@@ -40,11 +39,10 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin, init_git_repo  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
-from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
@@ -949,7 +947,7 @@ class GridProblemTests(unittest.TestCase):
         self.assertTrue(all(p.startswith("check swing_c0 min: observed 0.39") for p in problems))
 
 
-class RecordIdAllocationTests(unittest.TestCase):
+class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     """``run_envelope.py`` mints ids through ``report.allocate_record_id``
     (issue #779) under its own occupancy rule -- any ``<id>.*`` envelope
     file -- and never the working-tree scan: the envelope writer records no
@@ -975,20 +973,6 @@ class RecordIdAllocationTests(unittest.TestCase):
         ):
             patched.start()
             self.addCleanup(patched.stop)
-
-    def id_at(self, seconds: int = 0) -> str:
-        """The id an allocation mints ``seconds`` after the frozen clock."""
-        return report_mod.format_record_id(self.short, FROZEN_UTC + _dt.timedelta(seconds=seconds))
-
-    @contextlib.contextmanager
-    def allocating(self):
-        """The frozen clock, yielding a trace of every ``git`` subcommand
-        run inside -- the record of whether an allocation scanned the tree."""
-        with (
-            frozen_clock(),
-            mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git,
-        ):
-            yield git
 
     def bench_in(self, root: Path):
         """The per-rate bench with its ``experiment_dir`` under ``root``, so

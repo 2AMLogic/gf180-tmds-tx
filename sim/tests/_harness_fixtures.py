@@ -33,6 +33,7 @@ if str(SIM_DIR) not in sys.path:
 
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
+from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
@@ -257,6 +258,26 @@ def frozen_clock(when: _dt.datetime = FROZEN_UTC):
 
     with mock.patch.object(_dt, "datetime", _Frozen):
         yield when
+
+
+class RecordIdAllocationMixin:
+    """Helpers for allocation tests whose setup records the short commit SHA."""
+
+    short: str
+
+    def id_at(self, seconds: int = 0) -> str:
+        """The expected record ID at an offset from the frozen clock."""
+        when = FROZEN_UTC + _dt.timedelta(seconds=seconds)
+        return report_mod.format_record_id(self.short, when)
+
+    @contextlib.contextmanager
+    def allocating(self):
+        """Freeze the clock and trace the Git calls made during allocation."""
+        with (
+            frozen_clock(),
+            mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git,
+        ):
+            yield git
 
 
 def run_cli(

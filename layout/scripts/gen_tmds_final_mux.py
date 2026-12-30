@@ -237,54 +237,43 @@ def _run(cmd: list[str], ok: tuple[int, ...] = (0,)) -> dict[str, Any]:
     return json.loads(proc.stdout)
 
 
-def _gen_mos(klt: str, pdk: str, work: Path, bid: str) -> dict[str, Any]:
-    dev = MOS_DEVICES[bid]
-    params = {
-        "w_um": W_UM,
-        "l_um": dev["l_um"],
-        "fingers": dev["fingers"],
-        "finger_topology": "parallel",
-        "rows": 1,
-        "cols": 1,
-        "dummy": 0,
-        "gate_contact": True,
-    }
-    return _run(
-        [
-            klt, "gen", "mos_array", "--pdk", pdk,
-            "--params", json.dumps(params),
-            "--cell-name", f"{bid}_unit",
-            "-o", str(work / f"{bid}.gds"),
-            "--format", "json",
-        ]
-    )
-
-
-def _gen_res(klt: str, pdk: str, work: Path, bid: str) -> dict[str, Any]:
-    dev = RES_DEVICES[bid]
-    params = {
-        "length_um": dev["length_um"],
-        "width_um": dev["width_um"],
-        "num": 1,
-        "dummy": 0,
-        "flavor": "generic",  # -> ppolyf_u on gf180mcu
-    }
-    return _run(
-        [
-            klt, "gen", "res_array", "--pdk", pdk,
-            "--params", json.dumps(params),
-            "--cell-name", f"{bid}_unit",
-            "-o", str(work / f"{bid}.gds"),
-            "--format", "json",
-        ]
-    )
-
-
 def generate_blocks(klt: str, pdk: str, work: Path) -> dict[str, dict[str, Any]]:
     """Run one `klt gen` per schematic device and return the reports by id."""
     reports: dict[str, dict[str, Any]] = {}
     for bid in BLOCK_ORDER:
-        report = _gen_mos(klt, pdk, work, bid) if bid in MOS_DEVICES else _gen_res(klt, pdk, work, bid)
+        if bid in MOS_DEVICES:
+            template = "mos_array"
+            dev = MOS_DEVICES[bid]
+            params = {
+                "w_um": W_UM,
+                "l_um": dev["l_um"],
+                "fingers": dev["fingers"],
+                "finger_topology": "parallel",
+                "rows": 1,
+                "cols": 1,
+                "dummy": 0,
+                "gate_contact": True,
+            }
+        else:
+            template = "res_array"
+            dev = RES_DEVICES[bid]
+            params = {
+                "length_um": dev["length_um"],
+                "width_um": dev["width_um"],
+                "num": 1,
+                "dummy": 0,
+                "flavor": "generic",  # -> ppolyf_u on gf180mcu
+            }
+
+        report = _run(
+            [
+                klt, "gen", template, "--pdk", pdk,
+                "--params", json.dumps(params),
+                "--cell-name", f"{bid}_unit",
+                "-o", str(work / f"{bid}.gds"),
+                "--format", "json",
+            ]
+        )
         (work / f"{bid}.json").write_text(json.dumps(report))
         reports[bid] = report
     return reports
