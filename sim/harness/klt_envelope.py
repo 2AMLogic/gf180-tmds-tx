@@ -318,15 +318,14 @@ def translate_measurements(
     # two checks above leave every reference of a name still in exprs
     # pointing at another name still in exprs, so the parsed references
     # are the dependency set as they stand.
-    ordered: list[str] = []
-    emitted: set[str] = set()
+    ordered: dict[str, None] = {}
+    emitted = ordered.keys()
     deferred = list(exprs)
     while deferred:
         waiting: list[str] = []
         for name in deferred:
             if dep_map[name] <= emitted:
-                ordered.append(name)
-                emitted.add(name)
+                ordered[name] = None
             else:
                 waiting.append(name)
         if len(waiting) == len(deferred):
