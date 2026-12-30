@@ -171,9 +171,7 @@ def _request(pdk, body_name: str, corners, *, n, seed) -> dict:
         n=n, seed=seed, backend="batch", ngspice_init=NGSPICE_INIT, timeout_s=TIMEOUT_S,
         param_file=MODELS_PARAM_FILE,
     )
-    request["options"]["keep_artifacts"] = False
-    request["batch"]["job_ceiling_check"] = "split"
-    request["netlist_source"] = "schematic"
+    batch.apply_schematic_signoff_settings(request)
     return request
 
 
