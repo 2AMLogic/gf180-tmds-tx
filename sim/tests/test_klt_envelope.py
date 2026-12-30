@@ -838,6 +838,26 @@ class ReportPointTests(unittest.TestCase):
         self.assertEqual({r.message for r in results}, {""})
         self.assertTrue(all(not r.missing for r in results))
 
+    def test_non_numeric_corner_coordinates_are_refused_by_both_readers(self):
+        # One decoder (issue #1044): a string or boolean echo names no point
+        # for the verifier, just as for the swept runner -- never float()ed.
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        for field in ("temperature_c", klt.SUPPLY_PARAM, klt.RATE_PARAM):
+            for bad in ("27", True):
+                with self.subTest(field=field, bad=bad):
+                    report = _synthetic_report(tb)
+                    entry = report["corners"][0]
+                    (entry if field == "temperature_c" else entry["params"])[field] = bad
+                    with self.assertRaisesRegex(klt.EnvelopeError, f"names no {field}"):
+                        klt.report_points(report, tb)
+                    with self.assertRaisesRegex(batch_mod.BatchError, f"names no {field}"):
+                        batch_mod.swept_results(report, tb)
+                    problems = klt.grid_problems([(None, report)], tb)
+                    self.assertTrue(
+                        any("does not map onto the bench grid" in p and field in p for p in problems),
+                        problems,
+                    )
+
 
 class GridProblemTests(unittest.TestCase):
     def test_passing_report_has_no_problems(self):

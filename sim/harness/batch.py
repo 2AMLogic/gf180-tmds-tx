@@ -947,7 +947,7 @@ def _unrun_summary(unrun: list[dict]) -> str:
             d.get("code") for d in corner.get("diagnostics") or [] if isinstance(d, dict)
         } & UNRUN_CODES
         try:
-            name = _swept_point(corner).corner_id
+            name = swept_point(corner).corner_id
         except BatchError:
             name = str(corner.get("corner_id"))
         for code in sorted(codes):
@@ -1009,14 +1009,17 @@ def _submit_swept(
     return (report if isinstance(report, dict) else None), attempts, refusal, resubmits
 
 
-def _swept_point(entry: dict) -> PvtPoint:
+def swept_point(entry: dict) -> PvtPoint:
     """The :class:`PvtPoint` one report corner says it ran, read from the
     identity ``klt sim`` echoes on every corner of a swept request: the
     ``process`` name, ``temperature_c``, and ``params``' supply and (when
-    the grid has a rate axis) rate. Refuses a corner whose echo cannot name
-    a point -- an unknown process, or a missing or non-numeric temperature or
-    supply -- as the :class:`BatchError` the leg stops on: a measurement no
-    receipt ties to a condition is never recorded under any point."""
+    the grid has a rate axis) rate. The one decoder of that identity, shared
+    by :func:`swept_results` and the envelope verifier
+    (``klt_envelope.report_points``). Coordinates must be JSON numbers: a
+    string or boolean is not coerced. Refuses a corner whose echo cannot name
+    a point -- an unknown process, a missing or non-numeric temperature or
+    supply, or a non-numeric rate -- as :class:`BatchError`: a measurement
+    tied to no condition is never recorded or graded under any point."""
     from .klt_envelope import RATE_PARAM, SUPPLY_PARAM
 
     name = str(entry.get("process") or "")
@@ -1062,7 +1065,7 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
     """``report``'s corner entries as harness results, in report order.
 
     The record path's rules over a multi-corner report. Each corner's point
-    is the one its echo names (:func:`_swept_point`); its measurements and
+    is the one its echo names (:func:`swept_point`); its measurements and
     the ones it left out come from the shared corner readers
     (:func:`corner_coverage`). A corner ``klt sim`` completed is ``ok`` when
     it answered every measurement -- a ``fail`` verdict included, since the
@@ -1093,7 +1096,7 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
     engine = engine_version_from_report(report)
     results = []
     for entry in report.get("corners") or []:
-        point = _swept_point(entry)
+        point = swept_point(entry)
         values, missing = corner_coverage(entry, tb.measure)
         status = "ok" if entry.get("status") in ("pass", "fail") else "error"
         if missing and status == "ok":
@@ -1148,7 +1151,7 @@ def _write_swept_logs(
     found by the identity it echoes, which is how :func:`swept_results`
     matched it to its point.
     """
-    entries = {_swept_point(entry).corner_id: entry for entry in report.get("corners") or []}
+    entries = {swept_point(entry).corner_id: entry for entry in report.get("corners") or []}
     remote = (report.get("environment") or {}).get("remote") or {}
     fleet = {
         key: remote[key]
