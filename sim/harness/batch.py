@@ -388,17 +388,6 @@ def engine_version_from_report(report: dict) -> str:
     return str((report.get("environment") or {}).get("engine_version") or "")
 
 
-def job_id_from_report(report: dict) -> str:
-    """The fleet job id one ``klt sim`` report's worker receipt names:
-    ``environment.remote.job_id``, or ``""`` when the report has no
-    environment, no (or a null) ``remote`` receipt, or no (or a null) id.
-    The one reader of the receipt's layout; batch PVT
-    (:func:`job_ids_from_report`, for :func:`swept_results`) makes an empty
-    id a point error."""
-    remote = (report.get("environment") or {}).get("remote") or {}
-    return str(remote.get("job_id") or "")
-
-
 def _exec_klt(
     request_path: Path, out_dir: Path, *, klt: str | None = None, resume: bool = False
 ) -> tuple[subprocess.CompletedProcess, str]:
@@ -839,24 +828,24 @@ def fleet_receipts(report: dict) -> list[dict]:
 def job_ids_from_report(report: dict) -> list[str]:
     """Every fleet job id one ``klt sim`` report names: the ``job_ids``
     roll-up a split run's receipt carries beside ``fleet[]``, else the one
-    ``job_id`` of an unsplit run (:func:`job_id_from_report`); ``[]`` when it
-    names none."""
+    ``job_id`` of an unsplit run; ``[]`` when it names none (no environment,
+    no or a null ``remote`` receipt, no or a null id). A roll-up takes
+    precedence even when it is empty."""
     remote = (report.get("environment") or {}).get("remote") or {}
     rollup = remote.get("job_ids")
     if isinstance(rollup, list):
         return [str(job_id) for job_id in rollup if job_id]
-    job_id = job_id_from_report(report)
+    job_id = str(remote.get("job_id") or "")
     return [job_id] if job_id else []
 
 
-def _job_of_corner(entry: dict, job_ids: Iterable[str]) -> str:
+def _job_of_corner(entry: dict, known: set[str]) -> str:
     """The fleet job that ran one report corner, read from where ``klt sim``
     kept its artifacts: a split run writes each job's units under
     ``<outdir>/<job_id>/``, so the corner's ``artifacts.log`` or ``deck``
-    path names its job among the receipt's ``job_ids``. ``""`` when neither
+    path names its job among the receipt's ``known`` ids. ``""`` when neither
     path names one of them (an unsplit run keeps the flat layout; the
     caller then uses the receipt's one job id or its roll-up)."""
-    known = set(job_ids)
     artifacts = entry.get("artifacts")
     for key in ("log", "deck"):
         path = artifacts.get(key) if isinstance(artifacts, dict) else None
@@ -1042,6 +1031,8 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
     job agreed on, else unknown -- never a guess.
     """
     job_ids = job_ids_from_report(report)
+    known_jobs = set(job_ids)
+    all_jobs = ", ".join(job_ids)  # for a corner no path attributes
     staging_by_job: dict[str, bool | None] = {}
     for receipt in fleet_receipts(report):
         job_id = receipt.get("job_id")
@@ -1062,7 +1053,7 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
         if not job_ids:
             status, values, missing = "error", {}, []
             message = (message + "; " if message else "") + "report names no batch job_id"
-        own = _job_of_corner(entry, job_ids)
+        own = _job_of_corner(entry, known_jobs)
         results.append(
             PointResult(
                 point=point,
@@ -1073,7 +1064,7 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
                 log=f"{point.corner_id}.log",
                 message=message,
                 backend="batch",
-                job_id=own or ", ".join(job_ids),
+                job_id=own or all_jobs,
                 engine_version=engine,
                 models_staged=staging_by_job[own] if own in staging_by_job else agreed,
             )

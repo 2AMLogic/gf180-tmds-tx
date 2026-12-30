@@ -567,7 +567,7 @@ class SweptLegTests(unittest.TestCase):
         report = json.loads((out / "report.json").read_text())
         for entry in report["corners"]:
             entry["artifacts"] = {"log": None, "deck": entry["artifacts"]["deck"]}
-        job_ids = batch_mod.job_ids_from_report(report)
+        job_ids = set(batch_mod.job_ids_from_report(report))
         self.assertEqual(
             [batch_mod._job_of_corner(entry, job_ids) for entry in report["corners"]],
             ["job-swept-0"] * 8 + ["job-swept-1"] * 8 + ["job-swept-2"] * 8,
