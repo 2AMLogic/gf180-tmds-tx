@@ -43,6 +43,9 @@ SYNTH_RECORD = "20261225-195811-e08c592b"
 # The same for the serializer netlist.
 SERIALIZER_RECORD = "20261225-214606-0eea7190"
 
+# The liberty corners the synthesis drivers look up.
+SYNTH_CORNERS = ("tt_025C_3v30", "ss_125C_3v00")
+
 # gen_pnr_netlist.py saves no script with its output, so its recipe is here.
 PNR_RECIPE = """\
 read_lef <pdk>/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef
@@ -53,19 +56,11 @@ exit
 """
 
 
-def fake_pdk(root: Path) -> SimpleNamespace:
+def fake_pdk(root: Path, corners: tuple[str, ...] = ()) -> SimpleNamespace:
+    """The two LEFs, plus a liberty file for each of ``corners``."""
     lib = "gf180mcu_fd_sc_mcu9t5v0"
-    corners = [
-        f"lib/{lib}__{corner}.lib"
-        for corner in (
-            "tt_025C_3v30",
-            "ss_125C_3v00",
-            "ss_n40C_3v00",
-            "ff_125C_3v60",
-            "ff_n40C_3v60",
-        )
-    ]
-    for rel in [f"techlef/{lib}__nom.tlef", f"lef/{lib}.lef", f"gds/{lib}.gds", *corners]:
+    libs = [f"lib/{lib}__{corner}.lib" for corner in corners]
+    for rel in [f"techlef/{lib}__nom.tlef", f"lef/{lib}.lef", *libs]:
         path = root / "libs.ref" / lib / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
@@ -90,6 +85,7 @@ class NetlistRecipeTest(unittest.TestCase):
             driver.main()
 
     def test_synthesis_recipe_matches_saved_scripts(self) -> None:
+        fake_pdk(self.pdk.path, SYNTH_CORNERS)
         reports = self.tmp / "reports"
         stopped = subprocess.CompletedProcess([], returncode=1)
         with (
@@ -122,6 +118,7 @@ class NetlistRecipeTest(unittest.TestCase):
                 self.assertMultiLineEqual(text, expected)
 
     def test_serializer_recipe_matches_saved_scripts(self) -> None:
+        fake_pdk(self.pdk.path, SYNTH_CORNERS)
         out = self.tmp / "serializer"
         reports = out / "reports"
         netlist = out / "netlist" / f"{serializer.TOP}.synth.v"

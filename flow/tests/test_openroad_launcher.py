@@ -86,14 +86,13 @@ def touch(path: Path) -> Path:
 
 
 def stub_pdk(root: Path) -> SimpleNamespace:
-    """A PDK skeleton holding every file ``lef_paths`` and the STA driver's
-    liberty lookup require, so both run for real."""
+    """A PDK skeleton holding the LEFs and liberty files the drivers read, so
+    their lookups run for real. No cell GDS: only a full P&R run reads it."""
     lib = pnr.STD_CELL_LIB
     base = root / "libs.ref" / lib
     for rel in (
         f"techlef/{lib}__nom.tlef",
         f"lef/{lib}.lef",
-        f"gds/{lib}.gds",
         *(f"lib/{lib}__{corner}.lib" for corner, _desc in sta.CORNERS),
     ):
         touch(base / rel)
