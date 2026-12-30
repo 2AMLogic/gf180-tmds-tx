@@ -188,6 +188,13 @@ def dut_testbench(
     return tb_mod.load(directory), directory / DUT_NAME
 
 
+def grid_of(tb: tb_mod.Testbench, **overrides) -> list[corners_mod.PvtPoint]:
+    """The resolver's grid for ``tb`` under the CLI's subset overrides -- a
+    full process x temperature x (supply, rate) product, as a swept leg
+    needs."""
+    return list(corners_mod.resolve_grid(tb, **overrides).points)
+
+
 def make_point(
     corner: str = "tt",
     temp_c: float = 27.0,
