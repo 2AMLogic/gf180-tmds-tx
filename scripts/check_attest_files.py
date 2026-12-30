@@ -44,10 +44,6 @@ ESCALATION = (
 )
 
 
-def sha256_of(path: Path) -> str:
-    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def tracked_files(root: Path) -> set[str]:
     """Paths git tracks under ``root``, relative to it."""
     out = subprocess.run(
@@ -85,7 +81,7 @@ def envelope_problems(envelope: Path, root: Path, tracked: set[str]) -> list[str
             problems.append(f"{rel}: pinned file {path} is missing")
         elif path not in tracked:
             problems.append(f"{rel}: pinned file {path} is not tracked by git")
-        elif pinned != sha256_of(target):
+        elif pinned != "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest():
             problems.append(f"{rel}: pinned file {path} has changed since it was attested")
     return problems
 

@@ -1029,6 +1029,9 @@ class RecordIdAllocationTests(unittest.TestCase):
             mock.patch.object(run_envelope, "load_testbench", return_value=tb),
             self.allocating() as git,
             mock.patch.object(klt, "resolve_grid", wraps=resolve_grid) as resolve,
+            mock.patch.object(
+                run_envelope, "spec_row_tags", wraps=run_envelope.spec_row_tags
+            ) as row_map,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             code = run_envelope.cmd_write(self.SLUG, None, None)
@@ -1041,6 +1044,10 @@ class RecordIdAllocationTests(unittest.TestCase):
         for record_id, rate in zip((self.id_at(0), self.id_at(1)), tb.rates_mbps):
             request = json.loads((self.directory / f"{record_id}.request.json").read_text())
             self.assertEqual(set(request["corners"]["params"]["rate_val"]), {rate})
+            tags = [m["spec_row"] for m in request["measurements"] if "spec_row" in m]
+            self.assertEqual(tags, ["6"] * 3)
+        # One read of the DR-0013 map covers both slices.
+        row_map.assert_called_once_with(tb)
         # git_identity's two lookups per slice, for both slices: still no
         # ``status``.
         self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse"] * 4)
