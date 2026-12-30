@@ -125,10 +125,6 @@ class GateLevelSimError(RuntimeError):
     pass
 
 
-def used_cell_types(netlist_text: str) -> set[str]:
-    return set(_CELL_TYPE_RE.findall(netlist_text))
-
-
 def guard_for(cell_type: str) -> str:
     return f"GF180MCU_FD_SC_MCU9T5V0__{cell_type[len('gf180mcu_fd_sc_mcu9t5v0__'):].upper()}_V"
 
@@ -206,7 +202,8 @@ def build_filtered_library(pdk: Pdk, netlist_text: str) -> Path:
     if not blocks:
         raise GateLevelSimError(f"found no guarded cell blocks in {lib_path}")
 
-    needed = transitive_closure(used_cell_types(netlist_text), blocks)
+    used_types = set(_CELL_TYPE_RE.findall(netlist_text))
+    needed = transitive_closure(used_types, blocks)
 
     out_blocks = []
     total_rewritten = 0
