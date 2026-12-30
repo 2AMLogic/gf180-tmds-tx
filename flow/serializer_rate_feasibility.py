@@ -72,6 +72,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -185,6 +186,18 @@ def _find_cell_block(liberty_text: str, cell_name: str) -> str:
     return _extract_balanced_block(liberty_text, idx + len(marker))
 
 
+def _timing_groups(cell_block: str) -> Iterator[str]:
+    """Yield the balanced blocks of a cell's ``timing()`` groups in file order."""
+    search_from = 0
+    while True:
+        group_idx = cell_block.find("timing()", search_from)
+        if group_idx < 0:
+            return
+        timing_block = _extract_balanced_block(cell_block, group_idx)
+        yield timing_block
+        search_from = group_idx + len(timing_block)
+
+
 def _parse_values_matrix(block: str) -> list[list[float]]:
     """Parse a ``values("a, b, ...", "c, d, ...")`` group into a 2-D float list."""
     match = re.search(r'values\((".*?")\s*\)', block, re.DOTALL)
@@ -210,13 +223,7 @@ def mux2_i0_to_z_fall_ns(liberty_text: str) -> float:
     comment cites.
     """
     cell_block = _find_cell_block(liberty_text, _MUX_CELL)
-    search_from = 0
-    while True:
-        group_idx = cell_block.find("timing()", search_from)
-        if group_idx < 0:
-            break
-        timing_block = _extract_balanced_block(cell_block, group_idx)
-        search_from = group_idx + len(timing_block)
+    for timing_block in _timing_groups(cell_block):
         if (
             'related_pin : "I0"' in timing_block
             and "sdf_cond : \"I1===1'b0\"" in timing_block
@@ -261,15 +268,9 @@ def _worst_arc_at(
     arcs, so a rise/fall pair is read as the edge that closes later.
     """
     cell_block = _find_cell_block(liberty_text, cell_name)
-    search_from = 0
     worst: float | None = None
     index_1 = index_2 = float("nan")
-    while True:
-        group_idx = cell_block.find("timing()", search_from)
-        if group_idx < 0:
-            break
-        timing_block = _extract_balanced_block(cell_block, group_idx)
-        search_from = group_idx + len(timing_block)
+    for timing_block in _timing_groups(cell_block):
         if f"timing_type : {timing_type}" not in timing_block:
             continue
         if f'related_pin : "{clock_pin}"' not in timing_block:
