@@ -62,6 +62,9 @@ from .corners import CORNERS, Corner, PvtPoint
 from .pdk import GF180_NGSPICE_INIT, Pdk
 from .runner import (
     DEFAULT_TIMEOUT_S,
+    RATE_PARAM,
+    SUPPLY_PARAM,
+    TEMP_PARAM,
     PointResult,
     PreparedDut,
     PreparedOptions,
@@ -750,8 +753,6 @@ def build_swept_request(
     resumes lost shards -- and ``max_concurrent_jobs`` bounds how many of
     those jobs are in flight at once when given.
     """
-    from .klt_envelope import RATE_PARAM, SUPPLY_PARAM, TEMP_PARAM
-
     for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
         if name in tb.params:
             raise BatchError(
@@ -962,8 +963,6 @@ def swept_point(entry: dict) -> PvtPoint:
     a point -- an unknown process, a missing or non-numeric temperature or
     supply, or a non-numeric rate -- as :class:`BatchError`: a measurement
     tied to no condition is never recorded or graded under any point."""
-    from .klt_envelope import RATE_PARAM, SUPPLY_PARAM
-
     name = str(entry.get("process") or "")
     params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
 
