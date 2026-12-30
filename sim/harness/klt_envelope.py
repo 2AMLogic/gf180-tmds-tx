@@ -104,6 +104,18 @@ MODELS_PARAM_FILE = GF180_NGSPICE_DESIGN_INCLUDE
 #: measured unit (the PRBS7 mask bench, ~9 s).
 TIMEOUT_S = 60
 
+
+def _refuse_swept_params(tb, error: type[Exception]) -> None:
+    """Raise ``error`` if ``tb``'s manifest ``params`` defines a swept
+    parameter; the first of supply, rate, temperature is the one named. All
+    three are reserved whether or not the grid has a rate axis."""
+    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
+        if name in tb.params:
+            raise error(
+                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
+            )
+
+
 #: Documented envelope window exceptions, as (declared analysis, collected
 #: analysis) pairs. Issue #405 was closed by #412, which gave the mask bench
 #: a 205 ns window at 742.5 Mbps and retained 560 ns at 270 Mbps. The cited
@@ -551,11 +563,7 @@ def build_request(
     """
     rate = grid.rates_mbps[0] if tb.analyses_by_rate else None
     kind, args = analysis_for(tb, rate)
-    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
-        if name in tb.params:
-            raise EnvelopeError(
-                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
-            )
+    _refuse_swept_params(tb, EnvelopeError)
     request = build_mc_request(
         PINNED_PDK,
         grid.corners,
