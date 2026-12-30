@@ -141,6 +141,14 @@ class CheckerTests(unittest.TestCase):
         ).problems
         self.assertTrue(any("also committed at elsewhere/copy.log" in p for p in problems), problems)
 
+    def test_every_committed_copy_is_reported_in_git_order(self):
+        manifest = "manifests/artifacts/x.manifest.json"
+        problems = self.commit(
+            {manifest: self.manifest(entry()), "z/copy.log": PAYLOAD, "a/copy.log": PAYLOAD}
+        ).problems
+        prefix = f"{manifest}: entries[0]: stored object (sha256 {SHA[:12]}...) is also committed at"
+        self.assertEqual(problems, [f"{prefix} a/copy.log", f"{prefix} z/copy.log"])
+
     def test_empty_size_index_is_built_once(self):
         self.stage(
             {

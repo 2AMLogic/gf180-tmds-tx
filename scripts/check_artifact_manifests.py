@@ -113,9 +113,9 @@ def check(root: Path) -> CheckResult:
     ``problems`` are the ``<path>: <message>`` strings; ``manifests_checked``
     counts every tracked manifest the pass inspected, failing ones included.
     """
-    tracked = tracked_files(root)
+    # Ordered path index: keeps Git's listing order and answers membership.
+    tracked = dict.fromkeys(tracked_files(root))
     manifests = sorted(p for p in tracked if MANIFEST_RE.match(p))
-    tracked_set = set(tracked)
     problems: list[str] = []
     # size -> tracked paths, so a candidate is hashed only when its size matches.
     by_size: dict[int, list[str]] | None = None
@@ -147,7 +147,7 @@ def check(root: Path) -> CheckResult:
             if bad:
                 continue
             name = entry.get("name")
-            if name and name in tracked_set:
+            if name and name in tracked:
                 problems.append(f"{where}: bytes are committed at {name} as well as stored")
             if by_size is None:
                 by_size = {}
