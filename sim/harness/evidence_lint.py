@@ -238,21 +238,11 @@ class ParsedManifest:
 
 @dataclass
 class ParsedSupersession:
-    """One record's non-empty **Supersedes** value as the lint read it, once.
+    """First valid predecessor for the head and log-count checks, and
+    diagnostics for the citing record in the order its references appear."""
 
-    ``references`` lists every record-id the value names, in the order it
-    names them. ``predecessor`` is the first of them that names another
-    record of the same experiment -- the one both the head scan
-    (``_superseded_record_ids``) and ``check_record``'s log-count comparison
-    act on -- or ``None`` when none does. ``none`` marks a "(none)" form,
-    which names nothing and is not an error. ``_check_supersedes`` validates
-    ``references`` whole, so a self-reference or a missing id is still
-    reported when a valid predecessor follows it.
-    """
-
-    references: list = field(default_factory=list)
     predecessor: str | None = None
-    none: bool = False
+    problems: list[Problem] = field(default_factory=list)
 
 
 @dataclass
@@ -479,33 +469,38 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
 def _parsed_supersession(
     record_id: str, experiment: Experiment, fields: dict
 ) -> ParsedSupersession | None:
-    """The record's **Supersedes** value, parsed once.
-
-    ``None`` when the field is missing or blank -- the required-field checks
-    in ``check_record`` report both. A "(none)" form parses to an empty
-    ``ParsedSupersession`` that flags itself ``none``. Any other value is
-    scanned for record ids exactly once, here: ``references`` keeps every
-    id in the order written, and ``predecessor`` is the first that names
-    another record of this experiment. A self-reference, prose with no id
-    or a reference to a record outside this experiment leaves ``predecessor``
-    ``None`` -- ``_check_supersedes`` reports each; the log-count comparison
-    only needs the happy path.
-    """
+    """Resolve **Supersedes**, leaving missing or blank fields to the required-field check."""
     supersedes = fields.get("Supersedes")
     if supersedes is None or not supersedes.value:
         return None
+    parsed = ParsedSupersession()
     if _NO_SUPERSESSION_RE.match(supersedes.value):
-        return ParsedSupersession(none=True)
+        return parsed
+
+    path = experiment.records[record_id]
     references = RECORD_ID_IN_TEXT_RE.findall(supersedes.value)
-    predecessor = next(
-        (
-            other
-            for other in references
-            if other != record_id and other in experiment.records
-        ),
-        None,
-    )
-    return ParsedSupersession(references=references, predecessor=predecessor)
+    if not references:
+        parsed.problems.append(
+            Problem(
+                path,
+                "**Supersedes** names no <record-id>; say '(none)' when this "
+                "record supersedes nothing",
+            )
+        )
+    for other in references:
+        if other == record_id:
+            parsed.problems.append(Problem(path, "**Supersedes** points at this record itself"))
+        elif other not in experiment.records:
+            parsed.problems.append(
+                Problem(
+                    path,
+                    f"**Supersedes** names {other}, which has no record at "
+                    f"sim/{experiment.slug}/{RECORDS_DIR}/{other}{RECORD_SUFFIX}",
+                )
+            )
+        elif parsed.predecessor is None:
+            parsed.predecessor = other
+    return parsed
 
 
 def _read_records(root: Path, experiment: Experiment) -> dict:
@@ -757,7 +752,7 @@ def check_record(
 
     supersedes = record.supersession
     if supersedes is not None:
-        problems += _check_supersedes(path, experiment, record_id, supersedes)
+        problems += supersedes.problems
 
     if record_id not in experiment.snapshots:
         problems.append(
@@ -823,40 +818,6 @@ def check_record(
                     )
                 )
 
-    return problems
-
-
-def _check_supersedes(
-    path: str, experiment: Experiment, record_id: str, supersedes: ParsedSupersession
-) -> list:
-    """Reference diagnostics for one parsed **Supersedes** value.
-
-    Runs over the whole ordered ``references`` list, not just the
-    predecessor, so a self-reference or a missing id is reported even when
-    a valid predecessor follows it.
-    """
-    if supersedes.none:
-        return []
-    if not supersedes.references:
-        return [
-            Problem(
-                path,
-                "**Supersedes** names no <record-id>; say '(none)' when this "
-                "record supersedes nothing",
-            )
-        ]
-    problems = []
-    for other in supersedes.references:
-        if other == record_id:
-            problems.append(Problem(path, "**Supersedes** points at this record itself"))
-        elif other not in experiment.records:
-            problems.append(
-                Problem(
-                    path,
-                    f"**Supersedes** names {other}, which has no record at "
-                    f"sim/{experiment.slug}/{RECORDS_DIR}/{other}{RECORD_SUFFIX}",
-                )
-            )
     return problems
 
 
