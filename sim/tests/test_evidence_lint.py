@@ -875,16 +875,18 @@ class RecordCheckTests(unittest.TestCase):
         self.assertEqual(self.check(paths), [])
 
 
-@unittest.skipUnless(shutil.which("git"), "git is not installed")
-class AppendOnlyTests(unittest.TestCase):
-    """The half of the checker that git, not the filesystem, can answer."""
-
+class _SeededRepo(unittest.TestCase):
     def setUp(self):
         self.root, self.git = init_git_repo(self)
         write_experiment(self.root)
         self.git("add", "-A")
         self.git("commit", "--quiet", "-m", "seed evidence")
         self.base = self.git("rev-parse", "HEAD").stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class AppendOnlyTests(_SeededRepo):
+    """The half of the checker that git, not the filesystem, can answer."""
 
     def check(self):
         problems, skipped = evidence_lint.check_append_only(self.root, self.base)
@@ -1065,7 +1067,7 @@ class AppendOnlyTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
-class MergeGroupBaseTests(unittest.TestCase):
+class MergeGroupBaseTests(_SeededRepo):
     """The merge-queue (merge_group) base contract, issue #355.
 
     On a merge_group event ``GITHUB_BASE_REF`` is empty, and ``origin/main``
@@ -1074,13 +1076,6 @@ class MergeGroupBaseTests(unittest.TestCase):
     (``github.event.merge_group.base_sha``), and a missing or unresolvable
     base there FAILS rather than silently falling back to ``origin/main``.
     """
-
-    def setUp(self):
-        self.root, self.git = init_git_repo(self)
-        write_experiment(self.root)
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "seed evidence")
-        self.base = self.git("rev-parse", "HEAD").stdout.strip()
 
     @staticmethod
     def merge_group_env(base_sha: str) -> dict:
