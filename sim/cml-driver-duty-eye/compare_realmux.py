@@ -35,7 +35,7 @@ import json
 import math
 import operator
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -195,13 +195,14 @@ def compare_controls(
     return rows, problems
 
 
-def _extreme(corners: list[dict], prefix: str, pick) -> dict:
-    """The ``(prefix, load)`` measurement for which the two-argument
-    predicate ``pick(value, best)`` first holds over a slice, as its value,
-    the corner and load it was measured at, and its name."""
+MeasuredCorner = tuple[dict, dict[str, object]]
+
+
+def _extreme(corners: list[MeasuredCorner], prefix: str, pick) -> dict:
+    """Select the extreme over a duty slice, keeping the first corner and
+    load on ties and the corner's measurement map for related readings."""
     best = None
-    for corner in corners:
-        values = values_of(corner)
+    for corner, values in corners:
         for load in LOADS:
             value = values[f"{prefix}_{load}"]
             if best is None or pick(value, best["value"]):
@@ -209,7 +210,7 @@ def _extreme(corners: list[dict], prefix: str, pick) -> dict:
                     "value": value,
                     "corner": corner,
                     "load": load,
-                    "measure": f"{prefix}_{load}",
+                    "values": values,
                 }
     return best
 
@@ -219,9 +220,12 @@ def duty_rows(corners: list[dict]) -> dict[float, dict]:
     ideal-grid DJ, the binding point and load, the signed margin to row 4's
     limit, the clock-referenced DJ at that same corner and load, and the
     largest clock-referenced DJ anywhere in the slice."""
+    by_duty: dict[float, list[MeasuredCorner]] = defaultdict(list)
+    for corner in corners:
+        by_duty[duty_of(corner)].append((corner, values_of(corner)))
+
     rows = {}
-    for duty in sorted({duty_of(c) for c in corners}):
-        slice_ = [c for c in corners if duty_of(c) == duty]
+    for duty, slice_ in sorted(by_duty.items()):
         grid = _extreme(slice_, "grid_dj_ui", operator.gt)
         clock = _extreme(slice_, "dj_ui", operator.gt)
         grid_point = point_of(grid["corner"])
@@ -232,7 +236,7 @@ def duty_rows(corners: list[dict]) -> dict[float, dict]:
             "grid_load": grid["load"],
             "grid_min": _extreme(slice_, "grid_dj_ui", operator.lt)["value"],
             "margin": ROW4_LIMIT_UI - grid["value"],
-            "clock": values_of(grid["corner"])[f"dj_ui_{grid['load']}"],
+            "clock": grid["values"][f"dj_ui_{grid['load']}"],
             "clock_max": clock["value"],
         }
     return rows

@@ -404,8 +404,10 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 self.assertLess(abs(rows[load]["grid"]["delta"]), 1e-4)
 
     def test_every_slice_carries_the_clock_duty_term_that_only_the_ideal_grid_sees(self):
-        rows = cmp_mod.duty_rows(self.corners)
-        self.assertEqual(sorted(rows), [44.375, 45.0, 50.0, 55.0])
+        with mock.patch.object(cmp_mod, "values_of", wraps=cmp_mod.values_of) as values_of:
+            rows = cmp_mod.duty_rows(self.corners)
+        self.assertEqual(values_of.call_count, len(self.corners))
+        self.assertEqual(list(rows), [44.375, 45.0, 50.0, 55.0])
         for duty, row in rows.items():
             with self.subTest(duty=duty):
                 self.assertEqual(row["corners"], 45)
