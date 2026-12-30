@@ -52,11 +52,11 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from sim.harness.corners import CORNERS  # noqa: E402
 from sim.harness.pdk import (  # noqa: E402
-    GF180_NGSPICE_INIT,
     Pdk,
     PdkConfigError,
     PdkNotFound,
     find_pdk,
+    write_local_ngspice_init,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -143,8 +143,7 @@ def _find_ngspice() -> str:
 
 def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) -> Path:
     """Write the deck for one case, run it once, return the wrdata path."""
-    case_dir.mkdir(parents=True, exist_ok=True)
-    (case_dir / ".spiceinit").write_text("\n".join(GF180_NGSPICE_INIT) + "\n")
+    write_local_ngspice_init(case_dir)
 
     lv = LEVELS[levels]
     even = {k: int(c) for k, c in enumerate(PATTERN) if k % 2 == 0}

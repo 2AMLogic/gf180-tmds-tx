@@ -818,7 +818,7 @@ class SolverMethodOptionTests(unittest.TestCase):
             run_point.assert_not_called()
             submit.assert_not_called()
         # ``run_grid`` seeds the scratch ``.spiceinit`` before it prepares the
-        # options (``_ensure_local_startup``); no deck or log is ever written.
+        # options (``write_local_ngspice_init``); no deck or log is ever written.
         self.assertEqual(sorted(workdir.glob("*.spice")), [])
         self.assertEqual(sorted(workdir.glob("*.log")), [])
         for compose, args in (

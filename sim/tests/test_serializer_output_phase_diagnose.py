@@ -49,7 +49,10 @@ class IncompleteTraceTests(unittest.TestCase):
 
 class CommandLineTests(unittest.TestCase):
     def test_default_cases_share_the_absolute_preflight_executable(self):
+        startup_at_launch = []
+
         def launch(argv, *, cwd, **kwargs):
+            startup_at_launch.append((cwd / ".spiceinit").read_bytes())
             (cwd / "pad.dat").write_text(_square_trace(len(diagnose.PATTERN) + 1))
             return subprocess.CompletedProcess(argv, 0)
 
@@ -67,8 +70,10 @@ class CommandLineTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(diagnose.main(), 0)
+                self.assertEqual(diagnose.main(), 0)  # a rerun over the same directories
 
-        which.assert_called_once_with("ngspice")
+        self.assertEqual(which.call_args_list, [mock.call("ngspice")] * 2)
+        self.assertEqual(startup_at_launch, [b"set wnflag=1\nset num_threads=1\n"] * 12)
         command = [str(Path.cwd() / "tools" / "ngspice"), "-b", "deck.spice"]
         self.assertEqual(
             [(call.args[0], call.kwargs["cwd"]) for call in run.call_args_list],
@@ -76,7 +81,8 @@ class CommandLineTests(unittest.TestCase):
                 (command, work / f"{style}-{levels}")
                 for levels in ("bench", "cmos")
                 for style in ("bench-stagger", "same-edge", "rtl-stagger")
-            ],
+            ]
+            * 2,
         )
 
     def test_missing_ngspice_exits_before_launch(self):
