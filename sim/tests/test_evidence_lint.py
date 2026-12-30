@@ -9,7 +9,7 @@ source harness (required fields, filename/Record-ID agreement, snapshot/
 corner-log presence, Supersedes validation, orphan detection, the
 partial-corner-set-vs-predecessor rule, and the append-only git check). The
 rate-axis-specific checks this repo adds (`_check_operating_point`,
-`parse_corner_id`'s trailing `<rate>` field) are unit-tested separately in
+`_parse_corner_id`'s trailing `<rate>` field) are unit-tested separately in
 `test_harness.py` by `OperatingPointCheckTests` and `EvidenceLintCornerIdTests`.
 The `valid_record()` fixture here stays a DC/op-point record (no rate token
 on its corner logs). The record-level cases that need a rate-bearing log (the
@@ -287,7 +287,7 @@ class CornerIdGrammarTests(unittest.TestCase):
     def test_every_corner_id_in_the_committed_corpus_parses(self):
         for corner_id in CORPUS_CORNER_IDS:
             with self.subTest(corner_id=corner_id):
-                self.assertIsNone(evidence_lint.parse_corner_id(corner_id))
+                self.assertIsNone(evidence_lint._parse_corner_id(corner_id)[0])
 
     def test_the_real_corner_log_names_on_disk_parse(self):
         """Guards against the grammar drifting away from the actual evidence."""
@@ -295,24 +295,24 @@ class CornerIdGrammarTests(unittest.TestCase):
         self.assertGreater(len(logs), 0, "no committed corner logs found")
         for log in logs:
             with self.subTest(log=log.name):
-                self.assertIsNone(evidence_lint.parse_corner_id(log.stem))
+                self.assertIsNone(evidence_lint._parse_corner_id(log.stem)[0])
 
     def test_missing_fields_are_rejected(self):
-        self.assertIsNotNone(evidence_lint.parse_corner_id("tt_27c"))
-        self.assertIsNotNone(evidence_lint.parse_corner_id("tt"))
+        self.assertIsNotNone(evidence_lint._parse_corner_id("tt_27c")[0])
+        self.assertIsNotNone(evidence_lint._parse_corner_id("tt")[0])
 
     def test_temperature_field_must_carry_its_c_suffix(self):
-        self.assertIsNotNone(evidence_lint.parse_corner_id("tt_27_3.30v"))
-        self.assertIsNotNone(evidence_lint.parse_corner_id("tt_hot_3.30v"))
+        self.assertIsNotNone(evidence_lint._parse_corner_id("tt_27_3.30v")[0])
+        self.assertIsNotNone(evidence_lint._parse_corner_id("tt_hot_3.30v")[0])
 
     def test_supply_field_must_be_a_voltage_or_nosupply(self):
-        self.assertIsNotNone(evidence_lint.parse_corner_id("tt_27c_3.30"))
-        self.assertIsNotNone(evidence_lint.parse_corner_id("tt_27c_nominal"))
-        self.assertIsNone(evidence_lint.parse_corner_id("tt_27c_3v"))
+        self.assertIsNotNone(evidence_lint._parse_corner_id("tt_27c_3.30")[0])
+        self.assertIsNotNone(evidence_lint._parse_corner_id("tt_27c_nominal")[0])
+        self.assertIsNone(evidence_lint._parse_corner_id("tt_27c_3v")[0])
 
     def test_process_field_must_be_lowercase_tokens(self):
-        self.assertIsNotNone(evidence_lint.parse_corner_id("TT_27c_3.30v"))
-        self.assertIsNotNone(evidence_lint.parse_corner_id("bjt__ff_27c_3.30v"))
+        self.assertIsNotNone(evidence_lint._parse_corner_id("TT_27c_3.30v")[0])
+        self.assertIsNotNone(evidence_lint._parse_corner_id("bjt__ff_27c_3.30v")[0])
 
 
 class RecordIdTests(unittest.TestCase):
@@ -701,7 +701,10 @@ class RecordCheckTests(unittest.TestCase):
 
     def test_repeated_corner_ids_share_parses_across_records(self):
         bad_id = "TT_27c_3.30v_742p5mbps"
-        reason = evidence_lint.parse_corner_id(bad_id)
+        reason = (
+            f"{bad_id!r}: process field 'TT' is not one or more "
+            "lowercase alphanumeric tokens (tt, ss, bjt_ff, res_typical, ...)"
+        )
         logs = (
             "tt_27c_3.30v.log",
             "ss_-40c_2.97v.log",

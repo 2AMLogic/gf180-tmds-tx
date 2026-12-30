@@ -17,24 +17,24 @@ from harness import report as report_mod  # noqa: E402
 
 class EvidenceLintCornerIdTests(unittest.TestCase):
     def test_parses_dc_corner_id(self):
-        self.assertIsNone(lint_mod.parse_corner_id("tt_27c_3.30v"))
-        self.assertIsNone(lint_mod.parse_corner_id("ss_-40c_2.97v"))
-        self.assertIsNone(lint_mod.parse_corner_id("bjt_ff_125c_3.63v"))
-        self.assertIsNone(lint_mod.parse_corner_id("res_typical_27c_nosupply"))
+        self.assertIsNone(lint_mod._parse_corner_id("tt_27c_3.30v")[0])
+        self.assertIsNone(lint_mod._parse_corner_id("ss_-40c_2.97v")[0])
+        self.assertIsNone(lint_mod._parse_corner_id("bjt_ff_125c_3.63v")[0])
+        self.assertIsNone(lint_mod._parse_corner_id("res_typical_27c_nosupply")[0])
 
     def test_parses_rate_bearing_corner_id(self):
-        self.assertIsNone(lint_mod.parse_corner_id("tt_27c_3.30v_742p5mbps"))
-        self.assertIsNone(lint_mod.parse_corner_id("tt_27c_3.30v_270mbps"))
-        self.assertIsNone(lint_mod.parse_corner_id("bjt_ff_-40c_2.97v_742p5mbps"))
+        self.assertIsNone(lint_mod._parse_corner_id("tt_27c_3.30v_742p5mbps")[0])
+        self.assertIsNone(lint_mod._parse_corner_id("tt_27c_3.30v_270mbps")[0])
+        self.assertIsNone(lint_mod._parse_corner_id("bjt_ff_-40c_2.97v_742p5mbps")[0])
 
     def test_rejects_malformed_rate_field(self):
         # "742p5" with no trailing "mbps" does not match _RATE_RE, so this
         # falls back to being parsed as a (malformed) <supply> field.
-        reason = lint_mod.parse_corner_id("tt_27c_3.30v_742p5")
+        reason = lint_mod._parse_corner_id("tt_27c_3.30v_742p5")[0]
         self.assertIsNotNone(reason)
 
     def test_rejects_missing_temp_field(self):
-        reason = lint_mod.parse_corner_id("tt_3.30v")
+        reason = lint_mod._parse_corner_id("tt_3.30v")[0]
         self.assertIsNotNone(reason)
 
     def test_internal_parse_returns_the_rate_of_an_id_that_parses(self):
@@ -60,20 +60,6 @@ class EvidenceLintCornerIdTests(unittest.TestCase):
         reason, rate_token = lint_mod._parse_corner_id("tt_27c_742p5mbps")
         self.assertIn("supply field '742p5mbps'", reason)
         self.assertIsNone(rate_token)
-
-    def test_public_validator_returns_the_internal_parses_diagnostic(self):
-        for corner_id in (
-            "tt_27c_3.30v",
-            "tt_27c_3.30v_742p5mbps",
-            "tt_27c_742p5mbps",
-            "tt_27c_nominal_742p5mbps",
-            "tt",
-        ):
-            with self.subTest(corner_id=corner_id):
-                self.assertEqual(
-                    lint_mod.parse_corner_id(corner_id),
-                    lint_mod._parse_corner_id(corner_id)[0],
-                )
 
     def test_decode_rate_token_round_trip(self):
         self.assertEqual(lint_mod.decode_rate_token("742p5mbps"), 742.5)
