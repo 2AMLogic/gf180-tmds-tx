@@ -254,7 +254,9 @@ class DutySweepTests(unittest.TestCase):
         report["corners"] = entries
         self.assertEqual(klt.grid_problems([(None, report)], tb), [])
         entries[-1]["params"]["duty_pct"] = 45
-        errors = klt.grid_problems([(None, report)], tb)
+        with mock.patch.object(klt, "grid_points", wraps=klt.grid_points) as resolve:
+            errors = klt.grid_problems([(None, report)], tb)
+        resolve.assert_called_once()
         self.assertTrue(any("duty_pct=45:" in e and "2 report entries" in e for e in errors))
         self.assertTrue(any("duty_pct=44.375:" in e and "0 report entries" in e for e in errors))
 
@@ -885,13 +887,14 @@ class GridProblemTests(unittest.TestCase):
         # defect cannot pass one and fail the other.
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(tb)
+        expected = [p.corner_id for p in klt.grid_points(tb, None)]
         with mock.patch.object(klt, "grid_coverage", wraps=klt.grid_coverage) as coverage:
-            problems, ordered = klt._report_grid(report, tb, None)
+            problems, ordered = klt._report_grid(report, tb, expected)
         self.assertEqual(problems, [])
         self.assertEqual(len(ordered), len(report["corners"]))
         coverage.assert_called_once()
         expected_ids, results = coverage.call_args.args
-        self.assertEqual(expected_ids, [p.corner_id for p in klt.grid_points(tb, None)])
+        self.assertEqual(expected_ids, expected)
         self.assertEqual([r.point.corner_id for r in results], expected_ids)
 
     def test_flat_rate_axis_fails_the_spread_check_klt_sim_cannot_grade(self):
