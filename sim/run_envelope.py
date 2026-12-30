@@ -100,12 +100,14 @@ def _write_new(path: Path, text: str) -> None:
     print(f"wrote {path.relative_to(REPO_ROOT)}")
 
 
-def _write_one(tb, record_id: str, rate: float | None, slice_rate: bool) -> None:
+def _write_one(
+    tb, record_id: str, rate: float | None, slice_rate: bool, *, spec_rows: dict[str, str]
+) -> None:
     directory = _envelopes_dir(tb)
     body_path = directory / f"{record_id}.body.spice"
     request_path = directory / f"{record_id}.request.json"
     body, request = klt_envelope.render_envelope(
-        tb, body_path, rate=rate, slice_rate=slice_rate, spec_rows=spec_row_tags(tb)
+        tb, body_path, rate=rate, slice_rate=slice_rate, spec_rows=spec_rows
     )
     request_text = json.dumps(request, indent=2) + "\n"
     _write_new(body_path, body)
@@ -122,27 +124,29 @@ def _write_one(tb, record_id: str, rate: float | None, slice_rate: bool) -> None
 def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     tb = load_testbench(SIM_DIR / slug)
     directory = _envelopes_dir(tb)
-    if tb.analyses_by_rate:
+    sliced = bool(tb.analyses_by_rate)
+    if sliced:
         rates = [rate] if rate is not None else list(tb.rates_mbps)
         if rate is not None and rate not in tb.rates_mbps:
             raise SystemExit(f"{slug}: {rate:g} Mbps is not one of its declared rates")
         if record_id is not None and len(rates) != 1:
             raise SystemExit("--record-id needs --rate: each rate slice is its own record")
-        ids = []
-        for r in rates:
-            slice_id = record_id or _mint_record_id(directory)
-            _write_one(tb, slice_id, r, slice_rate=True)
-            ids.append(slice_id)
-        if len(rates) == len(tb.rates_mbps):
-            print(f"then: python3 sim/run_envelope.py verify {slug} {' '.join(ids)}")
-        else:
-            print(f"verify {slug} with the record IDs for all declared rates")
-        return 0
-    if rate is not None:
-        raise SystemExit(f"{slug}: one request covers its whole grid; there is no --rate")
-    record_id = record_id or _mint_record_id(directory)
-    _write_one(tb, record_id, None, slice_rate=False)
-    print(f"then: python3 sim/run_envelope.py verify {slug} {record_id}")
+    else:
+        if rate is not None:
+            raise SystemExit(f"{slug}: one request covers its whole grid; there is no --rate")
+        rates = [None]
+    # Read once, so every record of this command carries the same row tags.
+    spec_rows = spec_row_tags(tb)
+    ids = []
+    for r in rates:
+        # Minted just before its write, so it sees the preceding records.
+        new_id = record_id or _mint_record_id(directory)
+        _write_one(tb, new_id, r, slice_rate=sliced, spec_rows=spec_rows)
+        ids.append(new_id)
+    if sliced and len(rates) != len(tb.rates_mbps):
+        print(f"verify {slug} with the record IDs for all declared rates")
+    else:
+        print(f"then: python3 sim/run_envelope.py verify {slug} {' '.join(ids)}")
     return 0
 
 
