@@ -28,7 +28,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO / "sim") not in sys.path:
     sys.path.insert(0, str(REPO / "sim"))
 
-from harness.transitions import expand as expand_transitions  # noqa: E402
+from harness import testbench  # noqa: E402
 
 SPEC_PATH = REPO / "signoff" / "analog-spec.json"
 DR_PATH = REPO / "spec" / "decisions" / "0013-operating-conditions.md"
@@ -69,19 +69,6 @@ def load_spec() -> dict:
     return json.loads(SPEC_PATH.read_text(encoding="utf-8"))
 
 
-def load_tb(bench: str) -> dict:
-    """The bench's manifest, with the measurements its ``transitions`` block
-    expands to (``sim/harness/transitions.py``) merged into ``measure``:
-    they are measurements of the bench like any it spells out, and row 5's
-    level-relative rise/fall times are among them (issue #827)."""
-    path = REPO / bench / "testbench" / "tb.json"
-    tb = json.loads(path.read_text(encoding="utf-8"))
-    if "transitions" in tb:
-        expanded = expand_transitions(tb["transitions"], str(path))
-        tb["measure"] = {**expanded, **tb.get("measure", {})}
-    return tb
-
-
 def problems(spec: dict) -> list[str]:
     """Every way the map can rot. An empty list means the map is sound."""
     out: list[str] = []
@@ -100,7 +87,7 @@ def problems(spec: dict) -> list[str]:
     if extra:
         out.append(f"row ids not present in DR-0013 section 3: {extra}")
 
-    benches: dict[str, dict] = {}
+    benches: dict[str, testbench.Testbench | None] = {}
     for row in rows:
         rid = str(row.get("id"))
         has_ev = bool(row.get("evidence"))
@@ -131,14 +118,15 @@ def problems(spec: dict) -> list[str]:
         for entry in evidence:
             bench = str(entry.get("testbench", ""))
             if bench not in benches:
-                try:
-                    benches[bench] = load_tb(bench)
-                except OSError:
+                path = REPO / bench / "testbench" / "tb.json"
+                if path.is_file():
+                    benches[bench] = testbench.load(path)
+                else:
                     out.append(f"row {rid}: no testbench at {bench}/testbench/tb.json")
-                    benches[bench] = {}
+                    benches[bench] = None
             tb = benches[bench]
             for m in entry.get("measures", []):
-                if m not in tb.get("measure", {}):
+                if tb is None or m not in tb.measure:
                     out.append(f"row {rid}: {bench} declares no measure {m!r}")
             checks = entry.get("checks", [])
             if not checks:
@@ -147,7 +135,7 @@ def problems(spec: dict) -> list[str]:
                     f"a measure alone does not grade a row"
                 )
             for c in checks:
-                if c not in tb.get("checks", {}):
+                if tb is None or c not in tb.checks:
                     out.append(f"row {rid}: {bench} declares no check {c!r}")
         primaries = [e for e in evidence if e.get("primary")]
         if len(evidence) > 1 and len(primaries) != 1:
@@ -183,6 +171,16 @@ class AnalogSpecMapTests(unittest.TestCase):
 
     def test_map_covers_every_row_and_every_name_exists(self):
         self.assertEqual(problems(load_spec()), [])
+
+    def test_evidence_can_name_a_crossings_measure_and_check(self):
+        spec = load_spec()
+        row = next(row for row in spec["rows"] if row.get("evidence"))
+        row["evidence"] = [{
+            "testbench": "sim/final-mux-stdcell",
+            "measures": ["xn_c0"],
+            "checks": ["xn_c0"],
+        }]
+        self.assertEqual(problems(spec), [])
 
     def test_rows_5_and_6_carry_ratified_false(self):
         spec = load_spec()

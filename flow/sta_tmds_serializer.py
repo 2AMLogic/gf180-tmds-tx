@@ -71,7 +71,6 @@ ROLE_NETS = {"div": "clk_half", "sh0": "sh[0]", "ser_q0": "ser[0]", "ser_q1": "s
 
 _INSTANCE_RE = re.compile(r"^  (\S+) (\S+) \(\n(.*?)\n  \);", re.MULTILINE | re.DOTALL)
 _PIN_RE = re.compile(r"\.(\w+)\((.*?)\)")
-_SLACK_RE = re.compile(r"(-?[0-9.]+)\s+slack \((MET|VIOLATED)\)")
 
 
 class StaError(RuntimeError):
@@ -91,13 +90,9 @@ def roles(netlist_text: str) -> dict[str, str]:
     return {role: by_q[net] for role, net in ROLE_NETS.items()}
 
 
-def clk_half_period_ns(mhz: float) -> float:
-    return round(1000.0 / mhz, 4)
-
-
 def build_sdc(kind: str, mhz: float, duty: float, inst: dict[str, str]) -> str:
     """Constraints for one session. `duty` is used by ``half`` sessions only."""
-    period = clk_half_period_ns(mhz)
+    period = encsta.period_ns(mhz)
     lines = [f"create_clock -name clk_bit -period {period / 2:.4f} [get_ports clk_bit]"]
     if kind == "half":
         # Source edges 1, 3, 5 of clk_bit make the divide-by-two; the shift
@@ -182,10 +177,10 @@ def build_tcl(tech_lef: Path, sc_lef: Path, liberty: Path, netlist: Path, sdc: s
 
 def slack(log: str, name: str) -> float:
     """Slack of the one path a section reports; a missing path is an error."""
-    found = _SLACK_RE.search(encsta.section(log, name))
-    if not found:
+    found = encsta.first_slack(encsta.section(log, name))
+    if found is None:
         raise StaError(f"section {name} reports no constrained path")
-    return float(found.group(1))
+    return found[1]
 
 
 def sessions() -> list[tuple[str, str, str, float, float]]:
@@ -221,7 +216,7 @@ def _table(results: dict, key: str, columns: list[tuple[str, str]]) -> str:
 def floor_comparison(results: dict, mux_ns: float) -> str:
     """Netlist requirement (span less slack) against the library floor."""
     corner = enc.TIMING_CORNER
-    period = clk_half_period_ns(TARGET_480P[1])
+    period = encsta.period_ns(TARGET_480P[1])
     rows = [
         "| Path | Span ns | Floor requires | Floor margin | Netlist requires | Netlist margin | Netlist vs floor |",
         "|---|---|---|---|---|---|---|",
@@ -290,7 +285,7 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
         c for c in CORNERS
         if min(slack(results[c, "720p60_duty50"], n) for n in ("R2R_SETUP",)) >= 0
     ]
-    half_t = clk_half_period_ns(TARGET_480P[1])
+    half_t = encsta.period_ns(TARGET_480P[1])
     hashes_md = "\n".join(f"  - `{k}`: `{v}`" for k, v in hashes.items())
 
     return f"""\

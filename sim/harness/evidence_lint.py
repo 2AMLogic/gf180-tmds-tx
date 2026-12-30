@@ -292,37 +292,35 @@ def parse_fields(text: str) -> tuple[dict, list[str]]:
     """
     fields: dict = {}
     duplicates: list[str] = []
-    # The block being read: its header's name and line, whether the field is
-    # its name's first occurrence, and the block's raw lines so far.
     header: tuple[str, int] | None = None
-    first = False
     parts: list[str] = []
 
     def close_block() -> None:
-        """Keep the block's field when it is its name's first occurrence."""
-        nonlocal header, parts
-        if header is not None and first:
+        nonlocal header
+        if header is not None:
             name, number = header
-            kept = [stripped for stripped in map(str.strip, parts) if stripped]
-            fields[name] = RecordField(name, number, "\n".join(kept))
-        header, parts = None, []
+            fields[name] = RecordField(name, number, "\n".join(parts))
+            header = None
+            parts.clear()
 
     for number, line in enumerate(text.splitlines(), start=1):
         match = FIELD_RE.match(line)
         if match:
             close_block()
             name = match.group("name").strip()
-            header, parts = (name, number), [match.group("value")]
-            first = name not in fields
-            if not first:
+            if name in fields:
                 duplicates.append(name)
+                continue
+            header = (name, number)
+            line = match.group("value")
+        elif header is None:
             continue
-        if header is None or not line.strip():
-            continue
-        if line[:1].isspace():
-            parts.append(line)
-        else:
+        elif line and not line[0].isspace():
             close_block()  # a heading, rule, or paragraph ends the field block
+            continue
+        fragment = line.strip()
+        if fragment:
+            parts.append(fragment)
     close_block()
     return fields, duplicates
 

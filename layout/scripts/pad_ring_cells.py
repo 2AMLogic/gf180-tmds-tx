@@ -172,7 +172,7 @@ def _draw_tap(top, L, cx: float, cy: float, implant_spec, net_name: str) -> None
     Metal1 square labelled `net_name`. The label is the tie: klt's deck
     derives the tap region from the implant and binds it to the labelled net,
     so the tap reaches a real net without a dedicated tap mask."""
-    _, rect, label = make_drawers(top.layout(), top, L=L)
+    _, rect, label = make_drawers(top, L=L)
 
     h = TAP_WIDTH_UM / 2
     m = TAP_IMPLANT_MARGIN_UM
@@ -282,7 +282,7 @@ def _draw_substrate_tap(
     study ignores it.
     """
 
-    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
+    _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
 
     # Same 1x1um Comp + 2-stacked-contact idiom the pre-#149 placeholder
     # cathode used (DRC-clean under the current deck) -- Pplus in place of
@@ -342,7 +342,7 @@ def _draw_diode_clamp_array(
     `bus_dy1`.
     """
 
-    _, rect, _ = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
+    _, rect, _ = make_drawers(top, origin=(ox, oy), L=L)
 
     rows = clamp_rows(n_fingers)
     array_x1 = _row_span(max(rows))
@@ -418,7 +418,7 @@ def _draw_production_pad(
     bus centre"); the fit study ignores it.
     """
 
-    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
+    _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
 
     m = _draw_diode_clamp_array(top, L, ox, oy, NPLUS, n_fingers, bus_width)
     array_y1 = m["array_y1"]

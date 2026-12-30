@@ -179,6 +179,15 @@ def ngspice_version() -> str:
 # existing output byte for byte while sharing one definition of the circuit.
 
 
+#: Harness parameters a ``klt sim`` request sweeps per corner
+#: (``corners.params`` / ``corners.temperature_param``). Defined beside the
+#: emitter so the ``.param`` names a deck declares and the request and report
+#: keys that bind to them share one spelling.
+SUPPLY_PARAM = "vdd_val"
+RATE_PARAM = "rate_val"
+TEMP_PARAM = "temp_c"
+
+
 def _rate_note(point: PvtPoint) -> str:
     """The ``rate=`` field of a composer's header comment."""
     return "n/a" if point.rate_mbps is None else f"{point.rate_mbps:g} Mbps/lane"
@@ -190,8 +199,8 @@ def _param_lines(tb: Testbench, point: PvtPoint) -> list[str]:
     """
     lines = [
         f".param vdd_nom={tb.nominal_supply_v!r}",
-        f".param vdd_val={point.vdd!r}",
-        f".param temp_c={point.temp_c!r}",
+        f".param {SUPPLY_PARAM}={point.vdd!r}",
+        f".param {TEMP_PARAM}={point.temp_c!r}",
     ]
     if point.rate_mbps is not None:
         # rate_nom is the nearest of the testbench's declared rates_mbps to
@@ -199,7 +208,7 @@ def _param_lines(tb: Testbench, point: PvtPoint) -> list[str]:
         # (rates_mbps has one entry) it is simply that entry; a testbench
         # sweeping both spec rows (as sim/smoke-cml-pair does) gets a
         # ratio-style reference matching whichever row this point belongs to.
-        lines.append(f".param rate_val={point.rate_mbps!r}")
+        lines.append(f".param {RATE_PARAM}={point.rate_mbps!r}")
     for key, value in tb.params.items():
         lines.append(f".param {key}={value}")
     return lines
@@ -761,18 +770,22 @@ def run_grid(
     timeout_s: int = DEFAULT_TIMEOUT_S,
     on_result=None,
     log_dir: Path | None = None,
+    pdk_version: str | None = None,
 ) -> list[PointResult]:
     """Run every PVT point and return the results in grid order.
 
     Seed the work directory's ``.spiceinit`` and prepare the shared deck
     inputs before launching workers. Each worker calls ``on_result``, if
-    supplied, as soon as its point finishes.
+    supplied, as soon as its point finishes. A caller that also publishes
+    the PDK revision passes the ``pdk_version`` it captured; otherwise a
+    nonempty grid reads it here.
     """
     _ensure_local_startup(workdir)
     commands = _control_commands(tb) if points else None
     options = _prepare_options(tb) if points else None
     dut = _prepare_dut(tb) if points else None
-    pdk_version = pdk.version if points else None
+    if pdk_version is None and points:
+        pdk_version = pdk.version
 
     def run_one(point: PvtPoint) -> PointResult:
         result = run_point(

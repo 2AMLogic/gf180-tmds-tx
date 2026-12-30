@@ -138,10 +138,10 @@ def _find_ngspice() -> str:
     path = shutil.which("ngspice")
     if not path:
         raise RuntimeError("ngspice not found on PATH")
-    return path
+    return str(Path(path).absolute())
 
 
-def run_case(case_dir: Path, style: str, levels: str, pdk: Pdk) -> Path:
+def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) -> Path:
     """Write the deck for one case, run it once, return the wrdata path."""
     case_dir.mkdir(parents=True, exist_ok=True)
     (case_dir / ".spiceinit").write_text("\n".join(GF180_NGSPICE_INIT) + "\n")
@@ -214,7 +214,7 @@ def run_case(case_dir: Path, style: str, levels: str, pdk: Pdk) -> Path:
     log = case_dir / "ngspice.log"
     with log.open("w") as handle:
         proc = subprocess.run(
-            [_find_ngspice(), "-b", "deck.spice"],
+            [ngspice, "-b", "deck.spice"],
             cwd=case_dir,
             stdout=handle,
             stderr=subprocess.STDOUT,
@@ -235,7 +235,6 @@ class PadResult:
     ideal_crossings: int
     displacement_ui: float
     shortest_pulse_ui: float
-    swing_v: float
 
 
 def analyse_pad(wrdata: Path) -> PadResult:
@@ -291,7 +290,6 @@ def analyse_pad(wrdata: Path) -> PadResult:
         ideal_crossings=len(ideal),
         displacement_ui=disp_pp,
         shortest_pulse_ui=min(pulses) if pulses else float("nan"),
-        swing_v=hi - lo,
     )
 
 
@@ -319,7 +317,7 @@ def main() -> int:
         print(f"ERROR: {DUT} not found", file=sys.stderr)
         return 3
     try:
-        _find_ngspice()
+        ngspice = _find_ngspice()
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
@@ -329,7 +327,8 @@ def main() -> int:
         for levels in args.levels:
             for style in args.styles:
                 case_dir = WORK_ROOT / f"{style}-{levels}"
-                rows.append((style, levels, analyse_pad(run_case(case_dir, style, levels, pdk))))
+                trace = run_case(case_dir, ngspice, style, levels, pdk)
+                rows.append((style, levels, analyse_pad(trace)))
     except (RuntimeError, AssertionError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

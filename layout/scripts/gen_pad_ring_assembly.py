@@ -206,7 +206,7 @@ def _draw_vdd_clamp(
     landing, for the caller to route down to the DVDD strap.
     """
 
-    _, rect, label = make_drawers(top.layout(), top, origin=(ox, oy), L=L)
+    _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
 
     m = _draw_diode_clamp_array(top, L, ox, oy, PPLUS, n_fingers, bus_width)
     array_x1 = m["array_x1"]

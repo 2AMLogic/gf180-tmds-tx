@@ -110,7 +110,6 @@ class ShortGeometryError(RuntimeError):
 @dataclass(frozen=True)
 class DefPin:
     name: str
-    net: str
     direction: str
     layer: str
     # Absolute DEF-DBU bounding box (x0, y0, x1, y1).
@@ -118,7 +117,7 @@ class DefPin:
 
 
 _PIN_ENTRY_RE = re.compile(
-    r"-\s+(?P<name>\S+)\s+\+\s+NET\s+(?P<net>\S+)"
+    r"-\s+(?P<name>\S+)\s+\+\s+NET\s+\S+"
     r"(?P<body>.*?)"
     r"(?=\n\s*-\s+\S+\s+\+\s+NET|\Z)",
     re.DOTALL,
@@ -150,7 +149,6 @@ def parse_def_pins(def_text: str) -> dict[str, DefPin]:
     pins: dict[str, DefPin] = {}
     for entry in _PIN_ENTRY_RE.finditer(body):
         name = entry.group("name")
-        net = entry.group("net")
         entry_body = entry.group("body")
 
         direction_m = _DIRECTION_RE.search(entry_body)
@@ -184,7 +182,7 @@ def parse_def_pins(def_text: str) -> dict[str, DefPin]:
             origin_x + rel_x1,
             origin_y + rel_y1,
         )
-        pins[name] = DefPin(name=name, net=net, direction=direction, layer=layer, bbox=bbox)
+        pins[name] = DefPin(name=name, direction=direction, layer=layer, bbox=bbox)
 
     return pins
 

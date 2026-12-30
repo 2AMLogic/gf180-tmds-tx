@@ -72,6 +72,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -185,6 +186,18 @@ def _find_cell_block(liberty_text: str, cell_name: str) -> str:
     return _extract_balanced_block(liberty_text, idx + len(marker))
 
 
+def _timing_groups(cell_block: str) -> Iterator[str]:
+    """Yield the balanced blocks of a cell's ``timing()`` groups in file order."""
+    search_from = 0
+    while True:
+        group_idx = cell_block.find("timing()", search_from)
+        if group_idx < 0:
+            return
+        timing_block = _extract_balanced_block(cell_block, group_idx)
+        yield timing_block
+        search_from = group_idx + len(timing_block)
+
+
 def _parse_values_matrix(block: str) -> list[list[float]]:
     """Parse a ``values("a, b, ...", "c, d, ...")`` group into a 2-D float list."""
     match = re.search(r'values\((".*?")\s*\)', block, re.DOTALL)
@@ -210,13 +223,7 @@ def mux2_i0_to_z_fall_ns(liberty_text: str) -> float:
     comment cites.
     """
     cell_block = _find_cell_block(liberty_text, _MUX_CELL)
-    search_from = 0
-    while True:
-        group_idx = cell_block.find("timing()", search_from)
-        if group_idx < 0:
-            break
-        timing_block = _extract_balanced_block(cell_block, group_idx)
-        search_from = group_idx + len(timing_block)
+    for timing_block in _timing_groups(cell_block):
         if (
             'related_pin : "I0"' in timing_block
             and "sdf_cond : \"I1===1'b0\"" in timing_block
@@ -261,15 +268,9 @@ def _worst_arc_at(
     arcs, so a rise/fall pair is read as the edge that closes later.
     """
     cell_block = _find_cell_block(liberty_text, cell_name)
-    search_from = 0
     worst: float | None = None
     index_1 = index_2 = float("nan")
-    while True:
-        group_idx = cell_block.find("timing()", search_from)
-        if group_idx < 0:
-            break
-        timing_block = _extract_balanced_block(cell_block, group_idx)
-        search_from = group_idx + len(timing_block)
+    for timing_block in _timing_groups(cell_block):
         if f"timing_type : {timing_type}" not in timing_block:
             continue
         if f'related_pin : "{clock_pin}"' not in timing_block:
@@ -318,12 +319,17 @@ def dff_setup_ns(liberty_text: str, ff: FlipFlop) -> tuple[float, float, float]:
     )
 
 
-def _row(label: str, span: str, span_ns: float, required_ns: float) -> tuple[str, bool]:
+def _margin(span_ns: float, required_ns: float) -> tuple[str, bool]:
+    """Grade `required_ns` against `span_ns`: ``(row tail, passed)``.
+
+    The margin is rounded to four decimals first and must then be strictly
+    positive, so one that rounds to zero fails.
+    """
     margin_ns = round(span_ns - required_ns, 4)
     pct = round(100.0 * margin_ns / span_ns, 1)
     passed = margin_ns > 0
     return (
-        f"  {label:8s} {span:22s}= {span_ns:.4f} ns  "
+        f"{span_ns:.4f} ns  "
         f"margin={margin_ns:+.4f} ns ({pct:+.1f} %)  {'PASS' if passed else 'FAIL'}",
         passed,
     )
@@ -369,14 +375,9 @@ def render_report(
     ok = True
     for label, freq_mhz in CLK_HALF_MHZ.items():
         period_ns = round(1000.0 / freq_mhz, 4)
-        margin_ns = round(period_ns - required_ns, 4)
-        passed = margin_ns > 0
+        tail, passed = _margin(period_ns, required_ns)
         ok = ok and passed
-        pct = round(100.0 * margin_ns / period_ns, 1)
-        lines.append(
-            f"  {label:8s} clk_half={freq_mhz:7.2f} MHz  period={period_ns:.4f} ns  "
-            f"margin={margin_ns:+.4f} ns ({pct:+.1f} %)  {'PASS' if passed else 'FAIL'}"
-        )
+        lines.append(f"  {label:8s} clk_half={freq_mhz:7.2f} MHz  period={tail}")
     lines += [
         "",
         "Half-period register transfer (DR-0022: sh[0] launched on the rising edge",
@@ -398,9 +399,10 @@ def render_report(
         point_ok = True
         for duty in CLK_HALF_DUTY_BAND:
             high_half_ns = round(duty * 1000.0 / freq_mhz, 4)
-            line, passed = _row(label, f"duty {duty:.0%}, high half", high_half_ns, half_required_ns)
+            span = f"duty {duty:.0%}, high half"
+            tail, passed = _margin(high_half_ns, half_required_ns)
             point_ok = point_ok and passed
-            lines.append(line)
+            lines.append(f"  {label:8s} {span:22s}= {tail}")
         half_ok_by_point[label] = point_ok
     lines += [
         "",
