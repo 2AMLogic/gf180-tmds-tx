@@ -620,19 +620,17 @@ class FragmentReadTests(unittest.TestCase):
         self.assertIn("netlist fragments must not contain", str(ctx.exception))
         self.assertIn(f"line {lineno}: .end", str(ctx.exception))
 
-    def test_renderer_inlines_the_text_it_is_given(self):
-        """``_compose_body`` assembles from the text its caller passed and
-        never opens ``tb.netlist`` itself: a fragment that does not exist on
-        disk still renders, trailing newlines are trimmed as before, and the
-        body ends with exactly one newline."""
+    def test_renderer_inlines_the_loaded_bench_fragment(self):
+        """The bench's stored text renders with one trailing newline even
+        when its netlist path does not exist."""
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
         tb.netlist = Path("/nonexistent/fragment.spice")
+        tb.netlist_text = "X1 in out 0 0 nch W=1 L=0.15\n\n\n"
         body = gen._compose_body(
             tb,
             corners_mod.resolve_grid(tb),
             "gf180_tmds_pad_ring_assembly.spice",
             "unit-stem",
-            "X1 in out 0 0 nch W=1 L=0.15\n\n\n",
             (".options noinit",),
             _wrapper_lines(),
         )
@@ -743,7 +741,6 @@ class CornerResolutionTests(unittest.TestCase):
                 grid,
                 "gf180_tmds_pad_ring_assembly.spice",
                 "unit-stem",
-                "X1 in out 0 0 nch W=1 L=0.15\n",
                 (".options noinit",),
                 _wrapper_lines(),
             )
@@ -868,7 +865,6 @@ class OptionPreparationTests(unittest.TestCase):
                 corners_mod.resolve_grid(tb),
                 "gf180_tmds_pad_ring_assembly.spice",
                 "unit-stem",
-                "X1 in out 0 0 nch W=1 L=0.15\n",
                 given,
                 _wrapper_lines(),
             )
@@ -969,7 +965,6 @@ class WrapperPreparationTests(unittest.TestCase):
                 corners_mod.resolve_grid(tb),
                 "gf180_tmds_pad_ring_assembly.spice",
                 "unit-stem",
-                "X1 in out 0 0 nch W=1 L=0.15\n",
                 (".options noinit",),
                 given,
             )
