@@ -66,7 +66,7 @@ TOPLEVEL = "tmds_tx_chain"
 SEL_MODES = (2, 0, 1)
 
 
-def run_leg(serializer_source: Path, build_subdir: str, sel_mode: int = 2) -> tuple[int, int]:
+def run_leg(serializer_source: Path, build_subdir: str, sel_mode: int) -> tuple[int, int]:
     """Build + run the bench with `serializer_source` as the serializer."""
     build_dir = HERE / "sim_build" / build_subdir
     runner = get_runner("icarus")
@@ -104,7 +104,7 @@ def main() -> int:
             )
             for mode in SEL_MODES
         ],
-        broken_leg=Leg(build_subdir="broken"),
+        broken_leg=Leg(build_subdir="broken", run_kwargs={"sel_mode": 2}),
     )
 
 

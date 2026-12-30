@@ -121,7 +121,7 @@ class ClockPair:
 
 #: rtl/tmds_tx_lane.v SEL_MODE this elaboration was built with (DR-0018);
 #: set by runner.py. 2 = runtime select, 0 = encoder only, 1 = external only.
-SEL_MODE = int(os.environ.get("TMDS_SEL_MODE", "2"))
+SEL_MODE = int(os.environ["TMDS_SEL_MODE"])
 
 
 async def reset_dut(dut) -> None:
