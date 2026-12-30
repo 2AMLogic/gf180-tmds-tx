@@ -400,7 +400,6 @@ class Result:
         if r2r_setup is None or r2r_hold is None:
             raise StaError(f"could not parse register-to-register slack from {log_path}")
         self.r2r_setup_slack = r2r_setup[1]
-        self.r2r_hold_slack = r2r_hold[1]
 
         setup_sec = section(log_text, "SETUP_WORST")
         start = _STARTPOINT_RE.search(setup_sec)

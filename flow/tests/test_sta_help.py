@@ -74,7 +74,6 @@ def stub_result(corner: str, target: str, slack: float) -> SimpleNamespace:
         setup_slack=slack,
         hold_slack=0.4,
         r2r_setup_slack=slack + 1.0,
-        r2r_hold_slack=0.4,
         tns=0.0,
         clock_skew=0.01,
         setup_violators=0,
