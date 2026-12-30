@@ -314,4 +314,6 @@ For what is dispatchable right now, read the live queue, not this section.
    480p at 135 MHz only, or 720p60 as well once a clock source is named?
 4. Which of the open items in §8 of the Chipalooza proposal must close before
    a shuttle seat is pursued? (§8 item 2 still says the final multiplexer does
-   not exist, which the README contradicts.)
+   not exist, which
+   [`measurements/characterization.md`](../measurements/characterization.md)
+   contradicts.)
