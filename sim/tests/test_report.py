@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import datetime as _dt
 import hashlib
 import io
 import json
@@ -22,6 +21,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     FROZEN_UTC,
+    RecordIdAllocationMixin,
     dc_testbench,
     fake_pdk,
     frozen_clock,
@@ -348,7 +348,7 @@ class GitProvenanceTests(unittest.TestCase):
         )
 
 
-class AllocateRecordIdTests(unittest.TestCase):
+class AllocateRecordIdTests(RecordIdAllocationMixin, unittest.TestCase):
     """``report.allocate_record_id`` is the one record-id loop every
     writer shares (issue #779): the clock advances a second per occupied
     id, the caller's occupancy rule decides what "occupied" means, and an
@@ -366,10 +366,6 @@ class AllocateRecordIdTests(unittest.TestCase):
         self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
         self.records = self.root / "sim" / "x" / "records"
         self.records.mkdir(parents=True)
-
-    def id_at(self, seconds: int = 0) -> str:
-        """The id an allocation mints ``seconds`` after the frozen clock."""
-        return report_mod.format_record_id(self.short, FROZEN_UTC + _dt.timedelta(seconds=seconds))
 
     def test_default_allocation_skips_the_working_tree_scan(self):
         # Control: the tree *is* dirty, so a scan would have had an answer.

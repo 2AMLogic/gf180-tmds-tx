@@ -20,7 +20,6 @@ must be the committed Monte Carlo reports.
 from __future__ import annotations
 
 import contextlib
-import datetime as _dt
 import hashlib
 import importlib.util
 import io
@@ -40,9 +39,8 @@ for _dir in (SIM_DIR, TESTS_DIR, MISMATCH_DIR):
         sys.path.insert(0, str(_dir))
 
 import campaign  # noqa: E402
-from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin, init_git_repo  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
-from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 
 YIELD_DIR = SIM_DIR / "cml-driver-mismatch" / "yield"
@@ -262,7 +260,7 @@ class CampaignFileTests(unittest.TestCase):
                 self.assertFalse(include.startswith("/"), include)
 
 
-class RecordIdAllocationTests(unittest.TestCase):
+class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     """``run_yield.py`` mints ids through ``report.allocate_record_id``
     (issue #779) under its own occupancy rule -- the exact ``<id>/``
     campaign directory -- and never the working-tree scan: the campaign
@@ -292,20 +290,6 @@ class RecordIdAllocationTests(unittest.TestCase):
         ):
             patched.start()
             self.addCleanup(patched.stop)
-
-    def id_at(self, seconds: int = 0) -> str:
-        """The id an allocation mints ``seconds`` after the frozen clock."""
-        return report_mod.format_record_id(self.short, FROZEN_UTC + _dt.timedelta(seconds=seconds))
-
-    @contextlib.contextmanager
-    def allocating(self):
-        """The frozen clock, yielding a trace of every ``git`` subcommand
-        run inside -- the record of whether an allocation scanned the tree."""
-        with (
-            frozen_clock(),
-            mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git,
-        ):
-            yield git
 
     def test_an_empty_directory_takes_the_clock_second_without_a_scan(self):
         with self.allocating() as git:
