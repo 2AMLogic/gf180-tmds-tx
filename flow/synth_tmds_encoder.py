@@ -224,6 +224,23 @@ def working_tree_dirty() -> bool:
     return _report.working_tree_dirty(REPO_ROOT, ignore=_OWN_OUTPUT_RE)
 
 
+def publish_record(path: Path, payload: str, refusal: str) -> int:
+    """Publish a prepared record at ``path``, append-only.
+
+    Shared last step of every flow driver that writes a Markdown record: claims
+    ``path`` through the simulation harness's exclusive-create writer and prints
+    where the record went (returns 0), or, if the file is already there, prints
+    ``refusal`` on stderr and leaves it untouched (returns 1).
+    """
+    try:
+        _report._create_exclusive(path, payload, refusal)
+    except _report.RecordExists:
+        print(refusal, file=sys.stderr)
+        return 1
+    print(f"Evidence record written to {path}")
+    return 0
+
+
 def write_flow_record(rid: str, render: Callable[[str, bool], str]) -> int:
     """Write ``RECORDS_DIR/<rid>.md`` from ``render(sha, dirty)``, append-only.
 
@@ -248,13 +265,7 @@ def write_flow_record(rid: str, render: Callable[[str, bool], str]) -> int:
         return 1
     sha = _git("rev-parse", "HEAD") or "unknown"
     payload = render(sha, working_tree_dirty())
-    try:
-        _report._create_exclusive(record_path, payload, refusal)
-    except _report.RecordExists:
-        print(refusal, file=sys.stderr)
-        return 1
-    print(f"Evidence record written to {record_path}")
-    return 0
+    return publish_record(record_path, payload, refusal)
 
 
 def yosys_version() -> str:
