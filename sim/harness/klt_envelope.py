@@ -617,7 +617,7 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
     return results
 
 
-def _report_grid(report: dict, tb: Testbench, rate: float | None) -> tuple[list[str], list[PointResult]]:
+def _report_grid(report: dict, tb: Testbench, expected: list[str]) -> tuple[list[str], list[PointResult]]:
     """Map one report onto exactly the grid its request declared."""
     problems: list[str] = []
     if report.get("status") != "pass":
@@ -626,7 +626,6 @@ def _report_grid(report: dict, tb: Testbench, rate: float | None) -> tuple[list[
         results = report_points(report, tb)
     except (EnvelopeError, KeyError, TypeError, ValueError) as exc:
         return problems + [f"a corner entry does not map onto the bench grid: {exc}"], []
-    expected = [p.corner_id for p in grid_points(tb, rate, slice_rate=rate is not None)]
     coverage = grid_coverage(expected, results)
     grid = [
         f"point {cid}: {n} report entries, expected exactly 1" for cid, n in coverage.mismatches
@@ -679,8 +678,9 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
             problems.append(f"unexpected report rate {rate!r}")
             continue
         try:
+            expected_ids = [p.corner_id for p in grid_points(tb, rate, slice_rate=rate is not None)]
             for label, subset in _parameter_slices(report, tb):
-                errors, ordered = _report_grid(subset, tb, rate)
+                errors, ordered = _report_grid(subset, tb, expected_ids)
                 problems.extend(label + error for error in errors)
                 points.extend(ordered)
         except EnvelopeError as exc:
