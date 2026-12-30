@@ -45,6 +45,7 @@ from harness import klt_envelope as envelope_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
+from harness.corners import resolve_grid  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -634,7 +635,7 @@ class SolverMethodOptionTests(unittest.TestCase):
         return (
             _options_lines(runner_mod.compose_deck(tb, pdk, point)),
             _options_lines(batch_mod.compose_swept_body(tb, pdk, [point])),
-            _options_lines(envelope_mod.compose_body(tb, tb.directory)),
+            _options_lines(envelope_mod.compose_body(tb, resolve_grid(tb), tb.directory)),
         )
 
     def test_absent_flag_renders_no_method_line_on_any_path(self):
@@ -677,7 +678,7 @@ class SolverMethodOptionTests(unittest.TestCase):
         for text in (
             runner_mod.compose_deck(tb, pdk, point),
             batch_mod.compose_swept_body(tb, pdk, [point]),
-            envelope_mod.compose_body(tb, tb.directory),
+            envelope_mod.compose_body(tb, resolve_grid(tb), tb.directory),
         ):
             self.assertGreater(text.index(".options method=gear"), text.rindex(".include"))
 
@@ -709,7 +710,7 @@ class SolverMethodOptionTests(unittest.TestCase):
             for path, deck in (
                 ("local", local.replace(".endc", "option\nquit\n.endc")),
                 ("batch", batch_mod.compose_swept_body(tb, pdk, [point]) + control),
-                ("envelope", envelope_mod.compose_body(tb, tb.directory) + control),
+                ("envelope", envelope_mod.compose_body(tb, resolve_grid(tb), tb.directory) + control),
             ):
                 with self.subTest(path=path, selected=selected, options=options):
                     run = subprocess.run(
@@ -823,7 +824,7 @@ class SolverMethodOptionTests(unittest.TestCase):
         for compose, args in (
             (runner_mod.compose_deck, (pdk, point)),
             (batch_mod.compose_swept_body, (pdk, [point])),
-            (envelope_mod.compose_body, (tb.directory,)),
+            (envelope_mod.compose_body, (resolve_grid(tb), tb.directory)),
         ):
             with self.subTest(composer=compose.__module__), self.assertRaises(ValueError):
                 compose(tb, *args)

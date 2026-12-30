@@ -159,11 +159,11 @@ def _block_axes(block):
     )
 
 
-def _request_corners(tb, rate=None, *, slice_rate=False) -> dict:
-    """The ``corners`` block of the request ``klt.build_request`` emits for
-    ``tb``: the corner-axis tests read the axes off the request itself, not
-    a block built beside it (issue #780)."""
-    return klt.build_request(tb, "b.spice", rate=rate, slice_rate=slice_rate)["corners"]
+def _render(tb, rate=None, *, spec_rows=None):
+    body_path = tb.experiment_dir / "envelopes" / "b.spice"
+    return klt.render_envelope(
+        tb, body_path, rate=rate, slice_rate=rate is not None, spec_rows=spec_rows
+    )
 
 
 def _grid_variations(tb):
@@ -233,7 +233,8 @@ class TagAndLimitTests(unittest.TestCase):
 class DutySweepTests(unittest.TestCase):
     def test_each_duty_has_every_supply_at_270_mbps(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
-        corners = _request_corners(tb)
+        _, request = _render(tb)
+        corners = request["corners"]
         params = corners["params"]
         expected = itertools.product((2.97, 3.3, 3.63), (270,), (50, 45, 55, 44.375))
         self.assertEqual(list(zip(params["vdd_val"], params["rate_val"], params["duty_pct"])),
@@ -402,7 +403,7 @@ class TranslationFormTests(unittest.TestCase):
 class RequestTests(unittest.TestCase):
     def test_eye_request_covers_the_whole_grid_in_one_request(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
-        request = klt.build_request(tb, "b.spice", spec_rows=run_envelope.spec_row_tags(tb))
+        _, request = _render(tb, spec_rows=run_envelope.spec_row_tags(tb))
         self.assertEqual(request["corners"]["process"], [{"name": c.name, "sections": list(c.sections)} for c in (CORNERS[n] for n in ("tt", "ff", "ss", "fs", "sf"))])
         self.assertEqual(request["corners"]["temperature_c"], [-40.0, 27.0, 125.0])
         # supply outer, rate inner: the harness's own grid order
@@ -414,8 +415,8 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(request["batch"], {"capacity_wait_s": 600, "job_ceiling_check": "split"})
         self.assertEqual(request["netlist_source"], "schematic")
         self.assertEqual(len(klt.grid_points(tb)), 90)
-        with self.assertRaises(klt.EnvelopeError):
-            klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
+        with self.assertRaisesRegex(klt.EnvelopeError, "single-request bench"):
+            _render(tb, 742.5)
 
     def test_init_lines_are_complete_and_pin_single_thread(self):
         self.assertIn("set wnflag=1", klt.NGSPICE_INIT)
@@ -423,10 +424,10 @@ class RequestTests(unittest.TestCase):
 
     def test_mask_bench_is_per_rate_with_the_documented_window_exception(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
-        with self.assertRaises(klt.EnvelopeError):
-            klt.build_request(tb, "b.spice")
-        fast = klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
-        slow = klt.build_request(tb, "b.spice", rate=270.0, slice_rate=True)
+        with self.assertRaisesRegex(klt.EnvelopeError, "build one request per rate"):
+            _render(tb)
+        _, fast = _render(tb, 742.5)
+        _, slow = _render(tb, 270.0)
         self.assertEqual(tb.analyses_for_rate(742.5), ("tran 20e-12 205e-9 0 40e-12",))
         self.assertEqual(fast["analysis"], {"kind": "tran", "args": "20e-12 300e-9 0 40e-12"})
         self.assertEqual(slow["analysis"], {"kind": "tran", "args": "20e-12 560e-9 0 40e-12"})
@@ -451,21 +452,21 @@ class RequestTests(unittest.TestCase):
                         "tran 10e-12 205e-9 0 40e-12"):
             with self.subTest(analysis=changed):
                 edited = replace(tb, analyses_by_rate={**tb.analyses_by_rate, 742.5: changed})
+                grid = resolve_grid(edited, rates_mbps=[742.5])
                 with self.assertRaisesRegex(klt.EnvelopeError, "declared analysis changed"):
-                    klt.build_request(edited, "b.spice", rate=742.5, slice_rate=True)
+                    klt.build_request(edited, grid, "b.spice")
                 with self.assertRaisesRegex(klt.EnvelopeError, "declared analysis changed"):
-                    klt.compose_body(edited, directory, 742.5, slice_rate=True)
+                    klt.compose_body(edited, grid, directory)
 
     def test_other_bench_uses_its_declared_per_rate_analysis(self):
         tb = replace(_TB_BY_NAME["cml-driver-eye"],
                      analyses_by_rate={742.5: "tran 10e-12 65e-9 0 20e-12"})
-        with self.assertRaises(klt.EnvelopeError):
-            klt.build_request(tb, "b.spice")
-        fast = klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
-        slow = klt.build_request(tb, "b.spice", rate=270.0, slice_rate=True)
+        with self.assertRaisesRegex(klt.EnvelopeError, "build one request per rate"):
+            _render(tb)
+        body, fast = _render(tb, 742.5)
+        _, slow = _render(tb, 270.0)
         self.assertEqual(fast["analysis"], {"kind": "tran", "args": "10e-12 65e-9 0 20e-12"})
         self.assertEqual(slow["analysis"], {"kind": "tran", "args": "10e-12 61e-9 0 20e-12"})
-        body = klt.compose_body(tb, SIM_DIR / tb.experiment / "envelopes", 742.5, slice_rate=True)
         self.assertIn("* analysis  : tran 10e-12 65e-9 0 20e-12\n", body)
         reports = [(rate, _synthetic_report(tb, rate, slice_rate=True)) for rate in tb.rates_mbps]
         self.assertEqual(klt.grid_problems(reports, tb), [])
@@ -479,7 +480,7 @@ class RequestTests(unittest.TestCase):
                 with self.subTest(param=name), self.assertRaisesRegex(
                     klt.EnvelopeError, f"already defines the swept parameter {name!r}"
                 ):
-                    klt.build_request(tb, "b.spice")
+                    _render(tb)
             finally:
                 del tb.params[name]
 
@@ -521,9 +522,10 @@ class AnalysisSelectionTests(unittest.TestCase):
         self.assertIsInstance(ctx.exception.__cause__, batch_mod.BatchError)
         self.assertNotIsInstance(ctx.exception.__cause__, klt.EnvelopeError)
         directory = SIM_DIR / two.experiment / "envelopes"
+        grid = resolve_grid(two)
         for build in (
-            lambda: klt.build_request(two, "b.spice"),
-            lambda: klt.compose_body(two, directory),
+            lambda: klt.build_request(two, grid, "b.spice"),
+            lambda: klt.compose_body(two, grid, directory),
         ):
             with self.assertRaisesRegex(klt.EnvelopeError, "carries exactly one analysis"):
                 build()
@@ -576,7 +578,7 @@ class SharedBuilderTests(unittest.TestCase):
         with mock.patch.object(batch_mod, "CAPACITY_WAIT_S", 900), mock.patch.object(
             klt, "build_mc_request", wraps=batch_mod.build_mc_request
         ) as spy:
-            fast = klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
+            _, fast = _render(tb, 742.5)
         spy.assert_called_once()
         grid = resolve_grid(tb, rates_mbps=[742.5])
         pdk, corners, netlist = spy.call_args.args
@@ -608,7 +610,7 @@ class SharedBuilderTests(unittest.TestCase):
         with mock.patch.dict(os.environ, misleading_env), mock.patch.object(
             pdk_mod, "find_pdk", side_effect=AssertionError("must stay offline")
         ):
-            request = klt.build_request(_TB_BY_NAME["cml-driver-eye"], "b.spice")
+            _, request = _render(_TB_BY_NAME["cml-driver-eye"])
         self.assertEqual(
             list(request),
             ["netlist", "engine", "backend", "models", "corners", "analysis",
@@ -640,7 +642,7 @@ class BodyTests(unittest.TestCase):
         for slug in BENCHES:
             tb = _TB_BY_NAME[slug]
             directory = (SIM_DIR / slug / "envelopes").resolve()
-            body = klt.compose_body(tb, directory, 742.5, slice_rate=True) if tb.analyses_by_rate else klt.compose_body(tb, directory)
+            body, _ = _render(tb, 742.5 if tb.analyses_by_rate else None)
             self.assertNotIn("/home/", body, slug)
             self.assertNotIn(str(REPO), body, slug)
             self.assertNotIn(".lib", body, slug)
@@ -655,11 +657,12 @@ class BodyTests(unittest.TestCase):
                 self.assertFalse(include.startswith("/"), include)
 
     def test_slice_body_names_the_rate_and_the_window(self):
-        body = klt.compose_body(_TB_BY_NAME["cml-driver-eye-mask"], (SIM_DIR / "cml-driver-eye-mask" / "envelopes").resolve(), 742.5, slice_rate=True)
+        tb = _TB_BY_NAME["cml-driver-eye-mask"]
+        body, _ = _render(tb, 742.5)
         self.assertIn("45 corners at 742.5 Mbps/lane (one rate slice)", body)
         self.assertIn(".param rate_val=742.5", body)
         self.assertIn("TRANSIENT_WINDOWS override", body)
-        slow = klt.compose_body(_TB_BY_NAME["cml-driver-eye-mask"], (SIM_DIR / "cml-driver-eye-mask" / "envelopes").resolve(), 270.0, slice_rate=True)
+        slow, _ = _render(tb, 270.0)
         self.assertIn(".param rate_val=270.0", slow)
         self.assertNotIn("TRANSIENT_WINDOWS override", slow)
 
@@ -670,16 +673,10 @@ class BodyTests(unittest.TestCase):
         the method rides in the body alone."""
         for slug in BENCHES:
             tb = _TB_BY_NAME[slug]
-            directory = (SIM_DIR / slug / "envelopes").resolve()
-            args = (742.5,) if tb.analyses_by_rate else ()
-
-            def body_of(bench):
-                return klt.compose_body(bench, directory, *args, slice_rate=bool(args))
-
-            plain = body_of(tb)
+            rate = 742.5 if tb.analyses_by_rate else None
+            plain, plain_request = _render(tb, rate)
             self.assertNotIn(".options method=", plain, slug)
-            geared = replace(tb, solver_method="gear")
-            body = body_of(geared)
+            body, geared_request = _render(replace(tb, solver_method="gear"), rate)
             self.assertEqual(
                 [ln for ln in body.splitlines() if ln.startswith(".options method=")],
                 [".options method=gear"],
@@ -687,12 +684,7 @@ class BodyTests(unittest.TestCase):
             )
             # The one line is the whole difference, body and request alike.
             self.assertEqual(body.replace(".options method=gear\n", ""), plain, slug)
-            request_kw = {"slice_rate": bool(args), "rate": args[0] if args else None}
-            self.assertEqual(
-                klt.build_request(geared, "b.spice", **request_kw),
-                klt.build_request(tb, "b.spice", **request_kw),
-                slug,
-            )
+            self.assertEqual(geared_request, plain_request, slug)
 
 
 class SharedGridTests(unittest.TestCase):
@@ -714,7 +706,7 @@ class SharedGridTests(unittest.TestCase):
                             klt.grid_points(bench, rate, slice_rate=slice_rate),
                             list(grid.points),
                         )
-                        block = _request_corners(bench, rate, slice_rate=slice_rate)
+                        block = klt.build_request(bench, grid, "b.spice")["corners"]
                         self.assertEqual(_block_axes(block), _grid_axes(grid))
                         # the axes the request declares, crossed, are exactly
                         # the resolved points
@@ -733,21 +725,15 @@ class SharedGridTests(unittest.TestCase):
                             ),
                         )
 
-    def test_every_envelope_path_resolves_through_the_shared_resolver(self):
-        tb = _TB_BY_NAME["cml-driver-eye-mask"]
-        directory = (SIM_DIR / tb.experiment / "envelopes").resolve()
-        with mock.patch.object(klt, "resolve_grid", wraps=klt.resolve_grid) as resolve:
-            klt.grid_points(tb, 742.5, slice_rate=True)
-            klt.build_request(tb, "b.spice", rate=742.5, slice_rate=True)
-            klt.compose_body(tb, directory, 270.0, slice_rate=True)
-        self.assertEqual(
-            [(call.args[0], call.kwargs) for call in resolve.call_args_list],
-            [
-                (tb, {"rates_mbps": [742.5]}),
-                (tb, {"rates_mbps": [742.5]}),
-                (tb, {"rates_mbps": [270.0]}),
-            ],
-        )
+    def test_render_and_report_verification_resolve_their_grids_independently(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        report = _synthetic_report(tb)
+        with mock.patch.object(klt, "resolve_grid", wraps=resolve_grid) as resolve:
+            _render(tb)
+            resolve.assert_called_once_with(tb, rates_mbps=None)
+            resolve.reset_mock()
+            self.assertEqual(klt.grid_problems([(None, report)], tb), [])
+            resolve.assert_called_once_with(tb, rates_mbps=None)
 
     def test_slice_rate_must_be_a_declared_rate(self):
         for tb in (_TB_BY_NAME["cml-driver-eye"], _ALL_TB_BY_NAME["esd-clamp-cv"]):
@@ -755,9 +741,15 @@ class SharedGridTests(unittest.TestCase):
                 klt.grid_points(tb, 600.0, slice_rate=True)
         # a per-rate bench's request slice is validated the same way
         with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
-            _request_corners(_TB_BY_NAME["cml-driver-eye-mask"], 600.0, slice_rate=True)
+            _render(_TB_BY_NAME["cml-driver-eye-mask"], 600.0)
         rateless = _ALL_TB_BY_NAME["esd-clamp-cv"]
-        self.assertEqual(_block_axes(_request_corners(rateless)), _grid_axes(resolve_grid(rateless)))
+        grid = resolve_grid(rateless)
+        block = klt.build_request(rateless, grid, "b.spice")["corners"]
+        self.assertEqual(_block_axes(block), _grid_axes(grid))
+
+    def test_render_requires_a_dut(self):
+        with self.assertRaisesRegex(klt.EnvelopeError, "needs the manifest's 'dut'"):
+            _render(_ALL_TB_BY_NAME["esd-clamp-cv"])
 
     def test_body_defaults_and_grid_header_come_from_the_resolved_grid(self):
         rateless = replace(_ALL_TB_BY_NAME["esd-clamp-cv"], dut=_ALL_TB_BY_NAME["esd-clamp-cv"].netlist)
@@ -768,7 +760,7 @@ class SharedGridTests(unittest.TestCase):
             for rate, slice_rate in slices:
                 with self.subTest(slug=slug, rate=rate):
                     grid = resolve_grid(tb, rates_mbps=[rate] if slice_rate else None)
-                    body = klt.compose_body(tb, directory, rate, slice_rate=slice_rate)
+                    body = klt.compose_body(tb, grid, directory)
                     self.assertIn(
                         f"* grid: {len(grid.corners)} process corners x"
                         f" {len(grid.temperatures_c)} temperatures x {len(grid.supplies)} supplies",
@@ -1033,10 +1025,14 @@ class RecordIdAllocationTests(unittest.TestCase):
         with (
             mock.patch.object(run_envelope, "load_testbench", return_value=tb),
             self.allocating() as git,
+            mock.patch.object(klt, "resolve_grid", wraps=resolve_grid) as resolve,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             code = run_envelope.cmd_write(self.SLUG, None, None)
         self.assertEqual(code, 0)
+        self.assertEqual(
+            resolve.call_args_list, [mock.call(tb, rates_mbps=[rate]) for rate in tb.rates_mbps]
+        )
         written = sorted(path.name.split(".")[0] for path in self.directory.iterdir())
         self.assertEqual(written, [self.id_at(0), self.id_at(0), self.id_at(1), self.id_at(1)])
         for record_id, rate in zip((self.id_at(0), self.id_at(1)), tb.rates_mbps):
@@ -1100,17 +1096,11 @@ class RecordIdAllocationTests(unittest.TestCase):
         self.assertEqual(held, ["x"])
         self.assertEqual(first_out.getvalue(), "")
         self.assertEqual({path.name: path.read_bytes() for path in self.directory.iterdir()}, pair)
-        self.assertEqual(body.read_text(), klt.compose_body(tb, self.directory, second, slice_rate=True))
-        self.assertEqual(
-            request.read_text(),
-            json.dumps(
-                klt.build_request(
-                    tb, body.name, spec_rows=run_envelope.spec_row_tags(tb), rate=second, slice_rate=True
-                ),
-                indent=2,
-            )
-            + "\n",
+        expected_body, expected_request = klt.render_envelope(
+            tb, body, rate=second, slice_rate=True, spec_rows=run_envelope.spec_row_tags(tb)
         )
+        self.assertEqual(body.read_text(), expected_body)
+        self.assertEqual(request.read_text(), json.dumps(expected_request, indent=2) + "\n")
         relative = f"sim/{self.SLUG}/envelopes/{record_id}"
         self.assertEqual(
             second_out.getvalue().splitlines()[:2],
@@ -1199,19 +1189,17 @@ class CitedEnvelopeTests(unittest.TestCase):
             tb = load_tb(SIM_DIR / slug)
             directory = SIM_DIR / slug / "envelopes"
             rate, slice_rate = run_envelope._slice_of(tb, record_id)
-            committed_body = (directory / f"{record_id}.body.spice").read_text()
+            body_path = directory / f"{record_id}.body.spice"
+            body, request = klt.render_envelope(
+                tb, body_path, rate=rate, slice_rate=slice_rate, spec_rows=run_envelope.spec_row_tags(tb)
+            )
             self.assertEqual(
-                klt.compose_body(tb, directory.resolve(), rate, slice_rate=slice_rate),
-                committed_body,
+                body.encode(), body_path.read_bytes(),
                 f"{slug}/{record_id}.body.spice is stale against its bench",
             )
-            request = json.dumps(
-                klt.build_request(tb, f"{record_id}.body.spice", spec_rows=run_envelope.spec_row_tags(tb), rate=rate, slice_rate=slice_rate),
-                indent=2,
-            ) + "\n"
             self.assertEqual(
-                request,
-                (directory / f"{record_id}.request.json").read_text(),
+                (json.dumps(request, indent=2) + "\n").encode(),
+                (directory / f"{record_id}.request.json").read_bytes(),
                 f"{slug}/{record_id}.request.json is stale against its bench",
             )
 
