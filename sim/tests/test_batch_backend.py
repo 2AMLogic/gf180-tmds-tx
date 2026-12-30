@@ -96,6 +96,11 @@ def _result(point, status="error", message="x") -> runner_mod.PointResult:
     return runner_mod.PointResult(point=point, status=status, message=message, backend="batch")
 
 
+def _expected_dut_digest(dut: Path) -> str:
+    """The digest a result or provenance line should cite for ``dut``."""
+    return hashlib.sha256(dut.read_bytes()).hexdigest()
+
+
 def _expanded(request: dict, errored: int = 0) -> list[dict]:
     """The corner entries ``klt sim`` expands one swept ``request`` to:
     ``corners.process`` x ``temperature_c`` x ``params``, zipped
@@ -1845,7 +1850,7 @@ class GridPreparationTests(unittest.TestCase):
         rendered from that read, and each result the digest it cited."""
         tb, dut = dut_testbench(self)
         points = _grid_of(tb, temperatures_c=[-40.0, 27.0, 125.0])
-        digest = hashlib.sha256(dut.read_bytes()).hexdigest()
+        digest = _expected_dut_digest(dut)
         workdir = make_temp_dir(self) / "work"
         with swept_submit(), counted_byte_reads(dut) as reads:
             results = batch_mod.run_swept(tb, fake_pdk(), points, workdir)
@@ -1863,7 +1868,7 @@ class GridPreparationTests(unittest.TestCase):
         ones; no result serialises the digest into the record."""
         tb, dut = dut_testbench(self)
         points = _grid_of(tb, temperatures_c=[-40.0, 27.0, 125.0])
-        digest = hashlib.sha256(dut.read_bytes()).hexdigest()
+        digest = _expected_dut_digest(dut)
         workdir = make_temp_dir(self) / "work"
         with swept_submit(errored=1), counted_byte_reads(dut) as reads:
             results = batch_mod.run_swept(tb, fake_pdk(), points, workdir)
@@ -1880,7 +1885,7 @@ class GridPreparationTests(unittest.TestCase):
         with counted_byte_reads(dut) as reads:
             body = batch_mod.compose_swept_body(tb, fake_pdk(), points)
         self.assertEqual(len(reads), 1)
-        digest = hashlib.sha256(dut.read_bytes()).hexdigest()
+        digest = _expected_dut_digest(dut)
         self.assertEqual(_provenance_lines(body), [f"* provenance: schematic  sha256 {digest}"])
 
     def test_the_preview_needs_no_dut_read(self):
@@ -1906,7 +1911,7 @@ class GridPreparationTests(unittest.TestCase):
     def test_a_later_leg_observes_changed_dut_bytes(self):
         tb, dut = dut_testbench(self)
         points = _grid_of(tb, temperatures_c=[-40.0, 27.0])
-        original = hashlib.sha256(dut.read_bytes()).hexdigest()
+        original = _expected_dut_digest(dut)
 
         def leg():
             workdir = make_temp_dir(self) / "work"
@@ -1920,7 +1925,7 @@ class GridPreparationTests(unittest.TestCase):
         dut.write_text(".subckt dut_under_test\n* edited\n.ends\n")
         results, second = leg()
         # Read again for the new leg, which now cites the edited bytes.
-        edited = hashlib.sha256(dut.read_bytes()).hexdigest()
+        edited = _expected_dut_digest(dut)
         self.assertNotEqual(edited, original)
         self.assertIn(f"* provenance: schematic  sha256 {edited}", second)
         self.assertEqual({r.dut_sha256 for r in results}, {edited})
