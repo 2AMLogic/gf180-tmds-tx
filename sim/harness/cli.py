@@ -371,13 +371,16 @@ def run(args: argparse.Namespace) -> int:
     # and work directory need, and skips the working-tree scan.
     git = report.git_identity(REPO_ROOT) if args.no_write else report.git_provenance(REPO_ROOT)
     record_id = report.allocate_record_id(REPO_ROOT, records_dir, started, git=git)
+    # One PDK sample per run: startup, decks and record cite the same revision.
+    pdk_provenance = pdk.provenance()
+    pdk_version = pdk_provenance["open_pdks_version"]
     workdir = WORK_DIR / tb.experiment / record_id
     log_dir = None if args.no_write else evidence_store.stage_dir(tb.experiment, record_id)
 
     if not args.quiet:
         print(f"experiment: {tb.experiment}"
               + (f"  ({tb.description})" if tb.description else ""))
-        print(f"pdk       : {pdk.variant} @ {pdk.version}  ({pdk.path})")
+        print(f"pdk       : {pdk.variant} @ {pdk_version}  ({pdk.path})")
         print(f"backend   : {args.backend}" + (" (one klt sim request per analysis)" if batch else ""))
         if not batch:
             print(f"ngspice   : {ngspice}")
@@ -417,6 +420,7 @@ def run(args: argparse.Namespace) -> int:
             timeout_s=args.timeout,
             on_result=progress,
             log_dir=log_dir,
+            pdk_version=pdk_version,
             **stage_kw,
         )
     except NgspiceMissing as exc:
@@ -474,7 +478,9 @@ def run(args: argparse.Namespace) -> int:
             tb=tb,
             points=points,
             results=results,
-            env=report.environment(pdk, ngspice, REPO_ROOT, git),
+            env=report.environment(
+                pdk, ngspice, REPO_ROOT, git, pdk_provenance=pdk_provenance
+            ),
             record_id=record_id,
             started_utc=started.isoformat(timespec="seconds"),
             wall_seconds=wall,

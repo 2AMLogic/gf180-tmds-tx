@@ -1156,13 +1156,15 @@ def run_swept(
     log_dir: Path | None = None,
     klt: str | None = None,
     stage_model_inputs: bool = False,
+    pdk_version: str | None = None,
 ) -> list[PointResult]:
     """Submit the grid as swept request(s); results come back in grid order.
 
     The batch backend's one record leg (issue #910), beside the local
     backend's ``runner.run_grid``. The preflight prepares the one
     measurements rendering once; the grid's options, DUT preparation and PDK
-    version are read once, before any body is composed (issues #675, #710);
+    version are read once, before any body is composed (issues #675, #710),
+    unless the caller passes the ``pdk_version`` it captured for the run;
     and the points are grouped by their analysis (:func:`_analysis_groups`):
     each group's body is composed once and its request submitted once
     (:func:`_submit_swept`), ``jobs`` bounding the shard jobs klt keeps in
@@ -1188,7 +1190,8 @@ def run_swept(
     prepared = _preflight(tb, points)
     options = _prepare_options(tb)
     dut = _prepare_dut(tb)
-    pdk_version = pdk.version
+    if pdk_version is None:
+        pdk_version = pdk.version
     groups = _analysis_groups(points, prepared.analyses)
     results: list[PointResult] = []
     for index, (analysis, group) in enumerate(groups, 1):

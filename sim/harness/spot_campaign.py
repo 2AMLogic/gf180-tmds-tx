@@ -262,8 +262,12 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     rs = runner_identity()
     started = _dt.datetime.now(_dt.timezone.utc)
 
+    # One PDK sample per run: startup, decks and receipt cite the same revision.
+    pdk_provenance = pdk.provenance()
+    pdk_version = pdk_provenance["open_pdks_version"]
+
     print(f"experiment: {tb.experiment}" + (f"  ({tb.description})" if tb.description else ""))
-    print(f"pdk       : {pdk.variant} @ {pdk.version}  ({pdk.path}, via {pdk.source})")
+    print(f"pdk       : {pdk.variant} @ {pdk_version}  ({pdk.path}, via {pdk.source})")
     print(f"ngspice   : {ngspice}")
     if tb.dut is not None:
         print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
@@ -295,6 +299,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
             timeout_s=timeout_s,
             on_result=progress,
             log_dir=log_dir,
+            pdk_version=pdk_version,
         )
     except NgspiceMissing as exc:
         raise CampaignError(str(exc)) from exc
@@ -325,7 +330,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         "timeout_s": timeout_s,
         "out": out_rel,
         "ngspice": ngspice,
-        "pdk": pdk.provenance(),
+        "pdk": pdk_provenance,
         "testbench": tb.provenance(inputs=inputs),
         "points": [p.as_dict() for p in points],
         "results": [r.as_dict() for r in results],

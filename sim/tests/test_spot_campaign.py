@@ -32,6 +32,10 @@ sys.path.insert(0, str(SIM_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _harness_fixtures import (  # noqa: E402
+    LEGACY_SOURCES,
+    NAMED_SOURCES,
+    counted_sources_reads,
+    metadata_pdk,
     fake_pdk,
     frozen_clock,
     init_git_repo,
@@ -206,7 +210,10 @@ class CampaignCase(unittest.TestCase):
             source="test fixture",
         )
 
-    def _fake_run_grid(self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None):
+    def _fake_run_grid(
+        self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None,
+        pdk_version=None,
+    ):
         self.grid_calls += 1
         dut_sha256 = tb.dut_sha256
         results = []
@@ -553,6 +560,33 @@ class RunTests(CampaignCase):
         self._swap(spot_campaign, find_pinned_pdk=pdk_mod.find_pinned_pdk)
         self._swap(pdk_mod, BUILTIN_SEARCH_ROOTS=())
         return pdks
+
+    def test_run_startup_decks_and_receipt_cite_one_pdk_sample(self):
+        """Issue #1129: the install changes while the grid runs."""
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        self._swap(spot_campaign, find_pinned_pdk=lambda sim_dir=None: pdk)
+
+        def change_then_run(*args, **kwargs):
+            (pdk.path / "SOURCES").write_text(LEGACY_SOURCES)
+            simulated = CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+            with patch.object(runner.subprocess, "run", return_value=simulated):
+                return real_run_grid(*args, **kwargs)
+
+        with (
+            patch.object(runner, "run_grid", side_effect=change_then_run),
+            counted_sources_reads() as reads,
+        ):
+            code, out = self.run_campaign()
+
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(len(reads), 1)
+        workdir = self.root / "sim" / ".work" / EXPERIMENT / spot_campaign.SCRATCH_DIRNAME
+        decks = sorted(workdir.glob("*.spice"))
+        self.assertEqual(len(decks), len(GRID))
+        for deck in decks:
+            self.assertIn("pdk=gf180mcuD@9a8b7c6d", deck.read_text())
+        self.assertIn("pdk       : gf180mcuD @ 9a8b7c6d", out)
+        self.assertEqual(self.results()["pdk"]["open_pdks_version"], "9a8b7c6d")
 
     def test_run_resolves_the_committed_pin_from_the_local_search_root_with_one_read(self):
         """The image's exported ``PDK`` and the machine-local ``variant`` do
@@ -1991,7 +2025,8 @@ class ConsoleSummaryParityTests(CampaignCase):
         )
 
     def _fake_run_grid(
-        self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None
+        self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None,
+        pdk_version=None,
     ):
         self.grid_calls += 1
         results = []
