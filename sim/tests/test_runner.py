@@ -808,13 +808,13 @@ class SolverMethodOptionTests(unittest.TestCase):
         pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
         workdir = make_temp_dir(self)
         with (
-            mock.patch.object(runner_mod, "_run_grid_points") as run_points,
+            mock.patch.object(runner_mod, "run_point") as run_point,
             mock.patch.object(batch_mod, "_exec_klt") as submit,
         ):
             for grid in (runner_mod.run_grid, batch_mod.run_swept):
                 with self.subTest(grid=grid.__module__), self.assertRaises(ValueError):
                     grid(tb, pdk, [point], workdir)
-            run_points.assert_not_called()
+            run_point.assert_not_called()
             submit.assert_not_called()
         # ``run_grid`` seeds the scratch ``.spiceinit`` before it prepares the
         # options (``_ensure_local_startup``); no deck or log is ever written.
@@ -1170,60 +1170,62 @@ class LocalGridResultCollectionTests(unittest.TestCase):
             )
 
     def test_parallel_results_keep_grid_order_while_callbacks_follow_completion(self):
-        workdir = make_temp_dir(self)
         points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
-        second_reported = threading.Event()
-        callbacks = []
+        for jobs in (2, 8):
+            with self.subTest(jobs=jobs):
+                workdir = make_temp_dir(self)
+                second_reported = threading.Event()
+                worker = threading.local()
+                callbacks = []
 
-        def on_result(result):
-            callbacks.append(result)
-            if result.point.corner_id == points[1].corner_id:
-                second_reported.set()
+                def on_result(result):
+                    self.assertEqual(result.point.corner_id, worker.corner_id)
+                    callbacks.append(result)
+                    if result.point == points[1]:
+                        second_reported.set()
 
-        def fake_run(cmd, **kwargs):
-            if Path(cmd[-1]).stem == points[0].corner_id:
-                second_reported.wait(timeout=10)
-                return subprocess.CompletedProcess(
-                    cmd, 0, stdout=self._OK_STDOUT, stderr=""
+                def fake_run(cmd, **kwargs):
+                    worker.corner_id = Path(cmd[-1]).stem
+                    if worker.corner_id == points[0].corner_id:
+                        self.assertTrue(second_reported.wait(timeout=10))
+                        return subprocess.CompletedProcess(
+                            cmd, 0, stdout=self._OK_STDOUT, stderr=""
+                        )
+                    raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+                results = self._run(
+                    workdir, points=points, jobs=jobs,
+                    fake_run=fake_run, on_result=on_result,
                 )
-            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
 
-        results = self._run(
-            workdir, points=points, jobs=2, fake_run=fake_run, on_result=on_result
-        )
+                self.assertEqual([r.point for r in results], points)
+                self.assertEqual([r.status for r in results], ["ok", "error"])
+                self.assertIn("timed out after 5s", results[1].message)
+                self.assertEqual(callbacks, list(reversed(results)))
+                logs = workdir / "logs"
+                self.assertIn(
+                    "m_vout = 6.9043645202e-01",
+                    (logs / f"{points[0].corner_id}.log").read_text(),
+                )
+                self.assertEqual(
+                    (logs / f"{points[1].corner_id}.log").read_text(), "TIMEOUT after 5s\n"
+                )
+                self.assertEqual(
+                    [r.log for r in results], [f"{p.corner_id}.log" for p in points]
+                )
 
-        self.assertEqual(
-            [r.point.corner_id for r in results], [p.corner_id for p in points]
-        )
-        self.assertEqual([r.status for r in results], ["ok", "error"])
-        self.assertIn("timed out after 5s", results[1].message)
-        self.assertEqual(
-            [r.point.corner_id for r in callbacks],
-            [p.corner_id for p in reversed(points)],
-        )
-        logs = workdir / "logs"
-        self.assertIn(
-            "m_vout = 6.9043645202e-01",
-            (logs / f"{points[0].corner_id}.log").read_text(),
-        )
-        self.assertEqual(
-            (logs / f"{points[1].corner_id}.log").read_text(), "TIMEOUT after 5s\n"
-        )
-        self.assertEqual(
-            [r.log for r in results], [f"{p.corner_id}.log" for p in points]
-        )
-
-    def test_serial_grid_returns_each_point_once_in_grid_order(self):
+    def test_mixed_results_return_once_per_point_in_grid_order(self):
         points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
 
         def fake_run(cmd, **kwargs):
-            if Path(cmd[-1]).stem == points[1].corner_id:
+            corner = Path(cmd[-1]).stem
+            if corner == points[1].corner_id:
                 raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout=self._OK_STDOUT, stderr=""
-            )
+            if corner == points[2].corner_id:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: failed")
+            return subprocess.CompletedProcess(cmd, 0, stdout=self._OK_STDOUT, stderr="")
 
-        for jobs in (0, 1):
+        for jobs in (0, 1, 2, 8):
             with self.subTest(jobs=jobs):
                 callbacks = []
                 results = self._run(
@@ -1233,29 +1235,42 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                     fake_run=fake_run,
                     on_result=callbacks.append,
                 )
-                self.assertEqual(
-                    [r.point.corner_id for r in results], [p.corner_id for p in points]
-                )
-                self.assertEqual([r.status for r in results], ["ok", "error", "ok"])
-                self.assertEqual(
-                    [r.point.corner_id for r in callbacks],
-                    [p.corner_id for p in points],
-                )
+                self.assertEqual([r.point for r in results], points)
+                self.assertEqual([r.status for r in results], ["ok", "error", "failed"])
+                if jobs <= 1:
+                    self.assertEqual(callbacks, results)
+                else:
+                    self.assertCountEqual(callbacks, results)
 
-    def test_empty_grid_returns_an_empty_list(self):
+    def test_none_callback_is_allowed(self):
+        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
+
         def fake_run(cmd, **kwargs):
-            self.fail(f"ngspice launched for an empty grid: {cmd}")
+            return subprocess.CompletedProcess(cmd, 0, stdout=self._OK_STDOUT, stderr="")
 
         for jobs in (1, 2):
             with self.subTest(jobs=jobs):
                 results = self._run(
-                    make_temp_dir(self),
-                    points=[],
-                    jobs=jobs,
-                    fake_run=fake_run,
-                    on_result=None,
+                    make_temp_dir(self), points=points, jobs=jobs,
+                    fake_run=fake_run, on_result=None,
+                )
+                self.assertEqual([r.point for r in results], points)
+                self.assertEqual([r.status for r in results], ["ok", "ok"])
+
+    def test_empty_grid_never_calls_worker_or_callback(self):
+        for jobs in (0, 1, 2, 8):
+            with (
+                self.subTest(jobs=jobs),
+                mock.patch.object(runner_mod, "run_point") as run_point,
+            ):
+                callback = mock.Mock()
+                results = runner_mod.run_grid(
+                    options_testbench(self), fake_pdk(), [], make_temp_dir(self),
+                    jobs=jobs, on_result=callback,
                 )
                 self.assertEqual(results, [])
+                run_point.assert_not_called()
+                callback.assert_not_called()
 
     def test_empty_grid_prepares_no_commands_or_options(self):
         def fake_run(cmd, **kwargs):
@@ -1708,104 +1723,6 @@ class LocalGridDutPreparationTests(unittest.TestCase):
         self.assertIsInstance(prepared.lines, tuple)
         with self.assertRaises(dataclasses.FrozenInstanceError):
             prepared.sha256 = "0" * 64
-
-
-class SharedGridWorkerLoopTests(unittest.TestCase):
-    """Issue #538: the shared ``_run_grid_points`` worker loop returns results
-    in input order while firing ``on_result`` inside whichever worker finished
-    the point, across serial (``jobs <= 1``) and parallel (``jobs > 1``) counts.
-    """
-
-    def test_worker_counts_return_input_order_for_mixed_results(self):
-        points = [make_point(temp_c=t) for t in (-40.0, 27.0, 125.0)]
-        statuses = {
-            points[0].corner_id: "ok",
-            points[1].corner_id: "error",
-            points[2].corner_id: "failed",
-        }
-
-        def run_one(point):
-            return runner_mod.PointResult(point=point, status=statuses[point.corner_id])
-
-        for jobs in (0, 1, 2, 8):
-            with self.subTest(jobs=jobs):
-                callbacks = []
-                results = runner_mod._run_grid_points(
-                    points, run_one, jobs=jobs, on_result=callbacks.append
-                )
-                self.assertEqual(
-                    [r.point.corner_id for r in results],
-                    [p.corner_id for p in points],
-                )
-                self.assertEqual([r.status for r in results], ["ok", "error", "failed"])
-                self.assertCountEqual(
-                    [r.point.corner_id for r in callbacks],
-                    [p.corner_id for p in points],
-                )
-
-    def test_empty_grid_never_calls_worker_or_callback(self):
-        def run_one(point):
-            self.fail(f"worker called for empty grid: {point}")
-
-        def on_result(result):
-            self.fail(f"callback called for empty grid: {result}")
-
-        for jobs in (0, 1, 2, 8):
-            with self.subTest(jobs=jobs):
-                self.assertEqual(
-                    runner_mod._run_grid_points(
-                        [], run_one, jobs=jobs, on_result=on_result
-                    ),
-                    [],
-                )
-
-    def test_parallel_callbacks_fire_in_completion_order_while_results_keep_input_order(self):
-        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
-        for jobs in (2, 8):
-            with self.subTest(jobs=jobs):
-                second_reported = threading.Event()
-                callbacks = []
-
-                def on_result(result):
-                    callbacks.append(result)
-                    if result.point.corner_id == points[1].corner_id:
-                        second_reported.set()
-
-                def run_one(point):
-                    if point.corner_id == points[0].corner_id:
-                        self.assertTrue(second_reported.wait(timeout=10))
-                        return runner_mod.PointResult(point=point, status="ok")
-                    return runner_mod.PointResult(
-                        point=point, status="error", message="boom"
-                    )
-
-                results = runner_mod._run_grid_points(
-                    points, run_one, jobs=jobs, on_result=on_result
-                )
-                self.assertEqual(
-                    [r.point.corner_id for r in results],
-                    [p.corner_id for p in points],
-                )
-                self.assertEqual([r.status for r in results], ["ok", "error"])
-                self.assertEqual(
-                    [r.point.corner_id for r in callbacks],
-                    [p.corner_id for p in reversed(points)],
-                )
-
-    def test_none_callback_is_allowed(self):
-        points = [make_point(temp_c=t) for t in (-40.0, 27.0)]
-        for jobs in (1, 2):
-            with self.subTest(jobs=jobs):
-                results = runner_mod._run_grid_points(
-                    points,
-                    lambda p: runner_mod.PointResult(point=p, status="ok"),
-                    jobs=jobs,
-                    on_result=None,
-                )
-                self.assertEqual(
-                    [r.point.corner_id for r in results],
-                    [p.corner_id for p in points],
-                )
 
 
 if __name__ == "__main__":
