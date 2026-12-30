@@ -1237,7 +1237,7 @@ class JobIdTests(unittest.TestCase):
 
 
 class ReceiptStagingTests(unittest.TestCase):
-    """``models_staged_from_report``: the one reader of the worker's staging
+    """``_models_staged_from_receipt``: the one reader of the worker's staging
     state, for the record's "Model inputs" line (issue #1027's territory):
     ``True``/``False`` per the receipt, and anything else -- an older
     receipt, a missing, null or non-boolean field, an unavailable worker
@@ -1246,15 +1246,13 @@ class ReceiptStagingTests(unittest.TestCase):
     def test_the_workers_staging_state_is_read_from_its_receipt(self):
         for staged, expected in ((True, True), (False, False)):
             with self.subTest(staged=staged):
-                report = {"environment": {"remote": {
-                    "job_id": "j", "worker_environment": {"pdk": {"models_staged": staged}},
-                }}}
-                self.assertIs(batch_mod.models_staged_from_report(report), expected)
+                receipt = {"job_id": "j", "worker_environment": {"pdk": {"models_staged": staged}}}
+                self.assertIs(batch_mod._models_staged_from_receipt(receipt), expected)
 
     def test_missing_or_unavailable_worker_metadata_stays_unknown(self):
         # Not-yet-nested path, null worker_environment, absent or null field,
         # a non-boolean: all unknown.
-        remotes = (
+        receipts = (
             {}, {"pdk": {"models_staged": True}}, {"worker_environment": None},
             {"worker_environment": {}}, {"worker_environment": {"pdk": {}}},
             {"worker_environment": {"pdk": None}},
@@ -1262,14 +1260,9 @@ class ReceiptStagingTests(unittest.TestCase):
             {"worker_environment": {"pdk": {"models_staged": "true"}}},
             {"worker_environment": {"pdk": {"models_staged": 1}}},
         )
-        for remote in remotes:
-            with self.subTest(remote=remote):
-                self.assertIsNone(
-                    batch_mod.models_staged_from_report({"environment": {"remote": remote}})
-                )
-        for report in ({}, {"environment": None}, {"environment": {}}, {"environment": {"remote": None}}):
-            with self.subTest(report=report):
-                self.assertIsNone(batch_mod.models_staged_from_report(report))
+        for receipt in receipts:
+            with self.subTest(receipt=receipt):
+                self.assertIsNone(batch_mod._models_staged_from_receipt(receipt))
 
 
 class AssemblyTests(unittest.TestCase):

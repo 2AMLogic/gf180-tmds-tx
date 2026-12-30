@@ -632,6 +632,18 @@ class SweptLegTests(unittest.TestCase):
         self.assertTrue(all(r.engine_version == "47" and r.seconds == 72.6 for r in results))
         self.assertEqual(batch_mod.assemble(points, results), results)
 
+    def test_missing_report_metadata_leaves_staging_unknown(self):
+        corner = {
+            "corner_id": "x", "process": "tt", "temperature_c": 27.0,
+            "params": {"vdd_val": 3.3, "rate_val": 742.5, "temp_c": 27.0},
+            "status": "pass", "measurements": [],
+        }
+        for metadata in ({}, {"environment": None}, {"environment": {}},
+                         {"environment": {"remote": None}}, {"environment": {"remote": {}}}):
+            with self.subTest(metadata=metadata):
+                [result] = batch_mod.swept_results({"corners": [corner], **metadata}, self.tb)
+                self.assertIsNone(result.models_staged)
+
     def test_a_receipt_naming_no_job_makes_every_point_an_error(self):
         self.set_modes({"swept": "nojob"})
         results = self.run_leg()

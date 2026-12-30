@@ -417,17 +417,16 @@ def build_mc_request(
     return request
 
 
-def models_staged_from_report(report: dict) -> bool | None:
-    """The worker-reported model-staging state of a ``klt sim`` report.
+def _models_staged_from_receipt(receipt: dict) -> bool | None:
+    """The worker-reported model-staging state of one job's receipt.
 
-    Read from ``environment.remote.worker_environment.pdk.models_staged``
+    Read from the receipt's ``worker_environment.pdk.models_staged``
     (klt ``docs/cli/sim.md``, worker receipt fields): ``True`` = the worker ran
     the submitted model closure, ``False`` = its own image PDK. Anything else
     -- an older receipt, a missing or non-boolean field, an unavailable worker
     environment -- is ``None`` (unknown), never a guess.
     """
-    remote = ((report or {}).get("environment") or {}).get("remote") or {}
-    worker_env = remote.get("worker_environment")
+    worker_env = receipt.get("worker_environment")
     pdk = worker_env.get("pdk") if isinstance(worker_env, dict) else None
     staged = pdk.get("models_staged") if isinstance(pdk, dict) else None
     return staged if isinstance(staged, bool) else None
@@ -1088,9 +1087,7 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
     for receipt in fleet_receipts(report):
         job_id = receipt.get("job_id")
         if isinstance(job_id, str) and job_id:
-            staging_by_job[job_id] = models_staged_from_report(
-                {"environment": {"remote": receipt}}
-            )
+            staging_by_job[job_id] = _models_staged_from_receipt(receipt)
     agreed = _agreed(staging_by_job.values())
     engine = engine_version_from_report(report)
     results = []
