@@ -68,12 +68,12 @@ from .runner import (
     PointResult,
     PreparedDut,
     PreparedOptions,
+    _options_and_include_lines,
     _param_lines,
     _pdk_include_lines,
     _prepare_dut,
     _prepare_options,
     _rate_note,
-    _testbench_include_lines,
 )
 from .testbench import Testbench
 
@@ -716,10 +716,7 @@ def compose_swept_body(
     ]
     lines += _param_lines(tb, nominal)
     lines += _pdk_include_lines(pdk)
-    lines += options.lines
-    lines += dut.lines
-    lines += _testbench_include_lines(tb)
-    lines += options.after_includes
+    lines += _options_and_include_lines(tb, options, dut)
     return "\n".join(lines) + "\n"
 
 
