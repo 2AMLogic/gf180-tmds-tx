@@ -33,6 +33,7 @@ GUIDE = REPO_ROOT / "flow" / "README.md"
 
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, RID, WHEN, help_text  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
 

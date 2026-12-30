@@ -34,6 +34,7 @@ RECORDS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "records"
 
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, WHEN  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
 

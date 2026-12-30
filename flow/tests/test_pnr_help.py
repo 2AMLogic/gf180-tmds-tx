@@ -28,6 +28,7 @@ RECORDS = FLOW / "tmds_encoder" / "records"
 
 sys.path.insert(0, str(FLOW))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, RID, WHEN, help_text  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 
