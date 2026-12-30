@@ -1157,7 +1157,7 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         self.assertIn("fleet jobs job-a,", summary)
         self.assertTrue(summary.endswith("worker PDK stamp-a"), summary)
         self.assertIn("PROBLEM:", out)
-        self.assertIn("lost_shard", out)
+        self.assertIn("(shard never returned)", out)
 
     def test_no_surviving_receipt_shows_the_fallbacks(self):
         code, out = self.verify([None])
