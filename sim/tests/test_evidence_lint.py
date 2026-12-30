@@ -624,21 +624,22 @@ class RecordCheckTests(unittest.TestCase):
             logs=logs(8),
         )
         paths += write_experiment(self.root, record_id=second_id, logs=logs(2))
-        supersedes = f"{RECORD_ID} {missing_id} {OLDER_ID} {second_id}"
+        supersedes = f"{RECORD_ID} {missing_id} {OLDER_ID} {second_id} {missing_id}"
         paths += write_experiment(
             self.root, text=valid_record(Supersedes=supersedes), logs=logs(4)
         )
         with count_record_id_scans() as scans:
             problems = self.check(paths)
-        self.assertEqual(len(problems), 3, problems)
+        self.assertEqual(len(problems), 4, problems)
         self.assertIn("**Supersedes** points at this record itself", problems[0])
         self.assertIn(
             f"**Supersedes** names {missing_id}, which has no record", problems[1]
         )
+        self.assertEqual(problems[2], problems[1])  # Repeated after the valid references.
         self.assertIn(
             f"holds 4 log(s), fewer than its Supersedes predecessor "
             f"{OLDER_ID} (8 log(s))",
-            problems[2],
+            problems[3],
         )
         self.assertEqual(scans, [base_id, supersedes])
 
