@@ -456,7 +456,7 @@ def main() -> int:
 
     netlist = synth.NETLIST_PATH
     try:
-        tech_lef, sc_lef, *_ = pnr.lef_paths(pdk)
+        tech_lef, sc_lef = pnr.lef_paths(pdk)
         lib_dir = pdk.path / "libs.ref" / enc.STD_CELL_LIB / "lib"
         liberties = {c: lib_dir / f"{enc.STD_CELL_LIB}__{c}.lib" for c in CORNERS}
         for required in (netlist, *liberties.values()):

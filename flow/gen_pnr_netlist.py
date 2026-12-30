@@ -89,7 +89,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    tech_lef, sc_lef, *_ = pnr.lef_paths(pdk)
+    tech_lef, sc_lef = pnr.lef_paths(pdk)
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
     # OpenROAD resolves the script path itself; keep it beside the output so a

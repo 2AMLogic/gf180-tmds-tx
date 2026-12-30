@@ -283,17 +283,15 @@ class PnrError(RuntimeError):
     pass
 
 
-def lef_paths(pdk: Pdk) -> tuple[Path, Path, Path, Path, Path]:
+def lef_paths(pdk: Pdk) -> tuple[Path, Path]:
+    """The tech LEF and standard-cell LEF. Callers check their other inputs."""
     base = pdk.path / "libs.ref" / STD_CELL_LIB
     tech_lef = base / "techlef" / f"{STD_CELL_LIB}__nom.tlef"
     sc_lef = base / "lef" / f"{STD_CELL_LIB}.lef"
-    nominal_liberty = base / "lib" / f"{STD_CELL_LIB}__{STD_CELL_CORNER}.lib"
-    setup_liberty = base / "lib" / f"{STD_CELL_LIB}__{SETUP_CORNER}.lib"
-    cell_gds = base / "gds" / f"{STD_CELL_LIB}.gds"
-    for p in (tech_lef, sc_lef, nominal_liberty, setup_liberty, cell_gds):
+    for p in (tech_lef, sc_lef):
         if not p.is_file():
             raise PnrError(f"expected gf180mcu PDK file not found: {p}")
-    return tech_lef, sc_lef, nominal_liberty, setup_liberty, cell_gds
+    return tech_lef, sc_lef
 
 
 #: `wire signed [...] foo;` -- the signedness annotation OpenROAD's reader
@@ -589,8 +587,13 @@ def main() -> int:
         return 3
 
     try:
-        tech_lef, sc_lef, nominal_liberty, setup_liberty, cell_gds = lef_paths(pdk)
-    except PnrError as exc:
+        tech_lef, sc_lef = lef_paths(pdk)
+        nominal_liberty = synth.liberty_path(pdk)
+        setup_liberty = synth.timing_liberty_path(pdk)
+        cell_gds = pdk.path / "libs.ref" / STD_CELL_LIB / "gds" / f"{STD_CELL_LIB}.gds"
+        if not args.skip_gds and not cell_gds.is_file():
+            raise PnrError(f"expected gf180mcu PDK file not found: {cell_gds}")
+    except (PnrError, synth.SynthError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

@@ -458,7 +458,7 @@ def main() -> int:
         return 3
 
     try:
-        tech_lef, sc_lef, _liberty, _setup_liberty, _cell_gds = pnr.lef_paths(pdk)
+        tech_lef, sc_lef = pnr.lef_paths(pdk)
     except pnr.PnrError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

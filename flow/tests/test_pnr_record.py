@@ -173,14 +173,26 @@ class SkipGdsRecordTest(unittest.TestCase):
             return 0, self.LOG_TEXT
 
         self.launch = mock.Mock(side_effect=route)
-        pdk_files = tuple(Path("/nonexistent/pdk") / name for name in "abcde")
+        pdk = SimpleNamespace(**{**vars(PDK), "path": root / "pdk"})
+        lib = pnr.STD_CELL_LIB
+        base = pdk.path / "libs.ref" / lib
+        self.cell_gds = base / "gds" / f"{lib}.gds"
+        self.nominal_liberty = base / "lib" / f"{lib}__{pnr.STD_CELL_CORNER}.lib"
+        self.setup_liberty = base / "lib" / f"{lib}__{pnr.SETUP_CORNER}.lib"
+        for path in (
+            base / "techlef" / f"{lib}__nom.tlef",
+            base / "lef" / f"{lib}.lef",
+            self.nominal_liberty,
+            self.setup_liberty,
+            self.cell_gds,
+        ):
+            touch(path)
         for patcher in (
             mock.patch.object(pnr, "BUILD_DIR", root / "build"),
             mock.patch.object(pnr, "REPORTS_DIR", root / "reports"),
             mock.patch.object(pnr, "FINAL_DEF", self.final_def),
             mock.patch.object(pnr, "FINAL_GDS", self.final_gds),
-            mock.patch.object(pnr, "find_pdk", lambda: PDK),
-            mock.patch.object(pnr, "lef_paths", lambda pdk: pdk_files),
+            mock.patch.object(pnr, "find_pdk", lambda: pdk),
             mock.patch.object(pnr, "preprocess_netlist_for_openroad", lambda src, dst: None),
             mock.patch.object(pnr, "run_openroad", self.launch),
             mock.patch.object(pnr, "merge_gds", self.merge),
@@ -233,6 +245,29 @@ class SkipGdsRecordTest(unittest.TestCase):
         text = prose(record.read_text())
         self.assertIn("(DEF + merged GDS)", text)
         self.assertIn(f"flow/tmds_encoder/reports/{RID}.gds_merge.log", text)
+
+    def assert_refused_before_launch(self, missing: Path, *argv):
+        missing.unlink()
+        code, _out, err = self.drive(*argv)
+        self.assertEqual(code, 1)
+        self.assertIn(str(missing), err)
+        self.launch.assert_not_called()
+        self.assertEqual(self.records_written(), [])
+
+    def test_full_run_refuses_a_missing_cell_gds_before_launch(self):
+        self.assert_refused_before_launch(self.cell_gds)
+
+    def test_skip_gds_runs_without_the_cell_gds(self):
+        self.cell_gds.unlink()
+        code, _out, err = self.drive("--skip-gds")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.launch.call_count, 1)
+
+    def test_missing_nominal_liberty_is_refused_before_launch(self):
+        self.assert_refused_before_launch(self.nominal_liberty, "--skip-gds")
+
+    def test_missing_setup_liberty_is_refused_before_launch(self):
+        self.assert_refused_before_launch(self.setup_liberty, "--skip-gds")
 
     def test_help_says_skip_gds_implies_no_record(self):
         out = io.StringIO()

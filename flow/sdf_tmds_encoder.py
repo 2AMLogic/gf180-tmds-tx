@@ -28,9 +28,10 @@ Takes the routed DEF issue #84 already produced and committed
 
 PDK resolution reuses ``sim/harness/pdk.py``'s ``find_pdk``, the record ID and
 the append-only record writer are ``flow/synth_tmds_encoder.py``'s
-(``record_id``, ``write_flow_record``), and standard-cell LEF/liberty
-resolution reuses ``flow/pnr_tmds_encoder.py``'s ``lef_paths`` -- same
-PDK-pinning convention as both those scripts.
+(``record_id``, ``write_flow_record``) along with its nominal-corner liberty
+lookup (``liberty_path``), and standard-cell LEF resolution reuses
+``flow/pnr_tmds_encoder.py``'s ``lef_paths`` -- same PDK-pinning convention
+as both those scripts.
 
 ## No SDC
 
@@ -172,8 +173,9 @@ def main() -> int:
         return 3
 
     try:
-        tech_lef, sc_lef, liberty, _setup_liberty, _cell_gds = pnr.lef_paths(pdk)
-    except pnr.PnrError as exc:
+        tech_lef, sc_lef = pnr.lef_paths(pdk)
+        liberty = synth.liberty_path(pdk)
+    except (pnr.PnrError, synth.SynthError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
