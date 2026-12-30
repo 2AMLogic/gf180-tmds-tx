@@ -31,7 +31,6 @@ the artifact links.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import io
 import os
 import re
@@ -39,22 +38,17 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
+from _fixtures import PDK, RID, WHEN  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402
 
-#: A record ID no committed record uses, so a citation of any *other* run's
-#: Tcl (a hard-coded or stale one) shows up as a mismatch.
-RID = "20990101-000000-0a1b2c3"
 SHA = "0a1b2c3d"
 TCL_PATH = f"flow/tmds_encoder/reports/{RID}.pnr.tcl"
-WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
-PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
 GDS_LOG = Path(f"flow/tmds_encoder/reports/{RID}.gds_merge.log")
 
 

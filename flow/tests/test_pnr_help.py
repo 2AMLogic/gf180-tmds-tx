@@ -16,14 +16,10 @@ template, the committed records and the driver's own comments point at.
 
 from __future__ import annotations
 
-import datetime
-import os
 import re
-import subprocess
 import sys
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FLOW = REPO_ROOT / "flow"
@@ -32,6 +28,7 @@ RECORDS = FLOW / "tmds_encoder" / "records"
 
 sys.path.insert(0, str(FLOW))
 
+from _fixtures import PDK, RID, WHEN, help_text  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 
 #: The headings other files cite, by the words they cite them with. Committed
@@ -56,23 +53,6 @@ CITATION = r"`flow/pnr_tmds_encoder\.py`'s ((?:\"[^\"]+\"(?: and )?)+)"
 #: amended, so this one citation is known not to resolve.
 SUPERSEDED_CITATIONS = {"No CTS"}
 
-RID = "20990101-000000-0a1b2c3"
-WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
-PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
-
-
-def help_text() -> str:
-    """``--help`` as a user sees it, at a fixed 80-column terminal."""
-    proc = subprocess.run(
-        [sys.executable, str(DRIVER), "--help"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=REPO_ROOT,
-        env={**os.environ, "COLUMNS": "80"},
-    )
-    return proc.stdout
-
 
 def prose(text: str) -> str:
     """`text` with line breaks, indentation and comment markers collapsed, and
@@ -93,7 +73,7 @@ def code_after_docstring(source: str) -> str:
 class HelpCommandReferenceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.help = help_text()
+        cls.help = help_text(DRIVER)
 
     def test_help_shows_the_invocation_and_both_flags(self):
         self.assertIn("usage:", self.help)
