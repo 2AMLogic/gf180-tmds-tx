@@ -281,11 +281,8 @@ class NoinitOptionTests(unittest.TestCase):
     ngspice stops printing its operating-point node table into every log --
     76.8 MB of the 92.7 MB this repo's 1211 committed logs hold, a table
     nothing in the tree reads. ``runner.compose_deck`` (local) and
-    ``batch.compose_body`` (batch) must agree, and a testbench must be able
-    to keep the table.
-
-    Text-only: ``compose_deck``/``compose_body`` render strings, they do not
-    invoke ngspice or read the PDK/netlist files they name.
+    ``batch.compose_swept_body`` (batch) must agree, and a testbench must be
+    able to keep the table. These tests check the rendered text.
     """
 
     def test_both_backends_emit_noinit_by_default(self):
@@ -636,7 +633,7 @@ class SolverMethodOptionTests(unittest.TestCase):
         pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
         return (
             _options_lines(runner_mod.compose_deck(tb, pdk, point)),
-            _options_lines(batch_mod.compose_body(tb, pdk, point)),
+            _options_lines(batch_mod.compose_swept_body(tb, pdk, [point])),
             _options_lines(envelope_mod.compose_body(tb, tb.directory)),
         )
 
@@ -679,7 +676,7 @@ class SolverMethodOptionTests(unittest.TestCase):
         point, pdk = make_point(rate_mbps=742.5), fake_pdk()
         for text in (
             runner_mod.compose_deck(tb, pdk, point),
-            batch_mod.compose_body(tb, pdk, point),
+            batch_mod.compose_swept_body(tb, pdk, [point]),
             envelope_mod.compose_body(tb, tb.directory),
         ):
             self.assertGreater(text.index(".options method=gear"), text.rindex(".include"))
@@ -711,7 +708,7 @@ class SolverMethodOptionTests(unittest.TestCase):
             control = f".control\n{analysis}\noption\nquit\n.endc\n.end\n"
             for path, deck in (
                 ("local", local.replace(".endc", "option\nquit\n.endc")),
-                ("batch", batch_mod.compose_body(tb, pdk, point) + control),
+                ("batch", batch_mod.compose_swept_body(tb, pdk, [point]) + control),
                 ("envelope", envelope_mod.compose_body(tb, tb.directory) + control),
             ):
                 with self.subTest(path=path, selected=selected, options=options):
@@ -732,10 +729,13 @@ class SolverMethodOptionTests(unittest.TestCase):
         plain = self._bench()
         geared = dataclasses.replace(plain, solver_method="gear")
         pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
-        for compose in (runner_mod.compose_deck, batch_mod.compose_body):
+        for compose, conditions in (
+            (runner_mod.compose_deck, point),
+            (batch_mod.compose_swept_body, [point]),
+        ):
             with self.subTest(composer=compose.__module__):
-                without = compose(plain, pdk, point).splitlines()
-                with_method = compose(geared, pdk, point).splitlines()
+                without = compose(plain, pdk, conditions).splitlines()
+                with_method = compose(geared, pdk, conditions).splitlines()
                 self.assertEqual(
                     [ln for ln in with_method if ln != ".options method=gear"], without
                 )
@@ -820,13 +820,13 @@ class SolverMethodOptionTests(unittest.TestCase):
         # options (``_ensure_local_startup``); no deck or log is ever written.
         self.assertEqual(sorted(workdir.glob("*.spice")), [])
         self.assertEqual(sorted(workdir.glob("*.log")), [])
-        for compose in (
-            runner_mod.compose_deck,
-            batch_mod.compose_body,
-            lambda t, *_: envelope_mod.compose_body(t, t.directory),
+        for compose, args in (
+            (runner_mod.compose_deck, (pdk, point)),
+            (batch_mod.compose_swept_body, (pdk, [point])),
+            (envelope_mod.compose_body, (tb.directory,)),
         ):
             with self.subTest(composer=compose.__module__), self.assertRaises(ValueError):
-                compose(tb, pdk, point)
+                compose(tb, *args)
         with mock.patch.object(runner_mod.subprocess, "run") as ngspice:
             with self.assertRaises(ValueError):
                 runner_mod.run_point(tb, pdk, point, workdir / "point")

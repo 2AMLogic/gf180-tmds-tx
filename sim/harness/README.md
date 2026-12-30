@@ -227,13 +227,14 @@ graded result (the harness's `evaluate_results` turns it into a `fail`
 record), and an `error` or `inconclusive` corner is an error point.
 Grid-level spread checks stay with the harness.
 
-A record leg (`run_corners.py --backend batch`, issue #910;
-`batch.run_swept`) submits the grid as one swept request per analysis the
-grid runs, over one body composed through `compose_body` at a nominal point,
-with the envelope's swept (supply, rate) axis on top of `build_mc_request`,
-and builds the record from the returned corners. It replaced the earlier
-one-request-per-point form once an extracted-DUT leg had recorded through
-it (`tmds-final-mux-eye` record `20261227-222348-5b5d448`).
+A record leg (`run_corners.py --backend batch`, issue #910) uses
+`batch.run_swept` to submit one request per analysis. For each request,
+`batch.compose_swept_body` writes one circuit body with nominal parameter
+defaults. The request builder adds the envelope's swept (supply, rate) axis
+to the `build_mc_request` layout, and `run_swept` builds the record from
+the returned corners. This replaced the earlier one-request-per-point form
+once an extracted-DUT leg had recorded through it (`tmds-final-mux-eye`
+record `20261227-222348-5b5d448`).
 `sim/README.md`'s batch backend section documents its contract.
 
 ## Staging the client's model inputs (`--stage-models`)
