@@ -226,18 +226,16 @@ def _gds_layer_at(top: db.Cell, bbox: tuple[int, int, int, int]) -> tuple[int, i
 
 def compute_bridge(
     pins: dict[str, DefPin],
-    pin_a_name: str = BRIDGE_PIN_A,
-    pin_b_name: str = BRIDGE_PIN_B,
 ) -> tuple[tuple[int, int, int, int], DefPin, DefPin]:
     """Derive the bridge rectangle (absolute DEF/GDS DBU) from the DEF's own
     pin geometry, failing loudly if any of this script's structural
     assumptions about the two named pins no longer hold.
     """
-    if pin_a_name not in pins or pin_b_name not in pins:
-        missing = [n for n in (pin_a_name, pin_b_name) if n not in pins]
+    missing = [name for name in (BRIDGE_PIN_A, BRIDGE_PIN_B) if name not in pins]
+    if missing:
         raise ShortGeometryError(f"pin(s) not found in DEF PINS block: {missing}")
 
-    pin_a, pin_b = pins[pin_a_name], pins[pin_b_name]
+    pin_a, pin_b = pins[BRIDGE_PIN_A], pins[BRIDGE_PIN_B]
 
     for pin in (pin_a, pin_b):
         if pin.direction != "INPUT":
