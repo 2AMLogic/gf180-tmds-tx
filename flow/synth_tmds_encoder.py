@@ -114,6 +114,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import re
 import subprocess
 import sys
@@ -196,6 +197,10 @@ def liberty_path(pdk: Pdk) -> Path:
 def timing_liberty_path(pdk: Pdk) -> Path:
     """The worst-setup-corner liberty ABC's `-D` delay target is mapped against."""
     return _liberty_path(pdk, TIMING_CORNER)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _git(*args: str) -> str:

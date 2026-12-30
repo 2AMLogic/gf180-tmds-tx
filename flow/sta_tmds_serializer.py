@@ -497,10 +497,10 @@ def main() -> int:
             raise StaError(f"negative control: 720p60 meets register timing at {enc.TIMING_CORNER}")
 
         hashes = {
-            "flow/tmds_serializer/netlist/tmds_serializer.synth.v": synth.sha256(netlist),
-            "rtl/tmds_serializer.v": synth.sha256(synth.RTL_SOURCE),
-            "flow/sta_tmds_serializer.py": synth.sha256(Path(__file__)),
-            **{lib.name: synth.sha256(lib) for lib in liberties.values()},
+            "flow/tmds_serializer/netlist/tmds_serializer.synth.v": enc.sha256(netlist),
+            "rtl/tmds_serializer.v": enc.sha256(synth.RTL_SOURCE),
+            "flow/sta_tmds_serializer.py": enc.sha256(Path(__file__)),
+            **{lib.name: enc.sha256(lib) for lib in liberties.values()},
         }
         if version == "unknown":
             version = pnr.subprocess.run(

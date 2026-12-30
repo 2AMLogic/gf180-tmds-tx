@@ -63,7 +63,6 @@ and requires its own timing analysis.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import sys
 from pathlib import Path
@@ -146,12 +145,6 @@ class StaError(RuntimeError):
 
 def period_ns(freq_mhz: float) -> float:
     return round(1000.0 / freq_mhz, 4)
-
-
-def sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    h.update(path.read_bytes())
-    return h.hexdigest()
 
 
 def netlist_instances(text: str) -> dict[str, str]:
@@ -683,14 +676,14 @@ def render_record(
 - **Netlist revision analyzed** (the exact revision, verified, not just cited):
   - Netlist: `flow/tmds_encoder/netlist/{TOP}.synth.v`, issue #115's four-stage
     (DR-0009), timing-driven synthesis evidence record `{SYNTH_RECORD_ID}` --
-    SHA-256 `{sha256(NETLIST)}`
+    SHA-256 `{synth.sha256(NETLIST)}`
   - Routed DEF: `flow/tmds_encoder/pnr/{TOP}.def`, issue #115's CTS/timing-repair
-    record `{PNR_RECORD_ID}` -- SHA-256 `{sha256(ROUTED_DEF)}`. The timing
+    record `{PNR_RECORD_ID}` -- SHA-256 `{synth.sha256(ROUTED_DEF)}`. The timing
     configuration that produced it -- corners, clock constraints, clock-tree
     synthesis, repair passes -- is in that run's saved OpenROAD script,
     `flow/tmds_encoder/reports/{PNR_RECORD_ID}.pnr.tcl`, not restated here.
   - Parasitics (SPEF): `flow/tmds_encoder/sta/{TOP}.spef`, issue #115's
-    post-CTS extraction record `{SPEF_RECORD_ID}` -- SHA-256 `{sha256(SPEF)}`
+    post-CTS extraction record `{SPEF_RECORD_ID}` -- SHA-256 `{synth.sha256(SPEF)}`
   - Netlist/DEF consistency **checked mechanically**, not assumed: all
     {instance_count} netlist instances are present in the routed DEF with matching
     cell *functions*; the DEF's only additional components are the
