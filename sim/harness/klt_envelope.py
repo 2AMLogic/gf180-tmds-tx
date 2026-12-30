@@ -336,10 +336,6 @@ def translate_measurements(
                     f"{tb.name}: node rewrite for {old!r} incomplete in "
                     f"{entry['name']!r}"
                 )
-
-    names = [entry["name"] for entry in entries]
-    if len(names) != len(set(names)):
-        raise EnvelopeError(f"{tb.name}: duplicate measurement name after translation")
     return entries
 
 

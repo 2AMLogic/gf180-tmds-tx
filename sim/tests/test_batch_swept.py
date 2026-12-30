@@ -39,12 +39,16 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
+    LEGACY_SOURCES,
+    NAMED_SOURCES,
     counted_byte_reads,
+    counted_sources_reads,
     dut_testbench,
     fake_pdk,
     load_testbench,
     make_point,
     make_temp_dir,
+    metadata_pdk,
     per_rate_testbench,
     transient_testbench,
 )
@@ -567,7 +571,7 @@ class SweptLegTests(unittest.TestCase):
         report = json.loads((out / "report.json").read_text())
         for entry in report["corners"]:
             entry["artifacts"] = {"log": None, "deck": entry["artifacts"]["deck"]}
-        job_ids = batch_mod.job_ids_from_report(report)
+        job_ids = set(batch_mod.job_ids_from_report(report))
         self.assertEqual(
             [batch_mod._job_of_corner(entry, job_ids) for entry in report["corners"]],
             ["job-swept-0"] * 8 + ["job-swept-1"] * 8 + ["job-swept-2"] * 8,
@@ -878,11 +882,11 @@ class SweptCliTests(unittest.TestCase):
         self.klt.write_text(f"#!{sys.executable}\n" + STUB)
         self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
 
-    def cli(self, *extra, tb=None):
+    def cli(self, *extra, tb=None, pdk=None):
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.dict(os.environ, {"SWEEP_STUB_MODES": str(self.modes)}),
-            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "find_pdk", return_value=pdk or fake_pdk()),
             mock.patch.object(cli_mod, "WORK_DIR", self.tmp / "scratch" / "work"),
             mock.patch.object(evidence_store_mod, "STAGE_ROOT", self.tmp / "scratch" / "stage"),
             mock.patch.object(batch_mod, "KLT", str(self.klt)),
@@ -939,6 +943,29 @@ class SweptCliTests(unittest.TestCase):
         for path in self.tmp.glob(f"**/modes.json.{stem}.submits"):
             return len(path.read_text())
         return 0
+
+    def test_startup_bodies_and_record_cite_one_pdk_sample(self):
+        """Issue #1129: the install changes between two submissions of a leg."""
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        submit = batch_mod._submit_swept
+
+        def change_then_submit(*args, **kwargs):
+            (pdk.path / "SOURCES").write_text(LEGACY_SOURCES)
+            return submit(*args, **kwargs)
+
+        with (
+            mock.patch.object(batch_mod, "_submit_swept", side_effect=change_then_submit),
+            counted_sources_reads() as reads,
+        ):
+            run = self.cli("--subset-reason", self.REASON, pdk=pdk)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(len(reads), 1)
+        bodies = list(self.tmp.glob("scratch/work/**/*.body.spice"))
+        self.assertEqual(len(bodies), 2)
+        for body in bodies:
+            self.assertIn("pdk=gf180mcuD@9a8b7c6d", body.read_text())
+        self.assertIn("pdk       : gf180mcuD @ 9a8b7c6d", run["out"])
+        self.assertEqual(run["record"]["environment"]["pdk"]["open_pdks_version"], "9a8b7c6d")
 
     def test_a_leg_records_every_point_with_its_job_and_one_log_per_corner(self):
         run = self.cli("--subset-reason", self.REASON)

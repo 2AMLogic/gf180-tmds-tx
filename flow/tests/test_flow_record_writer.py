@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import subprocess
 import sys
 import tempfile
 import threading
@@ -187,10 +186,9 @@ class EncoderRecordProvenanceTest(unittest.TestCase):
         for corner in (synth.STD_CELL_CORNER, synth.TIMING_CORNER):
             (lib / f"{synth.STD_CELL_LIB}__{corner}.lib").touch()
 
-        def run_yosys(script, log_path):
+        def run_yosys(args, log_path):
             netlist.write_text(f"  {synth.CELL_PREFIX}inv_1 u1 (\n  );\n")
-            log_path.write_text("")
-            return subprocess.CompletedProcess([], 0)
+            return 0, ""
 
         repo = mock.Mock()
         repo.git.side_effect = ["0a1b2c3", first_sha, "second"]
