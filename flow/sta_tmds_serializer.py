@@ -514,13 +514,7 @@ def main() -> int:
         print(record)
         return 0
     path = synth.RECORDS_DIR / f"{rid}.md"
-    try:
-        harness._create_exclusive(path, record, f"ERROR: record {path} already exists")
-    except harness.RecordExists as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    print(f"Evidence record written to {path}")
-    return 0
+    return enc.publish_record(path, record, f"ERROR: record {path} already exists")
 
 
 if __name__ == "__main__":
