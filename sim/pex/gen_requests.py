@@ -421,7 +421,8 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
     A bench is one request over one body, unless it declares per-rate
     transient windows: a request carries one analysis, so such a bench gets
     one request and body per rate (issue #838). Each request's grid is
-    resolved once and handed to both its renderers.
+    resolved once and handed to both its renderers. Each request must name
+    its paired body, and both are checked before serialization.
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -438,6 +439,7 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
     dut_path = DUT_FILE.resolve()
     dut_rel = Path(os.path.relpath(dut_path, bodies_dir.resolve())).as_posix()
     wrapper_lines = tuple(_wrapper_block())
+    expected_x = f"xcore {' '.join(pins)} {DUT_SUBCKT}".lower()
 
     files: dict[Path, str] = {}
     for slug in BENCHES:
@@ -459,82 +461,53 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
         for rates in rate_slices:
             grid = resolve_grid(tb, rates_mbps=rates)
             stem = tb.name if rates is None else f"{tb.name}_{rates[0]:g}mbps"
-            request = _build_request(tb, grid, f"bodies/{stem}.spice", measurements)
-            files[requests_dir / f"{stem}.json"] = json.dumps(request, indent=2) + "\n"
-            files[bodies_dir / f"{stem}.spice"] = _compose_body(
-                tb,
-                grid,
-                dut_rel,
-                stem,
-                option_lines,
-                wrapper_lines,
-            )
+            request_path = requests_dir / f"{stem}.json"
+            body_path = bodies_dir / f"{stem}.spice"
+            body_rel = body_path.relative_to(request_path.parent).as_posix()
+            request = _build_request(tb, grid, body_rel, measurements)
+            netlist = request.get("netlist")
+            if netlist != body_rel:
+                raise SystemExit(
+                    f"{request_path.name}: netlist {netlist!r}, expected {body_rel!r}"
+                )
+            body = _compose_body(tb, grid, dut_rel, stem, option_lines, wrapper_lines)
+            _check_body(body_path, body, dut_path, expected_x)
+            files[request_path] = json.dumps(request, indent=2) + "\n"
+            files[body_path] = body
 
-    _structural_checks(files, pins, dut_path)
     return files
 
 
-def _structural_checks(
-    files: dict[Path, str],
-    pins: list[str],
-    dut_path: Path,
-) -> None:
-    """The ``klt pex`` body contract, asserted on the generated set.
-
-    ``dut_path`` is the once-resolved schematic DUT ``generate_all`` derived
-    the include spelling from.
-
-    - exactly one ``.include``/``.inc`` line per body, naming the schematic
-      assembly DUT (each body's target is resolved beside the body and
-      compared against ``dut_path``);
-    - the wrapper's ``xcore`` X line wires the assembly positionally in the
-      DUT's declared pin order -- the same-count-permutation guard;
-    - the wrapper's ``vvdd_rail`` source is present exactly once per body:
-      without it the assembly's VDD ring floats on both legs, and the deck
-      still parses (issue #695);
-    - every request names its own body, which exists in the generated set.
-    """
-    expected_x = f"xcore {' '.join(pins)} {DUT_SUBCKT}".lower()
+def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
+    """Check the DUT swap point, positional wrapper pins and VDD rail source."""
     expected_vdd = "vvdd_rail vdd 0 dc {vdd_val}"
-    for path, text in files.items():
-        if path.suffix != ".spice":
-            continue
-        lines = text.splitlines()
-        includes = [line for line in lines if _INCLUDE_RE.match(line)]
-        if len(includes) != 1:
-            raise SystemExit(
-                f"{path.name}: {len(includes)} .include/.inc lines (klt pex "
-                "requires exactly one -- the DUT swap point)"
-            )
-        target = includes[0].split(None, 1)[1].strip().strip('"')
-        resolved = (path.parent / target).resolve()
-        if resolved != dut_path:
-            raise SystemExit(
-                f"{path.name}: include target {target} does not resolve to "
-                f"{DUT_FILE.name}"
-            )
-        cards = [line.strip().lower() for line in lines]
-        if expected_x not in cards:
-            raise SystemExit(
-                f"{path.name}: wrapper X line {expected_x!r} not found "
-                "(pin order must match the DUT header positionally)"
-            )
-        found = cards.count(expected_vdd)
-        if found != 1:
-            raise SystemExit(
-                f"{path.name}: {found} `vvdd_rail VDD 0 dc {{vdd_val}}` cards, "
-                "expected exactly one (the wrapper's ideal source holds the "
-                "assembly's VDD ring at the testbench core rail vdd_val)"
-            )
-    for path, text in files.items():
-        if path.suffix != ".json":
-            continue
-        request = json.loads(text)
-        body = path.parent / request["netlist"]
-        if body not in files:
-            raise SystemExit(
-                f"{path.name}: netlist {request['netlist']} has no generated body"
-            )
+    lines = text.splitlines()
+    includes = [line for line in lines if _INCLUDE_RE.match(line)]
+    if len(includes) != 1:
+        raise SystemExit(
+            f"{path.name}: {len(includes)} .include/.inc lines (klt pex "
+            "requires exactly one -- the DUT swap point)"
+        )
+    target = includes[0].split(None, 1)[1].strip().strip('"')
+    resolved = (path.parent / target).resolve()
+    if resolved != dut_path:
+        raise SystemExit(
+            f"{path.name}: include target {target} does not resolve to "
+            f"{DUT_FILE.name}"
+        )
+    cards = [line.strip().lower() for line in lines]
+    if expected_x not in cards:
+        raise SystemExit(
+            f"{path.name}: wrapper X line {expected_x!r} not found "
+            "(pin order must match the DUT header positionally)"
+        )
+    found = cards.count(expected_vdd)
+    if found != 1:
+        raise SystemExit(
+            f"{path.name}: {found} `vvdd_rail VDD 0 dc {{vdd_val}}` cards, "
+            "expected exactly one (the wrapper's ideal source holds the "
+            "assembly's VDD ring at the testbench core rail vdd_val)"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
