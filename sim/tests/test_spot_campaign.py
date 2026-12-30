@@ -13,6 +13,7 @@ hands back.
 from __future__ import annotations
 
 import contextlib
+import datetime as _dt
 import hashlib
 import io
 import json
@@ -32,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _harness_fixtures import (  # noqa: E402
     fake_pdk,
+    frozen_clock,
     init_git_repo,
     install_fake_klt,
     load_testbench,
@@ -1543,6 +1545,42 @@ class RecordTests(CampaignCase):
         )
         self.assertEqual(self.envelope(record_id)["job"], JOB)
         self.assertEqual(self.lint_evidence(), [])
+
+    def test_record_advances_past_another_job_with_the_same_start_and_commit(self):
+        with frozen_clock() as started:
+            collected = self.finished()
+        records = self.root / "sim" / EXPERIMENT / report.RECORDS_DIR
+        records.mkdir()
+        first_id = report.format_record_id(self.head[:7], started)
+        next_id = report.format_record_id(self.head[:7], started + _dt.timedelta(seconds=1))
+        (records / f"{first_id}.md").write_text("- **Supersedes**: (none)\n")
+        (records / f"{first_id}.job.json").write_text(json.dumps({"job": "another-job"}))
+
+        code, out = self.record(collected)
+
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertCountEqual([p.stem for p in records.glob("*.md")], [first_id, next_id])
+        self.assertEqual(self.envelope(first_id)["job"], "another-job")
+        self.assertEqual(self.envelope(next_id)["job"], JOB)
+
+    def test_retry_refuses_malformed_publication_metadata(self):
+        collected = self.finished()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        original_id = self.record_id()
+        records = self.root / "sim" / EXPERIMENT / report.RECORDS_DIR
+        for path, invalid, error in (
+            (records / f"{original_id}.job.json", "{", "cannot read job envelope"),
+            (records / f"{original_id}.md", "# No predecessor field\n", "missing its Supersedes field"),
+        ):
+            with self.subTest(error=error):
+                original = path.read_bytes()
+                path.write_text(invalid)
+                code, out = self.record(collected)
+                path.write_bytes(original)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(error, out)
+                self.assertEqual(self.record_id(), original_id)
 
     def test_replaying_a_completed_publication_preserves_its_id(self):
         collected = self.finished()
