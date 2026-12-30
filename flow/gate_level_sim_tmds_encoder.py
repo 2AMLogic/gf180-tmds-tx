@@ -149,19 +149,9 @@ def transitive_closure(used_types: set[str], blocks: dict[str, str]) -> list[str
 
 def rewrite_ifnone_edge_paths(text: str) -> tuple[str, int]:
     """See this module's docstring, limitation 1."""
-    out: list[str] = []
-    pos = 0
-    n = 0
-    for m in _IFNONE_EDGE_RE.finditer(text):
-        out.append(text[pos : m.start()])
-        pos = m.end()
-        # Deduplicate within this call's overall output stream is handled by
-        # the caller re-invoking per-block; here we just rewrite in place.
-        src, dst, val = m.group(1), m.group(2), m.group(3)
-        out.append(f"\t({src} => {dst}) = {val};\n\n")
-        n += 1
-    out.append(text[pos:])
-    return "".join(out), n
+    # Captures: \1 source pin, \2 destination pin, \3 placeholder delay.
+    # Duplicate pin pairs are dropped afterwards by `dedupe_module_paths`.
+    return _IFNONE_EDGE_RE.subn(r"\t(\1 => \2) = \3;\n\n", text)
 
 
 def dedupe_module_paths(block_text: str) -> str:
