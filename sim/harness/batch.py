@@ -679,17 +679,20 @@ def compose_swept_body(
     pdk_version: str | None = None,
     options: PreparedOptions | None = None,
     dut: PreparedDut | None = None,
+    axes: SweptAxes | None = None,
 ) -> str:
     """Compose the circuit body for one swept request using the local deck's helpers.
 
     The request overrides the body's ``.param`` defaults at each corner.
     Use the first point on each axis, preferring the bench's nominal supply
-    when it occurs in the sweep. A leg supplies its prepared options, DUT
-    and PDK version. Standalone calls prepare each missing input once.
+    when it occurs in the sweep. A leg supplies its prepared options, DUT,
+    PDK version and the group's validated ``axes`` (``swept_axes(points)``).
+    Standalone calls prepare each missing input once.
     """
     if pdk_version is None:
         pdk_version = pdk.version
-    axes = swept_axes(points)
+    if axes is None:
+        axes = swept_axes(points)
     nominal_vdd = next(
         (vdd for vdd in axes.supplies if vdd == round(tb.nominal_supply_v, 6)),
         axes.supplies[0],
@@ -731,6 +734,7 @@ def build_swept_request(
     measurements: tuple[dict, ...] | None = None,
     analysis: tuple[str, str] | None = None,
     max_concurrent_jobs: int | None = None,
+    axes: SweptAxes | None = None,
 ) -> dict:
     """The ``klt sim`` request document that sweeps ``points`` over the body
     file ``body_name`` (resolved by ``klt sim`` beside the request).
@@ -746,7 +750,9 @@ def build_swept_request(
 
     ``measurements`` and ``analysis`` are the grid preflight's preparation
     for the grid this request's points come from; ``None`` derives them here
-    from the first point, as a standalone request does. ``batch`` carries
+    from the first point, as a standalone request does. ``axes`` is the
+    ``swept_axes(points)`` a leg has already validated; ``None`` validates
+    here. ``batch`` carries
     ``job_ceiling_check: "split"`` -- the fleet's whole-job ceiling against a
     300 s per-unit timeout fits 11 units, so klt itself splits a wide grid
     into balanced jobs of that size, each its own launch, and retries and
@@ -756,7 +762,8 @@ def build_swept_request(
     from .klt_envelope import _refuse_swept_params
 
     _refuse_swept_params(tb, BatchError)
-    axes = swept_axes(points)
+    if axes is None:
+        axes = swept_axes(points)
     kind, args = _analysis(tb, points[0]) if analysis is None else analysis
     request = build_mc_request(
         pdk, axes.corners, body_name,
@@ -1153,7 +1160,8 @@ def run_swept(
     version are read once, before any body is composed (issues #675, #710),
     unless the caller passes the ``pdk_version`` it captured for the run;
     and the points are grouped by their analysis (:func:`_analysis_groups`):
-    each group's body is composed once and its request submitted once
+    each group's axes are validated once (:func:`swept_axes`), its body is
+    composed once and its request submitted once
     (:func:`_submit_swept`), ``jobs`` bounding the shard jobs klt keeps in
     flight. Every returned corner becomes a result under the record path's
     rules (:func:`swept_results`) and gets its log written; then
@@ -1183,13 +1191,14 @@ def run_swept(
     results: list[PointResult] = []
     for index, (analysis, group) in enumerate(groups, 1):
         stem = _swept_stem(index, len(groups))
+        axes = swept_axes(group)
         (workdir / f"{stem}.body.spice").write_text(
-            compose_swept_body(tb, pdk, group, pdk_version, options=options, dut=dut)
+            compose_swept_body(tb, pdk, group, pdk_version, options=options, dut=dut, axes=axes)
         )
         request = build_swept_request(
             tb, pdk, group, f"{stem}.body.spice", timeout_s=timeout_s,
             stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
-            analysis=analysis, max_concurrent_jobs=jobs,
+            analysis=analysis, max_concurrent_jobs=jobs, axes=axes,
         )
         request_path = workdir / f"{stem}.request.json"
         request_path.write_text(json.dumps(request, indent=2) + "\n")
