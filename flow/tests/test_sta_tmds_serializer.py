@@ -48,12 +48,16 @@ class Constraints(unittest.TestCase):
 
 class Parsing(unittest.TestCase):
     def test_slack(self) -> None:
-        log = "=== A ===\n   -0.3541   slack (VIOLATED)\n=== END ===\n"
+        log = "=== A ===\nPrevious run: 1.0 slack (MET)\n   -0.3541   slack (VIOLATED)\n=== END ===\n"
         self.assertEqual(sta.slack(log, "A"), -0.3541)
 
     def test_a_section_with_no_path_is_an_error(self) -> None:
-        with self.assertRaises(sta.StaError):
+        with self.assertRaisesRegex(sta.StaError, "^section A reports no constrained path$"):
             sta.slack("=== A ===\nNo paths found.\n=== B ===\n 1.0 slack (MET)\n", "A")
+
+    def test_missing_section(self) -> None:
+        with self.assertRaisesRegex(sta.encsta.StaError, "^section 'A' missing from OpenSTA log$"):
+            sta.slack("=== B ===\n 1.0 slack (MET)\n", "A")
 
 
 if __name__ == "__main__":
