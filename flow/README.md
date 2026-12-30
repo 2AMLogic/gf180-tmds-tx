@@ -22,11 +22,10 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   `tmds_serializer/records/20261225-140706-96055957.md`. Needs `openroad` and the PDK:
   `python3 flow/synth_tmds_serializer.py`, commit, then
   `python3 flow/sta_tmds_serializer.py`.
-- `synth_assign_check.py` -- the text-only validator (issue #384) proving
-  every top-level continuous assignment in the synthesized netlist is the
-  recognized bit-select dead-tie form whose driven bits nothing reads,
-  before those assigns are dropped. Run by `pnr_tmds_encoder.py` before it
-  strips the assignments for OpenROAD. Stdlib only.
+- `synth_assign_check.py` strips dead ties for `pnr_tmds_encoder.py`'s
+  OpenROAD input. It rejects unrecognized top-level assignments and any
+  assignment whose target bits are read in the remaining netlist (issue #384).
+  Stdlib only.
 - `pnr_tmds_encoder.py` -- OpenROAD place-and-route driver for the netlist
   `synth_tmds_encoder.py` produced (issue #84). Floorplan, tap/endcap, power
   distribution network, placement, and routing via OpenROAD, then an

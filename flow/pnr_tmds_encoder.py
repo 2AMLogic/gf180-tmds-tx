@@ -168,7 +168,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_assign_check  # noqa: E402  (shared dead-tie validation, issue #384)
+import synth_assign_check  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
 
 TOP = "tmds_encoder"
@@ -304,26 +304,15 @@ _SIGNED_WIRE_RE = re.compile(r"^(?P<lead>\s*wire )signed (?P<rest>\[)", re.MULTI
 
 
 def preprocess_netlist_for_openroad(src: Path, dst: Path) -> None:
-    """The two mechanical, documented deltas from this module's docstring.
-
-    Both are applied generically rather than to one hard-coded net name, and
-    both re-verify their own precondition every run: the signedness strip is
-    purely syntactic, and an `assign` is dropped only after the shared
-    dead-tie validator (`flow/synth_assign_check.py`, issue #384) confirms
-    every top-level assignment matches the recognized bit-select form and
-    every bit it drives has zero fanout in the same netlist. A *live*
-    top-level assign would be a real structural change, so it raises
-    instead of being silently dropped.
-    """
+    """Strip validated dead ties and wire signedness from the OpenROAD input copy."""
     text = src.read_text()
 
     try:
-        synth_assign_check.validate_dead_tie_assigns(text)
+        text = synth_assign_check.strip_dead_tie_assigns(text)
     except synth_assign_check.SynthAssignError as exc:
         raise PnrError(f"{exc}; investigate before place-and-route") from None
 
     text = _SIGNED_WIRE_RE.sub(lambda m: m.group("lead") + m.group("rest"), text)
-    text = synth_assign_check.strip_dead_tie_assigns(text)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text)
 
