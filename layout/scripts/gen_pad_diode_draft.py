@@ -76,7 +76,7 @@ def build() -> db.Layout:
     top_name = "gf180_tmds_pad_diode_draft"
     top = layout.create_cell(top_name)
 
-    L, rect, label = make_drawers(layout, top)
+    _, rect, label = make_drawers(top)
 
     # -- diode_nd2ps_06v0 cathode: Comp, marked Nplus + Dualgate ------------
     # comp.width.mv.1 (klt's gf180mcu deck) requires >=0.30um width for any

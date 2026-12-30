@@ -112,7 +112,7 @@ def build(shorted: bool = False) -> db.Layout:
     top_name = "gf180_tmds_pad_v2_shorted" if shorted else "gf180_tmds_pad_v2"
     top = layout.create_cell(top_name)
 
-    L, rect, _ = make_drawers(layout, top)
+    L, rect, _ = make_drawers(top)
 
     # -- diode_nd2ps_06v0 clamp + 25x25um bond pad (shared with the ring) ---
     _draw_production_pad(top, L, 0.0, 0.0, "PAD", N_FINGERS)
