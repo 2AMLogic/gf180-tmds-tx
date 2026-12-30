@@ -100,14 +100,12 @@ def _write_new(path: Path, text: str) -> None:
     print(f"wrote {path.relative_to(REPO_ROOT)}")
 
 
-def _write_one(
-    tb, record_id: str, rate: float | None, slice_rate: bool, *, spec_rows: dict[str, str]
-) -> None:
+def _write_one(tb, record_id: str, rate: float | None, *, spec_rows: dict[str, str]) -> None:
     directory = _envelopes_dir(tb)
     body_path = directory / f"{record_id}.body.spice"
     request_path = directory / f"{record_id}.request.json"
     body, request = klt_envelope.render_envelope(
-        tb, body_path, rate=rate, slice_rate=slice_rate, spec_rows=spec_rows
+        tb, body_path, rate=rate, spec_rows=spec_rows
     )
     request_text = json.dumps(request, indent=2) + "\n"
     _write_new(body_path, body)
@@ -141,7 +139,7 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     for r in rates:
         # Minted just before its write, so it sees the preceding records.
         new_id = record_id or _mint_record_id(directory)
-        _write_one(tb, new_id, r, slice_rate=sliced, spec_rows=spec_rows)
+        _write_one(tb, new_id, r, spec_rows=spec_rows)
         ids.append(new_id)
     if sliced and len(rates) != len(tb.rates_mbps):
         print(f"verify {slug} with the record IDs for all declared rates")

@@ -99,11 +99,11 @@ def _value(name: str, point, tb) -> float:
     return 1.0
 
 
-def _synthetic_report(tb, rate=None, *, slice_rate=False, status="pass", value_of=_value):
+def _synthetic_report(tb, rate=None, *, status="pass", value_of=_value):
     """A report shaped like ``klt sim``'s for ``tb``'s grid (or rate slice),
     every measurement passing."""
     corners = []
-    for point in klt.grid_points(tb, rate, slice_rate=slice_rate):
+    for point in klt.grid_points(tb, rate):
         params = {"vdd_val": point.vdd, "temp_c": point.temp_c}
         if point.rate_mbps is not None:
             params["rate_val"] = point.rate_mbps
@@ -162,7 +162,7 @@ def _block_axes(block):
 def _render(tb, rate=None, *, spec_rows=None):
     body_path = tb.experiment_dir / "envelopes" / "b.spice"
     return klt.render_envelope(
-        tb, body_path, rate=rate, slice_rate=rate is not None, spec_rows=spec_rows
+        tb, body_path, rate=rate, spec_rows=spec_rows
     )
 
 
@@ -436,9 +436,9 @@ class RequestTests(unittest.TestCase):
         for request in (fast, slow):
             self.assertEqual(request["corners"]["params"]["vdd_val"], [2.97, 3.3, 3.63])
         self.assertEqual(len(set(fast["corners"]["params"]["rate_val"])), 1)
-        self.assertEqual(len(klt.grid_points(tb, 742.5, slice_rate=True)), 45)
+        self.assertEqual(len(klt.grid_points(tb, 742.5)), 45)
         with self.assertRaises(klt.EnvelopeError):
-            klt.grid_points(tb, 600.0, slice_rate=True)
+            klt.grid_points(tb, 600.0)
         # the window still covers every driven bit (150 UI) and stops
         # before the non-convergence event (300 UI)
         tstop_ui = float(fast["analysis"]["args"].split()[1]) * 742.5e6
@@ -470,7 +470,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(fast["analysis"], {"kind": "tran", "args": "10e-12 65e-9 0 20e-12"})
         self.assertEqual(slow["analysis"], {"kind": "tran", "args": "10e-12 61e-9 0 20e-12"})
         self.assertIn("* analysis  : tran 10e-12 65e-9 0 20e-12\n", body)
-        reports = [(rate, _synthetic_report(tb, rate, slice_rate=True)) for rate in tb.rates_mbps]
+        reports = [(rate, _synthetic_report(tb, rate)) for rate in tb.rates_mbps]
         self.assertEqual(klt.grid_problems(reports, tb), [])
         self.assertIn("rate 270.0: 0 reports, expected exactly 1", klt.grid_problems(reports[:1], tb))
 
@@ -700,12 +700,12 @@ class SharedGridTests(unittest.TestCase):
             for label, bench in _grid_variations(tb):
                 # the requests the writer emits: one rate slice per declared
                 # rate for a per-rate bench, otherwise the whole grid
-                slices = [(r, True) for r in bench.rates_mbps] if bench.analyses_by_rate else [(None, False)]
-                for rate, slice_rate in slices:
+                slices = bench.rates_mbps if bench.analyses_by_rate else [None]
+                for rate in slices:
                     with self.subTest(slug=slug, variation=label, rate=rate):
-                        grid = resolve_grid(bench, rates_mbps=[rate] if slice_rate else None)
+                        grid = resolve_grid(bench, rates_mbps=None if rate is None else [rate])
                         self.assertEqual(
-                            klt.grid_points(bench, rate, slice_rate=slice_rate),
+                            klt.grid_points(bench, rate),
                             list(grid.points),
                         )
                         block = klt.build_request(bench, grid, "b.spice")["corners"]
@@ -740,7 +740,7 @@ class SharedGridTests(unittest.TestCase):
     def test_slice_rate_must_be_a_declared_rate(self):
         for tb in (_TB_BY_NAME["cml-driver-eye"], _ALL_TB_BY_NAME["esd-clamp-cv"]):
             with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
-                klt.grid_points(tb, 600.0, slice_rate=True)
+                klt.grid_points(tb, 600.0)
         # a per-rate bench's request slice is validated the same way
         with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
             _render(_TB_BY_NAME["cml-driver-eye-mask"], 600.0)
@@ -758,10 +758,10 @@ class SharedGridTests(unittest.TestCase):
         benches = [(slug, tb) for slug, tb in _TB_BY_NAME.items()] + [("esd-clamp-cv", rateless)]
         for slug, tb in benches:
             directory = (SIM_DIR / slug / "envelopes").resolve()
-            slices = [(r, True) for r in tb.rates_mbps] if tb.analyses_by_rate else [(None, False)]
-            for rate, slice_rate in slices:
+            slices = tb.rates_mbps if tb.analyses_by_rate else [None]
+            for rate in slices:
                 with self.subTest(slug=slug, rate=rate):
-                    grid = resolve_grid(tb, rates_mbps=[rate] if slice_rate else None)
+                    grid = resolve_grid(tb, rates_mbps=None if rate is None else [rate])
                     body = klt.compose_body(tb, grid, directory)
                     self.assertIn(
                         f"* grid: {len(grid.corners)} process corners x"
@@ -858,7 +858,7 @@ class GridProblemTests(unittest.TestCase):
         for slug in BENCHES:
             tb = _TB_BY_NAME[slug]
             if tb.analyses_by_rate:
-                reports = [(r, _synthetic_report(tb, r, slice_rate=True)) for r in tb.rates_mbps]
+                reports = [(r, _synthetic_report(tb, r)) for r in tb.rates_mbps]
             else:
                 reports = [(None, _synthetic_report(tb))]
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
@@ -913,8 +913,8 @@ class GridProblemTests(unittest.TestCase):
 
     def test_rate_slices_must_cover_each_declared_rate_once(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
-        fast = (742.5, _synthetic_report(tb, 742.5, slice_rate=True))
-        slow = (270.0, _synthetic_report(tb, 270.0, slice_rate=True))
+        fast = (742.5, _synthetic_report(tb, 742.5))
+        slow = (270.0, _synthetic_report(tb, 270.0))
         for reports, problem in (
             ([fast], "rate 270.0: 0 reports"),
             ([fast, slow, fast], "rate 742.5: 2 reports"),
@@ -929,7 +929,7 @@ class GridProblemTests(unittest.TestCase):
         def flat_ui(name, point, tb):
             return 1.3468e-9 if name == "ui_ref" else _value(name, point, tb)
 
-        reports = [(r, _synthetic_report(tb, r, slice_rate=True, value_of=flat_ui)) for r in tb.rates_mbps]
+        reports = [(r, _synthetic_report(tb, r, value_of=flat_ui)) for r in tb.rates_mbps]
         self.assertEqual(klt.grid_problems(reports, tb),
                          ["check ui_ref min_spread_pct: observed 0.0 at grid (limit 50.0)"])
 
@@ -1107,7 +1107,7 @@ class RecordIdAllocationTests(unittest.TestCase):
         self.assertEqual(first_out.getvalue(), "")
         self.assertEqual({path.name: path.read_bytes() for path in self.directory.iterdir()}, pair)
         expected_body, expected_request = klt.render_envelope(
-            tb, body, rate=second, slice_rate=True, spec_rows=run_envelope.spec_row_tags(tb)
+            tb, body, rate=second, spec_rows=run_envelope.spec_row_tags(tb)
         )
         self.assertEqual(body.read_text(), expected_body)
         self.assertEqual(request.read_text(), json.dumps(expected_request, indent=2) + "\n")
@@ -1198,10 +1198,10 @@ class CitedEnvelopeTests(unittest.TestCase):
         for slug, record_id, _citation in self._cited():
             tb = load_tb(SIM_DIR / slug)
             directory = SIM_DIR / slug / "envelopes"
-            rate, slice_rate = run_envelope._slice_of(tb, record_id)
+            rate, _ = run_envelope._slice_of(tb, record_id)
             body_path = directory / f"{record_id}.body.spice"
             body, request = klt.render_envelope(
-                tb, body_path, rate=rate, slice_rate=slice_rate, spec_rows=run_envelope.spec_row_tags(tb)
+                tb, body_path, rate=rate, spec_rows=run_envelope.spec_row_tags(tb)
             )
             self.assertEqual(
                 body.encode(), body_path.read_bytes(),
