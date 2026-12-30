@@ -1115,6 +1115,38 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
                 with self.assertRaisesRegex(batch_mod.BatchError, message):
                     batch_mod.swept_results(report, self.tb)
 
+    def test_logs_pair_each_result_with_its_own_entry_without_decoding_again(self):
+        first, second = self.report["corners"][:2]
+        duplicate = {**first, "diagnostics": [{"code": "c", "message": "the later duplicate"}]}
+        attempts = [
+            ("", subprocess.CompletedProcess(["klt", "sim"], 4, "", "first\n")),
+            ("=== resume ===\n", subprocess.CompletedProcess(["klt", "sim", "--resume"], 0, "", "second\n")),
+        ]
+        head = (
+            "$ klt sim\nexit=4\n--- stderr ---\nfirst\n\n"
+            "=== resume ===\n$ klt sim --resume\nexit=0\n--- stderr ---\nsecond\n\n"
+        )
+        fleet = {"job_ids": ["j"], "resumable": False}
+        for name, corners in (
+            ("reversed", [second, first]),
+            ("duplicate", [first, second, duplicate]),
+            ("empty", []),
+        ):
+            with self.subTest(name):
+                report = {"corners": corners, "environment": {"remote": fleet}}
+                results = batch_mod.swept_results(report, self.tb)
+                log_dir = make_temp_dir(self) / name
+                with mock.patch.object(batch_mod, "swept_point", side_effect=AssertionError("decoded twice")):
+                    batch_mod._write_swept_logs(results, attempts, report, log_dir)
+                # A later entry under the same identity overwrites the earlier one.
+                expected = {
+                    result.log: f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n"
+                    f"--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
+                    for result, entry in zip(results, corners, strict=True)
+                }
+                self.assertEqual({p.name: p.read_text() for p in log_dir.iterdir()}, expected)
+                self.assertEqual(len(expected), min(len(corners), 2))
+
     def test_a_report_that_names_the_grid_back_otherwise_records_nothing(self):
         """One corner returned under another's identity: the report names one
         point twice and another not at all, so the grid is not accounted for

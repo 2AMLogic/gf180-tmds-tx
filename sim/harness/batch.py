@@ -1019,6 +1019,10 @@ def _agreed(values: Iterable[bool | None]) -> bool | None:
 def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
     """``report``'s corner entries as harness results, in report order.
 
+    One result per entry: ``results[i]`` is read from
+    ``report["corners"][i]``, or the whole report is refused. The log writer
+    (:func:`_write_swept_logs`) relies on that correspondence.
+
     The record path's rules over a multi-corner report. Each corner's point
     is the one its echo names (:func:`swept_point`); its measurements and
     the ones it left out come from the shared corner readers
@@ -1100,11 +1104,11 @@ def _write_swept_logs(
     the request was submitted again -- and then, from the final report, the
     corner's own entry and the receipt's job ids. The request's full stdout
     report holds every corner; it stays in ``report.json`` under the output
-    directory rather than being copied into each corner's log. The entry is
-    found by the identity it echoes, which is how :func:`swept_results`
-    matched it to its point.
+    directory rather than being copied into each corner's log. ``results`` is
+    :func:`swept_results` of this same ``report``, so each result's entry is
+    the one at its own position. Entries that name one point twice share a
+    filename, and the last one's log is what remains.
     """
-    entries = {swept_point(entry).corner_id: entry for entry in report.get("corners") or []}
     remote = (report.get("environment") or {}).get("remote") or {}
     fleet = {
         key: remote[key]
@@ -1118,11 +1122,9 @@ def _write_swept_logs(
             f"--- stderr ---\n{proc.stderr}\n"
         )
     log_dir.mkdir(parents=True, exist_ok=True)
-    for result in results:
-        entry = entries.get(result.point.corner_id)
-        body = json.dumps(entry, indent=2) if entry is not None else "(no report corner for this point)"
+    for result, entry in zip(results, report.get("corners") or [], strict=True):
         (log_dir / result.log).write_text(
-            f"{head}--- report corner ---\n{body}\n--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
+            f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
         )
 
 
