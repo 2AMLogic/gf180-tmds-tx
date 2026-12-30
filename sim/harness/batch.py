@@ -436,8 +436,7 @@ def models_staged_from_report(report: dict) -> bool | None:
 def engine_version_from_report(report: dict) -> str:
     """The raw ngspice version string one ``klt sim`` report states:
     ``environment.engine_version``, or ``""`` when the report has no
-    environment, a null one, or no (or a null) version field. Render it
-    through :func:`engine_from_versions`."""
+    environment, a null one, or no (or a null) version field."""
     return str((report.get("environment") or {}).get("engine_version") or "")
 
 
@@ -1298,15 +1297,9 @@ def run_swept(
     return ordered
 
 
-def engine_from_versions(versions) -> str:
-    """Render raw ngspice version strings for the record: drop empty strings,
-    deduplicate, sort lexicographically, prefix digit-only strings with
-    ``ngspice-``, and join with a comma and a space. The one rule behind
-    :func:`engine_summary`."""
-    rendered = sorted(set(versions) - {""})
-    return ", ".join(f"ngspice-{v}" if v.isdigit() else v for v in rendered) or "unreported (batch)"
-
-
 def engine_summary(results: list[PointResult]) -> str:
     """The ngspice version(s) the batch runner reported, for the record."""
-    return engine_from_versions(r.engine_version for r in results)
+    versions = sorted({r.engine_version for r in results if r.engine_version})
+    if not versions:
+        return "unreported (batch)"
+    return ", ".join(f"ngspice-{v}" if v.isdigit() else v for v in versions)
