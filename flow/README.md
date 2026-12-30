@@ -70,13 +70,11 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   (register-to-register, and whole-design including the input-port paths).
 - `klt_fv_tmds_encoder.py` -- produces the graded item 7 digital evidence
   by running the unmodified encoder cocotb bench against the routed netlist
-  with post-route SDF.
-- `gate_level_sim_tmds_encoder.py` -- the filtered vendor cell-library
-  models and shared inputs (`SDF_PATH`, `CLOCK_PERIOD_NS`) that
-  `klt_fv_tmds_encoder.py`'s SDF run reads. A library only, with no command
-  line: its standalone SDF driver, which never applied the SDF, is retired
-  (issue #863). Its docstring explains the Icarus limitation it works
-  around.
+  from `gen_pnr_netlist.py` with post-route SDF from `sdf_tmds_encoder.py`.
+- `gate_level_sim_tmds_encoder.py` -- filters the vendor cell models for
+  Icarus, locates `primitives.v`, and supplies the SDF run's test clock
+  period (`CLOCK_PERIOD_NS`). Its docstring explains the Icarus limitation
+  behind the filter.
 - `tmds_encoder/` -- this module's synthesis, place-and-route, and
   post-layout-verification outputs:
   ```
@@ -188,9 +186,7 @@ with the committed post-route SDF. The signoff grader reads the resulting
 
 This is the one SDF simulation path. The standalone driver in
 `flow/gate_level_sim_tmds_encoder.py` never applied the SDF and is retired
-(issue #863); the module now only supplies the filtered vendor library this
-run reads, and its committed records and logs under `tmds_encoder/` are
-kept unchanged.
+(issue #863). Its historical records and logs are under `tmds_encoder/`.
 
 ## Evidence record format
 
