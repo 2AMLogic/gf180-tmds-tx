@@ -410,17 +410,25 @@ exit
 """
 
 
-def run_openroad(script: str, log_path: Path) -> tuple[int, str]:
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    script_path = log_path.with_suffix(".tcl")
-    script_path.write_text(script)
-    result = subprocess.run(
+def run_openroad_script(
+    script_path: Path, *, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run an existing Tcl file and capture both output streams."""
+    return subprocess.run(
         ["openroad", "-no_init", "-exit", str(script_path)],
-        cwd=REPO_ROOT,
+        cwd=cwd,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def run_openroad(script: str, log_path: Path) -> tuple[int, str]:
+    """Save the Tcl beside its combined OpenROAD log and return the status and log text."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    script_path = log_path.with_suffix(".tcl")
+    script_path.write_text(script)
+    result = run_openroad_script(script_path, cwd=REPO_ROOT)
     log_text = (result.stdout or "") + (result.stderr or "")
     log_path.write_text(log_text)
     return result.returncode, log_text

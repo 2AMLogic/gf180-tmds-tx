@@ -178,12 +178,24 @@ class NetlistRecipeTest(unittest.TestCase):
 
         def capture(argv, **_kwargs):
             scripts.append(Path(argv[-1]).read_text())
-            return subprocess.CompletedProcess(argv, returncode=1, stdout="", stderr="")
+            return subprocess.CompletedProcess(
+                argv, returncode=17, stdout="stdout\n", stderr="stderr\n"
+            )
 
-        with mock.patch.object(gen_pnr.subprocess, "run", side_effect=capture):
-            self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
+        with mock.patch.object(subprocess, "run", side_effect=capture) as run:
+            status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
 
-        self.assertEqual(len(scripts), 1)
+        script_path = Path(run.call_args.args[0][-1])
+        run.assert_called_once_with(
+            ["openroad", "-no_init", "-exit", str(script_path)],
+            cwd=None,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(script_path.parent.parent, out.parent)
+        self.assertFalse(script_path.exists())
+        self.assertEqual((status, err), (17, "stdout\nstderr\nERROR: openroad exited 17\n"))
         text = (
             scripts[0]
             .replace(str(out), "<out>")
