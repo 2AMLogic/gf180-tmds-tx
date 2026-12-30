@@ -1,4 +1,4 @@
-"""Shared gf180mcu GDS layer table and `_box` helper for the layout generators.
+"""Shared gf180mcu GDS layer table, drawing helpers, and pad generator CLI.
 
 Layer/datatype pairs come from `klayout_tools/decks/gf180mcu.py`
 (EXTRACTION_DECK/DECK) and the installed PDK's own `layers_def.py`. This is
@@ -6,6 +6,8 @@ the single copy: a layer-number fix lands here once (issue #255).
 """
 
 from __future__ import annotations
+
+import argparse
 
 try:  # pragma: no cover -- exercised by whichever environment is present
     import klayout.db as db
@@ -75,3 +77,21 @@ def make_drawers(top, *, origin=(0.0, 0.0), L=None):
         top.shapes(L(spec)).insert(db.DText(text, trans))
 
     return L, rect, label
+
+
+def run_pad_cli(build, description: str | None) -> None:
+    """Write the selected pad variant and report its top cell and bounding box."""
+    ap = argparse.ArgumentParser(description=description)
+    ap.add_argument("-o", "--output", required=True, help="output GDS path")
+    ap.add_argument(
+        "--shorted",
+        action="store_true",
+        help="emit the LVS negative-control (PAD-shorted-to-VSS) variant",
+    )
+    args = ap.parse_args()
+
+    layout = build(shorted=args.shorted)
+    layout.write(args.output)
+    top = layout.top_cell()
+    bbox = top.bbox()
+    print(f"wrote {args.output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")

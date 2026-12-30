@@ -72,15 +72,13 @@ convention `gen_pad_min.py`/`gen_pad_diode_draft.py` already established.
 
 from __future__ import annotations
 
-import argparse
-
 import klayout.db as db
 
 # ---------------------------------------------------------------------------
 # gf180mcu GDS layer/datatype pairs (klayout_tools/decks/gf180mcu.py
 # EXTRACTION_DECK/DECK and the installed PDK's own layers_def.py).
 # ---------------------------------------------------------------------------
-from gf180_layers import DBU, METAL1, PPLUS, make_drawers
+from gf180_layers import DBU, METAL1, PPLUS, make_drawers, run_pad_cli
 from pad_ring_cells import (
     TAP_M1_HALF_UM,
     TAP_MAX_PITCH_UM,  # re-exported: layout/tests/test_gen_pad_v2.py pins the pitch bound
@@ -152,20 +150,7 @@ def build(shorted: bool = False) -> db.Layout:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("-o", "--output", required=True, help="output GDS path")
-    ap.add_argument(
-        "--shorted",
-        action="store_true",
-        help="emit the LVS negative-control (PAD-shorted-to-VSS) variant",
-    )
-    args = ap.parse_args()
-
-    layout = build(shorted=args.shorted)
-    layout.write(args.output)
-    top = layout.top_cell()
-    bbox = top.bbox()
-    print(f"wrote {args.output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")
+    run_pad_cli(build, __doc__)
 
 
 if __name__ == "__main__":
