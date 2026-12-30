@@ -132,8 +132,8 @@ class ComputeBridgeFailLoudTest(unittest.TestCase):
 
     def _pins(self, **overrides):
         base = {
-            "ctrl[0]": gen.DefPin("ctrl[0]", "ctrl[0]", "INPUT", "Metal4", (208600, 0, 209160, 1040)),
-            "data[3]": gen.DefPin("data[3]", "data[3]", "INPUT", "Metal4", (210840, 0, 211400, 1040)),
+            "ctrl[0]": gen.DefPin("ctrl[0]", "INPUT", "Metal4", (208600, 0, 209160, 1040)),
+            "data[3]": gen.DefPin("data[3]", "INPUT", "Metal4", (210840, 0, 211400, 1040)),
         }
         base.update(overrides)
         return base
@@ -144,35 +144,35 @@ class ComputeBridgeFailLoudTest(unittest.TestCase):
 
     def test_wrong_direction_fails_loudly(self):
         pins = self._pins(
-            **{"ctrl[0]": gen.DefPin("ctrl[0]", "ctrl[0]", "OUTPUT", "Metal4", (208600, 0, 209160, 1040))}
+            **{"ctrl[0]": gen.DefPin("ctrl[0]", "OUTPUT", "Metal4", (208600, 0, 209160, 1040))}
         )
         with self.assertRaises(gen.ShortGeometryError):
             gen.compute_bridge(pins)
 
     def test_layer_mismatch_fails_loudly(self):
         pins = self._pins(
-            **{"data[3]": gen.DefPin("data[3]", "data[3]", "INPUT", "Metal3", (210840, 0, 211400, 1040))}
+            **{"data[3]": gen.DefPin("data[3]", "INPUT", "Metal3", (210840, 0, 211400, 1040))}
         )
         with self.assertRaises(gen.ShortGeometryError):
             gen.compute_bridge(pins)
 
     def test_row_misalignment_fails_loudly(self):
         pins = self._pins(
-            **{"data[3]": gen.DefPin("data[3]", "data[3]", "INPUT", "Metal4", (210840, 2000, 211400, 3040))}
+            **{"data[3]": gen.DefPin("data[3]", "INPUT", "Metal4", (210840, 2000, 211400, 3040))}
         )
         with self.assertRaises(gen.ShortGeometryError):
             gen.compute_bridge(pins)
 
     def test_overlapping_pins_fail_loudly(self):
         pins = self._pins(
-            **{"data[3]": gen.DefPin("data[3]", "data[3]", "INPUT", "Metal4", (209000, 0, 209500, 1040))}
+            **{"data[3]": gen.DefPin("data[3]", "INPUT", "Metal4", (209000, 0, 209500, 1040))}
         )
         with self.assertRaises(gen.ShortGeometryError):
             gen.compute_bridge(pins)
 
     def test_intruding_third_pin_fails_loudly(self):
         pins = self._pins(
-            intruder=gen.DefPin("intruder", "intruder", "INPUT", "Metal4", (209500, 0, 210000, 1040))
+            intruder=gen.DefPin("intruder", "INPUT", "Metal4", (209500, 0, 210000, 1040))
         )
         with self.assertRaises(gen.ShortGeometryError):
             gen.compute_bridge(pins)
@@ -181,7 +181,7 @@ class ComputeBridgeFailLoudTest(unittest.TestCase):
         # A same-row pin that is *not* between ctrl[0] and data[3] must not
         # trip the adjacency check -- only a genuine intruder should.
         pins = self._pins(
-            elsewhere=gen.DefPin("elsewhere", "elsewhere", "INPUT", "Metal4", (0, 0, 500, 1040))
+            elsewhere=gen.DefPin("elsewhere", "INPUT", "Metal4", (0, 0, 500, 1040))
         )
         bbox, pin_a, pin_b = gen.compute_bridge(pins)
         self.assertEqual(bbox, (208600, 0, 211400, 1040))
