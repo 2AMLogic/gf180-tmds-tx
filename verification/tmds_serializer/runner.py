@@ -44,8 +44,7 @@ HERE = Path(__file__).resolve().parent
 # The shared three-leg skeleton lives at the verification/ root, one level up.
 sys.path.insert(0, str(HERE.parent))
 
-from _bench_runner import Leg, run_three_leg_bench  # noqa: E402
-from cocotb_tools.runner import get_results, get_runner  # noqa: E402
+from _bench_runner import Leg, run_icarus, run_three_leg_bench  # noqa: E402
 
 RTL_DIR = HERE.parent.parent / "rtl"
 ENCODER = RTL_DIR / "tmds_encoder.v"
@@ -68,25 +67,15 @@ SEL_MODES = (2, 0, 1)
 
 def run_leg(serializer_source: Path, build_subdir: str, sel_mode: int) -> tuple[int, int]:
     """Build + run the bench with `serializer_source` as the serializer."""
-    build_dir = HERE / "sim_build" / build_subdir
-    runner = get_runner("icarus")
-    runner.build(
+    return run_icarus(
+        bench_dir=HERE,
+        build_subdir=build_subdir,
         verilog_sources=[ENCODER, serializer_source, LANE, CHAIN, MUX_MODEL],
-        parameters={"SEL_MODE": sel_mode},
         hdl_toplevel=TOPLEVEL,
-        build_dir=build_dir,
-        always=True,
-        build_args=["-g2005"],  # Verilog-2005, no vendor extensions
-        timescale=("1ns", "1ps"),
-    )
-    results_xml = runner.test(
         test_module=TEST_MODULE,
-        hdl_toplevel=TOPLEVEL,
-        build_dir=build_dir,
-        test_dir=HERE,
+        parameters={"SEL_MODE": sel_mode},
         extra_env={"TMDS_SEL_MODE": str(sel_mode)},
     )
-    return get_results(results_xml)
 
 
 def main() -> int:

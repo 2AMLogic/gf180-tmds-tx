@@ -35,8 +35,7 @@ HERE = Path(__file__).resolve().parent
 # The shared three-leg skeleton lives at the verification/ root, one level up.
 sys.path.insert(0, str(HERE.parent))
 
-from _bench_runner import Leg, run_three_leg_bench  # noqa: E402
-from cocotb_tools.runner import get_results, get_runner  # noqa: E402
+from _bench_runner import Leg, run_icarus, run_three_leg_bench  # noqa: E402
 
 RTL_DIR = HERE.parent.parent / "rtl"
 GOOD_DUT = RTL_DIR / "tmds_encoder.v"
@@ -47,23 +46,13 @@ TOPLEVEL = "tmds_encoder"
 
 def run_leg(dut_source: Path, build_subdir: str) -> tuple[int, int]:
     """Build + run the bench against `dut_source`. Returns (num_tests, num_failed)."""
-    build_dir = HERE / "sim_build" / build_subdir
-    runner = get_runner("icarus")
-    runner.build(
+    return run_icarus(
+        bench_dir=HERE,
+        build_subdir=build_subdir,
         verilog_sources=[dut_source],
         hdl_toplevel=TOPLEVEL,
-        build_dir=build_dir,
-        always=True,
-        build_args=["-g2005"],  # Verilog-2005, no vendor extensions
-        timescale=("1ns", "1ps"),
-    )
-    results_xml = runner.test(
         test_module=TEST_MODULE,
-        hdl_toplevel=TOPLEVEL,
-        build_dir=build_dir,
-        test_dir=HERE,
     )
-    return get_results(results_xml)
 
 
 def main() -> int:
