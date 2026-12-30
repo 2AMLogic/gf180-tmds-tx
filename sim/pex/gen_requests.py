@@ -272,7 +272,6 @@ def _compose_body(
     grid: ResolvedGrid,
     dut_rel: str,
     stem: str,
-    fragment: str,
     option_lines: tuple[str, ...],
     wrapper_lines: tuple[str, ...],
 ) -> str:
@@ -284,10 +283,9 @@ def _compose_body(
     the ``.param`` block declares the two parameters the request's
     ``corners.params`` axis overrides per unit, at their defaults: the
     nominal supply and the grid's first rate. ``dut_rel`` is the include
-    spelling the caller derived once per generation. ``fragment`` is the
-    bench's netlist text as the shared loader validated it, handed down by
-    the caller so every body of a bench is assembled from the same stimulus
-    text. ``option_lines`` is the bench's option block as the caller
+    spelling the caller derived once per generation. Each body inlines the
+    stimulus the shared loader validated and stored in ``tb.netlist_text``.
+    ``option_lines`` is the bench's option block as the caller
     prepared it once per bench -- the shared option builder's rendering of
     the manifest options and transient tolerances with the manifest's own
     ``reltol`` line filtered out (issue #694) -- so the renderer reads no
@@ -338,7 +336,7 @@ def _compose_body(
     lines += wrapper_lines
     lines.append("")
     lines.append(f"* ---- {tb.name} netlist fragment, inlined verbatim --------------")
-    lines.append(fragment.rstrip("\n"))
+    lines.append(tb.netlist_text.rstrip("\n"))
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -447,7 +445,6 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
         if not tb.rates_mbps:
             raise SystemExit(f"{slug}: pex requests require a rate axis")
         measurements = _graded_measurements(tb)
-        fragment = tb.netlist_text
         # The bench's own reltol line is dropped and overridden in the body
         # with PEX_RELTOL: see PEX_RELTOL above for the full convergence
         # matrix behind that.
@@ -469,7 +466,6 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
                 grid,
                 dut_rel,
                 stem,
-                fragment,
                 option_lines,
                 wrapper_lines,
             )
