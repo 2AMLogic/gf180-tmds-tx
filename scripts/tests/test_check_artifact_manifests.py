@@ -141,6 +141,28 @@ class CheckerTests(unittest.TestCase):
         ).problems
         self.assertTrue(any("also committed at elsewhere/copy.log" in p for p in problems), problems)
 
+    def test_empty_size_index_is_built_once(self):
+        self.stage(
+            {
+                "manifests/artifacts/x.manifest.json": self.manifest(entry(), entry()),
+                "candidate.log": PAYLOAD,
+            }
+        )
+        with mock.patch.object(Path, "stat", autospec=True, side_effect=OSError) as stat:
+            result = checker.check(self.root)
+        stat.assert_called_once_with(self.root / "candidate.log")
+        self.assertEqual(result.problems, [])
+
+    def test_invalid_entries_skip_size_index(self):
+        manifest = "manifests/artifacts/x.manifest.json"
+        self.stage({manifest: self.manifest(entry(size=0)), "candidate.log": PAYLOAD})
+        with mock.patch.object(Path, "stat", autospec=True) as stat:
+            result = checker.check(self.root)
+        stat.assert_not_called()
+        self.assertEqual(
+            result.problems, [f"{manifest}: entries[0]: size must be a positive integer"]
+        )
+
     def test_same_size_candidates_are_hashed_once_across_manifests(self):
         with mock.patch.object(checker, "sha256_of", wraps=checker.sha256_of) as hashed:
             problems = self.commit(
