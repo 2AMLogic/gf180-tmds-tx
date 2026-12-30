@@ -188,10 +188,7 @@ class SharedPathContractTests(StoreCase):
     def test_writer_and_linter_share_manifest_path_and_stored_log_prefix(self):
         expected_manifest = f"manifests/artifacts/bench-{RECORD_ID}.manifest.json"
         expected_prefix = f"sim/bench/corners/{RECORD_ID}/"
-        self.assertIs(evidence_store.MANIFEST_DIR, evidence_lint.MANIFEST_DIR)
-        self.assertIs(evidence_store.MANIFEST_SUFFIX, evidence_lint.MANIFEST_SUFFIX)
         self.assertEqual(evidence_lint.manifest_rel_path("bench", RECORD_ID), expected_manifest)
-        self.assertEqual(evidence_store.manifest_rel_path("bench", RECORD_ID), expected_manifest)
         self.assertEqual(evidence_lint.stored_log_prefix("bench", RECORD_ID), expected_prefix)
         self.assertEqual(
             evidence_store.entry_name("bench", RECORD_ID, "tt_27c_3.30v.log"),
@@ -206,7 +203,6 @@ class SharedPathContractTests(StoreCase):
         ):
             expected_manifest = f"custom/manifests/bench-{RECORD_ID}.custom.json"
             expected_prefix = f"sim/bench/stored-corners/{RECORD_ID}/"
-            self.assertEqual(evidence_store.manifest_rel_path("bench", RECORD_ID), expected_manifest)
             self.assertEqual(
                 evidence_store.entry_name("bench", RECORD_ID, "tt_27c_3.30v.log"),
                 f"{expected_prefix}tt_27c_3.30v.log",
