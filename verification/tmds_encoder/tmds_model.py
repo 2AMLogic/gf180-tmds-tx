@@ -128,11 +128,7 @@ def decode(code: int) -> int:
     q9 = (code >> 9) & 1
     q8 = (code >> 8) & 1
     raw = code & 0xFF
-    qm07 = (
-        [(raw >> i) & 1 for i in range(8)]
-        if q9 == 0
-        else [1 - ((raw >> i) & 1) for i in range(8)]
-    )
+    qm07 = [((raw >> i) & 1) ^ q9 for i in range(8)]
 
     use_xnor = q8 == 0
     d = [0] * 8
