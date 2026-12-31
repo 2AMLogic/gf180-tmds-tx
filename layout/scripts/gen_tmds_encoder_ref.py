@@ -105,6 +105,8 @@ import re
 import sys
 from pathlib import Path
 
+from _dut_translator_cli import parse_subckt_card
+
 _PORT_RE = re.compile(r"^\s*(?:input|output|inout)\s+(?:\[(\d+):(\d+)\])?\s*(\w+)\s*;", re.MULTILINE)
 # One instance card, in OpenROAD's `write_verilog` layout (the post-P&R netlist):
 #   ` <celltype> <inst> (.A(n),\n    .Z(m));`  /  ` <celltype> <inst> ();`
@@ -115,7 +117,6 @@ _INSTANCE_RE = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 _CONN_RE = re.compile(r"\.(\w+)\((.*?)\)")
-_SUBCKT_HEADER_RE = re.compile(r"^\.SUBCKT (\S+) (.+)$", re.MULTILINE)
 
 POWER_PINS = ("VDD", "VSS")  # each power pin ties to a module-level net of the same name
 
@@ -146,9 +147,13 @@ def parse_instances(text: str) -> list[tuple[str, str, dict[str, str]]]:
 def parse_subckt_headers(text: str) -> dict[str, list[str]]:
     """{cell_type: [pin, ...]} from klt extract's own `.SUBCKT` lines."""
     headers: dict[str, list[str]] = {}
-    for name, pins in _SUBCKT_HEADER_RE.findall(text):
+    for line in text.splitlines():
+        card = parse_subckt_card(line.strip())
+        if card is None:
+            continue
+        name, pins = card
         if name.startswith("gf180mcu_fd_sc_mcu9t5v0__"):
-            headers[name] = pins.split()
+            headers[name] = pins
     return headers
 
 
