@@ -189,7 +189,7 @@ def slack(log: str, name: str) -> float:
     return found
 
 
-#: Slack of ``(corner, session key, section)``, as one render reads it.
+#: Slack of ``(corner, session key, section)``, as one invocation reads it.
 SlackLookup = Callable[[str, str, str], float]
 
 
@@ -207,11 +207,10 @@ def sessions() -> list[tuple[str, str, float, float]]:
     return out
 
 
-def negative_control_holds(results: dict) -> bool:
+def negative_control_holds(read: SlackLookup) -> bool:
     """DR-0014's prediction: at its own corner, the 720p60 run violates on both
     the full-period and the half-period register paths."""
-    log = results[enc.TIMING_CORNER, "720p60_duty50"]
-    return all(slack(log, s) < 0 for s in ("FULL_SETUP", "XFER_SETUP"))
+    return all(read(enc.TIMING_CORNER, "720p60_duty50", s) < 0 for s in ("FULL_SETUP", "XFER_SETUP"))
 
 
 def _table(read: SlackLookup, key: str, columns: list[tuple[str, str]]) -> str:
@@ -256,11 +255,10 @@ def floor_comparison(read: SlackLookup, mux_ns: float) -> str:
     return "\n".join(rows)
 
 
-def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sha, dirty) -> str:
+def render_record(*, rid, when, pdk, results, read, mux_ns, inst, hashes, versions, sha, dirty) -> str:
     corner = enc.TIMING_CORNER
     nominal = DUTY_KEYS_480P[0.5]
     main_log = results[corner, nominal]
-    read = slack_lookup(results)
     check = encsta.section(main_log, "CHECK_SETUP").strip()
     div_check = encsta.section(results[corner, "480p_div"], "CHECK_SETUP").strip()
 
@@ -510,7 +508,8 @@ def main() -> int:
             (synth.REPORTS_DIR / f"{rid}.sta_{corner}.log").write_text("".join(logs))
             print(f"STA: {corner} done")
 
-        if not negative_control_holds(results):
+        read = slack_lookup(results)
+        if not negative_control_holds(read):
             raise StaError(f"negative control: 720p60 meets register timing at {enc.TIMING_CORNER}")
 
         hashes = {
@@ -525,7 +524,7 @@ def main() -> int:
                 ["openroad", "-version"], capture_output=True, text=True, check=True
             ).stdout.strip()
         record = render_record(
-            rid=rid, when=when, pdk=pdk, results=results, mux_ns=mux_ns, inst=inst,
+            rid=rid, when=when, pdk=pdk, results=results, read=read, mux_ns=mux_ns, inst=inst,
             hashes=hashes, versions=version,
             sha=git["commit"], dirty=git["dirty"],
         )
