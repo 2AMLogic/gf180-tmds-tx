@@ -547,13 +547,13 @@ def main() -> int:
     return 0
 
 
-def _verdict_table(results: list[Result], target: str) -> str:
+def _verdict_table(results: list[Result]) -> str:
     rows = [
         "| Corner | Setup (whole design) | Setup (reg-to-reg) | Hold (whole design) | "
         "Setup TNS | Clock skew | Fmax |",
         "|---|---|---|---|---|---|---|",
     ]
-    for r in (x for x in results if x.target == target):
+    for r in results:
         rows.append(
             f"| `{r.corner}` "
             f"| {'PASS' if r.setup_pass else 'FAIL'} {r.setup_slack:+.4f} ns "
@@ -712,11 +712,11 @@ def render_record(
 
 ## Results -- 720p60 target ({TARGETS[0][1]:g} MHz pixel clock, {period_ns(TARGETS[0][1]):.4f} ns)
 
-{_verdict_table(results, "720p60")}
+{_verdict_table(by_target["720p60"])}
 
 ## Results -- 480p fallback ({TARGETS[1][1]:g} MHz pixel clock, {period_ns(TARGETS[1][1]):.4f} ns)
 
-{_verdict_table(results, "480p")}
+{_verdict_table(by_target["480p"])}
 
 - **Worst setup path (all runs)**: {worst.setup_slack:+.4f} ns at corner
   `{worst.corner}`, {worst.target} target -- startpoint `{worst.setup_startpoint}`,
