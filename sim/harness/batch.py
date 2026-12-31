@@ -709,7 +709,7 @@ def compose_swept_body(
     ]
     lines += _param_lines(tb, nominal)
     lines += _pdk_include_lines(pdk)
-    lines += _options_and_include_lines(tb, options, dut)
+    lines += _options_and_include_lines(options, dut.lines, tb.netlist)
     return "\n".join(lines) + "\n"
 
 

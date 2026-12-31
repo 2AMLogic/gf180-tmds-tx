@@ -80,6 +80,7 @@ from .runner import (
     TEMP_PARAM,
     PointResult,
     _is_raw_meas_expr,
+    _options_and_include_lines,
     _param_lines,
     _prepare_options,
 )
@@ -545,11 +546,9 @@ def compose_body(
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
     lines += _param_lines(tb, nominal)
-    options = _prepare_options(tb)
-    lines += options.lines
-    lines.append(f'.include "{dut_rel}"')
-    lines.append(f'.include "{netlist_rel}"')
-    lines += options.after_includes
+    lines += _options_and_include_lines(
+        _prepare_options(tb), (f'.include "{dut_rel}"',), netlist_rel
+    )
     return "\n".join(lines) + "\n"
 
 
