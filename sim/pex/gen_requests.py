@@ -465,8 +465,15 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
 def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
     """Check the DUT swap point, positional wrapper pins and VDD rail source."""
     expected_vdd = "vvdd_rail vdd 0 dc {vdd_val}"
-    lines = text.splitlines()
-    includes = [line for line in lines if _INCLUDE_RE.match(line)]
+    includes = []
+    has_x = False
+    found = 0
+    for line in text.splitlines():
+        if _INCLUDE_RE.match(line):
+            includes.append(line)
+        card = line.strip().lower()
+        has_x = has_x or card == expected_x
+        found += card == expected_vdd
     if len(includes) != 1:
         raise SystemExit(
             f"{path.name}: {len(includes)} .include/.inc lines (klt pex "
@@ -479,13 +486,11 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
             f"{path.name}: include target {target} does not resolve to "
             f"{DUT_FILE.name}"
         )
-    cards = [line.strip().lower() for line in lines]
-    if expected_x not in cards:
+    if not has_x:
         raise SystemExit(
             f"{path.name}: wrapper X line {expected_x!r} not found "
             "(pin order must match the DUT header positionally)"
         )
-    found = cards.count(expected_vdd)
     if found != 1:
         raise SystemExit(
             f"{path.name}: {found} `vvdd_rail VDD 0 dc {{vdd_val}}` cards, "
