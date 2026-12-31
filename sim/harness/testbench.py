@@ -121,13 +121,12 @@ MANIFEST_NAME = "tb.json"
 #: the directory convention in ``sim/README.md``.
 TESTBENCH_DIRNAME = "testbench"
 
-FORBIDDEN_DIRECTIVES = (".control", ".endc", ".end", ".lib", ".temp", ".include")
-
 #: A DUT fragment is allowed to pull in sub-netlists of its own (an extracted
 #: netlist routinely does), but it must not own the deck: a stray ``.end``
 #: would truncate every generated deck at the DUT, and ``.lib`` / ``.temp``
 #: would pin the corner the harness is sweeping.
 FORBIDDEN_DUT_DIRECTIVES = (".control", ".endc", ".end", ".lib", ".temp")
+FORBIDDEN_DIRECTIVES = (*FORBIDDEN_DUT_DIRECTIVES, ".include")
 
 #: Required keys in a manifest's ``transient`` map -- see the module
 #: docstring. ``tmax_s``/``reltol``/``abstol``/``vntol``/``pattern`` are
