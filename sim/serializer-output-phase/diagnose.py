@@ -145,12 +145,6 @@ def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) ->
     lv = LEVELS[levels]
     even = {k: int(c) for k, c in enumerate(PATTERN) if k % 2 == 0}
     odd = {k: int(c) for k, c in enumerate(PATTERN) if k % 2 == 1}
-    data = {
-        "d0p": _pwl(even, style, lv["vih_d"], lv["vil_d"]),
-        "d0n": _pwl(even, style, lv["vil_d"], lv["vih_d"]),
-        "d1p": _pwl(odd, style, lv["vih_d"], lv["vil_d"]),
-        "d1n": _pwl(odd, style, lv["vil_d"], lv["vih_d"]),
-    }
     n_bits = len(PATTERN)
     tstop = (n_bits + 1) * TBIT_S
     out_data = case_dir / "pad.dat"
@@ -184,15 +178,13 @@ def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) ->
         ),
         "design_include": pdk.design_include,
         "lib_lines": "\n".join(model_lib_lines(pdk, CORNERS[CORNER])),
-        "vih_d": f"{lv['vih_d']:.6f}",
-        "vil_d": f"{lv['vil_d']:.6f}",
         "vih_c": f"{lv['vih_c']:.6f}",
         "vil_c": f"{lv['vil_c']:.6f}",
         "dut": DUT,
-        "d0p": data["d0p"],
-        "d0n": data["d0n"],
-        "d1p": data["d1p"],
-        "d1n": data["d1n"],
+        "d0p": _pwl(even, style, lv["vih_d"], lv["vil_d"]),
+        "d0n": _pwl(even, style, lv["vil_d"], lv["vih_d"]),
+        "d1p": _pwl(odd, style, lv["vih_d"], lv["vil_d"]),
+        "d1n": _pwl(odd, style, lv["vil_d"], lv["vih_d"]),
         "tstep_s": "10e-12",
         "tmax_s": "20e-12",
         "tstop_s": f"{tstop:.6e}",
