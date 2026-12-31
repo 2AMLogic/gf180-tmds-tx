@@ -183,8 +183,8 @@ LAYOUT_GDS_DIR = REPO_ROOT / "layout" / "gds"
 FINAL_DEF = PNR_DIR / "tmds_encoder.def"
 FINAL_GDS = LAYOUT_GDS_DIR / "tmds_encoder.gds"
 
-STD_CELL_LIB = "gf180mcu_fd_sc_mcu9t5v0"
-STD_CELL_CORNER = "tt_025C_3v30"
+STD_CELL_LIB = synth.STD_CELL_LIB
+STD_CELL_CORNER = synth.STD_CELL_CORNER
 # Two-corner timing view for the resizer (issue #115). Which `repair_timing`
 # pass is aimed at which corner, and why, is in this module's docstring,
 # "Two-corner optimization: setup at the slow corner, hold at the nominal
