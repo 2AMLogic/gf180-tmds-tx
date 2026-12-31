@@ -23,10 +23,10 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
-import pnr_tmds_encoder as pnr  # noqa: E402
-import synth_assign_check  # noqa: E402
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import synth_assign_check  # noqa: E402
 
 SYNTH_NETLIST = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / "tmds_encoder.synth.v"
 

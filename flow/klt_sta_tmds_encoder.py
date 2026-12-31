@@ -42,12 +42,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
-import pnr_tmds_encoder as pnr  # noqa: E402
-import sdf_tmds_encoder as sdf  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB, TARGET_PERIOD_NS)
-import sta_tmds_encoder as sta  # noqa: E402  (reuses CORNERS)
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import sdf_tmds_encoder as sdf  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB, TARGET_PERIOD_NS)
+from flow import sta_tmds_encoder as sta  # noqa: E402  (reuses CORNERS)
 
 FLOW_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "klt"

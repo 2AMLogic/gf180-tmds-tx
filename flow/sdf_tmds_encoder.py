@@ -85,11 +85,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record)
-import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, ORFS_GF180_PLATFORM, STD_CELL_LIB/CORNER, run_openroad, openroad_failed, openroad_version)
+from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record)
+from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, ORFS_GF180_PLATFORM, STD_CELL_LIB/CORNER, run_openroad, openroad_failed, openroad_version)
 
 TOP = "tmds_encoder"
 

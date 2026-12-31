@@ -26,11 +26,11 @@ FLOW = REPO_ROOT / "flow"
 DRIVER = FLOW / "pnr_tmds_encoder.py"
 RECORDS = FLOW / "tmds_encoder" / "records"
 
-sys.path.insert(0, str(FLOW))
+sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, RID, WHEN, help_text, prose  # noqa: E402
-import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
 
 #: The headings other files cite, by the words they cite them with. Committed
 #: evidence records are append-only, so a citation that stops resolving cannot

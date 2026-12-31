@@ -31,11 +31,11 @@ DRIVER = REPO_ROOT / "flow" / "sta_tmds_encoder.py"
 #: Not read here; ``test_sta_setup_margin.py`` imports it.
 GUIDE = REPO_ROOT / "flow" / "README.md"
 
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, RID, WHEN, help_text, prose  # noqa: E402
-import sta_tmds_encoder as sta  # noqa: E402
+from flow import sta_tmds_encoder as sta  # noqa: E402
 
 
 #: Every constraint command the generated SDC applies and then sends readers
