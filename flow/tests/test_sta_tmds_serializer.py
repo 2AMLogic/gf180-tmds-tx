@@ -82,6 +82,15 @@ class Parsing(unittest.TestCase):
         with self.assertRaisesRegex(sta.encsta.StaError, "^section 'A' missing from OpenSTA log$"):
             sta.slack("=== B ===\n 1.0 slack (MET)\n", "A")
 
+    def test_a_lookup_parses_once_and_reads_its_own_logs(self) -> None:
+        first = {("c", "k"): "=== A ===\n 1.0 slack (MET)\n=== END ===\n"}
+        second = {("c", "k"): "=== A ===\n 2.0 slack (MET)\n=== END ===\n"}
+        with mock.patch.object(sta, "slack", wraps=sta.slack) as parse:
+            read = sta.slack_lookup(first)
+            self.assertEqual((read("c", "k", "A"), read("c", "k", "A")), (1.0, 1.0))
+            self.assertEqual(sta.slack_lookup(second)("c", "k", "A"), 2.0)
+        self.assertEqual(parse.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
