@@ -769,7 +769,6 @@ class SolverMethodOptionTests(unittest.TestCase):
             parser.parse_args(["x", "--solver-method", "gear"]).solver_method, "gear"
         )
         seen = []
-        load = tb_mod.load
 
         def spy(directory, dut=None, solver_method=None):
             seen.append((dut, solver_method))

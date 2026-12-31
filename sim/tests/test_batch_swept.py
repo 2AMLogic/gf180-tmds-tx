@@ -479,7 +479,7 @@ class SweptLegTests(unittest.TestCase):
         self.assertFalse((self.tmp / "logs" / "swept.no-report.log").exists())
 
     def test_one_log_per_corner_holds_the_transcript_and_that_corners_entry(self):
-        results = self.run_leg(log_dir=self.tmp / "logs")
+        self.run_leg(log_dir=self.tmp / "logs")
         logs = sorted(p.name for p in (self.tmp / "logs").iterdir())
         self.assertEqual(logs, sorted(f"{p.corner_id}.log" for p in self.points))
         log = (self.tmp / "logs" / f"{self.points[0].corner_id}.log").read_text()
