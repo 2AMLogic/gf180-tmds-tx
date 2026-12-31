@@ -248,9 +248,8 @@ def _parse_index(block: str, name: str) -> list[float]:
 
 
 def _worst_arc_at(
-    liberty_text: str,
-    cell_name: str,
-    clock_pin: str,
+    cell_block: str,
+    ff: FlipFlop,
     timing_type: str,
     arcs: tuple[str, ...],
     row: int,
@@ -260,26 +259,25 @@ def _worst_arc_at(
 
     Scans the cell's top-level ``timing() { ... }`` groups the same way
     `mux2_i0_to_z_fall_ns` does and keeps the ones whose `timing_type` is
-    `timing_type` and whose `related_pin` is `clock_pin`. Every such group
+    `timing_type` and whose `related_pin` is `ff.clock_pin`. Every such group
     must carry every one of `arcs`: the worst of a rise/fall pair cannot be
     read from one of the two, so a missing table is a `FeasibilityError`.
     Returns `(delay ns, index_1 value,
     index_2 value)` at the grid point, the worst (largest) of the named
     arcs, so a rise/fall pair is read as the edge that closes later.
     """
-    cell_block = _find_cell_block(liberty_text, cell_name)
     worst: float | None = None
     index_1 = index_2 = float("nan")
     for timing_block in _timing_groups(cell_block):
         if f"timing_type : {timing_type}" not in timing_block:
             continue
-        if f'related_pin : "{clock_pin}"' not in timing_block:
+        if f'related_pin : "{ff.clock_pin}"' not in timing_block:
             continue
         for arc in arcs:
             arc_idx = timing_block.find(arc + "(")
             if arc_idx < 0:
                 raise FeasibilityError(
-                    f"{cell_name}'s {timing_type} timing() arc has no {arc} table"
+                    f"{ff.cell}'s {timing_type} timing() arc has no {arc} table"
                 )
             arc_block = _extract_balanced_block(timing_block, arc_idx)
             value = _parse_values_matrix(arc_block)[row][col]
@@ -289,32 +287,32 @@ def _worst_arc_at(
                 index_2 = _parse_index(arc_block, "index_2")[col]
     if worst is None:
         raise FeasibilityError(
-            f"no {timing_type} timing() arc ({', '.join(arcs)}) against {clock_pin} found "
-            f"in {cell_name}'s liberty block"
+            f"no {timing_type} timing() arc ({', '.join(arcs)}) against {ff.clock_pin} found "
+            f"in {ff.cell}'s liberty block"
         )
     return worst, index_1, index_2
 
 
-def dff_clk_to_q_ns(liberty_text: str, ff: FlipFlop) -> tuple[float, float, float]:
+def dff_clk_to_q_ns(cell_block: str, ff: FlipFlop) -> tuple[float, float, float]:
     """`ff`'s worst clock->Q delay at `_DFF_SLEW_INDEX` / `_DFF_LOAD_INDEX`.
 
     `(delay ns, clock slew ns, output load pF)`: the larger of the active
     edge's `cell_rise` and `cell_fall`.
     """
     return _worst_arc_at(
-        liberty_text, ff.cell, ff.clock_pin, f"{ff.edge}_edge", ("cell_rise", "cell_fall"),
+        cell_block, ff, f"{ff.edge}_edge", ("cell_rise", "cell_fall"),
         _DFF_SLEW_INDEX, _DFF_LOAD_INDEX,
     )
 
 
-def dff_setup_ns(liberty_text: str, ff: FlipFlop) -> tuple[float, float, float]:
+def dff_setup_ns(cell_block: str, ff: FlipFlop) -> tuple[float, float, float]:
     """`ff`'s worst setup time at `_DFF_SLEW_INDEX` on both axes.
 
     `(setup ns, D slew ns, clock slew ns)`: the larger of the active edge's
     `rise_constraint` and `fall_constraint`.
     """
     return _worst_arc_at(
-        liberty_text, ff.cell, ff.clock_pin, f"setup_{ff.edge}",
+        cell_block, ff, f"setup_{ff.edge}",
         ("rise_constraint", "fall_constraint"), _DFF_SLEW_INDEX, _DFF_SLEW_INDEX,
     )
 
@@ -477,9 +475,11 @@ def main() -> int:
     liberty_text = liberty.read_text()
     try:
         mux_delay_ns = mux2_i0_to_z_fall_ns(liberty_text)
-        clk_to_q = dff_clk_to_q_ns(liberty_text, RISING_FF)
-        setup = dff_setup_ns(liberty_text, FALLING_FF)
-        fall_cq_ns, _, _ = dff_clk_to_q_ns(liberty_text, FALLING_FF)
+        rising_block = _find_cell_block(liberty_text, RISING_FF.cell)
+        clk_to_q = dff_clk_to_q_ns(rising_block, RISING_FF)
+        falling_block = _find_cell_block(liberty_text, FALLING_FF.cell)
+        setup = dff_setup_ns(falling_block, FALLING_FF)
+        fall_cq_ns, _, _ = dff_clk_to_q_ns(falling_block, FALLING_FF)
     except FeasibilityError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
