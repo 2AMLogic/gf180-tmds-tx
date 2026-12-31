@@ -153,7 +153,8 @@ class CoverageTests(unittest.TestCase):
         self.corners = _grid_corners(self.request)
 
     def _problems(self) -> list[str]:
-        return cmp_mod.coverage_problems(_report(self.corners), self.request)
+        expected = cmp_mod.expected_points(self.request)
+        return cmp_mod.coverage_problems(_report(self.corners), expected)
 
     def test_complete_grid_has_no_problems(self):
         self.assertEqual(self._problems(), [])
@@ -386,7 +387,8 @@ class CommittedEnvelopeTests(unittest.TestCase):
         cls.corners = cls.report["corners"]
 
     def test_report_covers_the_request_exactly_once_and_passes_the_bench_checks(self):
-        self.assertEqual(cmp_mod.coverage_problems(self.report, self.request), [])
+        expected = cmp_mod.expected_points(self.request)
+        self.assertEqual(cmp_mod.coverage_problems(self.report, expected), [])
         self.assertEqual(len(self.corners), 180)
         self.assertEqual((self.report["status"], self.report["failed"], self.report["errored"]), ("pass", 0, 0))
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
