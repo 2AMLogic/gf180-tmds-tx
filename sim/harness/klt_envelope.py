@@ -394,7 +394,8 @@ def tag_measurements(
 
     @functools.cache
     def bounds_of(name: str) -> dict | None:
-        return limits_of(tb.checks.get(name) or {})
+        check = tb.checks.get(name)
+        return limits_of(check) if check else None
 
     for name in spec_rows:
         if name not in known:
