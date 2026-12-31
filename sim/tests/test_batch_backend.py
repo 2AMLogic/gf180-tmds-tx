@@ -1793,7 +1793,7 @@ class GridPreparationTests(unittest.TestCase):
         composed."""
         tb = per_rate_testbench(self)
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
-        [(fast, fast_group), (slow, slow_group)] = self.groups(tb, points)
+        [(_, fast_group), (_, slow_group)] = self.groups(tb, points)
         for name, sources, version, reads in self.FORMATS:
             with self.subTest(sources=name):
                 pdk = metadata_pdk(self, sources)
@@ -1802,16 +1802,10 @@ class GridPreparationTests(unittest.TestCase):
                     results = batch_mod.run_swept(tb, pdk, points, workdir)
                 self.assertEqual(len(seen), reads)
                 self.assertEqual([r.status for r in results], ["ok"] * len(points))
-                self.assertEqual(
-                    (workdir / "swept-1.body.spice").read_text(),
-                    batch_mod.compose_swept_body(tb, pdk, fast_group, options=runner_mod._prepare_options(tb)),
-                )
-                self.assertEqual(
-                    (workdir / "swept-2.body.spice").read_text(),
-                    batch_mod.compose_swept_body(tb, pdk, slow_group, options=runner_mod._prepare_options(tb)),
-                )
-                for stem in ("swept-1", "swept-2"):
-                    self.assertIn(f"  pdk=gf180mcuD@{version}: the defaults\n", (workdir / f"{stem}.body.spice").read_text())
+                for stem, group in (("swept-1", fast_group), ("swept-2", slow_group)):
+                    body = (workdir / f"{stem}.body.spice").read_text()
+                    self.assertEqual(body, batch_mod.compose_swept_body(tb, pdk, group))
+                    self.assertIn(f"  pdk=gf180mcuD@{version}: the defaults\n", body)
 
     def test_standalone_body_reads_the_current_pdk_version_once(self):
         tb = transient_testbench(self)
