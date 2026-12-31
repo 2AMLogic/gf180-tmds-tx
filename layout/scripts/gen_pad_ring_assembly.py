@@ -85,7 +85,6 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     TAP_M1_HALF_UM,
     TAP_WIDTH_UM,
     VIA_HALF,
-    _array_height,
     _draw_diode_clamp_array,
     _draw_production_pad,
     _draw_ring_strap,
@@ -391,8 +390,7 @@ def build(
     # sits above its pad's VSS-side array; a Metal1 spine ties its anode bus
     # to the pad net, and the Nwell tap's Metal2 runs down onto the DVDD
     # strap's Metal3 through one via2.
-    array_top = _array_height(clamp_rows(n_fingers), bus_width)
-    vdd_oy = PAD_STRUCT_OY_UM + array_top + VDD_CLAMP_GAP_UM
+    vdd_oy = pad0["array_top"] + VDD_CLAMP_GAP_UM  # both slots share it
     strap_cy = (DVDD_BAND[0] + DVDD_BAND[1]) / 2
     for slot_cx in (pad0_cx, pad1_cx):
         ox = slot_cx - struct_width / 2
