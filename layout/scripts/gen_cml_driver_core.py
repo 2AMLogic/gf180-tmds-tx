@@ -146,6 +146,8 @@ def _compose_request(
     mt_w = blocks["mt"]["bbox_um"]["x1"]
     m1_h = blocks["m1"]["bbox_um"]["y1"]
 
+    # Insertion order here is also the compose request's block inventory and
+    # placement order.
     origins = {
         "mt": {"x": 0.0, "y": 0.0},
         "mb": {"x": 0.0, "y": mt_h + GAP_UM},
@@ -202,10 +204,10 @@ def _compose_request(
 
     return {
         "pdk": {"variant": pdk},
-        "blocks": [{"id": bid, "generator_report": f"{bid}.json"} for bid in ("mt", "mb", "m1", "m2")],
+        "blocks": [{"id": bid, "generator_report": f"{bid}.json"} for bid in origins],
         "placement": {
             "strategy": "explicit",
-            "order": ["mt", "mb", "m1", "m2"],
+            "order": list(origins),
             "origins_um": origins,
         },
         "connectivity": connectivity,
