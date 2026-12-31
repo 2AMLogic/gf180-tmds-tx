@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
+import operator
 import platform
 import re
 import socket
@@ -259,29 +260,22 @@ def _evaluate_checks(
     """
     failures: list[dict] = []
     for name, spec in checks.items():
-        low = spec.get("min")
-        high = spec.get("max")
-        if low is not None or high is not None:
-            for result in ok_results:
-                if name not in result.measurements:
-                    continue
-                value = result.measurements[name]
-                if low is not None and value < low:
+        # (kind, limit, strict comparison that violates it), minimum first.
+        bounds = (
+            ("min", spec.get("min"), operator.lt),
+            ("max", spec.get("max"), operator.gt),
+        )
+        for result in ok_results:
+            if name not in result.measurements:
+                continue
+            value = result.measurements[name]
+            for kind, limit, violates in bounds:
+                if limit is not None and violates(value, limit):
                     failures.append(
                         {
                             "measurement": name,
-                            "kind": "min",
-                            "limit": low,
-                            "value": value,
-                            "at": result.point.corner_id,
-                        }
-                    )
-                if high is not None and value > high:
-                    failures.append(
-                        {
-                            "measurement": name,
-                            "kind": "max",
-                            "limit": high,
+                            "kind": kind,
+                            "limit": limit,
                             "value": value,
                             "at": result.point.corner_id,
                         }

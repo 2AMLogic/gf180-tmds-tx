@@ -1319,6 +1319,32 @@ class EvaluateResultsTests(unittest.TestCase):
             ],
         )
 
+    def test_point_failures_keep_grid_order_min_before_max_then_spread(self):
+        # Inverted bounds are the only way one reading can violate both.
+        tb = self._tb()
+        tb.checks = {"vout": {"min": 2, "max": 0, "max_spread_pct": 10.0}}
+        verdict = report_mod.evaluate_results(
+            tb, self._results(1.0, 1.5), expected_points=2
+        )
+        self.assertEqual(
+            [(f["kind"], f["limit"], f["value"], f["at"]) for f in verdict["failures"]],
+            [
+                ("min", 2, 1.0, "tt_-40c_3.30v"),
+                ("max", 0, 1.0, "tt_-40c_3.30v"),
+                ("min", 2, 1.5, "tt_27c_3.30v"),
+                ("max", 0, 1.5, "tt_27c_3.30v"),
+                ("max_spread_pct", 10.0, 40.0, "grid"),
+            ],
+        )
+
+    def test_a_value_equal_to_a_bound_passes(self):
+        tb = self._tb()
+        tb.checks = {"vout": {"min": 0, "max": 2}}
+        verdict = report_mod.evaluate_results(
+            tb, self._results(0.0, 2.0), expected_points=2
+        )
+        self.assertEqual(verdict["failures"], [])
+
     def test_an_incomplete_grid_is_an_error_even_when_a_check_fails(self):
         tb = self._tb()
         results = self._results(None, 1.0, 3.0)
