@@ -235,7 +235,7 @@ def translate_measurements(
     # card probing a rewritten-away node fails HERE instead of dying on an
     # unknown node at run time, and a residual in a rewritten (PARAM or
     # expr) entry means the rewrite table did not cover it.
-    for entry in entries:
+    for entry in entries if patterns else ():
         text = entry["spice"] if "spice" in entry else entry["expr"]
         for pattern, old, _new in patterns:
             if pattern.search(text):
