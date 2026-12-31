@@ -75,10 +75,6 @@ RATE_FALLBACK_MBPS = 270.0  # 480p fallback (10:1 TMDS of 27.000 MHz pixel clock
 NO_SUPPLY = "nosupply"
 
 
-def _bundle(mos: str, bjt: str, diode: str, res: str, moscap: str, mimcap: str) -> tuple[str, ...]:
-    return (mos, res, bjt, diode, moscap, mimcap)
-
-
 @dataclass(frozen=True)
 class Corner:
     """A named process corner: an ordered list of model ``.lib`` sections."""
@@ -88,31 +84,13 @@ class Corner:
     description: str = ""
 
 
-def _all(skew: str, description: str) -> Corner:
-    """Global corner: every device family skewed the same direction."""
-    suffix = {"ff": "ff", "ss": "ss"}[skew]
-    return Corner(
-        name=skew,
-        sections=_bundle(
-            mos=suffix,
-            bjt=f"bjt_{suffix}",
-            diode=f"diode_{suffix}",
-            res=f"res_{suffix}",
-            moscap=f"moscap_{suffix}",
-            mimcap=f"mimcap_{suffix}",
-        ),
-        description=description,
-    )
+def _global_sections(suffix: str) -> tuple[str, ...]:
+    """Every device family at ``suffix``, MOS first and then the passives."""
+    families = ("res", "bjt", "diode", "moscap", "mimcap")
+    return (suffix, *(f"{family}_{suffix}" for family in families))
 
 
-_TYPICAL = _bundle(
-    mos="typical",
-    bjt="bjt_typical",
-    diode="diode_typical",
-    res="res_typical",
-    moscap="moscap_typical",
-    mimcap="mimcap_typical",
-)
+_TYPICAL = _global_sections("typical")
 
 
 def _mos_only(name: str, mos_section: str, description: str) -> Corner:
@@ -129,8 +107,8 @@ def _passive_only(name: str, family_index: int, section: str, description: str) 
 
 CORNERS: dict[str, Corner] = {
     "tt": Corner("tt", _TYPICAL, "all device families typical"),
-    "ff": _all("ff", "all device families fast"),
-    "ss": _all("ss", "all device families slow"),
+    "ff": Corner("ff", _global_sections("ff"), "all device families fast"),
+    "ss": Corner("ss", _global_sections("ss"), "all device families slow"),
     "fs": _mos_only("fs", "fs", "fast NMOS / slow PMOS, passives typical"),
     "sf": _mos_only("sf", "sf", "slow NMOS / fast PMOS, passives typical"),
     # Passive-dominated corners: the CML driver's output impedance (the 50 ohm
