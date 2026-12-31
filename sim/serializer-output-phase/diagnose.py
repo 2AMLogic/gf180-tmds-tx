@@ -97,8 +97,8 @@ LEVELS = {
 }
 
 
-def _launch_s(k: int, style: str) -> float | None:
-    """When the word carrying bit `k` starts to move, or `None` if it never does.
+def _launch_s(k: int, style: str) -> float:
+    """When the word carrying bit `k` (k >= 1) starts to move to it.
 
     Bit `k` is on the wire over [k, k+1) x tbit; even bits ride D0 (clock
     high), odd bits D1 (clock low); the clock rises at even bit boundaries
@@ -106,8 +106,6 @@ def _launch_s(k: int, style: str) -> float | None:
     the multiplexer to pass a settled word.
     """
     tcq = TCQ_BENCH_S if style == "bench-stagger" else TCQ_RTL_S
-    if k == 0:
-        return None
     if style == "same-edge" and k % 2 == 0:
         # D0 launched with the pair, on the rising edge that opens its own
         # high half.
@@ -117,23 +115,28 @@ def _launch_s(k: int, style: str) -> float | None:
     return (k - 1) * TBIT_S + tcq
 
 
-def _pwl(first_bit: int, style: str, vih: float, vil: float) -> str:
-    """One PWL source body for the word carrying every other bit from `first_bit`."""
-    points: list[tuple[float, float]] = []
-    current = None
-    for k in range(first_bit, len(PATTERN), 2):
-        level = vih if PATTERN[k] == "1" else vil
-        if current is None:
-            points.append((0.0, level))
-            current = level
-            continue
-        if level == current:
-            continue
-        t = _launch_s(k, style)
-        assert t is not None
+def _schedule(first_bit: int, style: str) -> list[tuple[float, str]]:
+    """(time, bit) states of the word carrying every other bit from `first_bit`.
+
+    The first bit holds from time zero; each later entry is a launch that
+    changes the word. Both polarities of a word are rendered from one schedule.
+    """
+    states = [(0.0, PATTERN[first_bit])]
+    for k in range(first_bit + 2, len(PATTERN), 2):
+        if PATTERN[k] != states[-1][1]:
+            states.append((_launch_s(k, style), PATTERN[k]))
+    return states
+
+
+def _pwl(schedule: list[tuple[float, str]], vih: float, vil: float) -> str:
+    """One PWL source body: `schedule` with ones at `vih` and zeros at `vil`."""
+    levels = {"1": vih, "0": vil}
+    current = levels[schedule[0][1]]
+    points = [(0.0, current)]
+    for t, bit in schedule[1:]:
         points.append((t, current))
-        points.append((t + TEDGE_D_S, level))
-        current = level
+        current = levels[bit]
+        points.append((t + TEDGE_D_S, current))
     assert len(points) >= 2
     return " ".join(f"{t:.6e} {v:.6f}" for t, v in points)
 
@@ -148,6 +151,8 @@ def run_case(
     n_bits = len(PATTERN)
     tstop = (n_bits + 1) * TBIT_S
     out_data = case_dir / "pad.dat"
+    d0 = _schedule(0, style)
+    d1 = _schedule(1, style)
     timing_notes = {
         "bench-stagger": (
             "D0 moves on the clock's falling edge, D1 on its rising edge -- the "
@@ -181,10 +186,10 @@ def run_case(
         "vih_c": f"{lv['vih_c']:.6f}",
         "vil_c": f"{lv['vil_c']:.6f}",
         "dut": DUT,
-        "d0p": _pwl(0, style, lv["vih_d"], lv["vil_d"]),
-        "d0n": _pwl(0, style, lv["vil_d"], lv["vih_d"]),
-        "d1p": _pwl(1, style, lv["vih_d"], lv["vil_d"]),
-        "d1n": _pwl(1, style, lv["vil_d"], lv["vih_d"]),
+        "d0p": _pwl(d0, lv["vih_d"], lv["vil_d"]),
+        "d0n": _pwl(d0, lv["vil_d"], lv["vih_d"]),
+        "d1p": _pwl(d1, lv["vih_d"], lv["vil_d"]),
+        "d1n": _pwl(d1, lv["vil_d"], lv["vih_d"]),
         "tstep_s": "10e-12",
         "tmax_s": "20e-12",
         "tstop_s": f"{tstop:.6e}",
