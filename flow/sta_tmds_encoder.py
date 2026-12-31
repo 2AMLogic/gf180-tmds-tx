@@ -799,7 +799,7 @@ def render_record(
 - **Links**:
   - Netlist (input, unmodified): `{netlist}`
   - Routed DEF (input, unmodified): `{routed_def}`
-  - Parasitics (input, unmodified): `flow/tmds_encoder/sta/{TOP}.spef`
+  - Parasitics (input, unmodified): `{spef}`
   - Constraints: `flow/tmds_encoder/sta/{TOP}.sdc`
   - Per-run OpenSTA scripts / logs:
     `flow/tmds_encoder/reports/{rid}.sta_<corner>_<target>.tcl` / `.log`
