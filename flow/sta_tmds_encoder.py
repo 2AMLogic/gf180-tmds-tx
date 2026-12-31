@@ -74,6 +74,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
 from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_failed, openroad_version)
+from flow import sdf_tmds_encoder as sdf  # noqa: E402  (reuses SPEF_PATH)
 
 TOP = "tmds_encoder"
 
@@ -81,7 +82,6 @@ OUT_DIR = REPO_ROOT / "flow" / TOP
 STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
 
-SPEF = STA_DIR / f"{TOP}.spef"
 SDC = STA_DIR / f"{TOP}.sdc"
 
 # Upstream evidence records this analysis is run against (cited in the record).
@@ -299,7 +299,7 @@ read_lef {tech_lef}
 read_lef {sc_lef}
 read_liberty {liberty}
 read_def {pnr.FINAL_DEF}
-read_spef {SPEF}
+read_spef {sdf.SPEF_PATH}
 read_sdc {sdc}
 
 puts "=== SETUP_WORST ==="
@@ -442,7 +442,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    for required in (synth.NETLIST_PATH, pnr.FINAL_DEF, SPEF):
+    for required in (synth.NETLIST_PATH, pnr.FINAL_DEF, sdf.SPEF_PATH):
         if not required.is_file():
             print(
                 f"ERROR: required input not found at {required} -- run the upstream "
@@ -598,6 +598,7 @@ def render_record(
 ) -> str:
     netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
     routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
+    spef = Path(os.path.relpath(sdf.SPEF_PATH, REPO_ROOT)).as_posix()
     by_target = {t: [r for r in results if r.target == t] for t, _f in TARGETS}
     worst = min(results, key=lambda r: r.setup_slack)
     worst_hold = min(results, key=lambda r: r.hold_slack)
@@ -658,8 +659,8 @@ def render_record(
     configuration that produced it -- corners, clock constraints, clock-tree
     synthesis, repair passes -- is in that run's saved OpenROAD script,
     `flow/tmds_encoder/reports/{PNR_RECORD_ID}.pnr.tcl`, not restated here.
-  - Parasitics (SPEF): `flow/tmds_encoder/sta/{TOP}.spef`, issue #115's
-    post-CTS extraction record `{SPEF_RECORD_ID}` -- SHA-256 `{synth.sha256(SPEF)}`
+  - Parasitics (SPEF): `{spef}`, issue #115's
+    post-CTS extraction record `{SPEF_RECORD_ID}` -- SHA-256 `{synth.sha256(sdf.SPEF_PATH)}`
   - Netlist/DEF consistency **checked mechanically**, not assumed: all
     {instance_count} netlist instances are present in the routed DEF with matching
     cell *functions*; the DEF's only additional components are the

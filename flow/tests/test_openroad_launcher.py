@@ -228,7 +228,6 @@ class DriverTest(unittest.TestCase):
         root = Path(tmp.name)
         pdk = stub_pdk(root / "pdk")
         self.netlist = touch(root / "upstream" / "relocated.v")
-        spef = touch(root / "upstream" / "tmds_encoder.spef")
         final_def = touch(root / "pnr" / "tmds_encoder.def")
         self.reports = root / "reports"
 
@@ -244,7 +243,7 @@ class DriverTest(unittest.TestCase):
             REPORTS_DIR=self.reports,
             STA_DIR=root / "sdf_sta",
             SDF_PATH=root / "sdf_sta" / "tmds_encoder.sdf",
-            SPEF_PATH=root / "sdf_sta" / "tmds_encoder.spef",
+            SPEF_PATH=touch(root / "upstream" / "relocated.spef"),
             find_pdk=lambda: pdk,
         )
         self.replace(
@@ -252,7 +251,6 @@ class DriverTest(unittest.TestCase):
             REPORTS_DIR=self.reports,
             STA_DIR=root / "sta",
             SDC=root / "sta" / "tmds_encoder.sdc",
-            SPEF=spef,
             find_pdk=lambda: pdk,
             assert_def_matches_netlist=mock.Mock(return_value=(7, 3, 2, [])),
         )
@@ -339,6 +337,7 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(launcher.log_paths, [log_path for _c, _t, _f, log_path in runs])
         for script, _log_path in launcher.calls:
             self.assertIn(f"read_def {pnr.FINAL_DEF}", script.splitlines())
+            self.assertIn(f"read_spef {sdf.SPEF_PATH}", script.splitlines())
         self.assertEqual(
             [line for line in out.splitlines() if line.startswith("  setup ")],
             [
@@ -360,6 +359,13 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"required input not found at {self.netlist}", err)
         sta.assert_def_matches_netlist.assert_not_called()
+        self.assertEqual(launcher.calls, [])
+
+    def test_sta_requires_the_extracted_spef_before_launch(self):
+        sdf.SPEF_PATH.unlink()
+        code, _out, err, launcher = self.drive("sta", lambda script, log_path: (0, ""))
+        self.assertEqual(code, 1)
+        self.assertIn(f"required input not found at {sdf.SPEF_PATH}", err)
         self.assertEqual(launcher.calls, [])
 
     def test_nonzero_exit_stops_each_driver(self):
