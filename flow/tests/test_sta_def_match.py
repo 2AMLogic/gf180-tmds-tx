@@ -77,7 +77,7 @@ def check(netlist_text: str, def_text: str) -> tuple[int, int, int, list[str]]:
 class ExtraComponentClassificationTest(unittest.TestCase):
     def test_tracked_design(self):
         instance_count, physical_only, timing_inserted, resized = (
-            sta.assert_def_matches_netlist(sta.NETLIST, sta.ROUTED_DEF)
+            sta.assert_def_matches_netlist(sta.NETLIST, pnr.FINAL_DEF)
         )
         self.assertEqual(
             (instance_count, physical_only, timing_inserted), (342, 970, 27)

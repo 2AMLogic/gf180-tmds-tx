@@ -228,7 +228,6 @@ class DriverTest(unittest.TestCase):
         root = Path(tmp.name)
         pdk = stub_pdk(root / "pdk")
         netlist = touch(root / "upstream" / "tmds_encoder.synth.v")
-        routed_def = touch(root / "upstream" / "tmds_encoder.def")
         spef = touch(root / "upstream" / "tmds_encoder.spef")
         final_def = touch(root / "pnr" / "tmds_encoder.def")
         self.reports = root / "reports"
@@ -244,7 +243,6 @@ class DriverTest(unittest.TestCase):
             sdf,
             REPORTS_DIR=self.reports,
             STA_DIR=root / "sdf_sta",
-            ROUTED_DEF=routed_def,
             SDF_PATH=root / "sdf_sta" / "tmds_encoder.sdf",
             SPEF_PATH=root / "sdf_sta" / "tmds_encoder.spef",
             find_pdk=lambda: pdk,
@@ -255,10 +253,9 @@ class DriverTest(unittest.TestCase):
             STA_DIR=root / "sta",
             SDC=root / "sta" / "tmds_encoder.sdc",
             NETLIST=netlist,
-            ROUTED_DEF=routed_def,
             SPEF=spef,
             find_pdk=lambda: pdk,
-            assert_def_matches_netlist=lambda netlist, routed_def: (7, 3, 2, []),
+            assert_def_matches_netlist=mock.Mock(return_value=(7, 3, 2, [])),
         )
         self.replace(synth, record_id=lambda when: RID)
 
@@ -310,6 +307,7 @@ class DriverTest(unittest.TestCase):
         log_path = self.reports / f"{RID}.sta.log"
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path])
+        self.assertIn(f"read_def {pnr.FINAL_DEF}", launcher.calls[0][0].splitlines())
         self.assertFalse(log_path.exists())
         self.assertIn(
             f"OK: SDF written to {sdf.SDF_PATH}, SPEF written to {sdf.SPEF_PATH} "
@@ -323,6 +321,7 @@ class DriverTest(unittest.TestCase):
             code, out, err, launcher = self.drive(
                 "sta", lambda script, log_path: (0, archived_sta_log(log_path))
             )
+        sta.assert_def_matches_netlist.assert_called_once_with(sta.NETLIST, pnr.FINAL_DEF)
         self.assertEqual(version.call_count, 0, "--no-record only needs timing results")
         runs = [
             (corner, target, freq_mhz, self.reports / f"{RID}.sta_{corner}_{target}.log")
@@ -330,6 +329,8 @@ class DriverTest(unittest.TestCase):
         ]
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path for _c, _t, _f, log_path in runs])
+        for script, _log_path in launcher.calls:
+            self.assertIn(f"read_def {pnr.FINAL_DEF}", script.splitlines())
         self.assertEqual(
             [line for line in out.splitlines() if line.startswith("  setup ")],
             [

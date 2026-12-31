@@ -36,6 +36,7 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, WHEN, prose, slice_between  # noqa: E402
+import pnr_tmds_encoder as pnr  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
 
 ARCHIVED_STA_ID = "20260817-110611-37e197a"
@@ -81,7 +82,7 @@ def archived_results() -> list[sta.Result]:
 def render() -> str:
     """The record ``main()`` would write for the archived run's logs."""
     instance_count, physical_only, timing_inserted, resized = (
-        sta.assert_def_matches_netlist(sta.NETLIST, sta.ROUTED_DEF)
+        sta.assert_def_matches_netlist(sta.NETLIST, pnr.FINAL_DEF)
     )
     return sta.render_record(
         ARCHIVED_STA_ID,
@@ -141,7 +142,7 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
         self.assertIn("one fixed layout", self.claim)
         self.assertRegex(
             self.claim,
-            rf"all five 3\.3 V liberty corners the {sta.pnr.STD_CELL_LIB} library ships",
+            rf"all five 3\.3 V liberty corners the {pnr.STD_CELL_LIB} library ships",
         )
         self.assertIn("both of spec/tmds-tx.md §2's pixel-clock rates", self.claim)
         self.assertEqual(len(sta.CORNERS), 5)

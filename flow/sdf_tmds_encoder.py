@@ -78,6 +78,7 @@ Cold-start invocation (requires OpenROAD on `PATH`, run via the pinned
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -96,7 +97,6 @@ OUT_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
 
-ROUTED_DEF = OUT_DIR / "pnr" / "tmds_encoder.def"
 PNR_RECORD_ID = "20260817-105608-049c240"  # issue #115's four-stage (DR-0009) P&R record, cited below
 
 SDF_PATH = STA_DIR / "tmds_encoder.sdf"
@@ -179,9 +179,9 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    if not ROUTED_DEF.is_file():
+    if not pnr.FINAL_DEF.is_file():
         print(
-            f"ERROR: routed DEF not found at {ROUTED_DEF} -- run flow/pnr_tmds_encoder.py "
+            f"ERROR: routed DEF not found at {pnr.FINAL_DEF} -- run flow/pnr_tmds_encoder.py "
             "(issue #84) first",
             file=sys.stderr,
         )
@@ -192,7 +192,7 @@ def main() -> int:
     log_path = REPORTS_DIR / f"{rid}.sta.log"
 
     STA_DIR.mkdir(parents=True, exist_ok=True)
-    script = build_tcl(tech_lef, sc_lef, liberty, ROUTED_DEF)
+    script = build_tcl(tech_lef, sc_lef, liberty, pnr.FINAL_DEF)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
     returncode, log_text = pnr.run_openroad(script, log_path)
     if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
@@ -227,13 +227,14 @@ def main() -> int:
 
 
 def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha) -> str:
+    routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
     return f"""\
 # Record {rid}
 
 - **Record ID**: {rid}
 - **Claim**: A back-annotated SDF (real per-cell and per-net delays) and its
   underlying extracted-parasitics SPEF exist for the post-route digital
-  layout issue #115 produced (routed DEF `flow/tmds_encoder/pnr/tmds_encoder.def`,
+  layout issue #115 produced (routed DEF `{routed_def}`,
   record `{PNR_RECORD_ID}`, git commit `{sha}`) -- the four-stage (DR-0009)
   netlist, place-and-routed through the timing-driven-synthesis + CTS +
   timing-repair machinery issue #100 built and issue #115 extended -- built against the gf180mcu
@@ -248,7 +249,7 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
   (STA) job, not this one's.
 - **P&R revision cited**: issue #115's evidence record `{PNR_RECORD_ID}`
   (`flow/tmds_encoder/records/{PNR_RECORD_ID}.md`), routed DEF
-  `flow/tmds_encoder/pnr/tmds_encoder.def`, git commit `{sha}`.
+  `{routed_def}`, git commit `{sha}`.
 - **Tool versions**:
   - OpenROAD/OpenSTA: `{or_version}` (run via the `openroad/orfs:latest`
     Docker image -- see `flow/README.md`'s "Pinned toolchain")
@@ -276,7 +277,7 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
      identical worst-path timing with and without parasitics extracted.
 - **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
 - **Links**:
-  - Routed DEF (input, unmodified): `flow/tmds_encoder/pnr/tmds_encoder.def`
+  - Routed DEF (input, unmodified): `{routed_def}`
   - SDF: `flow/tmds_encoder/sta/tmds_encoder.sdf`
   - SPEF: `flow/tmds_encoder/sta/tmds_encoder.spef`
   - OpenSTA script: `flow/tmds_encoder/reports/{rid}.sta.tcl`
