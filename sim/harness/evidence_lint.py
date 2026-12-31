@@ -643,37 +643,39 @@ def _cited_manifest(fields: dict) -> str | None:
     return found.group(0) if found else None
 
 
-def _manifest_log_names(
+def _read_manifest(
     root: Path, slug: str, record_id: str, cited: str
-) -> tuple[list, list]:
-    """``(log basenames, problems)`` from a cited stored-evidence manifest.
+) -> ParsedManifest:
+    """Read a cited stored-evidence manifest and validate its log entries.
 
     Entry names must be ``sim/<slug>/corners/<record-id>/<corner-id>.log`` --
     the path the logs would have had on disk -- so the corner-id grammar and
     the Operating point cross-check apply to them unchanged.
     """
-    problems: list = []
+    parsed = ParsedManifest(cited=cited)
     expected = manifest_rel_path(slug, record_id)
     if cited != expected:
-        problems.append(Problem(cited, f"record must cite {expected}"))
+        parsed.problems.append(Problem(cited, f"record must cite {expected}"))
     try:
         manifest = json.loads((root / cited).read_text(encoding="utf-8"))
         entries = manifest["entries"]
         names = [entry["name"] for entry in entries]
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return [], problems + [Problem(cited, f"unreadable stored-evidence manifest: {exc}")]
+        parsed.problems.append(Problem(cited, f"unreadable stored-evidence manifest: {exc}"))
+        return parsed
     prefix = stored_log_prefix(slug, record_id)
-    logs: list = []
     for name in names:
         if not isinstance(name, str) or not name.startswith(prefix) or "/" in name[len(prefix):]:
-            problems.append(Problem(cited, f"entry name {name!r} is not {prefix}<corner-id>{LOG_SUFFIX}"))
+            parsed.problems.append(
+                Problem(cited, f"entry name {name!r} is not {prefix}<corner-id>{LOG_SUFFIX}")
+            )
         elif not name.endswith(LOG_SUFFIX):
-            problems.append(Problem(cited, f"entry name {name!r} is not a {LOG_SUFFIX} file"))
+            parsed.problems.append(Problem(cited, f"entry name {name!r} is not a {LOG_SUFFIX} file"))
         else:
-            logs.append(name[len(prefix):])
-    if not logs:
-        problems.append(Problem(cited, f"manifest names no {prefix}<corner-id>{LOG_SUFFIX} entry"))
-    return logs, problems
+            parsed.logs.append(name[len(prefix):])
+    if not parsed.logs:
+        parsed.problems.append(Problem(cited, f"manifest names no {prefix}<corner-id>{LOG_SUFFIX} entry"))
+    return parsed
 
 
 def _parsed_manifest(
@@ -689,8 +691,7 @@ def _parsed_manifest(
     cited = _cited_manifest(fields)
     if cited is None:
         return None
-    logs, problems = _manifest_log_names(root, slug, record_id, cited)
-    return ParsedManifest(cited=cited, logs=logs, problems=problems)
+    return _read_manifest(root, slug, record_id, cited)
 
 
 def check_record(
