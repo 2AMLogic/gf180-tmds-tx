@@ -610,7 +610,7 @@ def main() -> int:
     try:
         tech_lef, sc_lef = lef_paths(pdk)
         nominal_liberty = synth.liberty_path(pdk)
-        setup_liberty = synth.timing_liberty_path(pdk)
+        setup_liberty = synth.liberty_path(pdk, SETUP_CORNER)
         cell_gds = pdk.path / "libs.ref" / STD_CELL_LIB / "gds" / f"{STD_CELL_LIB}.gds"
         if not args.skip_gds and not cell_gds.is_file():
             raise PnrError(f"expected gf180mcu PDK file not found: {cell_gds}")
