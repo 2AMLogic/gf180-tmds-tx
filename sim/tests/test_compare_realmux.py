@@ -318,14 +318,11 @@ class CliTests(unittest.TestCase):
             combinations=((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
         )
 
-    def _write_realmux(self) -> None:
+    def _collect(self, report: dict) -> None:
+        (self.duty / f"{self.RECORD_ID}.json").write_text(json.dumps(report))
+        (self.duty / f"{self.RECORD_ID}.request.json").write_text(json.dumps(self.request))
         control = [_corner("tt", 27.0, 3.3, 0.0, 1e-5)]
         (self.realmux / f"{cmp_mod.DEFAULT_REALMUX_ID}.json").write_text(json.dumps(_report(control)))
-
-    def _collect(self, corners: list[dict]) -> None:
-        (self.duty / f"{self.RECORD_ID}.json").write_text(json.dumps(_report(corners)))
-        (self.duty / f"{self.RECORD_ID}.request.json").write_text(json.dumps(self.request))
-        self._write_realmux()
 
     def _main(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -341,7 +338,7 @@ class CliTests(unittest.TestCase):
     def test_complete_envelope_exits_zero_and_names_its_binding_corner(self):
         corners = _grid_corners(self.request)
         corners[1]["measurements"][-1]["value"] = 0.1
-        self._collect(corners)
+        self._collect(_report(corners))
         code, out, err = self._main(self.RECORD_ID)
         self.assertEqual((code, err), (0, ""))
         self.assertIn(f"duty-eye {self.RECORD_ID}: status pass, 2 corners", out)
@@ -352,17 +349,14 @@ class CliTests(unittest.TestCase):
     def test_incomplete_envelope_prints_its_problems_and_exits_one(self):
         corners = _grid_corners(self.request)
         dropped = corners.pop()
-        self._collect(corners)
+        self._collect(_report(corners))
         code, out, _ = self._main(self.RECORD_ID)
         self.assertEqual(code, 1)
         self.assertIn(f"PROBLEM: missing point {cmp_mod.point_of(dropped)}", out)
         self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
 
     def test_error_envelope_reports_every_missing_point_without_a_table(self):
-        envelope = {"status": "error", "error": {"code": "batch_no_capacity"}}
-        (self.duty / f"{self.RECORD_ID}.json").write_text(json.dumps(envelope))
-        (self.duty / f"{self.RECORD_ID}.request.json").write_text(json.dumps(self.request))
-        self._write_realmux()
+        self._collect({"status": "error", "error": {"code": "batch_no_capacity"}})
         code, out, err = self._main(self.RECORD_ID)
         self.assertEqual((code, err), (1, ""))
         self.assertIn(
@@ -375,10 +369,19 @@ class CliTests(unittest.TestCase):
         self.assertIn("FAIL: 2 problem(s); the comparison is not valid", out)
         self.assertNotIn("50 % controls", out)
 
+    def test_error_envelope_with_an_empty_grid_exits_one_without_either_table(self):
+        self.request["corners"]["params"]["duty_pct"] = []
+        self._collect({"status": "error", "error": {"code": "invalid_request"}})
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("PROBLEM: request and report contain no points to compare", out)
+        self.assertNotIn("50 % controls", out)
+        self.assertNotIn("Per duty slice", out)
+
     def test_corner_without_a_measurement_is_a_problem_not_a_crash(self):
         corners = _grid_corners(self.request)
         del corners[0]["measurements"][0]
-        self._collect(corners)
+        self._collect(_report(corners))
         code, out, err = self._main(self.RECORD_ID)
         self.assertEqual((code, err), (1, ""))
         self.assertIn(

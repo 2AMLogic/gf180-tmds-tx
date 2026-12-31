@@ -122,8 +122,10 @@ def _is_number(value: object) -> bool:
 def check_coverage(report: dict, expected: set[Point]) -> tuple[list[MeasuredCorner], list[str]]:
     """Return the points and values in report order, along with any grid,
     status or measurement problems that prevent their comparison."""
-    names = [m["name"] for m in report.get("measurements") or []]
     corners = report.get("corners") or []
+    if not expected and not corners:
+        return [], ["request and report contain no points to compare"]
+    names = [m["name"] for m in report.get("measurements") or []]
     points = [point_of(c) for c in corners]
     counts = Counter(points)
     problems = [
