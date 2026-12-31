@@ -107,7 +107,7 @@ CLOCK_PERIOD_NS = 50  # see this module's docstring, "Test clock period"
 _GUARD_PREFIX = synth.CELL_PREFIX.upper()
 _CELL_NAME_PATTERN = re.escape(synth.CELL_PREFIX) + r"[a-z0-9_]+"
 _GUARD_BLOCK_RE = re.compile(
-    rf"^`ifndef ({re.escape(_GUARD_PREFIX)}\w+_V)\n(.*?)\n`endif // \1\n",
+    rf"^`ifndef ({re.escape(_GUARD_PREFIX)}\w+_V)\n.*?\n`endif // \1\n",
     re.MULTILINE | re.DOTALL,
 )
 _MODULE_REF_RE = re.compile(rf"\b({_CELL_NAME_PATTERN})\s+\S+\s*\(")
