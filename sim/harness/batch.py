@@ -1119,6 +1119,22 @@ def _command_line(proc: subprocess.CompletedProcess) -> str:
     return " ".join(str(arg) for arg in args) if isinstance(args, (list, tuple)) else str(args or "")
 
 
+def _attempt_transcript(
+    attempts: list[tuple[str, subprocess.CompletedProcess]], *, include_stdout: bool = False
+) -> str:
+    """Every submit of one request as log text: the separator saying why it
+    was submitted again, the command line, the exit status and stderr, with
+    stdout ahead of stderr when ``include_stdout``."""
+    text = ""
+    for separator, proc in attempts:
+        stdout = f"--- stdout ---\n{proc.stdout}\n" if include_stdout else ""
+        text += (
+            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
+            f"{stdout}--- stderr ---\n{proc.stderr}\n"
+        )
+    return text
+
+
 def _write_swept_logs(
     results: list[PointResult],
     attempts: list[tuple[str, subprocess.CompletedProcess]],
@@ -1143,12 +1159,7 @@ def _write_swept_logs(
         for key in ("job_ids", "job_id", "unrun_units", "unlaunched_shards", "resumable", "shard_map")
         if key in remote
     }
-    head = ""
-    for separator, proc in attempts:
-        head += (
-            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
-            f"--- stderr ---\n{proc.stderr}\n"
-        )
+    head = _attempt_transcript(attempts)
     foot = f"--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
     log_dir.mkdir(parents=True, exist_ok=True)
     for result, entry in zip(results, report.get("corners") or [], strict=True):
@@ -1163,12 +1174,7 @@ def _write_no_report_log(
     such a leg, so no corner log is written, and this is where what klt
     said stays. A stage directory of a recorded leg never holds it -- the
     evidence store takes ``*.log`` by corner id."""
-    text = ""
-    for separator, proc in attempts:
-        text += (
-            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
-            f"--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
-        )
+    text = _attempt_transcript(attempts, include_stdout=True)
     log_dir.mkdir(parents=True, exist_ok=True)
     (log_dir / f"{stem}.no-report.log").write_text(text)
 

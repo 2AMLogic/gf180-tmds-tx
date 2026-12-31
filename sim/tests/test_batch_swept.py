@@ -1194,6 +1194,19 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
                 self.assertEqual({p.name: p.read_text() for p in log_dir.iterdir()}, expected)
                 self.assertEqual(len(expected), min(len(corners), 2))
 
+    def test_the_no_report_log_keeps_both_streams_of_every_attempt(self):
+        attempts = [
+            ("", subprocess.CompletedProcess(["klt", "sim"], 4, "out one\n", "first\n")),
+            ("=== resume ===\n", subprocess.CompletedProcess(["klt", "sim", "--resume"], 1, "", "")),
+        ]
+        log_dir = make_temp_dir(self) / "logs"
+        batch_mod._write_no_report_log(attempts, log_dir, "swept")
+        self.assertEqual(
+            (log_dir / "swept.no-report.log").read_text(),
+            "$ klt sim\nexit=4\n--- stdout ---\nout one\n\n--- stderr ---\nfirst\n\n"
+            "=== resume ===\n$ klt sim --resume\nexit=1\n--- stdout ---\n\n--- stderr ---\n\n",
+        )
+
     def test_a_report_that_names_the_grid_back_otherwise_records_nothing(self):
         """One corner returned under another's identity: the report names one
         point twice and another not at all, so the grid is not accounted for
