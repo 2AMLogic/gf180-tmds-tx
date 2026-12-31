@@ -87,7 +87,7 @@
         "role": "testbench",
         "path": "verification/tmds_serializer/test_tmds_serializer.py",
         "passed": true,
-        "content_hash": "sha256:52ab81932fdaa5f68d03b04051929ec5d6aae0a2d623182e1692726cae36b5e8"
+        "content_hash": "sha256:5f3cfa12973ff26f4cd002052c3430f844c2e2293152ea200fa9b71c3f7722ae"
       },
       {
         "check": "present",
