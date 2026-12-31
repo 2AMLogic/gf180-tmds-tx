@@ -104,7 +104,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .corners import PvtPoint
+from .corners import Corner, PvtPoint
 from .pdk import Pdk, write_local_ngspice_init
 from .testbench import Testbench, validate_solver_method
 
@@ -246,6 +246,11 @@ def _param_lines(
 def _pdk_include_lines(pdk: Pdk) -> list[str]:
     """The PDK design include (model definitions both backends need)."""
     return [f'.include "{pdk.design_include}"']
+
+
+def model_lib_lines(pdk: Pdk, corner: Corner) -> list[str]:
+    """Render local ngspice model cards in the corner's section order."""
+    return [f'.lib "{pdk.model_lib}" {section}' for section in corner.sections]
 
 
 #: A manifest ``options`` entry of this spelling (whitespace- and
@@ -574,8 +579,7 @@ def compose_deck(
         "* ---- gf180mcu models ------------------------------------------------",
     ]
     lines += _pdk_include_lines(pdk)
-    for section in point.corner.sections:
-        lines.append(f'.lib "{pdk.model_lib}" {section}')
+    lines += model_lib_lines(pdk, point.corner)
 
     lines += [
         "",
