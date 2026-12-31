@@ -1404,6 +1404,34 @@ class EvaluateResultsTests(unittest.TestCase):
         )
         self.assertEqual(verdict["failures"], [])
 
+    def test_spread_only_checks_do_not_traverse_the_samples(self):
+        class Unreadable(list):
+            def __iter__(self):
+                raise AssertionError("samples traversed without a point limit")
+
+        for spec in ({}, {"min": None, "max": None}):
+            with self.subTest(spec=spec):
+                failures = report_mod._evaluate_checks(
+                    {"vout": {**spec, "max_spread_pct": 10.0}},
+                    {"vout": Unreadable()},
+                    {"vout": {"spread_pct": 40.0}},
+                )
+                self.assertEqual([f["kind"] for f in failures], ["max_spread_pct"])
+
+    def test_undefined_spread_fails_a_configured_spread_check(self):
+        tb = self._tb()
+        tb.checks = {"vout": {"min": 0, "max_spread_pct": 10.0, "min_spread_pct": 1.0}}
+        for values in ((), (-1.0, 1.0)):  # no readings; zero mean
+            with self.subTest(values=values):
+                verdict = report_mod.evaluate_results(
+                    tb, self._results(*values), expected_points=len(values)
+                )
+                self.assertEqual(
+                    [(f["kind"], f["value"]) for f in verdict["failures"]],
+                    [("min", v) for v in values if v < 0]
+                    + [("max_spread_pct", None), ("min_spread_pct", None)],
+                )
+
     def test_an_incomplete_grid_is_an_error_even_when_a_check_fails(self):
         tb = self._tb()
         results = self._results(None, 1.0, 3.0)
