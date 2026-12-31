@@ -324,7 +324,8 @@ async def _reduction_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int
         assert offset >= 0, (
             f"{label}: the encoder's own character stream never appears on ser.\n"
             f"  expected (first 30 bits): {expected[:30]}\n"
-            f"  observed (first 60 bits): {observed[:60]}"
+            f"  observed (first {model.ALIGNMENT_PROBE_BITS} bits): "
+            f"{observed[:model.ALIGNMENT_PROBE_BITS]}"
         )
 
         end = offset + len(expected)
@@ -516,7 +517,8 @@ async def _mux_phase_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int
         assert offset >= 0, (
             f"{label}: the encoder's character stream never appears on the wire bit.\n"
             f"  expected (first 30 bits): {expected[:30]}\n"
-            f"  observed (first 60 half-periods): {observed[:60]}"
+            f"  observed (first {model.ALIGNMENT_PROBE_BITS} half-periods): "
+            f"{observed[:model.ALIGNMENT_PROBE_BITS]}"
         )
         end = offset + len(expected)
         assert end <= len(observed), (

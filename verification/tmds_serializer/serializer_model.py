@@ -18,6 +18,8 @@ Everything the bench asserts is derived from those three sentences.
 
 from __future__ import annotations
 
+ALIGNMENT_PROBE_BITS = 60
+
 
 def char_to_bits(word: int) -> list[int]:
     """One 10-bit TMDS character as its on-the-wire bit order (LSB first)."""
@@ -49,18 +51,18 @@ def ser_words_to_bitstream(pairs: list[tuple[int, int]]) -> list[int]:
     return stream
 
 
-def find_alignment(observed: list[int], expected: list[int], probe_len: int = 60) -> int:
+def find_alignment(observed: list[int], expected: list[int]) -> int:
     """Index in `observed` where `expected` starts, or -1.
 
     The divider phase after reset affects the elapsed time from the pixel
     edge to the first bit. Match the prefix of `expected` in `observed`
     so the stream check can compare bit order in either phase.
     """
-    if len(expected) < probe_len:
+    probe = expected[:ALIGNMENT_PROBE_BITS]
+    probe_len = len(probe)
+    if probe_len < ALIGNMENT_PROBE_BITS:
         raise ValueError("expected stream shorter than the alignment probe")
-    probe = expected[:probe_len]
-    limit = len(observed) - probe_len
-    for offset in range(max(limit, 0) + 1):
+    for offset in range(len(observed) - probe_len + 1):
         if observed[offset : offset + probe_len] == probe:
             return offset
     return -1
