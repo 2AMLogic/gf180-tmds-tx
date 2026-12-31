@@ -59,6 +59,13 @@ from types import MappingProxyType
 
 from .corners import CORNERS, Corner, PvtPoint
 from .pdk import GF180_NGSPICE_INIT, Pdk
+from .request_inputs import (
+    BatchError,
+    _parse_analysis,
+    _refuse_swept_params,
+    tag_measurements,
+    translate_measurements,
+)
 from .runner import (
     DEFAULT_TIMEOUT_S,
     RATE_PARAM,
@@ -121,10 +128,6 @@ SWEPT_STEM = "swept"
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-class BatchError(RuntimeError):
-    """The grid cannot be expressed or assembled as a batch run."""
-
-
 class CapacityRefused(BatchError):
     """The leg stopped on a fleet capacity refusal: a request was still
     refused after its resubmits, so the grid holds points that never ran
@@ -136,23 +139,6 @@ class LegIncomplete(BatchError):
     klt's own capacity retry passes and the leg's one resume did not
     bring every unit back, so the grid holds points that never ran and
     nothing may be recorded from it."""
-
-
-def _parse_analysis(tb: Testbench, analyses: tuple[str, ...]) -> tuple[str, str]:
-    """Split one analysis list into the ``(kind, args)`` of a ``klt sim``
-    request, refusing every length but exactly one line.
-
-    The one parser for both the swept request builder and the grid
-    preflight (issue #504), so the ``--dry-run`` preview and the submission
-    read the ``analyses`` / ``analyses_by_rate`` lines through the same rule.
-    """
-    if len(analyses) != 1:
-        raise BatchError(
-            f"{tb.name}: the batch backend supports exactly one analysis per "
-            f"request (klt sim contract); this testbench declares {len(analyses)}"
-        )
-    parts = analyses[0].split(None, 1)
-    return parts[0].lower(), parts[1] if len(parts) > 1 else ""
 
 
 @dataclass(frozen=True)
@@ -173,12 +159,12 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
 
     The bench's measurements in the three forms ``klt sim`` can evaluate,
     from the translator the whole-grid envelopes and the PEX generator share
-    (:func:`klt_envelope.translate_measurements`): raw ``.meas`` cards, then
+    (:func:`request_inputs.translate_measurements`): raw ``.meas`` cards, then
     ``.meas ... PARAM='...'`` cards over raw-card results -- the
     UI-normalised ``trise_ui_*``/``tfall_ui_*``/``dj_ui_*`` formulas, which
     a control-block ``expr`` cannot read a ``.meas`` result to evaluate --
     then dependency-ordered ``expr`` entries. Each entry then takes the
-    ``limits`` of its ``checks`` entry (:func:`klt_envelope.tag_measurements`,
+    ``limits`` of its ``checks`` entry (:func:`request_inputs.tag_measurements`,
     no ``spec_row`` tags: those grade an envelope), so ``klt sim`` reports a
     completed limit failure as a ``fail`` corner that :func:`swept_results`
     keeps as a graded point. The grid-level spread checks are not per-corner
@@ -189,12 +175,8 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
     (unknown, cyclic or unreadable dependencies) fail request generation as
     the ``BatchError`` its ``EnvelopeError`` is. ``kind`` is the one the
     caller selected for this request, so the cards and the request's
-    ``analysis`` agree; the translator itself is imported here rather than
-    at module level because it imports ``BatchError`` and
-    ``build_mc_request`` from this module.
+    ``analysis`` agree.
     """
-    from .klt_envelope import tag_measurements, translate_measurements
-
     for name, expr in tb.measure.items():
         if not _NAME_RE.match(name):
             raise BatchError(f"measurement name {name!r} is not a valid klt sim name")
@@ -741,8 +723,6 @@ def build_swept_request(
     resumes lost shards -- and ``max_concurrent_jobs`` bounds how many of
     those jobs are in flight at once when given.
     """
-    from .klt_envelope import _refuse_swept_params
-
     _refuse_swept_params(tb, BatchError)
     if axes is None:
         axes = swept_axes(points)

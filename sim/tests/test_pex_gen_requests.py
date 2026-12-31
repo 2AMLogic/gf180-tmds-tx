@@ -350,7 +350,7 @@ class DependencyRejectionTests(unittest.TestCase):
 
 class AnalysisSelectionTests(unittest.TestCase):
     """Issue #530: a request's analysis is the one line its rate selects,
-    split by the batch backend's parser (``harness.batch._parse_analysis``).
+    split by the batch backend's parser (``harness.request_inputs._parse_analysis``).
 
     The generator used to keep ``analyses_for_rate(rate)[0]`` and drop the
     rest, so a bench edit that the batch backend rejects by name reached the
@@ -1289,7 +1289,7 @@ class SweptRequestTests(unittest.TestCase):
 class GradedLimitsTests(unittest.TestCase):
     """Issue #847: a request's measurements carry the ``limits`` of their
     source bench's ``checks`` entries -- the same per-point ``min``/``max``
-    ``harness.klt_envelope.tag_measurements`` puts on the item 5 envelopes
+    ``harness.request_inputs.tag_measurements`` puts on the item 5 envelopes
     and the per-point batch path -- so ``klt sim``, and so each ``klt pex``
     leg, grades a completed measurement outside its window as a failed limit
     instead of reporting it as a pass.

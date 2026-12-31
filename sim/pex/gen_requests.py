@@ -90,7 +90,7 @@ request sweeps.
 
 The analysis a request sends is the one line its rates select
 (``Testbench.analyses_for_rate``), split by the batch backend's parser
-(``harness.batch._parse_analysis``) exactly as the harness's own ``klt sim``
+(``harness.request_inputs._parse_analysis``) exactly as the harness's own ``klt sim``
 requests are: a bench that selects any other number of lines is refused by
 name before any file is written (issue #530), where this generator used to
 keep the first line and drop the rest.
@@ -228,11 +228,11 @@ def _wrapper_block() -> list[str]:
 def _graded_measurements(tb) -> list[dict]:
     """The bench's measurements for a request: the shared translator's
     ``klt sim`` measurement entries
-    (``harness.klt_envelope.translate_measurements``: raw ``.meas`` cards,
+    (``harness.request_inputs.translate_measurements``: raw ``.meas`` cards,
     then ``PARAM`` cards over raw-card results, then dependency-ordered
     ``expr`` entries) with this generator's wrapper node rewrites
     (``NODE_REWRITES``), each entry then carrying the ``limits`` of its
-    ``checks`` entry (issue #847): ``harness.klt_envelope.tag_measurements``,
+    ``checks`` entry (issue #847): ``harness.request_inputs.tag_measurements``,
     the same per-corner ``min``/``max`` the item 5 envelopes and the batch
     record leg attach, so ``klt sim`` grades a completed
     measurement outside its window as a failed limit on every unit of each

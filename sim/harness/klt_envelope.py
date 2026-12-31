@@ -48,17 +48,13 @@ prove a cited envelope still matches its bench.
 
 from __future__ import annotations
 
-import functools
 import itertools
 import math
 import os
-import re
 from collections import Counter
 from pathlib import Path
 
 from .batch import (
-    BatchError,
-    _parse_analysis,
     apply_schematic_signoff_settings,
     build_mc_request,
     corner_coverage,
@@ -75,12 +71,22 @@ from .pdk import (
     PINNED_PDK,
 )
 from .report import evaluate_results
+from .request_inputs import (
+    BatchError,
+    EnvelopeError,
+    _parse_analysis,
+    _refuse_swept_params,
+    analysis_of,
+    limits_of,  # noqa: F401 -- re-exported for sim/run_envelope.py and tests
+    measurement_refs,  # noqa: F401 -- re-exported for tests
+    tag_measurements,
+    translate_measurements,
+)
 from .runner import (
     RATE_PARAM,
     SUPPLY_PARAM,
     TEMP_PARAM,
     PointResult,
-    _is_raw_meas_expr,
     _options_and_include_lines,
     _param_lines,
     _prepare_options,
@@ -108,17 +114,6 @@ MODELS_PARAM_FILE = GF180_NGSPICE_DESIGN_INCLUDE
 TIMEOUT_S = 60
 
 
-def _refuse_swept_params(tb, error: type[Exception]) -> None:
-    """Raise ``error`` if ``tb``'s manifest ``params`` defines a swept
-    parameter; the first of supply, rate, temperature is the one named. All
-    three are reserved whether or not the grid has a rate axis."""
-    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
-        if name in tb.params:
-            raise error(
-                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
-            )
-
-
 #: Documented envelope window exceptions, as (declared analysis, collected
 #: analysis) pairs. Issue #405 was closed by #412, which gave the mask bench
 #: a 205 ns window at 742.5 Mbps and retained 560 ns at 270 Mbps. The cited
@@ -133,47 +128,6 @@ TRANSIENT_WINDOWS = {
         742.5: ("tran 20e-12 205e-9 0 40e-12", "tran 20e-12 300e-9 0 40e-12"),
     },
 }
-
-#: One ``probe`` or ``name`` match. The ``probe`` branch is a SPICE probe
-#: call -- ``v(node)``, ``i(src)``, ``vdb(a,b)`` ... -- whose arguments are
-#: circuit node / source names, never measurement references: a node that
-#: happens to be called ``m_sense`` is not the ``sense`` measurement. It is
-#: matched first so its arguments are consumed untouched.
-_REF_OR_PROBE_RE = re.compile(
-    r"(?P<probe>(?<![\w.])(?:v|i)(?:m|p|r|i|db|ph)?\s*\([^()]*\))"
-    r"|(?-i:\bm_(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b)",
-    re.IGNORECASE,
-)
-
-
-class EnvelopeError(BatchError):
-    """The bench cannot be expressed as a whole-grid ``klt sim`` request."""
-
-
-def analysis_of(tb, rate: float | None = None) -> tuple[str, str]:
-    """``(kind, args)`` of the bench's single analysis line for the rate.
-
-    The selected list is validated and split by the batch backend's one
-    parser (:func:`batch._parse_analysis`), exactly as the batch record
-    leg's requests and the PEX generator's are (issue #805), so the accepted
-    analysis syntax is kept in one place. The selection stays the
-    envelope's own: the rate's line when a rate is given, else the default
-    list -- falling back to a bare ``tran`` for a measurement-only fixture
-    object or an empty list, which the batch parser would refuse. Any other
-    length is refused as the :class:`EnvelopeError` callers catch.
-    """
-    analyses = (
-        tb.analyses_for_rate(rate) if rate is not None
-        else getattr(tb, "analyses", ()) or ("tran",)
-    )
-    try:
-        return _parse_analysis(tb, analyses)
-    except BatchError as exc:
-        raise EnvelopeError(
-            f"{tb.name}: an envelope request carries exactly one analysis; this "
-            f"testbench declares {len(analyses)}"
-        ) from exc
-
 
 def _resolve_analysis(tb: Testbench, rate: float | None) -> tuple[tuple[str, str], bool]:
     """Return the effective analysis and whether it differs from the declaration."""
@@ -196,220 +150,6 @@ def analysis_for(tb: Testbench, rate: float | None) -> tuple[str, str]:
     """Resolve the bench analysis, validating any documented exception."""
     analysis, _ = _resolve_analysis(tb, rate)
     return analysis
-
-
-def measurement_refs(expr: str) -> set[str]:
-    """Harness measurement names an expression references via ``m_<name>``."""
-    return {m["name"] for m in _REF_OR_PROBE_RE.finditer(expr) if m["name"]}
-
-
-def translate_measurements(
-    tb,
-    *,
-    node_rewrites: tuple[tuple[str, str], ...] = (),
-    kind: str | None = None,
-) -> list[dict]:
-    """The bench's ``measure`` map as an ordered ``klt sim`` measurements list.
-
-    Three forms, in emission order (order is load-bearing):
-
-    1. Raw ``TRIG ... TARG ...`` entries become verbatim top-level
-       ``.meas <kind> <name> <expr>`` cards (``spice`` form).
-    2. An expression whose ``m_`` references are ALL raw-card results (the
-       row-4 ``dj_ui_*`` and row-5 ``trise_ui_*`` formulas over
-       ``spa_*``/``spb_*``/``trise_*``/``ui_ref``) cannot be a control-block
-       ``expr`` -- a later expression cannot read a ``.meas`` card's result
-       under either spelling -- so it is emitted as a FOLLOWING
-       ``.meas <kind> <name> PARAM='<formula>'`` card, which does read
-       earlier card results by bare name. Both behaviours are the
-       fixture-verified patterns recorded on klayout-tools#371.
-    3. Everything else (vector expressions, and expressions over OTHER
-       expression results -- the row-6 ``height_*`` -> ``eyeh_max_*``/
-       ``eyemask_margin_*`` chain) becomes an ``expr`` entry; ``klt sim``
-       evaluates ``expr`` entries in declared order inside one control
-       block, so a dependency-respecting order (topological, stable) lets
-       each formula reference its inputs by name.
-
-    Malformed shapes fail at generation time instead of emitting an entry
-    that evaluates against an unknown vector at run time: an unknown ``m_``
-    reference, a dependency cycle, an expression left in ``expr`` form
-    whose dependencies reach a ``.meas`` card result -- raw or PARAM form
-    (readable in neither form) -- and an un-rewritten node reference,
-    asserted over every emitted form.
-
-    Measurement names and dependency structure are preserved from the bench
-    manifest; nothing is renamed except the ``m_`` prefix removal. Shared
-    with ``sim/pex/gen_requests.py``, which passes its wrapper node
-    rewrites.
-
-    ``kind`` is the analysis kind every ``.meas`` card is emitted for.
-    Omitted, it is the bench's own analysis (:func:`analysis_of`), as the
-    envelope and PEX callers want. The batch record leg
-    (``batch._measurements``) has already selected the kind its request
-    runs -- a per-rate override may differ from the default -- and passes
-    that, so the cards and the request's ``analysis`` cannot disagree.
-    """
-    if kind is None:
-        kind, _args = analysis_of(tb)
-
-    # The caller's node rewrites, compiled once per translation: the one
-    # ordered set both substitution (rewrite) and the residual
-    # assertion at the end read. Each pattern matches ``old`` as a complete
-    # SPICE node name -- case-insensitive (SPICE node names are), and not
-    # embedded in a longer hierarchical name -- so ``xvhi.tail`` matches
-    # ``XVHI.TAIL`` but not ``xxvhi.tail`` (a separate instance's probe) or
-    # ``xvhi.tail2``.
-    patterns = tuple(
-        (re.compile(rf"(?<![\w.]){re.escape(old)}(?![\w.])", re.IGNORECASE), old, new)
-        for old, new in node_rewrites
-    )
-
-    def rewrite(expr: str) -> str:
-        """One harness ``measure`` expression -> a ``klt sim`` expression:
-        the node rewrites in table order, then ``m_<name>`` -> ``<name>``.
-        The harness prefixes every measurement vector with ``m_``; a ``klt
-        sim`` measurement is declared under its bare name, and both a later
-        ``.meas ... PARAM`` card and a later ``expr`` reference results by
-        that bare name (``m_<name>`` errors as an unknown vector) -- the
-        fixture results recorded on klayout-tools#371. Probe arguments
-        remain literal node or source names."""
-        for pattern, _old, new in patterns:
-            expr = pattern.sub(new, expr)
-        return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
-
-    raw: dict[str, str] = {}
-    exprs: dict[str, str] = {}
-    for name, expr in tb.measure.items():
-        (raw if _is_raw_meas_expr(expr) else exprs)[name] = expr
-
-    entries: list[dict] = [
-        {"name": name, "spice": f".meas {kind} {name} {raw[name]}"} for name in raw
-    ]
-
-    # Each non-raw measurement's m_ references, parsed once: PARAM
-    # selection, the unreadable-result check and the topological pass all
-    # read this one map rather than re-scanning the formula.
-    dep_map: dict[str, set[str]] = {
-        name: measurement_refs(expr) for name, expr in exprs.items()
-    }
-
-    for name, deps in dep_map.items():
-        unknown = deps - tb.measure.keys()
-        if unknown:
-            raise EnvelopeError(
-                f"{tb.name}: measurement {name!r} references unknown "
-                f"measurement(s) {sorted(unknown)}"
-            )
-        if deps and deps <= raw.keys():
-            rewritten = rewrite(exprs.pop(name))
-            entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
-
-    # All references are known, so dependencies outside exprs are raw or
-    # PARAM card results. A control-block expression cannot read either.
-    for name in exprs:
-        unreadable = sorted(dep_map[name] - exprs.keys())
-        if unreadable:
-            raise EnvelopeError(
-                f"{tb.name}: measurement {name!r} depends on {unreadable} "
-                "(.meas card results, raw or PARAM form), which a "
-                "control-block expression cannot read (klayout-tools#371 fixture "
-                "finding) -- the dependency cannot be expressed in either "
-                "klt sim form"
-            )
-
-    # Topological order over remaining exprs (deps on other exprs), stable:
-    # declared order wherever it already satisfies the dependencies. The
-    # two checks above leave every reference of a name still in exprs
-    # pointing at another name still in exprs, so the parsed references
-    # are the dependency set as they stand.
-    emitted: set[str] = set()
-    deferred = list(exprs)
-    while deferred:
-        waiting: list[str] = []
-        for name in deferred:
-            if dep_map[name] <= emitted:
-                entries.append({"name": name, "expr": rewrite(exprs[name])})
-                emitted.add(name)
-            else:
-                waiting.append(name)
-        if len(waiting) == len(deferred):
-            raise EnvelopeError(
-                f"{tb.name}: cyclic measurement dependencies among {waiting}"
-            )
-        deferred = waiting
-
-    # A node rewrite must hold for every emitted form that can carry a node
-    # reference, not only expr entries: raw cards are emitted verbatim, so a
-    # card probing a rewritten-away node fails HERE instead of dying on an
-    # unknown node at run time, and a residual in a rewritten (PARAM or
-    # expr) entry means the rewrite table did not cover it.
-    for entry in entries:
-        text = entry["spice"] if "spice" in entry else entry["expr"]
-        for pattern, old, _new in patterns:
-            if pattern.search(text):
-                raise EnvelopeError(
-                    f"{tb.name}: node rewrite for {old!r} incomplete in "
-                    f"{entry['name']!r}"
-                )
-    return entries
-
-
-def limits_of(check: dict) -> dict | None:
-    """The per-corner ``limits`` of one harness ``checks`` entry -- its
-    ``min``/``max`` only. The grid-level ``max_spread_pct``/``min_spread_pct``
-    keys compare corners with each other and have no per-corner meaning, so
-    ``klt sim`` cannot grade them (``grid_problems`` re-applies them to the
-    collected report). ``None`` when the entry carries neither bound."""
-    limits = {key: check[key] for key in ("min", "max") if check.get(key) is not None}
-    return limits or None
-
-
-def tag_measurements(
-    entries: list[dict], tb: Testbench, spec_rows: dict[str, str] | None = None
-) -> list[dict]:
-    """``entries`` with each measurement's harness ``limits`` and ``spec_row``.
-
-    ``tb.checks`` supplies ``limits`` (see :func:`limits_of`); ``spec_rows``
-    maps a measurement name to the spec row it grades and is emitted as the
-    measurement's ``spec_row``, from which ``klt signoff`` derives which
-    rows a passing envelope covers. A check or a row tag naming no translated
-    measurement, and a row tag naming an unchecked measurement (a tag
-    without ``limits`` grades nothing), are refused here: each would
-    silently drop a row from the envelope's coverage.
-    """
-    spec_rows = spec_rows or {}
-    known = {entry["name"] for entry in entries}
-    # Every check name is validated before any check is projected: a
-    # malformed (non-mapping) check must not mask an unknown name.
-    for name in tb.checks:
-        if name not in known:
-            raise EnvelopeError(f"{tb.name}: check {name!r} names no measurement")
-
-    @functools.cache
-    def bounds_of(name: str) -> dict | None:
-        check = tb.checks.get(name)
-        return limits_of(check) if check else None
-
-    for name in spec_rows:
-        if name not in known:
-            raise EnvelopeError(
-                f"{tb.name}: spec row tag names no measurement: {name!r}"
-            )
-        if bounds_of(name) is None:
-            raise EnvelopeError(
-                f"{tb.name}: spec row tag on unchecked measurement {name!r} "
-                "(a tag without limits grades nothing)"
-            )
-    out = []
-    for entry in entries:
-        tagged = dict(entry)
-        limits = bounds_of(entry["name"])
-        if limits is not None:
-            tagged["limits"] = limits
-        if entry["name"] in spec_rows:
-            tagged["spec_row"] = spec_rows[entry["name"]]
-        out.append(tagged)
-    return out
 
 
 def request_rates(tb: Testbench) -> list[float | None]:
