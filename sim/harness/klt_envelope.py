@@ -291,28 +291,21 @@ def translate_measurements(
         name: measurement_refs(expr) for name, expr in exprs.items()
     }
 
-    param_form: dict[str, str] = {}
     for name, deps in dep_map.items():
-        unknown = deps - raw.keys() - exprs.keys()
+        unknown = deps - tb.measure.keys()
         if unknown:
             raise EnvelopeError(
                 f"{tb.name}: measurement {name!r} references unknown "
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw.keys():
-            param_form[name] = rewrite(exprs[name])
-    for name, rewritten in param_form.items():
-        entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
-        del exprs[name]
+            rewritten = rewrite(exprs.pop(name))
+            entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
 
-    # An expression left in expr form must depend only on OTHER expr-form
-    # names: a control-block expression reads a .meas card's result under
-    # neither spelling, raw card or PARAM card (the klayout-tools#371
-    # fixture finding), so a dependency reaching either cannot be expressed
-    # in either klt sim form.
+    # All references are known, so dependencies outside exprs are raw or
+    # PARAM card results. A control-block expression cannot read either.
     for name in exprs:
-        deps = dep_map[name]
-        unreadable = sorted((deps & raw.keys()) | (deps & param_form.keys()))
+        unreadable = sorted(dep_map[name] - exprs.keys())
         if unreadable:
             raise EnvelopeError(
                 f"{tb.name}: measurement {name!r} depends on {unreadable} "
