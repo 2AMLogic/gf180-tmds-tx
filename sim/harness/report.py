@@ -780,12 +780,13 @@ def write_netlist_snapshot(
         # testbench-only snapshot would not actually freeze the circuit this
         # record measured. sim/README.md calls this file "the frozen DUT
         # netlist used for this record", so the DUT belongs inside it.
+        dut_path, dut_class = tb.dut_identity()
         body += "\n".join(
             [
                 "",
                 "* ---------------------------------------------------------------",
-                f"* DUT netlist included by this testbench ({tb.dut_provenance_class})",
-                f"* source     : {tb.dut_path}",
+                f"* DUT netlist included by this testbench ({dut_class})",
+                f"* source     : {dut_path}",
                 f"* sha256     : {inputs.dut.sha256}",
                 "* ---------------------------------------------------------------",
                 "",

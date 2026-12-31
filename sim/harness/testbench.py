@@ -284,9 +284,8 @@ class Testbench:
         except ValueError:
             return str(resolved)
 
-    @property
-    def dut_provenance_class(self) -> str:
-        """``schematic`` / ``extracted`` / ``frozen`` -- read off the DUT path.
+    def dut_identity(self) -> tuple[str, str]:
+        """The reported DUT path and the provenance class of that path.
 
         ``sim/README.md`` requires every record to say whether it was taken
         against the schematic netlist or a post-layout extracted one. The
@@ -294,14 +293,16 @@ class Testbench:
         post-layout re-run reports itself correctly with no flag to forget:
         anything under ``layout/`` is extracted.
         """
-        if self.dut is None:
-            return "schematic"
         path = self.dut_path
         if path.startswith("layout/"):
-            return "extracted"
+            return path, "extracted"
         if "/frozen/" in path:
-            return "frozen schematic"
-        return "schematic"
+            return path, "frozen schematic"
+        return path, "schematic"
+
+    @property
+    def dut_provenance_class(self) -> str:
+        return self.dut_identity()[1]
 
     def provenance(self, *, inputs: SpiceInputs | None = None) -> dict:
         """``inputs`` is the capture a publication took of this testbench's
@@ -318,6 +319,7 @@ class Testbench:
         else:
             netlist_sha256 = inputs.netlist.sha256
             dut_sha256 = inputs.dut.sha256 if inputs.dut is not None else ""
+        dut_path, dut_class = self.dut_identity()
         record = {
             "name": self.name,
             "description": self.description,
@@ -327,9 +329,9 @@ class Testbench:
             "netlist": self.netlist.name,
             "netlist_sha256": netlist_sha256,
             "manifest_sha256": self.manifest_digest or self.manifest_sha256,
-            "dut": self.dut_path,
+            "dut": dut_path,
             "dut_sha256": dut_sha256,
-            "dut_provenance_class": self.dut_provenance_class,
+            "dut_provenance_class": dut_class,
             "nominal_supply_v": self.nominal_supply_v,
             "supply_tolerance": self.supply_tolerance,
         }

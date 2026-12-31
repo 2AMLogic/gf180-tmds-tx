@@ -270,7 +270,8 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     print(f"pdk       : {pdk.variant} @ {pdk_version}  ({pdk.path}, via {pdk.source})")
     print(f"ngspice   : {ngspice}")
     if tb.dut is not None:
-        print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
+        dut_path, dut_class = tb.dut_identity()
+        print(f"dut       : {dut_path}  ({dut_class})")
     for line in report.console_grid_lines(grid, workers, sort_corners_and_supplies=True):
         print(line)
     print(
