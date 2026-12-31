@@ -48,7 +48,13 @@ ESCALATION = (
 
 def through_symlink(path: Path, root: Path) -> bool:
     """Whether opening ``path`` would follow a symlink below ``root``."""
-    return any(p.is_symlink() for p in (path, *path.parents) if root in p.parents)
+    if root not in path.parents:
+        return False
+    while path != root:
+        if path.is_symlink():
+            return True
+        path = path.parent
+    return False
 
 
 def envelope_problems(envelope: Path, root: Path, tracked: set[str]) -> list[str]:
