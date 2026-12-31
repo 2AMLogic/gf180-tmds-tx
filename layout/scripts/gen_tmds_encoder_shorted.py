@@ -267,14 +267,15 @@ def compute_bridge(
             f"({left.name}: {left.bbox}, {right.name}: {right.bbox}) -- expected a "
             "gap between two genuinely separate pins"
         )
-    same_row = [
+    intruders = [
         p
         for p in pins.values()
         if p.name not in (pin_a.name, pin_b.name)
         and p.layer == pin_a.layer
         and (p.bbox[1], p.bbox[3]) == (pin_a.bbox[1], pin_a.bbox[3])
+        and p.bbox[0] < gap_hi
+        and p.bbox[2] > gap_lo
     ]
-    intruders = [p for p in same_row if p.bbox[0] < gap_hi and p.bbox[2] > gap_lo]
     if intruders:
         raise ShortGeometryError(
             f"{[p.name for p in intruders]} lie between {pin_a.name!r} and "
