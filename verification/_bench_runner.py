@@ -71,14 +71,14 @@ def run_icarus(
         always=True,
         build_args=["-g2005"],  # Verilog-2005, no vendor extensions
         timescale=("1ns", "1ps"),
-        **({"parameters": parameters} if parameters is not None else {}),
+        parameters=parameters or {},
     )
     results_xml = runner.test(
         test_module=test_module,
         hdl_toplevel=hdl_toplevel,
         build_dir=build_dir,
         test_dir=bench_dir,
-        **({"extra_env": extra_env} if extra_env is not None else {}),
+        extra_env=extra_env or {},
     )
     return get_results(results_xml)
 
