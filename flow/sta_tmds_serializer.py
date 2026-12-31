@@ -59,6 +59,8 @@ CORNERS = [c for c, _ in encsta.CORNERS]
 CLK_HALF_480P_MHZ = floor.CLK_HALF_MHZ["480p"]
 CLK_HALF_720P60_MHZ = floor.CLK_HALF_MHZ["720p60"]
 DUTIES = floor.CLK_HALF_DUTY_BAND
+#: Session key of each 480p ``half`` run, in duty-band order.
+DUTY_KEYS_480P = {d: f"480p_duty{round(d * 100)}" for d in DUTIES}
 
 #: Latest arrival of `tmds` after the pixel edge: the encoder's launch flop
 #: clock-to-Q as routed at ss_125C_3v00 (the sequential floor's own term).
@@ -184,7 +186,7 @@ def slack(log: str, name: str) -> float:
 
 def sessions() -> list[tuple[str, str, float, float]]:
     """``(key, kind, clk_half MHz, duty)`` run at every corner."""
-    out = [(f"480p_duty{round(d * 100)}", "half", CLK_HALF_480P_MHZ, d) for d in DUTIES]
+    out = [(key, "half", CLK_HALF_480P_MHZ, d) for d, key in DUTY_KEYS_480P.items()]
     out.append(("480p_div", "div", CLK_HALF_480P_MHZ, 0.5))
     out.append(("720p60_duty50", "half", CLK_HALF_720P60_MHZ, 0.5))
     out.append(("720p60_div", "div", CLK_HALF_720P60_MHZ, 0.5))
@@ -220,14 +222,13 @@ def floor_comparison(results: dict, mux_ns: float) -> str:
         "| Path | Span ns | Floor requires | Floor margin | Netlist requires | Netlist margin | Netlist vs floor |",
         "|---|---|---|---|---|---|---|",
     ]
-    items = [("full period (rise to rise)", 0.5, "FULL_SETUP", period, floor.SEQUENTIAL_OVERHEAD_NS_EXACT + mux_ns)]
+    items = [("full period (rise to rise)", DUTY_KEYS_480P[0.5], "FULL_SETUP", period,
+              floor.SEQUENTIAL_OVERHEAD_NS_EXACT + mux_ns)]
     items += [
-        (f"half period, {round(d * 100)} % duty", d, "XFER_SETUP", round(d * period, 4),
+        (f"half period, {round(d * 100)} % duty", key, "XFER_SETUP", round(d * period, 4),
          floor.SEQUENTIAL_OVERHEAD_NS_EXACT)
-        for d in DUTIES
+        for d, key in DUTY_KEYS_480P.items()
     ]
-    items = [(label, f"480p_duty{round(duty * 100)}", name, span, needed)
-             for label, duty, name, span, needed in items]
     items.append(("divider Q->D (`clk_bit` period)", "480p_div", "DIV_SETUP", round(period / 2, 4),
                   floor.SEQUENTIAL_OVERHEAD_NS_EXACT))
     for label, key, name, span, needed in items:
@@ -243,7 +244,8 @@ def floor_comparison(results: dict, mux_ns: float) -> str:
 
 def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sha, dirty) -> str:
     corner = enc.TIMING_CORNER
-    main_log = results[corner, "480p_duty50"]
+    nominal = DUTY_KEYS_480P[0.5]
+    main_log = results[corner, nominal]
     check = encsta.section(main_log, "CHECK_SETUP").strip()
     div_check = encsta.section(results[corner, "480p_div"], "CHECK_SETUP").strip()
 
@@ -266,22 +268,22 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
         f"### {round(d * 100)} % duty"
         + (" (the divider, the RTL as it is)" if d == 0.5 else " (only if an external 135 MHz clock replaces the divider)")
         + "\n\n"
-        + _table(results, f"480p_duty{round(d * 100)}", [
+        + _table(results, key, [
             *register_columns,
             # Breakdowns of R2R, shown here but not selected for the headline.
             ("Full-period setup", "FULL_SETUP"), ("Full-period hold", "FULL_HOLD"),
             ("Half-period setup", "XFER_SETUP"), ("Half-period hold", "XFER_HOLD"),
         ])
         + "\n\nPixel-domain transfer and `ser` settling:\n\n"
-        + _table(results, f"480p_duty{round(d * 100)}", transfer_columns)
-        for d in DUTIES
+        + _table(results, key, transfer_columns)
+        for d, key in DUTY_KEYS_480P.items()
     )
 
     def worst_of(keys: list[str], columns: list[tuple[str, str]]) -> tuple[float, str]:
         return min((slack(results[c, k], n), c) for c in CORNERS for k in keys for _title, n in columns)
 
     half_worst, half_corner = worst_of(
-        [f"480p_duty{round(d * 100)}" for d in DUTIES],
+        list(DUTY_KEYS_480P.values()),
         register_columns + transfer_columns,
     )
     div_worst, div_corner = worst_of(["480p_div"], divider_columns)
@@ -337,7 +339,7 @@ clock-to-Q is far above the floor's. A clock tree would buffer this net; **no ru
 that doing so closes the path**, and this record does not claim it.
 
 Electrical limits (max slew / capacitance / fanout): divider sessions, {limits("480p_div")};
-`clk_half` sessions, {limits("480p_duty50")}.
+`clk_half` sessions, {limits(nominal)}.
 
 ## Comparison with the floor (`flow/serializer_rate_feasibility.py`, `{corner}`)
 
@@ -381,7 +383,7 @@ clock slew. A netlist row that is "better" can become worse after layout; a row 
   integration requirement, not something this block guarantees.
 - **Recovery / removal** at the `clk_half` flops, 50 % duty (the divider):
 
-{_table(results, "480p_duty50", [("Worst recovery", "RECOVERY"), ("Worst removal", "REMOVAL")])}
+{_table(results, nominal, [("Worst recovery", "RECOVERY"), ("Worst removal", "REMOVAL")])}
 
   OpenSTA does not know that `rst` holds `clk_half` stopped. It checks removal against a
   `clk_half` edge at the very `clk_bit` edge that launches the release, and reports what is
