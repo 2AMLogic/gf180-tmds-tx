@@ -52,6 +52,7 @@ import json
 import os
 import re
 import subprocess
+from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -630,9 +631,9 @@ def _analysis_groups(
     one analysis line, so a bench with per-rate windows (issue #405) takes
     one request per distinct window -- rates that declare the same line
     share a request."""
-    groups: dict[tuple[str, str], list[PvtPoint]] = {}
+    groups: defaultdict[tuple[str, str], list[PvtPoint]] = defaultdict(list)
     for point in points:
-        groups.setdefault(analyses[point.rate_mbps], []).append(point)
+        groups[analyses[point.rate_mbps]].append(point)
     return list(groups.items())
 
 
