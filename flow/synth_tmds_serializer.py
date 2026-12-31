@@ -128,7 +128,6 @@ def main() -> int:
     if not areas:
         print("ERROR: no chip area in the Yosys log", file=sys.stderr)
         return 1
-    warnings = enc.extract_warnings(log)
     total = sum(counts.values())
     print(f"OK: {total} cells, {sum(flops.values())} flip-flops, 0 latches, area {areas[-1]} um^2")
 
@@ -138,6 +137,7 @@ def main() -> int:
     def listing(items: dict[str, int]) -> str:
         return "\n".join(f"  - `{c}`: {n}" for c, n in sorted(items.items()))
 
+    warnings = enc.extract_warnings(log)
     record = f"""\
 # Record {rid}
 
