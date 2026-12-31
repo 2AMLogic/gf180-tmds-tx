@@ -62,7 +62,7 @@ from sim.harness.pdk import (  # noqa: E402
     find_pdk,
     write_local_ngspice_init,
 )
-from sim.harness.runner import model_lib_lines, run_wrdata_deck  # noqa: E402
+from sim.harness.runner import fill_template, model_lib_lines, run_wrdata_deck  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "clamp_diode_charge_step.spice"
@@ -191,11 +191,7 @@ def compose_deck(pdk: Pdk, model: str, temp_c: float, out_name: str) -> str:
         "VSTEP": f"{V_STEP:g}",
         "OUT": out_name,
     }
-    text = TEMPLATE.read_text()
-    for key, value in fields.items():
-        text = text.replace(f"@@{key}@@", str(value))
-    assert "@@" not in text, "unfilled placeholder in the deck template"
-    return text
+    return fill_template(TEMPLATE, fields)
 
 
 def find_ngspice(explicit: str | None) -> str:
