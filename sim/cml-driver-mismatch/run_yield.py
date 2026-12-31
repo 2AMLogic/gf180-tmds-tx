@@ -131,12 +131,6 @@ def _campaign_occupied(directory: Path, record_id: str) -> bool:
     return (directory / record_id).exists()
 
 
-def _mint_record_id(directory: Path) -> str:
-    """A fresh ``<record-id>`` with no campaign directory under it yet; a
-    same-second collision advances the timestamp."""
-    return allocate_record_id(REPO_ROOT, directory, occupied=_campaign_occupied)
-
-
 def _seed(index: int, control: bool) -> int:
     """First sample's seed of process corner ``index``:
     ``base + index*1000 + 1``, where ``base`` is ``BASE_SEED``, shifted by
@@ -215,7 +209,7 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
 
 def cmd_write(record_id: str | None, n: int) -> int:
     root = SIM_DIR / "cml-driver-mismatch" / YIELD_DIRNAME
-    record_id = record_id or _mint_record_id(root)
+    record_id = record_id or allocate_record_id(REPO_ROOT, root, occupied=_campaign_occupied)
     directory = root / record_id
     rel = os.path.relpath(directory, REPO_ROOT)
     files = campaign_files(directory, n, PINNED_PDK)
