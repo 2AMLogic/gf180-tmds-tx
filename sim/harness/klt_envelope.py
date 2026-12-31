@@ -134,13 +134,14 @@ TRANSIENT_WINDOWS = {
     },
 }
 
-#: A SPICE probe call -- ``v(node)``, ``i(src)``, ``vdb(a,b)`` ... -- whose
-#: arguments are circuit node / source names, never measurement references:
-#: a node that happens to be called ``m_sense`` is not the ``sense``
-#: measurement. Matched first so its arguments are consumed untouched.
-_PROBE_RE = re.compile(r"(?<![\w.])(?:v|i)(?:m|p|r|i|db|ph)?\s*\([^()]*\)", re.IGNORECASE)
+#: One ``probe`` or ``name`` match. The ``probe`` branch is a SPICE probe
+#: call -- ``v(node)``, ``i(src)``, ``vdb(a,b)`` ... -- whose arguments are
+#: circuit node / source names, never measurement references: a node that
+#: happens to be called ``m_sense`` is not the ``sense`` measurement. It is
+#: matched first so its arguments are consumed untouched.
 _REF_OR_PROBE_RE = re.compile(
-    rf"(?P<probe>{_PROBE_RE.pattern})|(?-i:\bm_(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b)",
+    r"(?P<probe>(?<![\w.])(?:v|i)(?:m|p|r|i|db|ph)?\s*\([^()]*\))"
+    r"|(?-i:\bm_(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b)",
     re.IGNORECASE,
 )
 
