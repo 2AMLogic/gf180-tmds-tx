@@ -144,16 +144,15 @@ def _sample_at(signal: str, when: str) -> str:
     return f"(vecmax({pick})+vecmin({pick}))"
 
 
-def _crossing(signal: str, gate: str, threshold: str, edge: str) -> str:
+def _crossing(signal: str, gate: str, threshold: str, edge: str) -> tuple[str, str]:
+    """The interpolated crossing time and guarded gap for the same bracket."""
     before, after = _bracket(signal, gate, threshold, edge)
     y_before, y_after = _sample_at(signal, before), _sample_at(signal, after)
-    return f"{before}+({threshold}-{y_before})*({after}-{before})/({y_after}-{y_before})"
-
-
-def _gap(signal: str, gate: str, threshold: str, edge: str) -> str:
-    before, after = _bracket(signal, gate, threshold, edge)
     gap = f"({after}-{before})"
-    return f"({gap}+{INVALID_GAP_S}*({gap} le 0))"
+    return (
+        f"{before}+({threshold}-{y_before})*{gap}/({y_after}-{y_before})",
+        f"({gap}+{INVALID_GAP_S}*({gap} le 0))",
+    )
 
 
 def _fold_max(terms: list[str]) -> str:
@@ -237,12 +236,12 @@ def expand(block: object, where: str) -> dict[str, str]:
         measures[name] = expr
 
     if reference is not None:
+        reference_gaps: list[str] = []
         for edge in declared:
-            emit(f"tref_{edge}", _crossing(reference, edges[edge]["window"], "0", edge))
-        emit(
-            "xbrk_ref",
-            _fold_max([_gap(reference, edges[edge]["window"], "0", edge) for edge in declared]),
-        )
+            time, gap = _crossing(reference, edges[edge]["window"], "0", edge)
+            emit(f"tref_{edge}", time)
+            reference_gaps.append(gap)
+        emit("xbrk_ref", _fold_max(reference_gaps))
     for tag, signal in signals.items():
         for level, gate in levels.items():
             emit(f"lv_{level}_{tag}", _level(signal, gate))
@@ -259,11 +258,9 @@ def expand(block: object, where: str) -> dict[str, str]:
             for label, fraction in (("10", LOW_FRACTION), ("90", HIGH_FRACTION)):
                 threshold = f"v{label}_{edge}_{tag}"
                 emit(threshold, f"{start}+{fraction}*({end}-{start})")
-                emit(
-                    f"t{label}_{edge}_{tag}",
-                    _crossing(signal, spec["window"], f"m_{threshold}", edge),
-                )
-                gaps.append(_gap(signal, spec["window"], f"m_{threshold}", edge))
+                time, gap = _crossing(signal, spec["window"], f"m_{threshold}", edge)
+                emit(f"t{label}_{edge}_{tag}", time)
+                gaps.append(gap)
             emit(f"t{edge}_{tag}", f"m_t90_{edge}_{tag}-m_t10_{edge}_{tag}")
         emit(f"xbrk_{tag}", _fold_max(gaps))
     return measures
