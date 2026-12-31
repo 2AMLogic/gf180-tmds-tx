@@ -682,7 +682,8 @@ def validate_transient(tb: Testbench) -> None:
             f"{tb.directory / MANIFEST_NAME}: 'transient' is missing required key(s) "
             f"{missing} (see sim/harness/testbench.py's module docstring)"
         )
-    _validate_tran_line(tb, tb.analyses, "analyses", float(tb.transient["tstop_s"]))
+    default_tstop_s = float(tb.transient["tstop_s"])
+    _validate_tran_line(tb, tb.analyses, "analyses", default_tstop_s)
     tstop_by_rate_raw = tb.transient.get("tstop_s_by_rate", {})
     if not isinstance(tstop_by_rate_raw, dict):
         raise ValueError(
@@ -691,7 +692,7 @@ def validate_transient(tb: Testbench) -> None:
             f"{type(tstop_by_rate_raw).__name__}"
         )
     tstop_by_rate = {float(rate): float(v) for rate, v in tstop_by_rate_raw.items()}
-    for rate in sorted(set(tb.analyses_by_rate) | set(tstop_by_rate)):
+    for rate in sorted(tb.analyses_by_rate.keys() | tstop_by_rate.keys()):
         _validate_rate_declared(tb, rate)
         line = tb.analyses_by_rate.get(rate)
         if line is None:
@@ -705,7 +706,7 @@ def validate_transient(tb: Testbench) -> None:
             tb,
             (line,),
             f"analyses_by_rate[{rate:g}]",
-            tstop_by_rate.get(rate, float(tb.transient["tstop_s"])),
+            tstop_by_rate.get(rate, default_tstop_s),
         )
 
 
