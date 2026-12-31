@@ -79,15 +79,19 @@ def parse_results(record: Record) -> Results:
             # that follows the per-corner one) would be parsed as corners.
             in_table = False
             continue
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if cells[0] == "corner-id":
-            names = [c for c in cells[1:] if c != "pass/fail"]
+        # Only the first cell decides whether a row is wanted; the rest of a
+        # row from any other table is never split.
+        first, pipe, rest = stripped.strip("|").partition("|")
+        first = first.strip()
+        is_header = first == "corner-id"
+        if not is_header and (not in_table or set(first) <= {"-", ":"}):
+            continue
+        row = [cell.strip() for cell in rest.split("|")] if pipe else []
+        if is_header:
+            names = [c for c in row if c != "pass/fail"]
             in_table = True
             continue
-        if not in_table or set(cells[0]) <= {"-", ":"}:
-            continue
-        corner = cells[0].strip("`")
-        row = cells[1:]
+        corner = first.strip("`")
         if len(row) < len(names):
             continue
         point: dict[str, float] = {}
