@@ -153,7 +153,7 @@ def _is_negative_control(report: dict, stem: str) -> bool:
     names = [stem]
     if isinstance(top, str) and top:
         names.append(top)
-    return any(n.endswith(s) for n in names for s in NEGATIVE_CONTROL_SUFFIXES)
+    return any(n.endswith(NEGATIVE_CONTROL_SUFFIXES) for n in names)
 
 
 def check_report(path: Path) -> tuple[list[str], dict]:
