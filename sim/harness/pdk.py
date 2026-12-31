@@ -164,7 +164,7 @@ class Pdk:
 
     @property
     def ngspice_dir(self) -> Path:
-        return self.path / "libs.tech" / "ngspice"
+        return self.model_lib.parent
 
     @property
     def xschem_dir(self) -> Path:

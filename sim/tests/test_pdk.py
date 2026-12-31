@@ -69,6 +69,7 @@ class PdkNgspicePathTests(unittest.TestCase):
             (pdk.model_lib, pdk.design_include),
             (root / pdk_mod.GF180_NGSPICE_MODEL_LIB, root / pdk_mod.GF180_NGSPICE_DESIGN_INCLUDE),
         )
+        self.assertEqual((pdk.model_lib.parent, pdk.design_include.parent), (pdk.ngspice_dir, pdk.ngspice_dir))
 
     def test_only_the_resolver_spells_either_path(self):
         paths = (pdk_mod.GF180_NGSPICE_MODEL_LIB, pdk_mod.GF180_NGSPICE_DESIGN_INCLUDE)
