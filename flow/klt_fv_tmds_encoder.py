@@ -54,28 +54,25 @@ BUILD_DIR = REPO_ROOT / "flow" / "build" / "klt"
 TESTBENCH = {"module": "test_tmds_encoder", "search_path": str(REPO_ROOT / "verification" / "tmds_encoder")}
 
 
-def zero_delay_request() -> dict:
-    return {
+def _request(sources: list[Path], sdf_path: Path | None = None) -> dict:
+    """The request both legs share; `sdf_path` adds typ-corner back-annotation."""
+    request = {
         "schema": "klt.functional_verification.request/1",
-        "sources": [str(REPO_ROOT / "rtl" / "tmds_encoder.v")],
+        "sources": [str(source) for source in sources],
         "hdl_toplevel": "tmds_encoder",
         "testbench": TESTBENCH,
         "engine": "icarus",
     }
+    if sdf_path is not None:
+        request["options"] = {"sdf": {"file": str(sdf_path), "corner": "typ"}}
+    return request
 
 
 def sdf_request() -> dict:
     pdk = find_pdk()
     netlist = gen_pnr_netlist.DEFAULT_OUT
     filtered_lib = gl.build_filtered_library(pdk, netlist.read_text())
-    return {
-        "schema": "klt.functional_verification.request/1",
-        "sources": [str(netlist), str(gl.primitives_path(pdk)), str(filtered_lib)],
-        "hdl_toplevel": "tmds_encoder",
-        "testbench": TESTBENCH,
-        "engine": "icarus",
-        "options": {"sdf": {"file": str(sdf.SDF_PATH), "corner": "typ"}},
-    }
+    return _request([netlist, gl.primitives_path(pdk), filtered_lib], sdf.SDF_PATH)
 
 
 def run(klt: str, name: str, request: dict, out_path: Path, env: dict) -> int:
@@ -106,7 +103,8 @@ def main() -> int:
 
     rc = 0
     if args.only in (None, "zero-delay"):
-        rc |= run(args.klt, "zero_delay", zero_delay_request(), FLOW_DIR / "klt_fv_zero_delay.json", dict(os.environ))
+        request = _request([REPO_ROOT / "rtl" / "tmds_encoder.v"])
+        rc |= run(args.klt, "zero_delay", request, FLOW_DIR / "klt_fv_zero_delay.json", dict(os.environ))
     if args.only in (None, "sdf"):
         try:
             request = sdf_request()
