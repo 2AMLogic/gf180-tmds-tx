@@ -212,10 +212,12 @@ def _log_inventory(
     An exact match returns None for the missing names. Extra logs alone yield [].
     """
     logs = sorted(log_dir.glob("*.log"))
-    found = [log.name for log in logs]
-    expected = sorted(f"{point.corner_id}.log" for point in points)
-    missing = None if found == expected else sorted(set(expected) - set(found))
-    return logs, missing
+    found = {log.name for log in logs}
+    expected = {f"{point.corner_id}.log" for point in points}
+    # Repeated corner IDs share a filename but still count as separate points.
+    if len(logs) == len(points) and found == expected:
+        return logs, None
+    return logs, sorted(expected - found)
 
 
 # ---- run: the job's entry point ---------------------------------------------
