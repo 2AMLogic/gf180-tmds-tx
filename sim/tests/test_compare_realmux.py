@@ -270,7 +270,6 @@ class DutyRowTests(unittest.TestCase):
         self.assertAlmostEqual(row["margin"], 0.04)
         self.assertEqual(row["clock"], 2e-4)
         self.assertEqual(row["clock_max"], 3e-4)
-        self.assertEqual(row["grid_min"], 0.08)
 
     def test_margin_is_negative_when_the_slice_exceeds_row_4(self):
         over = _corner("ss", 125.0, 2.97, 0.16, 1e-4, duty=44.375, status="fail")
@@ -421,8 +420,13 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 self.assertEqual(row["corners"], 45)
                 term = 2 * abs(50 - duty) / 100
                 self.assertLess(abs(row["grid"] - term), 1e-3)
-                self.assertLess(abs(row["grid_min"] - term), 1e-3)
                 self.assertLess(row["clock_max"], 1e-3)
+        for corner in self.corners:
+            values = cmp_mod.values_of(corner)
+            term = 2 * abs(50 - cmp_mod.duty_of(corner)) / 100
+            for load in cmp_mod.LOADS:
+                with self.subTest(point=cmp_mod.point_of(corner), load=load):
+                    self.assertLess(abs(values[f"grid_dj_ui_{load}"] - term), 1e-3)
 
 
 if __name__ == "__main__":
