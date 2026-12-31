@@ -37,19 +37,13 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
+from git_tracked import tracked_files
+
 ENVELOPE_DIR = PurePosixPath("signoff/envelopes")
 ESCALATION = (
     "escalate to the repo owner -- re-attesting an envelope is a sign-off action; "
     "do not regenerate it to clear this check (signoff/README.md, 'CI: the record cannot rot')"
 )
-
-
-def tracked_files(root: Path) -> set[str]:
-    """Paths git tracks under ``root``, relative to it."""
-    out = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True, text=True
-    ).stdout
-    return set(filter(None, out.split("\0")))
 
 
 def through_symlink(path: Path, root: Path) -> bool:
@@ -92,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     root = parser.parse_args(argv).root.resolve()
     problems: list[str] = []
     try:
-        tracked = tracked_files(root)
+        tracked = set(tracked_files(root))
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"cannot list tracked files under {root}: {exc}", file=sys.stderr)
         return 1
