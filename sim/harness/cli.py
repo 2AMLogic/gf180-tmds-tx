@@ -385,7 +385,8 @@ def run(args: argparse.Namespace) -> int:
         if not batch:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
-            print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
+            dut_path, dut_class = tb.dut_identity()
+            print(f"dut       : {dut_path}  ({dut_class})")
         method = tb.effective_solver_method
         if method:
             source = "--solver-method, every point" if tb.solver_method else "manifest options"
@@ -400,9 +401,7 @@ def run(args: argparse.Namespace) -> int:
     def progress(result):
         nonlocal completed
         completed += 1
-        if args.quiet:
-            return
-        print(report.console_progress_row(result, completed, len(points), list(tb.measure)))
+        print(report.console_progress_row(result, completed, len(points), tb.measure))
 
     wall_start = time.monotonic()
     stage_kw = {"stage_model_inputs": args.stage_models} if batch else {}
@@ -418,7 +417,7 @@ def run(args: argparse.Namespace) -> int:
             workdir,
             jobs=jobs,
             timeout_s=args.timeout,
-            on_result=progress,
+            on_result=None if args.quiet else progress,
             log_dir=log_dir,
             pdk_version=pdk_version,
             **stage_kw,

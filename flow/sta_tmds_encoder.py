@@ -63,6 +63,7 @@ and requires its own timing analysis.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -82,7 +83,6 @@ STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
 
 NETLIST = OUT_DIR / "netlist" / f"{TOP}.synth.v"
-ROUTED_DEF = OUT_DIR / "pnr" / f"{TOP}.def"
 SPEF = STA_DIR / f"{TOP}.spef"
 SDC = STA_DIR / f"{TOP}.sdc"
 
@@ -119,7 +119,6 @@ _PHYSICAL_ONLY_RE = re.compile(r"__(fill|filltie|endcap|fillcap|decap|antenna)")
 # remainder of the line too (group 3) so callers can check for a `SOURCE
 # TIMING` marker -- see `def_components`'s docstring (issue #100).
 _DEF_COMPONENT_RE = re.compile(r"^\s*-\s+(\S+)\s+(\S+)(.*)$", re.MULTILINE)
-_NETLIST_INSTANCE_RE = re.compile(rf"^\s+({pnr.STD_CELL_LIB}__\S+)\s+(\S+)\s*\(", re.MULTILINE)
 # A `gf180mcu_fd_sc_mcu9t5v0` cell name splits into a logic function and a
 # drive strength: `..._oai21_1` -> (`..._oai21`, `1`). Used to tell a
 # *resize* (same function, different drive) from a real retype (issue #115) --
@@ -145,11 +144,6 @@ class StaError(RuntimeError):
 
 def period_ns(freq_mhz: float) -> float:
     return round(1000.0 / freq_mhz, 4)
-
-
-def netlist_instances(text: str) -> dict[str, str]:
-    """`{instance name: cell type}` for every standard-cell instance."""
-    return {name: cell for cell, name in _NETLIST_INSTANCE_RE.findall(text)}
 
 
 def def_components(text: str) -> dict[str, tuple[str, bool]]:
@@ -226,7 +220,7 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
     layout-vs-netlist difference is the thing this check is really guarding
     against.
     """
-    instances = netlist_instances(netlist.read_text())
+    instances = pnr.netlist_instances(netlist.read_text())
     components = def_components(routed_def.read_text())
     if not instances:
         raise StaError(f"parsed no standard-cell instances from {netlist}")
@@ -305,7 +299,7 @@ def build_tcl(tech_lef: Path, sc_lef: Path, liberty: Path, sdc: Path) -> str:
 read_lef {tech_lef}
 read_lef {sc_lef}
 read_liberty {liberty}
-read_def {ROUTED_DEF}
+read_def {pnr.FINAL_DEF}
 read_spef {SPEF}
 read_sdc {sdc}
 
@@ -369,9 +363,7 @@ class Result:
     def __init__(self, corner: str, target: str, freq_mhz: float, log_text: str, log_path: Path):
         self.corner = corner
         self.target = target
-        self.freq_mhz = freq_mhz
         self.period = period_ns(freq_mhz)
-        self.log_path = log_path
 
         worst_max = _WORST_MAX_RE.search(section(log_text, "WORST_SLACK"))
         worst_min = _WORST_MIN_RE.search(section(log_text, "WORST_SLACK"))
@@ -450,7 +442,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    for required in (NETLIST, ROUTED_DEF, SPEF):
+    for required in (NETLIST, pnr.FINAL_DEF, SPEF):
         if not required.is_file():
             print(
                 f"ERROR: required input not found at {required} -- run the upstream "
@@ -471,7 +463,7 @@ def main() -> int:
             physical_only_count,
             timing_inserted_count,
             resized_instances,
-        ) = assert_def_matches_netlist(NETLIST, ROUTED_DEF)
+        ) = assert_def_matches_netlist(NETLIST, pnr.FINAL_DEF)
     except StaError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -598,6 +590,7 @@ def render_record(
     dirty,
     sha,
 ) -> str:
+    routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
     by_target = {t: [r for r in results if r.target == t] for t, _f in TARGETS}
     worst = min(results, key=lambda r: r.setup_slack)
     worst_hold = min(results, key=lambda r: r.hold_slack)
@@ -658,8 +651,8 @@ def render_record(
   - Netlist: `flow/tmds_encoder/netlist/{TOP}.synth.v`, issue #115's four-stage
     (DR-0009), timing-driven synthesis evidence record `{SYNTH_RECORD_ID}` --
     SHA-256 `{synth.sha256(NETLIST)}`
-  - Routed DEF: `flow/tmds_encoder/pnr/{TOP}.def`, issue #115's CTS/timing-repair
-    record `{PNR_RECORD_ID}` -- SHA-256 `{synth.sha256(ROUTED_DEF)}`. The timing
+  - Routed DEF: `{routed_def}`, issue #115's CTS/timing-repair
+    record `{PNR_RECORD_ID}` -- SHA-256 `{synth.sha256(pnr.FINAL_DEF)}`. The timing
     configuration that produced it -- corners, clock constraints, clock-tree
     synthesis, repair passes -- is in that run's saved OpenROAD script,
     `flow/tmds_encoder/reports/{PNR_RECORD_ID}.pnr.tcl`, not restated here.
@@ -799,10 +792,10 @@ def render_record(
    This driver does not run it, and this record makes no claim about its
    result.
 
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - Netlist (input, unmodified): `flow/tmds_encoder/netlist/{TOP}.synth.v`
-  - Routed DEF (input, unmodified): `flow/tmds_encoder/pnr/{TOP}.def`
+  - Routed DEF (input, unmodified): `{routed_def}`
   - Parasitics (input, unmodified): `flow/tmds_encoder/sta/{TOP}.spef`
   - Constraints: `flow/tmds_encoder/sta/{TOP}.sdc`
   - Per-run OpenSTA scripts / logs:

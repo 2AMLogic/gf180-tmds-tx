@@ -131,12 +131,6 @@ def _campaign_occupied(directory: Path, record_id: str) -> bool:
     return (directory / record_id).exists()
 
 
-def _mint_record_id(directory: Path) -> str:
-    """A fresh ``<record-id>`` with no campaign directory under it yet; a
-    same-second collision advances the timestamp."""
-    return allocate_record_id(REPO_ROOT, directory, occupied=_campaign_occupied)
-
-
 def _seed(index: int, control: bool) -> int:
     """First sample's seed of process corner ``index``:
     ``base + index*1000 + 1``, where ``base`` is ``BASE_SEED``, shifted by
@@ -192,16 +186,18 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
     root = SIM_DIR / "cml-driver-mismatch"
     dut_rel = os.path.relpath(root / "testbench" / "cml_driver_dut_mismatch.spice", directory).replace(os.sep, "/")
     fragment_rel = os.path.relpath(root / "testbench" / "cml_driver_mismatch.spice", directory).replace(os.sep, "/")
+    # The sampled legs: (file prefix, tail-mirror area, draws the control seeds).
+    sampled = (("mc", PAR_TAIL_NOMINAL, False), ("negctl", NEG_CTRL_PAR_TAIL, True))
     bodies = {
-        "mc": compose_body(sw_stat_mismatch=1, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel),
-        "negctl": compose_body(sw_stat_mismatch=1, par_tail=NEG_CTRL_PAR_TAIL, dut_rel=dut_rel, fragment_rel=fragment_rel),
-        "nominal": compose_body(sw_stat_mismatch=0, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel),
+        prefix: compose_body(sw_stat_mismatch=1, par_tail=par_tail, dut_rel=dut_rel, fragment_rel=fragment_rel)
+        for prefix, par_tail, _ in sampled
     }
+    bodies["nominal"] = compose_body(
+        sw_stat_mismatch=0, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel
+    )
     requests = [
-        (f"mc_{corner.name}", "mc", [corner], n, _seed(k, control=False))
-        for k, corner in enumerate(PROCESS_CORNERS)
-    ] + [
-        (f"negctl_{corner.name}", "negctl", [corner], n, _seed(k, control=True))
+        (f"{prefix}_{corner.name}", prefix, [corner], n, _seed(k, control=control))
+        for prefix, _, control in sampled
         for k, corner in enumerate(PROCESS_CORNERS)
     ] + [("nominal", "nominal", PROCESS_CORNERS, None, None)]
     files = {f"{name}.body.spice": body for name, body in bodies.items()}
@@ -215,7 +211,7 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
 
 def cmd_write(record_id: str | None, n: int) -> int:
     root = SIM_DIR / "cml-driver-mismatch" / YIELD_DIRNAME
-    record_id = record_id or _mint_record_id(root)
+    record_id = record_id or allocate_record_id(REPO_ROOT, root, occupied=_campaign_occupied)
     directory = root / record_id
     rel = os.path.relpath(directory, REPO_ROOT)
     files = campaign_files(directory, n, PINNED_PDK)

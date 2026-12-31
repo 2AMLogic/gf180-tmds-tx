@@ -215,11 +215,23 @@ def new_record_id() -> tuple[_dt.datetime, str]:
 # `layout/gds/` is there because flow/pnr_tmds_encoder.py writes
 # `layout/gds/tmds_encoder.gds` and its evidence text claims this exclusion
 # (issue #100).
-_OWN_OUTPUT_RE = re.compile(r"^(?:flow/tmds_encoder/|layout/gds/)")
+_OWN_OUTPUT_PREFIXES = ("flow/tmds_encoder/", "layout/gds/")
+_OWN_OUTPUT_RE = re.compile("^(?:" + "|".join(map(re.escape, _OWN_OUTPUT_PREFIXES)) + ")")
 
 
 def working_tree_dirty() -> bool:
     return _report.working_tree_dirty(REPO_ROOT, ignore=_OWN_OUTPUT_RE)
+
+
+def working_tree_status(dirty: bool) -> str:
+    """A record's Reproducibility wording for ``working_tree_dirty()``'s result."""
+    if not dirty:
+        return "clean"
+    ignored = " and ".join(_OWN_OUTPUT_PREFIXES)
+    return (
+        f"DIRTY (uncommitted changes outside {ignored} at run time "
+        "-- re-run against a clean checkout before trusting this record)"
+    )
 
 
 def publish_record(path: Path, payload: str, refusal: str | None = None) -> int:
@@ -509,7 +521,7 @@ def render_record(
   completes successfully -- see `flow/README.md`'s "yowasp-yosys" gotcha -- so this
   list is a lower bound, not a guarantee no further warning was printed):
 {warnings_block}
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - RTL source: `rtl/tmds_encoder.v`
   - Netlist: `flow/tmds_encoder/netlist/tmds_encoder.synth.v`

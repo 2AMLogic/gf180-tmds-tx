@@ -177,6 +177,15 @@ def diagnostic_ngspice_path(explicit: str | None = None) -> str | None:
     return str(Path(path).absolute()) if path else None
 
 
+def fill_template(template: Path, fields: dict[str, object]) -> str:
+    """Read a diagnostic deck template and fill its ``@@name@@`` markers in field order."""
+    text = template.read_text()
+    for key, value in fields.items():
+        text = text.replace(f"@@{key}@@", str(value))
+    assert "@@" not in text, "unfilled placeholder in the deck template"
+    return text
+
+
 def run_wrdata_deck(
     ngspice: str, deck: Path, output: Path, *, timeout_s: int | None = None
 ) -> tuple[int, Path]:

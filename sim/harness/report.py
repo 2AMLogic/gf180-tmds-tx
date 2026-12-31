@@ -38,7 +38,7 @@ import platform
 import re
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import HARNESS_VERSION
@@ -62,8 +62,9 @@ from .evidence_lint import (
     _git,
 )
 from .pdk import Pdk
+from .provenance import digest_and_text
 from .runner import PointResult
-from .testbench import SpiceInput, SpiceInputs, Testbench, digest_and_text
+from .testbench import SpiceInput, SpiceInputs, Testbench
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
 #: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
@@ -627,15 +628,14 @@ def console_progress_row(
     result: PointResult,
     completed: int,
     total: int,
-    measure_names: list[str],
+    measure_names: Iterable[str],
 ) -> str:
-    """Format one per-point progress row for the console.
+    """Format one per-point progress row with measurements in the supplied order.
 
     Shared by ``sim/harness/cli.py`` and the ``run`` command of
     ``sim/harness/spot_campaign.py``. Each caller keeps its own completion
-    count and output: the corner CLI's ``--quiet`` guard, and the Spot
-    runner's single ``sys.stdout.write`` of row plus newline, which keeps
-    rows from interleaving when callbacks fire inside worker threads.
+    count. The Spot runner writes the row and newline together to keep rows
+    from interleaving when callbacks fire inside worker threads.
     """
     flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
     if result.status == "ok":
@@ -718,7 +718,7 @@ def capture_inputs(tb: Testbench) -> SpiceInputs:
     hands the capture to both writers: the Markdown cites each digest and the
     snapshot freezes the text it was computed from, so a file an edit swaps in
     between is described by neither (issue #654). Each input's digest and text
-    come from one read (:func:`sim.harness.testbench.digest_and_text`).
+    come from one read (:func:`sim.harness.provenance.digest_and_text`).
     """
     return SpiceInputs(
         netlist=SpiceInput(*digest_and_text(tb.netlist)),
@@ -781,12 +781,13 @@ def write_netlist_snapshot(
         # testbench-only snapshot would not actually freeze the circuit this
         # record measured. sim/README.md calls this file "the frozen DUT
         # netlist used for this record", so the DUT belongs inside it.
+        dut_path, dut_class = tb.dut_identity()
         body += "\n".join(
             [
                 "",
                 "* ---------------------------------------------------------------",
-                f"* DUT netlist included by this testbench ({tb.dut_provenance_class})",
-                f"* source     : {tb.dut_path}",
+                f"* DUT netlist included by this testbench ({dut_class})",
+                f"* source     : {dut_path}",
                 f"* sha256     : {inputs.dut.sha256}",
                 "* ---------------------------------------------------------------",
                 "",

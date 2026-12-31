@@ -98,7 +98,6 @@ captured solver settings keep describing the deck that actually ran.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import math
 import re
@@ -113,6 +112,7 @@ from .corners import (
     DEFAULT_TEMPERATURES_C,
 )
 from .crossings import expand as expand_crossings
+from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
 MANIFEST_NAME = "tb.json"
@@ -284,9 +284,8 @@ class Testbench:
         except ValueError:
             return str(resolved)
 
-    @property
-    def dut_provenance_class(self) -> str:
-        """``schematic`` / ``extracted`` / ``frozen`` -- read off the DUT path.
+    def dut_identity(self) -> tuple[str, str]:
+        """The reported DUT path and the provenance class of that path.
 
         ``sim/README.md`` requires every record to say whether it was taken
         against the schematic netlist or a post-layout extracted one. The
@@ -294,14 +293,16 @@ class Testbench:
         post-layout re-run reports itself correctly with no flag to forget:
         anything under ``layout/`` is extracted.
         """
-        if self.dut is None:
-            return "schematic"
         path = self.dut_path
         if path.startswith("layout/"):
-            return "extracted"
+            return path, "extracted"
         if "/frozen/" in path:
-            return "frozen schematic"
-        return "schematic"
+            return path, "frozen schematic"
+        return path, "schematic"
+
+    @property
+    def dut_provenance_class(self) -> str:
+        return self.dut_identity()[1]
 
     def provenance(self, *, inputs: SpiceInputs | None = None) -> dict:
         """``inputs`` is the capture a publication took of this testbench's
@@ -318,6 +319,7 @@ class Testbench:
         else:
             netlist_sha256 = inputs.netlist.sha256
             dut_sha256 = inputs.dut.sha256 if inputs.dut is not None else ""
+        dut_path, dut_class = self.dut_identity()
         record = {
             "name": self.name,
             "description": self.description,
@@ -327,9 +329,9 @@ class Testbench:
             "netlist": self.netlist.name,
             "netlist_sha256": netlist_sha256,
             "manifest_sha256": self.manifest_digest or self.manifest_sha256,
-            "dut": self.dut_path,
+            "dut": dut_path,
             "dut_sha256": dut_sha256,
-            "dut_provenance_class": self.dut_provenance_class,
+            "dut_provenance_class": dut_class,
             "nominal_supply_v": self.nominal_supply_v,
             "supply_tolerance": self.supply_tolerance,
         }
@@ -396,23 +398,6 @@ def locate_manifest(path: str | Path, *, prefer_nested: bool = True) -> Path | N
         if manifest.is_file():
             return manifest
     return None
-
-
-def digest_and_text(source: Path) -> tuple[str, str]:
-    """``(sha256, text)`` of ``source``, both from one read of its bytes.
-
-    The one file-read contract behind every recorded input digest: the
-    manifest loader hashes the bytes it parses (issue #704), and a
-    publication's snapshot hashes the bytes it freezes the text of (issue
-    #639). A digest taken from one read and a text from another could carry
-    one file's digest above a replaced file's text, so both come from the
-    same read here. The digest is of the bytes themselves, CRLF included;
-    the text is what ``Path.read_text`` makes of them: the default encoding,
-    strict errors and universal newlines.
-    """
-    data = source.read_bytes()
-    with io.TextIOWrapper(io.BytesIO(data)) as stream:
-        return hashlib.sha256(data).hexdigest(), stream.read()
 
 
 # Read raw .options as separate flags or name=value pairs. Quoted values can

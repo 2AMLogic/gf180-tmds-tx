@@ -107,10 +107,12 @@ REQUIRED_FIELDS: tuple[str, ...] = (
     "Supersedes",
 )
 
-#: ``<YYYYMMDD>-<HHMMSS>-<short-git-sha>``.
-RECORD_ID_RE = re.compile(r"^(?P<date>\d{8})-(?P<time>\d{6})-(?P<sha>[0-9a-f]{7,40})$")
+#: ``<YYYYMMDD>-<HHMMSS>-<short-git-sha>``, ungrouped and unanchored.
+_RECORD_ID_PATTERN = r"\d{8}-\d{6}-[0-9a-f]{7,40}"
+#: A whole string of that shape (a record filename, a CLI argument).
+RECORD_ID_RE = re.compile(rf"^{_RECORD_ID_PATTERN}$")
 #: The same shape, found inside free text (used to read a Supersedes value).
-RECORD_ID_IN_TEXT_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{7,40}")
+RECORD_ID_IN_TEXT_RE = re.compile(_RECORD_ID_PATTERN)
 
 #: A top-level record field: ``- **Name**: value``. Nested bullets (two-space
 #: indented) are continuation of the field above, not new fields.
@@ -340,13 +342,13 @@ def parse_fields(text: str) -> tuple[dict, list[str]]:
 
 def validate_record_id(record_id: str) -> str | None:
     """``None`` if ``record_id`` is well formed, else why it is not."""
-    match = RECORD_ID_RE.match(record_id)
-    if not match:
+    if not RECORD_ID_RE.match(record_id):
         return (
             f"{record_id!r} is not a <YYYYMMDD>-<HHMMSS>-<short-git-sha> record id"
         )
+    date, time, _sha = record_id.split("-")
     try:
-        _dt.datetime.strptime(match.group("date") + match.group("time"), "%Y%m%d%H%M%S")
+        _dt.datetime.strptime(date + time, "%Y%m%d%H%M%S")
     except ValueError:
         return f"{record_id!r} carries an impossible date/time"
     return None

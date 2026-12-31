@@ -1009,7 +1009,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
 
     def test_an_empty_directory_takes_the_clock_second_without_a_scan(self):
         with self.allocating() as git:
-            record_id = run_envelope._mint_record_id(self.directory)
+            record_id = run_envelope.allocate_record_id(
+                run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+            )
         self.assertEqual(record_id, self.id_at(0))
         # The commit lookup alone: no branch lookup, no ``status``.
         self.assertEqual([call.args[1:] for call in git.call_args_list], [("rev-parse", "HEAD")])
@@ -1019,7 +1021,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         # rule looks for ``<id>.*`` files only, so the id stays free here.
         (self.directory / self.id_at(0)).mkdir()
         with self.allocating():
-            record_id = run_envelope._mint_record_id(self.directory)
+            record_id = run_envelope.allocate_record_id(
+                run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+            )
         self.assertEqual(record_id, self.id_at(0))
 
     def test_any_envelope_file_under_the_id_occupies_it(self):
@@ -1027,7 +1031,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             with self.subTest(file=suffix):
                 (self.directory / f"{self.id_at(0)}.{suffix}").write_text("taken\n")
                 with self.allocating():
-                    record_id = run_envelope._mint_record_id(self.directory)
+                    record_id = run_envelope.allocate_record_id(
+                        run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+                    )
                 self.assertEqual(record_id, self.id_at(1))
                 (self.directory / f"{self.id_at(0)}.{suffix}").unlink()
 

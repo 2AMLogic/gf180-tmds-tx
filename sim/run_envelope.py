@@ -84,12 +84,6 @@ def _envelope_occupied(directory: Path, record_id: str) -> bool:
     return any(directory.glob(f"{record_id}.*"))
 
 
-def _mint_record_id(directory: Path) -> str:
-    """A fresh ``<record-id>`` (sim/README.md's shape) with no envelope
-    files under it yet; a same-second collision advances the timestamp."""
-    return allocate_record_id(REPO_ROOT, directory, occupied=_envelope_occupied)
-
-
 def _write_new(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     refusal = f"{path.relative_to(REPO_ROOT)} already exists; envelopes are append-only"
@@ -139,7 +133,7 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     ids = []
     for r in rates:
         # Minted just before its write, so it sees the preceding records.
-        new_id = record_id or _mint_record_id(directory)
+        new_id = record_id or allocate_record_id(REPO_ROOT, directory, occupied=_envelope_occupied)
         _write_one(tb, new_id, r, spec_rows=spec_rows)
         ids.append(new_id)
     if sliced and len(rates) != len(tb.rates_mbps):

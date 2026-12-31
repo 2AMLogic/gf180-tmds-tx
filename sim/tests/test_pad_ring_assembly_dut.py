@@ -35,16 +35,13 @@ if str(TESTS_DIR) not in sys.path:
 from _dut_netlist import (  # noqa: E402
     REPO_ROOT,
     SCRIPTS_DIR,
+    RegenerationMixin,
     _D_RE,
     _X_RE,
     _cards,
     _params,
     _value,
-    assert_check_mode_passes,
-    assert_crlf_source_hashes_its_raw_bytes,
     assert_folded_widths_match_lvs_ref,
-    assert_fresh_regeneration,
-    assert_source_hash_names_the_bytes_translated,
     assert_terminals_and_params_preserved,
     assert_wrapper_pin_order,
     fold_mos_widths,
@@ -63,20 +60,12 @@ DUT = REPO_ROOT / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_dut.spice"
 LVS_REF = REPO_ROOT / "layout" / "lvs" / "gf180_tmds_pad_ring_assembly.ref.spice"
 
 
-class RegenerationTests(unittest.TestCase):
+class RegenerationTests(RegenerationMixin, unittest.TestCase):
     """The committed DUT is exactly what the generator produces today."""
 
-    def test_committed_dut_matches_fresh_regeneration(self):
-        assert_fresh_regeneration(self, gen, EXTRACTED, DUT)
-
-    def test_check_mode_agrees(self):
-        assert_check_mode_passes(self, gen)
-
-    def test_source_hash_names_the_bytes_translated(self):
-        assert_source_hash_names_the_bytes_translated(self, gen, EXTRACTED)
-
-    def test_crlf_source_hashes_its_raw_bytes(self):
-        assert_crlf_source_hashes_its_raw_bytes(self, gen, EXTRACTED)
+    gen = gen
+    extracted = EXTRACTED
+    dut = DUT
 
     def test_unknown_x_model_is_an_error(self):
         text = EXTRACTED.read_text().replace(

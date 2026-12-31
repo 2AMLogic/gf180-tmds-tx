@@ -58,6 +58,7 @@ from sim.harness.pdk import (  # noqa: E402
 )
 from sim.harness.runner import (  # noqa: E402
     diagnostic_ngspice_path,
+    fill_template,
     model_lib_lines,
     run_wrdata_deck,
 )
@@ -198,11 +199,7 @@ def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) ->
         "out_data": out_data,
     }
     deck = case_dir / "deck.spice"
-    text = TEMPLATE.read_text()
-    for key, value in fields.items():
-        text = text.replace(f"@@{key}@@", str(value))
-    assert "@@" not in text, "unfilled placeholder in the deck template"
-    deck.write_text(text)
+    deck.write_text(fill_template(TEMPLATE, fields))
     returncode, log = run_wrdata_deck(ngspice, deck, out_data)
     text = log.read_text()
     if returncode != 0 or "there aren't any circuits" in text.lower() or not out_data.exists():

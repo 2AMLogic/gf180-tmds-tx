@@ -420,7 +420,28 @@ class DutPathTests(unittest.TestCase):
         tb = replace(per_rate_testbench(self), dut=link)
         with mock.patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as spy:
             self.assertEqual(tb.dut_path, str(target))
-        spy.assert_called_once_with(link)
+            spy.assert_called_once_with(link)
+
+            spy.reset_mock()
+            record = tb.provenance()
+            self.assertEqual(
+                (record["dut"], record["dut_provenance_class"]), (str(target), "schematic")
+            )
+            spy.assert_called_once_with(link)
+
+            frozen = tmp / "frozen" / target.name
+            frozen.parent.mkdir()
+            target.rename(frozen)
+            link.unlink()
+            link.symlink_to(frozen)
+            spy.reset_mock()
+            snapshot = report_mod.write_netlist_snapshot(tb, tmp, "retargeted")
+            self.assertIn(
+                "* DUT netlist included by this testbench (frozen schematic)\n"
+                f"* source     : {frozen}\n",
+                snapshot.read_text(),
+            )
+            spy.assert_called_once_with(link)
 
 
 if __name__ == "__main__":
