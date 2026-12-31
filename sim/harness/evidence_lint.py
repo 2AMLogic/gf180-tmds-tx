@@ -276,6 +276,19 @@ class ParsedRecord:
     supersession: ParsedSupersession | None = None   # the Supersedes value, parsed
     committed_logs: list = field(default_factory=list)  # committed [<corner-id>.log]
 
+    def logs_for_head_count(self) -> list:
+        """Log basenames a head superseding this record is counted against.
+
+        Committed logs are preferred when the record has any; otherwise a
+        record citing a stored-evidence manifest contributes the manifest's
+        entry names, and a record with neither contributes none. Both were
+        taken by ``_read_records``, so nothing is read or screened here, and
+        the manifest parse's diagnostics stay with this record's own check.
+        """
+        if self.committed_logs:
+            return self.committed_logs
+        return self.manifest.logs if self.manifest is not None else []
+
 
 # --- parsing ----------------------------------------------------------------
 
@@ -680,26 +693,6 @@ def _parsed_manifest(
     return ParsedManifest(cited=cited, logs=logs, problems=problems)
 
 
-def _log_names(records: dict, record_id: str) -> list:
-    """Log basenames of a record in either form (committed logs or manifest).
-
-    Committed logs are preferred when the record has any; otherwise a record
-    citing a stored-evidence manifest contributes the manifest's entry names.
-    Both come from what the lint already holds -- the ``records`` mapping
-    ``_read_records`` returned, each record's committed log basenames
-    classified once into ``ParsedRecord.committed_logs`` and the cited
-    manifest's parse included -- so nothing is read or screened here, and
-    the parse's diagnostics stay with the citing record's own check.
-    """
-    record = records.get(record_id)
-    if record is None:
-        return []
-    if record.committed_logs:
-        return record.committed_logs
-    manifest = record.manifest
-    return manifest.logs if manifest is not None else []
-
-
 def check_record(
     experiment: Experiment,
     record_id: str,
@@ -800,7 +793,7 @@ def check_record(
     if record_id not in superseded_ids and supersedes is not None:
         predecessor = supersedes.predecessor
         if predecessor is not None:
-            predecessor_logs = _log_names(records, predecessor)
+            predecessor_logs = records[predecessor].logs_for_head_count()
             if len(logs) < len(predecessor_logs):
                 problems.append(
                     Problem(
