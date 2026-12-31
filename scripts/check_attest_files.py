@@ -35,11 +35,11 @@ import hashlib
 import json
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from git_tracked import tracked_files
 
-ENVELOPE_DIR = PurePosixPath("signoff/envelopes")
+ENVELOPE_DIR = "signoff/envelopes"
 ESCALATION = (
     "escalate to the repo owner -- re-attesting an envelope is a sign-off action; "
     "do not regenerate it to clear this check (signoff/README.md, 'CI: the record cannot rot')"
@@ -90,10 +90,13 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"cannot list tracked files under {root}: {exc}", file=sys.stderr)
         return 1
+    # Direct children only; a file named exactly ".json" has no suffix and is not one.
     envelopes = sorted(
         rel
-        for rel in map(PurePosixPath, tracked)
-        if rel.parent == ENVELOPE_DIR and rel.suffix == ".json"
+        for rel in tracked
+        if rel.endswith(".json")
+        and rel.rpartition("/")[0] == ENVELOPE_DIR
+        and rel != ENVELOPE_DIR + "/.json"
     )
     for rel in envelopes:
         problems += envelope_problems(root / rel, root, tracked)
