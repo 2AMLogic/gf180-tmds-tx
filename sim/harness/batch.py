@@ -53,7 +53,7 @@ import os
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -777,6 +777,33 @@ def build_swept_request(
     return request
 
 
+def _swept_requests(
+    tb: Testbench,
+    pdk: Pdk,
+    points: list[PvtPoint],
+    prepared: GridPreflight,
+    *,
+    timeout_s: int,
+    stage_model_inputs: bool,
+    max_concurrent_jobs: int | None,
+) -> Iterator[tuple[str, list[PvtPoint], SweptAxes, dict]]:
+    """``(stem, points, axes, request)`` for each swept request of the grid,
+    one per distinct analysis in first-seen order: the one construction the
+    preview prints and the submission writes. Lazy, so each group's axes are
+    validated and its request built only when the caller reaches it. The
+    request's ``netlist`` names the body file the submission writes."""
+    groups = _analysis_groups(points, prepared.analyses)
+    for index, (analysis, group) in enumerate(groups, 1):
+        stem = _swept_stem(index, len(groups))
+        axes = swept_axes(group)
+        request = build_swept_request(
+            tb, pdk, group, f"{stem}.body.spice", timeout_s=timeout_s,
+            stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
+            analysis=analysis, max_concurrent_jobs=max_concurrent_jobs, axes=axes,
+        )
+        yield stem, group, axes, request
+
+
 def dry_run_swept_text(
     tb: Testbench,
     pdk: Pdk,
@@ -797,18 +824,15 @@ def dry_run_swept_text(
     preflight selects (issue #405), as :func:`run_swept` submits.
     """
     prepared = _preflight(tb, points)
-    groups = _analysis_groups(points, prepared.analyses)
     chunks = []
-    for index, (analysis, group) in enumerate(groups, 1):
-        request = build_swept_request(
-            tb, pdk, group, f"{_swept_stem(index, len(groups))}.body.spice",
-            timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
-            measurements=prepared.measurements, analysis=analysis,
-            max_concurrent_jobs=max_concurrent_jobs,
-        )
+    for stem, group, _axes, request in _swept_requests(
+        tb, pdk, points, prepared, timeout_s=timeout_s,
+        stage_model_inputs=stage_model_inputs, max_concurrent_jobs=max_concurrent_jobs,
+    ):
+        analysis = request["analysis"]
         chunks.append(
-            f"# request {_swept_stem(index, len(groups))}: {len(group)} unit(s), "
-            f"analysis {analysis[0]} {analysis[1]}\n" + json.dumps(request, indent=2)
+            f"# request {stem}: {len(group)} unit(s), "
+            f"analysis {analysis['kind']} {analysis['args']}\n" + json.dumps(request, indent=2)
         )
     return "\n".join(chunks) + "\n", len(chunks)
 
@@ -1203,18 +1227,13 @@ def run_swept(
     dut = _prepare_dut(tb)
     if pdk_version is None:
         pdk_version = pdk.version
-    groups = _analysis_groups(points, prepared.analyses)
     results: list[PointResult] = []
-    for index, (analysis, group) in enumerate(groups, 1):
-        stem = _swept_stem(index, len(groups))
-        axes = swept_axes(group)
-        (workdir / f"{stem}.body.spice").write_text(
+    for stem, group, axes, request in _swept_requests(
+        tb, pdk, points, prepared, timeout_s=timeout_s,
+        stage_model_inputs=stage_model_inputs, max_concurrent_jobs=jobs,
+    ):
+        (workdir / request["netlist"]).write_text(
             compose_swept_body(tb, pdk, group, pdk_version, options=options, dut=dut, axes=axes)
-        )
-        request = build_swept_request(
-            tb, pdk, group, f"{stem}.body.spice", timeout_s=timeout_s,
-            stage_model_inputs=stage_model_inputs, measurements=prepared.measurements,
-            analysis=analysis, max_concurrent_jobs=jobs, axes=axes,
         )
         request_path = workdir / f"{stem}.request.json"
         request_path.write_text(json.dumps(request, indent=2) + "\n")
