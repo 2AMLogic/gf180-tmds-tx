@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 #: A top-level continuous assignment in the written netlist, e.g.
 #: `  assign cnt[0] = 1'h0;` or `  assign word_keep_s3[9:8] = { 1'h0, qm8_s3 };`.
@@ -51,12 +52,11 @@ def strip_dead_tie_assigns(text: str) -> str:
     return without_assigns
 
 
-def assign_target_bits(removed: list[re.Match[str]]) -> list[str]:
-    """Every ``<net>[<bit>]`` the removed assignments drive."""
-    targets: list[str] = []
+def assign_target_bits(removed: list[re.Match[str]]) -> Iterator[str]:
+    """Yield every ``<net>[<bit>]`` the removed assignments drive."""
     for m in removed:
         msb = int(m.group("msb"))
         lsb = int(m.group("lsb")) if m.group("lsb") is not None else msb
         lo, hi = min(msb, lsb), max(msb, lsb)
-        targets.extend(f"{m.group('net')}[{bit}]" for bit in range(lo, hi + 1))
-    return targets
+        for bit in range(lo, hi + 1):
+            yield f"{m.group('net')}[{bit}]"
