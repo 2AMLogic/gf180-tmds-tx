@@ -251,11 +251,10 @@ def _value(text: str) -> float:
     return value
 
 
-def _params(text: str) -> dict[str, str]:
-    """`L=0.28U W=2U` -> `{'l': '0.28U', 'w': '2U'}`; a token without `=`
-    does not parse and is an error rather than a silently dropped word."""
+def _params(tokens: list[str]) -> dict[str, str]:
+    """Parse key=value tokens into a dictionary with lowercase keys."""
     out: dict[str, str] = {}
-    for token in text.split():
+    for token in tokens:
         key, sep, value = token.partition("=")
         if not sep or not key or not value:
             raise TranslationError(f"cannot read parameter token {token!r}")
@@ -319,12 +318,12 @@ def _body_error(kind: str, stripped: str, body: str) -> TranslationError:
     )
 
 
-def _validate_fet(nets: list[str], params_text: str, stripped: str) -> None:
+def _validate_fet(nets: list[str], param_tokens: list[str], stripped: str) -> None:
     """Validate one PDK-bound MOS card (header, 1)."""
     body = nets[3]
     if body.upper() != BODY_NET.upper():
         raise _body_error("MOS", stripped, body)
-    params = _params(params_text)
+    params = _params(param_tokens)
     for key in FET_REQUIRED_PARAMS:
         if key not in params:
             raise TranslationError(
@@ -339,12 +338,12 @@ def _validate_fet(nets: list[str], params_text: str, stripped: str) -> None:
             )
 
 
-def _validate_resistor(nets: list[str], params_text: str, stripped: str) -> None:
+def _validate_resistor(nets: list[str], param_tokens: list[str], stripped: str) -> None:
     """Validate one PDK-bound poly-resistor card (header, 2)."""
     body = nets[2]
     if body.upper() != BODY_NET.upper():
         raise _body_error("resistor", stripped, body)
-    params = _params(params_text)
+    params = _params(param_tokens)
     missing = [key for key in RESISTOR_PARAMS if key not in params]
     if missing:
         raise TranslationError(
@@ -420,17 +419,17 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
                     f"{RESISTOR_PDK_SUBCKT!r}"
                 )
             model = tokens[at].lower()
-            nets, params_text = tokens[:at], " ".join(tokens[at + 1 :])
+            nets, param_tokens = tokens[:at], tokens[at + 1 :]
             if len(nets) != _ARITY[model]:
                 raise TranslationError(
                     f"X-card {stripped!r} names {tokens[at]!r} with {len(nets)} "
                     f"terminal(s); expected {_ARITY[model]}"
                 )
             if model == FET_PDK_SUBCKT.lower():
-                _validate_fet(nets, params_text, stripped)
+                _validate_fet(nets, param_tokens, stripped)
                 devices += 1
             else:
-                _validate_resistor(nets, params_text, stripped)
+                _validate_resistor(nets, param_tokens, stripped)
                 resistors += 1
             body.append(stripped)
             continue
