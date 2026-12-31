@@ -636,12 +636,6 @@ def _analysis_groups(
     return list(groups.items())
 
 
-def _swept_stem(index: int, count: int) -> str:
-    """The file stem of the ``index``-th (1-based) of the leg's ``count``
-    swept requests: ``swept`` when the leg has one, ``swept-<index>`` otherwise."""
-    return SWEPT_STEM if count == 1 else f"{SWEPT_STEM}-{index}"
-
-
 def compose_swept_body(
     tb: Testbench,
     pdk: Pdk,
@@ -767,7 +761,7 @@ def _swept_requests(
     request's ``netlist`` names the body file the submission writes."""
     groups = _analysis_groups(points, prepared.analyses)
     for index, (analysis, group) in enumerate(groups, 1):
-        stem = _swept_stem(index, len(groups))
+        stem = SWEPT_STEM if len(groups) == 1 else f"{SWEPT_STEM}-{index}"
         axes = swept_axes(group)
         request = build_swept_request(
             tb, pdk, group, f"{stem}.body.spice", timeout_s=timeout_s,
