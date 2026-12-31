@@ -379,8 +379,8 @@ class AllocateRecordIdTests(RecordIdAllocationMixin, unittest.TestCase):
             record_id = report_mod.allocate_record_id(self.root, self.records)
         self.assertEqual(record_id, self.id_at(0))
         scan.assert_not_called()
-        # git_identity's two lookups, and nothing else: no ``status``.
-        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+        # The commit lookup alone: no branch lookup, no ``status``.
+        self.assertEqual([call.args[1:] for call in git.call_args_list], [("rev-parse", "HEAD")])
 
     def test_default_allocation_advances_past_occupied_markdown_records(self):
         for seconds in (0, 1):
@@ -415,13 +415,12 @@ class AllocateRecordIdTests(RecordIdAllocationMixin, unittest.TestCase):
         self.assertEqual(default_rule, self.id_at(0))
 
     def test_explicit_inputs_allocate_without_touching_git_or_the_clock(self):
-        git = {"commit": "c" * 40, "short": "abc1234", "branch": "main", "dirty": True}
         with (
             mock.patch.object(report_mod, "_git") as git_calls,
             mock.patch.object(report_mod._dt, "datetime") as clock,
         ):
             record_id = report_mod.allocate_record_id(
-                self.root, self.records, when=FROZEN_UTC, git=git
+                self.root, self.records, when=FROZEN_UTC, short_sha="abc1234"
             )
         git_calls.assert_not_called()
         clock.now.assert_not_called()

@@ -365,10 +365,12 @@ def run(args: argparse.Namespace) -> int:
     # the netlist was generated from. (Raw per-corner logs are staged under
     # the git-ignored scratch root and stored via the artifact broker, so
     # the run itself never dirties the tracked tree.) A ``--no-write`` run
-    # builds no record, so it takes only the commit identity its record id
-    # and work directory need, and skips the working-tree scan.
-    git = report.git_identity(REPO_ROOT) if args.no_write else report.git_provenance(REPO_ROOT)
-    record_id = report.allocate_record_id(REPO_ROOT, records_dir, started, git=git)
+    # builds no record, so it leaves the allocator to read the commit its
+    # record id and work directory need, and skips the working-tree scan.
+    git = None if args.no_write else report.git_provenance(REPO_ROOT)
+    record_id = report.allocate_record_id(
+        REPO_ROOT, records_dir, started, short_sha=git["short"] if git else None
+    )
     # One PDK sample per run: startup, decks and record cite the same revision.
     pdk_provenance = pdk.provenance()
     pdk_version = pdk_provenance["open_pdks_version"]

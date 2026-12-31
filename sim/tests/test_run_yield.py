@@ -231,8 +231,8 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         with self.allocating() as git:
             record_id = run_yield._mint_record_id(self.yield_root)
         self.assertEqual(record_id, self.id_at(0))
-        # git_identity's two lookups, and nothing else: no ``status``.
-        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+        # The commit lookup alone: no branch lookup, no ``status``.
+        self.assertEqual([call.args[1:] for call in git.call_args_list], [("rev-parse", "HEAD")])
 
     def test_an_envelope_file_is_not_a_campaign(self):
         # The other klt writer names its envelopes ``<id>.*``; the yield
@@ -257,7 +257,7 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             sorted(path.name for path in campaign.iterdir()),
             sorted(run_yield.campaign_files(campaign, 200, _Pdk())),
         )
-        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+        self.assertEqual([call.args[1:] for call in git.call_args_list], [("rev-parse", "HEAD")])
 
     def test_write_looks_up_no_install_and_pins_the_ratified_variant(self):
         """Issue #804: ``write`` builds every request against ``harness.pdk``'s

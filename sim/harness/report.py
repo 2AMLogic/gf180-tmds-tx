@@ -142,6 +142,11 @@ def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH
     return False
 
 
+def _short_sha(commit: str) -> str:
+    """The seven-character form of ``commit``, or ``"unknown"`` if empty."""
+    return commit[:7] if commit else "unknown"
+
+
 def git_identity(repo_root: Path) -> dict:
     """The checkout's HEAD ``commit`` (full and ``short``) and ``branch``, each
     ``"unknown"`` when git cannot answer.
@@ -154,7 +159,7 @@ def git_identity(repo_root: Path) -> dict:
     commit = _run_git("rev-parse", "HEAD", cwd=repo_root)
     return {
         "commit": commit or "unknown",
-        "short": (commit[:7] if commit else "unknown"),
+        "short": _short_sha(commit),
         "branch": _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root) or "unknown",
     }
 
@@ -183,7 +188,7 @@ def allocate_record_id(
     repo_root: Path,
     records_dir: Path,
     when: _dt.datetime | None = None,
-    git: dict | None = None,
+    short_sha: str | None = None,
     occupied: Callable[[Path, str], bool] = _markdown_record_exists,
 ) -> str:
     """Find the first record ID available to this publication.
@@ -194,14 +199,14 @@ def allocate_record_id(
     predicate treats an existing record as available when its job and
     ``Supersedes`` value match the publication being retried.
 
-    ``git`` defaults to :func:`git_identity`, not :func:`git_provenance`:
-    the id carries the sha alone, so an allocation that only mints never
-    pays for the working-tree scan. A caller that records the run -- and so
-    needs ``dirty`` for the record body -- samples the full provenance
-    itself and hands it in.
+    The id carries the short sha alone, so when ``short_sha`` is omitted
+    this reads ``HEAD`` and nothing else: no branch lookup and no
+    working-tree scan. A caller that records the run samples
+    :func:`git_provenance` itself and passes its ``short``.
     """
     when = when or _dt.datetime.now(_dt.timezone.utc)
-    short_sha = (git or git_identity(repo_root))["short"]
+    if short_sha is None:
+        short_sha = _short_sha(_run_git("rev-parse", "HEAD", cwd=repo_root))
     while True:
         record_id = format_record_id(short_sha, when)
         if not occupied(records_dir, record_id):
