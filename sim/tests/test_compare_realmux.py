@@ -159,6 +159,12 @@ class CoverageTests(unittest.TestCase):
     def test_complete_grid_has_no_problems(self):
         self.assertEqual(self._problems(), [])
 
+    def test_each_returned_corner_is_decoded_once(self):
+        self.corners.append(dict(self.corners[0], status="error"))
+        with mock.patch.object(cmp_mod, "point_of", wraps=cmp_mod.point_of) as decode:
+            self._problems()
+        self.assertEqual([c.args[0] for c in decode.call_args_list], self.corners)
+
     def test_duplicate_point_is_reported_with_its_count(self):
         self.corners.append(dict(self.corners[0]))
         first = cmp_mod.point_of(self.corners[0])
