@@ -179,7 +179,7 @@ def slack(log: str, name: str) -> float:
     found = encsta.first_slack(encsta.section(log, name))
     if found is None:
         raise StaError(f"section {name} reports no constrained path")
-    return found[1]
+    return found
 
 
 def sessions() -> list[tuple[str, str, float, float]]:

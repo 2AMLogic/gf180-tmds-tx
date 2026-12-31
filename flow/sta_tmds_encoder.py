@@ -126,7 +126,7 @@ _NETLIST_INSTANCE_RE = re.compile(rf"^\s+({pnr.STD_CELL_LIB}__\S+)\s+(\S+)\s*\("
 # see `cell_function`.
 _DRIVE_STRENGTH_RE = re.compile(r"^(?P<function>.+)_(?P<drive>\d+)$")
 
-_SLACK_RE = re.compile(r"^\s*(-?[\d.]+)\s+slack \((MET|VIOLATED)\)", re.MULTILINE)
+_SLACK_RE = re.compile(r"^\s*(-?[\d.]+)\s+slack \((?:MET|VIOLATED)\)", re.MULTILINE)
 _STARTPOINT_RE = re.compile(r"^Startpoint: (.+)$", re.MULTILINE)
 _ENDPOINT_RE = re.compile(r"^Endpoint: (.+)$", re.MULTILINE)
 _ARRIVAL_RE = re.compile(r"^\s+(-?[\d.]+)\s+data arrival time\s*$", re.MULTILINE)
@@ -349,10 +349,10 @@ def section(log_text: str, name: str) -> str:
     return log_text[start:nxt if nxt >= 0 else len(log_text)]
 
 
-def first_slack(text: str) -> tuple[str, float] | None:
-    """`(MET|VIOLATED, slack)` of the first path reported in `text`."""
+def first_slack(text: str) -> float | None:
+    """Slack of the first path reported in `text`, or None if there is none."""
     m = _SLACK_RE.search(text)
-    return (m.group(2), float(m.group(1))) if m else None
+    return float(m.group(1)) if m else None
 
 
 def count_violators(text: str) -> int:
@@ -387,7 +387,7 @@ class Result:
         r2r_hold = first_slack(section(log_text, "REG2REG_HOLD"))
         if r2r_setup is None or r2r_hold is None:
             raise StaError(f"could not parse register-to-register slack from {log_path}")
-        self.r2r_setup_slack = r2r_setup[1]
+        self.r2r_setup_slack = r2r_setup
 
         setup_sec = section(log_text, "SETUP_WORST")
         start = _STARTPOINT_RE.search(setup_sec)
