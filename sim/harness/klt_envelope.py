@@ -447,20 +447,6 @@ def swept_params(
     return {name: [row[i] for row in rows] for i, name in enumerate(axes)}
 
 
-def _swept_axes(grid: ResolvedGrid, tb: Testbench) -> dict:
-    """The envelope's own ``corners`` fields, on top of the process and
-    temperature axes :func:`batch.build_mc_request` serializes from the same
-    grid: its (supply, rate) and envelope sweep points as one zipped
-    ``params`` axis (:func:`swept_params`) and the parameter that axis's
-    temperature binds to."""
-    return {
-        "params": swept_params(grid, tb.envelope_sweeps),
-        # The harness hands every deck `.param temp_c=<T>`; bind it to the
-        # grid's temperature so an envelope deck carries the same parameter.
-        "temperature_param": TEMP_PARAM,
-    }
-
-
 def _relative_to(path: Path, directory: Path) -> str:
     """A portable forward-slash relative path from ``directory`` to ``path``."""
     return os.path.relpath(path.resolve(), directory.resolve()).replace(os.sep, "/")
@@ -589,7 +575,10 @@ def build_request(
         timeout_s=TIMEOUT_S,
         param_file=MODELS_PARAM_FILE,
     )
-    request["corners"].update(_swept_axes(grid, tb))
+    request["corners"]["params"] = swept_params(grid, tb.envelope_sweeps)
+    # The harness hands every deck `.param temp_c=<T>`; bind it to the
+    # grid's temperature so an envelope deck carries the same parameter.
+    request["corners"]["temperature_param"] = TEMP_PARAM
     apply_schematic_signoff_settings(request)
     return request
 
