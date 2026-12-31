@@ -43,6 +43,50 @@ from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
 
+def run_stubbed_cli(argv: list[str], grid) -> dict:
+    """The real CLI on ``argv`` with every backend stubbed: the PDK lookup,
+    ngspice, both grid runners (``grid``) and the evidence preflight, store and
+    writers. Returns the exit code and captured output, the record
+    ``build_record`` returned (``None`` when none was built), and whether the
+    evidence preflight, store, netlist snapshot and record write were called."""
+    seen = {"record": None}
+    build_record = report_mod.build_record
+
+    def build(*args, **kwargs):
+        seen["record"] = build_record(*args, **kwargs)
+        return seen["record"]
+
+    out, err = io.StringIO(), io.StringIO()
+    with (
+        mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+        mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+        mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+        mock.patch.object(batch_mod, "run_swept", side_effect=grid),
+        mock.patch.object(report_mod, "build_record", side_effect=build),
+        mock.patch.object(evidence_store_mod, "preflight") as preflight,
+        mock.patch.object(
+            evidence_store_mod, "store_run", return_value={"manifest": "m", "entries": []}
+        ) as store,
+        mock.patch.object(
+            report_mod, "write_netlist_snapshot", return_value=Path("s")
+        ) as snapshot,
+        mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+    ):
+        code = cli_mod.main(argv)
+    return {
+        "code": code,
+        "out": out.getvalue(),
+        "err": err.getvalue(),
+        "record": seen["record"],
+        "preflighted": preflight.called,
+        "stored": store.called,
+        "snapshotted": snapshot.called,
+        "written": write.called,
+    }
+
+
 class CliCoverageCheckTests(unittest.TestCase):
     """The corner CLI checks matrix coverage once, before a recording run's
     grid runs, and that one result is the record's ``matrix`` field (issue
@@ -53,23 +97,14 @@ class CliCoverageCheckTests(unittest.TestCase):
     def _cli(
         self, tb: tb_mod.Testbench, *extra: str, netlist_after_grid: bytes | None = None
     ) -> dict:
-        """The real CLI on ``tb``'s directory with every backend stubbed: the
-        PDK lookup, ngspice, both grid runners and the evidence preflight,
-        store and writers. Returns the exit code and captured output, every
-        ``matrix_conformance`` result in call order, the record
-        ``build_record`` returned (``None`` when none was built), and
-        whether the grid ran and evidence was stored."""
-        seen = {"conformance": [], "record": None, "dispatched": False}
+        """``run_stubbed_cli`` on ``tb``'s directory. Adds every
+        ``matrix_conformance`` result in call order and whether the grid ran."""
+        seen = {"conformance": [], "dispatched": False}
         conformance = report_mod.matrix_conformance
-        build_record = report_mod.build_record
 
         def check(*args, **kwargs):
             seen["conformance"].append(conformance(*args, **kwargs))
             return seen["conformance"][-1]
-
-        def build(*args, **kwargs):
-            seen["record"] = build_record(*args, **kwargs)
-            return seen["record"]
 
         def grid(tb_, pdk_, points_, workdir_, **kwargs):
             seen["dispatched"] = True
@@ -80,34 +115,9 @@ class CliCoverageCheckTests(unittest.TestCase):
                 for p in points_
             ]
 
-        out, err = io.StringIO(), io.StringIO()
-        with (
-            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
-            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
-            mock.patch.object(batch_mod, "run_swept", side_effect=grid),
-            mock.patch.object(report_mod, "matrix_conformance", side_effect=check),
-            mock.patch.object(report_mod, "build_record", side_effect=build),
-            mock.patch.object(evidence_store_mod, "preflight") as preflight,
-            mock.patch.object(
-                evidence_store_mod, "store_run", return_value={"manifest": "m"}
-            ) as store,
-            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
-            mock.patch.object(report_mod, "write_record", return_value=Path("r")),
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-        ):
-            code = cli_mod.main([str(tb.directory), "--quiet", *extra])
-        return {
-            "code": code,
-            "out": out.getvalue(),
-            "err": err.getvalue(),
-            "conformance": seen["conformance"],
-            "record": seen["record"],
-            "dispatched": seen["dispatched"],
-            "preflighted": preflight.called,
-            "stored": store.called,
-        }
+        with mock.patch.object(report_mod, "matrix_conformance", side_effect=check):
+            run = run_stubbed_cli([str(tb.directory), "--quiet", *extra], grid)
+        return {**run, **seen}
 
     def test_a_full_matrix_run_checks_coverage_once_and_records_that_result(self):
         tb = transient_testbench(self)
@@ -261,9 +271,8 @@ class CliDutDriftTests(unittest.TestCase):
     bytes no deck names. The CLI compares the digest each result carries
     (``PointResult.dut_sha256``) with the capture its record and snapshot
     are written from and stops before anything is stored. The real CLI runs
-    on the bench's directory with every backend stubbed -- the PDK lookup,
-    ngspice, both grid runners and the evidence preflight, store and
-    writers. The stubbed grid stamps its results the way the real one does,
+    on the bench's directory with every backend stubbed
+    (``run_stubbed_cli``). The stubbed grid stamps its results the way the real one does,
     with the DUT's digest as the grid read it, and may edit the DUT
     afterwards, the way a mid-run edit would land.
     """
@@ -275,15 +284,7 @@ class CliDutDriftTests(unittest.TestCase):
         """Run the CLI on ``tb``'s one-point grid. ``edit_after_grid``
         rewrites the DUT once the stubbed grid returns; ``cites`` overrides
         the digest the stubbed results carry (default: the DUT's digest as
-        it stands when the grid runs). Returns the exit code, captured
-        output, whether a record was built and whether evidence was stored
-        or written."""
-        seen = {"record": None}
-        build_record = report_mod.build_record
-
-        def build(*args, **kwargs):
-            seen["record"] = build_record(*args, **kwargs)
-            return seen["record"]
+        it stands when the grid runs). Returns ``run_stubbed_cli``'s result."""
 
         def grid(tb_, pdk_, points_, workdir_, **kwargs):
             cited = tb_.dut_sha256 if cites is None else cites
@@ -297,40 +298,13 @@ class CliDutDriftTests(unittest.TestCase):
                 dut.write_text(edit_after_grid)
             return results
 
-        out, err = io.StringIO(), io.StringIO()
-        with (
-            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
-            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
-            mock.patch.object(batch_mod, "run_swept", side_effect=grid),
-            mock.patch.object(report_mod, "build_record", side_effect=build),
-            mock.patch.object(evidence_store_mod, "preflight") as preflight,
-            mock.patch.object(
-                evidence_store_mod, "store_run", return_value={"manifest": "m"}
-            ) as store,
-            mock.patch.object(
-                report_mod, "write_netlist_snapshot", return_value=Path("s")
-            ) as snapshot,
-            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-        ):
-            code = cli_mod.main(
-                [
-                    str(tb.directory), "--quiet", "--corners", "tt", "--temps", "27",
-                    "--supply-tol", "0", "--subset-reason", self.REASON, *extra,
-                ]
-            )
-        return {
-            "code": code,
-            "out": out.getvalue(),
-            "err": err.getvalue(),
-            "record": seen["record"],
-            "preflighted": preflight.called,
-            "stored": store.called,
-            "snapshotted": snapshot.called,
-            "written": write.called,
-        }
+        return run_stubbed_cli(
+            [
+                str(tb.directory), "--quiet", "--corners", "tt", "--temps", "27",
+                "--supply-tol", "0", "--subset-reason", self.REASON, *extra,
+            ],
+            grid,
+        )
 
     def assert_nothing_published(self, run: dict) -> None:
         self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
@@ -589,16 +563,9 @@ class SolverMethodCliTests(unittest.TestCase):
         return dut_testbench(self, **{**SOLVER_METHOD_TRANSIENT, **extra})[0]
 
     def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
-        """The real CLI on ``tb``'s directory with every backend stubbed (the
-        ``CliCoverageCheckTests`` recipe). Returns the exit code, captured
-        output, the record ``build_record`` returned, and whether the grid
+        """``run_stubbed_cli`` on ``tb``'s directory. Adds whether the grid
         was dispatched."""
-        seen = {"record": None, "dispatched": False}
-        build_record = report_mod.build_record
-
-        def build(*args, **kwargs):
-            seen["record"] = build_record(*args, **kwargs)
-            return seen["record"]
+        seen = {"dispatched": False}
 
         def grid(tb_, pdk_, points_, workdir_, **kwargs):
             seen["dispatched"] = True
@@ -609,30 +576,7 @@ class SolverMethodCliTests(unittest.TestCase):
                 for p in points_
             ]
 
-        out, err = io.StringIO(), io.StringIO()
-        with (
-            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
-            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
-            mock.patch.object(batch_mod, "run_swept", side_effect=grid),
-            mock.patch.object(report_mod, "build_record", side_effect=build),
-            mock.patch.object(evidence_store_mod, "preflight"),
-            mock.patch.object(
-                evidence_store_mod, "store_run", return_value={"manifest": "m", "entries": []}
-            ),
-            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
-            mock.patch.object(report_mod, "write_record", return_value=Path("r")),
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-        ):
-            code = cli_mod.main([str(tb.directory), *extra])
-        return {
-            "code": code,
-            "out": out.getvalue(),
-            "err": err.getvalue(),
-            "record": seen["record"],
-            "dispatched": seen["dispatched"],
-        }
+        return {**run_stubbed_cli([str(tb.directory), *extra], grid), **seen}
 
     @staticmethod
     def _settings_line(record: dict) -> str:
