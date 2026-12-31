@@ -78,14 +78,7 @@ def load_request(record_id: str) -> dict:
 
 
 def point_of(corner: dict) -> Point:
-    params = corner["params"]
-    return (
-        str(corner["process"]),
-        float(corner["temperature_c"]),
-        float(params["vdd_val"]),
-        float(params["rate_val"]),
-        float(params["duty_pct"]),
-    )
+    return (*pvt_of(corner), rate_of(corner), duty_of(corner))
 
 
 def pvt_of(corner: dict) -> Pvt:
