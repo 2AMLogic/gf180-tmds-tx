@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -233,7 +234,7 @@ class GitProvenanceTests(unittest.TestCase):
             git.call_args_list,
             [
                 mock.call(self.root, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"),
-                mock.call(self.root, "status", "--porcelain"),
+                mock.call(self.root, "status", "--porcelain=v1", "-z", text=False),
             ],
         )
 
@@ -331,6 +332,58 @@ class GitProvenanceTests(unittest.TestCase):
         self.assertFalse(report_mod.working_tree_dirty(self.root, ignore=ignore))
         (self.root / "README.md").write_text("changed\n")
         self.assertTrue(report_mod.working_tree_dirty(self.root, ignore=ignore))
+
+    def test_working_tree_dirty_reads_a_literal_arrow_as_part_of_the_name(self):
+        # Splitting on " -> " would take the suffix of these names for a
+        # rename destination, inverting both answers.
+        ignore = re.compile(r"^flow/out/")
+        out = self.root / "flow" / "out"
+        out.mkdir(parents=True)
+        (out / "seed").write_text("seed\n")
+        source = self.root / "x -> flow" / "out" / "a.v"
+        source.parent.mkdir(parents=True)
+        source.write_text("v1\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "add inputs")
+
+        evidence = out / "draft -> final.md"
+        evidence.write_text("draft\n")
+        self.assertFalse(report_mod.working_tree_dirty(self.root, ignore=ignore))
+        source.write_text("v2\n")
+        self.assertTrue(report_mod.working_tree_dirty(self.root, ignore=ignore))
+
+        # Control: a real rename is still classified by its destination.
+        self.git("checkout", "--quiet", "--", ".")
+        self.git("mv", "README.md", "flow/out/README.md")
+        self.assertFalse(report_mod.working_tree_dirty(self.root, ignore=ignore))
+
+    def test_working_tree_dirty_does_not_read_a_copy_source_as_an_entry(self):
+        # A copy entry carries its source as a second field, like a rename.
+        self.git("config", "--local", "status.renames", "copies")
+        source = self.root / "README.md"
+        source.write_text("".join(f"line {n}\n" for n in range(20)))
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "lengthen the input")
+        records = self.root / "sim" / "output-voltage-tc" / "records"
+        (records / "copy.md").write_text(source.read_text())
+        # Git only finds a copy from a source changed in the same index.
+        with source.open("a") as handle:
+            handle.write("more\n")
+        self.git("add", "-A")
+        status = self.git("status", "--porcelain").stdout
+        self.assertIn("C  README.md -> sim/output-voltage-tc/records/copy.md", status)
+        # Ignore both entries: only a misread source field could be left over.
+        ignore = re.compile(r"^(?:sim/|README\.md$)")
+        self.assertFalse(report_mod.working_tree_dirty(self.root, ignore=ignore))
+
+    def test_working_tree_dirty_handles_unquoted_rename_destinations(self):
+        records = self.root / "sim" / "output-voltage-tc" / "records"
+        for name in (b"line\nbreak.md", b"non-utf8-\xff.md"):
+            with self.subTest(name=name):
+                destination = records / os.fsdecode(name)
+                self.git("mv", "README.md", str(destination))
+                self.assertFalse(report_mod.working_tree_dirty(self.root))
+                self.git("mv", str(destination), "README.md")
 
     def test_git_provenance_falls_back_to_unknown_outside_a_git_checkout(self):
         outside = make_temp_dir(self)

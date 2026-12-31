@@ -840,14 +840,14 @@ def check_experiments(root: Path, experiments: dict) -> list:
 # --- append-only check ------------------------------------------------------
 
 
-def _git(root: Path, *args: str):
+def _git(root: Path, *args: str, text: bool = True):
     try:
         return subprocess.run(
             ("git", *args),
             cwd=str(root),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=text,
             check=False,
         )
     except OSError:
