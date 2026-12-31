@@ -105,7 +105,7 @@ def main() -> int:
         return proc.returncode
 
     text = args.output.read_text()
-    instances = sum(1 for line in text.splitlines() if "gf180mcu_fd_sc_mcu9t5v0__" in line)
+    instances = len(pnr.netlist_instances(text))
     print(
         f"OK: PDK {pdk.variant} ({pdk.version}); read {pnr.FINAL_DEF.name}; "
         f"{instances} cell instances -- wrote {args.output}"
