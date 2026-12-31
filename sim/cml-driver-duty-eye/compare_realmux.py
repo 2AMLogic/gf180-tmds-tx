@@ -123,11 +123,13 @@ def check_coverage(report: dict, expected: set[Point]) -> tuple[list[MeasuredCor
     names = [m["name"] for m in report.get("measurements") or []]
     points = [point_of(c) for c in corners]
     counts = Counter(points)
-    problems = [
-        f"point {point}: {n} report entries, expected exactly 1"
-        for point, n in sorted(counts.items())
-        if n != 1
-    ]
+    problems = []
+    if len(counts) != len(points):
+        problems = [
+            f"point {point}: {n} report entries, expected exactly 1"
+            for point, n in sorted(counts.items())
+            if n != 1
+        ]
     problems += [f"missing point {point}" for point in sorted(expected - counts.keys())]
     problems += [f"unexpected point {point}" for point in sorted(counts.keys() - expected)]
     measured = []
