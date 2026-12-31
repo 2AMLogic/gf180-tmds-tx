@@ -367,10 +367,28 @@ class TranslationFormTests(unittest.TestCase):
         self.assertIn("node rewrite for 'x.tail' incomplete", str(ctx.exception))
 
     def test_mixed_dependency_refused(self):
-        tb = SimpleNamespace(name="b", measure={"ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1", "h": "vecmin(v(o))", "bad": "m_ui_ref*m_h"})
-        with self.assertRaises(klt.EnvelopeError) as ctx:
-            klt.translate_measurements(tb)
-        self.assertIn("bad", str(ctx.exception))
+        """A control-block expression can read no ``.meas`` card result,
+        raw or PARAM form, whether or not it also reads an expression
+        result (the klayout-tools#371 fixture finding)."""
+        measure = {
+            "ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1",  # raw card
+            "ui_twice": "m_ui_ref*2",  # PARAM card
+            "height": "vecmin(v(o))",  # control-block expression
+        }
+        for case, formula, unreadable in (
+            ("raw and expr", "m_ui_ref*m_height", "ui_ref"),
+            ("PARAM and expr", "m_ui_twice*m_height", "ui_twice"),
+            ("expr on PARAM only", "m_ui_twice*2", "ui_twice"),
+        ):
+            with self.subTest(case):
+                tb = SimpleNamespace(name="b", measure={**measure, "bad": formula})
+                with self.assertRaises(klt.EnvelopeError) as ctx:
+                    klt.translate_measurements(tb)
+                message = str(ctx.exception)
+                self.assertIn("measurement 'bad'", message)
+                self.assertIn(f"depends on ['{unreadable}']", message)
+                self.assertIn("klayout-tools#371 fixture", message)
+                self.assertIn("cannot be expressed in either", message)
 
     def test_probe_arguments_are_literal_nodes_not_measurement_refs(self):
         """``v(m_sense)`` probes a node named ``m_sense``: it is neither a

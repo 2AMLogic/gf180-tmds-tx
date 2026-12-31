@@ -305,57 +305,6 @@ class NodeRewriteTests(unittest.TestCase):
         )
 
 
-class MixedDependencyRejectionTests(unittest.TestCase):
-    """A dependency spanning a ``.meas`` card result and an expression
-    result is readable in neither ``klt sim`` form (the issue #371 fixture
-    finding: a later control-block expression could read neither spelling
-    of a card result) and must fail at generation time."""
-
-    def test_raw_and_expr_deps_rejected(self):
-        with self.assertRaises(SystemExit) as ctx:
-            gen._graded_measurements(_tb({
-                "ui_ref": RAW_UI,
-                "height_c0_0": "vecmin(v(vd_c0))",
-                "bad": "m_ui_ref*m_height_c0_0",
-            }))
-        self.assertIn("bad", str(ctx.exception))
-        self.assertIn("ui_ref", str(ctx.exception))
-        self.assertIn("#371", str(ctx.exception))
-        self.assertIn("cannot be expressed in either", str(ctx.exception))
-
-    def test_param_and_expr_deps_rejected(self):
-        # trise_ui_c0 lands in PARAM form; an expr reading BOTH it and an
-        # expr result is the same unreadable-vector failure.
-        with self.assertRaises(SystemExit) as ctx:
-            gen._graded_measurements(_tb({
-                "ui_ref": RAW_UI,
-                "trise_c0": RAW_TRISE,
-                "trise_ui_c0": "m_trise_c0/m_ui_ref",  # -> PARAM form
-                "height_c0_0": "vecmin(v(vd_c0))",
-                "bad": "m_trise_ui_c0*m_height_c0_0",
-            }))
-        self.assertIn("bad", str(ctx.exception))
-        self.assertIn("trise_ui_c0", str(ctx.exception))
-        self.assertIn("cannot be expressed in either", str(ctx.exception))
-
-    def test_expr_depending_only_on_param_result_rejected(self):
-        # PARAM-form names are removed from the expr set before the
-        # topological pass, so an expr reading ONLY a PARAM card's result
-        # used to pass silently as an expr entry reading an unknown
-        # vector. An expr left in expr form must have all its deps among
-        # expr-form names.
-        with self.assertRaises(SystemExit) as ctx:
-            gen._graded_measurements(_tb({
-                "ui_ref": RAW_UI,
-                "trise_c0": RAW_TRISE,
-                "trise_ui_c0": "m_trise_c0/m_ui_ref",  # -> PARAM form
-                "bad": "m_trise_ui_c0*2",
-            }))
-        self.assertIn("bad", str(ctx.exception))
-        self.assertIn("trise_ui_c0", str(ctx.exception))
-        self.assertIn("cannot be expressed in either", str(ctx.exception))
-
-
 class DependencyRejectionTests(unittest.TestCase):
     """The two dependency diagnostics no other test here reaches: a
     reference to a name the bench never declares, and a dependency cycle
