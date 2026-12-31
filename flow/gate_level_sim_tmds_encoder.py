@@ -141,9 +141,7 @@ def transitive_closure(used_types: set[str], blocks: dict[str, str]) -> list[str
             raise GateLevelSimError(f"no vendor-library block found for guard {g}")
         needed.add(g)
         for ref in set(_MODULE_REF_RE.findall(blocks[g])):
-            rg = guard_for(ref)
-            if rg not in needed:
-                worklist.append(rg)
+            worklist.append(guard_for(ref))
     return sorted(needed)
 
 
