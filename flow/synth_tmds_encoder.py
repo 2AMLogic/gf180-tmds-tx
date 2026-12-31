@@ -222,14 +222,17 @@ def working_tree_dirty() -> bool:
     return _report.working_tree_dirty(REPO_ROOT, ignore=_OWN_OUTPUT_RE)
 
 
-def publish_record(path: Path, payload: str, refusal: str) -> int:
+def publish_record(path: Path, payload: str, refusal: str | None = None) -> int:
     """Publish a prepared record at ``path``, append-only.
 
     Shared last step of every flow driver that writes a Markdown record: claims
     ``path`` through the simulation harness's exclusive-create writer and prints
     where the record went (returns 0), or, if the file is already there, prints
-    ``refusal`` on stderr and leaves it untouched (returns 1).
+    ``refusal`` on stderr and leaves it untouched (returns 1). An omitted
+    ``refusal`` defaults to a short "already exists" message naming ``path``.
     """
+    if refusal is None:
+        refusal = f"ERROR: record {path} already exists"
     try:
         _report._create_exclusive(path, payload, refusal)
     except _report.RecordExists:
