@@ -134,21 +134,6 @@ VSS_WAYPOINT_X_UM = -3.0
 DEFAULT_PDK = "gf180mcuD"  # DR-0010 -- see module docstring's provenance note
 
 
-def _gen_block(
-    klt: str, pdk: str, work_dir: Path, block_id: str, fingers: int, l_um: float
-) -> dict[str, Any]:
-    params = {
-        "w_um": W_UM,
-        "l_um": l_um,
-        "fingers": fingers,
-        "rows": 1,
-        "cols": 1,
-        "dummy": 0,
-        "gate_contact": True,
-    }
-    return generate_block(klt, pdk, work_dir, block_id, "mos_array", params, ok_codes=(0, 3))
-
-
 def _compose_request(
     pdk: str,
     blocks: dict[str, dict[str, Any]],
@@ -235,10 +220,20 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
     cell_name = "cml_driver_core_shorted" if shorted else "cml_driver_core"
     with tempfile.TemporaryDirectory(prefix="gen_cml_driver_core_") as tmp:
         work_dir = Path(tmp)
-        blocks = {
-            bid: _gen_block(klt, pdk, work_dir, bid, dev["fingers"], dev["l_um"])
-            for bid, dev in DEVICES.items()
-        }
+        blocks = {}
+        for bid, dev in DEVICES.items():
+            params = {
+                "w_um": W_UM,
+                "l_um": dev["l_um"],
+                "fingers": dev["fingers"],
+                "rows": 1,
+                "cols": 1,
+                "dummy": 0,
+                "gate_contact": True,
+            }
+            blocks[bid] = generate_block(
+                klt, pdk, work_dir, bid, "mos_array", params, ok_codes=(0, 3)
+            )
         request = _compose_request(pdk, blocks, cell_name, output, shorted)
         request_path = work_dir / "compose_request.json"
         request_path.write_text(json.dumps(request, indent=2))
