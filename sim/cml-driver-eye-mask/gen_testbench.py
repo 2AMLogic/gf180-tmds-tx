@@ -118,7 +118,7 @@ WINDOW_BINS = round(WIDTH_UI_MIN * N_PHASES)
 assert abs(WINDOW_BINS - WIDTH_UI_MIN * N_PHASES) < 1e-9, "N_PHASES*WIDTH_UI_MIN must be exact"
 HEIGHT_MIN_V = 0.2  # DR-0013 row 6
 
-LOADS = ("c0", "c1", "c2")  # 0 pF / 1 pF / DR-0005's full 2 pF pad budget
+# The 2 pF load represents DR-0005's full pad budget.
 LOAD_CAP_PF = {"c0": 0.0, "c1": 1.0, "c2": 2.0}
 
 TEDGE_PS = 80  # matches sim/cml-driver-eye/testbench/cml_driver_eye.spice
@@ -351,8 +351,7 @@ def gen_spice() -> str:
     lines.append(
         "* ---- driver copies: 0/1/2 pF pad capacitance (design/cml-driver-sizing.md #5) -"
     )
-    for load in LOADS:
-        cap_pf = LOAD_CAP_PF[load]
+    for load, cap_pf in LOAD_CAP_PF.items():
         lines.append(f"x{load} outp_{load} outn_{load} inp inn ib_{load} 0 cml_driver")
         lines.append(f"ib_{load}src 0 ib_{load} dc {{iref}}")
         lines.append(f"rp_{load} avcc outp_{load} {{rterm}}")
@@ -389,8 +388,7 @@ def gen_tbjson() -> dict:
         ),
     }
 
-    for load in LOADS:
-        cap_pf = LOAD_CAP_PF[load]
+    for load, cap_pf in LOAD_CAP_PF.items():
         one_min = []
         zero_max = []
         heights = []
