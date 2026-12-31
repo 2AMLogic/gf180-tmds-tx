@@ -84,7 +84,7 @@ from flow.synth_tmds_encoder import (  # noqa: E402
     STD_CELL_LIB,
     TIMING_CORNER,
     SynthError,
-    timing_liberty_path,
+    liberty_path,
 )
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
@@ -470,7 +470,7 @@ def main() -> int:
         return 3
 
     try:
-        liberty = timing_liberty_path(pdk)
+        liberty = liberty_path(pdk, TIMING_CORNER)
     except SynthError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

@@ -145,6 +145,7 @@ CELL_PREFIX = f"{STD_CELL_LIB}__"
 
 # Issue #100: timing-driven mapping. See this module's docstring
 # "Timing-driven mapping" section for the full rationale.
+# Its liberty is what ABC's `-D` delay target is mapped against.
 TIMING_CORNER = "ss_125C_3v00"  # worst setup corner per issue #83's record
 TARGET_FREQ_MHZ = 74.25  # 720p60 pixel clock, spec/tmds-tx.md §2
 TARGET_PERIOD_NS = round(1000.0 / TARGET_FREQ_MHZ, 4)  # 13.4680 ns
@@ -188,11 +189,6 @@ def liberty_path(pdk: Pdk, corner: str = STD_CELL_CORNER) -> Path:
             "check the PDK install / variant)"
         )
     return path
-
-
-def timing_liberty_path(pdk: Pdk) -> Path:
-    """The worst-setup-corner liberty ABC's `-D` delay target is mapped against."""
-    return liberty_path(pdk, TIMING_CORNER)
 
 
 def sha256(path: Path) -> str:
@@ -532,7 +528,7 @@ def main() -> int:
 
     try:
         liberty = liberty_path(pdk)
-        timing_liberty = timing_liberty_path(pdk)
+        timing_liberty = liberty_path(pdk, TIMING_CORNER)
     except SynthError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

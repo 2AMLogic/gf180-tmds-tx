@@ -72,7 +72,7 @@ def main() -> int:
         return 3
     try:
         nominal = enc.liberty_path(pdk)
-        timing = enc.timing_liberty_path(pdk)
+        timing = enc.liberty_path(pdk, enc.TIMING_CORNER)
     except enc.SynthError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
