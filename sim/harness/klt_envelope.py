@@ -561,7 +561,6 @@ def build_request(
     *,
     analysis: tuple[str, str],
     spec_rows: dict[str, str] | None = None,
-    timeout_s: int = TIMEOUT_S,
 ) -> dict:
     """The ``klt sim`` request for the resolved grid over ``body_name``, the
     body file beside the request. For a bench with per-rate analyses,
@@ -585,7 +584,7 @@ def build_request(
         analysis=analysis,
         ngspice_init=NGSPICE_INIT,
         backend="batch",
-        timeout_s=timeout_s,
+        timeout_s=TIMEOUT_S,
         param_file=MODELS_PARAM_FILE,
     )
     request["corners"].update(_swept_axes(grid, tb))
