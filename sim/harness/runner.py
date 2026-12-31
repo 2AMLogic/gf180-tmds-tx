@@ -22,8 +22,8 @@ gf180-bandgap convention) is unaffected.
 
 A third adaptation, added for issue #154 (Epic #542 Phase 3's assembled
 driver+pad-ring+ESD block PVT run): ``compose_deck`` now emits an explicit
-``.save`` line naming only the vectors ``tb.measure``'s expressions actually
-reference (``_measure_vector_refs``), instead of relying on ngspice's
+``save`` line naming only the vectors ``tb.measure``'s expressions actually
+reference, instead of relying on ngspice's
 default of saving every node in the circuit. This changes no measured
 result -- every ``v(...)``/``i(...)`` reference any ``measure`` expression
 needs is still saved, so every ``let``/``meas`` line resolves identically --
@@ -129,20 +129,6 @@ _ERROR_RE = re.compile(r"^\s*(?:Error|ERROR|Fatal|fatal error|doAnalyses:)", re.
 # and comma-tolerant so a differential two-terminal probe `v(a,b)` is
 # captured whole, not split.
 _VECTOR_REF_RE = re.compile(r"\b[vi]\(([^)]*)\)", re.IGNORECASE)
-
-
-def _measure_vector_refs(tb: Testbench) -> list[str]:
-    """Every distinct `v(...)`/`i(...)` vector this testbench's `measure`
-    expressions reference, in first-seen order. Feeds the `.save` line
-    `compose_deck` emits so ngspice's tran analysis only pre-allocates
-    storage for vectors something actually reads -- see this module's
-    docstring for why that matters for a large post-layout-extracted DUT.
-    """
-    seen: dict[str, None] = {}
-    for expr in tb.measure.values():
-        for match in _VECTOR_REF_RE.finditer(expr):
-            seen.setdefault(match.group(0), None)
-    return list(seen.keys())
 
 
 class NgspiceMissing(RuntimeError):
@@ -532,13 +518,15 @@ def _control_commands(tb: Testbench) -> ControlCommands:
     a standalone deck. Tuples throughout: the workers that share one
     preparation cannot mutate it.
     """
-    save_targets = _measure_vector_refs(tb)
+    save_targets: dict[str, None] = {}
     measure: list[str] = []
     # One pass classifies each entry: a raw `meas` prints its own result, a
     # `let` needs a `print`, collected here and emitted once every
     # declaration is in place (issue #609).
     print_lines: list[str] = []
     for name, expr in tb.measure.items():
+        for match in _VECTOR_REF_RE.finditer(expr):
+            save_targets[match.group(0)] = None
         if _is_raw_meas_expr(expr):
             # A raw ngspice `meas` fragment (threshold-crossing measurements
             # -- rise/fall time -- that a `let` vector expression cannot
