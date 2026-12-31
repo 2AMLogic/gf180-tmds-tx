@@ -263,9 +263,9 @@ def _param_lines(
     return lines
 
 
-def _pdk_include_lines(pdk: Pdk) -> list[str]:
+def _pdk_include_line(pdk: Pdk) -> str:
     """The PDK design include (model definitions both backends need)."""
-    return [f'.include "{pdk.design_include}"']
+    return f'.include "{pdk.design_include}"'
 
 
 def model_lib_lines(pdk: Pdk, corner: Corner) -> list[str]:
@@ -597,7 +597,7 @@ def compose_deck(
         "",
         "* ---- gf180mcu models ------------------------------------------------",
     ]
-    lines += _pdk_include_lines(pdk)
+    lines.append(_pdk_include_line(pdk))
     lines += model_lib_lines(pdk, point.corner)
 
     lines += [

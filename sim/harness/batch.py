@@ -76,7 +76,7 @@ from .runner import (
     PreparedOptions,
     _options_and_include_lines,
     _param_lines,
-    _pdk_include_lines,
+    _pdk_include_line,
     _prepare_dut,
     _prepare_options,
     _rate_note,
@@ -682,7 +682,7 @@ def compose_swept_body(
         "* body; the .param lines below are the defaults each corner overrides with alterparam.",
     ]
     lines += _param_lines(tb, vdd=nominal_vdd, temp_c=temp_c, rate_mbps=rate_mbps)
-    lines += _pdk_include_lines(pdk)
+    lines.append(_pdk_include_line(pdk))
     lines += _options_and_include_lines(options, dut.lines, tb.netlist)
     return "\n".join(lines) + "\n"
 
