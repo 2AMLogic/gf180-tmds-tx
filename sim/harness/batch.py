@@ -156,12 +156,6 @@ def _parse_analysis(tb: Testbench, analyses: tuple[str, ...]) -> tuple[str, str]
     return parts[0].lower(), parts[1] if len(parts) > 1 else ""
 
 
-def _analysis(tb: Testbench, point: PvtPoint) -> tuple[str, str]:
-    # Per-rate transient windows (issue #405) select through the point's own
-    # rate, exactly as the local backend's compose_deck does.
-    return _parse_analysis(tb, tb.analyses_for_rate(point.rate_mbps))
-
-
 @dataclass(frozen=True)
 class GridPreflight:
     """What :func:`_preflight` prepares once for a batch grid and every
@@ -760,7 +754,11 @@ def build_swept_request(
     _refuse_swept_params(tb, BatchError)
     if axes is None:
         axes = swept_axes(points)
-    kind, args = _analysis(tb, points[0]) if analysis is None else analysis
+    if analysis is None:
+        # Per-rate transient windows (issue #405) select through the point's
+        # own rate, exactly as the local backend's compose_deck does.
+        analysis = _parse_analysis(tb, tb.analyses_for_rate(points[0].rate_mbps))
+    kind, args = analysis
     request = build_mc_request(
         pdk, axes.corners, body_name,
         measurements=_measurements(tb, kind) if measurements is None else measurements,
