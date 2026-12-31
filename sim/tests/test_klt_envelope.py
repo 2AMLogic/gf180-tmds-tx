@@ -823,7 +823,9 @@ class ReportPointTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in summarize.call_args_list], report["corners"])
         self.assertIs(klt.corner_coverage, batch_mod.corner_coverage)
         self.assertIs(klt.diagnostic_summary, batch_mod.diagnostic_summary)
-        self.assertEqual(results[0].measurements, batch_mod.corner_values(entry))
+        point = klt.grid_points(tb, None)[0]
+        expected = {name: float(_value(name, point, tb)) for name in list(tb.measure)[2:]}
+        self.assertEqual(results[0].measurements, expected)
         self.assertEqual(results[0].missing, [null["name"], boolean["name"]])
         self.assertEqual(results[0].status, "error")
 

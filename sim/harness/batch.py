@@ -475,21 +475,6 @@ def _is_json_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def corner_values(corner: dict) -> dict[str, float]:
-    """Numeric measurement values of one ``klt sim`` report corner entry.
-
-    The one numeric decoder: a measurement whose ``value`` is null, a
-    boolean or absent is not a value. :func:`corner_coverage` builds on it
-    for the two PVT corner readers.
-    """
-    out: dict[str, float] = {}
-    for m in corner.get("measurements") or []:
-        value = m.get("value")
-        if _is_json_number(value):
-            out[m.get("name")] = float(value)
-    return out
-
-
 @dataclass(frozen=True)
 class GridCoverage:
     """What :func:`grid_coverage` found in one returned grid. Each caller
@@ -537,13 +522,19 @@ def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, fl
     readers -- batch PVT (:func:`swept_results`) and the item 5 envelope
     verifier (``klt_envelope.report_points``) -- so the two cannot disagree
     on which of the bench's measurements a corner left out (issue #782).
-    ``values`` is :func:`corner_values`' decoding; ``missing`` lists the
-    expected names it did not produce, in the caller's order -- a null,
-    boolean or absent value counts the same as an unreported measurement.
+    This is the one numeric decoder: a measurement whose ``value`` is null,
+    a boolean, nonnumeric or absent is not a value. ``values`` holds every
+    numeric measurement as a float, expected or not, the last one winning a
+    repeated name; ``missing`` lists the expected names not among them, in
+    the caller's order.
     What a missing measurement does to the point's status stays with each
     reader.
     """
-    values = corner_values(corner)
+    values: dict[str, float] = {}
+    for m in corner.get("measurements") or []:
+        value = m.get("value")
+        if _is_json_number(value):
+            values[m.get("name")] = float(value)
     missing = [name for name in expected if name not in values]
     return values, missing
 

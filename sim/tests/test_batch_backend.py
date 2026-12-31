@@ -920,25 +920,20 @@ class McRequestTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 _mc_request(max_units_per_job=bad)
 
-    def test_corner_values_skips_non_numeric(self):
+    def test_corner_coverage_decodes_numbers_and_lists_missing_names(self):
+        """The shared coverage rule (issue #782): only numbers are values,
+        and the expected names without one come back in the caller's order."""
         corner = {"measurements": [
             {"name": "a", "value": 1}, {"name": "b", "value": None}, {"name": "c", "value": True},
+            {"name": "d"}, {"name": "e", "value": "2"}, {"name": "extra", "value": 3},
+            {"name": "a", "value": 4}, {"name": "a", "value": None},
         ]}
-        self.assertEqual(batch_mod.corner_values(corner), {"a": 1.0})
-
-    def test_corner_coverage_decodes_through_corner_values(self):
-        """The shared coverage rule (issue #782): the values are the one
-        numeric decoder's, and the expected names it did not answer come
-        back in the caller's order."""
-        corner = {"measurements": [
-            {"name": "a", "value": 1}, {"name": "b", "value": None}, {"name": "c", "value": True},
-        ]}
-        with mock.patch.object(batch_mod, "corner_values", wraps=batch_mod.corner_values) as decode:
-            values, missing = batch_mod.corner_coverage(corner, ["c", "a", "d", "b"])
-        self.assertEqual(decode.call_args_list, [mock.call(corner)])
-        self.assertEqual(values, {"a": 1.0})
-        self.assertEqual(missing, ["c", "d", "b"])
-        self.assertEqual(batch_mod.corner_coverage({"measurements": None}, ["a"]), ({}, ["a"]))
+        values, missing = batch_mod.corner_coverage(corner, ["e", "c", "a", "d", "f", "b"])
+        self.assertEqual(values, {"a": 4.0, "extra": 3.0})
+        self.assertEqual([type(v) for v in values.values()], [float, float])
+        self.assertEqual(missing, ["e", "c", "d", "f", "b"])
+        for empty in ({}, {"measurements": None}, {"measurements": []}):
+            self.assertEqual(batch_mod.corner_coverage(empty, ["a"]), ({}, ["a"]))
 
     def test_diagnostic_summary_keeps_three_and_prefers_the_message(self):
         """The shared formatter (issue #782): at most three diagnostics, each
