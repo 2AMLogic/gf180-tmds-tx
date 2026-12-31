@@ -205,10 +205,14 @@ def record_id(when: _dt.datetime) -> str:
     return _report.format_record_id(_git("rev-parse", "--short", "HEAD") or "nogit", when)
 
 
-def new_record_id() -> tuple[_dt.datetime, str]:
-    """Read the UTC clock once; return that timestamp and its record ID."""
+def new_record_id(short_sha: str | None = None) -> tuple[_dt.datetime, str]:
+    """Read the UTC clock once; return that timestamp and its record ID.
+
+    A caller that has already read the commit passes its ``short_sha``, so the
+    ID and the record body name the same one; otherwise ``HEAD`` is read here.
+    """
     when = _dt.datetime.now(_dt.timezone.utc)
-    return when, record_id(when)
+    return when, record_id(when) if short_sha is None else _report.format_record_id(short_sha, when)
 
 
 # Output trees this shared helper's callers write to, none of which counts

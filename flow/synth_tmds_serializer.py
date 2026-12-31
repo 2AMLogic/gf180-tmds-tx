@@ -59,6 +59,21 @@ def sequential_counts(counts: dict[str, int]) -> tuple[dict[str, int], dict[str,
     )
 
 
+def record_provenance() -> dict:
+    """``commit``, ``short`` and ``dirty`` for a serializer record.
+
+    Both forms of the SHA come from one lookup, so a ``HEAD`` that moves during
+    the run cannot split the record's ID from its body.
+    """
+    log = enc._git("log", "-1", "--format=%H%n%h", "--no-show-signature", "--no-notes", "HEAD", "--")
+    commit, _, short = log.partition("\n")
+    return {
+        "commit": commit or "unknown",
+        "short": short or "nogit",
+        "dirty": harness.working_tree_dirty(REPO_ROOT),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-record", action="store_true", help="write the netlist and reports, no record")
@@ -76,9 +91,8 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    if not args.no_record:
-        git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
-    when, rid = enc.new_record_id()
+    git = None if args.no_record else record_provenance()  # before this run writes anything
+    when, rid = enc.new_record_id(git and git["short"])
     for directory in (REPORTS_DIR, RECORDS_DIR, NETLIST_PATH.parent):
         directory.mkdir(parents=True, exist_ok=True)
     paths = {ext: REPORTS_DIR / f"{rid}.synth.{ext}" for ext in ("ys", "constr", "log")}

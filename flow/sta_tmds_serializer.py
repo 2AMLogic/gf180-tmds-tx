@@ -50,7 +50,6 @@ from flow import serializer_rate_feasibility as floor  # noqa: E402
 from flow import sta_tmds_encoder as encsta  # noqa: E402
 from flow import synth_tmds_encoder as enc  # noqa: E402
 from flow import synth_tmds_serializer as synth  # noqa: E402
-from sim.harness import report as harness  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 CORNERS = encsta.CORNERS
@@ -468,8 +467,8 @@ def main() -> int:
         inst = roles(netlist.read_text())
         mux_ns = floor.mux2_i0_to_z_fall_ns(liberties[enc.TIMING_CORNER].read_text())
 
-        git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
-        when, rid = enc.new_record_id()
+        git = synth.record_provenance()  # before this run writes anything
+        when, rid = enc.new_record_id(git["short"])
         synth.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
         synth.RECORDS_DIR.mkdir(parents=True, exist_ok=True)
         work = REPO_ROOT / "flow" / "build" / "sta_serializer"
