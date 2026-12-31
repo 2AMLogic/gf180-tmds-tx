@@ -146,6 +146,7 @@ def compare(
         selected.intersection_update(wanted)
     names = [n for n in names_a if n in selected]
 
+    corner_rows = [(corner, values_a[corner], values_b[corner]) for corner in common_corners]
     nan = float("nan")
     shared = len(common_corners)
     rows: list[dict] = []
@@ -153,9 +154,9 @@ def compare(
         worst_abs = None
         worst_rel = None
         pairs = 0
-        for corner in common_corners:
-            a = values_a[corner].get(name, nan)
-            b = values_b[corner].get(name, nan)
+        for corner, row_a, row_b in corner_rows:
+            a = row_a.get(name, nan)
+            b = row_b.get(name, nan)
             if not (math.isfinite(a) and math.isfinite(b)):
                 continue
             pairs += 1
