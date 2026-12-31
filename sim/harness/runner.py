@@ -805,18 +805,20 @@ def run_grid(
 ) -> list[PointResult]:
     """Run every PVT point and return the results in grid order.
 
-    Seed the work directory's ``.spiceinit`` and prepare the shared deck
-    inputs before launching workers. Each worker calls ``on_result``, if
-    supplied, as soon as its point finishes. A caller that also publishes
-    the PDK revision passes the ``pdk_version`` it captured; otherwise a
-    nonempty grid reads it here.
+    Seed the work directory's ``.spiceinit``; an empty grid stops there.
+    Otherwise prepare the shared deck inputs before launching workers. Each
+    worker calls ``on_result``, if supplied, as soon as its point finishes.
+    A caller that also publishes the PDK revision passes the ``pdk_version``
+    it captured; otherwise it is read here.
     """
     # Once, before the pool: no concurrent child ever sees a truncated file.
     write_local_ngspice_init(workdir)
-    commands = _control_commands(tb) if points else None
-    options = _prepare_options(tb) if points else None
-    dut = _prepare_dut(tb) if points else None
-    if pdk_version is None and points:
+    if not points:
+        return []
+    commands = _control_commands(tb)
+    options = _prepare_options(tb)
+    dut = _prepare_dut(tb)
+    if pdk_version is None:
         pdk_version = pdk.version
 
     def run_one(point: PvtPoint) -> PointResult:
