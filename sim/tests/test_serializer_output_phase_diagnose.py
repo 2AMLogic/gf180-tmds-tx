@@ -16,7 +16,13 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from _harness_fixtures import SIM_DIR, load_script  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    NAMED_SOURCES,
+    SIM_DIR,
+    counted_sources_reads,
+    load_script,
+    metadata_pdk,
+)
 
 diagnose = load_script(
     SIM_DIR / "serializer-output-phase" / "diagnose.py", "serializer_output_phase_diagnose"
@@ -89,6 +95,39 @@ class CommandLineTests(unittest.TestCase):
             ]
             * 2,
         )
+
+    def test_each_invocation_samples_the_pdk_revision_once(self):
+        pdk = metadata_pdk(self, NAMED_SOURCES)
+        decks = []
+
+        def launch(argv, *, cwd, **kwargs):
+            decks.append((cwd / "deck.spice").read_text())
+            (pdk.path / "SOURCES").write_text("open_pdks 5e4d3c2b\n")
+            (cwd / "pad.dat").write_text(_square_trace(len(diagnose.PATTERN) + 1))
+            return subprocess.CompletedProcess(argv, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for revision in ("9a8b7c6d", "5e4d3c2b"):
+                decks.clear()
+                out = io.StringIO()
+                with (
+                    mock.patch.object(diagnose, "REPO_ROOT", root),
+                    mock.patch.object(diagnose, "WORK_ROOT", root / "cases"),
+                    mock.patch.object(diagnose, "find_pdk", return_value=pdk),
+                    mock.patch.object(sys, "argv", ["diagnose.py"]),
+                    mock.patch("sim.harness.runner.shutil.which", return_value="ngspice"),
+                    mock.patch.object(subprocess, "run", side_effect=launch),
+                    counted_sources_reads() as reads,
+                    contextlib.redirect_stdout(out),
+                ):
+                    self.assertEqual(diagnose.main(), 0)
+
+                self.assertEqual(len(reads), 1)
+                self.assertEqual(len(decks), 6)
+                for deck in decks:
+                    self.assertIn(revision, deck)
+                self.assertIn(f"(open_pdks {revision})", out.getvalue())
 
     def test_missing_ngspice_exits_before_launch(self):
         err = io.StringIO()
