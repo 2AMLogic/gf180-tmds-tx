@@ -858,18 +858,24 @@ def _job_of_corner(entry: dict, known: set[str]) -> str:
     return ""
 
 
-def _unrun_corners(report: dict) -> list[dict]:
-    """The report corners that never ran on the fleet: one carrying any
-    :data:`UNRUN_CODES` diagnostic."""
-    return [
-        corner
-        for corner in report.get("corners") or []
-        if isinstance(corner, dict)
-        and any(
-            isinstance(d, dict) and d.get("code") in UNRUN_CODES
-            for d in corner.get("diagnostics") or []
-        )
-    ]
+_UnrunCorner = tuple[dict, set[str]]
+
+
+def _unrun_corners(report: dict) -> list[_UnrunCorner]:
+    """Pair each unrun report corner with the distinct codes that matched it."""
+    unrun = []
+    for corner in report.get("corners") or []:
+        if not isinstance(corner, dict):
+            continue
+        codes = {
+            code for diagnostic in corner.get("diagnostics") or []
+            if isinstance(diagnostic, dict)
+            and isinstance(code := diagnostic.get("code"), str)
+            and code in UNRUN_CODES
+        }
+        if codes:
+            unrun.append((corner, codes))
+    return unrun
 
 
 def _resumable(report: dict) -> bool:
@@ -880,16 +886,13 @@ def _resumable(report: dict) -> bool:
     return remote.get("resumable") is True
 
 
-def _unrun_summary(unrun: list[dict]) -> str:
+def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
     """``code: n corner(s) (a, b, c, ...)`` per diagnostic code, a corner
     counted under each of its unrun codes and named by its harness corner
     id where its echo gives one (klt's own id otherwise), at most three
     per code."""
     by_code: dict[str, list[str]] = {}
-    for corner in unrun:
-        codes = {
-            d.get("code") for d in corner.get("diagnostics") or [] if isinstance(d, dict)
-        } & UNRUN_CODES
+    for corner, codes in unrun:
         try:
             name = swept_point(corner).corner_id
         except BatchError:
@@ -908,7 +911,7 @@ class _SweptSubmission:
     """Final report or stderr diagnostic and the retry state for one swept request."""
 
     report: dict | None
-    unrun: list[dict]
+    unrun: list[_UnrunCorner]
     resumed: bool
     attempts: list[tuple[str, subprocess.CompletedProcess]]
     error: tuple[str, str] | None
@@ -930,8 +933,8 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
     ``--resume`` when klt kept state to resume from -- its own capacity
     retry passes have run by then -- the one receipt-aware resume of issue
     #942; the resume stays set on any later resubmit, so the shards already
-    finished are harvested, not rerun. ``unrun`` holds the corners that
-    never ran in the final report, or is empty when there is no report.
+    finished are harvested, not rerun. ``unrun`` pairs each corner that never
+    ran in the final report with its matched codes, or is empty without a report.
     """
     resubmits = 0
     resume = False
