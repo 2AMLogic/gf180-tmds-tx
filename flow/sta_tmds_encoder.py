@@ -119,7 +119,6 @@ _PHYSICAL_ONLY_RE = re.compile(r"__(fill|filltie|endcap|fillcap|decap|antenna)")
 # remainder of the line too (group 3) so callers can check for a `SOURCE
 # TIMING` marker -- see `def_components`'s docstring (issue #100).
 _DEF_COMPONENT_RE = re.compile(r"^\s*-\s+(\S+)\s+(\S+)(.*)$", re.MULTILINE)
-_NETLIST_INSTANCE_RE = re.compile(rf"^\s+({pnr.STD_CELL_LIB}__\S+)\s+(\S+)\s*\(", re.MULTILINE)
 # A `gf180mcu_fd_sc_mcu9t5v0` cell name splits into a logic function and a
 # drive strength: `..._oai21_1` -> (`..._oai21`, `1`). Used to tell a
 # *resize* (same function, different drive) from a real retype (issue #115) --
@@ -145,11 +144,6 @@ class StaError(RuntimeError):
 
 def period_ns(freq_mhz: float) -> float:
     return round(1000.0 / freq_mhz, 4)
-
-
-def netlist_instances(text: str) -> dict[str, str]:
-    """`{instance name: cell type}` for every standard-cell instance."""
-    return {name: cell for cell, name in _NETLIST_INSTANCE_RE.findall(text)}
 
 
 def def_components(text: str) -> dict[str, tuple[str, bool]]:
@@ -226,7 +220,7 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
     layout-vs-netlist difference is the thing this check is really guarding
     against.
     """
-    instances = netlist_instances(netlist.read_text())
+    instances = pnr.netlist_instances(netlist.read_text())
     components = def_components(routed_def.read_text())
     if not instances:
         raise StaError(f"parsed no standard-cell instances from {netlist}")
