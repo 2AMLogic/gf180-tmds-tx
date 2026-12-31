@@ -52,12 +52,9 @@ class StoreCase(unittest.TestCase):
         self.stage.mkdir(parents=True)
         (self.stage / "tt_27c_3.30v.log").write_text("log one\n")
         (self.stage / "ss_-40c_2.97v.log").write_text("log two\n")
-        self.env_backup = dict(os.environ)
-        self.addCleanup(self._restore_env)
-
-    def _restore_env(self):
-        os.environ.clear()
-        os.environ.update(self.env_backup)
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
 
     def store(self):
         return evidence_store.store_run(

@@ -137,8 +137,9 @@ class CampaignCase(unittest.TestCase):
     """A throwaway repo with one three-corner bench, a stub grid and a fake klt."""
 
     def setUp(self):
-        self.env_backup = dict(os.environ)
-        self.addCleanup(self._restore_env)
+        environ = patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
         self.root, self.git = init_git_repo(self)
         (self.root / ".gitignore").write_text("*.log\nsim/.work/\n")
         (self.root / "sim").mkdir()
@@ -183,10 +184,6 @@ class CampaignCase(unittest.TestCase):
 
         install_fake_klt(self, self.root / "bin")
         os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
-
-    def _restore_env(self):
-        os.environ.clear()
-        os.environ.update(self.env_backup)
 
     def _swap(self, obj, **attrs):
         saved = {name: getattr(obj, name) for name in attrs}
@@ -679,8 +676,9 @@ class PdkResolutionTests(unittest.TestCase):
     OTHER = "gf180mcuC"
 
     def setUp(self):
-        self.env_backup = dict(os.environ)
-        self.addCleanup(self._restore_env)
+        environ = patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
         for name in ("GF180_PDK_PATH", "PDK_ROOT", "PDK"):
             os.environ.pop(name, None)
         self.sim_dir = make_temp_dir(self) / "sim"
@@ -696,10 +694,6 @@ class PdkResolutionTests(unittest.TestCase):
             patcher = patch.object(pdk_mod, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-
-    def _restore_env(self):
-        os.environ.clear()
-        os.environ.update(self.env_backup)
 
     def modes(self) -> dict:
         """The two ways in, by name."""
