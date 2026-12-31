@@ -38,7 +38,6 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FLOW_DIR = REPO_ROOT / "flow"
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(FLOW_DIR))
 
 from sim.harness import pdk as pdk_mod  # noqa: E402
 
@@ -118,7 +117,7 @@ class DriverPdkConfigRefusalTests(unittest.TestCase):
     def test_every_driver_refuses_a_malformed_local_config_by_name(self):
         for name, argv, code, prefix in DRIVERS:
             with self.subTest(driver=name):
-                module = importlib.import_module(name)
+                module = importlib.import_module(f"flow.{name}")
                 out, err = io.StringIO(), io.StringIO()
                 with (
                     mock.patch.object(sys, "argv", [name, *argv]),

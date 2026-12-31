@@ -166,11 +166,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_assign_check  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
+from flow import synth_assign_check  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
 
 TOP = "tmds_encoder"
 

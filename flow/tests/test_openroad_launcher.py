@@ -35,14 +35,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import RID, touch  # noqa: E402
-import pnr_tmds_encoder as pnr  # noqa: E402
-import sdf_tmds_encoder as sdf  # noqa: E402
-import sta_tmds_encoder as sta  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import sdf_tmds_encoder as sdf  # noqa: E402
+from flow import sta_tmds_encoder as sta  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402
 
 REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
 

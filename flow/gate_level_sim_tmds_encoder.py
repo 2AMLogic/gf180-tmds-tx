@@ -94,11 +94,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk  # noqa: E402
-import pnr_tmds_encoder as pnr  # noqa: E402  (reuses netlist_instances)
-import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB/CELL_PREFIX)
+from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses netlist_instances)
+from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB/CELL_PREFIX)
 
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "gate_level_sim"
 

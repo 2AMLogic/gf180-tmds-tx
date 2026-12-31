@@ -52,10 +52,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
 
 TOP = "tmds_encoder"
 DEFAULT_OUT = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / f"{TOP}.pnr.v"

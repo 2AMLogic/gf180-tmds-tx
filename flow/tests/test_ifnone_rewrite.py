@@ -16,9 +16,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
-import gate_level_sim_tmds_encoder as gl  # noqa: E402
+from flow import gate_level_sim_tmds_encoder as gl  # noqa: E402
 
 LIB = gl.synth.STD_CELL_LIB
 PREFIX = gl.synth.CELL_PREFIX
