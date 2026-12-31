@@ -74,7 +74,7 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
-import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_version)
+import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_failed, openroad_version)
 
 TOP = "tmds_encoder"
 
@@ -494,8 +494,7 @@ def main() -> int:
             returncode, log_text = pnr.run_openroad(
                 build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path
             )
-            if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
-                print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
+            if pnr.openroad_failed(returncode, log_text, log_path):
                 return 1
             if "=== END ===" not in log_text:
                 print(f"ERROR: OpenSTA run did not reach the end marker -- see {log_path}", file=sys.stderr)

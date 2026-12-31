@@ -447,6 +447,16 @@ def run_openroad(script: str, log_path: Path) -> tuple[int, str]:
     return result.returncode, log_text
 
 
+def openroad_failed(returncode: int, log_text: str, log_path: Path) -> bool:
+    """Failure rule shared by the encoder SDF and STA drivers: report and return
+    True on a nonzero exit, or on OpenROAD error text even at exit zero. P&R
+    applies its own narrower rule."""
+    if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
+        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
+        return True
+    return False
+
+
 def openroad_version(log_text: str) -> str:
     m = re.search(r"^OpenROAD (\S+)", log_text, re.MULTILINE)
     return m.group(1) if m else "unknown"

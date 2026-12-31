@@ -89,7 +89,7 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record)
-import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, ORFS_GF180_PLATFORM, STD_CELL_LIB/CORNER, run_openroad, openroad_version)
+import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, ORFS_GF180_PLATFORM, STD_CELL_LIB/CORNER, run_openroad, openroad_failed, openroad_version)
 
 TOP = "tmds_encoder"
 
@@ -186,8 +186,7 @@ def main() -> int:
     script = build_tcl(tech_lef, sc_lef, liberty, pnr.FINAL_DEF)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
     returncode, log_text = pnr.run_openroad(script, log_path)
-    if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
-        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
+    if pnr.openroad_failed(returncode, log_text, log_path):
         return 1
     if not SDF_PATH.is_file():
         print(f"ERROR: openroad reported success but {SDF_PATH} was not written", file=sys.stderr)
