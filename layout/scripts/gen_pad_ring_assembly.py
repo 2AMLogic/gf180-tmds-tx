@@ -61,8 +61,8 @@ guarantee it finishes in one PR"):
 - Clamp size is `N_FINGERS` (20 fingers, `gf180_tmds_pad_v2`'s own as-drawn
   array) -- a representative, DRC/LVS-provable size, not yet the final
   HBM-qualified one (`design/esd-capacitance-budget.md` Sec.2a/9.6). The
-  row-fold this module ports from `pad_pitch_fit_study.py`
-  (`clamp_rows`/`_draw_production_pad`) means a future larger clamp is a
+  row fold (`clamp_rows`, applied inside `_draw_production_pad`, both in
+  `pad_ring_cells.py`) means a future larger clamp is a
   constant change here, not a redesign -- issue #143 already checked the
   whole HBM-sizing window folds inside DR-0011's ratified 350 um pitch.
 
@@ -90,7 +90,6 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     _draw_ring_strap,
     _draw_substrate_tap,
     _draw_tap,
-    clamp_rows,
     require_fits_pad_pitch,
     tap_positions,
 )
@@ -132,7 +131,7 @@ from gf180_layers import (  # shared layer table (issue #255)
 # This driver's own as-drawn clamp size -- gf180_tmds_pad_v2's own 20-finger
 # array (issue #87), not yet the final HBM-qualified size
 # (design/esd-capacitance-budget.md Sec.2a/9.6 -- literature-bounded, still
-# open). `clamp_rows` below folds any larger future size into rows, so
+# open). `_draw_production_pad` folds any larger future size into rows, so
 # raising this later is a constant change, not a redesign.
 N_FINGERS = 20
 

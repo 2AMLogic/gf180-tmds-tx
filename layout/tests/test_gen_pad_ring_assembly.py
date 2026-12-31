@@ -157,37 +157,36 @@ class ClampSizeTest(unittest.TestCase):
 
 class ClampRowsTest(unittest.TestCase):
     """The fold's invariants, pinned once (issues #242, #350): `clamp_rows`
-    has a single definition in pad_ring_cells.py which both generators
-    import, and it is what `build()` actually calls."""
+    has a single definition in pad_ring_cells.py, and `build()` applies it
+    through `_draw_production_pad`."""
 
     def test_rejects_empty_clamp(self):
         for bad in (0, -1):
             with self.assertRaises(ValueError):
-                gen.clamp_rows(bad)
+                cells.clamp_rows(bad)
 
     def test_small_clamp_is_a_single_row(self):
-        self.assertEqual(gen.clamp_rows(20), [20])
+        self.assertEqual(cells.clamp_rows(20), [20])
 
     def test_every_row_is_within_the_cap(self):
         for n in (1, 20, 111, 120, 121, 222, 334, 1000):
-            rows = gen.clamp_rows(n)
+            rows = cells.clamp_rows(n)
             self.assertTrue(all(r <= cells.MAX_FINGERS_PER_ROW for r in rows), rows)
 
     def test_fold_conserves_the_finger_count(self):
         """A fold that loses or duplicates fingers would silently mis-size
         the clamp -- the one error DRC cannot see."""
         for n in (1, 19, 20, 111, 120, 121, 222, 334, 1000):
-            self.assertEqual(sum(gen.clamp_rows(n)), n)
+            self.assertEqual(sum(cells.clamp_rows(n)), n)
 
     def test_fold_uses_the_fewest_rows_possible(self):
         for n in (1, 120, 121, 240, 241, 334):
             expected = -(-n // cells.MAX_FINGERS_PER_ROW)  # ceil division
-            self.assertEqual(len(gen.clamp_rows(n)), expected, n)
+            self.assertEqual(len(cells.clamp_rows(n)), expected, n)
 
     def test_fold_is_the_study_s_single_implementation(self):
         """Both generators use the helpers and slot dimensions from pad_ring_cells.py."""
-        self.assertIs(gen.clamp_rows, study.clamp_rows)
-        self.assertIs(gen.clamp_rows, cells.clamp_rows)
+        self.assertIs(study.clamp_rows, cells.clamp_rows)
         shared_names = (
             # Drawing helpers.
             "_draw_ring_strap", "_draw_substrate_tap", "_draw_production_pad",
@@ -239,7 +238,7 @@ class SharedClampArrayTest(unittest.TestCase):
             for w in (gen.DEFAULT_BUS_WIDTH_UM, 4.0):
                 plate_y0 = float(study.fit_report(n, bus_width=w)["pad_plate_y_um"][0])
                 self.assertAlmostEqual(
-                    cells._array_height(gen.clamp_rows(n), w),
+                    cells._array_height(cells.clamp_rows(n), w),
                     2.0 * (plate_y0 - gen.PAD_STRUCT_OY_UM) + cells.PAD_SIDE,
                     places=3,
                     msg=f"{n} fingers, {w} um bus",
