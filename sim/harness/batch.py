@@ -453,10 +453,6 @@ def _stderr_error(stderr: str) -> tuple[str, str] | None:
     return None
 
 
-def _resubmit_count(count: int) -> str:
-    return f"{count} resubmit" + ("" if count == 1 else "s")
-
-
 def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] | None) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
     exit status and the reason klt gave on stderr -- a JSON error envelope's
@@ -1263,9 +1259,10 @@ def run_swept(
             )
         _write_no_report_log(submission.attempts, log_dir, stem)
         if submission.refusal:
+            noun = "resubmit" if submission.resubmits == 1 else "resubmits"
             raise CapacityRefused(
                 f"batch leg stopped on a fleet capacity refusal: the swept request "
-                f"was still refused after {_resubmit_count(submission.resubmits)} [{submission.refusal}] "
+                f"was still refused after {submission.resubmits} {noun} [{submission.refusal}] "
                 f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
                 f"for capacity). 0 of {len(points)} points measured, {len(points)} not measured "
                 f"(1 request refused for capacity)"
