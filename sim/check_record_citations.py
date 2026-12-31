@@ -158,8 +158,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list:
         width = max(len(r) for r in records)
+        missing = set(uncited)
         for record in records:
-            verdict = "MISSING" if record in uncited else "cited"
+            verdict = "MISSING" if record in missing else "cited"
             print(f"{record:<{width}}  {verdict}")
         print()
 
