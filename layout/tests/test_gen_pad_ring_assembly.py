@@ -216,10 +216,9 @@ class SharedClampArrayTest(unittest.TestCase):
     def test_array_drawing_and_height_are_the_single_implementation(self):
         # gen re-exports the array drawing for `_draw_vdd_clamp`'s PPLUS leg;
         # the study reaches it only through `_draw_production_pad`, so its
-        # single-source anchor is the height formula both generators use.
+        # single-source anchor is the height formula its fit report uses.
         self.assertIs(gen._draw_diode_clamp_array, cells._draw_diode_clamp_array)
-        for module in (gen, study):
-            self.assertIs(module._array_height, cells._array_height)
+        self.assertIs(study._array_height, cells._array_height)
 
     def test_array_height_is_the_bus_limited_row_stack(self):
         # Default bus (0.48 um) is finger-limited: one row is exactly

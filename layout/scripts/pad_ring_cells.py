@@ -416,10 +416,12 @@ def _draw_production_pad(
     the assembly's top-level router to connect the driver's output pin to
     (scope item 5: "land the driver->pad Metal2 routes on the row-0 Metal1
     bus centre"); `bus_y0`, the absolute Y of that bus's bottom edge, for the
-    assembly's tap clearance and `gen_pad_v2`'s shorted negative control; and,
-    for substrate tap placement, `row_span`, the widest finger row's x extent,
-    and `finger_top`, the absolute Y of the last finger row's top edge. The
-    fit study ignores all of them.
+    assembly's tap clearance and `gen_pad_v2`'s shorted negative control;
+    `array_top`, the absolute Y of the whole array's top edge (bus included),
+    for the assembly's VDD-side clamp placement; and, for substrate tap
+    placement, `row_span`, the widest finger row's x extent, and `finger_top`,
+    the absolute Y of the last finger row's top edge. The fit study ignores all
+    of them.
     """
 
     _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
@@ -452,5 +454,6 @@ def _draw_production_pad(
         "y": oy + bus_cy,
         "bus_y0": oy + bus_dy0,
         "row_span": m["array_x1"],
+        "array_top": oy + array_y1,
         "finger_top": oy + m["finger_top"],
     }
