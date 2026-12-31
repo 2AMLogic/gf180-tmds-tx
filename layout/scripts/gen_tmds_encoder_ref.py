@@ -138,9 +138,10 @@ def parse_ports(text: str) -> list[str]:
 def parse_instances(text: str) -> list[tuple[str, str, dict[str, str]]]:
     """[(cell_type, instance_name, {pin: net}), ...] in file order."""
     out = []
-    for cell_type, inst_name, body in _INSTANCE_RE.findall(text):
-        conns = dict(_CONN_RE.findall(body))
-        out.append((cell_type, inst_name, conns))
+    for instance in _INSTANCE_RE.finditer(text):
+        start, end = instance.span(3)
+        conns = {conn[1]: conn[2] for conn in _CONN_RE.finditer(text, start, end)}
+        out.append((instance[1], instance[2], conns))
     return out
 
 
