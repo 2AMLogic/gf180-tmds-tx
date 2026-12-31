@@ -70,10 +70,6 @@ DEFAULT_NOMINAL_SUPPLY_V: float = 3.3   # gf180mcu 3.3 V flavor -- DR-0002/DR-00
 RATE_TARGET_MBPS = 742.5   # 720p60 target (10:1 TMDS of 74.25 MHz pixel clock)
 RATE_FALLBACK_MBPS = 270.0  # 480p fallback (10:1 TMDS of 27.000 MHz pixel clock)
 
-#: The corner-id grammar's literal supply token for a testbench with no
-#: supply rail to sweep -- see ``sim/README.md`` and ``PvtPoint.corner_id``.
-NO_SUPPLY = "nosupply"
-
 
 @dataclass(frozen=True)
 class Corner:
