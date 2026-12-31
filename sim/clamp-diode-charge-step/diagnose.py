@@ -117,8 +117,8 @@ class ChargeStep:
         return self.ratio > STEP_RATIO
 
 
-def read_sweep(wrdata: Path) -> tuple[list[float], list[float], list[float]]:
-    """Junction voltage, stored charge and capacitance of the sweep's `wrdata`.
+def read_sweep(wrdata: Path) -> list[tuple[float, float, float]]:
+    """(junction voltage, stored charge, capacitance) of each `wrdata` sweep point.
 
     Each row is `v vd v charge v cd`: the forced bias before each of the
     three saved vectors. The junction voltage is the abscissa, not the
@@ -129,9 +129,7 @@ def read_sweep(wrdata: Path) -> tuple[list[float], list[float], list[float]]:
     for a bias range it never reached. So is a value that is not finite,
     which `float` reads without complaint: it is not a measurement.
     """
-    bias: list[float] = []
-    charge: list[float] = []
-    cap: list[float] = []
+    points: list[tuple[float, float, float]] = []
     for number, line in enumerate(wrdata.read_text().splitlines(), start=1):
         if not line.strip():
             continue
@@ -142,24 +140,22 @@ def read_sweep(wrdata: Path) -> tuple[list[float], list[float], list[float]]:
         if not all(math.isfinite(value) for value in values):
             raise RuntimeError(f"{wrdata}:{number}: a value is not finite: {line.strip()}")
         _, vd, _, q, _, c = values
-        bias.append(vd)
-        charge.append(q)
-        cap.append(c)
+        points.append((vd, q, c))
     expected = round((V_STOP - V_START) / V_STEP) + 1
-    if len(bias) != expected:
-        raise RuntimeError(f"{wrdata}: {len(bias)} sweep points, expected {expected}")
-    return bias, charge, cap
+    if len(points) != expected:
+        raise RuntimeError(f"{wrdata}: {len(points)} sweep points, expected {expected}")
+    return points
 
 
-def largest_excess(bias: list[float], charge: list[float], cap: list[float]) -> ChargeStep:
+def largest_excess(points: list[tuple[float, float, float]]) -> ChargeStep:
     """The neighbouring-point move with the largest excess over capacitance x step."""
-    if not (len(bias) == len(charge) == len(cap)) or len(bias) < 2:
+    if len(points) < 2:
         raise RuntimeError("need at least two sweep points with a charge and a capacitance each")
     worst: ChargeStep | None = None
-    for i in range(len(bias) - 1):
-        dv = bias[i + 1] - bias[i]
-        accounted = 0.5 * (cap[i] + cap[i + 1]) * dv
-        excess = (charge[i + 1] - charge[i]) - accounted
+    for i, ((v0, q0, c0), (v1, q1, c1)) in enumerate(zip(points, points[1:])):
+        dv = v1 - v0
+        accounted = 0.5 * (c0 + c1) * dv
+        excess = (q1 - q0) - accounted
         # NaN compares false with everything. Ranked, a NaN ratio in the
         # first interval is never beaten and one anywhere else is passed
         # over, so a step beside it would read "continuous".
@@ -169,9 +165,9 @@ def largest_excess(bias: list[float], charge: list[float], cap: list[float]) -> 
                 "capacitance is not finite: nothing to compare"
             )
         if accounted == 0.0:
-            raise RuntimeError(f"zero capacitance x step at {bias[i]:g} V: nothing to compare with")
+            raise RuntimeError(f"zero capacitance x step at {v0:g} V: nothing to compare with")
         candidate = ChargeStep(
-            bias_v=0.5 * (bias[i] + bias[i + 1]),
+            bias_v=0.5 * (v0 + v1),
             excess_c=excess,
             accounted_c=accounted,
         )
@@ -234,7 +230,7 @@ def run_case(case_dir: Path, ngspice: str, pdk: Pdk, model: str, temp_c: float) 
     if returncode != 0 or not out_data.exists():
         tail = "\n".join(log.read_text().splitlines()[-15:])
         raise RuntimeError(f"ngspice failed for {model} at {temp_c:g} C (exit {returncode}):\n{tail}")
-    return largest_excess(*read_sweep(out_data))
+    return largest_excess(read_sweep(out_data))
 
 
 def main() -> int:
