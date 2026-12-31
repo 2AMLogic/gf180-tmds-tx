@@ -230,9 +230,25 @@ class CompareTests(unittest.TestCase):
         for row in rows:
             self.assertEqual(row["abs"]["delta"], 0.0)
 
-    def test_measurement_filter_rejects_unknown_names(self):
-        with self.assertRaises(cmp_mod.RecordError):
-            cmp_mod.compare(self.a, self.b, ["not_a_measurement"])
+    def test_measurement_filter_preserves_baseline_order_and_repeated_columns(self):
+        baseline = (["vcm", "swing", "vcm"], *self.a[1:])
+        for wanted, expected in [
+            ([], ["vcm", "swing", "vcm"]),
+            (["swing", "vcm", "swing"], ["vcm", "swing", "vcm"]),
+            (["vcm"], ["vcm", "vcm"]),
+        ]:
+            with self.subTest(wanted=wanted):
+                rows, _, _ = cmp_mod.compare(baseline, self.b, wanted)
+                self.assertEqual([row["measurement"] for row in rows], expected)
+
+    def test_measurement_filter_reports_each_missing_name_in_request_order(self):
+        candidate = (["vcm", "gain"], *self.b[1:])
+        with self.assertRaises(cmp_mod.RecordError) as caught:
+            cmp_mod.compare(self.a, candidate, ["swing", "vcm", "gain", "swing"])
+        self.assertEqual(
+            str(caught.exception),
+            "measurement(s) not in both records: ['swing', 'gain', 'swing']",
+        )
 
     def test_corner_present_in_only_one_record_is_reported(self):
         c = _record(

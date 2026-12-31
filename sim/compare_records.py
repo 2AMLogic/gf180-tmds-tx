@@ -133,13 +133,14 @@ def compare(
     if not common_corners:
         raise RecordError("the two records share no corner-id")
 
-    candidate_names = set(names_b)
-    names = [n for n in names_a if n in candidate_names]
+    selected = set(names_b)
     if wanted:
-        missing = [n for n in wanted if n not in names]
+        selected.intersection_update(names_a)
+        missing = [n for n in wanted if n not in selected]
         if missing:
             raise RecordError(f"measurement(s) not in both records: {missing}")
-        names = [n for n in names if n in wanted]
+        selected.intersection_update(wanted)
+    names = [n for n in names_a if n in selected]
 
     nan = float("nan")
     shared = len(common_corners)
