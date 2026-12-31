@@ -9,12 +9,7 @@ sim/README.md, and enforces the append-only rule against the merge base.
 Stdlib only, no virtualenv required. See sim/harness/evidence_lint.py.
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from harness.evidence_lint import main  # noqa: E402
+from harness.evidence_lint import main
 
 if __name__ == "__main__":
     raise SystemExit(main())
