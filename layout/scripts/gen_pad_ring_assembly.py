@@ -80,7 +80,6 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     DEFAULT_BUS_WIDTH_UM,
     DVDD_BAND,
     DVSS_BAND,
-    FINGER_DEPTH,
     PAD_PITCH_UM,
     PAD_STRUCT_OY_UM,
     TAP_M1_HALF_UM,
@@ -92,8 +91,6 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     _draw_ring_strap,
     _draw_substrate_tap,
     _draw_tap,
-    _row_pitch,
-    _row_span,
     clamp_rows,
     require_fits_pad_pitch,
     tap_positions,
@@ -378,12 +375,9 @@ def build(
     # The landing sits on the row's first tap, clear of both Metal2 columns
     # beside it: the Nwell tap's route 3 um west and the driver's output
     # route 25 um east.
-    rows = clamp_rows(n_fingers)
-    bus_bottom = pad0["y"] - bus_width / 2
-    tap_top = min(PAD_STRUCT_OY_UM, bus_bottom) - TAP_ROW_GAP_UM
+    tap_top = min(PAD_STRUCT_OY_UM, pad0["bus_y0"]) - TAP_ROW_GAP_UM
     psub_tap_cy = tap_top - TAP_WIDTH_UM / 2
-    last_finger_top = PAD_STRUCT_OY_UM + (len(rows) - 1) * _row_pitch(bus_width) + FINGER_DEPTH
-    positions = tap_positions(_row_span(max(rows)), last_finger_top - tap_top)
+    positions = tap_positions(pad0["row_span"], pad0["finger_top"] - tap_top)
     dvss_cy = (DVSS_BAND[0] + DVSS_BAND[1]) / 2
     for slot_cx in (pad0_cx, pad1_cx):
         row_x0 = slot_cx - struct_width / 2
@@ -403,7 +397,7 @@ def build(
     # sits above its pad's VSS-side array; a Metal1 spine ties its anode bus
     # to the pad net, and the Nwell tap's Metal2 runs down onto the DVDD
     # strap's Metal3 through one via2.
-    array_top = _array_height(rows, bus_width)
+    array_top = _array_height(clamp_rows(n_fingers), bus_width)
     vdd_oy = PAD_STRUCT_OY_UM + array_top + VDD_CLAMP_GAP_UM
     strap_cy = (DVDD_BAND[0] + DVDD_BAND[1]) / 2
     for slot_cx in (pad0_cx, pad1_cx):

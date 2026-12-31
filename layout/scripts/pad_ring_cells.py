@@ -336,8 +336,9 @@ def _draw_diode_clamp_array(
 
     Returns the array metrics the callers' own terminal work needs:
     `array_x1`/`array_y1` (array extents), `via_cx` (the spine column, where
-    the pad's via stack lands), and row 0's gather-bus `bus_cy`/`bus_dy0`/
-    `bus_dy1`.
+    the pad's via stack lands), row 0's gather-bus `bus_cy`/`bus_dy0`/
+    `bus_dy1`, and `finger_top`, the last finger row's top edge (below
+    `array_y1` when the bus is taller than a finger).
     """
 
     _, rect, _ = make_drawers(top, origin=(ox, oy), L=L)
@@ -366,6 +367,7 @@ def _draw_diode_clamp_array(
                 cx + CONTACT_SIZE / 2,
                 row_y0 + contact_y_off + CONTACT_SIZE,
             )
+        finger_top = row_y0 + FINGER_DEPTH
         rect(METAL1, -0.10, row_y0 + bus_dy0, via_cx + 0.60, row_y0 + bus_dy1)
 
     # Implants/markers enclose the whole (possibly multi-row) array: only
@@ -390,6 +392,7 @@ def _draw_diode_clamp_array(
         "bus_cy": bus_cy,
         "bus_dy0": bus_dy0,
         "bus_dy1": bus_dy1,
+        "finger_top": finger_top,
     }
 
 
@@ -413,9 +416,11 @@ def _draw_production_pad(
     Returns the absolute (x, y) of row 0's own Metal1 gather-bus centre, for
     the assembly's top-level router to connect the driver's output pin to
     (scope item 5: "land the driver->pad Metal2 routes on the row-0 Metal1
-    bus centre"), and `bus_y0`, the absolute Y of that bus's bottom edge, for
-    `gen_pad_v2`'s shorted negative control to overlap; the fit study ignores
-    all three.
+    bus centre"); `bus_y0`, the absolute Y of that bus's bottom edge, for the
+    assembly's tap clearance and `gen_pad_v2`'s shorted negative control; and,
+    for substrate tap placement, `row_span`, the widest finger row's x extent,
+    and `finger_top`, the absolute Y of the last finger row's top edge. The
+    fit study ignores all of them.
     """
 
     _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
@@ -444,4 +449,10 @@ def _draw_production_pad(
     # Row 0's own Metal1 gather-bus centre (row_y0 == 0 for row 0): the
     # landing point the top-level router connects to (scope item 5).
     row0_x0, row0_x1 = -0.10, via_cx + 0.60
-    return {"x": ox + (row0_x0 + row0_x1) / 2, "y": oy + bus_cy, "bus_y0": oy + bus_dy0}
+    return {
+        "x": ox + (row0_x0 + row0_x1) / 2,
+        "y": oy + bus_cy,
+        "bus_y0": oy + bus_dy0,
+        "row_span": m["array_x1"],
+        "finger_top": oy + m["finger_top"],
+    }
