@@ -410,21 +410,21 @@ def tag_measurements(
     return out
 
 
-def _resolve_grid(tb: Testbench, rate: float | None, slice_rate: bool) -> ResolvedGrid:
+def _resolve_grid(tb: Testbench, rate: float | None) -> ResolvedGrid:
     """The bench's grid -- the same :func:`corners.resolve_grid` the corner
-    runner and the Spot campaigns resolve -- or its ``rate`` slice, passed
-    to the resolver as a singleton rate override."""
-    if slice_rate and rate not in tb.rates_mbps:
+    runner and the Spot campaigns resolve -- or, given a ``rate``, that slice
+    of it, passed to the resolver as a singleton rate override."""
+    if rate is not None and rate not in tb.rates_mbps:
         raise EnvelopeError(f"{tb.name}: {rate!r} is not one of its declared rates")
-    return resolve_grid(tb, rates_mbps=[rate] if slice_rate else None)
+    return resolve_grid(tb, rates_mbps=None if rate is None else [rate])
 
 
-def grid_points(tb: Testbench, rate: float | None = None, *, slice_rate: bool = False) -> list[PvtPoint]:
+def grid_points(tb: Testbench, rate: float | None = None) -> list[PvtPoint]:
     """The bench's mandated grid in harness order -- the same points
-    ``sim/run_corners.py`` runs for the bench's Markdown records. With
-    ``slice_rate`` only the ``rate`` slice (every process corner,
-    temperature and supply at that bit rate) is returned."""
-    return list(_resolve_grid(tb, rate, slice_rate).points)
+    ``sim/run_corners.py`` runs for the bench's Markdown records. Given a
+    ``rate``, only that slice (every process corner, temperature and supply
+    at that bit rate) is returned."""
+    return list(_resolve_grid(tb, rate).points)
 
 
 def swept_params(
@@ -468,22 +468,21 @@ def render_envelope(
     body_path: Path,
     *,
     rate: float | None = None,
-    slice_rate: bool = False,
     spec_rows: dict[str, str] | None = None,
 ) -> tuple[str, dict]:
     """Render the SPICE body and its request from one resolved grid and analysis."""
     if tb.dut is None:
         raise EnvelopeError(f"{tb.name}: an envelope request needs the manifest's 'dut'")
     per_rate = bool(tb.analyses_by_rate)
-    if per_rate and not slice_rate:
+    if per_rate and rate is None:
         raise EnvelopeError(
             f"{tb.name}: this bench has per-rate transient windows; build one"
-            " request per rate (rate=..., slice_rate=True)"
+            " request per rate (rate=...)"
         )
-    if slice_rate and not per_rate:
+    if rate is not None and not per_rate:
         raise EnvelopeError(f"{tb.name}: single-request bench; there is no rate slice to build")
-    grid = _resolve_grid(tb, rate, slice_rate)
-    analysis, window_overridden = _resolve_analysis(tb, rate if slice_rate else None)
+    grid = _resolve_grid(tb, rate)
+    analysis, window_overridden = _resolve_analysis(tb, rate)
     return (
         compose_body(
             tb, grid, body_path.parent, analysis=analysis, window_overridden=window_overridden
@@ -693,7 +692,7 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
             problems.append(f"unexpected report rate {rate!r}")
             continue
         try:
-            expected_ids = [p.corner_id for p in grid_points(tb, rate, slice_rate=rate is not None)]
+            expected_ids = [p.corner_id for p in grid_points(tb, rate)]
             for label, subset in _parameter_slices(report, tb):
                 errors, ordered = _report_grid(subset, tb, expected_ids)
                 problems.extend(label + error for error in errors)
