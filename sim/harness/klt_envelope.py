@@ -190,8 +190,11 @@ def swept_params(
     if grid.rates_mbps is not None:
         axes[RATE_PARAM] = grid.rates_mbps
     axes.update(extra_axes or {})
-    rows = list(itertools.product(*axes.values()))
-    return {name: [row[i] for row in rows] for i, name in enumerate(axes)}
+    columns: dict[str, list[float]] = {name: [] for name in axes}
+    for row in itertools.product(*axes.values()):
+        for column, value in zip(columns.values(), row):
+            column.append(value)
+    return columns
 
 
 def _relative_to(path: Path, directory: Path) -> str:
