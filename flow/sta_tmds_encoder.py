@@ -92,13 +92,13 @@ PNR_RECORD_ID = "20260817-105608-049c240"  # issue #115, CTS/setup+hold-repaired
 SPEF_RECORD_ID = "20260817-105709-049c240"  # issue #115, post-CTS extracted parasitics (four-stage)
 
 # Every 3.3 V corner the vendored gf180mcu_fd_sc_mcu9t5v0 library ships.
-CORNERS: list[tuple[str, str]] = [
-    ("tt_025C_3v30", "typical process, 25 C, 3.30 V (DR-0003's corner; #82/#84/#85's)"),
-    ("ss_125C_3v00", "slow process, 125 C, 3.00 V (worst case for setup)"),
-    ("ss_n40C_3v00", "slow process, -40 C, 3.00 V"),
-    ("ff_125C_3v60", "fast process, 125 C, 3.60 V"),
-    ("ff_n40C_3v60", "fast process, -40 C, 3.60 V (worst case for hold)"),
-]
+CORNERS: dict[str, str] = {
+    "tt_025C_3v30": "typical process, 25 C, 3.30 V (DR-0003's corner; #82/#84/#85's)",
+    "ss_125C_3v00": "slow process, 125 C, 3.00 V (worst case for setup)",
+    "ss_n40C_3v00": "slow process, -40 C, 3.00 V",
+    "ff_125C_3v60": "fast process, 125 C, 3.60 V",
+    "ff_n40C_3v60": "fast process, -40 C, 3.60 V (worst case for hold)",
+}
 
 # spec/tmds-tx.md §2's pixel-clock rates. The encoder is a pixel-domain
 # block (one TMDS character per pixel clock), so these -- not the 742.5 MHz
@@ -452,7 +452,7 @@ def main() -> int:
             return 1
 
     try:
-        liberties = {corner: synth.liberty_path(pdk, corner) for corner, _desc in CORNERS}
+        liberties = {corner: synth.liberty_path(pdk, corner) for corner in CORNERS}
     except synth.SynthError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -488,7 +488,7 @@ def main() -> int:
     for target, freq_mhz in TARGETS:
         sdc_path = REPORTS_DIR / f"{rid}.sta_{target}.sdc"
         sdc_path.write_text(build_sdc(freq_mhz, target))
-        for corner, _desc in CORNERS:
+        for corner in CORNERS:
             stem = f"{rid}.sta_{corner}_{target}"
             log_path = REPORTS_DIR / f"{stem}.log"
             print(f"STA: corner {corner}, target {target} ({freq_mhz:g} MHz) ...")
@@ -679,7 +679,7 @@ def render_record(
   - gf180mcu PDK: variant `{pdk.variant}`, open_pdks `{pdk.version}` (via {pdk.source})
 - **Corners checked** ({len(CORNERS)}, every 3.3 V corner the library ships --
   `{pnr.STD_CELL_LIB}__<corner>.lib`):
-{chr(10).join(f"  - `{c}` -- {d}" for c, d in CORNERS)}
+{chr(10).join(f"  - `{c}` -- {d}" for c, d in CORNERS.items())}
 - **Corner reconciliation** (carried over from #85's own test plan, which asked
   its successor to confirm the SDF corner matches this analysis's): reconciled,
   no mismatch. The re-extracted SDF/SPEF (issue #115, record `{SPEF_RECORD_ID}`)
