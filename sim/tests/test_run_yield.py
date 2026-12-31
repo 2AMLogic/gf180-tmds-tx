@@ -37,7 +37,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, init_git_repo  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 
 YIELD_DIR = SIM_DIR / "cml-driver-mismatch" / "yield"
@@ -204,13 +204,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     """
 
     def setUp(self):
-        self.root, self.git = init_git_repo(self)
-        (self.root / "README.md").write_text("seed\n")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "seed")
+        super().setUp()
         # Dirty on purpose: a scan would have an answer, and must not run.
         (self.root / "README.md").write_text("changed\n")
-        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
         self.yield_root = self.root / "sim" / "cml-driver-mismatch" / run_yield.YIELD_DIRNAME
         self.yield_root.mkdir(parents=True)
         # The host this class writes under has no usable gf180mcu install and
