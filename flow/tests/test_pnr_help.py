@@ -29,7 +29,7 @@ RECORDS = FLOW / "tmds_encoder" / "records"
 sys.path.insert(0, str(FLOW))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, RID, WHEN, help_text  # noqa: E402
+from _fixtures import PDK, RID, WHEN, help_text, prose  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 
 #: The headings other files cite, by the words they cite them with. Committed
@@ -55,13 +55,6 @@ CITATION = r"`flow/pnr_tmds_encoder\.py`'s ((?:\"[^\"]+\"(?: and )?)+)"
 SUPERSEDED_CITATIONS = {"No CTS"}
 
 
-def prose(text: str) -> str:
-    """`text` with line breaks, indentation and comment markers collapsed, and
-    markdown emphasis and code spans stripped -- sentences wrap across lines,
-    so a phrase assertion must depend on neither where nor how it is marked up."""
-    return " ".join(text.replace("#", " ").replace("*", "").replace("`", "").split())
-
-
 def headings(text: str) -> list[str]:
     return [line[3:] for line in text.splitlines() if line.startswith("## ")]
 
@@ -79,7 +72,7 @@ class HelpCommandReferenceTest(unittest.TestCase):
     def test_help_shows_the_invocation_and_both_flags(self):
         self.assertIn("usage:", self.help)
         self.assertIn("python3 flow/pnr_tmds_encoder.py [--no-record] [--skip-gds]", self.help)
-        text = prose(self.help)
+        text = prose(self.help.replace("#", " "))
         self.assertRegex(text, r"--no-record\s+skip the Markdown evidence record.*?still written")
         self.assertRegex(text, r"--skip-gds\s+run P&R only, skip the KLayout GDS merge step")
 

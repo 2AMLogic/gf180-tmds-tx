@@ -57,7 +57,7 @@ from sim.harness.pdk import (  # noqa: E402
     find_pdk,
     write_local_ngspice_init,
 )
-from sim.harness.runner import run_wrdata_deck  # noqa: E402
+from sim.harness.runner import model_lib_lines, run_wrdata_deck  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "serializer_output_phase.spice"
@@ -186,7 +186,7 @@ def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) ->
             else "rail-to-rail complementary data and clock"
         ),
         "design_include": pdk.design_include,
-        "lib_lines": "\n".join(f'.lib "{pdk.model_lib}" {s}' for s in CORNERS[CORNER].sections),
+        "lib_lines": "\n".join(model_lib_lines(pdk, CORNERS[CORNER])),
         "vih_d": f"{lv['vih_d']:.6f}",
         "vil_d": f"{lv['vil_d']:.6f}",
         "vih_c": f"{lv['vih_c']:.6f}",

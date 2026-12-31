@@ -107,20 +107,6 @@ _EVIDENCE_PATH_RE = re.compile(
 )
 
 
-def _status_porcelain(repo_root: Path) -> str:
-    """``git status --porcelain``, stripped only of trailing newlines.
-
-    Deliberately not :func:`_run_git`: its ``.strip()`` trims the whole
-    multi-line output, eating the leading space of an unstaged ``" M"`` /
-    ``" D"`` code when that is the first line, which leaves ``line[3:]`` one
-    character short and defeats the ignore match (issue #100).
-    """
-    result = _git(repo_root, "status", "--porcelain")
-    if result is None or result.returncode != 0:
-        return ""
-    return result.stdout.rstrip("\n")
-
-
 def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH_RE) -> bool:
     """Is the *input* tree dirty -- design, testbench, harness, docs?
 
@@ -133,7 +119,12 @@ def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH
     evidence directories) count. Callers whose runs write elsewhere (the
     ``flow/`` drivers) pass their own output-path pattern.
     """
-    for line in _status_porcelain(repo_root).splitlines():
+    result = _git(repo_root, "status", "--porcelain")
+    if result is None or result.returncode != 0:
+        return False
+    # Do not ``.strip()`` the whole output: it eats the leading space of a
+    # first-line " M" / " D" code and shifts ``line[3:]`` (issue #100).
+    for line in result.stdout.splitlines():
         path = line[3:].strip().strip('"')
         # Renames read "old -> new"; the destination is what matters here.
         if " -> " in path:

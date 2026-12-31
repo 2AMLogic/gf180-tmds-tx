@@ -823,7 +823,9 @@ class ReportPointTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in summarize.call_args_list], report["corners"])
         self.assertIs(klt.corner_coverage, batch_mod.corner_coverage)
         self.assertIs(klt.diagnostic_summary, batch_mod.diagnostic_summary)
-        self.assertEqual(results[0].measurements, batch_mod.corner_values(entry))
+        point = klt.grid_points(tb, None)[0]
+        expected = {name: float(_value(name, point, tb)) for name in list(tb.measure)[2:]}
+        self.assertEqual(results[0].measurements, expected)
         self.assertEqual(results[0].missing, [null["name"], boolean["name"]])
         self.assertEqual(results[0].status, "error")
 
@@ -1066,6 +1068,14 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             [f"{record_id}.body.spice", f"{record_id}.request.json"],
         )
         self.assertIn(f"verify {self.SLUG} with the record IDs for all declared rates", out.getvalue())
+        envelope = f"{self.directory.relative_to(run_envelope.REPO_ROOT)}/{record_id}"
+        work = run_envelope.WORK_DIR.relative_to(run_envelope.REPO_ROOT)
+        self.assertIn(
+            f"  klt sim {envelope}.request.json --backend batch"
+            f" --wait-for-capacity 600 --format json \\\n"
+            f"      --report-out {envelope}.json -o {work}/{record_id}\n",
+            out.getvalue(),
+        )
 
     def test_a_same_id_write_finishing_inside_the_first_ones_body_write_leaves_one_pair(self):
         """Two ``cmd_write`` calls share an explicit id (issue #788). The

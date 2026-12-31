@@ -518,7 +518,7 @@ def main() -> int:
         print(record)
         return 0
     path = synth.RECORDS_DIR / f"{rid}.md"
-    return enc.publish_record(path, record, f"ERROR: record {path} already exists")
+    return enc.publish_record(path, record)
 
 
 if __name__ == "__main__":

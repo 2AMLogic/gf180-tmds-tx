@@ -40,7 +40,8 @@ SCHEMA_VERSION = 1
 REQUIRED = ("sha256", "size", "kind", "producer", "uri")
 OPTIONAL = ("name", "media_type")
 KINDS = ("evidence", "transcript", "log", "pdk")
-PRODUCER_FIELDS = ("tool", "version", "loom.repo", "commit")
+PRODUCER_TEXT_FIELDS = ("tool", "version", "loom.repo")
+PRODUCER_FIELDS = (*PRODUCER_TEXT_FIELDS, "commit")
 URI_PREFIX = "artifact:"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 STORAGE_LOCATION_RE = re.compile(r"s3://|arn:aws:")
@@ -71,7 +72,7 @@ def entry_problems(entry) -> list[str]:
     else:
         if set(producer) != set(PRODUCER_FIELDS):
             problems.append(f"producer must carry exactly {', '.join(PRODUCER_FIELDS)}")
-        for name in ("tool", "version", "loom.repo"):
+        for name in PRODUCER_TEXT_FIELDS:
             if not isinstance(producer.get(name), str) or not producer.get(name):
                 problems.append(f"producer.{name} must be a non-empty string")
         if producer.get("commit") is not None and not isinstance(producer.get("commit"), str):

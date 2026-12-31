@@ -232,9 +232,9 @@ def cmd_write(record_id: str | None, n: int) -> int:
         if not name.endswith(".request.json"):
             continue
         stem = name[: -len(".request.json")]
+        command = " ".join(batch.sim_command("klt", f"{rel}/{name}"))
         print(
-            f"  klt sim {rel}/{name} --backend batch --wait-for-capacity"
-            f" {batch.CAPACITY_WAIT_S} --format json --report-out {rel}/{stem}.json"
+            f"  {command} --report-out {rel}/{stem}.json"
             f" -o {os.path.relpath(WORK_DIR / record_id / stem, REPO_ROOT)}"
         )
     print(f"  python3 sim/cml-driver-mismatch/run_yield.py derive {record_id}")
@@ -299,7 +299,8 @@ def cmd_derive(record_id: str, klt: str, n: int) -> int:
     rel = os.path.relpath(directory, REPO_ROOT)
     failed = 0
     for corner in PROCESS_CORNERS:
-        samples = f"{rel}/samples_{corner.name}.json"
+        samples = directory / f"samples_{corner.name}.json"
+        report = directory / f"yield_{corner.name}.json"
         derived = _run(
             klt,
             [
@@ -308,13 +309,13 @@ def cmd_derive(record_id: str, klt: str, n: int) -> int:
                 "--description", CONTROL_DESCRIPTION, "--format", "json",
             ],
         )
-        (REPO_ROOT / samples).write_text(derived)
-        text = _run(klt, ["yield", samples, "--format", "json"])
-        (REPO_ROOT / rel / f"yield_{corner.name}.json").write_text(text)
+        samples.write_text(derived)
+        text = _run(klt, ["yield", f"{rel}/{samples.name}", "--format", "json"])
+        report.write_text(text)
         yield_report = json.loads(text)
         problems = report_problems(yield_report, n)
         print(
-            f"{rel}/yield_{corner.name}.json: klt yield status {yield_report.get('status')},"
+            f"{rel}/{report.name}: klt yield status {yield_report.get('status')},"
             f" {len(problems)} problem(s)"
         )
         for m in yield_report.get("measurements") or []:

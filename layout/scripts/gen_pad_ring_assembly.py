@@ -81,11 +81,8 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     DVDD_BAND,
     DVSS_BAND,
     FINGER_DEPTH,
-    MAX_FINGERS_PER_ROW,
     PAD_PITCH_UM,
-    PAD_SIDE,
     PAD_STRUCT_OY_UM,
-    RING_DEPTH_UM,
     TAP_M1_HALF_UM,
     TAP_WIDTH_UM,
     VIA_HALF,
@@ -97,7 +94,6 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     _draw_tap,
     _row_pitch,
     _row_span,
-    _struct_width_um,
     clamp_rows,
     require_fits_pad_pitch,
     tap_positions,
@@ -106,8 +102,7 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
 try:  # pragma: no cover -- exercised by whichever environment is present
     import klayout.db as db
 except ModuleNotFoundError:  # pragma: no cover
-    # The pure arithmetic this module imports (`clamp_rows`,
-    # `_struct_width_um`, `require_fits_pad_pitch`) is stdlib and
+    # The fold and fit checks (`clamp_rows`, `require_fits_pad_pitch`) are
     # unit-tested in layout/tests/, which runs in CI's deliberately
     # PDK-free, KLayout-free job (same convention `pad_pitch_fit_study.py`
     # established, issue #143). Only `build()` needs klayout.db, and it says
@@ -134,17 +129,8 @@ from gf180_layers import (  # shared layer table (issue #255)
 )
 
 
-# The DR-0011 slot constants (PAD_PITCH_UM, RING_DEPTH_UM, PAD_STRUCT_OY_UM)
-# and the shared pad/strap constants (DVSS_BAND, DVDD_BAND,
-# STRAP_STITCH_PITCH_UM, PAD_SIDE, PAD_OPENING_MARGIN, PAD_VIA_GAP_UM,
-# FINGER_*, ROW_GAP_UM, DEFAULT_BUS_WIDTH_UM, MAX_FINGERS_PER_ROW), the fold
-# arithmetic (`clamp_rows`, `_row_span`, `_row_pitch`, `_array_height`), the
-# slot-fit arithmetic built on it (`_struct_width_um`,
-# `require_fits_pad_pitch`) and the strap / substrate-tap / clamp-array /
-# production-pad drawing helpers have one definition, in pad_ring_cells.py
-# (issues #262, #350, #413, #445; the fold itself was
-# pad_pitch_fit_study.py's, issue #143/#242), shared with
-# pad_pitch_fit_study.py and imported at the top of this module.
+# The assembly and fit study share the DR-0011 slot constants, clamp-fold
+# arithmetic, slot-fit guard and pad drawing helpers in pad_ring_cells.py.
 
 # This driver's own as-drawn clamp size -- gf180_tmds_pad_v2's own 20-finger
 # array (issue #87), not yet the final HBM-qualified size
@@ -312,7 +298,7 @@ def build(
     if db is None:  # pragma: no cover -- environment-dependent
         raise RuntimeError(
             "drawing this assembly needs the `klayout` PyPI package (klayout.db); "
-            "the pure fold/fit arithmetic (clamp_rows, _struct_width_um) needs no "
+            "the pure fold/fit arithmetic (clamp_rows, require_fits_pad_pitch) needs no "
             "such thing and is exercised directly by layout/tests/"
         )
 

@@ -393,24 +393,31 @@ def engine_version_from_report(report: dict) -> str:
     return str((report.get("environment") or {}).get("engine_version") or "")
 
 
+def sim_command(klt: str, request_path: str | os.PathLike[str]) -> list[str]:
+    """The common prefix of every batch ``klt sim`` command for one request:
+    the one place the fleet flags live, shared by the automated submit
+    (:func:`_exec_klt`) and the commands the signoff writers print. Callers
+    append their own report destination and scratch directory."""
+    return [
+        klt, "sim", str(request_path), "--backend", "batch",
+        "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json",
+    ]
+
+
 def _exec_klt(
     request_path: Path, out_dir: Path, *, klt: str | None = None, resume: bool = False
 ) -> tuple[subprocess.CompletedProcess, str]:
     """Submit one ``klt sim`` request file to the batch fleet; return
     ``(proc, transcript)``.
 
-    The one place the ``klt sim`` command line lives, so every submit
-    carries the host-mandated ``--wait-for-capacity`` and renders the same
+    The command starts with :func:`sim_command`, so every submit carries
+    the host-mandated ``--wait-for-capacity``, and renders the same
     ``$ cmd`` / ``exit=`` / ``--- stdout ---`` / ``--- stderr ---``
     transcript. ``FileNotFoundError`` (no ``klt`` on PATH) propagates;
     parsing ``proc.stdout`` is left to the caller, which maps a missing klt
     and a run that printed no JSON to its own failure contract.
     """
-    klt = klt or KLT
-    cmd = [
-        klt, "sim", str(request_path), "--backend", "batch",
-        "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json", "-o", str(out_dir),
-    ]
+    cmd = [*sim_command(klt or KLT, request_path), "-o", str(out_dir)]
     if resume:
         cmd.append("--resume")
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -453,10 +460,6 @@ def _stderr_error(stderr: str) -> tuple[str, str] | None:
     return None
 
 
-def _resubmit_count(count: int) -> str:
-    return f"{count} resubmit" + ("" if count == 1 else "s")
-
-
 def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] | None) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
     exit status and the reason klt gave on stderr -- a JSON error envelope's
@@ -473,21 +476,6 @@ def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] |
 
 def _is_json_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def corner_values(corner: dict) -> dict[str, float]:
-    """Numeric measurement values of one ``klt sim`` report corner entry.
-
-    The one numeric decoder: a measurement whose ``value`` is null, a
-    boolean or absent is not a value. :func:`corner_coverage` builds on it
-    for the two PVT corner readers.
-    """
-    out: dict[str, float] = {}
-    for m in corner.get("measurements") or []:
-        value = m.get("value")
-        if _is_json_number(value):
-            out[m.get("name")] = float(value)
-    return out
 
 
 @dataclass(frozen=True)
@@ -537,13 +525,19 @@ def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, fl
     readers -- batch PVT (:func:`swept_results`) and the item 5 envelope
     verifier (``klt_envelope.report_points``) -- so the two cannot disagree
     on which of the bench's measurements a corner left out (issue #782).
-    ``values`` is :func:`corner_values`' decoding; ``missing`` lists the
-    expected names it did not produce, in the caller's order -- a null,
-    boolean or absent value counts the same as an unreported measurement.
+    This is the one numeric decoder: a measurement whose ``value`` is null,
+    a boolean, nonnumeric or absent is not a value. ``values`` holds every
+    numeric measurement as a float, expected or not, the last one winning a
+    repeated name; ``missing`` lists the expected names not among them, in
+    the caller's order.
     What a missing measurement does to the point's status stays with each
     reader.
     """
-    values = corner_values(corner)
+    values: dict[str, float] = {}
+    for m in corner.get("measurements") or []:
+        value = m.get("value")
+        if _is_json_number(value):
+            values[m.get("name")] = float(value)
     missing = [name for name in expected if name not in values]
     return values, missing
 
@@ -690,26 +684,20 @@ def compose_swept_body(
         (vdd for vdd, _ in axes.pairs if vdd == round(tb.nominal_supply_v, 6)),
         first_vdd,
     )
-    nominal = PvtPoint(
-        corner=axes.corners[0],
-        temp_c=axes.temperatures_c[0],
-        vdd=nominal_vdd,
-        rate_mbps=first_rate,
-    )
+    temp_c = axes.temperatures_c[0]
+    rate_mbps = first_rate
     if options is None:
         options = _prepare_options(tb)
     if dut is None:
         dut = _prepare_dut(tb)
     lines = [
         f"* {tb.name} -- swept over {len(points)} corners -- GENERATED by sim/harness (batch), do not edit",
-        f"* temp={nominal.temp_c} C  vdd={nominal.vdd} V  rate={_rate_note(nominal)}  "
+        f"* temp={temp_c} C  vdd={nominal_vdd} V  rate={_rate_note(rate_mbps)}  "
         f"pdk={pdk.variant}@{pdk_version}: the defaults",
         "* swept in the request JSON (corners.process / temperature_c / params) over this one",
         "* body; the .param lines below are the defaults each corner overrides with alterparam.",
     ]
-    lines += _param_lines(
-        tb, vdd=nominal.vdd, temp_c=nominal.temp_c, rate_mbps=nominal.rate_mbps
-    )
+    lines += _param_lines(tb, vdd=nominal_vdd, temp_c=temp_c, rate_mbps=rate_mbps)
     lines += _pdk_include_lines(pdk)
     lines += _options_and_include_lines(options, dut.lines, tb.netlist)
     return "\n".join(lines) + "\n"
@@ -840,12 +828,17 @@ def dry_run_swept_text(
     return "\n".join(chunks) + "\n", len(chunks)
 
 
+def _remote_receipt(report: dict) -> dict:
+    """Return the report's remote receipt or an empty mapping when absent or null."""
+    return (report.get("environment") or {}).get("remote") or {}
+
+
 def fleet_receipts(report: dict) -> list[dict]:
     """The ``environment.remote`` receipt of each fleet job one ``klt sim``
     report names: the ``fleet[]`` entries of a split run -- ``klt sim`` leaves
     a ``null`` slot for a shard that never returned, skipped here -- or the
     one flat receipt of an unsplit run. ``[]`` when the report names none."""
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     fleet = remote.get("fleet")
     if isinstance(fleet, list):
         return [entry for entry in fleet if isinstance(entry, dict)]
@@ -858,7 +851,7 @@ def job_ids_from_report(report: dict) -> list[str]:
     ``job_id`` of an unsplit run; ``[]`` when it names none (no environment,
     no or a null ``remote`` receipt, no or a null id). A roll-up takes
     precedence even when it is empty."""
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     rollup = remote.get("job_ids")
     if isinstance(rollup, list):
         return [str(job_id) for job_id in rollup if job_id]
@@ -907,8 +900,7 @@ def _resumable(report: dict) -> bool:
     """Whether klt says it kept state to resume the run from:
     ``environment.remote.resumable`` is exactly ``True`` (an older client
     that writes no such field is not taken as resumable)."""
-    remote = (report.get("environment") or {}).get("remote") or {}
-    return remote.get("resumable") is True
+    return _remote_receipt(report).get("resumable") is True
 
 
 def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
@@ -1145,7 +1137,7 @@ def _write_swept_logs(
     the one at its own position. Entries that name one point twice share a
     filename, and the last one's log is what remains.
     """
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     fleet = {
         key: remote[key]
         for key in ("job_ids", "job_id", "unrun_units", "unlaunched_shards", "resumable", "shard_map")
@@ -1264,9 +1256,10 @@ def run_swept(
             )
         _write_no_report_log(submission.attempts, log_dir, stem)
         if submission.refusal:
+            noun = "resubmit" if submission.resubmits == 1 else "resubmits"
             raise CapacityRefused(
                 f"batch leg stopped on a fleet capacity refusal: the swept request "
-                f"was still refused after {_resubmit_count(submission.resubmits)} [{submission.refusal}] "
+                f"was still refused after {submission.resubmits} {noun} [{submission.refusal}] "
                 f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
                 f"for capacity). 0 of {len(points)} points measured, {len(points)} not measured "
                 f"(1 request refused for capacity)"

@@ -25,7 +25,13 @@ class SynthAssignError(ValueError):
 def strip_dead_tie_assigns(text: str) -> str:
     """Strip top-level bit-select assignments or raise if any are unrecognized or live."""
     all_assigns = re.findall(r"^  assign .*$", text, re.MULTILINE)
-    without_assigns, recognized = ASSIGN_RE.subn("", text)
+    removed: list[re.Match[str]] = []
+
+    def remove_assign(match: re.Match[str]) -> str:
+        removed.append(match)
+        return ""
+
+    without_assigns, recognized = ASSIGN_RE.subn(remove_assign, text)
     if len(all_assigns) != recognized:
         raise SynthAssignError(
             f"netlist has {len(all_assigns)} top-level continuous assignment(s) but only "
@@ -35,7 +41,7 @@ def strip_dead_tie_assigns(text: str) -> str:
 
     # Check individual bits even for a range LHS such as word_keep_s3[9:8].
     # A literal search also catches cell pins such as .A(cnt[0]).
-    live = [target for target in assign_target_bits(text) if target in without_assigns]
+    live = [target for target in assign_target_bits(removed) if target in without_assigns]
     if live:
         raise SynthAssignError(
             "netlist contains top-level continuous assignment(s) whose target bits "
@@ -45,10 +51,10 @@ def strip_dead_tie_assigns(text: str) -> str:
     return without_assigns
 
 
-def assign_target_bits(text: str) -> list[str]:
-    """Every ``<net>[<bit>]`` a top-level continuous assignment drives."""
+def assign_target_bits(removed: list[re.Match[str]]) -> list[str]:
+    """Every ``<net>[<bit>]`` the removed assignments drive."""
     targets: list[str] = []
-    for m in ASSIGN_RE.finditer(text):
+    for m in removed:
         msb = int(m.group("msb"))
         lsb = int(m.group("lsb")) if m.group("lsb") is not None else msb
         lo, hi = min(msb, lsb), max(msb, lsb)
