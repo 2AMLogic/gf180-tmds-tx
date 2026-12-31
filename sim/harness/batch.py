@@ -592,13 +592,12 @@ def assemble(points: list[PvtPoint], results: list[PointResult]) -> list[PointRe
 class SweptAxes:
     """The axes one swept request expands to a grid's points exactly, each in
     the grid's first-seen order: its process corners, temperatures, and the
-    (supply, rate) pairs zipped as one ``corners.params`` axis -- ``rates_mbps``
+    (supply, rate) pairs zipped as one ``corners.params`` axis -- every rate
     is ``None`` for a grid with no rate axis."""
 
     corners: tuple[Corner, ...]
     temperatures_c: tuple[float, ...]
-    supplies: tuple[float, ...]
-    rates_mbps: tuple[float, ...] | None
+    pairs: tuple[tuple[float, float | None], ...]
 
 
 def swept_axes(points: list[PvtPoint]) -> SweptAxes:
@@ -615,6 +614,8 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
     submission alike. A subset that is itself a product (``--corners res_ff
     res_ss``, a rate or temperature slice) passes unchanged.
     """
+    if not points:
+        raise BatchError("a swept request needs at least one point")
     corners = tuple(dict.fromkeys(p.corner for p in points))
     temperatures = tuple(dict.fromkeys(p.temp_c for p in points))
     pairs = tuple(dict.fromkeys((p.vdd, p.rate_mbps) for p in points))
@@ -624,11 +625,9 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
             "a swept request sweeps one rate axis; the grid mixes rateless and "
             "rated points"
         )
-    supplies = tuple(vdd for vdd, _ in pairs)
-    rates_mbps = None if pairs[0][1] is None else tuple(rate for _, rate in pairs)
     # Every point lies in the product of the grid's own axes, so the distinct
     # points cover that product exactly when they number as many as it does.
-    expected = len(corners) * len(temperatures) * len(set(supplies)) * len(rates)
+    expected = len(corners) * len(temperatures) * len({vdd for vdd, _ in pairs}) * len(rates)
     have = {(p.corner, p.temp_c, p.vdd, p.rate_mbps) for p in points}
     if len(have) != expected or len(have) != len(points):
         raise BatchError(
@@ -636,7 +635,7 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
             f"grid; {len(points)} points do not form one ({expected} points in "
             "the product of the grid's own axes)"
         )
-    return SweptAxes(corners, temperatures, supplies, rates_mbps)
+    return SweptAxes(corners, temperatures, pairs)
 
 
 def _analysis_groups(
@@ -680,12 +679,13 @@ def compose_swept_body(
         pdk_version = pdk.version
     if axes is None:
         axes = swept_axes(points)
+    first_vdd, first_rate = axes.pairs[0]
     nominal_vdd = next(
-        (vdd for vdd in axes.supplies if vdd == round(tb.nominal_supply_v, 6)),
-        axes.supplies[0],
+        (vdd for vdd, _ in axes.pairs if vdd == round(tb.nominal_supply_v, 6)),
+        first_vdd,
     )
     temp_c = axes.temperatures_c[0]
-    rate_mbps = axes.rates_mbps[0] if axes.rates_mbps is not None else None
+    rate_mbps = first_rate
     if options is None:
         options = _prepare_options(tb)
     if dut is None:
@@ -756,9 +756,10 @@ def build_swept_request(
         analysis=(kind, args), ngspice_init=GF180_NGSPICE_INIT,
         backend="batch", timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
     )
-    params = {SUPPLY_PARAM: list(axes.supplies)}
-    if axes.rates_mbps is not None:
-        params[RATE_PARAM] = list(axes.rates_mbps)
+    supplies, rates = zip(*axes.pairs)
+    params = {SUPPLY_PARAM: list(supplies)}
+    if rates[0] is not None:
+        params[RATE_PARAM] = list(rates)
     request["corners"]["params"] = params
     request["corners"]["temperature_param"] = TEMP_PARAM
     request["batch"]["job_ceiling_check"] = "split"

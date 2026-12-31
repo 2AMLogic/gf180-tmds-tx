@@ -199,10 +199,9 @@ class SweptAxesTests(unittest.TestCase):
     def expanded_ids(self, group) -> list[str]:
         """The corner ids ``klt sim`` expands one group's request to."""
         axes = batch_mod.swept_axes(group)
-        pairs = zip(axes.supplies, axes.rates_mbps or [None] * len(axes.supplies))
         return [
             corners_mod.PvtPoint(corner=c, temp_c=t, vdd=v, rate_mbps=r).corner_id
-            for c, t, (v, r) in itertools.product(axes.corners, axes.temperatures_c, pairs)
+            for c, t, (v, r) in itertools.product(axes.corners, axes.temperatures_c, axes.pairs)
         ]
 
     def check_cover(self, tb, points, requests):
@@ -240,7 +239,7 @@ class SweptAxesTests(unittest.TestCase):
         self.assertNotIn("* provenance:", body)
         self.assertEqual(sum(line.startswith(".include ") for line in body.splitlines()), 2)
         self.assertNotIn(".param rate_val", body)
-        self.assertEqual(batch_mod.swept_axes(grid_of(tb)).rates_mbps, None)
+        self.assertEqual({rate for _, rate in batch_mod.swept_axes(grid_of(tb)).pairs}, {None})
 
     def test_a_corner_subset_that_is_a_product_is_covered_exactly_once(self):
         tb = transient_testbench(self)
@@ -261,6 +260,10 @@ class SweptAxesTests(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides):
                 self.check_cover(tb, grid_of(tb, **overrides), requests)
+
+    def test_a_swept_request_needs_at_least_one_point(self):
+        with self.assertRaisesRegex(batch_mod.BatchError, "at least one point"):
+            batch_mod.swept_axes([])
 
     def test_a_grid_that_is_not_a_product_is_refused(self):
         points = grid_of(transient_testbench(self), corners=["tt"], temperatures_c=[27.0])
@@ -873,6 +876,8 @@ class SweptLegTests(unittest.TestCase):
         self.assertEqual(request["batch"]["max_concurrent_jobs"], 1)
 
     def test_an_empty_grid_submits_nothing(self):
+        _, count = batch_mod.dry_run_swept_text(self.tb, fake_pdk(), [])
+        self.assertEqual(count, 0)
         with mock.patch.object(batch_mod, "_exec_klt", side_effect=AssertionError("should not run")):
             self.assertEqual(self.run_leg(points=[]), [])
 
