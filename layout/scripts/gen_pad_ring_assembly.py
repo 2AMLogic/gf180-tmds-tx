@@ -123,6 +123,7 @@ from gf180_layers import (  # shared layer table (issue #255)
     VIA1,
     VIA2,
     make_drawers,
+    write_gds,
 )
 
 
@@ -509,10 +510,7 @@ def main() -> None:
     args = ap.parse_args()
 
     layout = build(args.driver_gds, shorted=args.shorted)
-    layout.write(args.output)
-    top = layout.top_cell()
-    bbox = top.bbox()
-    print(f"wrote {args.output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")
+    write_gds(layout, args.output)
 
 
 if __name__ == "__main__":
