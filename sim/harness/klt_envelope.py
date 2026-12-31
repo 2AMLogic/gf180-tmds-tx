@@ -321,14 +321,14 @@ def translate_measurements(
     # two checks above leave every reference of a name still in exprs
     # pointing at another name still in exprs, so the parsed references
     # are the dependency set as they stand.
-    ordered: dict[str, None] = {}
-    emitted = ordered.keys()
+    emitted: set[str] = set()
     deferred = list(exprs)
     while deferred:
         waiting: list[str] = []
         for name in deferred:
             if dep_map[name] <= emitted:
-                ordered[name] = None
+                entries.append({"name": name, "expr": rewrite(exprs[name])})
+                emitted.add(name)
             else:
                 waiting.append(name)
         if len(waiting) == len(deferred):
@@ -336,8 +336,6 @@ def translate_measurements(
                 f"{tb.name}: cyclic measurement dependencies among {waiting}"
             )
         deferred = waiting
-    for name in ordered:
-        entries.append({"name": name, "expr": rewrite(exprs[name])})
 
     # A node rewrite must hold for every emitted form that can carry a node
     # reference, not only expr entries: raw cards are emitted verbatim, so a
