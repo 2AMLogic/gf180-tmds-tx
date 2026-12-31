@@ -73,41 +73,30 @@ class ComposeDeckSaveLineTests(unittest.TestCase):
             self, {"netlist": "frag.spice", "measure": measure, "analyses": ["op"]}
         )
 
-    def test_measure_vector_refs_collects_let_expression_vectors(self):
-        tb = self._tb({"swing": "vecmax(v(outp))-vecmin(v(outn))", "icc": "i(vsens)"})
-        self.assertEqual(
-            runner_mod._measure_vector_refs(tb), ["v(outp)", "v(outn)", "i(vsens)"]
-        )
-
-    def test_measure_vector_refs_collects_raw_meas_fragment_vectors(self):
-        # A "TRIG ... TARG ..." raw meas fragment (rise/fall time), not a
-        # `let` vector expression -- both forms must be scanned.
-        tb = self._tb(
-            {"trise": "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"}
-        )
-        self.assertEqual(runner_mod._measure_vector_refs(tb), ["v(vdiff)"])
-
-    def test_measure_vector_refs_deduplicates_in_first_seen_order(self):
-        tb = self._tb(
-            {
-                "a": "v(x)-v(y)",
-                "b": "v(y)-v(x)",
-                "c": "v(z)",
-            }
-        )
-        self.assertEqual(runner_mod._measure_vector_refs(tb), ["v(x)", "v(y)", "v(z)"])
-
-    def test_measure_vector_refs_is_case_insensitive_and_comma_tolerant(self):
-        # A differential two-terminal probe V(a,b) must be captured whole,
-        # not split into two single-terminal refs, and V()/I() in any case
-        # must both be recognized.
-        tb = self._tb({"vdiff": "V(a,b)", "icc": "I(Vsens)"})
-        self.assertEqual(runner_mod._measure_vector_refs(tb), ["V(a,b)", "I(Vsens)"])
-
     def test_compose_deck_emits_save_line_naming_every_referenced_vector(self):
-        tb = self._tb({"swing": "v(outp)-v(outn)"})
-        deck = runner_mod.compose_deck(tb, fake_pdk(), make_point())
-        self.assertIn("save v(outp) v(outn)", deck)
+        cases = (
+            (
+                {"swing": "vecmax(v(outp))-vecmin(v(outn))", "icc": "i(vsens)"},
+                ["  save v(outp) v(outn) i(vsens)"],
+            ),
+            (
+                {"trise": "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"},
+                ["  save v(vdiff)"],
+            ),
+            (
+                {"a": "v(x)-v(y)", "b": "v(y)-v(x)", "c": "v(z)"},
+                ["  save v(x) v(y) v(z)"],
+            ),
+            ({"vdiff": "V(a,b)", "icc": "I(Vsens)"}, ["  save V(a,b) I(Vsens)"]),
+            ({"constant": "2 + 3"}, []),
+        )
+        for measure, expected in cases:
+            with self.subTest(measure=measure):
+                deck = runner_mod.compose_deck(self._tb(measure), fake_pdk(), make_point())
+                save_lines = [
+                    line for line in deck.splitlines() if line.lstrip().startswith("save")
+                ]
+                self.assertEqual(save_lines, expected)
 
     def test_compose_deck_save_line_precedes_the_analysis_line(self):
         # ngspice's `save` must be issued before the `.tran`/`.op`/etc.
