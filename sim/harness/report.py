@@ -457,15 +457,17 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     required_rates = {round(r, 6) for r in tb.rates_mbps}
 
     missing: list[str] = []
-    if not required_temps <= temps:
+    missing_temps = required_temps - temps
+    if missing_temps:
         missing.append(
             "temperature: missing "
-            + ", ".join(f"{t:g} C" for t in sorted(required_temps - temps))
+            + ", ".join(f"{t:g} C" for t in sorted(missing_temps))
         )
-    if not required_supplies <= supplies:
+    missing_supplies = required_supplies - supplies
+    if missing_supplies:
         missing.append(
             "supply: missing "
-            + ", ".join(f"{v:.2f} V" for v in sorted(required_supplies - supplies))
+            + ", ".join(f"{v:.2f} V" for v in sorted(missing_supplies))
         )
     missing_corners = [name for name in REQUIRED_PROCESS_CORNERS if name not in process]
     if missing_corners:
@@ -474,10 +476,11 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
             + ("s " if len(missing_corners) > 1 else " ")
             + ", ".join(missing_corners)
         )
-    if not required_rates <= rates:
+    missing_rates = required_rates - rates
+    if missing_rates:
         missing.append(
             "rate: missing "
-            + ", ".join(f"{r:g} Mbps/lane" for r in sorted(required_rates - rates))
+            + ", ".join(f"{r:g} Mbps/lane" for r in sorted(missing_rates))
         )
 
     return {"full": not missing, "missing": missing}
