@@ -396,13 +396,6 @@ def run(args: argparse.Namespace) -> int:
         print(f"record id : {record_id}")
         print()
 
-    completed = 0
-
-    def progress(result):
-        nonlocal completed
-        completed += 1
-        print(report.console_progress_row(result, completed, len(points), tb.measure))
-
     wall_start = time.monotonic()
     stage_kw = {"stage_model_inputs": args.stage_models} if batch else {}
     try:
@@ -417,7 +410,7 @@ def run(args: argparse.Namespace) -> int:
             workdir,
             jobs=jobs,
             timeout_s=args.timeout,
-            on_result=None if args.quiet else progress,
+            on_result=None if args.quiet else report.progress_callback(len(points), tb.measure),
             log_dir=log_dir,
             pdk_version=pdk_version,
             **stage_kw,

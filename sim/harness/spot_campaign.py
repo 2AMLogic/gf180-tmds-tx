@@ -280,15 +280,6 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     )
     print()
 
-    completed = 0
-
-    def progress(result: PointResult) -> None:
-        nonlocal completed
-        completed += 1
-        sys.stdout.write(
-            report.console_progress_row(result, completed, len(points), tb.measure) + "\n"
-        )
-
     wall_start = time.monotonic()
     try:
         results = runner.run_grid(
@@ -298,7 +289,9 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
             workdir,
             jobs=workers,
             timeout_s=timeout_s,
-            on_result=progress,
+            on_result=report.progress_callback(
+                len(points), tb.measure, emit=lambda row: sys.stdout.write(row + "\n")
+            ),
             log_dir=log_dir,
             pdk_version=pdk_version,
         )
