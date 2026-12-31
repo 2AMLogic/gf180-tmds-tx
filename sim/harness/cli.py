@@ -446,7 +446,7 @@ def run(args: argparse.Namespace) -> int:
     wall = time.monotonic() - wall_start
 
     if args.no_write:
-        verdict = report.evaluate_results(tb, results, expected_points=len(results))
+        verdict = report.evaluate_results(tb, results)
     else:
         if batch:
             ngspice = batch_mod.engine_summary(results)
