@@ -73,8 +73,7 @@ sys.path.insert(0, str(SIM_DIR))
 
 from harness import batch  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
-from harness.klt_envelope import MODELS_PARAM_FILE  # noqa: E402
-from harness.pdk import PINNED_PDK  # noqa: E402
+from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, PINNED_PDK  # noqa: E402
 from harness.report import allocate_record_id  # noqa: E402
 
 YIELD_DIRNAME = "yield"
@@ -170,7 +169,7 @@ def _request(pdk, body_name: str, corners, *, n, seed) -> dict:
     request = batch.build_mc_request(
         pdk, corners, body_name, measurements=MEASUREMENTS, temp_c=TEMP_C,
         n=n, seed=seed, backend="batch", ngspice_init=NGSPICE_INIT, timeout_s=TIMEOUT_S,
-        param_file=MODELS_PARAM_FILE,
+        param_file=GF180_NGSPICE_DESIGN_INCLUDE,
     )
     batch.apply_schematic_signoff_settings(request)
     return request
