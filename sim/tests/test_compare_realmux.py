@@ -136,6 +136,10 @@ def _grid_corners(request: dict) -> list[dict]:
     ]
 
 
+def _measured(corners: list[dict]) -> list[cmp_mod.MeasuredCorner]:
+    return [(cmp_mod.point_of(corner), cmp_mod.values_of(corner)) for corner in corners]
+
+
 class ExpectedPointsTests(unittest.TestCase):
     def test_every_process_and_temperature_gets_every_combination(self):
         request = _request(
@@ -154,7 +158,8 @@ class CoverageTests(unittest.TestCase):
 
     def _problems(self) -> list[str]:
         expected = cmp_mod.expected_points(self.request)
-        return cmp_mod.coverage_problems(_report(self.corners), expected)
+        _, problems = cmp_mod.check_coverage(_report(self.corners), expected)
+        return problems
 
     def test_complete_grid_has_no_problems(self):
         self.assertEqual(self._problems(), [])
@@ -201,24 +206,24 @@ class CoverageTests(unittest.TestCase):
 
 class ControlComparisonTests(unittest.TestCase):
     def test_each_matched_pvt_point_is_one_pair_per_load(self):
-        control = [_corner("tt", 27.0, vdd, 1e-4, 2e-5) for vdd in (2.97, 3.3, 3.63)]
+        control = [_corner("tt", 27.0, vdd, 1e-4, 2e-5, duty=50.0) for vdd in (2.97, 3.3, 3.63)]
         reference = [_corner("tt", 27.0, vdd, 0.0, 2e-5) for vdd in (2.97, 3.3, 3.63)]
-        rows, problems = cmp_mod.compare_controls(control, reference)
+        rows, problems = cmp_mod.compare_controls(_measured(control), reference)
         self.assertEqual(problems, [])
         self.assertEqual([rows[load]["pairs"] for load in cmp_mod.LOADS], [3] * 4)
 
     def test_worst_delta_is_the_largest_absolute_difference_with_its_sign_and_corner(self):
         control = [
-            _corner("tt", 27.0, 3.3, 1e-4, 2e-5),
-            _corner("ss", 125.0, 2.97, 8e-4, 2e-6),
-            _corner("ff", -40.0, 3.63, 1.0001e-4, 9e-5),
+            _corner("tt", 27.0, 3.3, 1e-4, 2e-5, duty=50.0),
+            _corner("ss", 125.0, 2.97, 8e-4, 2e-6, duty=50.0),
+            _corner("ff", -40.0, 3.63, 1.0001e-4, 9e-5, duty=50.0),
         ]
         reference = [
             _corner("tt", 27.0, 3.3, 0.0, 1.5e-5),
             _corner("ss", 125.0, 2.97, 0.0, 1.2e-5),
             _corner("ff", -40.0, 3.63, 0.0, 1e-5),
         ]
-        rows, problems = cmp_mod.compare_controls(control, reference)
+        rows, problems = cmp_mod.compare_controls(_measured(control), reference)
         self.assertEqual(problems, [])
         clock = rows["c2"]["clock"]
         self.assertEqual(clock["pvt"], ("ff", -40.0, 3.63))
@@ -232,7 +237,8 @@ class ControlComparisonTests(unittest.TestCase):
         grid = {"c0": 4e-4, "c1": 1e-4, "c2": 1e-4, "cmis": 1e-4}
         clock = {"c0": 1e-4, "c1": 3e-4, "c2": 1e-4, "cmis": 1e-4}
         rows, _ = cmp_mod.compare_controls(
-            [_corner("tt", 27.0, 3.3, grid, clock)], [_corner("tt", 27.0, 3.3, 0.0, 0.0)]
+            _measured([_corner("tt", 27.0, 3.3, grid, clock, duty=50.0)]),
+            [_corner("tt", 27.0, 3.3, 0.0, 0.0)],
         )
         self.assertAlmostEqual(rows["c0"]["grid"]["delta"], 4e-4)
         self.assertAlmostEqual(rows["c0"]["clock"]["delta"], 1e-4)
@@ -240,13 +246,15 @@ class ControlComparisonTests(unittest.TestCase):
         self.assertAlmostEqual(rows["c1"]["clock"]["delta"], 3e-4)
 
     def test_control_without_a_realmux_corner_is_a_problem_and_not_a_pair(self):
-        control = [_corner("tt", 27.0, 3.3, 1e-4, 1e-5), _corner("sf", 27.0, 3.3, 1e-4, 1e-5)]
-        rows, problems = cmp_mod.compare_controls(control, [_corner("tt", 27.0, 3.3, 0.0, 1e-5)])
+        control = [_corner(process, 27.0, 3.3, 1e-4, 1e-5, duty=50.0) for process in ("tt", "sf")]
+        reference = [_corner("tt", 27.0, 3.3, 0.0, 1e-5)]
+        rows, problems = cmp_mod.compare_controls(_measured(control), reference)
         self.assertEqual(problems, ["control ('sf', 27.0, 3.3): no 270 Mbps realmux corner to compare"])
         self.assertEqual(rows["cmis"]["pairs"], 1)
 
     def test_no_matched_point_leaves_the_extrema_unavailable(self):
-        rows, problems = cmp_mod.compare_controls([_corner("tt", 27.0, 3.3, 1e-4, 1e-5)], [])
+        control = [_corner("tt", 27.0, 3.3, 1e-4, 1e-5, duty=50.0)]
+        rows, problems = cmp_mod.compare_controls(_measured(control), [])
         self.assertEqual(len(problems), 1)
         self.assertEqual(rows["c0"]["pairs"], 0)
         self.assertIsNone(rows["c0"]["clock"])
@@ -262,7 +270,7 @@ class DutyRowTests(unittest.TestCase):
             _corner("ss", 125.0, 2.97, grid, clock, duty=45.0),
             _corner("ff", -40.0, 3.63, 0.1005, 9e-5, duty=45.0),
         ]
-        row = cmp_mod.duty_rows(corners)[45.0]
+        row = cmp_mod.duty_rows(_measured(corners))[45.0]
         self.assertEqual(row["corners"], 3)
         self.assertEqual(row["grid"], 0.11)
         self.assertEqual(row["grid_point"], ("ss", 125.0, 2.97, 270.0, 45.0))
@@ -271,9 +279,22 @@ class DutyRowTests(unittest.TestCase):
         self.assertEqual(row["clock"], 2e-4)
         self.assertEqual(row["clock_max"], 3e-4)
 
+    def test_tied_grid_maxima_keep_the_first_reported_corner_and_load(self):
+        request = _request(combinations=((3.3, 270.0, 45.0),))
+        corners = _grid_corners(request)
+        expected = cmp_mod.expected_points(request)
+        for ordered in (corners, corners[::-1]):
+            point = cmp_mod.point_of(ordered[0])
+            with self.subTest(point=point):
+                measured, problems = cmp_mod.check_coverage(_report(ordered), expected)
+                self.assertEqual(problems, [])
+                row = cmp_mod.duty_rows(measured)[45.0]
+                self.assertEqual(row["grid_point"], point)
+                self.assertEqual(row["grid_load"], "c0")
+
     def test_margin_is_negative_when_the_slice_exceeds_row_4(self):
         over = _corner("ss", 125.0, 2.97, 0.16, 1e-4, duty=44.375, status="fail")
-        row = cmp_mod.duty_rows([over])[44.375]
+        row = cmp_mod.duty_rows(_measured([over]))[44.375]
         self.assertAlmostEqual(row["margin"], -0.01)
         self.assertEqual(row["grid"], 0.16)
 
@@ -283,7 +304,7 @@ class DutyRowTests(unittest.TestCase):
             _corner("tt", 27.0, 3.3, 1e-4, 1e-4, duty=50.0),
             _corner("ss", 27.0, 3.3, 0.2, 1e-4, duty=45.0),
         ]
-        rows = cmp_mod.duty_rows(corners)
+        rows = cmp_mod.duty_rows(_measured(corners))
         self.assertEqual(sorted(rows), [45.0, 50.0])
         self.assertEqual([rows[duty]["corners"] for duty in (45.0, 50.0)], [2, 1])
         self.assertEqual(rows[45.0]["grid"], 0.2)
@@ -309,14 +330,11 @@ class CliTests(unittest.TestCase):
             combinations=((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
         )
 
-    def _write_realmux(self) -> None:
+    def _collect(self, report: dict) -> None:
+        (self.duty / f"{self.RECORD_ID}.json").write_text(json.dumps(report))
+        (self.duty / f"{self.RECORD_ID}.request.json").write_text(json.dumps(self.request))
         control = [_corner("tt", 27.0, 3.3, 0.0, 1e-5)]
         (self.realmux / f"{cmp_mod.DEFAULT_REALMUX_ID}.json").write_text(json.dumps(_report(control)))
-
-    def _collect(self, corners: list[dict]) -> None:
-        (self.duty / f"{self.RECORD_ID}.json").write_text(json.dumps(_report(corners)))
-        (self.duty / f"{self.RECORD_ID}.request.json").write_text(json.dumps(self.request))
-        self._write_realmux()
 
     def _main(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -332,7 +350,7 @@ class CliTests(unittest.TestCase):
     def test_complete_envelope_exits_zero_and_names_its_binding_corner(self):
         corners = _grid_corners(self.request)
         corners[1]["measurements"][-1]["value"] = 0.1
-        self._collect(corners)
+        self._collect(_report(corners))
         code, out, err = self._main(self.RECORD_ID)
         self.assertEqual((code, err), (0, ""))
         self.assertIn(f"duty-eye {self.RECORD_ID}: status pass, 2 corners", out)
@@ -343,17 +361,14 @@ class CliTests(unittest.TestCase):
     def test_incomplete_envelope_prints_its_problems_and_exits_one(self):
         corners = _grid_corners(self.request)
         dropped = corners.pop()
-        self._collect(corners)
+        self._collect(_report(corners))
         code, out, _ = self._main(self.RECORD_ID)
         self.assertEqual(code, 1)
         self.assertIn(f"PROBLEM: missing point {cmp_mod.point_of(dropped)}", out)
         self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
 
     def test_error_envelope_reports_every_missing_point_without_a_table(self):
-        envelope = {"status": "error", "error": {"code": "batch_no_capacity"}}
-        (self.duty / f"{self.RECORD_ID}.json").write_text(json.dumps(envelope))
-        (self.duty / f"{self.RECORD_ID}.request.json").write_text(json.dumps(self.request))
-        self._write_realmux()
+        self._collect({"status": "error", "error": {"code": "batch_no_capacity"}})
         code, out, err = self._main(self.RECORD_ID)
         self.assertEqual((code, err), (1, ""))
         self.assertIn(
@@ -366,10 +381,19 @@ class CliTests(unittest.TestCase):
         self.assertIn("FAIL: 2 problem(s); the comparison is not valid", out)
         self.assertNotIn("50 % controls", out)
 
+    def test_error_envelope_with_an_empty_grid_exits_one_without_either_table(self):
+        self.request["corners"]["params"]["duty_pct"] = []
+        self._collect({"status": "error", "error": {"code": "invalid_request"}})
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("PROBLEM: request and report contain no points to compare", out)
+        self.assertNotIn("50 % controls", out)
+        self.assertNotIn("Per duty slice", out)
+
     def test_corner_without_a_measurement_is_a_problem_not_a_crash(self):
         corners = _grid_corners(self.request)
         del corners[0]["measurements"][0]
-        self._collect(corners)
+        self._collect(_report(corners))
         code, out, err = self._main(self.RECORD_ID)
         self.assertEqual((code, err), (1, ""))
         self.assertIn(
@@ -386,21 +410,20 @@ class CommittedEnvelopeTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.request = cmp_mod.load_request(FULL_GRID_ID)
+        request = cmp_mod.load_request(FULL_GRID_ID)
         cls.report = cmp_mod.load_report(cmp_mod.DUTY_ENVELOPES, FULL_GRID_ID)
         cls.realmux = cmp_mod.load_report(cmp_mod.REALMUX_ENVELOPES, cmp_mod.DEFAULT_REALMUX_ID)
-        cls.corners = cls.report["corners"]
+        cls.corners, cls.problems = cmp_mod.check_coverage(cls.report, cmp_mod.expected_points(request))
 
     def test_report_covers_the_request_exactly_once_and_passes_the_bench_checks(self):
-        expected = cmp_mod.expected_points(self.request)
-        self.assertEqual(cmp_mod.coverage_problems(self.report, expected), [])
+        self.assertEqual(self.problems, [])
         self.assertEqual(len(self.corners), 180)
         self.assertEqual((self.report["status"], self.report["failed"], self.report["errored"]), ("pass", 0, 0))
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
         self.assertEqual(klt.grid_problems([(None, self.report)], tb), [])
 
     def test_every_fifty_percent_control_matches_its_realmux_corner(self):
-        control = [c for c in self.corners if cmp_mod.duty_of(c) == cmp_mod.CONTROL_DUTY_PCT]
+        control = [(point, values) for point, values in self.corners if point[4] == cmp_mod.CONTROL_DUTY_PCT]
         reference = [c for c in self.realmux["corners"] if cmp_mod.rate_of(c) == cmp_mod.RATE_MBPS]
         rows, problems = cmp_mod.compare_controls(control, reference)
         self.assertEqual(problems, [])
@@ -410,10 +433,14 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 self.assertLess(abs(rows[load]["clock"]["delta"]), 1e-4)
                 self.assertLess(abs(rows[load]["grid"]["delta"]), 1e-4)
 
-    def test_every_slice_carries_the_clock_duty_term_that_only_the_ideal_grid_sees(self):
+    def test_cli_builds_one_measurement_map_per_duty_corner_and_matched_reference(self):
         with mock.patch.object(cmp_mod, "values_of", wraps=cmp_mod.values_of) as values_of:
-            rows = cmp_mod.duty_rows(self.corners)
-        self.assertEqual(values_of.call_count, len(self.corners))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cmp_mod.main([FULL_GRID_ID]), 0)
+        self.assertEqual(values_of.call_count, 180 + 45)
+
+    def test_every_slice_carries_the_clock_duty_term_that_only_the_ideal_grid_sees(self):
+        rows = cmp_mod.duty_rows(self.corners)
         self.assertEqual(list(rows), [44.375, 45.0, 50.0, 55.0])
         for duty, row in rows.items():
             with self.subTest(duty=duty):
@@ -421,11 +448,10 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 term = 2 * abs(50 - duty) / 100
                 self.assertLess(abs(row["grid"] - term), 1e-3)
                 self.assertLess(row["clock_max"], 1e-3)
-        for corner in self.corners:
-            values = cmp_mod.values_of(corner)
-            term = 2 * abs(50 - cmp_mod.duty_of(corner)) / 100
+        for point, values in self.corners:
+            term = 2 * abs(50 - point[4]) / 100
             for load in cmp_mod.LOADS:
-                with self.subTest(point=cmp_mod.point_of(corner), load=load):
+                with self.subTest(point=point, load=load):
                     self.assertLess(abs(values[f"grid_dj_ui_{load}"] - term), 1e-3)
 
 
