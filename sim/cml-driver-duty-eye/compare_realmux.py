@@ -63,18 +63,18 @@ class CompareError(RuntimeError):
     pass
 
 
-def load_report(directory: Path, record_id: str) -> dict:
-    path = directory / f"{record_id}.json"
+def _load_json(path: Path, kind: str) -> dict:
     if not path.is_file():
-        raise CompareError(f"no such envelope: {path}")
+        raise CompareError(f"no such {kind}: {path}")
     return json.loads(path.read_text())
+
+
+def load_report(directory: Path, record_id: str) -> dict:
+    return _load_json(directory / f"{record_id}.json", "envelope")
 
 
 def load_request(record_id: str) -> dict:
-    path = DUTY_ENVELOPES / f"{record_id}.request.json"
-    if not path.is_file():
-        raise CompareError(f"no such request: {path}")
-    return json.loads(path.read_text())
+    return _load_json(DUTY_ENVELOPES / f"{record_id}.request.json", "request")
 
 
 def point_of(corner: dict) -> Point:
