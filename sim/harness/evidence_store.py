@@ -178,10 +178,10 @@ def store_run(
     if names != expected:
         # klt chose the names: one entry per staged log is not enough, each
         # log must be named the way the record and the linter look it up.
-        stray = sorted(set(names) ^ set(expected))
+        stray = min(set(names) ^ set(expected), default=None)
         raise EvidenceStoreError(
             f"manifest has {len(entries)} entries for {len(logs)} staged logs"
-            + (f" and does not name each log as staged (see {stray[0]!r})" if stray else "")
+            + (f" and does not name each log as staged (see {stray!r})" if stray is not None else "")
             + f"; staged bytes kept in {stage_dir}"
         )
     final.parent.mkdir(parents=True, exist_ok=True)
