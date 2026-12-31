@@ -123,16 +123,17 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     tb = load_testbench(SIM_DIR / slug)
     directory = _envelopes_dir(tb)
     sliced = bool(tb.analyses_by_rate)
+    rates = klt_envelope.request_rates(tb)
     if sliced:
-        rates = [rate] if rate is not None else list(tb.rates_mbps)
         if rate is not None and rate not in tb.rates_mbps:
             raise SystemExit(f"{slug}: {rate:g} Mbps is not one of its declared rates")
+        if rate is not None:
+            rates = [rate]
         if record_id is not None and len(rates) != 1:
             raise SystemExit("--record-id needs --rate: each rate slice is its own record")
     else:
         if rate is not None:
             raise SystemExit(f"{slug}: one request covers its whole grid; there is no --rate")
-        rates = [None]
     # Read once, so every record of this command carries the same row tags.
     spec_rows = spec_row_tags(tb)
     ids = []

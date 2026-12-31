@@ -932,6 +932,14 @@ class GridProblemTests(unittest.TestCase):
             ],
         )
 
+    def test_request_rates_follow_the_manifest(self):
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        self.assertEqual(klt.request_rates(eye), [None])
+        # One window is enough to slice every rate, in manifest order.
+        windowed = replace(eye, rates_mbps=(742.5, 270.0),
+                           analyses_by_rate={270.0: "tran 10e-12 65e-9 0 20e-12"})
+        self.assertEqual(klt.request_rates(windowed), [742.5, 270.0])
+
     def test_rate_slices_must_cover_each_declared_rate_once(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
         fast = (742.5, _synthetic_report(tb, 742.5))
