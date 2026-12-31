@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import importlib.util
 import io
 import json
 import os
@@ -25,6 +26,7 @@ import textwrap
 import unittest
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
@@ -37,6 +39,21 @@ from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
+
+
+def load_script(path: Path, alias: str) -> ModuleType:
+    """Load a fresh script module, registering its alias before dataclasses resolve it."""
+    spec = importlib.util.spec_from_file_location(alias, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {alias} from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[alias] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[alias]
+        raise
+    return module
 
 
 def make_temp_dir(case: unittest.TestCase) -> Path:

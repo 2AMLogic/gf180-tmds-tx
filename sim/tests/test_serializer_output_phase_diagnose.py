@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import subprocess
 import sys
@@ -13,11 +12,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-_PATH = Path(__file__).resolve().parents[1] / "serializer-output-phase" / "diagnose.py"
-_SPEC = importlib.util.spec_from_file_location("serializer_output_phase_diagnose", _PATH)
-diagnose = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = diagnose
-_SPEC.loader.exec_module(diagnose)
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from _harness_fixtures import SIM_DIR, load_script  # noqa: E402
+
+diagnose = load_script(
+    SIM_DIR / "serializer-output-phase" / "diagnose.py", "serializer_output_phase_diagnose"
+)
 
 
 def _square_trace(n_bits: float) -> str:

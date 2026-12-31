@@ -19,7 +19,6 @@ breaks the build until a fresh envelope is minted and cited.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import itertools
 import json
@@ -39,7 +38,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, init_git_repo  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin, init_git_repo, load_script  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
@@ -62,16 +61,7 @@ ALL_BENCHES = BENCHES + (
     "smoke-cml-pair",
 )
 
-
-def _load_run_envelope():
-    path = SIM_DIR / "run_envelope.py"
-    spec = importlib.util.spec_from_file_location("run_envelope_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-run_envelope = _load_run_envelope()
+run_envelope = load_script(SIM_DIR / "run_envelope.py", "run_envelope_under_test")
 
 
 #: Measured unit intervals: each carries a ``min_spread_pct`` check that only

@@ -8,7 +8,6 @@ command-line cases run a shell stand-in for the engine.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import os
 import shlex
@@ -19,11 +18,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-_PATH = Path(__file__).resolve().parents[1] / "clamp-diode-charge-step" / "diagnose.py"
-_SPEC = importlib.util.spec_from_file_location("clamp_diode_charge_step_diagnose", _PATH)
-diagnose = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = diagnose
-_SPEC.loader.exec_module(diagnose)
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+from _harness_fixtures import SIM_DIR, load_script  # noqa: E402
+
+diagnose = load_script(
+    SIM_DIR / "clamp-diode-charge-step" / "diagnose.py", "clamp_diode_charge_step_diagnose"
+)
 
 # A graded junction: C(v) = C0 * (1 - v/PB)^-MJ and the charge it integrates to.
 C0 = 2.7e-15
