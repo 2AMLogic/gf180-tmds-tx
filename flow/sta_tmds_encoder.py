@@ -364,8 +364,9 @@ class Result:
         self.target = target
         self.period = period_ns(freq_mhz)
 
-        worst_max = _WORST_MAX_RE.search(section(log_text, "WORST_SLACK"))
-        worst_min = _WORST_MIN_RE.search(section(log_text, "WORST_SLACK"))
+        worst_sec = section(log_text, "WORST_SLACK")
+        worst_max = _WORST_MAX_RE.search(worst_sec)
+        worst_min = _WORST_MIN_RE.search(worst_sec)
         if not worst_max or not worst_min:
             raise StaError(f"could not parse worst slack from {log_path}")
         self.setup_slack = float(worst_max.group(1))
