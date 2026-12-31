@@ -1269,6 +1269,19 @@ class ConsoleProgressRowTests(unittest.TestCase):
             "[1000/1000] ok   tt_27c_3.30v" + " " * 21,
         )
 
+    def test_each_progress_callback_keeps_its_own_count(self):
+        result = runner_mod.PointResult(point=make_point(), status="ok", measurements={})
+        first_rows, second_rows = [], []
+        first = report_mod.progress_callback(2, self.MEASURES, emit=first_rows.append)
+        second = report_mod.progress_callback(5, self.MEASURES, emit=second_rows.append)
+        first(result)
+        first(result)
+        second(result)
+        self.assertEqual(
+            [row.split("]")[0] for row in first_rows], ["[  1/2", "[  2/2"]
+        )
+        self.assertEqual([row.split("]")[0] for row in second_rows], ["[  1/5"])
+
 
 class EvaluateResultsTests(unittest.TestCase):
     """``evaluate_results``: the one PVT verdict behind the record status and

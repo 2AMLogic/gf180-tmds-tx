@@ -625,9 +625,8 @@ def console_progress_row(
     """Format one per-point progress row with measurements in the supplied order.
 
     Shared by ``sim/harness/cli.py`` and the ``run`` command of
-    ``sim/harness/spot_campaign.py``. Each caller keeps its own completion
-    count. The Spot runner writes the row and newline together to keep rows
-    from interleaving when callbacks fire inside worker threads.
+    ``sim/harness/spot_campaign.py`` through :func:`progress_callback`, which
+    holds the per-run completion count.
     """
     flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
     if result.status == "ok":
@@ -639,6 +638,27 @@ def console_progress_row(
     else:
         detail = result.message
     return f"[{completed:>3}/{total}] {flag} {result.point.corner_id:<32} {detail}"
+
+
+def progress_callback(
+    total: int,
+    measure_names: Iterable[str],
+    emit: Callable[[str], object] = print,
+) -> Callable[[PointResult], None]:
+    """Return an ``on_result`` callback that sends one progress row to ``emit``.
+
+    Each call returns a new callback with its own completion count. The Spot
+    runner's ``emit`` writes the row and newline together to keep rows from
+    interleaving when callbacks fire inside worker threads.
+    """
+    completed = 0
+
+    def progress(result: PointResult) -> None:
+        nonlocal completed
+        completed += 1
+        emit(console_progress_row(result, completed, total, measure_names))
+
+    return progress
 
 
 def console_summary_lines(
