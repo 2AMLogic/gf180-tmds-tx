@@ -225,7 +225,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
 
     def test_an_empty_directory_takes_the_clock_second_without_a_scan(self):
         with self.allocating() as git:
-            record_id = run_yield._mint_record_id(self.yield_root)
+            record_id = run_yield.allocate_record_id(
+                run_yield.REPO_ROOT, self.yield_root, occupied=run_yield._campaign_occupied
+            )
         self.assertEqual(record_id, self.id_at(0))
         # The commit lookup alone: no branch lookup, no ``status``.
         self.assertEqual([call.args[1:] for call in git.call_args_list], [("rev-parse", "HEAD")])
@@ -235,13 +237,17 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         # rule looks for the ``<id>/`` directory only, so the id stays free.
         (self.yield_root / f"{self.id_at(0)}.request.json").write_text("{}\n")
         with self.allocating():
-            record_id = run_yield._mint_record_id(self.yield_root)
+            record_id = run_yield.allocate_record_id(
+                run_yield.REPO_ROOT, self.yield_root, occupied=run_yield._campaign_occupied
+            )
         self.assertEqual(record_id, self.id_at(0))
 
     def test_an_existing_campaign_directory_occupies_its_id(self):
         (self.yield_root / self.id_at(0)).mkdir()
         with self.allocating():
-            record_id = run_yield._mint_record_id(self.yield_root)
+            record_id = run_yield.allocate_record_id(
+                run_yield.REPO_ROOT, self.yield_root, occupied=run_yield._campaign_occupied
+            )
         self.assertEqual(record_id, self.id_at(1))
 
     def test_write_puts_the_minted_campaign_under_its_own_id(self):
