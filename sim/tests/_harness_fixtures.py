@@ -174,6 +174,37 @@ def counted_byte_reads(path: Path):
         yield seen
 
 
+@contextlib.contextmanager
+def replaced_after_first_read(replacements: dict[Path, bytes]):
+    """Overwrite each path in ``replacements`` on disk the moment it is first
+    read through ``Path`` inside the block, so every later read of that path
+    sees the replacement, as it would after an edit landing mid-run.
+
+    Yields the list of paths replaced so far: a path missing from it was never
+    read through ``Path``, and whatever the caller observed proves nothing.
+    """
+    replaced: list[Path] = []
+    real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+
+    def replace_after_first_read(path: Path, data: str | bytes) -> str | bytes:
+        if path in replacements and path not in replaced:
+            path.write_bytes(replacements[path])
+            replaced.append(path)
+        return data
+
+    def read_text(path: Path, *args, **kwargs):
+        return replace_after_first_read(path, real_read_text(path, *args, **kwargs))
+
+    def read_bytes(path: Path):
+        return replace_after_first_read(path, real_read_bytes(path))
+
+    with (
+        mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+        mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
+    ):
+        yield replaced
+
+
 DUT_NAME = "dut_under_test.spice"
 
 

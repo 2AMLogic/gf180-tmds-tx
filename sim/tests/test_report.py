@@ -29,6 +29,7 @@ from _harness_fixtures import (  # noqa: E402
     load_testbench,
     make_point,
     make_temp_dir,
+    replaced_after_first_read,
     transient_testbench,
 )
 from harness import cli as cli_mod  # noqa: E402
@@ -640,25 +641,7 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         returned -- a missing path means the writer never read it through
         ``Path``, and the caller's snapshot proves nothing.
         """
-        replaced: list[Path] = []
-        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
-
-        def replace_after_first_read(path: Path, data: str | bytes) -> str | bytes:
-            if path in replacements and path not in replaced:
-                path.write_bytes(replacements[path])
-                replaced.append(path)
-            return data
-
-        def read_text(path: Path, *args, **kwargs):
-            return replace_after_first_read(path, real_read_text(path, *args, **kwargs))
-
-        def read_bytes(path: Path):
-            return replace_after_first_read(path, real_read_bytes(path))
-
-        with (
-            mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
-            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
-        ):
+        with replaced_after_first_read(replacements) as replaced:
             snapshot = report_mod.write_netlist_snapshot(tb, self.tmp / "exp", self.RECORD_ID)
         return snapshot, replaced
 
