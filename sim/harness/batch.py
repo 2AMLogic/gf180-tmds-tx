@@ -620,6 +620,8 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
     submission alike. A subset that is itself a product (``--corners res_ff
     res_ss``, a rate or temperature slice) passes unchanged.
     """
+    if not points:
+        raise BatchError("a swept request needs at least one point")
     corners = tuple(dict.fromkeys(p.corner for p in points))
     temperatures = tuple(dict.fromkeys(p.temp_c for p in points))
     pairs = tuple(dict.fromkeys((p.vdd, p.rate_mbps) for p in points))
