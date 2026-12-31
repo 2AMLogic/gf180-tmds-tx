@@ -1066,6 +1066,14 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             [f"{record_id}.body.spice", f"{record_id}.request.json"],
         )
         self.assertIn(f"verify {self.SLUG} with the record IDs for all declared rates", out.getvalue())
+        envelope = f"{self.directory.relative_to(run_envelope.REPO_ROOT)}/{record_id}"
+        work = run_envelope.WORK_DIR.relative_to(run_envelope.REPO_ROOT)
+        self.assertIn(
+            f"  klt sim {envelope}.request.json --backend batch"
+            f" --wait-for-capacity 600 --format json \\\n"
+            f"      --report-out {envelope}.json -o {work}/{record_id}\n",
+            out.getvalue(),
+        )
 
     def test_a_same_id_write_finishing_inside_the_first_ones_body_write_leaves_one_pair(self):
         """Two ``cmd_write`` calls share an explicit id (issue #788). The

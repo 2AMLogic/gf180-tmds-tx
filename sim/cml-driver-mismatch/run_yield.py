@@ -232,9 +232,9 @@ def cmd_write(record_id: str | None, n: int) -> int:
         if not name.endswith(".request.json"):
             continue
         stem = name[: -len(".request.json")]
+        command = " ".join(batch.sim_command("klt", f"{rel}/{name}"))
         print(
-            f"  klt sim {rel}/{name} --backend batch --wait-for-capacity"
-            f" {batch.CAPACITY_WAIT_S} --format json --report-out {rel}/{stem}.json"
+            f"  {command} --report-out {rel}/{stem}.json"
             f" -o {os.path.relpath(WORK_DIR / record_id / stem, REPO_ROOT)}"
         )
     print(f"  python3 sim/cml-driver-mismatch/run_yield.py derive {record_id}")

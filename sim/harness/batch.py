@@ -393,24 +393,31 @@ def engine_version_from_report(report: dict) -> str:
     return str((report.get("environment") or {}).get("engine_version") or "")
 
 
+def sim_command(klt: str, request_path: str | os.PathLike[str]) -> list[str]:
+    """The common prefix of every batch ``klt sim`` command for one request:
+    the one place the fleet flags live, shared by the automated submit
+    (:func:`_exec_klt`) and the commands the signoff writers print. Callers
+    append their own report destination and scratch directory."""
+    return [
+        klt, "sim", str(request_path), "--backend", "batch",
+        "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json",
+    ]
+
+
 def _exec_klt(
     request_path: Path, out_dir: Path, *, klt: str | None = None, resume: bool = False
 ) -> tuple[subprocess.CompletedProcess, str]:
     """Submit one ``klt sim`` request file to the batch fleet; return
     ``(proc, transcript)``.
 
-    The one place the ``klt sim`` command line lives, so every submit
-    carries the host-mandated ``--wait-for-capacity`` and renders the same
+    The command starts with :func:`sim_command`, so every submit carries
+    the host-mandated ``--wait-for-capacity``, and renders the same
     ``$ cmd`` / ``exit=`` / ``--- stdout ---`` / ``--- stderr ---``
     transcript. ``FileNotFoundError`` (no ``klt`` on PATH) propagates;
     parsing ``proc.stdout`` is left to the caller, which maps a missing klt
     and a run that printed no JSON to its own failure contract.
     """
-    klt = klt or KLT
-    cmd = [
-        klt, "sim", str(request_path), "--backend", "batch",
-        "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json", "-o", str(out_dir),
-    ]
+    cmd = [*sim_command(klt or KLT, request_path), "-o", str(out_dir)]
     if resume:
         cmd.append("--resume")
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
