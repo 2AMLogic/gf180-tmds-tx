@@ -521,7 +521,11 @@ def _read_records(root: Path, experiment: Experiment) -> dict:
     Returns ``record-id -> ParsedRecord``. Each record carries any predecessor
     and diagnostics from **Supersedes** in ``ParsedRecord.supersession``.
     A record citing a stored-evidence manifest carries its parse in
-    ``ParsedRecord.manifest``. The ``<corner-id>.log``
+    ``ParsedRecord.manifest``. The manifest is read and its entry names are
+    validated here, once, for both consumers: the record's own
+    ``check_record`` reports its ``problems`` and runs the corner-id and rate
+    checks over its ``logs``; a head that supersedes the record counts the
+    same ``logs``. The ``<corner-id>.log``
     basenames among a record's committed corner files are classified once
     here as well, into ``ParsedRecord.committed_logs``, before the record
     is read: the listing is the directory's, so it holds for a predecessor
@@ -543,11 +547,17 @@ def _read_records(root: Path, experiment: Experiment) -> dict:
             parsed[record_id] = ParsedRecord(committed_logs=committed_logs, error=str(exc))
             continue
         fields, duplicates = parse_fields(text)
+        cited = _cited_manifest(fields)
+        manifest = (
+            None
+            if cited is None
+            else _read_manifest(root, experiment.slug, record_id, cited)
+        )
         parsed[record_id] = ParsedRecord(
             fields=fields,
             duplicates=duplicates,
             committed_logs=committed_logs,
-            manifest=_parsed_manifest(root, experiment.slug, record_id, fields),
+            manifest=manifest,
             supersession=_parsed_supersession(record_id, experiment, fields),
         )
     return parsed
@@ -676,22 +686,6 @@ def _read_manifest(
     if not parsed.logs:
         parsed.problems.append(Problem(cited, f"manifest names no {prefix}<corner-id>{LOG_SUFFIX} entry"))
     return parsed
-
-
-def _parsed_manifest(
-    root: Path, slug: str, record_id: str, fields: dict
-) -> ParsedManifest | None:
-    """The manifest a record's **Links** cites, parsed; ``None`` if it cites none.
-
-    Entry names are validated here, once, for both consumers: the record's
-    own ``check_record`` reports ``problems`` and runs the corner-id and
-    rate checks over ``logs``; a head that supersedes the record counts the
-    same ``logs``.
-    """
-    cited = _cited_manifest(fields)
-    if cited is None:
-        return None
-    return _read_manifest(root, slug, record_id, cited)
 
 
 def check_record(
