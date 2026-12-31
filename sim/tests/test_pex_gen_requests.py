@@ -1169,16 +1169,24 @@ class SweptRequestTests(unittest.TestCase):
         """Each bench's requests expand to its harness grid, every point
         once: 90 units per bench, 180 in all -- what the 12 per-point
         requests covered. A whole-grid request also expands in the harness's
-        own order."""
+        own order. Each request sends the one analysis the manifest selects
+        for every rate it sweeps (issue #530)."""
         files = gen.generate_all()
         total = 0
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
             expected = _harness_points(tb)
-            per_request = [
-                _units(json.loads(files[gen.REQUESTS_DIR / f"{stem}.json"]))
+            requests = {
+                stem: json.loads(files[gen.REQUESTS_DIR / f"{stem}.json"])
                 for stem in self.STEMS[slug]
-            ]
+            }
+            for stem, request in requests.items():
+                for rate in sorted(set(request["corners"]["params"]["rate_val"])):
+                    with self.subTest(request=stem, rate=rate):
+                        self.assertEqual(
+                            request["analysis"], _rates_analysis(tb, rate)
+                        )
+            per_request = [_units(request) for request in requests.values()]
             units = [unit for request in per_request for unit in request]
             with self.subTest(slug=slug):
                 self.assertEqual(len(units), 90)
@@ -1302,9 +1310,10 @@ class GradedLimitsTests(unittest.TestCase):
     REQUESTS = {EYE: 1, MASK: 2}
 
     def test_every_bench_bound_is_a_limit_in_every_request(self):
-        """Each bench's generated requests: every ``checks`` entry with a
-        ``min`` or a ``max`` is its measurement's ``limits`` exactly, and
-        nothing else carries one."""
+        """Each bench's generated requests: every declared measurement is
+        present exactly once under its own name (issue #382), every
+        ``checks`` entry with a ``min`` or a ``max`` is its measurement's
+        ``limits`` exactly, and nothing else carries one."""
         files = gen.generate_all()
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
@@ -1322,7 +1331,9 @@ class GradedLimitsTests(unittest.TestCase):
             self.assertEqual(len(requests), self.REQUESTS[slug], slug)
             for path, text in requests:
                 measurements = json.loads(text)["measurements"]
-                self.assertEqual(len(measurements), len(tb.measure), path.name)
+                self.assertCountEqual(
+                    [m["name"] for m in measurements], tb.measure, path.name
+                )
                 self.assertEqual(
                     {m["name"]: m["limits"] for m in measurements if "limits" in m},
                     bounded,
@@ -1472,36 +1483,6 @@ class OutputLocationTests(unittest.TestCase):
         value."""
         self.assertEqual(gen.MAX_UNITS_PER_JOB, 11)
         self.assertEqual(gen.PEX_RELTOL, "1e-3")
-
-
-class RealManifestSmokeTests(unittest.TestCase):
-    """The guards reject nothing in today's bench manifests: both benches
-    still translate, with every declared measurement present exactly once
-    under its own name (issue #382 verified no measurement mixes forms), and
-    each rate still selects exactly one analysis through the shared parser."""
-
-    def test_both_benches_translate_every_measure(self):
-        for slug in gen.BENCHES:
-            with self.subTest(slug=slug):
-                tb = tb_mod.load(SIM_DIR / slug)
-                entries = gen._graded_measurements(tb)
-                self.assertEqual(
-                    sorted(entry["name"] for entry in entries),
-                    sorted(tb.measure),
-                )
-
-    def test_every_request_sends_its_rates_own_single_analysis(self):
-        for slug in gen.BENCHES:
-            tb = tb_mod.load(SIM_DIR / slug)
-            for rate in tb.rates_mbps:
-                with self.subTest(slug=slug, rate=rate):
-                    request = gen._build_request(
-                        tb,
-                        corners_mod.resolve_grid(tb, rates_mbps=[rate]),
-                        UNIT_BODY,
-                        [],
-                    )
-                    self.assertEqual(request["analysis"], _rates_analysis(tb, rate))
 
 
 if __name__ == "__main__":
