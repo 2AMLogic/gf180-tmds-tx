@@ -537,6 +537,12 @@ def main() -> int:
     return 0
 
 
+def _setup_verdict(failures: int, corners: int) -> str:
+    if failures:
+        return f"**FAIL** -- setup violated at {failures} of {corners} corners."
+    return "**PASS** -- setup met at every corner."
+
+
 def _verdict_table(results: list[Result]) -> str:
     rows = [
         "| Corner | Setup (whole design) | Setup (reg-to-reg) | Hold (whole design) | "
@@ -598,12 +604,9 @@ def render_record(
     fmax_typ = next(r.fmax_mhz for r in results if r.corner == "tt_025C_3v30")
     r2r_fmax_worst = min(r.r2r_fmax_mhz for r in results)
     setup_720 = [r for r in by_target["720p60"] if not r.setup_pass]
-    setup_480 = [r for r in by_target["480p"] if not r.setup_pass]
-    hold_fail = [r for r in results if not r.hold_pass]
-
-    verdict_720 = "FAIL" if setup_720 else "PASS"
-    verdict_480 = "FAIL" if setup_480 else "PASS"
-    hold_verdict = "FAIL" if hold_fail else "PASS"
+    setup_480_failures = sum(not r.setup_pass for r in by_target["480p"])
+    hold_failures = sum(not r.hold_pass for r in results)
+    hold_verdict = "FAIL" if hold_failures else "PASS"
 
     return f"""\
 # Record {rid}
@@ -631,15 +634,13 @@ def render_record(
   -- this record specifically measures whether DR-0009 closed the 720p60
   setup violations DR-0008's own record still had at `ss_125C_3v00` and
   `ss_n40C_3v00`.
-- **Verdict (setup, 720p60 target, 74.25 MHz)**: **{verdict_720}** -- {
-    f"setup violated at {len(setup_720)} of {len(by_target['720p60'])} corners"
-    if setup_720 else "setup met at every corner"}.
-- **Verdict (setup, 480p fallback, 27.000 MHz)**: **{verdict_480}** -- {
-    f"setup violated at {len(setup_480)} of {len(by_target['480p'])} corners"
-    if setup_480 else "setup met at every corner"}.
+- **Verdict (setup, 720p60 target, 74.25 MHz)**: {
+    _setup_verdict(len(setup_720), len(by_target["720p60"]))}
+- **Verdict (setup, 480p fallback, 27.000 MHz)**: {
+    _setup_verdict(setup_480_failures, len(by_target["480p"]))}
 - **Verdict (hold, all corners and both targets)**: **{hold_verdict}** -- {
-    f"hold violated at {len(hold_fail)} corner/target combinations"
-    if hold_fail else "hold met at every corner, at both targets"}
+    f"hold violated at {hold_failures} corner/target combinations"
+    if hold_failures else "hold met at every corner, at both targets"}
   (hold is clock-period-independent, so both targets give the same answer).
 - **Measured Fmax**: **{fmax_worst:.2f} MHz** worst-corner, {fmax_typ:.2f} MHz typical
   (whole design, i.e. including the input-port-to-register path); the
