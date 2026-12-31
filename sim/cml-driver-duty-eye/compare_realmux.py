@@ -78,7 +78,7 @@ def load_request(record_id: str) -> dict:
 
 
 def point_of(corner: dict) -> Point:
-    return (*pvt_of(corner), rate_of(corner), duty_of(corner))
+    return (*pvt_of(corner), rate_of(corner), float(corner["params"]["duty_pct"]))
 
 
 def pvt_of(corner: dict) -> Pvt:
@@ -90,10 +90,6 @@ def pvt_of(corner: dict) -> Pvt:
 
 def rate_of(corner: dict) -> float:
     return float(corner["params"]["rate_val"])
-
-
-def duty_of(corner: dict) -> float:
-    return float(corner["params"]["duty_pct"])
 
 
 def values_of(corner: dict) -> dict[str, object]:
