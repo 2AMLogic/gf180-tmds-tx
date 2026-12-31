@@ -784,12 +784,17 @@ class SweptLegTests(unittest.TestCase):
         self.assertIn('"code": "batch_no_capacity"', log)
         self.assertNotIn("--resume", log)
 
-    def test_a_request_that_prints_no_report_for_another_reason_is_a_batch_error(self):
-        self.set_modes({"swept": "jsonerr"})
-        with self.assertRaisesRegex(batch_mod.BatchError, "klt sim exit 1, no JSON report: batch backend failed: launch template missing") as caught:
+    def test_reportless_resubmit_uses_the_final_attempts_diagnosis(self):
+        self.set_modes({"swept": [REFUSED, "jsonerr"]})
+        message = "klt sim exit 1, no JSON report: batch backend failed: launch template missing"
+        with (
+            mock.patch.object(batch_mod, "_stderr_error", wraps=batch_mod._stderr_error) as decode,
+            self.assertRaisesRegex(batch_mod.BatchError, message) as caught,
+        ):
             self.run_leg()
         self.assertNotIsInstance(caught.exception, batch_mod.CapacityRefused)
-        self.assertEqual(self.submits(), 1)
+        self.assertEqual(self.submits(), 2)
+        self.assertEqual(decode.call_count, 2)
         self.assertTrue((self.tmp / "work" / "swept.no-report.log").exists())
 
     def test_a_missing_klt_is_a_batch_error_and_never_a_local_run(self):

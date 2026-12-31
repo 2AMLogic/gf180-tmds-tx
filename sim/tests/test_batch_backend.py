@@ -953,14 +953,12 @@ class McRequestTests(unittest.TestCase):
 
 
 class KltSubmitTests(unittest.TestCase):
-    """``_exec_klt`` -- the one ``klt sim`` command line -- and its two
-    readers of a run that printed no report: ``_no_json_message``, the
-    diagnosis ``run_swept`` records, and ``_capacity_refusal``, the
-    classifier that decides whether the request is submitted again.
+    """The ``klt sim`` command line, swept retries and failure diagnostics.
     ``subprocess.run`` is stubbed; no klt, PDK or network is used.
     """
 
     REPORT = {"status": "pass", "corners": []}
+    CAPACITY_STDERR = '{"error": {"code": "batch_no_capacity", "message": "fleet is full"}}'
 
     def setUp(self):
         tmp = make_temp_dir(self)
@@ -971,11 +969,16 @@ class KltSubmitTests(unittest.TestCase):
         self.cmd = [self.klt, "sim", str(self.request_path), "--backend", "batch",
                     "--wait-for-capacity", "600", "--format", "json", "-o", str(self.out_dir)]
 
+    def submit(self, stdout, stderr, code=1):
+        proc = subprocess.CompletedProcess(self.cmd, code, stdout=stdout, stderr=stderr)
+        with mock.patch("subprocess.run", return_value=proc):
+            return batch_mod._submit_swept(self.request_path, self.out_dir, self.klt)
+
     def diagnosis(self, code, stderr):
         """``_no_json_message`` for a run that exited ``code`` with empty
         stdout and ``stderr``."""
-        proc = subprocess.CompletedProcess(self.cmd, code, stdout="", stderr=stderr)
-        return batch_mod._no_json_message(proc)
+        submission = self.submit("", stderr, code)
+        return batch_mod._no_json_message(submission.attempts[-1][1], submission.error)
 
     def test_submit_waits_for_capacity_and_returns_process_and_transcript(self):
         proc = subprocess.CompletedProcess(
@@ -991,11 +994,6 @@ class KltSubmitTests(unittest.TestCase):
             "--- stderr ---\nwarn\n",
         )
 
-    def refusal(self, stdout, stderr, code=1) -> str:
-        """``_capacity_refusal`` for a run that exited ``code``."""
-        proc = subprocess.CompletedProcess(self.cmd, code, stdout=stdout, stderr=stderr)
-        return batch_mod._capacity_refusal(proc)
-
     def test_a_coded_capacity_envelope_with_no_report_is_a_refusal(self):
         """The exit-1 error envelope klt prints when the fleet refused the
         launch, with nothing on stdout (issue #899): each capacity code is
@@ -1006,13 +1004,15 @@ class KltSubmitTests(unittest.TestCase):
                 stderr = "klt sim: waiting for capacity\n" + json.dumps(
                     {"schema_version": 1, "error": error}, indent=2
                 ) + "\n"
-                self.assertEqual(self.refusal("", stderr), code)
+                self.assertEqual(self.submit("", stderr).refusal, code)
+                # Whitespace-only stdout qualifies at any exit status.
+                submission = self.submit(" \t\n", stderr, code=0)
+                self.assertEqual(submission.refusal, code)
+                self.assertEqual(submission.resubmits, batch_mod.CAPACITY_RESUBMITS)
 
     def test_no_other_outcome_is_a_refusal(self):
         """A bare stderr line that only mentions capacity, an uncoded or
-        differently coded envelope, and any run that printed a report --
-        whatever its exit -- are not refusals: nothing is submitted again
-        for them."""
+        differently coded envelope, and silence all end the request."""
         uncoded = json.dumps({"schema_version": 1, "error": {"message": BATCH_FAULT}}, indent=2)
         other = json.dumps(
             {"schema_version": 1, "error": {"message": BATCH_FAULT, "code": "batch_submit_failed"}},
@@ -1023,14 +1023,31 @@ class KltSubmitTests(unittest.TestCase):
             ("uncoded envelope", "", uncoded + "\n"),
             ("other code", "", other + "\n"),
             ("silent", "", ""),
-            ("a report beside a capacity code", json.dumps(self.REPORT), other + "\n"),
         ):
             with self.subTest(case=case):
-                self.assertEqual(self.refusal(stdout, stderr), "")
-        # The exit status alone decides nothing either way: the refusal is
-        # the coded envelope, whichever exit klt gave it.
-        coded = json.dumps({"error": {"code": "batch_no_capacity", "message": "fleet is full"}})
-        self.assertEqual(self.refusal("", coded + "\n", code=4), "batch_no_capacity")
+                submission = self.submit(stdout, stderr)
+                self.assertEqual(submission.refusal, "")
+                self.assertEqual(submission.resubmits, 0)
+
+    def test_invalid_stdout_preserves_the_capacity_diagnostic_without_a_retry(self):
+        for stdout in ("malformed", "[]"):
+            with self.subTest(stdout=stdout):
+                submission = self.submit(stdout, self.CAPACITY_STDERR)
+                self.assertIsNone(submission.report)
+                self.assertEqual(submission.refusal, "")
+                self.assertEqual(submission.resubmits, 0)
+                self.assertEqual(
+                    batch_mod._no_json_message(submission.attempts[-1][1], submission.error),
+                    "klt sim exit 1, no JSON report: [batch_no_capacity] fleet is full",
+                )
+
+    def test_a_report_skips_the_stderr_decoder_even_with_a_capacity_code(self):
+        with mock.patch.object(batch_mod, "_stderr_error", wraps=batch_mod._stderr_error) as decode:
+            submission = self.submit(json.dumps(self.REPORT), self.CAPACITY_STDERR)
+        decode.assert_not_called()
+        self.assertEqual(submission.report, self.REPORT)
+        self.assertEqual(submission.refusal, "")
+        self.assertEqual(submission.resubmits, 0)
 
     def test_no_json_report_names_the_last_stderr_line(self):
         # The diagnosis is the exit status plus the last stderr line -- the
