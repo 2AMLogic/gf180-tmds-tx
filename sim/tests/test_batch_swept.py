@@ -753,6 +753,28 @@ class SweptLegTests(unittest.TestCase):
         self.assertIn('"resumable": true', log)
         self.assertNotIsInstance(caught.exception, batch_mod.CapacityRefused)
 
+    def test_unrun_summary_groups_the_codes_matched_for_each_report_corner(self):
+        def corner(name, *codes):
+            return {"corner_id": name, "diagnostics": [{"code": code} for code in codes]}
+
+        corners = [
+            corner("unit-8", "lost_shard", "batch_poll_timeout", "lost_shard"),
+            corner("unit-3", "limit_failed"),
+            corner("unit-6", "lost_shard", "batch_job_failed"),
+            corner("unit-2", "limit_failed", "lost_shard"),
+            corner("unit-1", "lost_shard"),
+        ]
+        unrun = batch_mod._unrun_corners({"corners": corners})
+        self.assertEqual(len(unrun), 4)
+        # Formatting uses the matches captured at submission time.
+        corners[0]["diagnostics"].clear()
+        self.assertEqual(
+            batch_mod._unrun_summary(unrun),
+            "batch_poll_timeout: 1 corner(s) (unit-8); "
+            "lost_shard: 4 corner(s) (unit-8, unit-6, unit-2, ...); "
+            "batch_job_failed: 1 corner(s) (unit-6)",
+        )
+
     def test_an_unrun_shard_klt_cannot_resume_is_not_resubmitted(self):
         self.set_modes({"swept": LOST})
         with mock.patch.object(batch_mod, "_resumable", return_value=False):
