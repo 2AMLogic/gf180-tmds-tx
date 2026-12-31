@@ -313,10 +313,7 @@ def _draw_substrate_tap(
 
 
 def _draw_diode_clamp_array(
-    top,
-    L,
-    ox: float,
-    oy: float,
+    rect,
     implant_spec,
     n_fingers: int,
     bus_width: float = DEFAULT_BUS_WIDTH_UM,
@@ -332,14 +329,15 @@ def _draw_diode_clamp_array(
     two legs keep identical finger geometry and row fold by construction, so
     both present the same area/periphery to `klt extract`.
 
+    `rect` is the caller's rectangle drawer (`make_drawers`); its origin is
+    the array's origin.
+
     Returns the array metrics the callers' own terminal work needs:
     `array_x1`/`array_y1` (array extents), `via_cx` (the spine column, where
     the pad's via stack lands), `bus_cy` and `bus_dy0` (the centre and
     lower edge of row 0's gather bus), and `finger_top`, the last finger row's
     top edge (below `array_y1` when the bus is taller than a finger).
     """
-
-    _, rect, _ = make_drawers(top, origin=(ox, oy), L=L)
 
     rows = clamp_rows(n_fingers)
     array_x1 = _row_span(max(rows))
@@ -424,7 +422,7 @@ def _draw_production_pad(
 
     _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
 
-    m = _draw_diode_clamp_array(top, L, ox, oy, NPLUS, n_fingers, bus_width)
+    m = _draw_diode_clamp_array(rect, NPLUS, n_fingers, bus_width)
     array_y1 = m["array_y1"]
     via_cx = m["via_cx"]
     bus_cy = m["bus_cy"]
