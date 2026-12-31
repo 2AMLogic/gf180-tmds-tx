@@ -40,6 +40,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, WHEN, prose, slice_between  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import sdf_tmds_encoder as sdf  # noqa: E402
 from flow import sta_tmds_encoder as sta  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
 
@@ -141,6 +142,18 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
             self.assertIn(f"Netlist: `{citation}`", text)
             self.assertIn(f"SHA-256 `{synth.sha256(netlist)}`", text)
             self.assertIn(f"Netlist (input, unmodified): `{citation}`", text)
+
+    def test_record_cites_and_hashes_the_relocated_spef(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # The original SPEF stays in place: a hardcoded path still resolves.
+            spef = Path(tmp) / "relocated.spef"
+            spef.write_bytes(sdf.SPEF_PATH.read_bytes() + b"\n// relocated copy\n")
+            with mock.patch.object(sdf, "SPEF_PATH", spef):
+                text = render()
+            citation = Path(os.path.relpath(spef, REPO_ROOT)).as_posix()
+            self.assertIn(f"Parasitics (SPEF): `{citation}`", text)
+            self.assertIn(f"SHA-256 `{synth.sha256(spef)}`", text)
+            self.assertIn(f"Parasitics (input, unmodified): `{citation}`", text)
 
     def test_cited_tcl_is_the_timing_configuration(self):
         tcl = (REPO_ROOT / UPSTREAM_TCL).read_text()
