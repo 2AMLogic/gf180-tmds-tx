@@ -12,11 +12,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
+
+SIM_DIR = Path(__file__).resolve().parents[2] / "sim"
+if str(SIM_DIR) not in sys.path:
+    sys.path.insert(0, str(SIM_DIR))
+
+from harness.provenance import digest_and_text  # noqa: E402
 
 
 class TranslationError(RuntimeError):
@@ -25,21 +30,6 @@ class TranslationError(RuntimeError):
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def read_source(path: Path) -> tuple[str, str]:
-    """Read `path` once; return `(text, sha256)`, both taken from that buffer.
-
-    `text` is what `Path.read_text()` returns -- the locale's default
-    encoding, strict, universal newlines (CRLF and CR read as LF) -- decoded
-    from the very bytes the digest is over. Opening the path a second time
-    for the hash would let a re-extraction landing between the two reads
-    stamp the DUT with the digest of a netlist it never translated.
-    """
-    raw = path.read_bytes()
-    with io.TextIOWrapper(io.BytesIO(raw)) as stream:
-        text = stream.read()
-    return text, hashlib.sha256(raw).hexdigest()
 
 
 _SUBCKT_RE = re.compile(r"^\.SUBCKT\s+(?P<name>\S+)\s+(?P<pins>.*)$", re.IGNORECASE)
@@ -140,7 +130,7 @@ def run_cli(
     except ValueError:
         label = source.name
 
-    text, source_sha256 = read_source(source)
+    source_sha256, text = digest_and_text(source)
     try:
         rendered = translate(text, label, source_sha256)
     except TranslationError as exc:

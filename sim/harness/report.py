@@ -62,8 +62,9 @@ from .evidence_lint import (
     _git,
 )
 from .pdk import Pdk
+from .provenance import digest_and_text
 from .runner import PointResult
-from .testbench import SpiceInput, SpiceInputs, Testbench, digest_and_text
+from .testbench import SpiceInput, SpiceInputs, Testbench
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
 #: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
@@ -717,7 +718,7 @@ def capture_inputs(tb: Testbench) -> SpiceInputs:
     hands the capture to both writers: the Markdown cites each digest and the
     snapshot freezes the text it was computed from, so a file an edit swaps in
     between is described by neither (issue #654). Each input's digest and text
-    come from one read (:func:`sim.harness.testbench.digest_and_text`).
+    come from one read (:func:`sim.harness.provenance.digest_and_text`).
     """
     return SpiceInputs(
         netlist=SpiceInput(*digest_and_text(tb.netlist)),
