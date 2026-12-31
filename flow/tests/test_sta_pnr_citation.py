@@ -35,7 +35,7 @@ RECORDS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "records"
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, WHEN  # noqa: E402
+from _fixtures import PDK, WHEN, prose, slice_between  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
 
 ARCHIVED_STA_ID = "20260817-110611-37e197a"
@@ -96,17 +96,6 @@ def render() -> str:
         False,
         "0123456789",
     )
-
-
-def prose(text: str) -> str:
-    """`text` with line breaks and indentation collapsed and markdown emphasis
-    and code spans stripped, so a phrase assertion depends on neither."""
-    return " ".join(text.replace("*", "").replace("`", "").split())
-
-
-def slice_between(text: str, start_marker: str, end_marker: str) -> str:
-    start = text.index(start_marker)
-    return text[start : text.index(end_marker, start)]
 
 
 def line_starting(text: str, start: str) -> str:

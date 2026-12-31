@@ -34,7 +34,7 @@ GUIDE = REPO_ROOT / "flow" / "README.md"
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, RID, WHEN, help_text  # noqa: E402
+from _fixtures import PDK, RID, WHEN, help_text, prose  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
 
 
@@ -55,13 +55,6 @@ STALE_STATUS = r"(?i)not[- ]yet[- ]written"
 #: The clock-domain distinction the record must keep in one sentence: the
 #: Fmax is the pixel-clock encoder's, and the serializer is analyzed apart.
 SCOPE = r"pixel-clock encoder.*?serializer.*?own (timing )?analysis"
-
-
-def prose(text: str) -> str:
-    """`text` with line breaks and indentation collapsed, and markdown emphasis
-    and code spans stripped -- the templates wrap sentences across lines, so a
-    phrase assertion must depend on neither where nor how it is marked up."""
-    return " ".join(text.replace("*", "").replace("`", "").split())
 
 
 def stub_result(corner: str, target: str, slack: float) -> SimpleNamespace:

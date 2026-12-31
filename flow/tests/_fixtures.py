@@ -29,3 +29,23 @@ def help_text(driver: Path) -> str:
         env={**os.environ, "COLUMNS": "80"},
     )
     return proc.stdout
+
+
+def prose(text: str) -> str:
+    """`text` with line breaks and indentation collapsed, and markdown emphasis
+    and code spans stripped -- the templates wrap sentences across lines, so a
+    phrase assertion must depend on neither where nor how it is marked up."""
+    return " ".join(text.replace("*", "").replace("`", "").split())
+
+
+def slice_between(text: str, start_marker: str, end_marker: str) -> str:
+    """`text` from `start_marker` up to (excluding) the next `end_marker`."""
+    start = text.index(start_marker)
+    return text[start : text.index(end_marker, start)]
+
+
+def touch(path: Path) -> Path:
+    """Create `path` as an empty file, with its parent directories."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    return path
