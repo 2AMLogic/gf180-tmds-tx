@@ -53,7 +53,9 @@ class CommandLineTests(unittest.TestCase):
 
         def launch(argv, *, cwd, **kwargs):
             startup_at_launch.append((cwd / ".spiceinit").read_bytes())
-            (cwd / "pad.dat").write_text(_square_trace(len(diagnose.PATTERN) + 1))
+            trace = cwd / "pad.dat"
+            self.assertFalse(trace.exists())
+            trace.write_text(_square_trace(len(diagnose.PATTERN) + 1))
             return subprocess.CompletedProcess(argv, 0)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -66,7 +68,7 @@ class CommandLineTests(unittest.TestCase):
                 mock.patch.object(diagnose, "find_pdk", return_value=pdk),
                 mock.patch.object(sys, "argv", ["diagnose.py"]),
                 mock.patch.object(diagnose.shutil, "which", return_value="tools/ngspice") as which,
-                mock.patch.object(diagnose.subprocess, "run", side_effect=launch) as run,
+                mock.patch.object(subprocess, "run", side_effect=launch) as run,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(diagnose.main(), 0)
@@ -91,7 +93,7 @@ class CommandLineTests(unittest.TestCase):
             mock.patch.object(sys, "argv", ["diagnose.py"]),
             mock.patch.object(diagnose, "find_pdk"),
             mock.patch.object(diagnose.shutil, "which", return_value=None),
-            mock.patch.object(diagnose.subprocess, "run") as run,
+            mock.patch.object(subprocess, "run") as run,
             contextlib.redirect_stderr(err),
         ):
             self.assertEqual(diagnose.main(), 3)

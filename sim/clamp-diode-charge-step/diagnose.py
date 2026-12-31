@@ -62,6 +62,7 @@ from sim.harness.pdk import (  # noqa: E402
     find_pdk,
     write_local_ngspice_init,
 )
+from sim.harness.runner import run_wrdata_deck  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "clamp_diode_charge_step.spice"
@@ -230,22 +231,12 @@ def run_case(case_dir: Path, ngspice: str, pdk: Pdk, model: str, temp_c: float) 
     """Sweep one (model, temperature) once and analyse it."""
     write_local_ngspice_init(case_dir)
     out_data = case_dir / "qv.dat"
-    (case_dir / "deck.spice").write_text(compose_deck(pdk, model, temp_c, out_data.name))
-    # A sweep left by an earlier run must not stand in for this one.
-    out_data.unlink(missing_ok=True)
-    log = case_dir / "ngspice.log"
-    with log.open("w") as handle:
-        proc = subprocess.run(
-            [ngspice, "-b", "deck.spice"],
-            cwd=case_dir,
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            check=False,
-            timeout=120,
-        )
-    if proc.returncode != 0 or not out_data.exists():
+    deck = case_dir / "deck.spice"
+    deck.write_text(compose_deck(pdk, model, temp_c, out_data.name))
+    returncode, log = run_wrdata_deck(ngspice, deck, out_data, timeout_s=120)
+    if returncode != 0 or not out_data.exists():
         tail = "\n".join(log.read_text().splitlines()[-15:])
-        raise RuntimeError(f"ngspice failed for {model} at {temp_c:g} C (exit {proc.returncode}):\n{tail}")
+        raise RuntimeError(f"ngspice failed for {model} at {temp_c:g} C (exit {returncode}):\n{tail}")
     return largest_excess(*read_sweep(out_data))
 
 

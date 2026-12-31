@@ -166,6 +166,25 @@ def ngspice_version() -> str:
     return out.strip().splitlines()[0] if out.strip() else "unknown"
 
 
+def run_wrdata_deck(
+    ngspice: str, deck: Path, output: Path, *, timeout_s: int | None = None
+) -> tuple[int, Path]:
+    """Run a diagnostic deck in its directory and return the exit status and log path."""
+    # Only a wrdata file written by this launch can satisfy the caller's check.
+    output.unlink(missing_ok=True)
+    log = deck.parent / "ngspice.log"
+    with log.open("w") as handle:
+        proc = subprocess.run(
+            [ngspice, "-b", deck.name],
+            cwd=deck.parent,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            check=False,
+            timeout=timeout_s,
+        )
+    return proc.returncode, log
+
+
 # ---- shared netlist-assembly groups ---------------------------------------
 #
 # ``compose_deck`` (local backend, full deck) and ``batch.compose_swept_body``

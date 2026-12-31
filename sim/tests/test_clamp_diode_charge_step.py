@@ -285,6 +285,19 @@ class CommandLineTests(unittest.TestCase):
                 self.assertEqual((status, err), (0, ""))
                 self.assertEqual(seen.read_bytes(), b"set wnflag=1\nset num_threads=1\n")
 
+    def test_a_zero_exit_rerun_without_a_fresh_sweep_is_exit_3(self):
+        engine = self._engine(self.root / "ngspice", _rows(*_sweep()))
+        args = ("--ngspice", str(engine), *CASE)
+        status, _, err = self._main(*args)
+        self.assertEqual((status, err), (0, ""))
+
+        engine.write_text("#!/bin/sh\necho 'no sweep written' >&2\n")
+        status, out, err = self._main(*args)
+        self.assertEqual((status, out), (3, ""))
+        self.assertEqual(
+            err, "ERROR: ngspice failed for diode_pd2nw_06v0 at 27 C (exit 0):\nno sweep written\n"
+        )
+
     def test_a_sweep_holding_a_nan_is_exit_3_not_a_pass(self):
         # The stepping sweep with only its first row's charge unreadable. The
         # step is still in the file, so "continuous" and exit 0 would certify
