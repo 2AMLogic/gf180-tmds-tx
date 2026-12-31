@@ -90,10 +90,13 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"cannot list tracked files under {root}: {exc}", file=sys.stderr)
         return 1
-    for name in sorted(tracked):
-        rel = PurePosixPath(name)
-        if rel.parent == ENVELOPE_DIR and rel.suffix == ".json":
-            problems += envelope_problems(root / rel, root, tracked)
+    envelopes = sorted(
+        rel
+        for rel in map(PurePosixPath, tracked)
+        if rel.parent == ENVELOPE_DIR and rel.suffix == ".json"
+    )
+    for rel in envelopes:
+        problems += envelope_problems(root / rel, root, tracked)
     if problems:
         print("attestation drift:", file=sys.stderr)
         for problem in problems:
