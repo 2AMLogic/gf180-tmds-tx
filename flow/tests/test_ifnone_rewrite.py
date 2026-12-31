@@ -1,20 +1,61 @@
 #!/usr/bin/env python3
-"""Regression for the vendor-library ``ifnone`` edge-path rewrite (issue #1188).
+"""Regressions for the vendor-library filter: the ``ifnone`` edge-path rewrite
+(issue #1188) and the choice of which cell models to keep (issue #1437).
 
-Stdlib ``unittest``, no PDK and no simulator: the input is a hand-written
-fragment in the vendor file's specify-block shape.
+Stdlib ``unittest``, no PDK and no simulator: the inputs are hand-written
+fragments in the vendor file's and the netlist's shapes.
 """
 
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 import gate_level_sim_tmds_encoder as gl  # noqa: E402
+
+LIB = gl.synth.STD_CELL_LIB
+PREFIX = gl.synth.CELL_PREFIX
+
+
+def guarded(cell: str, body: str = "") -> str:
+    guard = gl.guard_for(PREFIX + cell)
+    return f"`ifndef {guard}\n`define {guard}\nmodule {PREFIX}{cell} ();\n{body}endmodule\n`endif // {guard}\n"
+
+
+class CellSelectionTests(unittest.TestCase):
+    def filtered(self, netlist_text: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            verilog = root / "libs.ref" / LIB / "verilog"
+            verilog.mkdir(parents=True)
+            (verilog / f"{LIB}.v").write_text(
+                guarded("inv_1", f"  {PREFIX}inv_func inv_inst ();\n")
+                + guarded("inv_func")
+                + guarded("buf_1")
+            )
+            with mock.patch.object(gl, "BUILD_DIR", root / "build"), mock.patch("builtins.print"):
+                return gl.build_filtered_library(SimpleNamespace(path=root), netlist_text).read_text()
+
+    def test_only_instances_and_their_dependencies_select_models(self) -> None:
+        out = self.filtered(
+            f"// {PREFIX}absent_1 and {PREFIX}buf_1 are not instantiated here\n"
+            f"module top ();\n {PREFIX}inv_1 u0 ();\nendmodule\n"
+        )
+
+        self.assertIn(f"module {PREFIX}inv_1 ", out)
+        self.assertIn(f"module {PREFIX}inv_func ", out)
+        self.assertNotIn(f"{PREFIX}buf_1", out)
+
+    def test_instance_of_a_missing_cell_is_refused(self) -> None:
+        with self.assertRaisesRegex(gl.GateLevelSimError, "no vendor-library block found.*ABSENT_1_V"):
+            self.filtered(f"module top ();\n {PREFIX}absent_1 u0 ();\nendmodule\n")
 
 
 class IfnoneRewriteTests(unittest.TestCase):
