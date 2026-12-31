@@ -1024,7 +1024,7 @@ def _agreed(values: Iterable[bool | None]) -> bool | None:
     return known.pop() if len(known) == 1 else None
 
 
-def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
+def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[PointResult]:
     """``report``'s corner entries as harness results, in report order.
 
     One result per entry: ``results[i]`` is read from
@@ -1050,6 +1050,10 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
     every corner an error. The engine version is the report's; the staging
     state is the one its own job's receipt reported, else the state every
     job agreed on, else unknown -- never a guess.
+
+    ``dut_sha256`` is the digest of the DUT the submitted body cites; every
+    result carries it, whatever its status. A report cannot say which bytes
+    its body cited, so a caller without that digest leaves it empty.
     """
     job_ids = job_ids_from_report(report)
     known_jobs = set(job_ids)
@@ -1088,6 +1092,7 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
                 job_id=own or all_jobs,
                 engine_version=engine,
                 models_staged=staging_by_job.get(own, agreed),
+                dut_sha256=dut_sha256,
             )
         )
     return results
@@ -1229,7 +1234,7 @@ def run_swept(
             ) from exc
         report = submission.report
         if report is not None:
-            group_results = swept_results(report, tb)
+            group_results = swept_results(report, tb, dut_sha256=dut.sha256)
             _write_swept_logs(group_results, submission.attempts, report, log_dir)
             results += group_results
             unrun = submission.unrun
@@ -1254,8 +1259,6 @@ def run_swept(
             )
         raise BatchError(_no_json_message(submission.attempts[-1][1], submission.error))
     ordered = assemble(points, results)
-    for result in ordered:
-        result.dut_sha256 = dut.sha256
     if on_result is not None:
         for result in ordered:
             on_result(result)
