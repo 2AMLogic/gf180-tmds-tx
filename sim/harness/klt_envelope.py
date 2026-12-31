@@ -160,21 +160,15 @@ def request_rates(tb: Testbench) -> list[float | None]:
     return list(tb.rates_mbps) if tb.analyses_by_rate else [None]
 
 
-def _resolve_grid(tb: Testbench, rate: float | None) -> ResolvedGrid:
-    """The bench's grid -- the same :func:`corners.resolve_grid` the corner
-    runner and the Spot campaigns resolve -- or, given a ``rate``, that slice
-    of it, passed to the resolver as a singleton rate override."""
+def resolve_envelope_grid(tb: Testbench, rate: float | None = None) -> ResolvedGrid:
+    """The bench's mandated grid -- the same :func:`corners.resolve_grid` the
+    corner runner and the Spot campaigns resolve, so its points are those
+    ``sim/run_corners.py`` runs for the bench's Markdown records. Given a
+    ``rate``, only that slice (every process corner, temperature and supply
+    at that bit rate), passed to the resolver as a singleton rate override."""
     if rate is not None and rate not in tb.rates_mbps:
         raise EnvelopeError(f"{tb.name}: {rate!r} is not one of its declared rates")
     return resolve_grid(tb, rates_mbps=None if rate is None else [rate])
-
-
-def grid_points(tb: Testbench, rate: float | None = None) -> list[PvtPoint]:
-    """The bench's mandated grid in harness order -- the same points
-    ``sim/run_corners.py`` runs for the bench's Markdown records. Given a
-    ``rate``, only that slice (every process corner, temperature and supply
-    at that bit rate) is returned."""
-    return list(_resolve_grid(tb, rate).points)
 
 
 def swept_params(
@@ -220,7 +214,7 @@ def render_envelope(
         )
     if rate is not None and not per_rate:
         raise EnvelopeError(f"{tb.name}: single-request bench; there is no rate slice to build")
-    grid = _resolve_grid(tb, rate)
+    grid = resolve_envelope_grid(tb, rate)
     analysis, window_overridden = _resolve_analysis(tb, rate)
     return (
         compose_body(
@@ -427,7 +421,7 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
             problems.append(f"unexpected report rate {rate!r}")
             continue
         try:
-            expected_ids = [p.corner_id for p in grid_points(tb, rate)]
+            expected_ids = [p.corner_id for p in resolve_envelope_grid(tb, rate).points]
             for label, subset in _parameter_slices(report, tb):
                 errors, ordered = _report_grid(subset, tb, expected_ids)
                 problems.extend(label + error for error in errors)
