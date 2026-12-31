@@ -85,8 +85,6 @@ from pad_ring_cells import (
     TAP_WIDTH_UM,
     _draw_production_pad,
     _draw_tap,
-    _row_span,
-    clamp_rows,
     tap_count,  # re-exported: layout/tests/test_gen_pad_v2.py pins the tap count
     tap_positions,
 )
@@ -121,11 +119,10 @@ def build(shorted: bool = False) -> db.Layout:
     # One tap per TAP_MAX_PITCH_UM of finger row (DRM DF.14_MV's 15um
     # NCOMP-to-PCOMP reach, issue #422), each contacted and VSS-labelled so
     # the deck's substrate global stays promoted onto a real, verified net.
-    row_span = _row_span(max(clamp_rows(N_FINGERS)))
     tap_y0, tap_y1 = -3.0, -1.0  # >=1.0um clear of the diode array (y=0..FINGER_DEPTH)
     tap_cy = (tap_y0 + tap_y1) / 2
     bridge_cx = bridge_cy = 0.0  # anchor of the _shorted bridge: the LAST tap
-    for pos in tap_positions(row_span):
+    for pos in tap_positions(pad["row_span"]):
         tap_cx = array_x0 + pos + TAP_WIDTH_UM / 2
         _draw_tap(top, L, tap_cx, tap_cy, PPLUS, "VSS")
         bridge_cx, bridge_cy = tap_cx, tap_cy  # last iteration wins, by intent
