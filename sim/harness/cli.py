@@ -375,7 +375,7 @@ def run(args: argparse.Namespace) -> int:
     pdk_provenance = pdk.provenance()
     pdk_version = pdk_provenance["open_pdks_version"]
     workdir = WORK_DIR / tb.experiment / record_id
-    log_dir = None if args.no_write else evidence_store.stage_dir(tb.experiment, record_id)
+    log_dir = workdir if args.no_write else evidence_store.stage_dir(tb.experiment, record_id)
 
     if not args.quiet:
         print(f"experiment: {tb.experiment}"
@@ -425,7 +425,7 @@ def run(args: argparse.Namespace) -> int:
         print(
             f"error: {exc}\nnothing recorded: no record, netlist snapshot or artifact "
             "manifest was written. Submit the leg again when the fleet has capacity; "
-            f"the klt sim transcripts are in {workdir if log_dir is None else log_dir}",
+            f"the klt sim transcripts are in {log_dir}",
             file=sys.stderr,
         )
         return EXIT_SIM_ERROR

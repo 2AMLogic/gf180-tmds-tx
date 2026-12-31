@@ -1023,18 +1023,23 @@ class SweptCliTests(unittest.TestCase):
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
 
     def test_an_incomplete_leg_exits_nonzero_and_writes_nothing(self):
+        self._assert_incomplete_leg(("--subset-reason", self.REASON), "stage")
+
+    def test_an_incomplete_no_write_leg_names_the_work_directory(self):
+        self._assert_incomplete_leg(("--no-write",), "work")
+
+    def _assert_incomplete_leg(self, argv, scratch_dir):
         self.modes.write_text(json.dumps({"swept-2": LOST_FOREVER}))
-        run = self.cli("--subset-reason", self.REASON)
+        run = self.cli(*argv)
         self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
         self.assertIsNone(run["record"])
         self.assertFalse(run["snapshotted"])
         self.assertFalse(run["stored"])
         self.assertIn("error: batch leg incomplete: 3 of this request's 3 unit(s) never ran on the fleet (lost_shard: 3 corner(s)", run["err"])
         self.assertIn("nothing recorded", run["err"])
-        self.assertIn(str(self.tmp / "scratch" / "stage"), run["err"])
         self.assertNotIn("summary (", run["out"])
-        [log_dir] = [p.parent for p in self.tmp.glob("**/stage/**/tt_27c_2.97v_270mbps.log")]
-        self.assertIn(str(log_dir), run["err"])
+        [log_dir] = [p.parent for p in self.tmp.glob(f"**/{scratch_dir}/**/tt_27c_2.97v_270mbps.log")]
+        self.assertIn(f"the klt transcripts are in {log_dir}\n", run["err"])
         self.assertEqual(len(list(log_dir.glob("*.log"))), 6)
         self.assertIn('"code": "lost_shard"', (log_dir / "tt_27c_2.97v_270mbps.log").read_text())
 
