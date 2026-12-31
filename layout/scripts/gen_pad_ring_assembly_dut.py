@@ -99,6 +99,7 @@ import re
 from pathlib import Path
 
 from _dut_translator_cli import (
+    REPO_ROOT,
     TranslationError,
     ends_card,
     require_wrapper_pins,
@@ -112,8 +113,6 @@ from pad_ring_wrapper import (
     WRAPPER_SUBCKT,
     wrapper_cards,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_INPUT = REPO_ROOT / "layout" / "gds" / "gf180_tmds_pad_ring_assembly.spice"
 DEFAULT_OUTPUT = REPO_ROOT / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_dut.spice"
@@ -309,7 +308,6 @@ def main(argv: list[str] | None = None) -> int:
         translate,
         argv,
         script=Path(__file__).resolve(),
-        repo_root=REPO_ROOT,
         doc=__doc__,
         default_input=DEFAULT_INPUT,
         default_output=DEFAULT_OUTPUT,
