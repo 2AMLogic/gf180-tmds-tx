@@ -297,6 +297,20 @@ async def _drive_symbols(dut, n: int, rng: random.Random) -> None:
         await RisingEdge(dut.clk_pix)
 
 
+async def _capture_encoder_and_ser(
+    dut, n_chars: int, rng: random.Random
+) -> tuple[list[int], list[tuple[int, int]]]:
+    """Drive symbols and capture the encoder characters and half-rate serializer words."""
+    driver = cocotb.start_soon(_drive_symbols(dut, n_chars + 10, rng))
+    chars_task = cocotb.start_soon(_collect_characters(dut, n_chars))
+    ser_task = cocotb.start_soon(_collect_ser_words(dut, 5 * (n_chars + 4)))
+
+    chars = await chars_task
+    pairs = await ser_task
+    await driver
+    return chars, pairs
+
+
 def _assert_stream_matches(
     observed: list[int],
     expected: list[int],
@@ -347,13 +361,7 @@ async def _reduction_check(dut, label: str, t_bit: int, n_chars: int) -> None:
     try:
         await reset_dut(dut)
 
-        driver = cocotb.start_soon(_drive_symbols(dut, n_chars + 10, rng))
-        chars_task = cocotb.start_soon(_collect_characters(dut, n_chars))
-        ser_task = cocotb.start_soon(_collect_ser_words(dut, 5 * (n_chars + 4)))
-
-        chars = await chars_task
-        pairs = await ser_task
-        await driver
+        chars, pairs = await _capture_encoder_and_ser(dut, n_chars, rng)
 
         # Skip the first two characters: they are emitted while the shift
         # register still holds reset zeros, which is a start-up artifact
@@ -413,12 +421,7 @@ async def test_ser_word_pairs_are_lsb_first(dut):
     try:
         await reset_dut(dut)
 
-        driver = cocotb.start_soon(_drive_symbols(dut, 26, rng))
-        chars_task = cocotb.start_soon(_collect_characters(dut, 16))
-        ser_task = cocotb.start_soon(_collect_ser_words(dut, 5 * 20))
-        chars = await chars_task
-        pairs = await ser_task
-        await driver
+        chars, pairs = await _capture_encoder_and_ser(dut, 16, rng)
 
         expected = model.chars_to_bitstream(chars[2:])
         observed = model.ser_words_to_bitstream(pairs)
@@ -747,12 +750,7 @@ async def test_external_path_is_identical_to_encoder_path(dut):
     try:
         await reset_dut(dut)
         n = 40
-        driver = cocotb.start_soon(_drive_symbols(dut, n + 10, rng))
-        chars_task = cocotb.start_soon(_collect_characters(dut, n))
-        ser_task = cocotb.start_soon(_collect_ser_words(dut, 5 * (n + 4)))
-        chars = await chars_task
-        pairs = await ser_task
-        await driver
+        chars, pairs = await _capture_encoder_and_ser(dut, n, rng)
         internal_bits = model.ser_words_to_bitstream(pairs)
 
         await reset_dut(dut)
