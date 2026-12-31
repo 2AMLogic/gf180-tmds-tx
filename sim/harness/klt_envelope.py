@@ -544,7 +544,9 @@ def compose_body(
         f"* DUT       : {dut_rel} ({tb.dut_provenance_class}, sha256 {tb.dut_sha256})",
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
-    lines += _param_lines(tb, nominal)
+    lines += _param_lines(
+        tb, vdd=nominal.vdd, temp_c=nominal.temp_c, rate_mbps=nominal.rate_mbps
+    )
     options = _prepare_options(tb)
     lines += options.lines
     lines.append(f'.include "{dut_rel}"')
