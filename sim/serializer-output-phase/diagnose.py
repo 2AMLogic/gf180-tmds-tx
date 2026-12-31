@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import argparse
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +57,7 @@ from sim.harness.pdk import (  # noqa: E402
     find_pdk,
     write_local_ngspice_init,
 )
+from sim.harness.runner import run_wrdata_deck  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "serializer_output_phase.spice"
@@ -207,22 +207,11 @@ def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) ->
         text = text.replace(f"@@{key}@@", str(value))
     assert "@@" not in text, "unfilled placeholder in the deck template"
     deck.write_text(text)
-    # A trace left by an earlier run must not stand in for this one.
-    out_data.unlink(missing_ok=True)
-
-    log = case_dir / "ngspice.log"
-    with log.open("w") as handle:
-        proc = subprocess.run(
-            [ngspice, "-b", "deck.spice"],
-            cwd=case_dir,
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+    returncode, log = run_wrdata_deck(ngspice, deck, out_data)
     text = log.read_text()
-    if proc.returncode != 0 or "there aren't any circuits" in text.lower() or not out_data.exists():
+    if returncode != 0 or "there aren't any circuits" in text.lower() or not out_data.exists():
         tail = "\n".join(text.splitlines()[-15:])
-        raise RuntimeError(f"ngspice failed for {style}/{levels} (exit {proc.returncode}):\n{tail}")
+        raise RuntimeError(f"ngspice failed for {style}/{levels} (exit {returncode}):\n{tail}")
     return out_data
 
 
