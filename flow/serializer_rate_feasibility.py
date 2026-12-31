@@ -339,7 +339,7 @@ def render_report(
     mux_delay_ns: float,
     clk_to_q: tuple[float, float, float],
     setup: tuple[float, float, float],
-    falling_clk_to_q: tuple[float, float, float],
+    fall_cq_ns: float,
     liberty: Path,
     pdk: Pdk,
 ) -> tuple[str, bool, dict[str, bool]]:
@@ -353,7 +353,6 @@ def render_report(
     required_ns = round(SEQUENTIAL_OVERHEAD_NS_EXACT + mux_delay_ns, 4)
     cq_ns, cq_slew, cq_load = clk_to_q
     su_ns, su_slew_d, su_slew_clk = setup
-    fall_cq_ns = falling_clk_to_q[0]
     liberty_half_ns = round(cq_ns + su_ns + SEQUENTIAL_SKEW_NS, 4)
     # The post-route floor is a routed instance's own clock-to-Q and setup;
     # (a routed dffq_1's); the liberty read is the path's own cells, bare, at
@@ -480,13 +479,13 @@ def main() -> int:
         mux_delay_ns = mux2_i0_to_z_fall_ns(liberty_text)
         clk_to_q = dff_clk_to_q_ns(liberty_text, RISING_FF)
         setup = dff_setup_ns(liberty_text, FALLING_FF)
-        falling_clk_to_q = dff_clk_to_q_ns(liberty_text, FALLING_FF)
+        fall_cq_ns, _, _ = dff_clk_to_q_ns(liberty_text, FALLING_FF)
     except FeasibilityError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
     report, ok, half_ok_by_point = render_report(
-        mux_delay_ns, clk_to_q, setup, falling_clk_to_q, liberty, pdk
+        mux_delay_ns, clk_to_q, setup, fall_cq_ns, liberty, pdk
     )
     print(report)
     print()
