@@ -58,7 +58,6 @@ from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 
 TOP = "tmds_encoder"
-DEF_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "pnr" / f"{TOP}.def"
 DEFAULT_OUT = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / f"{TOP}.pnr.v"
 
 
@@ -79,8 +78,8 @@ def main() -> int:
     ap.add_argument("-o", "--output", type=Path, default=DEFAULT_OUT)
     args = ap.parse_args()
 
-    if not DEF_PATH.is_file():
-        print(f"ERROR: routed DEF not found: {DEF_PATH}", file=sys.stderr)
+    if not pnr.FINAL_DEF.is_file():
+        print(f"ERROR: routed DEF not found: {pnr.FINAL_DEF}", file=sys.stderr)
         return 1
     try:
         pdk = find_pdk()
@@ -96,7 +95,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         script = Path(tmp) / "def2v.tcl"
         script.write_text(
-            build_tcl(tech_lef, sc_lef, DEF_PATH.resolve(), args.output.resolve())
+            build_tcl(tech_lef, sc_lef, pnr.FINAL_DEF.resolve(), args.output.resolve())
         )
         proc = pnr.run_openroad_script(script)
     if proc.returncode != 0:
@@ -108,7 +107,7 @@ def main() -> int:
     text = args.output.read_text()
     instances = sum(1 for line in text.splitlines() if "gf180mcu_fd_sc_mcu9t5v0__" in line)
     print(
-        f"OK: PDK {pdk.variant} ({pdk.version}); read {DEF_PATH.name}; "
+        f"OK: PDK {pdk.variant} ({pdk.version}); read {pnr.FINAL_DEF.name}; "
         f"{instances} cell instances -- wrote {args.output}"
     )
     return 0

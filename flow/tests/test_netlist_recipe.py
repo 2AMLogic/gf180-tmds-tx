@@ -49,10 +49,10 @@ SYNTH_CORNERS = ("tt_025C_3v30", "ss_125C_3v00")
 
 # gen_pnr_netlist.py saves no script with its output, so its recipe is here.
 PNR_RECIPE = """\
-read_lef <pdk>/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef
-read_lef <pdk>/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef
-read_def <repo>/flow/tmds_encoder/pnr/tmds_encoder.def
-write_verilog <out>
+read_lef {pdk}/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef
+read_lef {pdk}/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef
+read_def {routed_def}
+write_verilog {out}
 exit
 """
 
@@ -173,6 +173,15 @@ class NetlistRecipeTest(unittest.TestCase):
                 self.assertMultiLineEqual(text, expected)
 
     def test_post_route_recipe(self) -> None:
+        self.check_post_route_recipe(REPO_ROOT / "flow/tmds_encoder/pnr/tmds_encoder.def")
+
+    def test_post_route_recipe_follows_producer(self) -> None:
+        moved_def = self.tmp / "moved.def"
+        moved_def.touch()
+        with mock.patch.object(gen_pnr.pnr, "FINAL_DEF", moved_def):
+            self.check_post_route_recipe(moved_def)
+
+    def check_post_route_recipe(self, routed_def: Path) -> None:
         out = self.tmp / "tmds_encoder.pnr.v"
         scripts: list[str] = []
 
@@ -196,13 +205,8 @@ class NetlistRecipeTest(unittest.TestCase):
         self.assertEqual(script_path.parent.parent, out.parent)
         self.assertFalse(script_path.exists())
         self.assertEqual((status, err), (17, "stdout\nstderr\nERROR: openroad exited 17\n"))
-        text = (
-            scripts[0]
-            .replace(str(out), "<out>")
-            .replace(str(REPO_ROOT), "<repo>")
-            .replace(str(self.pdk.path), "<pdk>")
-        )
-        self.assertMultiLineEqual(text, PNR_RECIPE)
+        expected = PNR_RECIPE.format(pdk=self.pdk.path, routed_def=routed_def, out=out)
+        self.assertMultiLineEqual(scripts[0], expected)
 
 
 if __name__ == "__main__":
