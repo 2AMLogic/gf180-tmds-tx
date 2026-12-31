@@ -34,7 +34,7 @@ import argparse
 import json
 import math
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -190,46 +190,30 @@ def compare_controls(
     return rows, problems
 
 
-def _largest(corners: list[MeasuredCorner], prefix: str) -> dict:
-    """Select the largest reading over a duty slice. Keep the first corner
-    and load on ties, along with the corner's map for related readings."""
-    best = None
-    for point, values in corners:
-        for load in LOADS:
-            value = values[f"{prefix}_{load}"]
-            if best is None or value > best["value"]:
-                best = {
-                    "value": value,
-                    "point": point,
-                    "load": load,
-                    "values": values,
-                }
-    return best
-
-
 def duty_rows(corners: list[MeasuredCorner]) -> dict[float, dict]:
     """Per duty slice: how many corners it holds, the largest
     ideal-grid DJ, the binding point and load, the signed margin to row 4's
     limit, the clock-referenced DJ at that same corner and load, and the
-    largest clock-referenced DJ anywhere in the slice."""
-    by_duty: dict[float, list[MeasuredCorner]] = defaultdict(list)
-    for point, values in corners:
-        by_duty[point[4]].append((point, values))
-
+    largest clock-referenced DJ anywhere in the slice. The first corner and
+    load win ties."""
     rows = {}
-    for duty, slice_ in sorted(by_duty.items()):
-        grid = _largest(slice_, "grid_dj_ui")
-        clock = _largest(slice_, "dj_ui")
-        rows[duty] = {
-            "corners": len(slice_),
-            "grid": grid["value"],
-            "grid_point": grid["point"],
-            "grid_load": grid["load"],
-            "margin": ROW4_LIMIT_UI - grid["value"],
-            "clock": grid["values"][f"dj_ui_{grid['load']}"],
-            "clock_max": clock["value"],
-        }
-    return rows
+    for point, values in corners:
+        row = rows.setdefault(point[4], {"corners": 0, "grid": -math.inf, "clock_max": -math.inf})
+        row["corners"] += 1
+        for load in LOADS:
+            grid = values[f"grid_dj_ui_{load}"]
+            clock = values[f"dj_ui_{load}"]
+            if grid > row["grid"]:
+                row.update(
+                    grid=grid,
+                    grid_point=point,
+                    grid_load=load,
+                    margin=ROW4_LIMIT_UI - grid,
+                    clock=clock,
+                )
+            if clock > row["clock_max"]:
+                row["clock_max"] = clock
+    return dict(sorted(rows.items()))
 
 
 def _ui(value: float) -> str:
