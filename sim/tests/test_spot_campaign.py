@@ -133,6 +133,16 @@ def counted_reads(path: Path):
         yield seen
 
 
+class LogInventoryTests(unittest.TestCase):
+    def test_one_log_cannot_satisfy_two_points_with_the_same_id(self):
+        log_dir = make_temp_dir(self)
+        point = make_point()
+        log = log_dir / f"{point.corner_id}.log"
+        log.touch()
+
+        self.assertEqual(spot_campaign._log_inventory(log_dir, [point, point]), ([log], []))
+
+
 class CampaignCase(unittest.TestCase):
     """A throwaway repo with one three-corner bench, a stub grid and a fake klt."""
 
