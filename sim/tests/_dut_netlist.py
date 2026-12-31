@@ -20,7 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import ModuleType
-from unittest import TestCase, mock
+from unittest import TestCase
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / "layout" / "scripts"
@@ -31,6 +31,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from _dut_translator_cli import sha256  # noqa: E402
+from _harness_fixtures import replaced_after_first_read  # noqa: E402
 
 #: The schematic-boundary netlist every extracted DUT is checked against:
 #: the ``cml_driver`` pin list it declares is the contract the post-layout
@@ -278,37 +279,12 @@ class RegenerationMixin:
         regeneration of the bytes read first."""
         original = self.extracted.read_bytes()
         replacement = original + b"* re-extracted\n"
-        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
 
         with tempfile.TemporaryDirectory() as tmp:
             source = (Path(tmp) / self.extracted.name).resolve()
             source.write_bytes(original)
-            reads = 0
 
-            def replace_after_first_read(path: Path, data):
-                nonlocal reads
-                if path == source:
-                    reads += 1
-                    if reads == 1:
-                        source.write_bytes(replacement)
-                return data
-
-            def read_text(path: Path, *args, **kwargs):
-                return replace_after_first_read(
-                    path, real_read_text(path, *args, **kwargs)
-                )
-
-            def read_bytes(path: Path):
-                return replace_after_first_read(path, real_read_bytes(path))
-
-            with (
-                mock.patch.object(
-                    Path, "read_text", autospec=True, side_effect=read_text
-                ),
-                mock.patch.object(
-                    Path, "read_bytes", autospec=True, side_effect=read_bytes
-                ),
-            ):
+            with replaced_after_first_read({source: replacement}):
                 rendered = _generate(self, self.gen, source)
 
             self.assertEqual(
