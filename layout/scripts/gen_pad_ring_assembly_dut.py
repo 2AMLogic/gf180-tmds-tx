@@ -173,9 +173,7 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
             body.append(ends)
             continue
 
-        if _BARE_DECK_CLASS_RE.search(stripped) and not stripped.upper().startswith(
-            ("X", "*")
-        ):
+        if not stripped.startswith(("X", "x")) and _BARE_DECK_CLASS_RE.search(stripped):
             raise TranslationError(
                 f"unexpected bare extraction-deck device class on card {stripped!r}; "
                 "this script expects an already-PDK-bound extraction "

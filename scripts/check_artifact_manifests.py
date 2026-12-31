@@ -35,12 +35,19 @@ from typing import NamedTuple
 
 from git_tracked import tracked_files
 
-MANIFEST_RE = re.compile(r"^manifests/artifacts/[^/]+\.manifest\.json$")
+# Resolved from this file, not --root or the working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sim"))
+
+from harness.evidence_lint import MANIFEST_PATH_RE  # noqa: E402
+
 SCHEMA_VERSION = 1
 REQUIRED = ("sha256", "size", "kind", "producer", "uri")
 OPTIONAL = ("name", "media_type")
 KINDS = ("evidence", "transcript", "log", "pdk")
-PRODUCER_FIELDS = ("tool", "version", "loom.repo", "commit")
+PRODUCER_TEXT_FIELDS = ("tool", "version", "loom.repo")
+PRODUCER_FIELDS = (*PRODUCER_TEXT_FIELDS, "commit")
+ENTRY_FIELD_SET = frozenset((*REQUIRED, *OPTIONAL))
+PRODUCER_FIELD_SET = frozenset(PRODUCER_FIELDS)
 URI_PREFIX = "artifact:"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 STORAGE_LOCATION_RE = re.compile(r"s3://|arn:aws:")
@@ -52,7 +59,7 @@ def entry_problems(entry) -> list[str]:
         return ["entry is not an object"]
     problems = []
     missing = [f for f in REQUIRED if f not in entry]
-    extra = sorted(set(entry) - set(REQUIRED) - set(OPTIONAL))
+    extra = sorted(entry.keys() - ENTRY_FIELD_SET)
     if missing:
         problems.append(f"missing {', '.join(missing)}")
     if extra:
@@ -69,9 +76,9 @@ def entry_problems(entry) -> list[str]:
     if not isinstance(producer, dict):
         problems.append("producer is not an object")
     else:
-        if set(producer) != set(PRODUCER_FIELDS):
+        if producer.keys() != PRODUCER_FIELD_SET:
             problems.append(f"producer must carry exactly {', '.join(PRODUCER_FIELDS)}")
-        for name in ("tool", "version", "loom.repo"):
+        for name in PRODUCER_TEXT_FIELDS:
             if not isinstance(producer.get(name), str) or not producer.get(name):
                 problems.append(f"producer.{name} must be a non-empty string")
         if producer.get("commit") is not None and not isinstance(producer.get("commit"), str):
@@ -111,13 +118,15 @@ def check(root: Path) -> CheckResult:
         tracked = dict.fromkeys(tracked_files(root))
     except subprocess.CalledProcessError as exc:
         raise SystemExit(f"error: git ls-files failed in {root}: {exc.stderr.strip()}") from exc
-    manifests = sorted(p for p in tracked if MANIFEST_RE.match(p))
+    manifests = {p for p in tracked if MANIFEST_PATH_RE.match(p)}
     problems: list[str] = []
     # size -> tracked paths, so a candidate is hashed only when its size matches.
+    # A size is popped the first time an entry asks for it, moving its paths into
+    # ``by_content``.
     by_size: dict[int, list[str]] | None = None
-    digests: dict[str, str] = {}
+    by_content: dict[tuple[int, str], list[str]] = {}
 
-    for rel in manifests:
+    for rel in sorted(manifests):
         try:
             text = (root / rel).read_text(encoding="utf-8")
             manifest = json.loads(text)
@@ -154,14 +163,14 @@ def check(root: Path) -> CheckResult:
                         by_size.setdefault((root / path).stat().st_size, []).append(path)
                     except OSError:
                         continue
-            for path in by_size.get(entry["size"], []):
-                if path not in digests:
-                    digests[path] = sha256_of(root / path)
-                if digests[path] == entry["sha256"]:
-                    problems.append(
-                        f"{where}: stored object (sha256 {entry['sha256'][:12]}...) "
-                        f"is also committed at {path}"
-                    )
+            size = entry["size"]
+            for path in by_size.pop(size, ()):
+                by_content.setdefault((size, sha256_of(root / path)), []).append(path)
+            for path in by_content.get((size, entry["sha256"]), ()):
+                problems.append(
+                    f"{where}: stored object (sha256 {entry['sha256'][:12]}...) "
+                    f"is also committed at {path}"
+                )
     return CheckResult(problems, len(manifests))
 
 

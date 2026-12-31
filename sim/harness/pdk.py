@@ -29,7 +29,7 @@ by resolved path, so one install reached twice (a root named twice, or two
 symlinks into one versions directory) is not shadowed.
 
 Two ways in, one resolver. ``find_pdk`` is ordinary discovery: the variant
-is the caller's, else ``PDK``, else the config files', else the default.
+is ``PDK``, else the config files', else the default.
 ``find_pinned_pdk`` is what a Spot campaign uses: the variant is the
 committed ``sim/pdk.json``'s alone -- whatever the image exports as ``PDK``
 -- and that one read of the file also supplies the search roots, over which
@@ -60,6 +60,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -164,7 +165,7 @@ class Pdk:
 
     @property
     def ngspice_dir(self) -> Path:
-        return self.path / "libs.tech" / "ngspice"
+        return self.model_lib.parent
 
     @property
     def xschem_dir(self) -> Path:
@@ -255,7 +256,7 @@ def _candidates(variant: str, config: dict) -> list[tuple[Path, str]]:
     pdk_root = os.environ.get("PDK_ROOT")
     if pdk_root:
         candidates.append((_expand(pdk_root) / variant, "PDK_ROOT"))
-    for root in list(config.get("search_roots") or ()) + list(BUILTIN_SEARCH_ROOTS):
+    for root in chain(config.get("search_roots") or (), BUILTIN_SEARCH_ROOTS):
         candidates.append((_expand(root) / variant, f"search_root:{root}"))
     return candidates
 
@@ -341,16 +342,16 @@ def _resolve(variant: str, config: dict) -> Pdk:
     )
 
 
-def find_pdk(variant: str | None = None) -> Pdk:
+def find_pdk() -> Pdk:
     """Locate a gf180mcu install, or raise :class:`PdkNotFound`.
 
-    ``variant`` wins over ``PDK``, then the config files' ``variant``, then
+    The variant is ``PDK``, else the config files' ``variant``, else
     :data:`DEFAULT_VARIANT`; the search roots come from ``sim/pdk.json``
     with ``sim/pdk.local.json`` overlaid. A config file that cannot be read
     or is not JSON raises :class:`PdkConfigError`.
     """
     config = _merge_local(_read_config(SIM_DIR / COMMITTED_CONFIG), SIM_DIR)
-    variant = variant or os.environ.get("PDK") or config.get("variant") or DEFAULT_VARIANT
+    variant = os.environ.get("PDK") or config.get("variant") or DEFAULT_VARIANT
     return _resolve(variant, config)
 
 

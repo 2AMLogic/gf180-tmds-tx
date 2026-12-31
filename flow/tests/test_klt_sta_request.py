@@ -26,11 +26,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ENVELOPE_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "klt_sta.json"
 SPEC_PATH = REPO_ROOT / "spec" / "tmds-tx.md"
 
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
-import klt_sta_tmds_encoder as sta  # noqa: E402
-import pnr_tmds_encoder as pnr  # noqa: E402
-import sdf_tmds_encoder as sdf  # noqa: E402
+from flow import klt_sta_tmds_encoder as sta  # noqa: E402
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import sdf_tmds_encoder as sdf  # noqa: E402
 
 # The pixel-clock period flow/tmds_encoder/klt_sta.json was graded under,
 # emitted by the build recorded in its provenance.klt_version

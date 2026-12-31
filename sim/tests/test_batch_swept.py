@@ -199,10 +199,9 @@ class SweptAxesTests(unittest.TestCase):
     def expanded_ids(self, group) -> list[str]:
         """The corner ids ``klt sim`` expands one group's request to."""
         axes = batch_mod.swept_axes(group)
-        pairs = zip(axes.supplies, axes.rates_mbps or [None] * len(axes.supplies))
         return [
             corners_mod.PvtPoint(corner=c, temp_c=t, vdd=v, rate_mbps=r).corner_id
-            for c, t, (v, r) in itertools.product(axes.corners, axes.temperatures_c, pairs)
+            for c, t, (v, r) in itertools.product(axes.corners, axes.temperatures_c, axes.pairs)
         ]
 
     def check_cover(self, tb, points, requests):
@@ -240,7 +239,7 @@ class SweptAxesTests(unittest.TestCase):
         self.assertNotIn("* provenance:", body)
         self.assertEqual(sum(line.startswith(".include ") for line in body.splitlines()), 2)
         self.assertNotIn(".param rate_val", body)
-        self.assertEqual(batch_mod.swept_axes(grid_of(tb)).rates_mbps, None)
+        self.assertEqual({rate for _, rate in batch_mod.swept_axes(grid_of(tb)).pairs}, {None})
 
     def test_a_corner_subset_that_is_a_product_is_covered_exactly_once(self):
         tb = transient_testbench(self)
@@ -261,6 +260,10 @@ class SweptAxesTests(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides):
                 self.check_cover(tb, grid_of(tb, **overrides), requests)
+
+    def test_a_swept_request_needs_at_least_one_point(self):
+        with self.assertRaisesRegex(batch_mod.BatchError, "at least one point"):
+            batch_mod.swept_axes([])
 
     def test_a_grid_that_is_not_a_product_is_refused(self):
         points = grid_of(transient_testbench(self), corners=["tt"], temperatures_c=[27.0])
@@ -873,6 +876,8 @@ class SweptLegTests(unittest.TestCase):
         self.assertEqual(request["batch"]["max_concurrent_jobs"], 1)
 
     def test_an_empty_grid_submits_nothing(self):
+        _, count = batch_mod.dry_run_swept_text(self.tb, fake_pdk(), [])
+        self.assertEqual(count, 0)
         with mock.patch.object(batch_mod, "_exec_klt", side_effect=AssertionError("should not run")):
             self.assertEqual(self.run_leg(points=[]), [])
 
@@ -1018,18 +1023,23 @@ class SweptCliTests(unittest.TestCase):
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
 
     def test_an_incomplete_leg_exits_nonzero_and_writes_nothing(self):
+        self._assert_incomplete_leg(("--subset-reason", self.REASON), "stage")
+
+    def test_an_incomplete_no_write_leg_names_the_work_directory(self):
+        self._assert_incomplete_leg(("--no-write",), "work")
+
+    def _assert_incomplete_leg(self, argv, scratch_dir):
         self.modes.write_text(json.dumps({"swept-2": LOST_FOREVER}))
-        run = self.cli("--subset-reason", self.REASON)
+        run = self.cli(*argv)
         self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
         self.assertIsNone(run["record"])
         self.assertFalse(run["snapshotted"])
         self.assertFalse(run["stored"])
         self.assertIn("error: batch leg incomplete: 3 of this request's 3 unit(s) never ran on the fleet (lost_shard: 3 corner(s)", run["err"])
         self.assertIn("nothing recorded", run["err"])
-        self.assertIn(str(self.tmp / "scratch" / "stage"), run["err"])
         self.assertNotIn("summary (", run["out"])
-        [log_dir] = [p.parent for p in self.tmp.glob("**/stage/**/tt_27c_2.97v_270mbps.log")]
-        self.assertIn(str(log_dir), run["err"])
+        [log_dir] = [p.parent for p in self.tmp.glob(f"**/{scratch_dir}/**/tt_27c_2.97v_270mbps.log")]
+        self.assertIn(f"the klt transcripts are in {log_dir}\n", run["err"])
         self.assertEqual(len(list(log_dir.glob("*.log"))), 6)
         self.assertIn('"code": "lost_shard"', (log_dir / "tt_27c_2.97v_270mbps.log").read_text())
 
@@ -1188,6 +1198,19 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
                 }
                 self.assertEqual({p.name: p.read_text() for p in log_dir.iterdir()}, expected)
                 self.assertEqual(len(expected), min(len(corners), 2))
+
+    def test_the_no_report_log_keeps_both_streams_of_every_attempt(self):
+        attempts = [
+            ("", subprocess.CompletedProcess(["klt", "sim"], 4, "out one\n", "first\n")),
+            ("=== resume ===\n", subprocess.CompletedProcess(["klt", "sim", "--resume"], 1, "", "")),
+        ]
+        log_dir = make_temp_dir(self) / "logs"
+        batch_mod._write_no_report_log(attempts, log_dir, "swept")
+        self.assertEqual(
+            (log_dir / "swept.no-report.log").read_text(),
+            "$ klt sim\nexit=4\n--- stdout ---\nout one\n\n--- stderr ---\nfirst\n\n"
+            "=== resume ===\n$ klt sim --resume\nexit=1\n--- stdout ---\n\n--- stderr ---\n\n",
+        )
 
     def test_a_report_that_names_the_grid_back_otherwise_records_nothing(self):
         """One corner returned under another's identity: the report names one

@@ -48,6 +48,33 @@ def run_gen(argv: list[str]) -> str:
     return buffer.getvalue()
 
 
+class ParseInstancesTest(unittest.TestCase):
+    def test_connections_stay_with_their_instance_and_last_pin_value_wins(self):
+        cell = "gf180mcu_fd_sc_mcu9t5v0__Cell"
+        instances = gen.parse_instances(
+            f" {cell} first (.A(old),\r\n    .Z(out), .A(new));\r\n"
+            f" {cell} empty ();\r\n"
+            f" {cell} last (.A(other));\r\n"
+        )
+        self.assertEqual(instances, [
+            (cell, "first", {"A": "new", "Z": "out"}),
+            (cell, "empty", {}),
+            (cell, "last", {"A": "other"}),
+        ])
+
+
+class SubcktHeaderTest(unittest.TestCase):
+    def test_last_standard_cell_declaration_supplies_ordered_pins(self):
+        cell = "gf180mcu_fd_sc_mcu9t5v0__Cell"
+        headers = gen.parse_subckt_headers(
+            f".SUBCKT {cell} A Z\n"
+            f"  .sUbCkT\t{cell}\tZ  a\tVSS VDD\n"
+            f"* .SUBCKT {cell} ignored\n"
+            ".SUBCKT tmds_encoder clk data\n"
+        )
+        self.assertEqual(headers, {cell: ["Z", "a", "VSS", "VDD"]})
+
+
 class FromPnrRegenerationTest(unittest.TestCase):
     """The issue #384 verification, kept as a regression: both routed
     references regenerate byte-for-byte from the committed post-P&R netlist."""

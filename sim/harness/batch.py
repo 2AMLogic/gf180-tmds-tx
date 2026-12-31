@@ -52,7 +52,6 @@ import json
 import os
 import re
 import subprocess
-from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,6 +59,13 @@ from types import MappingProxyType
 
 from .corners import CORNERS, Corner, PvtPoint
 from .pdk import GF180_NGSPICE_INIT, Pdk
+from .request_inputs import (
+    BatchError,
+    _parse_analysis,
+    _refuse_swept_params,
+    tag_measurements,
+    translate_measurements,
+)
 from .runner import (
     DEFAULT_TIMEOUT_S,
     RATE_PARAM,
@@ -70,7 +76,7 @@ from .runner import (
     PreparedOptions,
     _options_and_include_lines,
     _param_lines,
-    _pdk_include_lines,
+    _pdk_include_line,
     _prepare_dut,
     _prepare_options,
     _rate_note,
@@ -122,10 +128,6 @@ SWEPT_STEM = "swept"
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-class BatchError(RuntimeError):
-    """The grid cannot be expressed or assembled as a batch run."""
-
-
 class CapacityRefused(BatchError):
     """The leg stopped on a fleet capacity refusal: a request was still
     refused after its resubmits, so the grid holds points that never ran
@@ -137,23 +139,6 @@ class LegIncomplete(BatchError):
     klt's own capacity retry passes and the leg's one resume did not
     bring every unit back, so the grid holds points that never ran and
     nothing may be recorded from it."""
-
-
-def _parse_analysis(tb: Testbench, analyses: tuple[str, ...]) -> tuple[str, str]:
-    """Split one analysis list into the ``(kind, args)`` of a ``klt sim``
-    request, refusing every length but exactly one line.
-
-    The one parser for both the swept request builder and the grid
-    preflight (issue #504), so the ``--dry-run`` preview and the submission
-    read the ``analyses`` / ``analyses_by_rate`` lines through the same rule.
-    """
-    if len(analyses) != 1:
-        raise BatchError(
-            f"{tb.name}: the batch backend supports exactly one analysis per "
-            f"request (klt sim contract); this testbench declares {len(analyses)}"
-        )
-    parts = analyses[0].split(None, 1)
-    return parts[0].lower(), parts[1] if len(parts) > 1 else ""
 
 
 @dataclass(frozen=True)
@@ -174,12 +159,12 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
 
     The bench's measurements in the three forms ``klt sim`` can evaluate,
     from the translator the whole-grid envelopes and the PEX generator share
-    (:func:`klt_envelope.translate_measurements`): raw ``.meas`` cards, then
+    (:func:`request_inputs.translate_measurements`): raw ``.meas`` cards, then
     ``.meas ... PARAM='...'`` cards over raw-card results -- the
     UI-normalised ``trise_ui_*``/``tfall_ui_*``/``dj_ui_*`` formulas, which
     a control-block ``expr`` cannot read a ``.meas`` result to evaluate --
     then dependency-ordered ``expr`` entries. Each entry then takes the
-    ``limits`` of its ``checks`` entry (:func:`klt_envelope.tag_measurements`,
+    ``limits`` of its ``checks`` entry (:func:`request_inputs.tag_measurements`,
     no ``spec_row`` tags: those grade an envelope), so ``klt sim`` reports a
     completed limit failure as a ``fail`` corner that :func:`swept_results`
     keeps as a graded point. The grid-level spread checks are not per-corner
@@ -190,12 +175,8 @@ def _measurements(tb: Testbench, kind: str) -> list[dict]:
     (unknown, cyclic or unreadable dependencies) fail request generation as
     the ``BatchError`` its ``EnvelopeError`` is. ``kind`` is the one the
     caller selected for this request, so the cards and the request's
-    ``analysis`` agree; the translator itself is imported here rather than
-    at module level because it imports ``BatchError`` and
-    ``build_mc_request`` from this module.
+    ``analysis`` agree.
     """
-    from .klt_envelope import tag_measurements, translate_measurements
-
     for name, expr in tb.measure.items():
         if not _NAME_RE.match(name):
             raise BatchError(f"measurement name {name!r} is not a valid klt sim name")
@@ -393,24 +374,31 @@ def engine_version_from_report(report: dict) -> str:
     return str((report.get("environment") or {}).get("engine_version") or "")
 
 
+def sim_command(klt: str, request_path: str | os.PathLike[str]) -> list[str]:
+    """The common prefix of every batch ``klt sim`` command for one request:
+    the one place the fleet flags live, shared by the automated submit
+    (:func:`_exec_klt`) and the commands the signoff writers print. Callers
+    append their own report destination and scratch directory."""
+    return [
+        klt, "sim", str(request_path), "--backend", "batch",
+        "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json",
+    ]
+
+
 def _exec_klt(
     request_path: Path, out_dir: Path, *, klt: str | None = None, resume: bool = False
 ) -> tuple[subprocess.CompletedProcess, str]:
     """Submit one ``klt sim`` request file to the batch fleet; return
     ``(proc, transcript)``.
 
-    The one place the ``klt sim`` command line lives, so every submit
-    carries the host-mandated ``--wait-for-capacity`` and renders the same
+    The command starts with :func:`sim_command`, so every submit carries
+    the host-mandated ``--wait-for-capacity``, and renders the same
     ``$ cmd`` / ``exit=`` / ``--- stdout ---`` / ``--- stderr ---``
     transcript. ``FileNotFoundError`` (no ``klt`` on PATH) propagates;
     parsing ``proc.stdout`` is left to the caller, which maps a missing klt
     and a run that printed no JSON to its own failure contract.
     """
-    klt = klt or KLT
-    cmd = [
-        klt, "sim", str(request_path), "--backend", "batch",
-        "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json", "-o", str(out_dir),
-    ]
+    cmd = [*sim_command(klt or KLT, request_path), "-o", str(out_dir)]
     if resume:
         cmd.append("--resume")
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -453,10 +441,6 @@ def _stderr_error(stderr: str) -> tuple[str, str] | None:
     return None
 
 
-def _resubmit_count(count: int) -> str:
-    return f"{count} resubmit" + ("" if count == 1 else "s")
-
-
 def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] | None) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
     exit status and the reason klt gave on stderr -- a JSON error envelope's
@@ -473,21 +457,6 @@ def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] |
 
 def _is_json_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def corner_values(corner: dict) -> dict[str, float]:
-    """Numeric measurement values of one ``klt sim`` report corner entry.
-
-    The one numeric decoder: a measurement whose ``value`` is null, a
-    boolean or absent is not a value. :func:`corner_coverage` builds on it
-    for the two PVT corner readers.
-    """
-    out: dict[str, float] = {}
-    for m in corner.get("measurements") or []:
-        value = m.get("value")
-        if _is_json_number(value):
-            out[m.get("name")] = float(value)
-    return out
 
 
 @dataclass(frozen=True)
@@ -518,15 +487,18 @@ def grid_coverage(expected: list[str], results: list[PointResult]) -> GridCovera
     evidence path and fail the other. Each keeps its own diagnostics and
     status handling over :class:`GridCoverage`.
     """
-    got = [r.point.corner_id for r in results]
-    counts = Counter(got)
-    known = set(expected)
-    mismatches = tuple((cid, counts[cid]) for cid in expected if counts[cid] != 1)
-    unexpected = tuple(cid for cid in got if cid not in known)
+    buckets: dict[str, list[PointResult]] = {cid: [] for cid in expected}
+    unexpected: list[str] = []
+    for result in results:
+        cid = result.point.corner_id
+        if cid in buckets:
+            buckets[cid].append(result)
+        else:
+            unexpected.append(cid)
+    mismatches = tuple((cid, len(buckets[cid])) for cid in expected if len(buckets[cid]) != 1)
     if mismatches or unexpected:
-        return GridCoverage(mismatches, unexpected, ())
-    by_id = dict(zip(got, results))
-    return GridCoverage((), (), tuple(by_id[cid] for cid in expected))
+        return GridCoverage(mismatches, tuple(unexpected), ())
+    return GridCoverage((), (), tuple(buckets[cid][0] for cid in expected))
 
 
 def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, float], list[str]]:
@@ -537,13 +509,19 @@ def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, fl
     readers -- batch PVT (:func:`swept_results`) and the item 5 envelope
     verifier (``klt_envelope.report_points``) -- so the two cannot disagree
     on which of the bench's measurements a corner left out (issue #782).
-    ``values`` is :func:`corner_values`' decoding; ``missing`` lists the
-    expected names it did not produce, in the caller's order -- a null,
-    boolean or absent value counts the same as an unreported measurement.
+    This is the one numeric decoder: a measurement whose ``value`` is null,
+    a boolean, nonnumeric or absent is not a value. ``values`` holds every
+    numeric measurement as a float, expected or not, the last one winning a
+    repeated name; ``missing`` lists the expected names not among them, in
+    the caller's order.
     What a missing measurement does to the point's status stays with each
     reader.
     """
-    values = corner_values(corner)
+    values: dict[str, float] = {}
+    for m in corner.get("measurements") or []:
+        value = m.get("value")
+        if _is_json_number(value):
+            values[m.get("name")] = float(value)
     missing = [name for name in expected if name not in values]
     return values, missing
 
@@ -598,13 +576,12 @@ def assemble(points: list[PvtPoint], results: list[PointResult]) -> list[PointRe
 class SweptAxes:
     """The axes one swept request expands to a grid's points exactly, each in
     the grid's first-seen order: its process corners, temperatures, and the
-    (supply, rate) pairs zipped as one ``corners.params`` axis -- ``rates_mbps``
+    (supply, rate) pairs zipped as one ``corners.params`` axis -- every rate
     is ``None`` for a grid with no rate axis."""
 
     corners: tuple[Corner, ...]
     temperatures_c: tuple[float, ...]
-    supplies: tuple[float, ...]
-    rates_mbps: tuple[float, ...] | None
+    pairs: tuple[tuple[float, float | None], ...]
 
 
 def swept_axes(points: list[PvtPoint]) -> SweptAxes:
@@ -621,6 +598,8 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
     submission alike. A subset that is itself a product (``--corners res_ff
     res_ss``, a rate or temperature slice) passes unchanged.
     """
+    if not points:
+        raise BatchError("a swept request needs at least one point")
     corners = tuple(dict.fromkeys(p.corner for p in points))
     temperatures = tuple(dict.fromkeys(p.temp_c for p in points))
     pairs = tuple(dict.fromkeys((p.vdd, p.rate_mbps) for p in points))
@@ -630,11 +609,9 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
             "a swept request sweeps one rate axis; the grid mixes rateless and "
             "rated points"
         )
-    supplies = tuple(vdd for vdd, _ in pairs)
-    rates_mbps = None if pairs[0][1] is None else tuple(rate for _, rate in pairs)
     # Every point lies in the product of the grid's own axes, so the distinct
     # points cover that product exactly when they number as many as it does.
-    expected = len(corners) * len(temperatures) * len(set(supplies)) * len(rates)
+    expected = len(corners) * len(temperatures) * len({vdd for vdd, _ in pairs}) * len(rates)
     have = {(p.corner, p.temp_c, p.vdd, p.rate_mbps) for p in points}
     if len(have) != expected or len(have) != len(points):
         raise BatchError(
@@ -642,7 +619,7 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
             f"grid; {len(points)} points do not form one ({expected} points in "
             "the product of the grid's own axes)"
         )
-    return SweptAxes(corners, temperatures, supplies, rates_mbps)
+    return SweptAxes(corners, temperatures, pairs)
 
 
 def _analysis_groups(
@@ -657,12 +634,6 @@ def _analysis_groups(
     for point in points:
         groups.setdefault(analyses[point.rate_mbps], []).append(point)
     return list(groups.items())
-
-
-def _swept_stem(index: int, count: int) -> str:
-    """The file stem of the ``index``-th (1-based) of the leg's ``count``
-    swept requests: ``swept`` when the leg has one, ``swept-<index>`` otherwise."""
-    return SWEPT_STEM if count == 1 else f"{SWEPT_STEM}-{index}"
 
 
 def compose_swept_body(
@@ -686,31 +657,26 @@ def compose_swept_body(
         pdk_version = pdk.version
     if axes is None:
         axes = swept_axes(points)
+    first_vdd, first_rate = axes.pairs[0]
     nominal_vdd = next(
-        (vdd for vdd in axes.supplies if vdd == round(tb.nominal_supply_v, 6)),
-        axes.supplies[0],
+        (vdd for vdd, _ in axes.pairs if vdd == round(tb.nominal_supply_v, 6)),
+        first_vdd,
     )
-    nominal = PvtPoint(
-        corner=axes.corners[0],
-        temp_c=axes.temperatures_c[0],
-        vdd=nominal_vdd,
-        rate_mbps=axes.rates_mbps[0] if axes.rates_mbps is not None else None,
-    )
+    temp_c = axes.temperatures_c[0]
+    rate_mbps = first_rate
     if options is None:
         options = _prepare_options(tb)
     if dut is None:
         dut = _prepare_dut(tb)
     lines = [
         f"* {tb.name} -- swept over {len(points)} corners -- GENERATED by sim/harness (batch), do not edit",
-        f"* temp={nominal.temp_c} C  vdd={nominal.vdd} V  rate={_rate_note(nominal)}  "
+        f"* temp={temp_c} C  vdd={nominal_vdd} V  rate={_rate_note(rate_mbps)}  "
         f"pdk={pdk.variant}@{pdk_version}: the defaults",
         "* swept in the request JSON (corners.process / temperature_c / params) over this one",
         "* body; the .param lines below are the defaults each corner overrides with alterparam.",
     ]
-    lines += _param_lines(
-        tb, vdd=nominal.vdd, temp_c=nominal.temp_c, rate_mbps=nominal.rate_mbps
-    )
-    lines += _pdk_include_lines(pdk)
+    lines += _param_lines(tb, vdd=nominal_vdd, temp_c=temp_c, rate_mbps=rate_mbps)
+    lines.append(_pdk_include_line(pdk))
     lines += _options_and_include_lines(options, dut.lines, tb.netlist)
     return "\n".join(lines) + "\n"
 
@@ -751,8 +717,6 @@ def build_swept_request(
     resumes lost shards -- and ``max_concurrent_jobs`` bounds how many of
     those jobs are in flight at once when given.
     """
-    from .klt_envelope import _refuse_swept_params
-
     _refuse_swept_params(tb, BatchError)
     if axes is None:
         axes = swept_axes(points)
@@ -768,9 +732,10 @@ def build_swept_request(
         analysis=(kind, args), ngspice_init=GF180_NGSPICE_INIT,
         backend="batch", timeout_s=timeout_s, stage_model_inputs=stage_model_inputs,
     )
-    params = {SUPPLY_PARAM: list(axes.supplies)}
-    if axes.rates_mbps is not None:
-        params[RATE_PARAM] = list(axes.rates_mbps)
+    supplies, rates = zip(*axes.pairs)
+    params = {SUPPLY_PARAM: list(supplies)}
+    if rates[0] is not None:
+        params[RATE_PARAM] = list(rates)
     request["corners"]["params"] = params
     request["corners"]["temperature_param"] = TEMP_PARAM
     request["batch"]["job_ceiling_check"] = "split"
@@ -796,7 +761,7 @@ def _swept_requests(
     request's ``netlist`` names the body file the submission writes."""
     groups = _analysis_groups(points, prepared.analyses)
     for index, (analysis, group) in enumerate(groups, 1):
-        stem = _swept_stem(index, len(groups))
+        stem = SWEPT_STEM if len(groups) == 1 else f"{SWEPT_STEM}-{index}"
         axes = swept_axes(group)
         request = build_swept_request(
             tb, pdk, group, f"{stem}.body.spice", timeout_s=timeout_s,
@@ -839,12 +804,17 @@ def dry_run_swept_text(
     return "\n".join(chunks) + "\n", len(chunks)
 
 
+def _remote_receipt(report: dict) -> dict:
+    """Return the report's remote receipt or an empty mapping when absent or null."""
+    return (report.get("environment") or {}).get("remote") or {}
+
+
 def fleet_receipts(report: dict) -> list[dict]:
     """The ``environment.remote`` receipt of each fleet job one ``klt sim``
     report names: the ``fleet[]`` entries of a split run -- ``klt sim`` leaves
     a ``null`` slot for a shard that never returned, skipped here -- or the
     one flat receipt of an unsplit run. ``[]`` when the report names none."""
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     fleet = remote.get("fleet")
     if isinstance(fleet, list):
         return [entry for entry in fleet if isinstance(entry, dict)]
@@ -857,7 +827,7 @@ def job_ids_from_report(report: dict) -> list[str]:
     ``job_id`` of an unsplit run; ``[]`` when it names none (no environment,
     no or a null ``remote`` receipt, no or a null id). A roll-up takes
     precedence even when it is empty."""
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     rollup = remote.get("job_ids")
     if isinstance(rollup, list):
         return [str(job_id) for job_id in rollup if job_id]
@@ -906,8 +876,7 @@ def _resumable(report: dict) -> bool:
     """Whether klt says it kept state to resume the run from:
     ``environment.remote.resumable`` is exactly ``True`` (an older client
     that writes no such field is not taken as resumable)."""
-    remote = (report.get("environment") or {}).get("remote") or {}
-    return remote.get("resumable") is True
+    return _remote_receipt(report).get("resumable") is True
 
 
 def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
@@ -1049,7 +1018,7 @@ def _agreed(values: Iterable[bool | None]) -> bool | None:
     return known.pop() if len(known) == 1 else None
 
 
-def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
+def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[PointResult]:
     """``report``'s corner entries as harness results, in report order.
 
     One result per entry: ``results[i]`` is read from
@@ -1075,6 +1044,10 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
     every corner an error. The engine version is the report's; the staging
     state is the one its own job's receipt reported, else the state every
     job agreed on, else unknown -- never a guess.
+
+    ``dut_sha256`` is the digest of the DUT the submitted body cites; every
+    result carries it, whatever its status. A report cannot say which bytes
+    its body cited, so a caller without that digest leaves it empty.
     """
     job_ids = job_ids_from_report(report)
     known_jobs = set(job_ids)
@@ -1112,7 +1085,8 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
                 backend="batch",
                 job_id=own or all_jobs,
                 engine_version=engine,
-                models_staged=staging_by_job[own] if own in staging_by_job else agreed,
+                models_staged=staging_by_job.get(own, agreed),
+                dut_sha256=dut_sha256,
             )
         )
     return results
@@ -1124,6 +1098,22 @@ def _command_line(proc: subprocess.CompletedProcess) -> str:
     object names none."""
     args = proc.args
     return " ".join(str(arg) for arg in args) if isinstance(args, (list, tuple)) else str(args or "")
+
+
+def _attempt_transcript(
+    attempts: list[tuple[str, subprocess.CompletedProcess]], *, include_stdout: bool = False
+) -> str:
+    """Every submit of one request as log text: the separator saying why it
+    was submitted again, the command line, the exit status and stderr, with
+    stdout ahead of stderr when ``include_stdout``."""
+    text = ""
+    for separator, proc in attempts:
+        stdout = f"--- stdout ---\n{proc.stdout}\n" if include_stdout else ""
+        text += (
+            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
+            f"{stdout}--- stderr ---\n{proc.stderr}\n"
+        )
+    return text
 
 
 def _write_swept_logs(
@@ -1144,18 +1134,13 @@ def _write_swept_logs(
     the one at its own position. Entries that name one point twice share a
     filename, and the last one's log is what remains.
     """
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     fleet = {
         key: remote[key]
         for key in ("job_ids", "job_id", "unrun_units", "unlaunched_shards", "resumable", "shard_map")
         if key in remote
     }
-    head = ""
-    for separator, proc in attempts:
-        head += (
-            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
-            f"--- stderr ---\n{proc.stderr}\n"
-        )
+    head = _attempt_transcript(attempts)
     foot = f"--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
     log_dir.mkdir(parents=True, exist_ok=True)
     for result, entry in zip(results, report.get("corners") or [], strict=True):
@@ -1170,12 +1155,7 @@ def _write_no_report_log(
     such a leg, so no corner log is written, and this is where what klt
     said stays. A stage directory of a recorded leg never holds it -- the
     evidence store takes ``*.log`` by corner id."""
-    text = ""
-    for separator, proc in attempts:
-        text += (
-            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
-            f"--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
-        )
+    text = _attempt_transcript(attempts, include_stdout=True)
     log_dir.mkdir(parents=True, exist_ok=True)
     (log_dir / f"{stem}.no-report.log").write_text(text)
 
@@ -1248,7 +1228,7 @@ def run_swept(
             ) from exc
         report = submission.report
         if report is not None:
-            group_results = swept_results(report, tb)
+            group_results = swept_results(report, tb, dut_sha256=dut.sha256)
             _write_swept_logs(group_results, submission.attempts, report, log_dir)
             results += group_results
             unrun = submission.unrun
@@ -1263,17 +1243,16 @@ def run_swept(
             )
         _write_no_report_log(submission.attempts, log_dir, stem)
         if submission.refusal:
+            noun = "resubmit" if submission.resubmits == 1 else "resubmits"
             raise CapacityRefused(
                 f"batch leg stopped on a fleet capacity refusal: the swept request "
-                f"was still refused after {_resubmit_count(submission.resubmits)} [{submission.refusal}] "
+                f"was still refused after {submission.resubmits} {noun} [{submission.refusal}] "
                 f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
                 f"for capacity). 0 of {len(points)} points measured, {len(points)} not measured "
                 f"(1 request refused for capacity)"
             )
         raise BatchError(_no_json_message(submission.attempts[-1][1], submission.error))
     ordered = assemble(points, results)
-    for result in ordered:
-        result.dut_sha256 = dut.sha256
     if on_result is not None:
         for result in ordered:
             on_result(result)

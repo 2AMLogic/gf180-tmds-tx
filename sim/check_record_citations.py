@@ -71,11 +71,13 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from git_tracked import tracked_files  # noqa: E402
 
 # The aggregated rollup this check enforces the completeness of.
 REPORT = Path("measurements/characterization.md")
@@ -105,15 +107,11 @@ def tracked_records(repo_root: Path) -> list[str]:
     Tracked-only, exactly like ``collect()`` in ``.github/scripts/lint.sh``:
     an experiment run in a dirty tree mints a record on disk, and that
     record should not gate the build until it is deliberately committed.
+
+    Already sorted: Git lists index entries in path-byte order, which for
+    UTF-8 paths is the order ``sorted()`` would give.
     """
-    result = subprocess.run(
-        ["git", "ls-files", "-z", "--", RECORD_GLOB],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return sorted(p for p in result.stdout.split("\0") if p)
+    return tracked_files(repo_root, RECORD_GLOB)
 
 
 def cited_records(report_text: str) -> set[str]:
@@ -163,8 +161,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list:
         width = max(len(r) for r in records)
+        missing = set(uncited)
         for record in records:
-            verdict = "MISSING" if record in uncited else "cited"
+            verdict = "MISSING" if record in missing else "cited"
             print(f"{record:<{width}}  {verdict}")
         print()
 
@@ -191,4 +190,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())

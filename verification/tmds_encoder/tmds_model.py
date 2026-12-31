@@ -42,7 +42,7 @@ CONTROL_CODES: dict[int, int] = {
 
 def count_ones(d: int) -> int:
     """Number of set bits in the 8-bit value `d`."""
-    return bin(d & 0xFF).count("1")
+    return (d & 0xFF).bit_count()
 
 
 def _stage1(d: int) -> tuple[list[int], int]:
@@ -164,24 +164,13 @@ def discover_reachable_states(start: int = 0) -> dict[int, list[int]]:
     re-establish any reachable state on real hardware without needing to
     read the DUT's internal accumulator register.
     """
-    parent: dict[int, tuple[int | None, int | None]] = {start: (None, None)}
+    witnesses: dict[int, list[int]] = {start: []}
     queue: deque[int] = deque([start])
     while queue:
         state = queue.popleft()
         for d in range(256):
             _, next_state = encode(d, state)
-            if next_state not in parent:
-                parent[next_state] = (state, d)
+            if next_state not in witnesses:
+                witnesses[next_state] = witnesses[state] + [d]
                 queue.append(next_state)
-
-    witnesses: dict[int, list[int]] = {}
-    for state in parent:
-        seq: list[int] = []
-        cur = state
-        while parent[cur][0] is not None:
-            prev_state, d = parent[cur]
-            seq.append(d)  # type: ignore[arg-type]
-            cur = prev_state  # type: ignore[assignment]
-        seq.reverse()
-        witnesses[state] = seq
     return witnesses

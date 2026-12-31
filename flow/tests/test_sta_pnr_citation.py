@@ -23,20 +23,26 @@ the replayed record is compared against the archived one, never written.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
 RECORDS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "records"
 
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, WHEN, prose, slice_between  # noqa: E402
-import sta_tmds_encoder as sta  # noqa: E402
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import sdf_tmds_encoder as sdf  # noqa: E402
+from flow import sta_tmds_encoder as sta  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402
 
 ARCHIVED_STA_ID = "20260817-110611-37e197a"
 ARCHIVED_RECORD = RECORDS_DIR / f"{ARCHIVED_STA_ID}.md"
@@ -70,7 +76,7 @@ def archived_results() -> list[sta.Result]:
     """The archived run's corner x target results, parsed from its ten logs."""
     results = []
     for target, freq_mhz in sta.TARGETS:
-        for corner, _desc in sta.CORNERS:
+        for corner in sta.CORNERS:
             log_path = REPORTS_DIR / f"{ARCHIVED_STA_ID}.sta_{corner}_{target}.log"
             results.append(
                 sta.Result(corner, target, freq_mhz, log_path.read_text(), log_path)
@@ -81,7 +87,7 @@ def archived_results() -> list[sta.Result]:
 def render() -> str:
     """The record ``main()`` would write for the archived run's logs."""
     instance_count, physical_only, timing_inserted, resized = (
-        sta.assert_def_matches_netlist(sta.NETLIST, sta.ROUTED_DEF)
+        sta.assert_def_matches_netlist(synth.NETLIST_PATH, pnr.FINAL_DEF)
     )
     return sta.render_record(
         ARCHIVED_STA_ID,
@@ -126,6 +132,29 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
         self.assertIn(f"record {sta.PNR_RECORD_ID}", self.provenance)
         self.assertIn(UPSTREAM_TCL, self.provenance)
 
+    def test_record_cites_and_hashes_the_relocated_synthesis_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            netlist = Path(tmp) / "relocated.v"
+            netlist.write_bytes(synth.NETLIST_PATH.read_bytes() + b"\n// relocated copy\n")
+            with mock.patch.object(synth, "NETLIST_PATH", netlist):
+                text = render()
+            citation = Path(os.path.relpath(netlist, REPO_ROOT)).as_posix()
+            self.assertIn(f"Netlist: `{citation}`", text)
+            self.assertIn(f"SHA-256 `{synth.sha256(netlist)}`", text)
+            self.assertIn(f"Netlist (input, unmodified): `{citation}`", text)
+
+    def test_record_cites_and_hashes_the_relocated_spef(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # The original SPEF stays in place: a hardcoded path still resolves.
+            spef = Path(tmp) / "relocated.spef"
+            spef.write_bytes(sdf.SPEF_PATH.read_bytes() + b"\n// relocated copy\n")
+            with mock.patch.object(sdf, "SPEF_PATH", spef):
+                text = render()
+            citation = Path(os.path.relpath(spef, REPO_ROOT)).as_posix()
+            self.assertIn(f"Parasitics (SPEF): `{citation}`", text)
+            self.assertIn(f"SHA-256 `{synth.sha256(spef)}`", text)
+            self.assertIn(f"Parasitics (input, unmodified): `{citation}`", text)
+
     def test_cited_tcl_is_the_timing_configuration(self):
         tcl = (REPO_ROOT / UPSTREAM_TCL).read_text()
         corners = re.search(r"(?m)^define_corners (.+)$", tcl)
@@ -141,7 +170,7 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
         self.assertIn("one fixed layout", self.claim)
         self.assertRegex(
             self.claim,
-            rf"all five 3\.3 V liberty corners the {sta.pnr.STD_CELL_LIB} library ships",
+            rf"all five 3\.3 V liberty corners the {pnr.STD_CELL_LIB} library ships",
         )
         self.assertIn("both of spec/tmds-tx.md §2's pixel-clock rates", self.claim)
         self.assertEqual(len(sta.CORNERS), 5)

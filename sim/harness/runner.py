@@ -22,8 +22,8 @@ gf180-bandgap convention) is unaffected.
 
 A third adaptation, added for issue #154 (Epic #542 Phase 3's assembled
 driver+pad-ring+ESD block PVT run): ``compose_deck`` now emits an explicit
-``.save`` line naming only the vectors ``tb.measure``'s expressions actually
-reference (``_measure_vector_refs``), instead of relying on ngspice's
+``save`` line naming only the vectors ``tb.measure``'s expressions actually
+reference, instead of relying on ngspice's
 default of saving every node in the circuit. This changes no measured
 result -- every ``v(...)``/``i(...)`` reference any ``measure`` expression
 needs is still saved, so every ``let``/``meas`` line resolves identically --
@@ -104,7 +104,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .corners import PvtPoint
+from .corners import Corner, PvtPoint
 from .pdk import Pdk, write_local_ngspice_init
 from .testbench import Testbench, validate_solver_method
 
@@ -131,20 +131,6 @@ _ERROR_RE = re.compile(r"^\s*(?:Error|ERROR|Fatal|fatal error|doAnalyses:)", re.
 _VECTOR_REF_RE = re.compile(r"\b[vi]\(([^)]*)\)", re.IGNORECASE)
 
 
-def _measure_vector_refs(tb: Testbench) -> list[str]:
-    """Every distinct `v(...)`/`i(...)` vector this testbench's `measure`
-    expressions reference, in first-seen order. Feeds the `.save` line
-    `compose_deck` emits so ngspice's tran analysis only pre-allocates
-    storage for vectors something actually reads -- see this module's
-    docstring for why that matters for a large post-layout-extracted DUT.
-    """
-    seen: dict[str, None] = {}
-    for expr in tb.measure.values():
-        for match in _VECTOR_REF_RE.finditer(expr):
-            seen.setdefault(match.group(0), None)
-    return list(seen.keys())
-
-
 class NgspiceMissing(RuntimeError):
     pass
 
@@ -164,6 +150,26 @@ def ngspice_version() -> str:
         if "ngspice-" in line:
             return line.strip().lstrip("* ").strip()
     return out.strip().splitlines()[0] if out.strip() else "unknown"
+
+
+def diagnostic_ngspice_path(explicit: str | None = None) -> str | None:
+    """``explicit``, else ngspice from PATH, made absolute; ``None`` on a miss.
+
+    Diagnostics launch from their own work directory, so a relative path is
+    anchored to the caller's here. Symlinks and ``..`` are left for the system
+    to follow. An explicit path is not checked for existence.
+    """
+    path = explicit or shutil.which(NGSPICE)
+    return str(Path(path).absolute()) if path else None
+
+
+def fill_template(template: Path, fields: dict[str, object]) -> str:
+    """Read a diagnostic deck template and fill its ``@@name@@`` markers in field order."""
+    text = template.read_text()
+    for key, value in fields.items():
+        text = text.replace(f"@@{key}@@", str(value))
+    assert "@@" not in text, "unfilled placeholder in the deck template"
+    return text
 
 
 def run_wrdata_deck(
@@ -209,9 +215,9 @@ RATE_PARAM = "rate_val"
 TEMP_PARAM = "temp_c"
 
 
-def _rate_note(point: PvtPoint) -> str:
+def _rate_note(rate_mbps: float | None) -> str:
     """The ``rate=`` field of a composer's header comment."""
-    return "n/a" if point.rate_mbps is None else f"{point.rate_mbps:g} Mbps/lane"
+    return "n/a" if rate_mbps is None else f"{rate_mbps:g} Mbps/lane"
 
 
 def _param_lines(
@@ -243,9 +249,14 @@ def _param_lines(
     return lines
 
 
-def _pdk_include_lines(pdk: Pdk) -> list[str]:
+def _pdk_include_line(pdk: Pdk) -> str:
     """The PDK design include (model definitions both backends need)."""
-    return [f'.include "{pdk.design_include}"']
+    return f'.include "{pdk.design_include}"'
+
+
+def model_lib_lines(pdk: Pdk, corner: Corner) -> list[str]:
+    """Render local ngspice model cards in the corner's section order."""
+    return [f'.lib "{pdk.model_lib}" {section}' for section in corner.sections]
 
 
 #: A manifest ``options`` entry of this spelling (whitespace- and
@@ -339,24 +350,23 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
     """
     validate_solver_method(tb)
     lines: list[str] = []
-    keep_op_point_table = False
+    add_default_noinit = True
     keep_progress_trace = False
-    already_worded = False
     for option in tb.options:
         normalized = _normalized_option(option)
         if normalized == KEEP_OP_POINT_TABLE_OPTION:
-            keep_op_point_table = True
+            add_default_noinit = False
             continue
         if normalized == KEEP_PROGRESS_TRACE_OPTION:
             keep_progress_trace = True
             continue
         lines.append(f".options {option}")
         if NOINIT_OPTION in normalized:
-            already_worded = True
+            add_default_noinit = False
     for key in ("reltol", "abstol", "vntol"):
         if key in tb.transient:
             lines.append(f".options {key}={tb.transient[key]!r}")
-    if not keep_op_point_table and not already_worded:
+    if add_default_noinit:
         lines.append(f".options {NOINIT_OPTION}")
     after_includes = (f".options method={tb.solver_method}",) if tb.solver_method else ()
     return PreparedOptions(tuple(lines), keep_progress_trace, after_includes)
@@ -508,13 +518,15 @@ def _control_commands(tb: Testbench) -> ControlCommands:
     a standalone deck. Tuples throughout: the workers that share one
     preparation cannot mutate it.
     """
-    save_targets = _measure_vector_refs(tb)
+    save_targets: dict[str, None] = {}
     measure: list[str] = []
     # One pass classifies each entry: a raw `meas` prints its own result, a
     # `let` needs a `print`, collected here and emitted once every
     # declaration is in place (issue #609).
     print_lines: list[str] = []
     for name, expr in tb.measure.items():
+        for match in _VECTOR_REF_RE.finditer(expr):
+            save_targets[match.group(0)] = None
         if _is_raw_meas_expr(expr):
             # A raw ngspice `meas` fragment (threshold-crossing measurements
             # -- rise/fall time -- that a `let` vector expression cannot
@@ -560,7 +572,8 @@ def compose_deck(
     lines: list[str] = [
         f"* {tb.name} @ {point.corner_id} -- GENERATED by sim/harness, do not edit",
         f"* corner={point.corner.name} ({point.corner.description})",
-        f"* temp={point.temp_c} C  vdd={point.vdd} V  rate={_rate_note(point)}  pdk={pdk.variant}@{pdk_version}",
+        f"* temp={point.temp_c} C  vdd={point.vdd} V  rate={_rate_note(point.rate_mbps)}  "
+        f"pdk={pdk.variant}@{pdk_version}",
         "",
         "* ---- PVT parameters -------------------------------------------------",
     ]
@@ -572,9 +585,8 @@ def compose_deck(
         "",
         "* ---- gf180mcu models ------------------------------------------------",
     ]
-    lines += _pdk_include_lines(pdk)
-    for section in point.corner.sections:
-        lines.append(f'.lib "{pdk.model_lib}" {section}')
+    lines.append(_pdk_include_line(pdk))
+    lines += model_lib_lines(pdk, point.corner)
 
     lines += [
         "",
@@ -793,18 +805,20 @@ def run_grid(
 ) -> list[PointResult]:
     """Run every PVT point and return the results in grid order.
 
-    Seed the work directory's ``.spiceinit`` and prepare the shared deck
-    inputs before launching workers. Each worker calls ``on_result``, if
-    supplied, as soon as its point finishes. A caller that also publishes
-    the PDK revision passes the ``pdk_version`` it captured; otherwise a
-    nonempty grid reads it here.
+    Seed the work directory's ``.spiceinit``; an empty grid stops there.
+    Otherwise prepare the shared deck inputs before launching workers. Each
+    worker calls ``on_result``, if supplied, as soon as its point finishes.
+    A caller that also publishes the PDK revision passes the ``pdk_version``
+    it captured; otherwise it is read here.
     """
     # Once, before the pool: no concurrent child ever sees a truncated file.
     write_local_ngspice_init(workdir)
-    commands = _control_commands(tb) if points else None
-    options = _prepare_options(tb) if points else None
-    dut = _prepare_dut(tb) if points else None
-    if pdk_version is None and points:
+    if not points:
+        return []
+    commands = _control_commands(tb)
+    options = _prepare_options(tb)
+    dut = _prepare_dut(tb)
+    if pdk_version is None:
         pdk_version = pdk.version
 
     def run_one(point: PvtPoint) -> PointResult:

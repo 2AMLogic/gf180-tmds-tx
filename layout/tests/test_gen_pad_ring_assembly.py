@@ -23,8 +23,8 @@ slot if a requested clamp size cannot be folded to fit"). A silently-wrong
 fold would produce a tile that is DRC-clean and *still* wrong -- two adjacent
 pad structures could overlap, or a structure could overrun its 350 um slot,
 in a way no per-shape DRC rule flags. These tests pin that arithmetic, which
-has a single definition in `pad_ring_cells.py` that both generators import
-rather than copy (issues #242/#262/#350/#445).
+is shared by both generators through `pad_ring_cells.py` (issues
+#242/#262/#350/#445).
 """
 
 from __future__ import annotations
@@ -130,14 +130,14 @@ class DR0011ConstantsTest(unittest.TestCase):
         self.assertEqual(gen.PAD_PITCH_UM, 350.0)
 
     def test_ring_depth_is_the_ratified_75um(self):
-        self.assertEqual(gen.RING_DEPTH_UM, 75.0)
+        self.assertEqual(cells.RING_DEPTH_UM, 75.0)
 
     def test_pad_side_and_opening_margin_match_gen_pad_v2(self):
         # gen_pad_v2.py's own numbers -- the geometry design/
         # esd-capacitance-budget.md's #87/#143 sections validated the
         # <=2 pF budget against. Landing it here (#149) means adopting
         # these exactly.
-        self.assertEqual(gen.PAD_SIDE, 25.0)
+        self.assertEqual(cells.PAD_SIDE, 25.0)
         self.assertEqual(cells.PAD_OPENING_MARGIN, 2.5)
         self.assertGreater(cells.PAD_OPENING_MARGIN, 2.0)  # pad.enclosing.metal5.1 floor
 
@@ -157,51 +157,49 @@ class ClampSizeTest(unittest.TestCase):
 
 class ClampRowsTest(unittest.TestCase):
     """The fold's invariants, pinned once (issues #242, #350): `clamp_rows`
-    has a single definition in pad_ring_cells.py which both generators
-    import, and it is what `build()` actually calls."""
+    has a single definition in pad_ring_cells.py, and `build()` applies it
+    through `_draw_production_pad`."""
 
     def test_rejects_empty_clamp(self):
         for bad in (0, -1):
             with self.assertRaises(ValueError):
-                gen.clamp_rows(bad)
+                cells.clamp_rows(bad)
 
     def test_small_clamp_is_a_single_row(self):
-        self.assertEqual(gen.clamp_rows(20), [20])
+        self.assertEqual(cells.clamp_rows(20), [20])
 
     def test_every_row_is_within_the_cap(self):
         for n in (1, 20, 111, 120, 121, 222, 334, 1000):
-            rows = gen.clamp_rows(n)
-            self.assertTrue(all(r <= gen.MAX_FINGERS_PER_ROW for r in rows), rows)
+            rows = cells.clamp_rows(n)
+            self.assertTrue(all(r <= cells.MAX_FINGERS_PER_ROW for r in rows), rows)
 
     def test_fold_conserves_the_finger_count(self):
         """A fold that loses or duplicates fingers would silently mis-size
         the clamp -- the one error DRC cannot see."""
         for n in (1, 19, 20, 111, 120, 121, 222, 334, 1000):
-            self.assertEqual(sum(gen.clamp_rows(n)), n)
+            self.assertEqual(sum(cells.clamp_rows(n)), n)
 
     def test_fold_uses_the_fewest_rows_possible(self):
         for n in (1, 120, 121, 240, 241, 334):
-            expected = -(-n // gen.MAX_FINGERS_PER_ROW)  # ceil division
-            self.assertEqual(len(gen.clamp_rows(n)), expected, n)
+            expected = -(-n // cells.MAX_FINGERS_PER_ROW)  # ceil division
+            self.assertEqual(len(cells.clamp_rows(n)), expected, n)
 
     def test_fold_is_the_study_s_single_implementation(self):
-        """Issues #242/#262/#350/#445: the fold, its constants, the slot-fit
-        arithmetic and the ratified DR-0011 slot numbers are imported from
-        pad_ring_cells.py, not copied, so they cannot drift apart."""
-        self.assertIs(gen.clamp_rows, study.clamp_rows)
-        self.assertIs(gen.clamp_rows, cells.clamp_rows)
+        """Both generators use the helpers and slot dimensions from pad_ring_cells.py."""
+        self.assertIs(study.clamp_rows, cells.clamp_rows)
         shared_names = (
             # Drawing helpers.
             "_draw_ring_strap", "_draw_substrate_tap", "_draw_production_pad",
             # Slot-fit arithmetic.
-            "_struct_width_um", "require_fits_pad_pitch",
+            "require_fits_pad_pitch",
             # DR-0011 slot constants.
-            "PAD_PITCH_UM", "RING_DEPTH_UM", "PAD_STRUCT_OY_UM",
+            "PAD_PITCH_UM", "PAD_STRUCT_OY_UM",
         )
         for name in shared_names:
             self.assertIs(getattr(gen, name), getattr(cells, name), name)
             self.assertIs(getattr(study, name), getattr(cells, name), name)
-        self.assertEqual(gen.MAX_FINGERS_PER_ROW, study.MAX_FINGERS_PER_ROW)
+        self.assertIs(study._struct_width_um, cells._struct_width_um)
+        self.assertIs(study.RING_DEPTH_UM, cells.RING_DEPTH_UM)
 
 
 class SharedClampArrayTest(unittest.TestCase):
@@ -217,10 +215,9 @@ class SharedClampArrayTest(unittest.TestCase):
     def test_array_drawing_and_height_are_the_single_implementation(self):
         # gen re-exports the array drawing for `_draw_vdd_clamp`'s PPLUS leg;
         # the study reaches it only through `_draw_production_pad`, so its
-        # single-source anchor is the height formula both generators use.
+        # single-source anchor is the height formula its fit report uses.
         self.assertIs(gen._draw_diode_clamp_array, cells._draw_diode_clamp_array)
-        for module in (gen, study):
-            self.assertIs(module._array_height, cells._array_height)
+        self.assertIs(study._array_height, cells._array_height)
 
     def test_array_height_is_the_bus_limited_row_stack(self):
         # Default bus (0.48 um) is finger-limited: one row is exactly
@@ -241,8 +238,8 @@ class SharedClampArrayTest(unittest.TestCase):
             for w in (gen.DEFAULT_BUS_WIDTH_UM, 4.0):
                 plate_y0 = float(study.fit_report(n, bus_width=w)["pad_plate_y_um"][0])
                 self.assertAlmostEqual(
-                    cells._array_height(gen.clamp_rows(n), w),
-                    2.0 * (plate_y0 - gen.PAD_STRUCT_OY_UM) + gen.PAD_SIDE,
+                    cells._array_height(cells.clamp_rows(n), w),
+                    2.0 * (plate_y0 - gen.PAD_STRUCT_OY_UM) + cells.PAD_SIDE,
                     places=3,
                     msg=f"{n} fingers, {w} um bus",
                 )
@@ -279,7 +276,8 @@ class SubstrateTapLandingTest(unittest.TestCase):
         cell = _StandInCell()
         with mock.patch.object(layers, "db", _FakeDb):
             landing = cells._draw_substrate_tap(cell, lambda spec: spec, 349.5, 2.0, "VSS")
-            gen._land_via_stack(cell, lambda spec: spec, landing["x"], landing["y"])
+            _, rect, _ = layers.make_drawers(cell, L=lambda spec: spec)
+            gen._land_via_stack(rect, landing["x"], landing["y"])
         # Identical database-unit boxes: KLayout merges the two into the one
         # 0.26um square the tap drew, never into a 0.26 x 0.51um cut.
         tap_cut, landed_cut = (_corners(s) for s in cell.inserted[cells.VIA1])
@@ -348,7 +346,7 @@ class VddClampGeometryTest(unittest.TestCase):
             + cells.TAP_WIDTH_UM
             + gen.NWELL_MARGIN_UM
         )
-        self.assertLess(top, gen.PAD_STRUCT_OY_UM + gen.PAD_SIDE)
+        self.assertLess(top, gen.PAD_STRUCT_OY_UM + cells.PAD_SIDE)
 
     def test_tap_row_gap_clears_the_array_halos(self):
         # The clamp arrays' Dualgate / diode_mk halos reach 0.30 / 0.40 um

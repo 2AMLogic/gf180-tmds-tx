@@ -31,11 +31,11 @@ DRIVER = REPO_ROOT / "flow" / "sta_tmds_encoder.py"
 #: Not read here; ``test_sta_setup_margin.py`` imports it.
 GUIDE = REPO_ROOT / "flow" / "README.md"
 
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, RID, WHEN, help_text, prose  # noqa: E402
-import sta_tmds_encoder as sta  # noqa: E402
+from flow import sta_tmds_encoder as sta  # noqa: E402
 
 
 #: Every constraint command the generated SDC applies and then sends readers
@@ -85,7 +85,7 @@ def render() -> str:
     results = [
         stub_result(corner, target, 0.2799)
         for target, _freq in sta.TARGETS
-        for corner, _desc in sta.CORNERS
+        for corner in sta.CORNERS
     ]
     return sta.render_record(RID, WHEN, PDK, "v0", results, 1000, 10, 5, [], False, "0123456789")
 

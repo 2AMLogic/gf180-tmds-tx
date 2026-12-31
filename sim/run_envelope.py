@@ -40,7 +40,7 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope  # noqa: E402
-from harness.batch import CAPACITY_WAIT_S, fleet_receipts  # noqa: E402
+from harness.batch import fleet_receipts, sim_command  # noqa: E402
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
@@ -84,12 +84,6 @@ def _envelope_occupied(directory: Path, record_id: str) -> bool:
     return any(directory.glob(f"{record_id}.*"))
 
 
-def _mint_record_id(directory: Path) -> str:
-    """A fresh ``<record-id>`` (sim/README.md's shape) with no envelope
-    files under it yet; a same-second collision advances the timestamp."""
-    return allocate_record_id(REPO_ROOT, directory, occupied=_envelope_occupied)
-
-
 def _write_new(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     refusal = f"{path.relative_to(REPO_ROOT)} already exists; envelopes are append-only"
@@ -111,10 +105,10 @@ def _write_one(tb, record_id: str, rate: float | None, *, spec_rows: dict[str, s
     _write_new(body_path, body)
     _write_new(request_path, request_text)
     report = directory / f"{record_id}.json"
+    command = " ".join(sim_command("klt", request_path.relative_to(REPO_ROOT)))
     print(
         "run from the repo root:\n"
-        f"  klt sim {request_path.relative_to(REPO_ROOT)} --backend batch"
-        f" --wait-for-capacity {CAPACITY_WAIT_S} --format json \\\n"
+        f"  {command} \\\n"
         f"      --report-out {report.relative_to(REPO_ROOT)} -o {WORK_DIR.relative_to(REPO_ROOT)}/{record_id}"
     )
 
@@ -123,22 +117,23 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     tb = load_testbench(SIM_DIR / slug)
     directory = _envelopes_dir(tb)
     sliced = bool(tb.analyses_by_rate)
+    rates = klt_envelope.request_rates(tb)
     if sliced:
-        rates = [rate] if rate is not None else list(tb.rates_mbps)
         if rate is not None and rate not in tb.rates_mbps:
             raise SystemExit(f"{slug}: {rate:g} Mbps is not one of its declared rates")
+        if rate is not None:
+            rates = [rate]
         if record_id is not None and len(rates) != 1:
             raise SystemExit("--record-id needs --rate: each rate slice is its own record")
     else:
         if rate is not None:
             raise SystemExit(f"{slug}: one request covers its whole grid; there is no --rate")
-        rates = [None]
     # Read once, so every record of this command carries the same row tags.
     spec_rows = spec_row_tags(tb)
     ids = []
     for r in rates:
         # Minted just before its write, so it sees the preceding records.
-        new_id = record_id or _mint_record_id(directory)
+        new_id = record_id or allocate_record_id(REPO_ROOT, directory, occupied=_envelope_occupied)
         _write_one(tb, new_id, r, spec_rows=spec_rows)
         ids.append(new_id)
     if sliced and len(rates) != len(tb.rates_mbps):

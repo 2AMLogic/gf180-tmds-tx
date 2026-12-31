@@ -118,7 +118,7 @@ WINDOW_BINS = round(WIDTH_UI_MIN * N_PHASES)
 assert abs(WINDOW_BINS - WIDTH_UI_MIN * N_PHASES) < 1e-9, "N_PHASES*WIDTH_UI_MIN must be exact"
 HEIGHT_MIN_V = 0.2  # DR-0013 row 6
 
-LOADS = ("c0", "c1", "c2")  # 0 pF / 1 pF / DR-0005's full 2 pF pad budget
+# The 2 pF load represents DR-0005's full pad budget.
 LOAD_CAP_PF = {"c0": 0.0, "c1": 1.0, "c2": 2.0}
 
 TEDGE_PS = 80  # matches sim/cml-driver-eye/testbench/cml_driver_eye.spice
@@ -149,8 +149,9 @@ TRAN_TMAX = "40e-12"
 HISTORICAL_TRAN_TSTOP = "560e-9"
 #: Dead-time margin (bit periods) simulated past the last driven bit at
 #: rates whose window is derived rather than historical. The final comb-gate
-#: edge completes AT ``N_TOTAL_BITS x tbit`` (see ``_t``'s ``edge_sign=0``
-#: form), so any positive margin covers every ``.meas``/``expr`` window;
+#: edge completes AT ``N_TOTAL_BITS x tbit`` (the closing boundary of the
+#: last phase bin, with no edge offset), so any positive margin covers every
+#: ``.meas``/``expr`` window;
 #: two bit periods also leave room for the tail of the driver's response
 #: without approaching the Linux ngspice-47 solver abort this per-rate
 #: scheme exists to avoid (observed at 300 x tbit, far past the pattern).
@@ -175,17 +176,6 @@ def tran_tstop(rate_mbps: float) -> str:
 def tran_line(rate_mbps: float) -> str:
     """The ``.tran`` analysis line for ``rate_mbps``."""
     return f"tran {TRAN_TSTEP} {tran_tstop(rate_mbps)} 0 {TRAN_TMAX}"
-
-
-def fmt(x: float) -> str:
-    """Compact float formatting for generated SPICE param expressions."""
-    return repr(x)
-
-
-def bit_windows(bit_value: int) -> list[list[int]]:
-    """Which of the PERIOD measured bits (0-indexed within MAIN_BITS) equal
-    ``bit_value``? Global bit index (within ALL_BITS) is MEASURED_BASE + k."""
-    return [k for k, b in enumerate(MAIN_BITS) if b == bit_value]
 
 
 def gen_spice() -> str:
@@ -326,32 +316,24 @@ def gen_spice() -> str:
         f"* windowed -- the first {MEASURED_BASE} bits ({CALIB_LEN}-bit calibration lead-in"
     )
     lines.append(f"* + {PREFIX_LEN}-bit rolling-history prefix) are not measured.")
-    ones = bit_windows(1)
-    zeros = bit_windows(0)
+    indices_by_bit: dict[int, list[int]] = {1: [], 0: []}
+    for index, bit in enumerate(MAIN_BITS, start=MEASURED_BASE):
+        indices_by_bit[bit].append(index)
 
-    def _t(gk: int, frac: float, edge_sign: int) -> str:
-        """Time expression for global bit ``gk``, phase fraction ``frac``
-        of its UI, offset by one comb edge width in the given direction
-        (``edge_sign`` -1/0/+1) -- a single brace expression, matching
-        this repo's existing PWL-time-expression convention (e.g.
-        ``'{10.3*tbit_s+1p}'`` in sim/cml-driver-eye's testbench)."""
-        if edge_sign == 0:
-            return f"'{{({gk}+{fmt(frac)})*tbit_s}}'"
-        sign = "+" if edge_sign > 0 else "-"
-        return f"'{{({gk}+{fmt(frac)})*tbit_s{sign}{fmt(COMB_EDGE_S)}}}'"
-
+    edge = repr(COMB_EDGE_S)
     for i in range(N_PHASES):
         bin_lo = i / N_PHASES
         bin_hi = (i + 1) / N_PHASES
-        for bitval, occurrences in ((1, ones), (0, zeros)):
-            name = f"comb{bitval}_{i}"
+        for bit, indices in indices_by_bit.items():
+            name = f"comb{bit}_{i}"
             pts: list[str] = ["0 0"]
-            for k in occurrences:
-                gk = MEASURED_BASE + k  # global bit index
-                pts.append(f"{_t(gk, bin_lo, 0)} 0")
-                pts.append(f"{_t(gk, bin_lo, +1)} 1")
-                pts.append(f"{_t(gk, bin_hi, -1)} 1")
-                pts.append(f"{_t(gk, bin_hi, 0)} 0")
+            for index in indices:
+                opening = f"({index}+{bin_lo!r})*tbit_s"
+                closing = f"({index}+{bin_hi!r})*tbit_s"
+                pts.append(f"'{{{opening}}}' 0")
+                pts.append(f"'{{{opening}+{edge}}}' 1")
+                pts.append(f"'{{{closing}-{edge}}}' 1")
+                pts.append(f"'{{{closing}}}' 0")
             src_line = f"v{name} {name} 0 PWL(" + pts[0]
             lines.append(src_line)
             for pt in pts[1:]:
@@ -363,8 +345,7 @@ def gen_spice() -> str:
     lines.append(
         "* ---- driver copies: 0/1/2 pF pad capacitance (design/cml-driver-sizing.md #5) -"
     )
-    for load in LOADS:
-        cap_pf = LOAD_CAP_PF[load]
+    for load, cap_pf in LOAD_CAP_PF.items():
         lines.append(f"x{load} outp_{load} outn_{load} inp inn ib_{load} 0 cml_driver")
         lines.append(f"ib_{load}src 0 ib_{load} dc {{iref}}")
         lines.append(f"rp_{load} avcc outp_{load} {{rterm}}")
@@ -401,8 +382,7 @@ def gen_tbjson() -> dict:
         ),
     }
 
-    for load in LOADS:
-        cap_pf = LOAD_CAP_PF[load]
+    for load, cap_pf in LOAD_CAP_PF.items():
         one_min = []
         zero_max = []
         heights = []

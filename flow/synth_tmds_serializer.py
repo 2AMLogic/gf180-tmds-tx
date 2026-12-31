@@ -59,6 +59,21 @@ def sequential_counts(counts: dict[str, int]) -> tuple[dict[str, int], dict[str,
     )
 
 
+def record_provenance() -> dict:
+    """``commit``, ``short`` and ``dirty`` for a serializer record.
+
+    Both forms of the SHA come from one lookup, so a ``HEAD`` that moves during
+    the run cannot split the record's ID from its body.
+    """
+    log = enc._git("log", "-1", "--format=%H%n%h", "--no-show-signature", "--no-notes", "HEAD", "--")
+    commit, _, short = log.partition("\n")
+    return {
+        "commit": commit or "unknown",
+        "short": short or "nogit",
+        "dirty": harness.working_tree_dirty(REPO_ROOT),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-record", action="store_true", help="write the netlist and reports, no record")
@@ -76,8 +91,8 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
-    when, rid = enc.new_record_id()
+    git = None if args.no_record else record_provenance()  # before this run writes anything
+    when, rid = enc.new_record_id(git and git["short"])
     for directory in (REPORTS_DIR, RECORDS_DIR, NETLIST_PATH.parent):
         directory.mkdir(parents=True, exist_ok=True)
     paths = {ext: REPORTS_DIR / f"{rid}.synth.{ext}" for ext in ("ys", "constr", "log")}
@@ -113,7 +128,6 @@ def main() -> int:
     if not areas:
         print("ERROR: no chip area in the Yosys log", file=sys.stderr)
         return 1
-    warnings = enc.extract_warnings(log)
     total = sum(counts.values())
     print(f"OK: {total} cells, {sum(flops.values())} flip-flops, 0 latches, area {areas[-1]} um^2")
 
@@ -123,6 +137,7 @@ def main() -> int:
     def listing(items: dict[str, int]) -> str:
         return "\n".join(f"  - `{c}`: {n}" for c, n in sorted(items.items()))
 
+    warnings = enc.extract_warnings(log)
     record = f"""\
 # Record {rid}
 
@@ -159,7 +174,7 @@ def main() -> int:
 - **Timestamp / author**: {when:%Y-%m-%d %H:%M:%S UTC}, `flow/synth_tmds_serializer.py` (agent-run)
 """
     path = RECORDS_DIR / f"{rid}.md"
-    return enc.publish_record(path, record, f"ERROR: record {path} already exists")
+    return enc.publish_record(path, record)
 
 
 if __name__ == "__main__":

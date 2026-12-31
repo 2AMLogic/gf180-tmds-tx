@@ -34,11 +34,12 @@ from __future__ import annotations
 import datetime as _dt
 import getpass
 import operator
+import os
 import platform
 import re
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import HARNESS_VERSION
@@ -62,8 +63,9 @@ from .evidence_lint import (
     _git,
 )
 from .pdk import Pdk
+from .provenance import digest_and_text
 from .runner import PointResult
-from .testbench import SpiceInput, SpiceInputs, Testbench, digest_and_text
+from .testbench import SpiceInput, SpiceInputs, Testbench
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
 #: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
@@ -107,20 +109,6 @@ _EVIDENCE_PATH_RE = re.compile(
 )
 
 
-def _status_porcelain(repo_root: Path) -> str:
-    """``git status --porcelain``, stripped only of trailing newlines.
-
-    Deliberately not :func:`_run_git`: its ``.strip()`` trims the whole
-    multi-line output, eating the leading space of an unstaged ``" M"`` /
-    ``" D"`` code when that is the first line, which leaves ``line[3:]`` one
-    character short and defeats the ignore match (issue #100).
-    """
-    result = _git(repo_root, "status", "--porcelain")
-    if result is None or result.returncode != 0:
-        return ""
-    return result.stdout.rstrip("\n")
-
-
 def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH_RE) -> bool:
     """Is the *input* tree dirty -- design, testbench, harness, docs?
 
@@ -133,12 +121,21 @@ def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH
     evidence directories) count. Callers whose runs write elsewhere (the
     ``flow/`` drivers) pass their own output-path pattern.
     """
-    for line in _status_porcelain(repo_root).splitlines():
-        path = line[3:].strip().strip('"')
-        # Renames read "old -> new"; the destination is what matters here.
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        if path and not ignore.match(path):
+    # ``-z``: NUL-delimited, unquoted paths. The display format quotes some
+    # names and writes renames as "old -> new", which a name can also contain.
+    result = _git(repo_root, "status", "--porcelain=v1", "-z", text=False)
+    if result is None or result.returncode != 0:
+        return False
+    # Each entry is "XY path"; do not strip it, X is often a space.
+    fields = iter(result.stdout.split(b"\0"))
+    for entry in fields:
+        if not entry:
+            continue
+        # A rename or copy names its destination here and its source in the
+        # next field; the destination is what matters, so consume the source.
+        if b"R" in entry[:2] or b"C" in entry[:2]:
+            next(fields, None)
+        if not ignore.match(os.fsdecode(entry[3:])):
             return True
     return False
 
@@ -157,11 +154,16 @@ def git_identity(repo_root: Path) -> dict:
     flag from that commit -- the Spot campaign recorder -- reads this instead,
     and never pays for a checkout-wide ``git status`` it would discard.
     """
-    commit = _run_git("rev-parse", "HEAD", cwd=repo_root)
+    identity = _run_git("rev-parse", "HEAD", "--abbrev-ref", "HEAD", cwd=repo_root)
+    commit, _, branch = identity.partition("\n")
+    if not commit:
+        # An unborn checkout with a file named HEAD accepts the separate queries.
+        commit = _run_git("rev-parse", "HEAD", cwd=repo_root)
+        branch = _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root)
     return {
         "commit": commit or "unknown",
         "short": _short_sha(commit),
-        "branch": _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root) or "unknown",
+        "branch": branch.strip() or "unknown",
     }
 
 
@@ -215,18 +217,14 @@ def allocate_record_id(
         when += _dt.timedelta(seconds=1)
 
 
-def _summarize(ok_results: list[PointResult], measure_names: list[str]) -> dict:
-    """Min / max / mean / spread of each measurement across the PVT grid.
+_SamplesByName = dict[str, list[tuple[float, PvtPoint]]]
 
-    ``ok_results`` are the grid's ``ok`` results in grid order, selected
-    once by :func:`evaluate_results` -- the one place a point's eligibility
-    is decided, so the summary cannot adopt a reading the limit checks or
-    the completion count reject. A result without a measurement is left out
-    of that measurement's summary alone.
-    """
+
+def _summarize(samples_by_name: _SamplesByName, measure_names: Iterable[str]) -> dict:
+    """Min / max / mean / spread in the testbench's measurement order."""
     summary: dict[str, dict] = {}
     for name in measure_names:
-        samples = [(r.measurements[name], r.point) for r in ok_results if name in r.measurements]
+        samples = samples_by_name[name]
         if not samples:
             summary[name] = {"n": 0}
             continue
@@ -248,38 +246,35 @@ def _summarize(ok_results: list[PointResult], measure_names: list[str]) -> dict:
 
 def _evaluate_checks(
     checks: dict[str, dict],
-    ok_results: list[PointResult],
+    samples_by_name: _SamplesByName,
     summary: dict,
 ) -> list[dict]:
-    """Return a list of check failures (empty list == everything passed).
-
-    The point-level limits read ``ok_results`` -- the grid's ``ok`` results
-    in grid order, selected once by :func:`evaluate_results` -- and the
-    spread limits read the ``summary`` built from that same list. A result
-    without the measurement contributes no reading to that limit.
-    """
+    """Return each measurement's point and spread failures in check order."""
     failures: list[dict] = []
     for name, spec in checks.items():
         # (kind, limit, strict comparison that violates it), minimum first.
-        bounds = (
-            ("min", spec.get("min"), operator.lt),
-            ("max", spec.get("max"), operator.gt),
-        )
-        for result in ok_results:
-            if name not in result.measurements:
-                continue
-            value = result.measurements[name]
-            for kind, limit, violates in bounds:
-                if limit is not None and violates(value, limit):
-                    failures.append(
-                        {
-                            "measurement": name,
-                            "kind": kind,
-                            "limit": limit,
-                            "value": value,
-                            "at": result.point.corner_id,
-                        }
-                    )
+        # Only configured limits survive; with none, the samples are not read.
+        bounds = [
+            bound
+            for bound in (
+                ("min", spec.get("min"), operator.lt),
+                ("max", spec.get("max"), operator.gt),
+            )
+            if bound[1] is not None
+        ]
+        if bounds:
+            for value, point in samples_by_name[name]:
+                for kind, limit, violates in bounds:
+                    if violates(value, limit):
+                        failures.append(
+                            {
+                                "measurement": name,
+                                "kind": kind,
+                                "limit": limit,
+                                "value": value,
+                                "at": point.corner_id,
+                            }
+                        )
         # Grid-level spread checks. max_spread_pct is the usual "this must be
         # stable over PVT" assertion; min_spread_pct is its inverse and exists
         # to prove the harness is actually *moving* the corner -- a measurement
@@ -311,7 +306,7 @@ def _evaluate_checks(
 
 
 def evaluate_results(
-    tb: Testbench, results: list[PointResult], *, expected_points: int
+    tb: Testbench, results: list[PointResult], *, expected_points: int | None = None
 ) -> dict:
     """The PVT verdict of one grid: summary, check failures, points ok, status.
 
@@ -320,26 +315,32 @@ def evaluate_results(
     skip record construction, and the ``run`` command of
     ``sim/harness/spot_campaign.py``, so a runner's exit code and the record
     rebuilt from the same results cannot disagree on what the measurements
-    mean. ``expected_points`` is the grid the caller holds its results to:
-    record construction and a ``--no-write`` run classify the results they
-    were supplied (``len(results)``), the Spot runner checks against the
-    grid it requested. A grid with fewer ``ok`` points than that
-    is ``error`` whatever the checks say (their failures are still
-    returned); otherwise a violated check is ``fail`` and a clean grid is
-    ``pass``. Each caller keeps its own exit code and precedence -- the Spot
-    runner's missing and empty log checks stay in its wrapper.
+    mean. ``expected_points`` defaults to the number of supplied results.
+    The Spot runner passes the size of the grid it requested. If the number
+    of ``ok`` points differs from the expected count, the status is ``error``
+    and any check failures are still returned. Otherwise a violated check
+    is ``fail`` and a clean grid is ``pass``. Each caller keeps its own exit
+    code and precedence -- the Spot runner's missing and empty log checks
+    stay in its wrapper.
 
-    The ``ok`` results are selected here, once, in grid order: that one
-    list is the completion count, the only input to the measurement summary
-    (:func:`_summarize`) and the only input to the point-level limits
-    (:func:`_evaluate_checks`), so a change to what makes a point eligible
-    reaches all three together. Every point of ``results`` is still the
-    caller's to serialize.
+    Each ``ok`` point counts toward completion, even when it has no
+    readings. Summaries and point limits share the available readings
+    for each measurement in result order.
     """
-    ok_results = [r for r in results if r.status == "ok"]
-    summary = _summarize(ok_results, list(tb.measure))
-    failures = _evaluate_checks(tb.checks, ok_results, summary)
-    n_ok = len(ok_results)
+    if expected_points is None:
+        expected_points = len(results)
+    samples_by_name: _SamplesByName = {name: [] for name in tb.measure.keys() | tb.checks.keys()}
+    n_ok = 0
+    for result in results:
+        if result.status != "ok":
+            continue
+        n_ok += 1
+        for name, value in result.measurements.items():
+            if name in samples_by_name:
+                samples_by_name[name].append((value, result.point))
+
+    summary = _summarize(samples_by_name, tb.measure)
+    failures = _evaluate_checks(tb.checks, samples_by_name, summary)
     if n_ok != expected_points:
         status = "error"
     elif failures:
@@ -524,7 +525,7 @@ def build_record(
     """
     if conformance is None:
         conformance = matrix_conformance(tb, points)
-    verdict = evaluate_results(tb, results, expected_points=len(results))
+    verdict = evaluate_results(tb, results)
 
     corners = []
     seen = set()
@@ -636,15 +637,13 @@ def console_progress_row(
     result: PointResult,
     completed: int,
     total: int,
-    measure_names: list[str],
+    measure_names: Iterable[str],
 ) -> str:
-    """Format one per-point progress row for the console.
+    """Format one per-point progress row with measurements in the supplied order.
 
     Shared by ``sim/harness/cli.py`` and the ``run`` command of
-    ``sim/harness/spot_campaign.py``. Each caller keeps its own completion
-    count and output: the corner CLI's ``--quiet`` guard, and the Spot
-    runner's single ``sys.stdout.write`` of row plus newline, which keeps
-    rows from interleaving when callbacks fire inside worker threads.
+    ``sim/harness/spot_campaign.py`` through :func:`progress_callback`, which
+    holds the per-run completion count.
     """
     flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
     if result.status == "ok":
@@ -656,6 +655,27 @@ def console_progress_row(
     else:
         detail = result.message
     return f"[{completed:>3}/{total}] {flag} {result.point.corner_id:<32} {detail}"
+
+
+def progress_callback(
+    total: int,
+    measure_names: Iterable[str],
+    emit: Callable[[str], object] = print,
+) -> Callable[[PointResult], None]:
+    """Return an ``on_result`` callback that sends one progress row to ``emit``.
+
+    Each call returns a new callback with its own completion count. The Spot
+    runner's ``emit`` writes the row and newline together to keep rows from
+    interleaving when callbacks fire inside worker threads.
+    """
+    completed = 0
+
+    def progress(result: PointResult) -> None:
+        nonlocal completed
+        completed += 1
+        emit(console_progress_row(result, completed, total, measure_names))
+
+    return progress
 
 
 def console_summary_lines(
@@ -727,7 +747,7 @@ def capture_inputs(tb: Testbench) -> SpiceInputs:
     hands the capture to both writers: the Markdown cites each digest and the
     snapshot freezes the text it was computed from, so a file an edit swaps in
     between is described by neither (issue #654). Each input's digest and text
-    come from one read (:func:`sim.harness.testbench.digest_and_text`).
+    come from one read (:func:`sim.harness.provenance.digest_and_text`).
     """
     return SpiceInputs(
         netlist=SpiceInput(*digest_and_text(tb.netlist)),
@@ -790,12 +810,13 @@ def write_netlist_snapshot(
         # testbench-only snapshot would not actually freeze the circuit this
         # record measured. sim/README.md calls this file "the frozen DUT
         # netlist used for this record", so the DUT belongs inside it.
+        dut_path, dut_class = tb.dut_identity()
         body += "\n".join(
             [
                 "",
                 "* ---------------------------------------------------------------",
-                f"* DUT netlist included by this testbench ({tb.dut_provenance_class})",
-                f"* source     : {tb.dut_path}",
+                f"* DUT netlist included by this testbench ({dut_class})",
+                f"* source     : {dut_path}",
                 f"* sha256     : {inputs.dut.sha256}",
                 "* ---------------------------------------------------------------",
                 "",

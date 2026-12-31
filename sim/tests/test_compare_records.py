@@ -230,9 +230,25 @@ class CompareTests(unittest.TestCase):
         for row in rows:
             self.assertEqual(row["abs"]["delta"], 0.0)
 
-    def test_measurement_filter_rejects_unknown_names(self):
-        with self.assertRaises(cmp_mod.RecordError):
-            cmp_mod.compare(self.a, self.b, ["not_a_measurement"])
+    def test_measurement_filter_preserves_baseline_order_and_repeated_columns(self):
+        baseline = (["vcm", "swing", "vcm"], *self.a[1:])
+        for wanted, expected in [
+            ([], ["vcm", "swing", "vcm"]),
+            (["swing", "vcm", "swing"], ["vcm", "swing", "vcm"]),
+            (["vcm"], ["vcm", "vcm"]),
+        ]:
+            with self.subTest(wanted=wanted):
+                rows, _, _ = cmp_mod.compare(baseline, self.b, wanted)
+                self.assertEqual([row["measurement"] for row in rows], expected)
+
+    def test_measurement_filter_reports_each_missing_name_in_request_order(self):
+        candidate = (["vcm", "gain"], *self.b[1:])
+        with self.assertRaises(cmp_mod.RecordError) as caught:
+            cmp_mod.compare(self.a, candidate, ["swing", "vcm", "gain", "swing"])
+        self.assertEqual(
+            str(caught.exception),
+            "measurement(s) not in both records: ['swing', 'gain', 'swing']",
+        )
 
     def test_corner_present_in_only_one_record_is_reported(self):
         c = _record(
@@ -399,7 +415,7 @@ class CompareTests(unittest.TestCase):
             self.dir,
             "once",
             [
-                ("ff_-40c_3.63v", "0.500", "0.510", "3.05", "3.06"),
+                ("ff_-40c_3.63v", "0.000", "0.010", "3.05", "3.06"),
                 ("ss_125c_2.97v", "0.400", "0.380", "3.06", "3.07"),
             ],
         )
@@ -412,7 +428,10 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(made_set.call_count, 1)
         self.assertEqual(made_float.call_count, 1)
         self.assertEqual(unmatched, [])
-        self.assertEqual(_row(rows, "swing")["abs"]["corner"], "ss_125c_2.97v")
+        swing = _row(rows, "swing")
+        self.assertEqual(swing["pairs"], 2)
+        self.assertEqual(swing["abs"]["corner"], "ss_125c_2.97v")
+        self.assertEqual(swing["rel"]["corner"], "ss_125c_2.97v")
 
     def test_render_emits_one_row_per_measurement(self):
         rows, unmatched, verdicts = cmp_mod.compare(self.a, self.b)

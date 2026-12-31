@@ -38,7 +38,7 @@ RunLeg = Callable[..., tuple[int, int]]
 
 @dataclass(frozen=True)
 class Leg:
-    """One configuration of the real DUT (Leg 1+2) or the negative control (Leg 3).
+    """One configuration of the real DUT (Leg 1+2).
 
     `label` is interpolated into the leg's stdout lines (e.g.
     ``" (SEL_MODE=2)"``) so every configuration a bench runs stays named in
@@ -71,14 +71,14 @@ def run_icarus(
         always=True,
         build_args=["-g2005"],  # Verilog-2005, no vendor extensions
         timescale=("1ns", "1ps"),
-        **({"parameters": parameters} if parameters is not None else {}),
+        parameters=parameters or {},
     )
     results_xml = runner.test(
         test_module=test_module,
         hdl_toplevel=hdl_toplevel,
         build_dir=build_dir,
         test_dir=bench_dir,
-        **({"extra_env": extra_env} if extra_env is not None else {}),
+        extra_env=extra_env or {},
     )
     return get_results(results_xml)
 
@@ -91,7 +91,7 @@ def run_three_leg_bench(
     broken_dut: Path,
     run_leg: RunLeg,
     good_legs: Sequence[Leg],
-    broken_leg: Leg,
+    broken_kwargs: Mapping[str, object] | None = None,
 ) -> int:
     """Run the three-leg plan. Returns the process exit code (0 = PASS)."""
     parser = argparse.ArgumentParser(description=description)
@@ -129,7 +129,7 @@ def run_three_leg_bench(
             f"=== Leg 3 (negative control): {test_module} vs. "
             f"{broken_dut.relative_to(REPO_ROOT)} ==="
         )
-        n, f = run_leg(broken_dut, broken_leg.build_subdir, **broken_leg.run_kwargs)
+        n, f = run_leg(broken_dut, "broken", **(broken_kwargs or {}))
         print(f"broken DUT: {n} test(s), {f} failed")
         if f == 0:
             print(

@@ -91,15 +91,14 @@ geometry-neutral for `cml_driver_core.gds`, not merely assumed.
 
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
 from typing import Any
 
 if __package__:
-    from ._klt_gen import generate_block, run_generator_cli, run_klt_json
+    from ._klt_gen import generate_block, run_compose, run_generator_cli
 else:  # Direct script invocation
-    from _klt_gen import generate_block, run_generator_cli, run_klt_json
+    from _klt_gen import generate_block, run_compose, run_generator_cli
 
 # ---------------------------------------------------------------------------
 # Device sizing (design/netlist/cml_driver.spice, design/cml-driver-sizing.md
@@ -134,21 +133,6 @@ VSS_WAYPOINT_X_UM = -3.0
 DEFAULT_PDK = "gf180mcuD"  # DR-0010 -- see module docstring's provenance note
 
 
-def _gen_block(
-    klt: str, pdk: str, work_dir: Path, block_id: str, fingers: int, l_um: float
-) -> dict[str, Any]:
-    params = {
-        "w_um": W_UM,
-        "l_um": l_um,
-        "fingers": fingers,
-        "rows": 1,
-        "cols": 1,
-        "dummy": 0,
-        "gate_contact": True,
-    }
-    return generate_block(klt, pdk, work_dir, block_id, "mos_array", params, ok_codes=(0, 3))
-
-
 def _compose_request(
     pdk: str,
     blocks: dict[str, dict[str, Any]],
@@ -162,6 +146,8 @@ def _compose_request(
     mt_w = blocks["mt"]["bbox_um"]["x1"]
     m1_h = blocks["m1"]["bbox_um"]["y1"]
 
+    # Insertion order here is also the compose request's block inventory and
+    # placement order.
     origins = {
         "mt": {"x": 0.0, "y": 0.0},
         "mb": {"x": 0.0, "y": mt_h + GAP_UM},
@@ -218,10 +204,10 @@ def _compose_request(
 
     return {
         "pdk": {"variant": pdk},
-        "blocks": [{"id": bid, "generator_report": f"{bid}.json"} for bid in ("mt", "mb", "m1", "m2")],
+        "blocks": [{"id": bid, "generator_report": f"{bid}.json"} for bid in origins],
         "placement": {
             "strategy": "explicit",
-            "order": ["mt", "mb", "m1", "m2"],
+            "order": list(origins),
             "origins_um": origins,
         },
         "connectivity": connectivity,
@@ -235,14 +221,23 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
     cell_name = "cml_driver_core_shorted" if shorted else "cml_driver_core"
     with tempfile.TemporaryDirectory(prefix="gen_cml_driver_core_") as tmp:
         work_dir = Path(tmp)
-        blocks = {
-            bid: _gen_block(klt, pdk, work_dir, bid, dev["fingers"], dev["l_um"])
-            for bid, dev in DEVICES.items()
-        }
+        blocks = {}
+        for bid, dev in DEVICES.items():
+            params = {
+                "w_um": W_UM,
+                "l_um": dev["l_um"],
+                "fingers": dev["fingers"],
+                "rows": 1,
+                "cols": 1,
+                "dummy": 0,
+                "gate_contact": True,
+            }
+            blocks[bid] = generate_block(
+                klt, pdk, work_dir, bid, "mos_array", params, ok_codes=(0, 3)
+            )
         request = _compose_request(pdk, blocks, cell_name, output, shorted)
         request_path = work_dir / "compose_request.json"
-        request_path.write_text(json.dumps(request, indent=2))
-        result = run_klt_json([klt, "gen-compose", str(request_path)], ok_codes=(0, 3))
+        result = run_compose(klt, request_path, request)
         if result.get("unrouted_nets"):
             raise RuntimeError(f"unrouted nets: {result['unrouted_nets']}")
         return result

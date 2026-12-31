@@ -99,9 +99,10 @@ DOCUMENTED_MISMATCHES: dict[str, str] = {
 # `layout/README.md`'s `tmds_encoder` section for the full rationale.
 NEGATIVE_CONTROL_SUFFIXES = ("_shorted", "_negctl")
 
-# Header lines of the `klt lvs` text report (stdout when `-o` takes the
-# JSON envelope), e.g. "status: mismatch" and "mismatches: 7".
-_TXT_FIELD = re.compile(r"^(?P<key>[a-z_]+):\s*(?P<value>.+?)\s*$")
+# The two header lines of the `klt lvs` text report (stdout when `-o` takes
+# the JSON envelope) that rule 1 compares, e.g. "status: mismatch" and
+# "mismatches: 7".
+_TXT_FIELD = re.compile(r"^(?P<key>status|mismatches):\s*(?P<value>.+?)\s*$")
 
 
 def _error_count(report: dict) -> int:
@@ -124,11 +125,11 @@ def _error_count(report: dict) -> int:
 def _parse_txt_header(text: str) -> dict:
     fields = {}
     for line in text.splitlines():
-        if line.startswith(" ") or not line.strip():
-            continue
         match = _TXT_FIELD.match(line)
         if match:
             fields.setdefault(match.group("key"), match.group("value"))
+            if len(fields) == 2:
+                break
     return fields
 
 
@@ -153,7 +154,7 @@ def _is_negative_control(report: dict, stem: str) -> bool:
     names = [stem]
     if isinstance(top, str) and top:
         names.append(top)
-    return any(n.endswith(s) for n in names for s in NEGATIVE_CONTROL_SUFFIXES)
+    return any(n.endswith(NEGATIVE_CONTROL_SUFFIXES) for n in names)
 
 
 def check_report(path: Path) -> tuple[list[str], dict]:

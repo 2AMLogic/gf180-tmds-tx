@@ -74,9 +74,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from git_tracked import tracked_files  # noqa: E402
 
 # Layout constants -- the one definition of the sim/ evidence layout (the
 # layout diagram in sim/README.md documents it). sim/harness/report.py and
@@ -107,10 +112,12 @@ REQUIRED_FIELDS: tuple[str, ...] = (
     "Supersedes",
 )
 
-#: ``<YYYYMMDD>-<HHMMSS>-<short-git-sha>``.
-RECORD_ID_RE = re.compile(r"^(?P<date>\d{8})-(?P<time>\d{6})-(?P<sha>[0-9a-f]{7,40})$")
+#: ``<YYYYMMDD>-<HHMMSS>-<short-git-sha>``, ungrouped and unanchored.
+_RECORD_ID_PATTERN = r"\d{8}-\d{6}-[0-9a-f]{7,40}"
+#: A whole string of that shape (a record filename, a CLI argument).
+RECORD_ID_RE = re.compile(rf"^{_RECORD_ID_PATTERN}$")
 #: The same shape, found inside free text (used to read a Supersedes value).
-RECORD_ID_IN_TEXT_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{7,40}")
+RECORD_ID_IN_TEXT_RE = re.compile(_RECORD_ID_PATTERN)
 
 #: A top-level record field: ``- **Name**: value``. Nested bullets (two-space
 #: indented) are continuation of the field above, not new fields.
@@ -238,8 +245,7 @@ class ParsedManifest:
 
 @dataclass
 class ParsedSupersession:
-    """First valid predecessor for the head and log-count checks, and
-    diagnostics for the citing record in the order its references appear."""
+    """First valid predecessor, diagnostics in reference order, or both."""
 
     predecessor: str | None = None
     problems: list[Problem] = field(default_factory=list)
@@ -254,9 +260,9 @@ class ParsedRecord:
     Every check that needs the record -- the supersession scan,
     ``check_record`` and the predecessor-log lookup inside it -- shares
     this one parse, and so does every check that needs what the record's
-    fields name: a non-empty **Supersedes** value is read once into
-    ``supersession`` (``None`` when the field is missing or blank), and the
-    stored-evidence manifest a record cites is parsed with the record into
+    fields name: **Supersedes** is resolved once into ``supersession``
+    (``None`` for a missing field, blank value or explicit no-predecessor
+    marker). The stored-evidence manifest a record cites is parsed into
     ``manifest`` (``None`` when the record cites none).
 
     ``committed_logs`` is classified once per record too, and whether or
@@ -340,13 +346,13 @@ def parse_fields(text: str) -> tuple[dict, list[str]]:
 
 def validate_record_id(record_id: str) -> str | None:
     """``None`` if ``record_id`` is well formed, else why it is not."""
-    match = RECORD_ID_RE.match(record_id)
-    if not match:
+    if not RECORD_ID_RE.match(record_id):
         return (
             f"{record_id!r} is not a <YYYYMMDD>-<HHMMSS>-<short-git-sha> record id"
         )
+    date, time, _sha = record_id.split("-")
     try:
-        _dt.datetime.strptime(match.group("date") + match.group("time"), "%Y%m%d%H%M%S")
+        _dt.datetime.strptime(date + time, "%Y%m%d%H%M%S")
     except ValueError:
         return f"{record_id!r} carries an impossible date/time"
     return None
@@ -453,18 +459,11 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
     ``.github/scripts/lint.sh``) so generated or ignored artefacts are never
     linted. Falls back to a filesystem walk outside a git checkout.
     """
-    completed = _git(
-        root,
-        "ls-files",
-        "-z",
-        "--",
-        "sim",
-        ":!:.loom/**",
-        ":!:.claude/**",
-    )
-    if completed is not None and completed.returncode == 0:
-        paths = [p for p in completed.stdout.split("\0") if p]
-        return paths, "tracked files"
+    try:
+        return tracked_files(root, "sim", ":!:.loom/**", ":!:.claude/**"), "tracked files"
+    except (OSError, subprocess.CalledProcessError):
+        pass
+
     sim_dir = root / "sim"
     paths = [
         str(p.relative_to(root)).replace(os.sep, "/")
@@ -484,10 +483,10 @@ def _parsed_supersession(
     supersedes = fields.get("Supersedes")
     if supersedes is None or not supersedes.value:
         return None
-    parsed = ParsedSupersession()
     if _NO_SUPERSESSION_RE.match(supersedes.value):
-        return parsed
+        return None
 
+    parsed = ParsedSupersession()
     path = experiment.records[record_id]
     references = RECORD_ID_IN_TEXT_RE.findall(supersedes.value)
     if not references:
@@ -517,11 +516,14 @@ def _parsed_supersession(
 def _read_records(root: Path, experiment: Experiment) -> dict:
     """Every record in ``experiment``, each read and parsed exactly once.
 
-    Returns ``record-id -> ParsedRecord``. A record with a non-empty
-    **Supersedes** value carries that value's parse too
-    (``ParsedRecord.supersession``), and a record citing a stored-evidence
-    manifest carries that manifest's parse too (``ParsedRecord.manifest``),
-    so neither is read more than once per pass. The ``<corner-id>.log``
+    Returns ``record-id -> ParsedRecord``. Each record carries any predecessor
+    and diagnostics from **Supersedes** in ``ParsedRecord.supersession``.
+    A record citing a stored-evidence manifest carries its parse in
+    ``ParsedRecord.manifest``. The manifest is read and its entry names are
+    validated here, once, for both consumers: the record's own
+    ``check_record`` reports its ``problems`` and runs the corner-id and rate
+    checks over its ``logs``; a head that supersedes the record counts the
+    same ``logs``. The ``<corner-id>.log``
     basenames among a record's committed corner files are classified once
     here as well, into ``ParsedRecord.committed_logs``, before the record
     is read: the listing is the directory's, so it holds for a predecessor
@@ -543,11 +545,17 @@ def _read_records(root: Path, experiment: Experiment) -> dict:
             parsed[record_id] = ParsedRecord(committed_logs=committed_logs, error=str(exc))
             continue
         fields, duplicates = parse_fields(text)
+        cited = _cited_manifest(fields)
+        manifest = (
+            None
+            if cited is None
+            else _read_manifest(root, experiment.slug, record_id, cited)
+        )
         parsed[record_id] = ParsedRecord(
             fields=fields,
             duplicates=duplicates,
             committed_logs=committed_logs,
-            manifest=_parsed_manifest(root, experiment.slug, record_id, fields),
+            manifest=manifest,
             supersession=_parsed_supersession(record_id, experiment, fields),
         )
     return parsed
@@ -678,22 +686,6 @@ def _read_manifest(
     return parsed
 
 
-def _parsed_manifest(
-    root: Path, slug: str, record_id: str, fields: dict
-) -> ParsedManifest | None:
-    """The manifest a record's **Links** cites, parsed; ``None`` if it cites none.
-
-    Entry names are validated here, once, for both consumers: the record's
-    own ``check_record`` reports ``problems`` and runs the corner-id and
-    rate checks over ``logs``; a head that supersedes the record counts the
-    same ``logs``.
-    """
-    cited = _cited_manifest(fields)
-    if cited is None:
-        return None
-    return _read_manifest(root, slug, record_id, cited)
-
-
 def check_record(
     experiment: Experiment,
     record_id: str,
@@ -781,14 +773,17 @@ def check_record(
             )
         problem_path = corner_dir
     rate_tokens: set[str] = set()
-    for name in sorted(logs):
+    malformed: list[tuple[str, str]] = []
+    for name in logs:
         corner_id = name[: -len(LOG_SUFFIX)]
         reason, rate_token = _parse_corner_id(corner_id)
         if reason:
-            problems.append(Problem(problem_path + ("" if manifest is not None else name), reason))
+            malformed.append((name, reason))
             continue
         if rate_token is not None:
             rate_tokens.add(rate_token)
+    for name, reason in sorted(malformed):
+        problems.append(Problem(problem_path + ("" if manifest is not None else name), reason))
     problems += _check_operating_point(path, fields, rate_tokens)
 
     if record_id not in superseded_ids and supersedes is not None:
@@ -824,23 +819,21 @@ def check_experiments(root: Path, experiments: dict) -> list:
         for record_id in sorted(experiment.records):
             problems += check_record(experiment, record_id, records, superseded_ids)
         # Orphans: evidence with no record is evidence nobody can cite.
-        for record_id in sorted(experiment.snapshots):
-            if record_id not in experiment.records:
-                problems.append(
-                    Problem(
-                        experiment.snapshots[record_id],
-                        f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
-                        f"{record_id}{RECORD_SUFFIX}",
-                    )
+        for record_id in sorted(experiment.snapshots.keys() - experiment.records.keys()):
+            problems.append(
+                Problem(
+                    experiment.snapshots[record_id],
+                    f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
+                    f"{record_id}{RECORD_SUFFIX}",
                 )
-        for record_id in sorted(experiment.corner_files):
-            if record_id not in experiment.records:
-                problems.append(
-                    Problem(
-                        stored_log_prefix(slug, record_id),
-                        f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
-                        f"{record_id}{RECORD_SUFFIX}",
-                    )
+            )
+        for record_id in sorted(experiment.corner_files.keys() - experiment.records.keys()):
+            problems.append(
+                Problem(
+                    stored_log_prefix(slug, record_id),
+                    f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
+                    f"{record_id}{RECORD_SUFFIX}",
+                )
                 )
     return problems
 
@@ -848,14 +841,14 @@ def check_experiments(root: Path, experiments: dict) -> list:
 # --- append-only check ------------------------------------------------------
 
 
-def _git(root: Path, *args: str):
+def _git(root: Path, *args: str, text: bool = True):
     try:
         return subprocess.run(
             ("git", *args),
             cwd=str(root),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=text,
             check=False,
         )
     except OSError:
@@ -988,10 +981,6 @@ def check_append_only(root: Path, base_ref: str) -> tuple[list, str | None]:
 # --- CLI --------------------------------------------------------------------
 
 
-def default_root() -> Path:
-    return Path(__file__).resolve().parents[2]
-
-
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="check_records.py",
@@ -1017,7 +1006,7 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
 
-    root = Path(args.root).resolve() if args.root else default_root()
+    root = Path(args.root).resolve() if args.root else REPO_ROOT
     paths, source = list_evidence_paths(root)
     experiments = collect_experiments(paths)
     record_count = sum(len(e.records) for e in experiments.values())

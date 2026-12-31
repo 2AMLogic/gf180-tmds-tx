@@ -18,7 +18,7 @@ The fold arithmetic (`clamp_rows`, `_row_span`, `_row_pitch`) and its
 constants moved here from `pad_pitch_fit_study.py` (issue #242's single
 implementation), and the slot-fit arithmetic built on it
 (`_struct_width_um`, `require_fits_pad_pitch`) from the two generators' own
-copies (issue #445); both generators re-export them under their old names.
+copies (issue #445).
 The ratified DR-0011 slot constants (`PAD_PITCH_UM`, `RING_DEPTH_UM`,
 `PAD_STRUCT_OY_UM`) live here too, once (issue #350) -- two copies of a
 ratified number are two places it can silently drift.
@@ -239,14 +239,12 @@ def require_fits_pad_pitch(n_fingers: int) -> float:
 
 
 def _draw_ring_strap(
-    top, L, x0: float, x1: float, y0: float, y1: float, via_half: float = VIA_HALF
+    rect, x0: float, x1: float, y0: float, y1: float, via_half: float = VIA_HALF
 ) -> None:
     """Draw one DVDD/DVSS supply strap, continuous across [x0, x1] on
     Metal3/Metal4/Metal5, via-stitched every STRAP_STITCH_PITCH_UM so the
     three levels form one electrically continuous conductor (DR-0011's
     ring-continuity requirement)."""
-
-    _, rect, _ = make_drawers(top, L=L)
 
     for metal_spec in (METAL3, METAL4, METAL5):
         rect(metal_spec, x0, y0, x1, y1)
@@ -336,8 +334,9 @@ def _draw_diode_clamp_array(
 
     Returns the array metrics the callers' own terminal work needs:
     `array_x1`/`array_y1` (array extents), `via_cx` (the spine column, where
-    the pad's via stack lands), and row 0's gather-bus `bus_cy`/`bus_dy0`/
-    `bus_dy1`.
+    the pad's via stack lands), `bus_cy` and `bus_dy0` (the centre and
+    lower edge of row 0's gather bus), and `finger_top`, the last finger row's
+    top edge (below `array_y1` when the bus is taller than a finger).
     """
 
     _, rect, _ = make_drawers(top, origin=(ox, oy), L=L)
@@ -366,6 +365,7 @@ def _draw_diode_clamp_array(
                 cx + CONTACT_SIZE / 2,
                 row_y0 + contact_y_off + CONTACT_SIZE,
             )
+        finger_top = row_y0 + FINGER_DEPTH
         rect(METAL1, -0.10, row_y0 + bus_dy0, via_cx + 0.60, row_y0 + bus_dy1)
 
     # Implants/markers enclose the whole (possibly multi-row) array: only
@@ -389,7 +389,7 @@ def _draw_diode_clamp_array(
         "via_cx": via_cx,
         "bus_cy": bus_cy,
         "bus_dy0": bus_dy0,
-        "bus_dy1": bus_dy1,
+        "finger_top": finger_top,
     }
 
 
@@ -413,9 +413,13 @@ def _draw_production_pad(
     Returns the absolute (x, y) of row 0's own Metal1 gather-bus centre, for
     the assembly's top-level router to connect the driver's output pin to
     (scope item 5: "land the driver->pad Metal2 routes on the row-0 Metal1
-    bus centre"), and `bus_y0`, the absolute Y of that bus's bottom edge, for
-    `gen_pad_v2`'s shorted negative control to overlap; the fit study ignores
-    all three.
+    bus centre"); `bus_y0`, the absolute Y of that bus's bottom edge, for the
+    assembly's tap clearance and `gen_pad_v2`'s shorted negative control;
+    `array_top`, the absolute Y of the whole array's top edge (bus included),
+    for the assembly's VDD-side clamp placement; and, for substrate tap
+    placement, `row_span`, the widest finger row's x extent, and `finger_top`,
+    the absolute Y of the last finger row's top edge. The fit study ignores all
+    of them.
     """
 
     _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
@@ -425,9 +429,8 @@ def _draw_production_pad(
     via_cx = m["via_cx"]
     bus_cy = m["bus_cy"]
     bus_dy0 = m["bus_dy0"]
-    bus_dy1 = m["bus_dy1"]
 
-    label(METAL1_LABEL, net_name, 1.0, (bus_dy0 + bus_dy1) / 2)
+    label(METAL1_LABEL, net_name, 1.0, bus_cy)
 
     stack_cy = array_y1 / 2
     for metal_spec in (METAL2, METAL3, METAL4):
@@ -444,4 +447,11 @@ def _draw_production_pad(
     # Row 0's own Metal1 gather-bus centre (row_y0 == 0 for row 0): the
     # landing point the top-level router connects to (scope item 5).
     row0_x0, row0_x1 = -0.10, via_cx + 0.60
-    return {"x": ox + (row0_x0 + row0_x1) / 2, "y": oy + bus_cy, "bus_y0": oy + bus_dy0}
+    return {
+        "x": ox + (row0_x0 + row0_x1) / 2,
+        "y": oy + bus_cy,
+        "bus_y0": oy + bus_dy0,
+        "row_span": m["array_x1"],
+        "array_top": oy + array_y1,
+        "finger_top": oy + m["finger_top"],
+    }

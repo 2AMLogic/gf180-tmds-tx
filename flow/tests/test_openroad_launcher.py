@@ -35,14 +35,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import RID, touch  # noqa: E402
-import pnr_tmds_encoder as pnr  # noqa: E402
-import sdf_tmds_encoder as sdf  # noqa: E402
-import sta_tmds_encoder as sta  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import sdf_tmds_encoder as sdf  # noqa: E402
+from flow import sta_tmds_encoder as sta  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402
 
 REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
 
@@ -86,7 +86,7 @@ def stub_pdk(root: Path) -> SimpleNamespace:
     for rel in (
         f"techlef/{lib}__nom.tlef",
         f"lef/{lib}.lef",
-        *(f"lib/{lib}__{corner}.lib" for corner, _desc in sta.CORNERS),
+        *(f"lib/{lib}__{corner}.lib" for corner in sta.CORNERS),
     ):
         touch(base / rel)
     return SimpleNamespace(path=root, variant="stubvariant", source="the stub PDK")
@@ -227,9 +227,7 @@ class DriverTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         pdk = stub_pdk(root / "pdk")
-        netlist = touch(root / "upstream" / "tmds_encoder.synth.v")
-        routed_def = touch(root / "upstream" / "tmds_encoder.def")
-        spef = touch(root / "upstream" / "tmds_encoder.spef")
+        self.netlist = touch(root / "upstream" / "relocated.v")
         final_def = touch(root / "pnr" / "tmds_encoder.def")
         self.reports = root / "reports"
 
@@ -244,9 +242,8 @@ class DriverTest(unittest.TestCase):
             sdf,
             REPORTS_DIR=self.reports,
             STA_DIR=root / "sdf_sta",
-            ROUTED_DEF=routed_def,
             SDF_PATH=root / "sdf_sta" / "tmds_encoder.sdf",
-            SPEF_PATH=root / "sdf_sta" / "tmds_encoder.spef",
+            SPEF_PATH=touch(root / "upstream" / "relocated.spef"),
             find_pdk=lambda: pdk,
         )
         self.replace(
@@ -254,13 +251,10 @@ class DriverTest(unittest.TestCase):
             REPORTS_DIR=self.reports,
             STA_DIR=root / "sta",
             SDC=root / "sta" / "tmds_encoder.sdc",
-            NETLIST=netlist,
-            ROUTED_DEF=routed_def,
-            SPEF=spef,
             find_pdk=lambda: pdk,
-            assert_def_matches_netlist=lambda netlist, routed_def: (7, 3, 2, []),
+            assert_def_matches_netlist=mock.Mock(return_value=(7, 3, 2, [])),
         )
-        self.replace(synth, record_id=lambda when: RID)
+        self.replace(synth, NETLIST_PATH=self.netlist, record_id=lambda when: RID)
 
     def replace(self, module, **attrs):
         for name, value in attrs.items():
@@ -292,11 +286,17 @@ class DriverTest(unittest.TestCase):
         return code, out.getvalue(), err.getvalue(), launcher
 
     def test_pnr_driver_parses_the_returned_text(self):
+        netlist_text = "module tmds_encoder;\n  wire signed [1:0] sample;\nendmodule\n"
+        self.netlist.write_text(netlist_text)
         text = PNR_LOG.read_text()
         code, out, err, launcher = self.drive("pnr", lambda script, log_path: (0, text))
         log_path = self.reports / f"{RID}.pnr.log"
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path])
+        scratch = pnr.BUILD_DIR / "tmds_encoder.pnr_input.v"
+        self.assertIn(f"read_verilog {scratch}", launcher.calls[0][0].splitlines())
+        self.assertEqual(scratch.read_text(), netlist_text.replace("wire signed", "wire"))
+        self.assertEqual(self.netlist.read_text(), netlist_text)
         self.assertFalse(log_path.exists())
         self.assertIn(
             f"OK: routed DEF written to {pnr.FINAL_DEF} ({pnr.parse_utilization(text)})", out
@@ -310,6 +310,7 @@ class DriverTest(unittest.TestCase):
         log_path = self.reports / f"{RID}.sta.log"
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path])
+        self.assertIn(f"read_def {pnr.FINAL_DEF}", launcher.calls[0][0].splitlines())
         self.assertFalse(log_path.exists())
         self.assertIn(
             f"OK: SDF written to {sdf.SDF_PATH}, SPEF written to {sdf.SPEF_PATH} "
@@ -318,18 +319,35 @@ class DriverTest(unittest.TestCase):
             out,
         )
 
+    def test_sdf_driver_refuses_when_the_spef_was_not_written(self):
+        sdf.SPEF_PATH.unlink()
+        code, _out, err, _launcher = self.drive(
+            "sdf",
+            lambda script, log_path: (0, SDF_LOG.read_text()),
+            artifacts=[sdf.SDF_PATH],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(f"{sdf.SPEF_PATH} was not written", err)
+
     def test_sta_driver_parses_the_returned_text_at_every_corner_and_target(self):
-        with mock.patch.object(pnr, "openroad_version") as version:
+        with (
+            mock.patch.object(pnr, "openroad_version") as version,
+            mock.patch.object(sta, "build_sdc", wraps=sta.build_sdc) as render,
+        ):
             code, out, err, launcher = self.drive(
                 "sta", lambda script, log_path: (0, archived_sta_log(log_path))
             )
+        sta.assert_def_matches_netlist.assert_called_once_with(self.netlist, pnr.FINAL_DEF)
         self.assertEqual(version.call_count, 0, "--no-record only needs timing results")
         runs = [
             (corner, target, freq_mhz, self.reports / f"{RID}.sta_{corner}_{target}.log")
-            for (target, freq_mhz), (corner, _desc) in product(sta.TARGETS, sta.CORNERS)
+            for (target, freq_mhz), corner in product(sta.TARGETS, sta.CORNERS)
         ]
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path for _c, _t, _f, log_path in runs])
+        for script, _log_path in launcher.calls:
+            self.assertIn(f"read_def {pnr.FINAL_DEF}", script.splitlines())
+            self.assertIn(f"read_spef {sdf.SPEF_PATH}", script.splitlines())
         self.assertEqual(
             [line for line in out.splitlines() if line.startswith("  setup ")],
             [
@@ -338,6 +356,27 @@ class DriverTest(unittest.TestCase):
             ],
         )
         self.assertFalse(list(self.reports.glob("*.log")))
+        # One render per target; the canonical SDC reuses the first one's text.
+        self.assertEqual(
+            render.call_args_list, [mock.call(freq, target) for target, freq in sta.TARGETS]
+        )
+        first_copy = self.reports / f"{RID}.sta_{sta.TARGETS[0][0]}.sdc"
+        self.assertEqual(sta.SDC.read_bytes(), first_copy.read_bytes())
+
+    def test_sta_requires_the_synthesis_output_before_launch(self):
+        self.netlist.unlink()
+        code, _out, err, launcher = self.drive("sta", lambda script, log_path: (0, ""))
+        self.assertEqual(code, 1)
+        self.assertIn(f"required input not found at {self.netlist}", err)
+        sta.assert_def_matches_netlist.assert_not_called()
+        self.assertEqual(launcher.calls, [])
+
+    def test_sta_requires_the_extracted_spef_before_launch(self):
+        sdf.SPEF_PATH.unlink()
+        code, _out, err, launcher = self.drive("sta", lambda script, log_path: (0, ""))
+        self.assertEqual(code, 1)
+        self.assertIn(f"required input not found at {sdf.SPEF_PATH}", err)
+        self.assertEqual(launcher.calls, [])
 
     def test_nonzero_exit_stops_each_driver(self):
         for driver in DRIVERS:

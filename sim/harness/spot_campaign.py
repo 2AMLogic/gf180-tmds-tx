@@ -212,10 +212,12 @@ def _log_inventory(
     An exact match returns None for the missing names. Extra logs alone yield [].
     """
     logs = sorted(log_dir.glob("*.log"))
-    found = [log.name for log in logs]
-    expected = sorted(f"{point.corner_id}.log" for point in points)
-    missing = None if found == expected else sorted(set(expected) - set(found))
-    return logs, missing
+    found = {log.name for log in logs}
+    expected = {f"{point.corner_id}.log" for point in points}
+    # Repeated corner IDs share a filename but still count as separate points.
+    if len(logs) == len(points) and found == expected:
+        return logs, None
+    return logs, sorted(expected - found)
 
 
 # ---- run: the job's entry point ---------------------------------------------
@@ -270,7 +272,8 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     print(f"pdk       : {pdk.variant} @ {pdk_version}  ({pdk.path}, via {pdk.source})")
     print(f"ngspice   : {ngspice}")
     if tb.dut is not None:
-        print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
+        dut_path, dut_class = tb.dut_identity()
+        print(f"dut       : {dut_path}  ({dut_class})")
     for line in report.console_grid_lines(grid, workers, sort_corners_and_supplies=True):
         print(line)
     print(
@@ -278,15 +281,6 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         f"tarball sha256 {rs[ENV_SRC_SHA256] or '(unknown)'}"
     )
     print()
-
-    completed = 0
-
-    def progress(result: PointResult) -> None:
-        nonlocal completed
-        completed += 1
-        sys.stdout.write(
-            report.console_progress_row(result, completed, len(points), list(tb.measure)) + "\n"
-        )
 
     wall_start = time.monotonic()
     try:
@@ -297,7 +291,9 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
             workdir,
             jobs=workers,
             timeout_s=timeout_s,
-            on_result=progress,
+            on_result=report.progress_callback(
+                len(points), tb.measure, emit=lambda row: sys.stdout.write(row + "\n")
+            ),
             log_dir=log_dir,
             pdk_version=pdk_version,
         )
@@ -624,7 +620,8 @@ def _check_staged_identity(
     if not isinstance(spot, bool):
         raise CampaignError("status.json does not say whether the job ran on Spot capacity")
     observed = "spot" if spot else "on-demand"
-    seen = {"job.json": job.get("capacity"), "status.json lifecycle": status.get("lifecycle")}
+    job_capacity = job.get("capacity")
+    seen = {"job.json": job_capacity, "status.json lifecycle": status.get("lifecycle")}
     if start_record is not None:
         seen["launch record"] = start_record.get("capacity")
     for source, capacity in seen.items():
@@ -632,8 +629,8 @@ def _check_staged_identity(
             raise CampaignError(
                 f"{source} says capacity {capacity!r} but the job ran {observed!r}"
             )
-    if job.get("capacity") != observed:
-        raise CampaignError(f"job.json capacity {job.get('capacity')!r} is not {observed!r}")
+    if job_capacity is None:
+        raise CampaignError(f"job.json capacity {job_capacity!r} is not {observed!r}")
 
     argv = spec.get("args")
     if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
@@ -682,7 +679,7 @@ def build_envelope(
     job: dict,
     spec: dict,
     ledger: dict | None,
-    record_id: str,
+    record: dict,
     out_rel: str,
     expected_exit: int,
     start_record: dict | None = None,
@@ -774,10 +771,10 @@ def build_envelope(
             "missing": run["outputs"]["missing"],
         },
         "campaign": {
-            "record_id": record_id,
+            "record_id": record["record_id"],
             "experiment": payload["experiment"],
-            "points": len(payload["points"]),
-            "points_ok": sum(1 for r in payload["results"] if r.get("status") == "ok"),
+            "points": record["grid"]["points"],
+            "points_ok": record["grid"]["points_ok"],
             "workers": payload.get("jobs"),
             "grid_wall_seconds": payload["wall_seconds"],
             "ngspice": payload["ngspice"],
@@ -918,12 +915,7 @@ def record_on_worker(
             f"this checkout is at {now['commit'][:12]} but the campaign ran at "
             f"{source_commit[:12]}; record from the commit that ran"
         )
-    git = {
-        "commit": source_commit,
-        "short": source_commit[:7],
-        "branch": now["branch"],
-        "dirty": False,
-    }
+    git = {**now, "dirty": False}
 
     ran = payload["testbench"]
     inputs = report.capture_inputs(tb)
@@ -1015,7 +1007,7 @@ def record_on_worker(
         job,
         _read_json(stage / "inputs" / "spec.json", "the staged spec.json"),
         ledger,
-        record_id,
+        record,
         out_rel,
         expected_exit,
         start_record=launch,

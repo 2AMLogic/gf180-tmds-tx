@@ -35,11 +35,11 @@ import hashlib
 import json
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from git_tracked import tracked_files
 
-ENVELOPE_DIR = PurePosixPath("signoff/envelopes")
+ENVELOPE_DIR = "signoff/envelopes"
 ESCALATION = (
     "escalate to the repo owner -- re-attesting an envelope is a sign-off action; "
     "do not regenerate it to clear this check (signoff/README.md, 'CI: the record cannot rot')"
@@ -48,7 +48,13 @@ ESCALATION = (
 
 def through_symlink(path: Path, root: Path) -> bool:
     """Whether opening ``path`` would follow a symlink below ``root``."""
-    return any(p.is_symlink() for p in (path, *path.parents) if root in p.parents)
+    if root not in path.parents:
+        return False
+    while path != root:
+        if path.is_symlink():
+            return True
+        path = path.parent
+    return False
 
 
 def envelope_problems(envelope: Path, root: Path, tracked: set[str]) -> list[str]:
@@ -90,10 +96,16 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"cannot list tracked files under {root}: {exc}", file=sys.stderr)
         return 1
-    for name in sorted(tracked):
-        rel = PurePosixPath(name)
-        if rel.parent == ENVELOPE_DIR and rel.suffix == ".json":
-            problems += envelope_problems(root / rel, root, tracked)
+    # Direct children only; a file named exactly ".json" has no suffix and is not one.
+    envelopes = sorted(
+        rel
+        for rel in tracked
+        if rel.endswith(".json")
+        and rel.rpartition("/")[0] == ENVELOPE_DIR
+        and rel != ENVELOPE_DIR + "/.json"
+    )
+    for rel in envelopes:
+        problems += envelope_problems(root / rel, root, tracked)
     if problems:
         print("attestation drift:", file=sys.stderr)
         for problem in problems:

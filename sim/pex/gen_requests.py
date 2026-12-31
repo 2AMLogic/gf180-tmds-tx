@@ -90,7 +90,7 @@ request sweeps.
 
 The analysis a request sends is the one line its rates select
 (``Testbench.analyses_for_rate``), split by the batch backend's parser
-(``harness.batch._parse_analysis``) exactly as the harness's own ``klt sim``
+(``harness.request_inputs._parse_analysis``) exactly as the harness's own ``klt sim``
 requests are: a bench that selects any other number of lines is refused by
 name before any file is written (issue #530), where this generator used to
 keep the first line and drop the rest.
@@ -113,6 +113,7 @@ from harness.batch import BatchError, _parse_analysis, build_mc_request  # noqa:
 from harness.corners import ResolvedGrid, resolve_grid  # noqa: E402
 from harness.klt_envelope import (  # noqa: E402
     EnvelopeError,
+    request_rates,
     swept_params,
     tag_measurements,
     translate_measurements as _translate,
@@ -227,11 +228,11 @@ def _wrapper_block() -> list[str]:
 def _graded_measurements(tb) -> list[dict]:
     """The bench's measurements for a request: the shared translator's
     ``klt sim`` measurement entries
-    (``harness.klt_envelope.translate_measurements``: raw ``.meas`` cards,
+    (``harness.request_inputs.translate_measurements``: raw ``.meas`` cards,
     then ``PARAM`` cards over raw-card results, then dependency-ordered
     ``expr`` entries) with this generator's wrapper node rewrites
     (``NODE_REWRITES``), each entry then carrying the ``limits`` of its
-    ``checks`` entry (issue #847): ``harness.klt_envelope.tag_measurements``,
+    ``checks`` entry (issue #847): ``harness.request_inputs.tag_measurements``,
     the same per-corner ``min``/``max`` the item 5 envelopes and the batch
     record leg attach, so ``klt sim`` grades a completed
     measurement outside its window as a failed limit on every unit of each
@@ -441,12 +442,9 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
             for line in _prepare_options(tb).lines
             if not line.lower().startswith(".options reltol")
         )
-        rate_slices = (
-            [[rate] for rate in tb.rates_mbps] if tb.analyses_by_rate else [None]
-        )
-        for rates in rate_slices:
-            grid = resolve_grid(tb, rates_mbps=rates)
-            stem = tb.name if rates is None else f"{tb.name}_{rates[0]:g}mbps"
+        for rate in request_rates(tb):
+            grid = resolve_grid(tb, rates_mbps=None if rate is None else [rate])
+            stem = tb.name if rate is None else f"{tb.name}_{rate:g}mbps"
             request_path = requests_dir / f"{stem}.json"
             body_path = bodies_dir / f"{stem}.spice"
             body_rel = body_path.relative_to(request_path.parent).as_posix()
@@ -467,8 +465,15 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
 def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
     """Check the DUT swap point, positional wrapper pins and VDD rail source."""
     expected_vdd = "vvdd_rail vdd 0 dc {vdd_val}"
-    lines = text.splitlines()
-    includes = [line for line in lines if _INCLUDE_RE.match(line)]
+    includes = []
+    has_x = False
+    found = 0
+    for line in text.splitlines():
+        if _INCLUDE_RE.match(line):
+            includes.append(line)
+        card = line.strip().lower()
+        has_x = has_x or card == expected_x
+        found += card == expected_vdd
     if len(includes) != 1:
         raise SystemExit(
             f"{path.name}: {len(includes)} .include/.inc lines (klt pex "
@@ -481,13 +486,11 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
             f"{path.name}: include target {target} does not resolve to "
             f"{DUT_FILE.name}"
         )
-    cards = [line.strip().lower() for line in lines]
-    if expected_x not in cards:
+    if not has_x:
         raise SystemExit(
             f"{path.name}: wrapper X line {expected_x!r} not found "
             "(pin order must match the DUT header positionally)"
         )
-    found = cards.count(expected_vdd)
     if found != 1:
         raise SystemExit(
             f"{path.name}: {found} `vvdd_rail VDD 0 dc {{vdd_val}}` cards, "

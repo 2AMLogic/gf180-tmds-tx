@@ -78,17 +78,17 @@ Cold-start invocation (requires OpenROAD on `PATH`, run via the pinned
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record)
-import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB/CORNER, run_openroad, openroad_version)
+from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record)
+from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, ORFS_GF180_PLATFORM, STD_CELL_LIB/CORNER, run_openroad, openroad_failed, openroad_version)
 
 TOP = "tmds_encoder"
 
@@ -96,7 +96,6 @@ OUT_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
 
-ROUTED_DEF = OUT_DIR / "pnr" / "tmds_encoder.def"
 PNR_RECORD_ID = "20260817-105608-049c240"  # issue #115's four-stage (DR-0009) P&R record, cited below
 
 SDF_PATH = STA_DIR / "tmds_encoder.sdf"
@@ -112,16 +111,7 @@ SPEF_PATH = STA_DIR / "tmds_encoder.spef"
 # platform's typical-process deck) -- see this module's docstring's "RC
 # extraction corner" section for why pairing it with the `tt_025C_3v30`
 # liberty corner is not a mismatch.
-ORFS_ROOT = Path("/OpenROAD-flow-scripts")
-ORFS_RCX_RULES = (
-    ORFS_ROOT
-    / "flow"
-    / "platforms"
-    / "gf180"
-    / "openROAD"
-    / "rcx"
-    / "gf180mcu_1p5m_1tm_9k_sp_smim_OPTB_typ.rules"
-)
+ORFS_RCX_RULES = pnr.ORFS_GF180_PLATFORM / "openROAD" / "rcx" / "gf180mcu_1p5m_1tm_9k_sp_smim_OPTB_typ.rules"
 RCX_CORNER_NAME = "TYP"
 RCX_RC_CORNER = "FuncRCtyp"  # config.mk's own TC_RCX_RC_CORNER label
 
@@ -149,8 +139,8 @@ exit
 
 
 def parse_worst_unconstrained_delay(log_text: str) -> str | None:
-    matches = _WORST_DELAY_RE.findall(log_text)
-    return matches[0] if matches else None
+    m = _WORST_DELAY_RE.search(log_text)
+    return m.group(1) if m else None
 
 
 def parse_net_counts(log_text: str) -> str | None:
@@ -179,9 +169,9 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    if not ROUTED_DEF.is_file():
+    if not pnr.FINAL_DEF.is_file():
         print(
-            f"ERROR: routed DEF not found at {ROUTED_DEF} -- run flow/pnr_tmds_encoder.py "
+            f"ERROR: routed DEF not found at {pnr.FINAL_DEF} -- run flow/pnr_tmds_encoder.py "
             "(issue #84) first",
             file=sys.stderr,
         )
@@ -192,11 +182,10 @@ def main() -> int:
     log_path = REPORTS_DIR / f"{rid}.sta.log"
 
     STA_DIR.mkdir(parents=True, exist_ok=True)
-    script = build_tcl(tech_lef, sc_lef, liberty, ROUTED_DEF)
+    script = build_tcl(tech_lef, sc_lef, liberty, pnr.FINAL_DEF)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
     returncode, log_text = pnr.run_openroad(script, log_path)
-    if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
-        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
+    if pnr.openroad_failed(returncode, log_text, log_path):
         return 1
     if not SDF_PATH.is_file():
         print(f"ERROR: openroad reported success but {SDF_PATH} was not written", file=sys.stderr)
@@ -207,7 +196,6 @@ def main() -> int:
 
     worst_delay = parse_worst_unconstrained_delay(log_text)
     net_counts = parse_net_counts(log_text)
-    or_version = pnr.openroad_version(log_text)
     print(
         f"OK: SDF written to {SDF_PATH}, SPEF written to {SPEF_PATH} "
         f"(worst unconstrained input-to-register delay: {worst_delay} ns; {net_counts})"
@@ -217,7 +205,7 @@ def main() -> int:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(
-                rid, when, pdk, worst_delay, net_counts, or_version, dirty, sha
+                rid, when, pdk, worst_delay, net_counts, pnr.openroad_version(log_text), dirty, sha
             ),
         )
         if status:
@@ -227,13 +215,14 @@ def main() -> int:
 
 
 def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha) -> str:
+    routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
     return f"""\
 # Record {rid}
 
 - **Record ID**: {rid}
 - **Claim**: A back-annotated SDF (real per-cell and per-net delays) and its
   underlying extracted-parasitics SPEF exist for the post-route digital
-  layout issue #115 produced (routed DEF `flow/tmds_encoder/pnr/tmds_encoder.def`,
+  layout issue #115 produced (routed DEF `{routed_def}`,
   record `{PNR_RECORD_ID}`, git commit `{sha}`) -- the four-stage (DR-0009)
   netlist, place-and-routed through the timing-driven-synthesis + CTS +
   timing-repair machinery issue #100 built and issue #115 extended -- built against the gf180mcu
@@ -248,7 +237,7 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
   (STA) job, not this one's.
 - **P&R revision cited**: issue #115's evidence record `{PNR_RECORD_ID}`
   (`flow/tmds_encoder/records/{PNR_RECORD_ID}.md`), routed DEF
-  `flow/tmds_encoder/pnr/tmds_encoder.def`, git commit `{sha}`.
+  `{routed_def}`, git commit `{sha}`.
 - **Tool versions**:
   - OpenROAD/OpenSTA: `{or_version}` (run via the `openroad/orfs:latest`
     Docker image -- see `flow/README.md`'s "Pinned toolchain")
@@ -274,9 +263,9 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
      delay genuinely rounds to 0.000 at 3-decimal SDF precision for every
      net checked; corroborated independently by `report_checks` showing
      identical worst-path timing with and without parasitics extracted.
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
-  - Routed DEF (input, unmodified): `flow/tmds_encoder/pnr/tmds_encoder.def`
+  - Routed DEF (input, unmodified): `{routed_def}`
   - SDF: `flow/tmds_encoder/sta/tmds_encoder.sdf`
   - SPEF: `flow/tmds_encoder/sta/tmds_encoder.spef`
   - OpenSTA script: `flow/tmds_encoder/reports/{rid}.sta.tcl`

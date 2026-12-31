@@ -38,8 +38,10 @@ change the exit status: it is a result, and the record states it.
 from __future__ import annotations
 
 import argparse
+import functools
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -50,15 +52,16 @@ from flow import serializer_rate_feasibility as floor  # noqa: E402
 from flow import sta_tmds_encoder as encsta  # noqa: E402
 from flow import synth_tmds_encoder as enc  # noqa: E402
 from flow import synth_tmds_serializer as synth  # noqa: E402
-from sim.harness import report as harness  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
-CORNERS = [c for c, _ in encsta.CORNERS]
+CORNERS = encsta.CORNERS
 
 #: clk_bit runs at twice clk_half and clk_pix at one fifth.
 CLK_HALF_480P_MHZ = floor.CLK_HALF_MHZ["480p"]
 CLK_HALF_720P60_MHZ = floor.CLK_HALF_MHZ["720p60"]
 DUTIES = floor.CLK_HALF_DUTY_BAND
+#: Session key of each 480p ``half`` run, in duty-band order.
+DUTY_KEYS_480P = {d: f"480p_duty{round(d * 100)}" for d in DUTIES}
 
 #: Latest arrival of `tmds` after the pixel edge: the encoder's launch flop
 #: clock-to-Q as routed at ss_125C_3v00 (the sequential floor's own term).
@@ -68,7 +71,7 @@ TMDS_LAUNCH_MAX_NS = floor.SEQUENTIAL_CLK_TO_Q_NS
 #: Instance roles, each found by the net on its Q pin.
 ROLE_NETS = {"div": "clk_half", "sh0": "sh[0]", "ser_q0": "ser[0]", "ser_q1": "ser[1]", "pix_d": "pix_d"}
 
-_INSTANCE_RE = re.compile(r"^  (\S+) (\S+) \(\n(.*?)\n  \);", re.MULTILINE | re.DOTALL)
+_INSTANCE_RE = re.compile(r"^  \S+ (\S+) \(\n(.*?)\n  \);", re.MULTILINE | re.DOTALL)
 _PIN_RE = re.compile(r"\.(\w+)\((.*?)\)")
 
 
@@ -79,10 +82,14 @@ class StaError(RuntimeError):
 def roles(netlist_text: str) -> dict[str, str]:
     """``{role: instance name}`` for the flip-flops the constraints name."""
     by_q: dict[str, str] = {}
-    for _cell, name, body in _INSTANCE_RE.findall(netlist_text):
-        pins = dict(_PIN_RE.findall(body))
-        if "Q" in pins:
-            by_q[pins["Q"].strip()] = name
+    for instance in _INSTANCE_RE.finditer(netlist_text):
+        name, body = instance.groups()
+        q_net = None
+        for pin in _PIN_RE.finditer(body):
+            if pin[1] == "Q":
+                q_net = pin[2]
+        if q_net is not None:
+            by_q[q_net.strip()] = name
     missing = sorted(net for net in ROLE_NETS.values() if net not in by_q)
     if missing:
         raise StaError(f"no flip-flop drives {missing} in the netlist")
@@ -182,23 +189,31 @@ def slack(log: str, name: str) -> float:
     return found
 
 
+#: Slack of ``(corner, session key, section)``, as one invocation reads it.
+SlackLookup = Callable[[str, str, str], float]
+
+
+def slack_lookup(results: dict) -> SlackLookup:
+    """Parse each section of `results` once, when first asked for."""
+    return functools.cache(lambda corner, key, name: slack(results[corner, key], name))
+
+
 def sessions() -> list[tuple[str, str, float, float]]:
     """``(key, kind, clk_half MHz, duty)`` run at every corner."""
-    out = [(f"480p_duty{round(d * 100)}", "half", CLK_HALF_480P_MHZ, d) for d in DUTIES]
+    out = [(key, "half", CLK_HALF_480P_MHZ, d) for d, key in DUTY_KEYS_480P.items()]
     out.append(("480p_div", "div", CLK_HALF_480P_MHZ, 0.5))
     out.append(("720p60_duty50", "half", CLK_HALF_720P60_MHZ, 0.5))
     out.append(("720p60_div", "div", CLK_HALF_720P60_MHZ, 0.5))
     return out
 
 
-def negative_control_holds(results: dict) -> bool:
+def negative_control_holds(read: SlackLookup) -> bool:
     """DR-0014's prediction: at its own corner, the 720p60 run violates on both
     the full-period and the half-period register paths."""
-    log = results[enc.TIMING_CORNER, "720p60_duty50"]
-    return all(slack(log, s) < 0 for s in ("FULL_SETUP", "XFER_SETUP"))
+    return all(read(enc.TIMING_CORNER, "720p60_duty50", s) < 0 for s in ("FULL_SETUP", "XFER_SETUP"))
 
 
-def _table(results: dict, key: str, columns: list[tuple[str, str]]) -> str:
+def _table(read: SlackLookup, key: str, columns: list[tuple[str, str]]) -> str:
     rows = [
         "| Corner | " + " | ".join(title for title, _ in columns) + " |",
         "|---" * (len(columns) + 1) + "|",
@@ -206,13 +221,13 @@ def _table(results: dict, key: str, columns: list[tuple[str, str]]) -> str:
     for c in CORNERS:
         cells = []
         for _title, name in columns:
-            value = slack(results[c, key], name)
+            value = read(c, key, name)
             cells.append(f"{value:+.4f}" + (" **VIOLATED**" if value < 0 else ""))
         rows.append(f"| `{c}` | " + " | ".join(cells) + " |")
     return "\n".join(rows)
 
 
-def floor_comparison(results: dict, mux_ns: float) -> str:
+def floor_comparison(read: SlackLookup, mux_ns: float) -> str:
     """Netlist requirement (span less slack) against the library floor."""
     corner = enc.TIMING_CORNER
     period = encsta.period_ns(CLK_HALF_480P_MHZ)
@@ -220,18 +235,17 @@ def floor_comparison(results: dict, mux_ns: float) -> str:
         "| Path | Span ns | Floor requires | Floor margin | Netlist requires | Netlist margin | Netlist vs floor |",
         "|---|---|---|---|---|---|---|",
     ]
-    items = [("full period (rise to rise)", 0.5, "FULL_SETUP", period, floor.SEQUENTIAL_OVERHEAD_NS_EXACT + mux_ns)]
+    items = [("full period (rise to rise)", DUTY_KEYS_480P[0.5], "FULL_SETUP", period,
+              floor.SEQUENTIAL_OVERHEAD_NS_EXACT + mux_ns)]
     items += [
-        (f"half period, {round(d * 100)} % duty", d, "XFER_SETUP", round(d * period, 4),
+        (f"half period, {round(d * 100)} % duty", key, "XFER_SETUP", round(d * period, 4),
          floor.SEQUENTIAL_OVERHEAD_NS_EXACT)
-        for d in DUTIES
+        for d, key in DUTY_KEYS_480P.items()
     ]
-    items = [(label, f"480p_duty{round(duty * 100)}", name, span, needed)
-             for label, duty, name, span, needed in items]
     items.append(("divider Q->D (`clk_bit` period)", "480p_div", "DIV_SETUP", round(period / 2, 4),
                   floor.SEQUENTIAL_OVERHEAD_NS_EXACT))
     for label, key, name, span, needed in items:
-        margin = slack(results[corner, key], name)
+        margin = read(corner, key, name)
         floor_margin = span - needed
         verdict = "**WORSE**" if margin < floor_margin else "better"
         rows.append(
@@ -241,9 +255,10 @@ def floor_comparison(results: dict, mux_ns: float) -> str:
     return "\n".join(rows)
 
 
-def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sha, dirty) -> str:
+def render_record(*, rid, when, pdk, results, read, mux_ns, inst, hashes, versions, sha, dirty) -> str:
     corner = enc.TIMING_CORNER
-    main_log = results[corner, "480p_duty50"]
+    nominal = DUTY_KEYS_480P[0.5]
+    main_log = results[corner, nominal]
     check = encsta.section(main_log, "CHECK_SETUP").strip()
     div_check = encsta.section(results[corner, "480p_div"], "CHECK_SETUP").strip()
 
@@ -266,22 +281,22 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
         f"### {round(d * 100)} % duty"
         + (" (the divider, the RTL as it is)" if d == 0.5 else " (only if an external 135 MHz clock replaces the divider)")
         + "\n\n"
-        + _table(results, f"480p_duty{round(d * 100)}", [
+        + _table(read, key, [
             *register_columns,
             # Breakdowns of R2R, shown here but not selected for the headline.
             ("Full-period setup", "FULL_SETUP"), ("Full-period hold", "FULL_HOLD"),
             ("Half-period setup", "XFER_SETUP"), ("Half-period hold", "XFER_HOLD"),
         ])
         + "\n\nPixel-domain transfer and `ser` settling:\n\n"
-        + _table(results, f"480p_duty{round(d * 100)}", transfer_columns)
-        for d in DUTIES
+        + _table(read, key, transfer_columns)
+        for d, key in DUTY_KEYS_480P.items()
     )
 
     def worst_of(keys: list[str], columns: list[tuple[str, str]]) -> tuple[float, str]:
-        return min((slack(results[c, k], n), c) for c in CORNERS for k in keys for _title, n in columns)
+        return min((read(c, k, n), c) for c in CORNERS for k in keys for _title, n in columns)
 
     half_worst, half_corner = worst_of(
-        [f"480p_duty{round(d * 100)}" for d in DUTIES],
+        list(DUTY_KEYS_480P.values()),
         register_columns + transfer_columns,
     )
     div_worst, div_corner = worst_of(["480p_div"], divider_columns)
@@ -292,7 +307,7 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
 
     control_met = [
         c for c in CORNERS
-        if min(slack(results[c, "720p60_duty50"], n) for n in ("R2R_SETUP",)) >= 0
+        if read(c, "720p60_duty50", "R2R_SETUP") >= 0
     ]
     half_t = encsta.period_ns(CLK_HALF_480P_MHZ)
     hashes_md = "\n".join(f"  - `{k}`: `{v}`" for k, v in hashes.items())
@@ -329,7 +344,7 @@ describe an external clock: the present divider cannot produce them.
 clock pin with no clock tree, so this path carries that whole load. Timed in a session with
 only `clk_bit` declared: with `clk_half` generated on Q, OpenSTA does not time Q -> D.
 
-{_table(results, "480p_div", divider_columns)}
+{_table(read, "480p_div", divider_columns)}
 
 The `ss_125C_3v00` result comes from the load: `{inst['div']}` is a drive-1 flop whose Q
 feeds every `clk_half` clock pin directly (the log's fanout and slew columns show it), so its
@@ -337,11 +352,11 @@ clock-to-Q is far above the floor's. A clock tree would buffer this net; **no ru
 that doing so closes the path**, and this record does not claim it.
 
 Electrical limits (max slew / capacitance / fanout): divider sessions, {limits("480p_div")};
-`clk_half` sessions, {limits("480p_duty50")}.
+`clk_half` sessions, {limits(nominal)}.
 
 ## Comparison with the floor (`flow/serializer_rate_feasibility.py`, `{corner}`)
 
-{floor_comparison(results, mux_ns)}
+{floor_comparison(read, mux_ns)}
 
 **The floor is not like-for-like and is not retired by this.** Its
 {floor.SEQUENTIAL_OVERHEAD_NS_EXACT:.4f} ns sequential term is **post-route** (a routed
@@ -381,7 +396,7 @@ clock slew. A netlist row that is "better" can become worse after layout; a row 
   integration requirement, not something this block guarantees.
 - **Recovery / removal** at the `clk_half` flops, 50 % duty (the divider):
 
-{_table(results, "480p_duty50", [("Worst recovery", "RECOVERY"), ("Worst removal", "REMOVAL")])}
+{_table(read, nominal, [("Worst recovery", "RECOVERY"), ("Worst removal", "REMOVAL")])}
 
   OpenSTA does not know that `rst` holds `clk_half` stopped. It checks removal against a
   `clk_half` edge at the very `clk_bit` edge that launches the release, and reports what is
@@ -417,10 +432,10 @@ Same netlist and script. DR-0014 predicts a violation from its `{corner}` floor,
 run violates there on the full-period and half-period paths.
 {f"**At {', '.join(f'`{c}`' for c in control_met)} the register-to-register paths MEET timing pre-layout**; those corners still violate on other paths below. This is no evidence that 720p60 closes: there is no wire or clock tree, and DR-0014 is a slow-corner argument." if control_met else "Register-to-register paths violate at every corner."}
 
-{_table(results, "720p60_duty50", [("R2R setup", "R2R_SETUP"), ("Full-period setup", "FULL_SETUP"),
+{_table(read, "720p60_duty50", [("R2R setup", "R2R_SETUP"), ("Full-period setup", "FULL_SETUP"),
                                    ("Half-period setup", "XFER_SETUP"), ("`tmds`->`sh` setup", "TMDS_SETUP")])}
 
-{_table(results, "720p60_div", [("Divider Q->D setup (742.5 MHz)", "DIV_SETUP")])}
+{_table(read, "720p60_div", [("Divider Q->D setup (742.5 MHz)", "DIV_SETUP")])}
 
 ## What would not carry over to DR-0017 (`Proposed`, not ratified)
 
@@ -466,21 +481,23 @@ def main() -> int:
         inst = roles(netlist.read_text())
         mux_ns = floor.mux2_i0_to_z_fall_ns(liberties[enc.TIMING_CORNER].read_text())
 
-        git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
-        when, rid = enc.new_record_id()
+        git = synth.record_provenance()  # before this run writes anything
+        when, rid = enc.new_record_id(git["short"])
         synth.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
         synth.RECORDS_DIR.mkdir(parents=True, exist_ok=True)
         work = REPO_ROOT / "flow" / "build" / "sta_serializer"
         work.mkdir(parents=True, exist_ok=True)
 
+        # The constraints and queries do not depend on the corner; only the Liberty does.
+        prepared = [
+            (key, build_sdc(kind, mhz, duty, inst), build_queries(kind, inst))
+            for key, kind, mhz, duty in sessions()
+        ]
         results: dict[tuple[str, str], str] = {}
         for corner in CORNERS:
             scripts, logs = [], []
-            for key, kind, mhz, duty in sessions():
-                tcl = build_tcl(
-                    tech_lef, sc_lef, liberties[corner], netlist,
-                    build_sdc(kind, mhz, duty, inst), build_queries(kind, inst),
-                )
+            for key, sdc, queries in prepared:
+                tcl = build_tcl(tech_lef, sc_lef, liberties[corner], netlist, sdc, queries)
                 returncode, log = pnr.run_openroad(tcl, work / f"{corner}_{key}.log")
                 scripts.append(f"# ##### session {key} #####\n{tcl}")
                 logs.append(f"##### session {key} #####\n{log}")
@@ -491,7 +508,8 @@ def main() -> int:
             (synth.REPORTS_DIR / f"{rid}.sta_{corner}.log").write_text("".join(logs))
             print(f"STA: {corner} done")
 
-        if not negative_control_holds(results):
+        read = slack_lookup(results)
+        if not negative_control_holds(read):
             raise StaError(f"negative control: 720p60 meets register timing at {enc.TIMING_CORNER}")
 
         hashes = {
@@ -506,7 +524,7 @@ def main() -> int:
                 ["openroad", "-version"], capture_output=True, text=True, check=True
             ).stdout.strip()
         record = render_record(
-            rid=rid, when=when, pdk=pdk, results=results, mux_ns=mux_ns, inst=inst,
+            rid=rid, when=when, pdk=pdk, results=results, read=read, mux_ns=mux_ns, inst=inst,
             hashes=hashes, versions=version,
             sha=git["commit"], dirty=git["dirty"],
         )
@@ -518,7 +536,7 @@ def main() -> int:
         print(record)
         return 0
     path = synth.RECORDS_DIR / f"{rid}.md"
-    return enc.publish_record(path, record, f"ERROR: record {path} already exists")
+    return enc.publish_record(path, record)
 
 
 if __name__ == "__main__":

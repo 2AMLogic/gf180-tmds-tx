@@ -65,17 +65,14 @@ if str(TESTS_DIR) not in sys.path:
 from _dut_netlist import (  # noqa: E402
     REPO_ROOT,
     SCRIPTS_DIR,
+    RegenerationMixin,
     _M_RE,
     _X_RE,
     _cards,
     _logical_cards,
     _params,
     _value,
-    assert_check_mode_passes,
-    assert_crlf_source_hashes_its_raw_bytes,
-    assert_fresh_regeneration,
     assert_junction_geometry_present,
-    assert_source_hash_names_the_bytes_translated,
     assert_terminals_and_params_preserved,
     xcore_pin_map,
 )
@@ -213,25 +210,17 @@ def _deck_ohms(match: re.Match) -> float:
     return _value(match.group("ohms_r") or match.group("ohms_x"))
 
 
-class RegenerationTests(unittest.TestCase):
+class RegenerationTests(RegenerationMixin, unittest.TestCase):
     """The committed DUT is exactly what the generator produces today."""
 
-    def test_committed_dut_matches_fresh_regeneration(self):
-        assert_fresh_regeneration(self, gen, EXTRACTED, DUT)
-
-    def test_check_mode_agrees(self):
-        assert_check_mode_passes(self, gen)
+    gen = gen
+    extracted = EXTRACTED
+    dut = DUT
 
     def test_header_records_the_source_sha256(self):
         # An evidence record taken against this DUT cites it, so a
         # re-extraction not followed by a regeneration must be detectable.
         self.assertIn(f"source sha256 : {sha256(EXTRACTED)}", DUT.read_text())
-
-    def test_source_hash_names_the_bytes_translated(self):
-        assert_source_hash_names_the_bytes_translated(self, gen, EXTRACTED)
-
-    def test_crlf_source_hashes_its_raw_bytes(self):
-        assert_crlf_source_hashes_its_raw_bytes(self, gen, EXTRACTED)
 
 
 class ExtractionReportTests(unittest.TestCase):

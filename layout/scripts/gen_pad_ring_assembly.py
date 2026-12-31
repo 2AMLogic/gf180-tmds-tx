@@ -61,8 +61,8 @@ guarantee it finishes in one PR"):
 - Clamp size is `N_FINGERS` (20 fingers, `gf180_tmds_pad_v2`'s own as-drawn
   array) -- a representative, DRC/LVS-provable size, not yet the final
   HBM-qualified one (`design/esd-capacitance-budget.md` Sec.2a/9.6). The
-  row-fold this module ports from `pad_pitch_fit_study.py`
-  (`clamp_rows`/`_draw_production_pad`) means a future larger clamp is a
+  row fold (`clamp_rows`, applied inside `_draw_production_pad`, both in
+  `pad_ring_cells.py`) means a future larger clamp is a
   constant change here, not a redesign -- issue #143 already checked the
   whole HBM-sizing window folds inside DR-0011's ratified 350 um pitch.
 
@@ -80,25 +80,16 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     DEFAULT_BUS_WIDTH_UM,
     DVDD_BAND,
     DVSS_BAND,
-    FINGER_DEPTH,
-    MAX_FINGERS_PER_ROW,
     PAD_PITCH_UM,
-    PAD_SIDE,
     PAD_STRUCT_OY_UM,
-    RING_DEPTH_UM,
     TAP_M1_HALF_UM,
     TAP_WIDTH_UM,
     VIA_HALF,
-    _array_height,
     _draw_diode_clamp_array,
     _draw_production_pad,
     _draw_ring_strap,
     _draw_substrate_tap,
     _draw_tap,
-    _row_pitch,
-    _row_span,
-    _struct_width_um,
-    clamp_rows,
     require_fits_pad_pitch,
     tap_positions,
 )
@@ -106,8 +97,7 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
 try:  # pragma: no cover -- exercised by whichever environment is present
     import klayout.db as db
 except ModuleNotFoundError:  # pragma: no cover
-    # The pure arithmetic this module imports (`clamp_rows`,
-    # `_struct_width_um`, `require_fits_pad_pitch`) is stdlib and
+    # The fold and fit checks (`clamp_rows`, `require_fits_pad_pitch`) are
     # unit-tested in layout/tests/, which runs in CI's deliberately
     # PDK-free, KLayout-free job (same convention `pad_pitch_fit_study.py`
     # established, issue #143). Only `build()` needs klayout.db, and it says
@@ -131,25 +121,17 @@ from gf180_layers import (  # shared layer table (issue #255)
     VIA1,
     VIA2,
     make_drawers,
+    write_gds,
 )
 
 
-# The DR-0011 slot constants (PAD_PITCH_UM, RING_DEPTH_UM, PAD_STRUCT_OY_UM)
-# and the shared pad/strap constants (DVSS_BAND, DVDD_BAND,
-# STRAP_STITCH_PITCH_UM, PAD_SIDE, PAD_OPENING_MARGIN, PAD_VIA_GAP_UM,
-# FINGER_*, ROW_GAP_UM, DEFAULT_BUS_WIDTH_UM, MAX_FINGERS_PER_ROW), the fold
-# arithmetic (`clamp_rows`, `_row_span`, `_row_pitch`, `_array_height`), the
-# slot-fit arithmetic built on it (`_struct_width_um`,
-# `require_fits_pad_pitch`) and the strap / substrate-tap / clamp-array /
-# production-pad drawing helpers have one definition, in pad_ring_cells.py
-# (issues #262, #350, #413, #445; the fold itself was
-# pad_pitch_fit_study.py's, issue #143/#242), shared with
-# pad_pitch_fit_study.py and imported at the top of this module.
+# The assembly and fit study share the DR-0011 slot constants, clamp-fold
+# arithmetic, slot-fit guard and pad drawing helpers in pad_ring_cells.py.
 
 # This driver's own as-drawn clamp size -- gf180_tmds_pad_v2's own 20-finger
 # array (issue #87), not yet the final HBM-qualified size
 # (design/esd-capacitance-budget.md Sec.2a/9.6 -- literature-bounded, still
-# open). `clamp_rows` below folds any larger future size into rows, so
+# open). `_draw_production_pad` folds any larger future size into rows, so
 # raising this later is a constant change, not a redesign.
 N_FINGERS = 20
 
@@ -253,7 +235,7 @@ def _draw_vdd_clamp(
     return {"x": ox + tcx, "y": oy + tap_cy, "spine_x": ox + via_cx, "bus_y": oy + bus_cy}
 
 
-def _route(top, L, waypoints: list[tuple[float, float]], width: float, metal_spec) -> None:
+def _route(rect, waypoints: list[tuple[float, float]], width: float, metal_spec) -> None:
     """Draw a Manhattan metal path through `waypoints` (each consecutive
     pair sharing one coordinate) on a single metal layer.
 
@@ -268,25 +250,18 @@ def _route(top, L, waypoints: list[tuple[float, float]], width: float, metal_spe
     path's true start/end.
     """
 
-    _, rect, _ = make_drawers(top, L=L)
-
     half = width / 2
     for (x0, y0), (x1, y1) in zip(waypoints, waypoints[1:]):
-        if x0 == x1:
-            rect(metal_spec, x0 - half, min(y0, y1) - half, x1 + half, max(y0, y1) + half)
-        elif y0 == y1:
-            rect(metal_spec, min(x0, x1) - half, y0 - half, max(x0, x1) + half, y1 + half)
-        else:
+        if x0 != x1 and y0 != y1:
             raise ValueError(f"non-Manhattan segment: ({x0},{y0}) -> ({x1},{y1})")
+        rect(metal_spec, min(x0, x1) - half, min(y0, y1) - half, max(x0, x1) + half, max(y0, y1) + half)
 
 
-def _land_via_stack(top, L, x: float, y: float) -> None:
+def _land_via_stack(rect, x: float, y: float) -> None:
     """Drop a Metal1<->Metal2 via1 stack at (x, y): a small Metal1 pad (to
     overlap whatever net already occupies that point -- a driver pin, or a
     pad's own cathode landing) plus Metal2 pad and the via1 cut joining
     them, so a Metal2 router segment can pick up an M1-level net."""
-
-    _, rect, _ = make_drawers(top, L=L)
 
     half = 0.4 / 2
     rect(METAL1, x - half, y - half, x + half, y + half)
@@ -312,7 +287,7 @@ def build(
     if db is None:  # pragma: no cover -- environment-dependent
         raise RuntimeError(
             "drawing this assembly needs the `klayout` PyPI package (klayout.db); "
-            "the pure fold/fit arithmetic (clamp_rows, _struct_width_um) needs no "
+            "the pure fold/fit arithmetic (clamp_rows, require_fits_pad_pitch) needs no "
             "such thing and is exercised directly by layout/tests/"
         )
 
@@ -367,8 +342,8 @@ def build(
 
     # -- Ring supply straps (DR-0011 ring continuity) -----------------------
     total_width = 2 * PAD_PITCH_UM
-    _draw_ring_strap(top, L, 0.0, total_width, *DVSS_BAND)
-    _draw_ring_strap(top, L, 0.0, total_width, *DVDD_BAND)
+    _draw_ring_strap(rect, 0.0, total_width, *DVSS_BAND)
+    _draw_ring_strap(rect, 0.0, total_width, *DVDD_BAND)
 
     # -- Substrate tap, tied into the DVSS strap at the pad-pair gap -------
     tap_x = PAD_PITCH_UM - 0.5
@@ -379,8 +354,11 @@ def build(
     # Each structure is centred in its own PAD_PITCH_UM slot (scope item 4)
     # rather than offset by the pre-#149 placeholder's fixed 0.5um, which was
     # fine for a 6.6um plate and is not for a struct_width-um one.
-    pad0 = _draw_production_pad(top, L, pad0_cx - struct_width / 2, PAD_STRUCT_OY_UM, "OUTP", n_fingers, bus_width)
-    pad1 = _draw_production_pad(top, L, pad1_cx - struct_width / 2, PAD_STRUCT_OY_UM, "OUTN", n_fingers, bus_width)
+    # The taps and the VDD-side clamps below reuse these two x origins.
+    pad0_ox = pad0_cx - struct_width / 2
+    pad1_ox = pad1_cx - struct_width / 2
+    pad0 = _draw_production_pad(top, L, pad0_ox, PAD_STRUCT_OY_UM, "OUTP", n_fingers, bus_width)
+    pad1 = _draw_production_pad(top, L, pad1_ox, PAD_STRUCT_OY_UM, "OUTN", n_fingers, bus_width)
 
     # -- Distributed substrate taps along each VSS-side clamp row -----------
     # DF.14_MV's 15 um reach, the VSS-side counterpart of the Nwell row in
@@ -392,15 +370,11 @@ def build(
     # The landing sits on the row's first tap, clear of both Metal2 columns
     # beside it: the Nwell tap's route 3 um west and the driver's output
     # route 25 um east.
-    rows = clamp_rows(n_fingers)
-    bus_bottom = pad0["y"] - bus_width / 2
-    tap_top = min(PAD_STRUCT_OY_UM, bus_bottom) - TAP_ROW_GAP_UM
+    tap_top = min(PAD_STRUCT_OY_UM, pad0["bus_y0"]) - TAP_ROW_GAP_UM
     psub_tap_cy = tap_top - TAP_WIDTH_UM / 2
-    last_finger_top = PAD_STRUCT_OY_UM + (len(rows) - 1) * _row_pitch(bus_width) + FINGER_DEPTH
-    positions = tap_positions(_row_span(max(rows)), last_finger_top - tap_top)
+    positions = tap_positions(pad0["row_span"], pad0["finger_top"] - tap_top)
     dvss_cy = (DVSS_BAND[0] + DVSS_BAND[1]) / 2
-    for slot_cx in (pad0_cx, pad1_cx):
-        row_x0 = slot_cx - struct_width / 2
+    for row_x0 in (pad0_ox, pad1_ox):
         for pos in positions:
             _draw_tap(top, L, row_x0 + pos + TAP_WIDTH_UM / 2, psub_tap_cy, PPLUS, "VSS")
         land_cx = row_x0 + positions[0] + TAP_WIDTH_UM / 2
@@ -409,7 +383,7 @@ def build(
         rect(METAL1, land_cx - m1_half, psub_tap_cy - m1_half, bar_x1, psub_tap_cy + m1_half)
         rect(VIA1, land_cx - VIA_HALF, psub_tap_cy - VIA_HALF, land_cx + VIA_HALF, psub_tap_cy + VIA_HALF)
         rect(METAL2, land_cx - m1_half, psub_tap_cy - m1_half, land_cx + m1_half, psub_tap_cy + m1_half)
-        _route(top, L, [(land_cx, psub_tap_cy), (land_cx, dvss_cy)], 0.7, METAL2)
+        _route(rect, [(land_cx, psub_tap_cy), (land_cx, dvss_cy)], 0.7, METAL2)
         rect(VIA2, land_cx - VIA_HALF, dvss_cy - VIA_HALF, land_cx + VIA_HALF, dvss_cy + VIA_HALF)
 
     # -- VDD-side clamp per pad: pd2nw array + Nwell tap -> DVDD strap ------
@@ -417,11 +391,9 @@ def build(
     # sits above its pad's VSS-side array; a Metal1 spine ties its anode bus
     # to the pad net, and the Nwell tap's Metal2 runs down onto the DVDD
     # strap's Metal3 through one via2.
-    array_top = _array_height(rows, bus_width)
-    vdd_oy = PAD_STRUCT_OY_UM + array_top + VDD_CLAMP_GAP_UM
+    vdd_oy = pad0["array_top"] + VDD_CLAMP_GAP_UM  # both slots share it
     strap_cy = (DVDD_BAND[0] + DVDD_BAND[1]) / 2
-    for slot_cx in (pad0_cx, pad1_cx):
-        ox = slot_cx - struct_width / 2
+    for ox in (pad0_ox, pad1_ox):
         clamp = _draw_vdd_clamp(top, L, ox, vdd_oy, "VDD", n_fingers, bus_width)
         # anode bus -> pad net: Metal1 spine from the pad's own bus up to this
         # array's bus, on the column both arrays' buses already reach.
@@ -434,26 +406,24 @@ def build(
             clamp["bus_y"] + bus_width / 2,
         )
         # Nwell tap -> DVDD strap: Metal2 straight down, via2 into Metal3.
-        _route(top, L, [(clamp["x"], clamp["y"]), (clamp["x"], strap_cy)], 0.7, METAL2)
+        _route(rect, [(clamp["x"], clamp["y"]), (clamp["x"], strap_cy)], 0.7, METAL2)
         rect(VIA2, clamp["x"] - VIA_HALF, strap_cy - VIA_HALF, clamp["x"] + VIA_HALF, strap_cy + VIA_HALF)
 
     # -- Route driver outputs up to their pads, on Metal2 -------------------
     # Landing point is each pad's row-0 Metal1 bus centre (scope item 5).
-    _land_via_stack(top, L, outp_x, outp_y)
-    _land_via_stack(top, L, pad0["x"], pad0["y"])
+    _land_via_stack(rect, outp_x, outp_y)
+    _land_via_stack(rect, pad0["x"], pad0["y"])
     _route(
-        top,
-        L,
+        rect,
         [(outp_x, outp_y), (outp_x, outp_y - 3.0), (pad0["x"], outp_y - 3.0), (pad0["x"], pad0["y"])],
         0.35,
         METAL2,
     )
 
-    _land_via_stack(top, L, outn_x, outn_y)
-    _land_via_stack(top, L, pad1["x"], pad1["y"])
+    _land_via_stack(rect, outn_x, outn_y)
+    _land_via_stack(rect, pad1["x"], pad1["y"])
     _route(
-        top,
-        L,
+        rect,
         [(outn_x, outn_y), (outn_x, outn_y + 3.0), (pad1["x"], outn_y + 3.0), (pad1["x"], pad1["y"])],
         0.35,
         METAL2,
@@ -464,11 +434,10 @@ def build(
     # returns -- two 0.26um vias 0.25um apart would merge into one 0.26 x
     # 0.51um via, which via1.width.1's fixed square size rejects.
     tap_land_x, tap_land_y = tap_land["x"], tap_land["y"]
-    _land_via_stack(top, L, vss_x, vss_y)
-    _land_via_stack(top, L, tap_land_x, tap_land_y)
+    _land_via_stack(rect, vss_x, vss_y)
+    _land_via_stack(rect, tap_land_x, tap_land_y)
     _route(
-        top,
-        L,
+        rect,
         [(vss_x, vss_y), (vss_x, tap_land_y), (tap_land_x, tap_land_y)],
         0.35,
         METAL2,
@@ -481,11 +450,10 @@ def build(
         # extra Metal2 wire -- a pure connectivity (net.merged) defect, not
         # a new DRC-illegal shape. Must FAIL `klt lvs` against the same
         # reference netlist the unshorted assembly passes.
-        _land_via_stack(top, L, pad0["x"] + 0.9, pad0["y"])
-        _land_via_stack(top, L, tap_land_x + 0.9, tap_land_y)
+        _land_via_stack(rect, pad0["x"] + 0.9, pad0["y"])
+        _land_via_stack(rect, tap_land_x + 0.9, tap_land_y)
         _route(
-            top,
-            L,
+            rect,
             [
                 (pad0["x"] + 0.9, pad0["y"]),
                 (pad0["x"] + 0.9, tap_land_y),
@@ -495,15 +463,13 @@ def build(
             METAL2,
         )
         _route(
-            top,
-            L,
+            rect,
             [(pad0["x"] + 0.9, pad0["y"]), (pad0["x"], pad0["y"])],
             0.35,
             METAL1,
         )
         _route(
-            top,
-            L,
+            rect,
             [(tap_land_x + 0.9, tap_land_y), (tap_land_x, tap_land_y)],
             0.35,
             METAL1,
@@ -529,10 +495,7 @@ def main() -> None:
     args = ap.parse_args()
 
     layout = build(args.driver_gds, shorted=args.shorted)
-    layout.write(args.output)
-    top = layout.top_cell()
-    bbox = top.bbox()
-    print(f"wrote {args.output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")
+    write_gds(layout, args.output)
 
 
 if __name__ == "__main__":

@@ -42,11 +42,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
-import gate_level_sim_tmds_encoder as gl  # noqa: E402
-import gen_pnr_netlist  # noqa: E402
-import sdf_tmds_encoder as sdf  # noqa: E402
+from flow import gate_level_sim_tmds_encoder as gl  # noqa: E402
+from flow import gen_pnr_netlist  # noqa: E402
+from flow import sdf_tmds_encoder as sdf  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 FLOW_DIR = REPO_ROOT / "flow" / "tmds_encoder"

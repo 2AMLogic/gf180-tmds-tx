@@ -6,7 +6,9 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
+import subprocess
 import sys
 import threading
 import unittest
@@ -29,6 +31,7 @@ from _harness_fixtures import (  # noqa: E402
     load_testbench,
     make_point,
     make_temp_dir,
+    replaced_after_first_read,
     transient_testbench,
 )
 from harness import cli as cli_mod  # noqa: E402
@@ -220,11 +223,20 @@ class GitProvenanceTests(unittest.TestCase):
 
     def test_git_provenance_reports_clean_tree_at_head(self):
         expected_commit = self.git("rev-parse", "HEAD").stdout.strip()
-        prov = report_mod.git_provenance(self.root)
+        expected_branch = self.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        with mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git:
+            prov = report_mod.git_provenance(self.root)
         self.assertEqual(prov["commit"], expected_commit)
         self.assertEqual(prov["short"], expected_commit[:7])
         self.assertFalse(prov["dirty"])
-        self.assertNotEqual(prov["branch"], "unknown")
+        self.assertEqual(prov["branch"], expected_branch)
+        self.assertEqual(
+            git.call_args_list,
+            [
+                mock.call(self.root, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"),
+                mock.call(self.root, "status", "--porcelain=v1", "-z", text=False),
+            ],
+        )
 
     def test_working_tree_dirty_true_for_a_tracked_edit(self):
         (self.root / "README.md").write_text("changed\n")
@@ -321,6 +333,58 @@ class GitProvenanceTests(unittest.TestCase):
         (self.root / "README.md").write_text("changed\n")
         self.assertTrue(report_mod.working_tree_dirty(self.root, ignore=ignore))
 
+    def test_working_tree_dirty_reads_a_literal_arrow_as_part_of_the_name(self):
+        # Splitting on " -> " would take the suffix of these names for a
+        # rename destination, inverting both answers.
+        ignore = re.compile(r"^flow/out/")
+        out = self.root / "flow" / "out"
+        out.mkdir(parents=True)
+        (out / "seed").write_text("seed\n")
+        source = self.root / "x -> flow" / "out" / "a.v"
+        source.parent.mkdir(parents=True)
+        source.write_text("v1\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "add inputs")
+
+        evidence = out / "draft -> final.md"
+        evidence.write_text("draft\n")
+        self.assertFalse(report_mod.working_tree_dirty(self.root, ignore=ignore))
+        source.write_text("v2\n")
+        self.assertTrue(report_mod.working_tree_dirty(self.root, ignore=ignore))
+
+        # Control: a real rename is still classified by its destination.
+        self.git("checkout", "--quiet", "--", ".")
+        self.git("mv", "README.md", "flow/out/README.md")
+        self.assertFalse(report_mod.working_tree_dirty(self.root, ignore=ignore))
+
+    def test_working_tree_dirty_does_not_read_a_copy_source_as_an_entry(self):
+        # A copy entry carries its source as a second field, like a rename.
+        self.git("config", "--local", "status.renames", "copies")
+        source = self.root / "README.md"
+        source.write_text("".join(f"line {n}\n" for n in range(20)))
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "lengthen the input")
+        records = self.root / "sim" / "output-voltage-tc" / "records"
+        (records / "copy.md").write_text(source.read_text())
+        # Git only finds a copy from a source changed in the same index.
+        with source.open("a") as handle:
+            handle.write("more\n")
+        self.git("add", "-A")
+        status = self.git("status", "--porcelain").stdout
+        self.assertIn("C  README.md -> sim/output-voltage-tc/records/copy.md", status)
+        # Ignore both entries: only a misread source field could be left over.
+        ignore = re.compile(r"^(?:sim/|README\.md$)")
+        self.assertFalse(report_mod.working_tree_dirty(self.root, ignore=ignore))
+
+    def test_working_tree_dirty_handles_unquoted_rename_destinations(self):
+        records = self.root / "sim" / "output-voltage-tc" / "records"
+        for name in (b"line\nbreak.md", b"non-utf8-\xff.md"):
+            with self.subTest(name=name):
+                destination = records / os.fsdecode(name)
+                self.git("mv", "README.md", str(destination))
+                self.assertFalse(report_mod.working_tree_dirty(self.root))
+                self.git("mv", str(destination), "README.md")
+
     def test_git_provenance_falls_back_to_unknown_outside_a_git_checkout(self):
         outside = make_temp_dir(self)
         prov = report_mod.git_provenance(outside)
@@ -345,6 +409,31 @@ class GitProvenanceTests(unittest.TestCase):
         self.assertEqual(
             report_mod.git_identity(outside),
             {"commit": "unknown", "short": "unknown", "branch": "unknown"},
+        )
+
+    def test_git_identity_keeps_the_commit_when_the_branch_is_ambiguous(self):
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        # Stubbed: what Git answers for an ambiguous HEAD is the commit alone,
+        # and newer releases refuse to create the ref that provokes it.
+        answer = subprocess.CompletedProcess([], 0, stdout=f"{commit}\n", stderr="")
+        with mock.patch.object(report_mod, "_git", return_value=answer) as git:
+            identity = report_mod.git_identity(self.root)
+        self.assertEqual(identity, {"commit": commit, "short": commit[:7], "branch": "unknown"})
+        git.assert_called_once()
+
+    def test_git_identity_retries_separately_for_unborn_head_with_a_file_named_head(self):
+        root, _ = init_git_repo(self)
+        (root / "HEAD").touch()
+        with mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git:
+            identity = report_mod.git_identity(root)
+        self.assertEqual(identity, {"commit": "HEAD", "short": "HEAD", "branch": "HEAD"})
+        self.assertEqual(
+            git.call_args_list,
+            [
+                mock.call(root, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"),
+                mock.call(root, "rev-parse", "HEAD"),
+                mock.call(root, "rev-parse", "--abbrev-ref", "HEAD"),
+            ],
         )
 
 
@@ -640,25 +729,7 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         returned -- a missing path means the writer never read it through
         ``Path``, and the caller's snapshot proves nothing.
         """
-        replaced: list[Path] = []
-        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
-
-        def replace_after_first_read(path: Path, data: str | bytes) -> str | bytes:
-            if path in replacements and path not in replaced:
-                path.write_bytes(replacements[path])
-                replaced.append(path)
-            return data
-
-        def read_text(path: Path, *args, **kwargs):
-            return replace_after_first_read(path, real_read_text(path, *args, **kwargs))
-
-        def read_bytes(path: Path):
-            return replace_after_first_read(path, real_read_bytes(path))
-
-        with (
-            mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
-            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
-        ):
+        with replaced_after_first_read(replacements) as replaced:
             snapshot = report_mod.write_netlist_snapshot(tb, self.tmp / "exp", self.RECORD_ID)
         return snapshot, replaced
 
@@ -1083,6 +1154,34 @@ class SummarizeTests(unittest.TestCase):
             },
         )
 
+    def test_check_only_readings_are_graded_without_a_summary(self):
+        point = make_point("tt", 27.0, 3.3)
+        results = [
+            self._ok(point, {"vout": 3.0, "aux": -1.0}),
+            self._ok(make_point("ss", -40.0, 2.97), {}),
+            runner_mod.PointResult(
+                point=make_point("ff", 125.0, 3.63),
+                status="failed",
+                measurements={"aux": -9.0},
+            ),
+        ]
+        verdict = self._verdict(
+            results, "ileak", "vout",
+            checks={"aux": {"min": 0.0, "max_spread_pct": 10.0}, "vout": {"max": 2.0}},
+        )
+        self.assertEqual((verdict["n_ok"], verdict["status"]), (2, "error"))
+        self.assertEqual(list(verdict["summary"]), ["ileak", "vout"])
+        self.assertEqual(verdict["summary"]["ileak"], {"n": 0})
+        self.assertEqual(verdict["summary"]["vout"]["n"], 1)
+        self.assertEqual(
+            [(f["measurement"], f["kind"], f["value"], f["at"]) for f in verdict["failures"]],
+            [
+                ("aux", "min", -1.0, point.corner_id),
+                ("aux", "max_spread_pct", None, "grid"),
+                ("vout", "max", 3.0, point.corner_id),
+            ],
+        )
+
     def test_only_the_extrema_corner_ids_are_formatted(self):
         points = [
             make_point(corner, temp, vdd)
@@ -1241,6 +1340,19 @@ class ConsoleProgressRowTests(unittest.TestCase):
             "[1000/1000] ok   tt_27c_3.30v" + " " * 21,
         )
 
+    def test_each_progress_callback_keeps_its_own_count(self):
+        result = runner_mod.PointResult(point=make_point(), status="ok", measurements={})
+        first_rows, second_rows = [], []
+        first = report_mod.progress_callback(2, self.MEASURES, emit=first_rows.append)
+        second = report_mod.progress_callback(5, self.MEASURES, emit=second_rows.append)
+        first(result)
+        first(result)
+        second(result)
+        self.assertEqual(
+            [row.split("]")[0] for row in first_rows], ["[  1/2", "[  2/2"]
+        )
+        self.assertEqual([row.split("]")[0] for row in second_rows], ["[  1/5"])
+
 
 class EvaluateResultsTests(unittest.TestCase):
     """``evaluate_results``: the one PVT verdict behind the record status and
@@ -1345,6 +1457,34 @@ class EvaluateResultsTests(unittest.TestCase):
         )
         self.assertEqual(verdict["failures"], [])
 
+    def test_spread_only_checks_do_not_traverse_the_samples(self):
+        class Unreadable(list):
+            def __iter__(self):
+                raise AssertionError("samples traversed without a point limit")
+
+        for spec in ({}, {"min": None, "max": None}):
+            with self.subTest(spec=spec):
+                failures = report_mod._evaluate_checks(
+                    {"vout": {**spec, "max_spread_pct": 10.0}},
+                    {"vout": Unreadable()},
+                    {"vout": {"spread_pct": 40.0}},
+                )
+                self.assertEqual([f["kind"] for f in failures], ["max_spread_pct"])
+
+    def test_undefined_spread_fails_a_configured_spread_check(self):
+        tb = self._tb()
+        tb.checks = {"vout": {"min": 0, "max_spread_pct": 10.0, "min_spread_pct": 1.0}}
+        for values in ((), (-1.0, 1.0)):  # no readings; zero mean
+            with self.subTest(values=values):
+                verdict = report_mod.evaluate_results(
+                    tb, self._results(*values), expected_points=len(values)
+                )
+                self.assertEqual(
+                    [(f["kind"], f["value"]) for f in verdict["failures"]],
+                    [("min", v) for v in values if v < 0]
+                    + [("max_spread_pct", None), ("min_spread_pct", None)],
+                )
+
     def test_an_incomplete_grid_is_an_error_even_when_a_check_fails(self):
         tb = self._tb()
         results = self._results(None, 1.0, 3.0)
@@ -1358,10 +1498,13 @@ class EvaluateResultsTests(unittest.TestCase):
         results = self._results(1.0, 1.0, 1.0)
         complete = report_mod.evaluate_results(tb, results, expected_points=len(results))
         short = report_mod.evaluate_results(tb, results, expected_points=len(results) + 1)
+        self.assertEqual(report_mod.evaluate_results(tb, results), complete)
         self.assertEqual(complete["status"], "pass")
         self.assertEqual(short["status"], "error")
         self.assertEqual(short["n_ok"], len(results))
         self.assertEqual(short["failures"], [])
+        zero_expected = report_mod.evaluate_results(tb, results, expected_points=0)
+        self.assertEqual(zero_expected["status"], "error")
 
     def test_build_record_publishes_the_verdict_of_the_results_it_is_supplied(self):
         """The record's status, points ok, summary and checks are the

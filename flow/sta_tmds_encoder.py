@@ -63,17 +63,18 @@ and requires its own timing analysis.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
-import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_version)
+from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
+from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_failed, openroad_version)
+from flow import sdf_tmds_encoder as sdf  # noqa: E402  (reuses SPEF_PATH)
 
 TOP = "tmds_encoder"
 
@@ -81,9 +82,6 @@ OUT_DIR = REPO_ROOT / "flow" / TOP
 STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
 
-NETLIST = OUT_DIR / "netlist" / f"{TOP}.synth.v"
-ROUTED_DEF = OUT_DIR / "pnr" / f"{TOP}.def"
-SPEF = STA_DIR / f"{TOP}.spef"
 SDC = STA_DIR / f"{TOP}.sdc"
 
 # Upstream evidence records this analysis is run against (cited in the record).
@@ -92,13 +90,13 @@ PNR_RECORD_ID = "20260817-105608-049c240"  # issue #115, CTS/setup+hold-repaired
 SPEF_RECORD_ID = "20260817-105709-049c240"  # issue #115, post-CTS extracted parasitics (four-stage)
 
 # Every 3.3 V corner the vendored gf180mcu_fd_sc_mcu9t5v0 library ships.
-CORNERS: list[tuple[str, str]] = [
-    ("tt_025C_3v30", "typical process, 25 C, 3.30 V (DR-0003's corner; #82/#84/#85's)"),
-    ("ss_125C_3v00", "slow process, 125 C, 3.00 V (worst case for setup)"),
-    ("ss_n40C_3v00", "slow process, -40 C, 3.00 V"),
-    ("ff_125C_3v60", "fast process, 125 C, 3.60 V"),
-    ("ff_n40C_3v60", "fast process, -40 C, 3.60 V (worst case for hold)"),
-]
+CORNERS: dict[str, str] = {
+    "tt_025C_3v30": "typical process, 25 C, 3.30 V (DR-0003's corner; #82/#84/#85's)",
+    "ss_125C_3v00": "slow process, 125 C, 3.00 V (worst case for setup)",
+    "ss_n40C_3v00": "slow process, -40 C, 3.00 V",
+    "ff_125C_3v60": "fast process, 125 C, 3.60 V",
+    "ff_n40C_3v60": "fast process, -40 C, 3.60 V (worst case for hold)",
+}
 
 # spec/tmds-tx.md §2's pixel-clock rates. The encoder is a pixel-domain
 # block (one TMDS character per pixel clock), so these -- not the 742.5 MHz
@@ -119,7 +117,6 @@ _PHYSICAL_ONLY_RE = re.compile(r"__(fill|filltie|endcap|fillcap|decap|antenna)")
 # remainder of the line too (group 3) so callers can check for a `SOURCE
 # TIMING` marker -- see `def_components`'s docstring (issue #100).
 _DEF_COMPONENT_RE = re.compile(r"^\s*-\s+(\S+)\s+(\S+)(.*)$", re.MULTILINE)
-_NETLIST_INSTANCE_RE = re.compile(rf"^\s+({pnr.STD_CELL_LIB}__\S+)\s+(\S+)\s*\(", re.MULTILINE)
 # A `gf180mcu_fd_sc_mcu9t5v0` cell name splits into a logic function and a
 # drive strength: `..._oai21_1` -> (`..._oai21`, `1`). Used to tell a
 # *resize* (same function, different drive) from a real retype (issue #115) --
@@ -145,11 +142,6 @@ class StaError(RuntimeError):
 
 def period_ns(freq_mhz: float) -> float:
     return round(1000.0 / freq_mhz, 4)
-
-
-def netlist_instances(text: str) -> dict[str, str]:
-    """`{instance name: cell type}` for every standard-cell instance."""
-    return {name: cell for cell, name in _NETLIST_INSTANCE_RE.findall(text)}
 
 
 def def_components(text: str) -> dict[str, tuple[str, bool]]:
@@ -226,13 +218,14 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
     layout-vs-netlist difference is the thing this check is really guarding
     against.
     """
-    instances = netlist_instances(netlist.read_text())
+    instances = pnr.netlist_instances(netlist.read_text())
     components = def_components(routed_def.read_text())
     if not instances:
         raise StaError(f"parsed no standard-cell instances from {netlist}")
 
-    missing = sorted(set(instances) - set(components))
+    missing = [name for name in instances if name not in components]
     if missing:
+        missing.sort()
         raise StaError(
             f"{len(missing)} netlist instance(s) absent from the routed DEF "
             f"(e.g. {missing[:5]}) -- the DEF does not realize this netlist; "
@@ -248,20 +241,19 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
             resized.append(f"{name}: {cell} -> {def_cell}")
         else:
             retyped.append(name)
-    retyped.sort()
-    resized.sort()
     if retyped:
+        retyped.sort()
         raise StaError(
             f"{len(retyped)} instance(s) have a different cell *function* in the DEF than "
             f"in the netlist (e.g. {[f'{n}: {instances[n]} -> {components[n][0]}' for n in retyped[:5]]}) "
             "-- netlist and layout are out of sync"
         )
-    extra = sorted(set(components) - set(instances))
     physical_only = 0
     timing_inserted = 0
     unexpected = []
-    for name in extra:
-        cell, source_timing = components[name]
+    for name, (cell, source_timing) in components.items():
+        if name in instances:
+            continue
         if _PHYSICAL_ONLY_RE.search(cell):
             physical_only += 1
         elif source_timing:
@@ -269,11 +261,13 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
         else:
             unexpected.append(name)
     if unexpected:
+        unexpected.sort()
         raise StaError(
             f"{len(unexpected)} DEF component(s) are neither netlist instances, "
             "physical-only cells, nor SOURCE TIMING (CTS/hold-repair) insertions "
             f"(e.g. {unexpected[:5]}) -- unexplained layout content"
         )
+    resized.sort()
     return len(instances), physical_only, timing_inserted, resized
 
 
@@ -305,8 +299,8 @@ def build_tcl(tech_lef: Path, sc_lef: Path, liberty: Path, sdc: Path) -> str:
 read_lef {tech_lef}
 read_lef {sc_lef}
 read_liberty {liberty}
-read_def {ROUTED_DEF}
-read_spef {SPEF}
+read_def {pnr.FINAL_DEF}
+read_spef {sdf.SPEF_PATH}
 read_sdc {sdc}
 
 puts "=== SETUP_WORST ==="
@@ -369,12 +363,11 @@ class Result:
     def __init__(self, corner: str, target: str, freq_mhz: float, log_text: str, log_path: Path):
         self.corner = corner
         self.target = target
-        self.freq_mhz = freq_mhz
         self.period = period_ns(freq_mhz)
-        self.log_path = log_path
 
-        worst_max = _WORST_MAX_RE.search(section(log_text, "WORST_SLACK"))
-        worst_min = _WORST_MIN_RE.search(section(log_text, "WORST_SLACK"))
+        worst_sec = section(log_text, "WORST_SLACK")
+        worst_max = _WORST_MAX_RE.search(worst_sec)
+        worst_min = _WORST_MIN_RE.search(worst_sec)
         if not worst_max or not worst_min:
             raise StaError(f"could not parse worst slack from {log_path}")
         self.setup_slack = float(worst_max.group(1))
@@ -450,7 +443,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    for required in (NETLIST, ROUTED_DEF, SPEF):
+    for required in (synth.NETLIST_PATH, pnr.FINAL_DEF, sdf.SPEF_PATH):
         if not required.is_file():
             print(
                 f"ERROR: required input not found at {required} -- run the upstream "
@@ -460,7 +453,7 @@ def main() -> int:
             return 1
 
     try:
-        liberties = {corner: synth.liberty_path(pdk, corner) for corner, _desc in CORNERS}
+        liberties = {corner: synth.liberty_path(pdk, corner) for corner in CORNERS}
     except synth.SynthError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -471,7 +464,7 @@ def main() -> int:
             physical_only_count,
             timing_inserted_count,
             resized_instances,
-        ) = assert_def_matches_netlist(NETLIST, ROUTED_DEF)
+        ) = assert_def_matches_netlist(synth.NETLIST_PATH, pnr.FINAL_DEF)
     except StaError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -488,23 +481,23 @@ def main() -> int:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     STA_DIR.mkdir(parents=True, exist_ok=True)
 
-    # The canonical committed constraint file is the 720p60 one; per-target
-    # copies live beside the per-run scripts.
-    SDC.write_text(build_sdc(TARGETS[0][1], TARGETS[0][0]))
-
     results: list[Result] = []
-    for target, freq_mhz in TARGETS:
+    for index, (target, freq_mhz) in enumerate(TARGETS):
+        sdc_text = build_sdc(freq_mhz, target)
+        # The canonical committed constraint file is the 720p60 (first) one;
+        # per-target copies live beside the per-run scripts.
+        if index == 0:
+            SDC.write_text(sdc_text)
         sdc_path = REPORTS_DIR / f"{rid}.sta_{target}.sdc"
-        sdc_path.write_text(build_sdc(freq_mhz, target))
-        for corner, _desc in CORNERS:
+        sdc_path.write_text(sdc_text)
+        for corner in CORNERS:
             stem = f"{rid}.sta_{corner}_{target}"
             log_path = REPORTS_DIR / f"{stem}.log"
             print(f"STA: corner {corner}, target {target} ({freq_mhz:g} MHz) ...")
             returncode, log_text = pnr.run_openroad(
                 build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path
             )
-            if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
-                print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
+            if pnr.openroad_failed(returncode, log_text, log_path):
                 return 1
             if "=== END ===" not in log_text:
                 print(f"ERROR: OpenSTA run did not reach the end marker -- see {log_path}", file=sys.stderr)
@@ -544,6 +537,12 @@ def main() -> int:
             return status
 
     return 0
+
+
+def _setup_verdict(failures: int, corners: int) -> str:
+    if failures:
+        return f"**FAIL** -- setup violated at {failures} of {corners} corners."
+    return "**PASS** -- setup met at every corner."
 
 
 def _verdict_table(results: list[Result]) -> str:
@@ -598,6 +597,9 @@ def render_record(
     dirty,
     sha,
 ) -> str:
+    netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
+    routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
+    spef = Path(os.path.relpath(sdf.SPEF_PATH, REPO_ROOT)).as_posix()
     by_target = {t: [r for r in results if r.target == t] for t, _f in TARGETS}
     worst = min(results, key=lambda r: r.setup_slack)
     worst_hold = min(results, key=lambda r: r.hold_slack)
@@ -605,12 +607,9 @@ def render_record(
     fmax_typ = next(r.fmax_mhz for r in results if r.corner == "tt_025C_3v30")
     r2r_fmax_worst = min(r.r2r_fmax_mhz for r in results)
     setup_720 = [r for r in by_target["720p60"] if not r.setup_pass]
-    setup_480 = [r for r in by_target["480p"] if not r.setup_pass]
-    hold_fail = [r for r in results if not r.hold_pass]
-
-    verdict_720 = "FAIL" if setup_720 else "PASS"
-    verdict_480 = "FAIL" if setup_480 else "PASS"
-    hold_verdict = "FAIL" if hold_fail else "PASS"
+    setup_480_failures = sum(not r.setup_pass for r in by_target["480p"])
+    hold_failures = sum(not r.hold_pass for r in results)
+    hold_verdict = "FAIL" if hold_failures else "PASS"
 
     return f"""\
 # Record {rid}
@@ -638,15 +637,13 @@ def render_record(
   -- this record specifically measures whether DR-0009 closed the 720p60
   setup violations DR-0008's own record still had at `ss_125C_3v00` and
   `ss_n40C_3v00`.
-- **Verdict (setup, 720p60 target, 74.25 MHz)**: **{verdict_720}** -- {
-    f"setup violated at {len(setup_720)} of {len(by_target['720p60'])} corners"
-    if setup_720 else "setup met at every corner"}.
-- **Verdict (setup, 480p fallback, 27.000 MHz)**: **{verdict_480}** -- {
-    f"setup violated at {len(setup_480)} of {len(by_target['480p'])} corners"
-    if setup_480 else "setup met at every corner"}.
+- **Verdict (setup, 720p60 target, 74.25 MHz)**: {
+    _setup_verdict(len(setup_720), len(by_target["720p60"]))}
+- **Verdict (setup, 480p fallback, 27.000 MHz)**: {
+    _setup_verdict(setup_480_failures, len(by_target["480p"]))}
 - **Verdict (hold, all corners and both targets)**: **{hold_verdict}** -- {
-    f"hold violated at {len(hold_fail)} corner/target combinations"
-    if hold_fail else "hold met at every corner, at both targets"}
+    f"hold violated at {hold_failures} corner/target combinations"
+    if hold_failures else "hold met at every corner, at both targets"}
   (hold is clock-period-independent, so both targets give the same answer).
 - **Measured Fmax**: **{fmax_worst:.2f} MHz** worst-corner, {fmax_typ:.2f} MHz typical
   (whole design, i.e. including the input-port-to-register path); the
@@ -655,16 +652,16 @@ def render_record(
   constraints, so path delays are constraint-independent and `period - slack` is
   the true critical-path requirement.
 - **Netlist revision analyzed** (the exact revision, verified, not just cited):
-  - Netlist: `flow/tmds_encoder/netlist/{TOP}.synth.v`, issue #115's four-stage
+  - Netlist: `{netlist}`, issue #115's four-stage
     (DR-0009), timing-driven synthesis evidence record `{SYNTH_RECORD_ID}` --
-    SHA-256 `{synth.sha256(NETLIST)}`
-  - Routed DEF: `flow/tmds_encoder/pnr/{TOP}.def`, issue #115's CTS/timing-repair
-    record `{PNR_RECORD_ID}` -- SHA-256 `{synth.sha256(ROUTED_DEF)}`. The timing
+    SHA-256 `{synth.sha256(synth.NETLIST_PATH)}`
+  - Routed DEF: `{routed_def}`, issue #115's CTS/timing-repair
+    record `{PNR_RECORD_ID}` -- SHA-256 `{synth.sha256(pnr.FINAL_DEF)}`. The timing
     configuration that produced it -- corners, clock constraints, clock-tree
     synthesis, repair passes -- is in that run's saved OpenROAD script,
     `flow/tmds_encoder/reports/{PNR_RECORD_ID}.pnr.tcl`, not restated here.
-  - Parasitics (SPEF): `flow/tmds_encoder/sta/{TOP}.spef`, issue #115's
-    post-CTS extraction record `{SPEF_RECORD_ID}` -- SHA-256 `{synth.sha256(SPEF)}`
+  - Parasitics (SPEF): `{spef}`, issue #115's
+    post-CTS extraction record `{SPEF_RECORD_ID}` -- SHA-256 `{synth.sha256(sdf.SPEF_PATH)}`
   - Netlist/DEF consistency **checked mechanically**, not assumed: all
     {instance_count} netlist instances are present in the routed DEF with matching
     cell *functions*; the DEF's only additional components are the
@@ -686,7 +683,7 @@ def render_record(
   - gf180mcu PDK: variant `{pdk.variant}`, open_pdks `{pdk.version}` (via {pdk.source})
 - **Corners checked** ({len(CORNERS)}, every 3.3 V corner the library ships --
   `{pnr.STD_CELL_LIB}__<corner>.lib`):
-{chr(10).join(f"  - `{c}` -- {d}" for c, d in CORNERS)}
+{chr(10).join(f"  - `{c}` -- {d}" for c, d in CORNERS.items())}
 - **Corner reconciliation** (carried over from #85's own test plan, which asked
   its successor to confirm the SDF corner matches this analysis's): reconciled,
   no mismatch. The re-extracted SDF/SPEF (issue #115, record `{SPEF_RECORD_ID}`)
@@ -799,11 +796,11 @@ def render_record(
    This driver does not run it, and this record makes no claim about its
    result.
 
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
-  - Netlist (input, unmodified): `flow/tmds_encoder/netlist/{TOP}.synth.v`
-  - Routed DEF (input, unmodified): `flow/tmds_encoder/pnr/{TOP}.def`
-  - Parasitics (input, unmodified): `flow/tmds_encoder/sta/{TOP}.spef`
+  - Netlist (input, unmodified): `{netlist}`
+  - Routed DEF (input, unmodified): `{routed_def}`
+  - Parasitics (input, unmodified): `{spef}`
   - Constraints: `flow/tmds_encoder/sta/{TOP}.sdc`
   - Per-run OpenSTA scripts / logs:
     `flow/tmds_encoder/reports/{rid}.sta_<corner>_<target>.tcl` / `.log`

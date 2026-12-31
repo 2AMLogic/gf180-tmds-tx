@@ -73,8 +73,7 @@ sys.path.insert(0, str(SIM_DIR))
 
 from harness import batch  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
-from harness.klt_envelope import MODELS_PARAM_FILE  # noqa: E402
-from harness.pdk import PINNED_PDK  # noqa: E402
+from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, PINNED_PDK  # noqa: E402
 from harness.report import allocate_record_id  # noqa: E402
 
 YIELD_DIRNAME = "yield"
@@ -131,12 +130,6 @@ def _campaign_occupied(directory: Path, record_id: str) -> bool:
     return (directory / record_id).exists()
 
 
-def _mint_record_id(directory: Path) -> str:
-    """A fresh ``<record-id>`` with no campaign directory under it yet; a
-    same-second collision advances the timestamp."""
-    return allocate_record_id(REPO_ROOT, directory, occupied=_campaign_occupied)
-
-
 def _seed(index: int, control: bool) -> int:
     """First sample's seed of process corner ``index``:
     ``base + index*1000 + 1``, where ``base`` is ``BASE_SEED``, shifted by
@@ -176,7 +169,7 @@ def _request(pdk, body_name: str, corners, *, n, seed) -> dict:
     request = batch.build_mc_request(
         pdk, corners, body_name, measurements=MEASUREMENTS, temp_c=TEMP_C,
         n=n, seed=seed, backend="batch", ngspice_init=NGSPICE_INIT, timeout_s=TIMEOUT_S,
-        param_file=MODELS_PARAM_FILE,
+        param_file=GF180_NGSPICE_DESIGN_INCLUDE,
     )
     batch.apply_schematic_signoff_settings(request)
     return request
@@ -192,16 +185,18 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
     root = SIM_DIR / "cml-driver-mismatch"
     dut_rel = os.path.relpath(root / "testbench" / "cml_driver_dut_mismatch.spice", directory).replace(os.sep, "/")
     fragment_rel = os.path.relpath(root / "testbench" / "cml_driver_mismatch.spice", directory).replace(os.sep, "/")
+    # The sampled legs: (file prefix, tail-mirror area, draws the control seeds).
+    sampled = (("mc", PAR_TAIL_NOMINAL, False), ("negctl", NEG_CTRL_PAR_TAIL, True))
     bodies = {
-        "mc": compose_body(sw_stat_mismatch=1, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel),
-        "negctl": compose_body(sw_stat_mismatch=1, par_tail=NEG_CTRL_PAR_TAIL, dut_rel=dut_rel, fragment_rel=fragment_rel),
-        "nominal": compose_body(sw_stat_mismatch=0, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel),
+        prefix: compose_body(sw_stat_mismatch=1, par_tail=par_tail, dut_rel=dut_rel, fragment_rel=fragment_rel)
+        for prefix, par_tail, _ in sampled
     }
+    bodies["nominal"] = compose_body(
+        sw_stat_mismatch=0, par_tail=PAR_TAIL_NOMINAL, dut_rel=dut_rel, fragment_rel=fragment_rel
+    )
     requests = [
-        (f"mc_{corner.name}", "mc", [corner], n, _seed(k, control=False))
-        for k, corner in enumerate(PROCESS_CORNERS)
-    ] + [
-        (f"negctl_{corner.name}", "negctl", [corner], n, _seed(k, control=True))
+        (f"{prefix}_{corner.name}", prefix, [corner], n, _seed(k, control=control))
+        for prefix, _, control in sampled
         for k, corner in enumerate(PROCESS_CORNERS)
     ] + [("nominal", "nominal", PROCESS_CORNERS, None, None)]
     files = {f"{name}.body.spice": body for name, body in bodies.items()}
@@ -215,7 +210,7 @@ def campaign_files(directory: Path, n: int, pdk) -> dict[str, str]:
 
 def cmd_write(record_id: str | None, n: int) -> int:
     root = SIM_DIR / "cml-driver-mismatch" / YIELD_DIRNAME
-    record_id = record_id or _mint_record_id(root)
+    record_id = record_id or allocate_record_id(REPO_ROOT, root, occupied=_campaign_occupied)
     directory = root / record_id
     rel = os.path.relpath(directory, REPO_ROOT)
     files = campaign_files(directory, n, PINNED_PDK)
@@ -232,9 +227,9 @@ def cmd_write(record_id: str | None, n: int) -> int:
         if not name.endswith(".request.json"):
             continue
         stem = name[: -len(".request.json")]
+        command = " ".join(batch.sim_command("klt", f"{rel}/{name}"))
         print(
-            f"  klt sim {rel}/{name} --backend batch --wait-for-capacity"
-            f" {batch.CAPACITY_WAIT_S} --format json --report-out {rel}/{stem}.json"
+            f"  {command} --report-out {rel}/{stem}.json"
             f" -o {os.path.relpath(WORK_DIR / record_id / stem, REPO_ROOT)}"
         )
     print(f"  python3 sim/cml-driver-mismatch/run_yield.py derive {record_id}")
@@ -299,7 +294,8 @@ def cmd_derive(record_id: str, klt: str, n: int) -> int:
     rel = os.path.relpath(directory, REPO_ROOT)
     failed = 0
     for corner in PROCESS_CORNERS:
-        samples = f"{rel}/samples_{corner.name}.json"
+        samples = directory / f"samples_{corner.name}.json"
+        report = directory / f"yield_{corner.name}.json"
         derived = _run(
             klt,
             [
@@ -308,13 +304,13 @@ def cmd_derive(record_id: str, klt: str, n: int) -> int:
                 "--description", CONTROL_DESCRIPTION, "--format", "json",
             ],
         )
-        (REPO_ROOT / samples).write_text(derived)
-        text = _run(klt, ["yield", samples, "--format", "json"])
-        (REPO_ROOT / rel / f"yield_{corner.name}.json").write_text(text)
+        samples.write_text(derived)
+        text = _run(klt, ["yield", f"{rel}/{samples.name}", "--format", "json"])
+        report.write_text(text)
         yield_report = json.loads(text)
         problems = report_problems(yield_report, n)
         print(
-            f"{rel}/yield_{corner.name}.json: klt yield status {yield_report.get('status')},"
+            f"{rel}/{report.name}: klt yield status {yield_report.get('status')},"
             f" {len(problems)} problem(s)"
         )
         for m in yield_report.get("measurements") or []:

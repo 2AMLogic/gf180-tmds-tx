@@ -31,11 +31,9 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
-import gen_pnr_netlist as gen_pnr  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402
-
+from flow import gen_pnr_netlist as gen_pnr  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402
 from flow import synth_tmds_serializer as serializer  # noqa: E402
 
 # A run whose saved scripts make the committed synthesized netlist.
@@ -49,10 +47,10 @@ SYNTH_CORNERS = ("tt_025C_3v30", "ss_125C_3v00")
 
 # gen_pnr_netlist.py saves no script with its output, so its recipe is here.
 PNR_RECIPE = """\
-read_lef <pdk>/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef
-read_lef <pdk>/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef
-read_def <repo>/flow/tmds_encoder/pnr/tmds_encoder.def
-write_verilog <out>
+read_lef {pdk}/libs.ref/gf180mcu_fd_sc_mcu9t5v0/techlef/gf180mcu_fd_sc_mcu9t5v0__nom.tlef
+read_lef {pdk}/libs.ref/gf180mcu_fd_sc_mcu9t5v0/lef/gf180mcu_fd_sc_mcu9t5v0.lef
+read_def {routed_def}
+write_verilog {out}
 exit
 """
 
@@ -142,9 +140,10 @@ class NetlistRecipeTest(unittest.TestCase):
             mock.patch.object(serializer, "RECORDS_DIR", out / "records"),
             mock.patch.object(serializer, "NETLIST_PATH", netlist),
             mock.patch.object(serializer.enc, "record_id", return_value=SERIALIZER_RECORD),
-            mock.patch.object(serializer.harness, "git_provenance", return_value={}),
+            mock.patch.object(serializer, "record_provenance") as provenance,
         ):
             argv = self.run_failing_yosys(serializer, SERIALIZER_RECORD)
+        provenance.assert_not_called()
         script_path = reports / f"{SERIALIZER_RECORD}.synth.ys"
         self.assertEqual(argv, ["yosys", "-s", str(script_path)])
 
@@ -173,6 +172,15 @@ class NetlistRecipeTest(unittest.TestCase):
                 self.assertMultiLineEqual(text, expected)
 
     def test_post_route_recipe(self) -> None:
+        self.check_post_route_recipe(REPO_ROOT / "flow/tmds_encoder/pnr/tmds_encoder.def")
+
+    def test_post_route_recipe_follows_producer(self) -> None:
+        moved_def = self.tmp / "moved.def"
+        moved_def.touch()
+        with mock.patch.object(gen_pnr.pnr, "FINAL_DEF", moved_def):
+            self.check_post_route_recipe(moved_def)
+
+    def check_post_route_recipe(self, routed_def: Path) -> None:
         out = self.tmp / "tmds_encoder.pnr.v"
         scripts: list[str] = []
 
@@ -196,13 +204,8 @@ class NetlistRecipeTest(unittest.TestCase):
         self.assertEqual(script_path.parent.parent, out.parent)
         self.assertFalse(script_path.exists())
         self.assertEqual((status, err), (17, "stdout\nstderr\nERROR: openroad exited 17\n"))
-        text = (
-            scripts[0]
-            .replace(str(out), "<out>")
-            .replace(str(REPO_ROOT), "<repo>")
-            .replace(str(self.pdk.path), "<pdk>")
-        )
-        self.assertMultiLineEqual(text, PNR_RECIPE)
+        expected = PNR_RECIPE.format(pdk=self.pdk.path, routed_def=routed_def, out=out)
+        self.assertMultiLineEqual(scripts[0], expected)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,12 @@ def run_klt_json(args: list[str], *, ok_codes: tuple[int, ...]) -> dict[str, Any
     return json.loads(proc.stdout)
 
 
+def run_compose(klt: str, request_path: Path, request: dict[str, Any]) -> dict[str, Any]:
+    """Write `request` to `request_path` and compose it; the caller checks the routing report."""
+    request_path.write_text(json.dumps(request, indent=2))
+    return run_klt_json([klt, "gen-compose", str(request_path)], ok_codes=(0, 3))
+
+
 def generate_block(
     klt: str,
     pdk: str,

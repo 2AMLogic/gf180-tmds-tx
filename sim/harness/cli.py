@@ -277,13 +277,13 @@ def run(args: argparse.Namespace) -> int:
     tb_path = _resolve_tb_path(args.testbench)
     tb = tb_mod.load(tb_path, dut=args.dut, solver_method=args.solver_method)
 
-    if args.dry_run and args.backend != "batch":
+    batch = args.backend == "batch"
+    if args.dry_run and not batch:
         print("error: --dry-run is only meaningful with --backend batch", file=sys.stderr)
         return EXIT_ENVIRONMENT
-    if args.stage_models and args.backend != "batch":
+    if args.stage_models and not batch:
         print("error: --stage-models is only meaningful with --backend batch", file=sys.stderr)
         return EXIT_ENVIRONMENT
-    batch = args.backend == "batch"
     try:
         pdk = find_pdk()
         # The batch runner reports its own ngspice version; none runs here.
@@ -375,7 +375,7 @@ def run(args: argparse.Namespace) -> int:
     pdk_provenance = pdk.provenance()
     pdk_version = pdk_provenance["open_pdks_version"]
     workdir = WORK_DIR / tb.experiment / record_id
-    log_dir = None if args.no_write else evidence_store.stage_dir(tb.experiment, record_id)
+    log_dir = workdir if args.no_write else evidence_store.stage_dir(tb.experiment, record_id)
 
     if not args.quiet:
         print(f"experiment: {tb.experiment}"
@@ -385,7 +385,8 @@ def run(args: argparse.Namespace) -> int:
         if not batch:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
-            print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
+            dut_path, dut_class = tb.dut_identity()
+            print(f"dut       : {dut_path}  ({dut_class})")
         method = tb.effective_solver_method
         if method:
             source = "--solver-method, every point" if tb.solver_method else "manifest options"
@@ -394,15 +395,6 @@ def run(args: argparse.Namespace) -> int:
             print(line)
         print(f"record id : {record_id}")
         print()
-
-    completed = 0
-
-    def progress(result):
-        nonlocal completed
-        completed += 1
-        if args.quiet:
-            return
-        print(report.console_progress_row(result, completed, len(points), list(tb.measure)))
 
     wall_start = time.monotonic()
     stage_kw = {"stage_model_inputs": args.stage_models} if batch else {}
@@ -418,7 +410,7 @@ def run(args: argparse.Namespace) -> int:
             workdir,
             jobs=jobs,
             timeout_s=args.timeout,
-            on_result=progress,
+            on_result=None if args.quiet else report.progress_callback(len(points), tb.measure),
             log_dir=log_dir,
             pdk_version=pdk_version,
             **stage_kw,
@@ -433,7 +425,7 @@ def run(args: argparse.Namespace) -> int:
         print(
             f"error: {exc}\nnothing recorded: no record, netlist snapshot or artifact "
             "manifest was written. Submit the leg again when the fleet has capacity; "
-            f"the klt sim transcripts are in {workdir if log_dir is None else log_dir}",
+            f"the klt sim transcripts are in {log_dir}",
             file=sys.stderr,
         )
         return EXIT_SIM_ERROR
@@ -454,7 +446,7 @@ def run(args: argparse.Namespace) -> int:
     wall = time.monotonic() - wall_start
 
     if args.no_write:
-        verdict = report.evaluate_results(tb, results, expected_points=len(results))
+        verdict = report.evaluate_results(tb, results)
     else:
         if batch:
             ngspice = batch_mod.engine_summary(results)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
@@ -12,6 +13,28 @@ sys.path.insert(0, str(REPO_ROOT))
 from flow import sta_tmds_serializer as sta  # noqa: E402
 from flow import synth_tmds_serializer as synth  # noqa: E402
 from flow.synth_tmds_encoder import cell_counts  # noqa: E402
+
+
+class RecordProvenance(unittest.TestCase):
+    def test_full_and_short_sha_come_from_one_lookup(self) -> None:
+        full = "0123456789abcdef" * 2 + "01234567"
+        with (
+            mock.patch.object(synth.enc, "_git", return_value=f"{full}\n{full[:11]}") as git,
+            mock.patch.object(synth.harness, "working_tree_dirty", return_value=False),
+        ):
+            got = synth.record_provenance()
+            _, rid = synth.enc.new_record_id(got["short"])
+        git.assert_called_once()
+        self.assertEqual(got, {"commit": full, "short": full[:11], "dirty": False})
+        self.assertTrue(rid.endswith(f"-{full[:11]}"), rid)
+
+    def test_no_commit_falls_back(self) -> None:
+        with (
+            mock.patch.object(synth.enc, "_git", return_value=""),
+            mock.patch.object(synth.harness, "working_tree_dirty", return_value=False),
+        ):
+            got = synth.record_provenance()
+        self.assertEqual((got["commit"], got["short"]), ("unknown", "nogit"))
 
 
 class CommittedNetlist(unittest.TestCase):
@@ -58,6 +81,15 @@ class Parsing(unittest.TestCase):
     def test_missing_section(self) -> None:
         with self.assertRaisesRegex(sta.encsta.StaError, "^section 'A' missing from OpenSTA log$"):
             sta.slack("=== B ===\n 1.0 slack (MET)\n", "A")
+
+    def test_a_lookup_parses_once_and_reads_its_own_logs(self) -> None:
+        first = {("c", "k"): "=== A ===\n 1.0 slack (MET)\n=== END ===\n"}
+        second = {("c", "k"): "=== A ===\n 2.0 slack (MET)\n=== END ===\n"}
+        with mock.patch.object(sta, "slack", wraps=sta.slack) as parse:
+            read = sta.slack_lookup(first)
+            self.assertEqual((read("c", "k", "A"), read("c", "k", "A")), (1.0, 1.0))
+            self.assertEqual(sta.slack_lookup(second)("c", "k", "A"), 2.0)
+        self.assertEqual(parse.call_count, 2)
 
 
 if __name__ == "__main__":

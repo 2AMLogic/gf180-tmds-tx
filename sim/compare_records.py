@@ -79,15 +79,19 @@ def parse_results(record: Record) -> Results:
             # that follows the per-corner one) would be parsed as corners.
             in_table = False
             continue
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if cells[0] == "corner-id":
-            names = [c for c in cells[1:] if c != "pass/fail"]
+        # Only the first cell decides whether a row is wanted; the rest of a
+        # row from any other table is never split.
+        first, pipe, rest = stripped.strip("|").partition("|")
+        first = first.strip()
+        is_header = first == "corner-id"
+        if not is_header and (not in_table or set(first) <= {"-", ":"}):
+            continue
+        row = [cell.strip() for cell in rest.split("|")] if pipe else []
+        if is_header:
+            names = [c for c in row if c != "pass/fail"]
             in_table = True
             continue
-        if not in_table or set(cells[0]) <= {"-", ":"}:
-            continue
-        corner = cells[0].strip("`")
-        row = cells[1:]
+        corner = first.strip("`")
         if len(row) < len(names):
             continue
         point: dict[str, float] = {}
@@ -133,14 +137,16 @@ def compare(
     if not common_corners:
         raise RecordError("the two records share no corner-id")
 
-    candidate_names = set(names_b)
-    names = [n for n in names_a if n in candidate_names]
+    selected = set(names_b)
     if wanted:
-        missing = [n for n in wanted if n not in names]
+        selected.intersection_update(names_a)
+        missing = [n for n in wanted if n not in selected]
         if missing:
             raise RecordError(f"measurement(s) not in both records: {missing}")
-        names = [n for n in names if n in wanted]
+        selected.intersection_update(wanted)
+    names = [n for n in names_a if n in selected]
 
+    corner_rows = [(corner, values_a[corner], values_b[corner]) for corner in common_corners]
     nan = float("nan")
     shared = len(common_corners)
     rows: list[dict] = []
@@ -148,14 +154,14 @@ def compare(
         worst_abs = None
         worst_rel = None
         pairs = 0
-        for corner in common_corners:
-            a = values_a[corner].get(name, nan)
-            b = values_b[corner].get(name, nan)
+        for corner, row_a, row_b in corner_rows:
+            a = row_a.get(name, nan)
+            b = row_b.get(name, nan)
             if not (math.isfinite(a) and math.isfinite(b)):
                 continue
             pairs += 1
             delta = b - a
-            rel = (delta / a * 100.0) if a else float("nan")
+            rel = (delta / a * 100.0) if a else nan
             if worst_abs is None or abs(delta) > abs(worst_abs["delta"]):
                 worst_abs = {"corner": corner, "a": a, "b": b, "delta": delta, "rel": rel}
             if a and (worst_rel is None or abs(rel) > abs(worst_rel["rel"])):

@@ -67,6 +67,7 @@ from gf180_layers import (
     VIA3,
     VIA4,
     make_drawers,
+    write_gds,
 )
 
 
@@ -192,10 +193,7 @@ def main() -> None:
     args = ap.parse_args()
 
     layout = build()
-    layout.write(args.output)
-    top = layout.top_cell()
-    bbox = top.bbox()
-    print(f"wrote {args.output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")
+    write_gds(layout, args.output)
 
 
 if __name__ == "__main__":

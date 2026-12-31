@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: A record ID no committed record uses, so every run's paths are known and a
 #: citation of any *other* run shows up as a mismatch.
 RID = "20990101-000000-0a1b2c3"
+SHA = "0a1b2c3d"
 WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
 PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
 

@@ -33,7 +33,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import operator
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -57,28 +56,29 @@ MEASURED_STATUSES = ("pass", "fail")
 Pvt = tuple[str, float, float]
 #: A duty point: its ``Pvt`` followed by ``rate_val`` and ``duty_pct``.
 Point = tuple[str, float, float, float, float]
+MeasuredCorner = tuple[Point, dict[str, object]]
 
 
 class CompareError(RuntimeError):
     pass
 
 
-def load_report(directory: Path, record_id: str) -> dict:
-    path = directory / f"{record_id}.json"
+def _load_json(path: Path, kind: str) -> dict:
     if not path.is_file():
-        raise CompareError(f"no such envelope: {path}")
+        raise CompareError(f"no such {kind}: {path}")
     return json.loads(path.read_text())
+
+
+def load_report(directory: Path, record_id: str) -> dict:
+    return _load_json(directory / f"{record_id}.json", "envelope")
 
 
 def load_request(record_id: str) -> dict:
-    path = DUTY_ENVELOPES / f"{record_id}.request.json"
-    if not path.is_file():
-        raise CompareError(f"no such request: {path}")
-    return json.loads(path.read_text())
+    return _load_json(DUTY_ENVELOPES / f"{record_id}.request.json", "request")
 
 
 def point_of(corner: dict) -> Point:
-    return (*pvt_of(corner), rate_of(corner), duty_of(corner))
+    return (*pvt_of(corner), rate_of(corner), float(corner["params"]["duty_pct"]))
 
 
 def pvt_of(corner: dict) -> Pvt:
@@ -90,10 +90,6 @@ def pvt_of(corner: dict) -> Pvt:
 
 def rate_of(corner: dict) -> float:
     return float(corner["params"]["rate_val"])
-
-
-def duty_of(corner: dict) -> float:
-    return float(corner["params"]["duty_pct"])
 
 
 def values_of(corner: dict) -> dict[str, object]:
@@ -118,31 +114,36 @@ def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def coverage_problems(report: dict, expected: set[Point]) -> list[str]:
-    """Where the report departs from the request's ``expected`` grid: a point
-    reported more or less than once, a corner klt sim did not measure, or a
-    measurement that is not a finite number."""
-    names = [m["name"] for m in report.get("measurements") or []]
+def check_coverage(report: dict, expected: set[Point]) -> tuple[list[MeasuredCorner], list[str]]:
+    """Return the points and values in report order, along with any grid,
+    status or measurement problems that prevent their comparison."""
     corners = report.get("corners") or []
-    counts = Counter(point_of(c) for c in corners)
-    problems = [
-        f"point {point}: {n} report entries, expected exactly 1"
-        for point, n in sorted(counts.items())
-        if n != 1
-    ]
+    if not expected and not corners:
+        return [], ["request and report contain no points to compare"]
+    names = [m["name"] for m in report.get("measurements") or []]
+    points = [point_of(c) for c in corners]
+    counts = Counter(points)
+    problems = []
+    if len(counts) != len(points):
+        problems = [
+            f"point {point}: {n} report entries, expected exactly 1"
+            for point, n in sorted(counts.items())
+            if n != 1
+        ]
     problems += [f"missing point {point}" for point in sorted(expected - counts.keys())]
     problems += [f"unexpected point {point}" for point in sorted(counts.keys() - expected)]
-    for corner in corners:
-        point = point_of(corner)
+    measured = []
+    for point, corner in zip(points, corners):
         if corner["status"] not in MEASURED_STATUSES:
             problems.append(f"corner {point}: status {corner['status']!r}, not measured")
         values = values_of(corner)
+        measured.append((point, values))
         problems += [
             f"corner {point}: measurement {name} is {values.get(name)!r}"
             for name in names
             if not _is_number(values.get(name))
         ]
-    return problems
+    return measured, problems
 
 
 #: A matched control: its ``Pvt``, then the duty and realmux ``values_of`` maps.
@@ -162,7 +163,7 @@ def _worst_delta(pairs: list[Pair], ours: str, theirs: str) -> dict | None:
 
 
 def compare_controls(
-    control: list[dict], reference: list[dict]
+    control: list[MeasuredCorner], reference: list[dict]
 ) -> tuple[dict[str, dict], list[str]]:
     """Per load, over the PVT points the 50 % slice and the realmux report
     share, the largest ``|duty - realmux|`` for the clock-referenced
@@ -171,12 +172,12 @@ def compare_controls(
     by_pvt = {pvt_of(c): c for c in reference}
     problems = []
     pairs: list[Pair] = []
-    for corner in control:
-        pvt = pvt_of(corner)
+    for point, values in control:
+        pvt = point[:3]
         if pvt not in by_pvt:
             problems.append(f"control {pvt}: no {RATE_MBPS:g} Mbps realmux corner to compare")
             continue
-        pairs.append((pvt, values_of(corner), values_of(by_pvt[pvt])))
+        pairs.append((pvt, values, values_of(by_pvt[pvt])))
     rows = {}
     for load in LOADS:
         rows[load] = {
@@ -187,51 +188,30 @@ def compare_controls(
     return rows, problems
 
 
-MeasuredCorner = tuple[dict, dict[str, object]]
-
-
-def _extreme(corners: list[MeasuredCorner], prefix: str, pick) -> dict:
-    """Select the extreme over a duty slice, keeping the first corner and
-    load on ties and the corner's measurement map for related readings."""
-    best = None
-    for corner, values in corners:
-        for load in LOADS:
-            value = values[f"{prefix}_{load}"]
-            if best is None or pick(value, best["value"]):
-                best = {
-                    "value": value,
-                    "corner": corner,
-                    "load": load,
-                    "values": values,
-                }
-    return best
-
-
-def duty_rows(corners: list[dict]) -> dict[float, dict]:
-    """Per duty slice: how many corners it holds, the largest and smallest
+def duty_rows(corners: list[MeasuredCorner]) -> dict[float, dict]:
+    """Per duty slice: how many corners it holds, the largest
     ideal-grid DJ, the binding point and load, the signed margin to row 4's
     limit, the clock-referenced DJ at that same corner and load, and the
-    largest clock-referenced DJ anywhere in the slice."""
-    by_duty: dict[float, list[MeasuredCorner]] = defaultdict(list)
-    for corner in corners:
-        by_duty[duty_of(corner)].append((corner, values_of(corner)))
-
-    rows = {}
-    for duty, slice_ in sorted(by_duty.items()):
-        grid = _extreme(slice_, "grid_dj_ui", operator.gt)
-        clock = _extreme(slice_, "dj_ui", operator.gt)
-        grid_point = point_of(grid["corner"])
-        rows[duty] = {
-            "corners": len(slice_),
-            "grid": grid["value"],
-            "grid_point": grid_point,
-            "grid_load": grid["load"],
-            "grid_min": _extreme(slice_, "grid_dj_ui", operator.lt)["value"],
-            "margin": ROW4_LIMIT_UI - grid["value"],
-            "clock": grid["values"][f"dj_ui_{grid['load']}"],
-            "clock_max": clock["value"],
-        }
-    return rows
+    largest clock-referenced DJ anywhere in the slice. The first corner and
+    load win ties."""
+    rows = defaultdict(lambda: {"corners": 0, "grid": -math.inf, "clock_max": -math.inf})
+    for point, values in corners:
+        row = rows[point[4]]
+        row["corners"] += 1
+        for load in LOADS:
+            grid = values[f"grid_dj_ui_{load}"]
+            clock = values[f"dj_ui_{load}"]
+            if grid > row["grid"]:
+                row.update(
+                    grid=grid,
+                    grid_point=point,
+                    grid_load=load,
+                    margin=ROW4_LIMIT_UI - grid,
+                    clock=clock,
+                )
+            if clock > row["clock_max"]:
+                row["clock_max"] = clock
+    return dict(sorted(rows.items()))
 
 
 def _ui(value: float) -> str:
@@ -325,12 +305,12 @@ def main(argv: list[str] | None = None) -> int:
 
     expected = expected_points(request)
     print(header(args.record_id, report, len(expected)))
-    problems = coverage_problems(report, expected)
+    measured, problems = check_coverage(report, expected)
     if not problems:
-        control = [c for c in report["corners"] if duty_of(c) == CONTROL_DUTY_PCT]
+        control = [(point, values) for point, values in measured if point[4] == CONTROL_DUTY_PCT]
         reference = [c for c in realmux["corners"] if rate_of(c) == RATE_MBPS]
         controls, problems = compare_controls(control, reference)
-        print(render(args.realmux, controls, duty_rows(report["corners"])))
+        print(render(args.realmux, controls, duty_rows(measured)))
     for problem in problems:
         print(f"PROBLEM: {problem}")
     if problems:

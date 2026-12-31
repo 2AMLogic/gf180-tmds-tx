@@ -158,6 +158,7 @@ it, see the evidence record
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -165,14 +166,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_assign_check  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
+from flow import synth_assign_check  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
 
 TOP = "tmds_encoder"
-NETLIST_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / "tmds_encoder.synth.v"
 
 OUT_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 PNR_DIR = OUT_DIR / "pnr"
@@ -269,18 +268,31 @@ SETUP_MARGIN_NS = 0.5
 # metadata (KLayout technology file + GDS layer map), not design data. Paths
 # are inside the `openroad/orfs` container image this driver was run
 # through; see flow/README.md's "Pinned toolchain".
-ORFS_ROOT = Path("/OpenROAD-flow-scripts")
-ORFS_KLAYOUT_LYT = ORFS_ROOT / "flow" / "platforms" / "gf180" / "KLayout" / "gf180mcu_5LM_1TM_9K_9t.lyt"
-ORFS_LAYER_MAP = (
-    ORFS_ROOT / "flow" / "platforms" / "gf180" / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_edi2gds.layermap"
-)
+ORFS_GF180_PLATFORM = Path("/OpenROAD-flow-scripts/flow/platforms/gf180")
+ORFS_KLAYOUT_LYT = ORFS_GF180_PLATFORM / "KLayout" / "gf180mcu_5LM_1TM_9K_9t.lyt"
+ORFS_LAYER_MAP = ORFS_GF180_PLATFORM / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_edi2gds.layermap"
 
 _DATABASE_MICRONS_RE = re.compile(r"DATABASE\s+MICRONS\s+(\d+)")
 _LYT_DBU_RE = re.compile(r"<dbu>[^<]*</dbu>")
+_NETLIST_INSTANCE_RE = re.compile(rf"^\s+({STD_CELL_LIB}__\S+)\s+(\S+)\s*\(", re.MULTILINE)
+# A comment, or a token that may legally contain comment markers (a string or
+# an escaped identifier), which has to be matched so it is skipped over.
+_COMMENT_OR_OPAQUE_RE = re.compile(
+    r'(?P<comment>//[^\n]*|/\*.*?\*/)|"(?:\\.|[^"\\\n])*"|\\\S+', re.DOTALL
+)
 
 
 class PnrError(RuntimeError):
     pass
+
+
+def netlist_instances(text: str) -> dict[str, str]:
+    """`{instance name: cell type}` for every standard-cell instance.
+
+    Comments count as whitespace, as they do to a Verilog compiler.
+    """
+    text = _COMMENT_OR_OPAQUE_RE.sub(lambda m: " " if m["comment"] else m[0], text)
+    return {name: cell for cell, name in _NETLIST_INSTANCE_RE.findall(text)}
 
 
 def lef_paths(pdk: Pdk) -> tuple[Path, Path]:
@@ -434,6 +446,16 @@ def run_openroad(script: str, log_path: Path) -> tuple[int, str]:
     return result.returncode, log_text
 
 
+def openroad_failed(returncode: int, log_text: str, log_path: Path) -> bool:
+    """Failure rule shared by the encoder SDF and STA drivers: report and return
+    True on a nonzero exit, or on OpenROAD error text even at exit zero. P&R
+    applies its own narrower rule."""
+    if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
+        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
+        return True
+    return False
+
+
 def openroad_version(log_text: str) -> str:
     m = re.search(r"^OpenROAD (\S+)", log_text, re.MULTILINE)
     return m.group(1) if m else "unknown"
@@ -486,7 +508,6 @@ def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_
     opts.lefdef_config.map_file = str(ORFS_LAYER_MAP)
     opts.lefdef_config.lef_files = [str(tech_lef), str(sc_lef)]
 
-    log_lines: list[str] = []
     main_layout = kdb.Layout()
     try:
         main_layout.read(str(def_path), opts)
@@ -548,24 +569,22 @@ def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_
     top.copy_tree(main_layout.cell(TOP))
 
     missing = sorted(cell.name for cell in top_only.each_cell() if cell.is_empty())
-    for name in missing:
-        log_lines.append(f"[ERROR] LEF Cell '{name}' has no matching GDS/OAS cell. Cell will be empty.")
     if missing:
         raise PnrError(
             "DEF/GDS merge produced empty (unmatched) cells: "
             + ", ".join(missing[:10])
             + (f" (+{len(missing) - 10} more)" if len(missing) > 10 else "")
         )
-    log_lines.append("[INFO] All LEF cells have matching GDS/OAS cells")
 
     FINAL_GDS.parent.mkdir(parents=True, exist_ok=True)
     try:
         top_only.write(str(FINAL_GDS))
     except OSError as exc:
         raise PnrError(f"could not write merged GDS '{FINAL_GDS}': {exc}") from exc
-    log_lines.append(f"[INFO] wrote {FINAL_GDS} (dbu={top_only.dbu}, corrected tech file: {corrected_lyt})")
-
-    log_path.write_text("\n".join(log_lines) + "\n")
+    log_path.write_text(
+        "[INFO] All LEF cells have matching GDS/OAS cells\n"
+        f"[INFO] wrote {FINAL_GDS} (dbu={top_only.dbu}, corrected tech file: {corrected_lyt})\n"
+    )
 
 
 def parse_utilization(log_text: str) -> dict[str, str]:
@@ -621,7 +640,7 @@ def main() -> int:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     pnr_input = BUILD_DIR / "tmds_encoder.pnr_input.v"
     try:
-        preprocess_netlist_for_openroad(NETLIST_PATH, pnr_input)
+        preprocess_netlist_for_openroad(synth.NETLIST_PATH, pnr_input)
     except PnrError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -673,13 +692,14 @@ def main() -> int:
 def render_record(
     rid, when, pdk, metrics, dirty, sha, gds_log
 ) -> str:
+    netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
     return f"""\
 # Record {rid}
 
 - **Record ID**: {rid}
 - **Claim**: A block-level digital place-and-routed layout for `tmds_encoder`
   exists (DEF + merged GDS), built against the gate-level netlist issue #82
-  produced (`flow/tmds_encoder/netlist/tmds_encoder.synth.v`, unmodified) and
+  produced (`{netlist}`, unmodified) and
   the gf180mcu `{STD_CELL_LIB}` standard-cell library at the `{STD_CELL_CORNER}`
   corner (spec/tmds-tx.md DR-0003's synthesized-domain corner, same as #82).
   Addresses #65 item 2 (layout) on the digital partition.
@@ -716,7 +736,7 @@ def render_record(
 - **Result metrics** (from the captured OpenROAD log): {metrics}
 - **Preprocessing** (mechanical, zero-semantic-impact, applied only to an
   in-memory/`flow/build/`-scratch copy fed to OpenROAD's simplified Verilog
-  reader -- the committed `tmds_encoder.synth.v` is never modified): see
+  reader -- the committed `{synth.NETLIST_PATH.name}` is never modified): see
   `flow/pnr_tmds_encoder.py`'s "Two mechanical ... preprocessing steps".
 - **Known limitations (disclosed, not silently worked around)**:
   1. **No standalone timing-closure verdict** -- CTS, setup repair and hold
@@ -731,9 +751,9 @@ def render_record(
      `layout/lvs_reports/tmds_encoder.lvs.json`/`.txt` -- read (or re-run)
      against the layout revision being evaluated, never asserted by this
      record.
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ and layout/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
-  - Netlist (input, unmodified): `flow/tmds_encoder/netlist/tmds_encoder.synth.v`
+  - Netlist (input, unmodified): `{netlist}`
   - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def`
   - Merged GDS: `layout/gds/tmds_encoder.gds`
   - OpenROAD script: `flow/tmds_encoder/reports/{rid}.pnr.tcl`

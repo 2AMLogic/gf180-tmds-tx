@@ -70,10 +70,6 @@ DEFAULT_NOMINAL_SUPPLY_V: float = 3.3   # gf180mcu 3.3 V flavor -- DR-0002/DR-00
 RATE_TARGET_MBPS = 742.5   # 720p60 target (10:1 TMDS of 74.25 MHz pixel clock)
 RATE_FALLBACK_MBPS = 270.0  # 480p fallback (10:1 TMDS of 27.000 MHz pixel clock)
 
-#: The corner-id grammar's literal supply token for a testbench with no
-#: supply rail to sweep -- see ``sim/README.md`` and ``PvtPoint.corner_id``.
-NO_SUPPLY = "nosupply"
-
 
 @dataclass(frozen=True)
 class Corner:
@@ -93,15 +89,10 @@ def _global_sections(suffix: str) -> tuple[str, ...]:
 _TYPICAL = _global_sections("typical")
 
 
-def _mos_only(name: str, mos_section: str, description: str) -> Corner:
-    """MOS skewed, passives at typical."""
-    sections = (mos_section,) + _TYPICAL[1:]
-    return Corner(name=name, sections=sections, description=description)
-
-
-def _passive_only(name: str, family_index: int, section: str, description: str) -> Corner:
+def _single_family(name: str, family_index: int, description: str) -> Corner:
+    """Use the named section for one device family and typical for the rest."""
     sections = list(_TYPICAL)
-    sections[family_index] = section
+    sections[family_index] = name
     return Corner(name=name, sections=tuple(sections), description=description)
 
 
@@ -109,14 +100,14 @@ CORNERS: dict[str, Corner] = {
     "tt": Corner("tt", _TYPICAL, "all device families typical"),
     "ff": Corner("ff", _global_sections("ff"), "all device families fast"),
     "ss": Corner("ss", _global_sections("ss"), "all device families slow"),
-    "fs": _mos_only("fs", "fs", "fast NMOS / slow PMOS, passives typical"),
-    "sf": _mos_only("sf", "sf", "slow NMOS / fast PMOS, passives typical"),
+    "fs": _single_family("fs", 0, "fast NMOS / slow PMOS, passives typical"),
+    "sf": _single_family("sf", 0, "slow NMOS / fast PMOS, passives typical"),
     # Passive-dominated corners: the CML driver's output impedance (the 50 ohm
     # per-leg termination target, DR-0002) rides on resistor sheet rho.
-    "res_ff": _passive_only("res_ff", 1, "res_ff", "resistors fast (low rho), rest typical"),
-    "res_ss": _passive_only("res_ss", 1, "res_ss", "resistors slow (high rho), rest typical"),
-    "bjt_ff": _passive_only("bjt_ff", 2, "bjt_ff", "BJTs fast, rest typical"),
-    "bjt_ss": _passive_only("bjt_ss", 2, "bjt_ss", "BJTs slow, rest typical"),
+    "res_ff": _single_family("res_ff", 1, "resistors fast (low rho), rest typical"),
+    "res_ss": _single_family("res_ss", 1, "resistors slow (high rho), rest typical"),
+    "bjt_ff": _single_family("bjt_ff", 2, "BJTs fast, rest typical"),
+    "bjt_ss": _single_family("bjt_ss", 2, "BJTs slow, rest typical"),
 }
 
 CORNER_SETS: dict[str, tuple[str, ...]] = {
@@ -134,12 +125,11 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
     """Turn a list of corner *or* corner-set names into Corner objects."""
     if not names:
         names = [DEFAULT_CORNER_SET]
-    resolved: list[Corner] = []
-    seen: set[str] = set()
+    resolved: dict[str, Corner] = {}
     for name in names:
         expanded = CORNER_SETS.get(name, (name,))
         for corner_name in expanded:
-            if corner_name in seen:
+            if corner_name in resolved:
                 continue
             if corner_name not in CORNERS:
                 raise KeyError(
@@ -147,9 +137,8 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
                     f"known corners: {', '.join(sorted(CORNERS))}; "
                     f"known sets: {', '.join(sorted(CORNER_SETS))}"
                 )
-            seen.add(corner_name)
-            resolved.append(CORNERS[corner_name])
-    return resolved
+            resolved[corner_name] = CORNERS[corner_name]
+    return list(resolved.values())
 
 
 def supply_points(

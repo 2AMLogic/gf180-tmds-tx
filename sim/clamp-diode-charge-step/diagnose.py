@@ -45,7 +45,6 @@ import argparse
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -62,7 +61,12 @@ from sim.harness.pdk import (  # noqa: E402
     find_pdk,
     write_local_ngspice_init,
 )
-from sim.harness.runner import run_wrdata_deck  # noqa: E402
+from sim.harness.runner import (  # noqa: E402
+    diagnostic_ngspice_path,
+    fill_template,
+    model_lib_lines,
+    run_wrdata_deck,
+)
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "clamp_diode_charge_step.spice"
@@ -181,9 +185,7 @@ def compose_deck(pdk: Pdk, model: str, temp_c: float, out_name: str) -> str:
     """The template with every field filled, for one (model, temperature)."""
     fields = {
         "DESIGN_INCLUDE": pdk.design_include,
-        "LIB_LINES": "\n".join(
-            f'.lib "{pdk.model_lib}" {section}' for section in CORNERS["tt"].sections
-        ),
+        "LIB_LINES": "\n".join(model_lib_lines(pdk, CORNERS["tt"])),
         "TEMP_C": f"{temp_c:g}",
         "MODEL": model,
         "AREA": AREA,
@@ -193,11 +195,7 @@ def compose_deck(pdk: Pdk, model: str, temp_c: float, out_name: str) -> str:
         "VSTEP": f"{V_STEP:g}",
         "OUT": out_name,
     }
-    text = TEMPLATE.read_text()
-    for key, value in fields.items():
-        text = text.replace(f"@@{key}@@", str(value))
-    assert "@@" not in text, "unfilled placeholder in the deck template"
-    return text
+    return fill_template(TEMPLATE, fields)
 
 
 def find_ngspice(explicit: str | None) -> str:
@@ -211,10 +209,9 @@ def find_ngspice(explicit: str | None) -> str:
     or a symlink in it is left for the system to follow, as it would have
     from the caller's directory.
     """
-    path = explicit or shutil.which("ngspice")
+    path = diagnostic_ngspice_path(explicit)
     if not path:
         raise RuntimeError("ngspice not found (on PATH)")
-    path = str(Path(path).absolute())
     if not os.path.isfile(path) or not os.access(path, os.X_OK):
         raise RuntimeError(f"ngspice not found, or not an executable file ({path})")
     return path

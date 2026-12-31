@@ -25,10 +25,11 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
-import pnr_tmds_encoder as pnr  # noqa: E402
-import sta_tmds_encoder as sta  # noqa: E402
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import sta_tmds_encoder as sta  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402
 
 LIB = pnr.STD_CELL_LIB
 
@@ -77,7 +78,7 @@ def check(netlist_text: str, def_text: str) -> tuple[int, int, int, list[str]]:
 class ExtraComponentClassificationTest(unittest.TestCase):
     def test_tracked_design(self):
         instance_count, physical_only, timing_inserted, resized = (
-            sta.assert_def_matches_netlist(sta.NETLIST, sta.ROUTED_DEF)
+            sta.assert_def_matches_netlist(synth.NETLIST_PATH, pnr.FINAL_DEF)
         )
         self.assertEqual(
             (instance_count, physical_only, timing_inserted), (342, 970, 27)

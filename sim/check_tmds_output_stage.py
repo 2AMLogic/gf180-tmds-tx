@@ -89,34 +89,32 @@ def split_cells(text: str, names: Sequence[str]) -> list[list[str]]:
     """
     blocks: list[list[str]] = []
     block: list[str] | None = None
+    name = ""
     for line in noncomment_lines(text):
         match = _SUBCKT.match(line)
         if block is None:
             if match is None:
                 raise ValueError(f"stray card outside any .subckt: {line!r}")
             index = len(blocks)
-            if index < len(names) and match.group(1) != names[index]:
+            name = match.group(1)
+            if index < len(names) and name != names[index]:
                 raise ValueError(
                     f"expected .subckt {names[index]!r} as cell {index + 1}, "
-                    f"found {match.group(1)!r}"
+                    f"found {name!r}"
                 )
             block = [line]
             continue
         if match is not None:
-            raise ValueError(f"cell {len(blocks) + 1} (.subckt {_name(block)}) has no .ends")
+            raise ValueError(f"cell {len(blocks) + 1} (.subckt {name}) has no .ends")
         block.append(line)
         if _ENDS.match(line):
             blocks.append(block)
             block = None
     if block is not None:
-        raise ValueError(f"cell {len(blocks) + 1} (.subckt {_name(block)}) has no .ends")
+        raise ValueError(f"cell {len(blocks) + 1} (.subckt {name}) has no .ends")
     if len(blocks) != len(names):
         raise ValueError(f"expected {len(names)} cells, found {len(blocks)}")
     return blocks
-
-
-def _name(block: Sequence[str]) -> str:
-    return _SUBCKT.match(block[0]).group(1)  # type: ignore[union-attr]
 
 
 def check_argv(schematic: str, candidate: Path) -> list[str]:

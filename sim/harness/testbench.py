@@ -98,7 +98,6 @@ captured solver settings keep describing the deck that actually ran.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import math
 import re
@@ -113,6 +112,7 @@ from .corners import (
     DEFAULT_TEMPERATURES_C,
 )
 from .crossings import expand as expand_crossings
+from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
 MANIFEST_NAME = "tb.json"
@@ -121,13 +121,12 @@ MANIFEST_NAME = "tb.json"
 #: the directory convention in ``sim/README.md``.
 TESTBENCH_DIRNAME = "testbench"
 
-FORBIDDEN_DIRECTIVES = (".control", ".endc", ".end", ".lib", ".temp", ".include")
-
 #: A DUT fragment is allowed to pull in sub-netlists of its own (an extracted
 #: netlist routinely does), but it must not own the deck: a stray ``.end``
 #: would truncate every generated deck at the DUT, and ``.lib`` / ``.temp``
 #: would pin the corner the harness is sweeping.
 FORBIDDEN_DUT_DIRECTIVES = (".control", ".endc", ".end", ".lib", ".temp")
+FORBIDDEN_DIRECTIVES = (*FORBIDDEN_DUT_DIRECTIVES, ".include")
 
 #: Required keys in a manifest's ``transient`` map -- see the module
 #: docstring. ``tmax_s``/``reltol``/``abstol``/``vntol``/``pattern`` are
@@ -153,6 +152,11 @@ SOLVER_METHODS = ("trap", "gear")
 #: Repository root -- ``sim/harness/testbench.py`` -> ``<repo>``. DUT paths in
 #: a manifest are written repo-relative so they read the same from anywhere.
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _file_sha256(path: Path) -> str:
+    """SHA-256 hex digest of the file's bytes as they are on disk now (uncached)."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -263,15 +267,15 @@ class Testbench:
 
     @property
     def netlist_sha256(self) -> str:
-        return hashlib.sha256(self.netlist.read_bytes()).hexdigest()
+        return _file_sha256(self.netlist)
 
     @property
     def manifest_sha256(self) -> str:
-        return hashlib.sha256((self.directory / MANIFEST_NAME).read_bytes()).hexdigest()
+        return _file_sha256(self.directory / MANIFEST_NAME)
 
     @property
     def dut_sha256(self) -> str:
-        return "" if self.dut is None else hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        return "" if self.dut is None else _file_sha256(self.dut)
 
     @property
     def dut_path(self) -> str:
@@ -284,9 +288,8 @@ class Testbench:
         except ValueError:
             return str(resolved)
 
-    @property
-    def dut_provenance_class(self) -> str:
-        """``schematic`` / ``extracted`` / ``frozen`` -- read off the DUT path.
+    def dut_identity(self) -> tuple[str, str]:
+        """The reported DUT path and the provenance class of that path.
 
         ``sim/README.md`` requires every record to say whether it was taken
         against the schematic netlist or a post-layout extracted one. The
@@ -294,14 +297,16 @@ class Testbench:
         post-layout re-run reports itself correctly with no flag to forget:
         anything under ``layout/`` is extracted.
         """
-        if self.dut is None:
-            return "schematic"
         path = self.dut_path
         if path.startswith("layout/"):
-            return "extracted"
+            return path, "extracted"
         if "/frozen/" in path:
-            return "frozen schematic"
-        return "schematic"
+            return path, "frozen schematic"
+        return path, "schematic"
+
+    @property
+    def dut_provenance_class(self) -> str:
+        return self.dut_identity()[1]
 
     def provenance(self, *, inputs: SpiceInputs | None = None) -> dict:
         """``inputs`` is the capture a publication took of this testbench's
@@ -318,6 +323,7 @@ class Testbench:
         else:
             netlist_sha256 = inputs.netlist.sha256
             dut_sha256 = inputs.dut.sha256 if inputs.dut is not None else ""
+        dut_path, dut_class = self.dut_identity()
         record = {
             "name": self.name,
             "description": self.description,
@@ -327,9 +333,9 @@ class Testbench:
             "netlist": self.netlist.name,
             "netlist_sha256": netlist_sha256,
             "manifest_sha256": self.manifest_digest or self.manifest_sha256,
-            "dut": self.dut_path,
+            "dut": dut_path,
             "dut_sha256": dut_sha256,
-            "dut_provenance_class": self.dut_provenance_class,
+            "dut_provenance_class": dut_class,
             "nominal_supply_v": self.nominal_supply_v,
             "supply_tolerance": self.supply_tolerance,
         }
@@ -398,23 +404,6 @@ def locate_manifest(path: str | Path, *, prefer_nested: bool = True) -> Path | N
     return None
 
 
-def digest_and_text(source: Path) -> tuple[str, str]:
-    """``(sha256, text)`` of ``source``, both from one read of its bytes.
-
-    The one file-read contract behind every recorded input digest: the
-    manifest loader hashes the bytes it parses (issue #704), and a
-    publication's snapshot hashes the bytes it freezes the text of (issue
-    #639). A digest taken from one read and a text from another could carry
-    one file's digest above a replaced file's text, so both come from the
-    same read here. The digest is of the bytes themselves, CRLF included;
-    the text is what ``Path.read_text`` makes of them: the default encoding,
-    strict errors and universal newlines.
-    """
-    data = source.read_bytes()
-    with io.TextIOWrapper(io.BytesIO(data)) as stream:
-        return hashlib.sha256(data).hexdigest(), stream.read()
-
-
 # Read raw .options as separate flags or name=value pairs. Quoted values can
 # contain spaces, commas and comment markers.
 _OPTION_WORD = r'(?:"[^"]*"|(?:(?!//)[^\s,=;$"])+)'
@@ -450,7 +439,11 @@ def _runs_tran(tb: Testbench) -> bool:
     default list or a per-rate window? Only a transient deck has an
     integration method for ``--solver-method`` to select."""
     lines = (*tb.analyses, *tb.analyses_by_rate.values())
-    return any(line.split() and line.split()[0].lower() == "tran" for line in lines)
+    for line in lines:
+        words = line.split(None, 1)
+        if words and words[0].lower() == "tran":
+            return True
+    return False
 
 
 def validate_solver_method(tb: Testbench) -> None:
@@ -608,10 +601,10 @@ def load(
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     problems: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = raw.strip().lower()
+        line = raw.lstrip()
         if not line.startswith("."):
             continue
-        if line.split()[0] in forbidden:
+        if line.split(maxsplit=1)[0].lower() in forbidden:
             problems.append(f"  line {lineno}: {raw.strip()}")
     return problems
 
@@ -698,7 +691,8 @@ def validate_transient(tb: Testbench) -> None:
             f"{tb.directory / MANIFEST_NAME}: 'transient' is missing required key(s) "
             f"{missing} (see sim/harness/testbench.py's module docstring)"
         )
-    _validate_tran_line(tb, tb.analyses, "analyses", float(tb.transient["tstop_s"]))
+    default_tstop_s = float(tb.transient["tstop_s"])
+    _validate_tran_line(tb, tb.analyses, "analyses", default_tstop_s)
     tstop_by_rate_raw = tb.transient.get("tstop_s_by_rate", {})
     if not isinstance(tstop_by_rate_raw, dict):
         raise ValueError(
@@ -707,7 +701,7 @@ def validate_transient(tb: Testbench) -> None:
             f"{type(tstop_by_rate_raw).__name__}"
         )
     tstop_by_rate = {float(rate): float(v) for rate, v in tstop_by_rate_raw.items()}
-    for rate in sorted(set(tb.analyses_by_rate) | set(tstop_by_rate)):
+    for rate in sorted(tb.analyses_by_rate.keys() | tstop_by_rate.keys()):
         _validate_rate_declared(tb, rate)
         line = tb.analyses_by_rate.get(rate)
         if line is None:
@@ -721,7 +715,7 @@ def validate_transient(tb: Testbench) -> None:
             tb,
             (line,),
             f"analyses_by_rate[{rate:g}]",
-            tstop_by_rate.get(rate, float(tb.transient["tstop_s"])),
+            tstop_by_rate.get(rate, default_tstop_s),
         )
 
 

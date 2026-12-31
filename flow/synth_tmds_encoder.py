@@ -118,6 +118,7 @@ import hashlib
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -172,7 +173,7 @@ DRIVING_CELL_INPUT_CAP_PF = 0.006813  # inv_1 pin(I) capacitance, tt_025C_3v30
 OUTPUT_LOAD_PF = round(4 * DRIVING_CELL_INPUT_CAP_PF, 6)
 CONSTR_LOAD_FF = round(OUTPUT_LOAD_PF * 1000, 3)  # femtofarads, ABC's -constr unit
 
-_INSTANCE_RE = re.compile(r"^  (\S+) (\S+) \($", re.MULTILINE)
+_INSTANCE_RE = re.compile(r"^  (\S+) \S+ \($", re.MULTILINE)
 
 
 class SynthError(RuntimeError):
@@ -204,10 +205,14 @@ def record_id(when: _dt.datetime) -> str:
     return _report.format_record_id(_git("rev-parse", "--short", "HEAD") or "nogit", when)
 
 
-def new_record_id() -> tuple[_dt.datetime, str]:
-    """Read the UTC clock once; return that timestamp and its record ID."""
+def new_record_id(short_sha: str | None = None) -> tuple[_dt.datetime, str]:
+    """Read the UTC clock once; return that timestamp and its record ID.
+
+    A caller that has already read the commit passes its ``short_sha``, so the
+    ID and the record body name the same one; otherwise ``HEAD`` is read here.
+    """
     when = _dt.datetime.now(_dt.timezone.utc)
-    return when, record_id(when)
+    return when, record_id(when) if short_sha is None else _report.format_record_id(short_sha, when)
 
 
 # Output trees this shared helper's callers write to, none of which counts
@@ -215,21 +220,36 @@ def new_record_id() -> tuple[_dt.datetime, str]:
 # `layout/gds/` is there because flow/pnr_tmds_encoder.py writes
 # `layout/gds/tmds_encoder.gds` and its evidence text claims this exclusion
 # (issue #100).
-_OWN_OUTPUT_RE = re.compile(r"^(?:flow/tmds_encoder/|layout/gds/)")
+_OWN_OUTPUT_PREFIXES = ("flow/tmds_encoder/", "layout/gds/")
+_OWN_OUTPUT_RE = re.compile("^(?:" + "|".join(map(re.escape, _OWN_OUTPUT_PREFIXES)) + ")")
 
 
 def working_tree_dirty() -> bool:
     return _report.working_tree_dirty(REPO_ROOT, ignore=_OWN_OUTPUT_RE)
 
 
-def publish_record(path: Path, payload: str, refusal: str) -> int:
+def working_tree_status(dirty: bool) -> str:
+    """A record's Reproducibility wording for ``working_tree_dirty()``'s result."""
+    if not dirty:
+        return "clean"
+    ignored = " and ".join(_OWN_OUTPUT_PREFIXES)
+    return (
+        f"DIRTY (uncommitted changes outside {ignored} at run time "
+        "-- re-run against a clean checkout before trusting this record)"
+    )
+
+
+def publish_record(path: Path, payload: str, refusal: str | None = None) -> int:
     """Publish a prepared record at ``path``, append-only.
 
     Shared last step of every flow driver that writes a Markdown record: claims
     ``path`` through the simulation harness's exclusive-create writer and prints
     where the record went (returns 0), or, if the file is already there, prints
-    ``refusal`` on stderr and leaves it untouched (returns 1).
+    ``refusal`` on stderr and leaves it untouched (returns 1). An omitted
+    ``refusal`` defaults to a short "already exists" message naming ``path``.
     """
+    if refusal is None:
+        refusal = f"ERROR: record {path} already exists"
     try:
         _report._create_exclusive(path, payload, refusal)
     except _report.RecordExists:
@@ -349,10 +369,7 @@ def cell_counts(netlist_path: Path) -> dict[str, int]:
     `select -assert-none t:$_*` -- see this module's docstring.
     """
     text = netlist_path.read_text()
-    counts: dict[str, int] = {}
-    for cell_type, _instance_name in _INSTANCE_RE.findall(text):
-        counts[cell_type] = counts.get(cell_type, 0) + 1
-    return counts
+    return Counter(_INSTANCE_RE.findall(text))
 
 
 def assert_fully_mapped(counts: dict[str, int]) -> None:
@@ -409,19 +426,16 @@ _KNOWN_WARNINGS: list[tuple[re.Pattern[str], str]] = [
 
 def extract_warnings(log_text: str) -> list[str]:
     """Every distinct ``Warning: ...`` line in the captured log, in order."""
-    seen: list[str] = []
-    for line in log_text.splitlines():
-        line = line.strip()
-        if line.startswith("Warning:") and line not in seen:
-            seen.append(line)
-    return seen
+    lines = map(str.strip, log_text.splitlines())
+    return list(dict.fromkeys(line for line in lines if line.startswith("Warning:")))
 
 
-def explain_warning(warning: str) -> str:
+def explain_warning(warning: str) -> str | None:
+    """The recorded explanation for ``warning``, or ``None`` if it is unknown."""
     for pattern, explanation in _KNOWN_WARNINGS:
         if pattern.match(warning):
             return explanation
-    return "NOT YET EXPLAINED -- investigate before trusting this record."
+    return None
 
 
 def render_record(
@@ -435,7 +449,7 @@ def render_record(
     counts: dict[str, int],
     sha: str,
     dirty: bool,
-    warnings: list[str],
+    warnings: dict[str, str],
 ) -> str:
     total_cells = sum(counts.values())
     seq_cells = sum(n for t, n in counts.items() if "dff" in t or "lat" in t)
@@ -443,7 +457,7 @@ def render_record(
     breakdown = "\n".join(f"  - `{t}`: {n}" for t, n in sorted(counts.items()))
     if warnings:
         warnings_block = "\n".join(
-            f"  - `{w}` -- {explain_warning(w)}" for w in warnings
+            f"  - `{w}` -- {explanation}" for w, explanation in warnings.items()
         )
     else:
         warnings_block = "  - none observed"
@@ -506,7 +520,7 @@ def render_record(
   completes successfully -- see `flow/README.md`'s "yowasp-yosys" gotcha -- so this
   list is a lower bound, not a guarantee no further warning was printed):
 {warnings_block}
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - RTL source: `rtl/tmds_encoder.v`
   - Netlist: `flow/tmds_encoder/netlist/tmds_encoder.synth.v`
@@ -581,8 +595,8 @@ def main() -> int:
     total = sum(counts.values())
     print(f"OK: {total} cell instances, 0 unmapped -- netlist written to {NETLIST_PATH}")
 
-    warnings = extract_warnings(log_text)
-    unexplained = [w for w in warnings if explain_warning(w).startswith("NOT YET EXPLAINED")]
+    warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
+    unexplained = [w for w, explanation in warnings.items() if explanation is None]
     if unexplained:
         print("ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS", file=sys.stderr)
         for w in unexplained:

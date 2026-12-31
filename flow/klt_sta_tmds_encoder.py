@@ -42,12 +42,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(REPO_ROOT / "flow"))
 
-import pnr_tmds_encoder as pnr  # noqa: E402
-import sdf_tmds_encoder as sdf  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB, TARGET_PERIOD_NS)
-import sta_tmds_encoder as sta  # noqa: E402  (reuses CORNERS)
+from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import sdf_tmds_encoder as sdf  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB, TARGET_PERIOD_NS)
+from flow import sta_tmds_encoder as sta  # noqa: E402  (reuses CORNERS)
 
 FLOW_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "klt"
@@ -56,10 +55,9 @@ OUT_PATH = FLOW_DIR / "klt_sta.json"
 # The three physical constants of this request are the flow family's, not this
 # wrapper's: a ratified change to the pixel clock or the cell library must not
 # be able to move the rest of `flow/` while the graded `klt sta` envelope stays
-# pinned to a stale value. `sta.CORNERS` is (name, description) pairs; `klt sta`
-# takes bare names, so project the first element and keep the order.
+# pinned to a stale value. `klt sta` takes bare corner names: the keys of
+# `sta.CORNERS`, in its order.
 CELL_LIBRARY = synth.STD_CELL_LIB
-CORNERS = [c[0] for c in sta.CORNERS]
 CLOCK_PERIOD_NS = synth.TARGET_PERIOD_NS  # 720p60, 74.25 MHz -> 13.4680 ns
 
 
@@ -68,7 +66,7 @@ def build_request() -> dict:
         "schema": "klt.sta.request/1",
         "def": str(pnr.FINAL_DEF),
         "hdl_toplevel": "tmds_encoder",
-        "pdk": {"cell_library": CELL_LIBRARY, "corners": CORNERS},
+        "pdk": {"cell_library": CELL_LIBRARY, "corners": list(sta.CORNERS)},
         "constraints": {
             "clock_port": "clk",
             "clock_period_ns": CLOCK_PERIOD_NS,

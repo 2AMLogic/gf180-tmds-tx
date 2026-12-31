@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import importlib.util
 import io
 import json
 import os
@@ -25,6 +26,7 @@ import textwrap
 import unittest
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
@@ -37,6 +39,21 @@ from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
+
+
+def load_script(path: Path, alias: str) -> ModuleType:
+    """Load a fresh script module, registering its alias before dataclasses resolve it."""
+    spec = importlib.util.spec_from_file_location(alias, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {alias} from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[alias] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[alias]
+        raise
+    return module
 
 
 def make_temp_dir(case: unittest.TestCase) -> Path:
@@ -155,6 +172,37 @@ def counted_byte_reads(path: Path):
 
     with mock.patch.object(Path, "read_bytes", spy):
         yield seen
+
+
+@contextlib.contextmanager
+def replaced_after_first_read(replacements: dict[Path, bytes]):
+    """Overwrite each path in ``replacements`` on disk the moment it is first
+    read through ``Path`` inside the block, so every later read of that path
+    sees the replacement, as it would after an edit landing mid-run.
+
+    Yields the list of paths replaced so far: a path missing from it was never
+    read through ``Path``, and whatever the caller observed proves nothing.
+    """
+    replaced: list[Path] = []
+    real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+
+    def replace_after_first_read(path: Path, data: str | bytes) -> str | bytes:
+        if path in replacements and path not in replaced:
+            path.write_bytes(replacements[path])
+            replaced.append(path)
+        return data
+
+    def read_text(path: Path, *args, **kwargs):
+        return replace_after_first_read(path, real_read_text(path, *args, **kwargs))
+
+    def read_bytes(path: Path):
+        return replace_after_first_read(path, real_read_bytes(path))
+
+    with (
+        mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+        mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
+    ):
+        yield replaced
 
 
 DUT_NAME = "dut_under_test.spice"

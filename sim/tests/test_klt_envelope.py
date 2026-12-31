@@ -19,7 +19,6 @@ breaks the build until a fresh envelope is minted and cited.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import itertools
 import json
@@ -39,10 +38,11 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, init_git_repo  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin, init_git_repo, load_script  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
+from harness import request_inputs  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
@@ -62,16 +62,7 @@ ALL_BENCHES = BENCHES + (
     "smoke-cml-pair",
 )
 
-
-def _load_run_envelope():
-    path = SIM_DIR / "run_envelope.py"
-    spec = importlib.util.spec_from_file_location("run_envelope_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-run_envelope = _load_run_envelope()
+run_envelope = load_script(SIM_DIR / "run_envelope.py", "run_envelope_under_test")
 
 
 #: Measured unit intervals: each carries a ``min_spread_pct`` check that only
@@ -240,7 +231,7 @@ class TagAndLimitTests(unittest.TestCase):
         entries = klt.translate_measurements(tb)
         name = next(n for n, c in tb.checks.items() if klt.limits_of(c))
         self.assertTrue(any(e["name"] not in tb.checks for e in entries))
-        with mock.patch.object(klt, "limits_of", wraps=klt.limits_of) as projected:
+        with mock.patch.object(request_inputs, "limits_of", wraps=klt.limits_of) as projected:
             klt.tag_measurements(entries, tb, {name: "1"})
         self.assertEqual(projected.call_count, len(tb.checks))
 
@@ -369,10 +360,28 @@ class TranslationFormTests(unittest.TestCase):
         self.assertIn("node rewrite for 'x.tail' incomplete", str(ctx.exception))
 
     def test_mixed_dependency_refused(self):
-        tb = SimpleNamespace(name="b", measure={"ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1", "h": "vecmin(v(o))", "bad": "m_ui_ref*m_h"})
-        with self.assertRaises(klt.EnvelopeError) as ctx:
-            klt.translate_measurements(tb)
-        self.assertIn("bad", str(ctx.exception))
+        """A control-block expression can read no ``.meas`` card result,
+        raw or PARAM form, whether or not it also reads an expression
+        result (the klayout-tools#371 fixture finding)."""
+        measure = {
+            "ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1",  # raw card
+            "ui_twice": "m_ui_ref*2",  # PARAM card
+            "height": "vecmin(v(o))",  # control-block expression
+        }
+        for case, formula, unreadable in (
+            ("raw and expr", "m_ui_ref*m_height", "ui_ref"),
+            ("PARAM and expr", "m_ui_twice*m_height", "ui_twice"),
+            ("expr on PARAM only", "m_ui_twice*2", "ui_twice"),
+        ):
+            with self.subTest(case):
+                tb = SimpleNamespace(name="b", measure={**measure, "bad": formula})
+                with self.assertRaises(klt.EnvelopeError) as ctx:
+                    klt.translate_measurements(tb)
+                message = str(ctx.exception)
+                self.assertIn("measurement 'bad'", message)
+                self.assertIn(f"depends on ['{unreadable}']", message)
+                self.assertIn("klayout-tools#371 fixture", message)
+                self.assertIn("cannot be expressed in either", message)
 
     def test_probe_arguments_are_literal_nodes_not_measurement_refs(self):
         """``v(m_sense)`` probes a node named ``m_sense``: it is neither a
@@ -502,7 +511,7 @@ class RequestTests(unittest.TestCase):
 
 class AnalysisSelectionTests(unittest.TestCase):
     """Issue #805: the envelope validates and splits its one analysis line
-    through the batch backend's parser (``batch._parse_analysis``) -- the
+    through the batch backend's parser (``request_inputs._parse_analysis``) -- the
     one the per-point requests and the PEX generator already use -- so the
     accepted analysis syntax is kept in one place. Every selection is read
     on both request paths and must agree; the selection itself, the rate-less
@@ -541,7 +550,10 @@ class AnalysisSelectionTests(unittest.TestCase):
 
     def test_render_selects_the_slice_analysis_once(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
-        with mock.patch.object(klt, "analysis_of", wraps=klt.analysis_of) as select:
+        select = mock.Mock(wraps=klt.analysis_of)
+        with mock.patch.object(klt, "analysis_of", select), mock.patch.object(
+            request_inputs, "analysis_of", select
+        ):
             _render(tb, 742.5)
         # The body and request share the slice. Measurements use the bench default.
         self.assertEqual(select.call_args_list, [mock.call(tb, 742.5), mock.call(tb)])
@@ -567,11 +579,15 @@ class AnalysisSelectionTests(unittest.TestCase):
     def test_every_line_is_read_through_the_batch_parser(self):
         eye = _TB_BY_NAME["cml-driver-eye"]
         mask = _TB_BY_NAME["cml-driver-eye-mask"]
-        with mock.patch.object(klt, "_parse_analysis", wraps=batch_mod._parse_analysis) as spy:
+        with mock.patch.object(request_inputs, "_parse_analysis", wraps=batch_mod._parse_analysis) as spy:
             self.assertEqual(klt.analysis_of(eye, 742.5), ("tran", "10e-12 61e-9 0 20e-12"))
         spy.assert_called_once_with(eye, eye.analyses)
         # the window exception's fixed expected / collected lines as well
-        with mock.patch.object(klt, "_parse_analysis", wraps=batch_mod._parse_analysis) as spy:
+        # (the declared line is read in the shared module, the fixed ones here)
+        spy = mock.Mock(wraps=batch_mod._parse_analysis)
+        with mock.patch.object(klt, "_parse_analysis", spy), mock.patch.object(
+            request_inputs, "_parse_analysis", spy
+        ):
             self.assertEqual(klt.analysis_for(mask, 742.5), ("tran", "20e-12 300e-9 0 40e-12"))
         self.assertEqual(
             [c.args for c in spy.call_args_list],
@@ -825,7 +841,9 @@ class ReportPointTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in summarize.call_args_list], report["corners"])
         self.assertIs(klt.corner_coverage, batch_mod.corner_coverage)
         self.assertIs(klt.diagnostic_summary, batch_mod.diagnostic_summary)
-        self.assertEqual(results[0].measurements, batch_mod.corner_values(entry))
+        point = klt.resolve_envelope_grid(tb).points[0]
+        expected = {name: float(_value(name, point, tb)) for name in list(tb.measure)[2:]}
+        self.assertEqual(results[0].measurements, expected)
         self.assertEqual(results[0].missing, [null["name"], boolean["name"]])
         self.assertEqual(results[0].status, "error")
 
@@ -932,6 +950,14 @@ class GridProblemTests(unittest.TestCase):
             ],
         )
 
+    def test_request_rates_follow_the_manifest(self):
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        self.assertEqual(klt.request_rates(eye), [None])
+        # One window is enough to slice every rate, in manifest order.
+        windowed = replace(eye, rates_mbps=(742.5, 270.0),
+                           analyses_by_rate={270.0: "tran 10e-12 65e-9 0 20e-12"})
+        self.assertEqual(klt.request_rates(windowed), [742.5, 270.0])
+
     def test_rate_slices_must_cover_each_declared_rate_once(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
         fast = (742.5, _synthetic_report(tb, 742.5))
@@ -1001,7 +1027,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
 
     def test_an_empty_directory_takes_the_clock_second_without_a_scan(self):
         with self.allocating() as git:
-            record_id = run_envelope._mint_record_id(self.directory)
+            record_id = run_envelope.allocate_record_id(
+                run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+            )
         self.assertEqual(record_id, self.id_at(0))
         # The commit lookup alone: no branch lookup, no ``status``.
         self.assertEqual([call.args[1:] for call in git.call_args_list], [("rev-parse", "HEAD")])
@@ -1011,7 +1039,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         # rule looks for ``<id>.*`` files only, so the id stays free here.
         (self.directory / self.id_at(0)).mkdir()
         with self.allocating():
-            record_id = run_envelope._mint_record_id(self.directory)
+            record_id = run_envelope.allocate_record_id(
+                run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+            )
         self.assertEqual(record_id, self.id_at(0))
 
     def test_any_envelope_file_under_the_id_occupies_it(self):
@@ -1019,7 +1049,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             with self.subTest(file=suffix):
                 (self.directory / f"{self.id_at(0)}.{suffix}").write_text("taken\n")
                 with self.allocating():
-                    record_id = run_envelope._mint_record_id(self.directory)
+                    record_id = run_envelope.allocate_record_id(
+                        run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+                    )
                 self.assertEqual(record_id, self.id_at(1))
                 (self.directory / f"{self.id_at(0)}.{suffix}").unlink()
 
@@ -1068,6 +1100,14 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             [f"{record_id}.body.spice", f"{record_id}.request.json"],
         )
         self.assertIn(f"verify {self.SLUG} with the record IDs for all declared rates", out.getvalue())
+        envelope = f"{self.directory.relative_to(run_envelope.REPO_ROOT)}/{record_id}"
+        work = run_envelope.WORK_DIR.relative_to(run_envelope.REPO_ROOT)
+        self.assertIn(
+            f"  klt sim {envelope}.request.json --backend batch"
+            f" --wait-for-capacity 600 --format json \\\n"
+            f"      --report-out {envelope}.json -o {work}/{record_id}\n",
+            out.getvalue(),
+        )
 
     def test_a_same_id_write_finishing_inside_the_first_ones_body_write_leaves_one_pair(self):
         """Two ``cmd_write`` calls share an explicit id (issue #788). The

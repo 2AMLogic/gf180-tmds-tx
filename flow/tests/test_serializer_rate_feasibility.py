@@ -23,7 +23,7 @@ def _table(name: str, value: float) -> str:
     )
 
 
-def _liberty(ff: srf.FlipFlop, omit: str = "") -> str:
+def _cell_block(ff: srf.FlipFlop, omit: str = "") -> str:
     def group(timing_type: str, tables: dict[str, float], missing: str = "") -> str:
         body = " ".join(_table(n, v) for n, v in tables.items() if n != missing)
         return (
@@ -32,7 +32,7 @@ def _liberty(ff: srf.FlipFlop, omit: str = "") -> str:
         )
 
     return (
-        f"cell({ff.cell}) {{ "
+        "{ "
         + group(f"{ff.edge}_edge", {"cell_rise": 2.0, "cell_fall": 1.5})
         + group(f"{ff.edge}_edge", {"cell_rise": 1.0, "cell_fall": 1.2}, omit)
         + group(f"setup_{ff.edge}", {"rise_constraint": 0.2, "fall_constraint": 0.3})
@@ -66,9 +66,9 @@ class FlipFlopArcTests(unittest.TestCase):
     def test_reads_the_worst_of_each_pair_for_both_edges(self):
         for ff in (srf.RISING_FF, srf.FALLING_FF):
             with self.subTest(cell=ff.cell):
-                text = _liberty(ff)
-                self.assertEqual(srf.dff_clk_to_q_ns(text, ff)[0], 2.0)
-                self.assertEqual(srf.dff_setup_ns(text, ff)[0], 0.7)
+                block = _cell_block(ff)
+                self.assertEqual(srf.dff_clk_to_q_ns(block, ff)[0], 2.0)
+                self.assertEqual(srf.dff_setup_ns(block, ff)[0], 0.7)
 
     def test_a_missing_table_is_a_hard_failure(self):
         for ff in (srf.RISING_FF, srf.FALLING_FF):
@@ -80,7 +80,7 @@ class FlipFlopArcTests(unittest.TestCase):
             ):
                 with self.subTest(cell=ff.cell, omit=omit):
                     with self.assertRaises(srf.FeasibilityError):
-                        read(_liberty(ff, omit), ff)
+                        read(_cell_block(ff, omit), ff)
 
 class MarginTests(unittest.TestCase):
     def test_margin_is_rounded_before_the_strict_pass_test(self):

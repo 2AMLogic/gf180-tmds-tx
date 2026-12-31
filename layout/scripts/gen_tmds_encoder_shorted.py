@@ -67,6 +67,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+# `METAL4` is only the *expected* pair to check against: the bridge's actual
+# (layer, datatype) is re-derived from the real drawn shapes at the DEF-implied
+# pin locations in the committed GDS (see `_gds_layer_at`).
+from gf180_layers import METAL4
+
 try:  # pragma: no cover -- exercised by whichever environment is present
     import klayout.db as db
 except ModuleNotFoundError:  # pragma: no cover
@@ -87,15 +92,6 @@ DEFAULT_OUTPUT = REPO_ROOT / "layout" / "gds" / "tmds_encoder_shorted.gds"
 BRIDGE_PIN_A = "ctrl[0]"
 BRIDGE_PIN_B = "data[3]"
 SHORTED_TOP_NAME = "tmds_encoder_shorted"
-
-# klt's curated gf180mcu deck's own GDS layer/datatype for drawn Metal4
-# (klayout_tools/decks/gf180mcu.py -- same convention gen_pad_v2.py's own
-# layer table already documents). Used only as the *expected* pair to check
-# the DEF's "Metal4" layer name against; the bridge's actual (layer,
-# datatype) is re-derived by finding real drawn shapes at the DEF-implied
-# pin locations in the committed GDS (see `_gds_layer_at`), not assumed from
-# this table alone.
-EXPECTED_METAL4_GDS_LAYER = (46, 0)
 
 
 class ShortGeometryError(RuntimeError):
@@ -197,11 +193,12 @@ def _gds_layer_at(top: db.Cell, bbox: tuple[int, int, int, int]) -> tuple[int, i
     query = db.Box(bbox[0], bbox[1], bbox[2], bbox[3])
     candidates: set[tuple[int, int]] = set()
     for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        for shape in top.shapes(layer_index).each_overlapping(query):
-            shape_bbox = shape.bbox()
-            if (shape_bbox & query) == query:
-                candidates.add((info.layer, info.datatype))
+        if any(
+            (shape.bbox() & query) == query
+            for shape in top.shapes(layer_index).each_overlapping(query)
+        ):
+            info = layout.get_info(layer_index)
+            candidates.add((info.layer, info.datatype))
     # Text/pin-label datatypes (e.g. Metal4's "10") also live on nearby
     # layer numbers but never *contain* the full pin rectangle (they are
     # zero-area label points) -- filtering by full containment above already
@@ -270,14 +267,15 @@ def compute_bridge(
             f"({left.name}: {left.bbox}, {right.name}: {right.bbox}) -- expected a "
             "gap between two genuinely separate pins"
         )
-    same_row = [
+    intruders = [
         p
         for p in pins.values()
         if p.name not in (pin_a.name, pin_b.name)
         and p.layer == pin_a.layer
         and (p.bbox[1], p.bbox[3]) == (pin_a.bbox[1], pin_a.bbox[3])
+        and p.bbox[0] < gap_hi
+        and p.bbox[2] > gap_lo
     ]
-    intruders = [p for p in same_row if p.bbox[0] < gap_hi and p.bbox[2] > gap_lo]
     if intruders:
         raise ShortGeometryError(
             f"{[p.name for p in intruders]} lie between {pin_a.name!r} and "
@@ -316,10 +314,10 @@ def build(def_path: Path, gds_path: Path) -> db.Layout:
             f"{pin_a.name!r} resolves to GDS layer {layer_a} but {pin_b.name!r} "
             f"resolves to {layer_b} -- expected one shared bridge layer"
         )
-    if layer_a != EXPECTED_METAL4_GDS_LAYER:
+    if layer_a != METAL4:
         raise ShortGeometryError(
             f"pins resolved to GDS layer {layer_a}, expected the deck's Metal4 "
-            f"{EXPECTED_METAL4_GDS_LAYER} -- the pin layer assignment has changed "
+            f"{METAL4} -- the pin layer assignment has changed "
             "since this script's assumptions were written"
         )
 

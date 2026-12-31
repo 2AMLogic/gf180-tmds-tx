@@ -74,12 +74,12 @@ from cocotb.utils import get_sim_time  # noqa: E402
 
 import serializer_model as model  # noqa: E402
 
-#: The two ratified operating points, as (label, clk_bit period ps,
-#: clk_pix period ps). The 10:1 ratio is spec/tmds-tx.md #2's; see this
-#: module's docstring for why the periods are rounded.
+#: The two ratified operating points, as (label, clk_bit period ps).
+#: `ClockPair` derives the clk_pix period; see this module's docstring for why
+#: the periods are rounded.
 OPERATING_POINTS = (
-    ("720p60", 1348, 13480),
-    ("480p", 3704, 37040),
+    ("720p60", 1348),
+    ("480p", 3704),
 )
 
 #: Settling margin used whenever a signal is read after a clock edge, so the
@@ -103,10 +103,8 @@ class ClockPair:
     serializer's character-boundary detector assumes.
     """
 
-    def __init__(self, dut, t_bit_ps: int, t_pix_ps: int) -> None:
-        assert t_pix_ps == 10 * t_bit_ps, "spec/tmds-tx.md #2 fixes a 10:1 ratio"
-        self.t_bit = t_bit_ps
-        self.t_pix = t_pix_ps
+    def __init__(self, dut, t_bit_ps: int) -> None:
+        t_pix_ps = 10 * t_bit_ps  # spec/tmds-tx.md #2 fixes a 10:1 ratio
         self._bit = Clock(dut.clk_bit, t_bit_ps, unit="ps")
         self._pix = Clock(dut.clk_pix, t_pix_ps, unit="ps")
 
@@ -162,8 +160,8 @@ async def test_divider_duty_cycle_and_phase_alignment(dut):
     "must verify the resulting half-rate clock's phase alignment to the
     bit-rate clock and 50% duty cycle directly".
     """
-    for label, t_bit, t_pix in OPERATING_POINTS:
-        clocks = ClockPair(dut, t_bit, t_pix)
+    for label, t_bit in OPERATING_POINTS:
+        clocks = ClockPair(dut, t_bit)
         clocks.start()
         try:
             await reset_dut(dut)
@@ -230,8 +228,8 @@ async def test_reset_forces_known_state(dut):
     raises `rst` mid-period and reads `ser` back before any further
     `clk_half` edge can occur.
     """
-    label, t_bit, t_pix = OPERATING_POINTS[0]
-    clocks = ClockPair(dut, t_bit, t_pix)
+    label, t_bit = OPERATING_POINTS[0]
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
@@ -299,20 +297,71 @@ async def _drive_symbols(dut, n: int, rng: random.Random) -> None:
         await RisingEdge(dut.clk_pix)
 
 
-async def _reduction_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int) -> None:
+async def _capture_encoder_and_ser(
+    dut, n_chars: int, rng: random.Random
+) -> tuple[list[int], list[tuple[int, int]]]:
+    """Drive symbols and capture the encoder characters and half-rate serializer words."""
+    driver = cocotb.start_soon(_drive_symbols(dut, n_chars + 10, rng))
+    chars_task = cocotb.start_soon(_collect_characters(dut, n_chars))
+    ser_task = cocotb.start_soon(_collect_ser_words(dut, 5 * (n_chars + 4)))
+
+    chars = await chars_task
+    pairs = await ser_task
+    await driver
+    return chars, pairs
+
+
+def _assert_stream_matches(
+    observed: list[int],
+    expected: list[int],
+    *,
+    label: str,
+    never_appears: str,
+    position: str,
+    units: str,
+    mismatch: str,
+) -> int:
+    """Assert `observed` carries the **whole** of `expected`, and return where.
+
+    Finds the first match of the alignment probe, rejects a capture too short
+    to hold all of `expected` from there, and reports the first unequal bit as
+    an index into the aligned stream. The keyword arguments name the signal
+    and its units in the failure messages.
+    """
+    offset = model.find_alignment(observed, expected)
+    assert offset >= 0, (
+        f"{label}: {never_appears}.\n"
+        f"  expected (first 30 bits): {expected[:30]}\n"
+        f"  observed (first {model.ALIGNMENT_PROBE_BITS} {units}): "
+        f"{observed[:model.ALIGNMENT_PROBE_BITS]}"
+    )
+
+    end = offset + len(expected)
+    assert end <= len(observed), (
+        f"{label}: aligned at {position} {offset} but only {len(observed)} {units} were "
+        f"captured for {len(expected)} expected -- capture too short"
+    )
+    assert observed[offset:end] == expected, (
+        f"{label}: {mismatch} "
+        + str(
+            next(
+                i
+                for i, (a, b) in enumerate(zip(observed[offset:end], expected))
+                if a != b
+            )
+        )
+    )
+    return offset
+
+
+async def _reduction_check(dut, label: str, t_bit: int, n_chars: int) -> None:
     rng = random.Random(0xA5 ^ t_bit)
-    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
 
-        driver = cocotb.start_soon(_drive_symbols(dut, n_chars + 10, rng))
-        chars_task = cocotb.start_soon(_collect_characters(dut, n_chars))
-        ser_task = cocotb.start_soon(_collect_ser_words(dut, 5 * (n_chars + 4)))
-
-        chars = await chars_task
-        pairs = await ser_task
-        await driver
+        chars, pairs = await _capture_encoder_and_ser(dut, n_chars, rng)
 
         # Skip the first two characters: they are emitted while the shift
         # register still holds reset zeros, which is a start-up artifact
@@ -320,28 +369,14 @@ async def _reduction_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int
         expected = model.chars_to_bitstream(chars[2:])
         observed = model.ser_words_to_bitstream(pairs)
 
-        offset = model.find_alignment(observed, expected)
-        assert offset >= 0, (
-            f"{label}: the encoder's own character stream never appears on ser.\n"
-            f"  expected (first 30 bits): {expected[:30]}\n"
-            f"  observed (first {model.ALIGNMENT_PROBE_BITS} bits): "
-            f"{observed[:model.ALIGNMENT_PROBE_BITS]}"
-        )
-
-        end = offset + len(expected)
-        assert end <= len(observed), (
-            f"{label}: aligned at offset {offset} but only {len(observed)} bits were "
-            f"captured for {len(expected)} expected -- capture too short"
-        )
-        assert observed[offset:end] == expected, (
-            f"{label}: reduction mismatch at bit "
-            + str(
-                next(
-                    i
-                    for i, (a, b) in enumerate(zip(observed[offset:end], expected))
-                    if a != b
-                )
-            )
+        offset = _assert_stream_matches(
+            observed,
+            expected,
+            label=label,
+            never_appears="the encoder's own character stream never appears on ser",
+            position="offset",
+            units="bits",
+            mismatch="reduction mismatch at bit",
         )
 
         dut._log.info(
@@ -359,13 +394,13 @@ async def _reduction_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int
 @cocotb.test()
 async def test_reduction_matches_encoder_720p60(dut):
     """10-bit character -> 2-bit half-rate words, LSB first, at the 720p60 point."""
-    await _reduction_check(dut, "720p60", 1348, 13480, n_chars=48)
+    await _reduction_check(dut, *OPERATING_POINTS[0], n_chars=48)
 
 
 @cocotb.test()
 async def test_reduction_matches_encoder_480p(dut):
     """The same check at the 480p fallback point (spec/tmds-tx.md #1)."""
-    await _reduction_check(dut, "480p", 3704, 37040, n_chars=48)
+    await _reduction_check(dut, *OPERATING_POINTS[1], n_chars=48)
 
 
 @cocotb.test()
@@ -379,19 +414,14 @@ async def test_ser_word_pairs_are_lsb_first(dut):
     DDR multiplexer cannot tolerate, since it emits `ser[0]` on the clock's
     high half and `ser[1]` on its low half.
     """
-    label, t_bit, t_pix = OPERATING_POINTS[0]
+    label, t_bit = OPERATING_POINTS[0]
     rng = random.Random(0x5A)
-    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
 
-        driver = cocotb.start_soon(_drive_symbols(dut, 26, rng))
-        chars_task = cocotb.start_soon(_collect_characters(dut, 16))
-        ser_task = cocotb.start_soon(_collect_ser_words(dut, 5 * 20))
-        chars = await chars_task
-        pairs = await ser_task
-        await driver
+        chars, pairs = await _capture_encoder_and_ser(dut, 16, rng)
 
         expected = model.chars_to_bitstream(chars[2:])
         observed = model.ser_words_to_bitstream(pairs)
@@ -484,9 +514,9 @@ def _mux_windows(edges: list[Edge], changes: list[Change], initial: int) -> tupl
     return bits, inside
 
 
-async def _mux_phase_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int) -> None:
+async def _mux_phase_check(dut, label: str, t_bit: int, n_chars: int) -> None:
     rng = random.Random(0xD2A1 ^ t_bit)
-    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
@@ -513,27 +543,14 @@ async def _mux_phase_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int
         # Same skip as _reduction_check: the first two characters are emitted
         # while the shift register still holds reset zeros.
         expected = model.chars_to_bitstream(chars[2:])
-        offset = model.find_alignment(observed, expected)
-        assert offset >= 0, (
-            f"{label}: the encoder's character stream never appears on the wire bit.\n"
-            f"  expected (first 30 bits): {expected[:30]}\n"
-            f"  observed (first {model.ALIGNMENT_PROBE_BITS} half-periods): "
-            f"{observed[:model.ALIGNMENT_PROBE_BITS]}"
-        )
-        end = offset + len(expected)
-        assert end <= len(observed), (
-            f"{label}: aligned at window {offset} but only {len(observed)} half-periods "
-            f"were captured for {len(expected)} expected -- capture too short"
-        )
-        assert observed[offset:end] == expected, (
-            f"{label}: wire stream mismatch at half-period "
-            + str(
-                next(
-                    i
-                    for i, (a, b) in enumerate(zip(observed[offset:end], expected))
-                    if a != b
-                )
-            )
+        offset = _assert_stream_matches(
+            observed,
+            expected,
+            label=label,
+            never_appears="the encoder's character stream never appears on the wire bit",
+            position="window",
+            units="half-periods",
+            mismatch="wire stream mismatch at half-period",
         )
 
         # The character's FIRST bit is passed while clk_half is high (ser[0]),
@@ -547,6 +564,7 @@ async def _mux_phase_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int
             "high half (ser[0]), the second on a low half (ser[1])"
         )
 
+        end = offset + len(expected)
         wire_changes = sum(1 for a, b in zip(observed[offset:end], observed[offset + 1 : end]) if a != b)
         dut._log.info(
             "%s: mux input phase OK -- %d half-periods, %d wire transitions, all at "
@@ -569,13 +587,13 @@ async def test_mux_input_stable_while_selected_720p60(dut):
     """DR-0022: through a behavioural 2:1 mux with delayed `ser`, no bit moves
     while it is the selected input, and the wire stream is the encoder's
     characters LSB first. At the 720p60 point."""
-    await _mux_phase_check(dut, "720p60", 1348, 13480, n_chars=48)
+    await _mux_phase_check(dut, *OPERATING_POINTS[0], n_chars=48)
 
 
 @cocotb.test()
 async def test_mux_input_stable_while_selected_480p(dut):
     """The same check at the 480p point (spec/tmds-tx.md #1)."""
-    await _mux_phase_check(dut, "480p", 3704, 37040, n_chars=48)
+    await _mux_phase_check(dut, *OPERATING_POINTS[1], n_chars=48)
 
 
 # ---------------------------------------------------------------------------
@@ -651,9 +669,9 @@ async def test_source_select_scoreboard(dut):
     mixed-source or mistimed character would corrupt the stream). Includes a
     mid-stream reset; the post-reset segment is checked end to end.
     """
-    for label, t_bit, t_pix in OPERATING_POINTS:
+    for label, t_bit in OPERATING_POINTS:
         rng = random.Random(0xC0DE ^ t_bit)
-        clocks = ClockPair(dut, t_bit, t_pix)
+        clocks = ClockPair(dut, t_bit)
         clocks.start()
         try:
             await reset_dut(dut)
@@ -725,19 +743,14 @@ async def test_external_path_is_identical_to_encoder_path(dut):
     """
     if SEL_MODE != 2:
         return
-    label, t_bit, t_pix = OPERATING_POINTS[1]
+    label, t_bit = OPERATING_POINTS[1]
     rng = random.Random(0x1D)
-    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
         n = 40
-        driver = cocotb.start_soon(_drive_symbols(dut, n + 10, rng))
-        chars_task = cocotb.start_soon(_collect_characters(dut, n))
-        ser_task = cocotb.start_soon(_collect_ser_words(dut, 5 * (n + 4)))
-        chars = await chars_task
-        pairs = await ser_task
-        await driver
+        chars, pairs = await _capture_encoder_and_ser(dut, n, rng)
         internal_bits = model.ser_words_to_bitstream(pairs)
 
         await reset_dut(dut)

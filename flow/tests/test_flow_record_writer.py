@@ -30,13 +30,12 @@ from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "flow"))
+sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import RID  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402
+from _fixtures import RID, SHA  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402
 
-SHA = "0a1b2c3d"
 REFUSAL = "already exists -- refusing to overwrite"
 WRITTEN = "Evidence record written to"
 TAGS = ("a", "b")
@@ -173,8 +172,19 @@ class FlowRecordWriterTest(unittest.TestCase):
         self.assertEqual((self.out.getvalue(), self.err.getvalue()), ("", ""))
 
 
+class WorkingTreeStatusTest(unittest.TestCase):
+    def test_dirty_wording_names_the_prefixes_the_filter_ignores(self):
+        line = synth.working_tree_status(True)
+        for prefix in ("flow/tmds_encoder/", "layout/gds/"):
+            self.assertIn(prefix, line)
+            self.assertIsNotNone(synth._OWN_OUTPUT_RE.match(prefix + "file"))
+        for path in ("layout/scripts/file", "rtl/file"):
+            self.assertIsNone(synth._OWN_OUTPUT_RE.match(path))
+        self.assertEqual(synth.working_tree_status(False), "clean")
+
+
 class EncoderRecordProvenanceTest(unittest.TestCase):
-    def record_provenance(self, first_sha, dirty):
+    def run_main(self, first_sha="0a1b2c3", dirty=False, log_text="", argv=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -188,13 +198,13 @@ class EncoderRecordProvenanceTest(unittest.TestCase):
 
         def run_yosys(args, log_path):
             netlist.write_text(f"  {synth.CELL_PREFIX}inv_1 u1 (\n  );\n")
-            return 0, ""
+            return 0, log_text
 
         repo = mock.Mock()
         repo.git.side_effect = ["0a1b2c3", first_sha, "second"]
         repo.dirty.return_value = dirty
         with (
-            mock.patch.object(sys, "argv", ["synth_tmds_encoder.py"]),
+            mock.patch.object(sys, "argv", ["synth_tmds_encoder.py", *argv]),
             mock.patch.multiple(
                 synth, NETLIST_PATH=netlist, REPORTS_DIR=root / "reports", RECORDS_DIR=records,
                 _git=repo.git, working_tree_dirty=repo.dirty,
@@ -203,8 +213,14 @@ class EncoderRecordProvenanceTest(unittest.TestCase):
             mock.patch.object(synth, "run_yosys", run_yosys),
             mock.patch.object(synth, "yosys_version", return_value="stub"),
             contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
         ):
-            self.assertEqual(synth.main(), 0)
+            status = synth.main()
+        return status, stderr.getvalue(), records, repo
+
+    def record_provenance(self, first_sha, dirty):
+        status, _, records, repo = self.run_main(first_sha, dirty)
+        self.assertEqual(status, 0)
 
         [record] = records.glob("*-0a1b2c3.md")
         line = next(line for line in record.read_text().splitlines() if "**Reproducibility**" in line)
@@ -223,6 +239,23 @@ class EncoderRecordProvenanceTest(unittest.TestCase):
     def test_missing_head_keeps_writers_fallback(self):
         line = self.record_provenance("", dirty=False)
         self.assertIn("working tree clean at commit `unknown`.", line)
+
+    def test_unexplained_warning_refuses_before_writing_a_record(self):
+        warning = "Warning: something new."
+        for argv in ((), ("--no-record",)):
+            with self.subTest(argv=argv):
+                status, stderr, records, _ = self.run_main(log_text=warning, argv=argv)
+                self.assertEqual(status, 1)
+                self.assertIn(f"  {warning}", stderr)
+                self.assertEqual(list(records.glob("*.md")), [])
+
+    def test_known_warning_is_recorded_with_its_explanation(self):
+        warning = "Warning: Wire tmds_encoder.\\tmds [0] is used but has no driver."
+        status, _, records, _ = self.run_main(log_text=f"{warning}\n{warning}\n")
+        self.assertEqual(status, 0)
+        [record] = records.glob("*.md")
+        expected = f"  - `{warning}` -- {synth.explain_warning(warning)}"
+        self.assertEqual(record.read_text().count(expected), 1)
 
 
 if __name__ == "__main__":

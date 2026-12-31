@@ -41,7 +41,6 @@ fails.
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,7 +56,12 @@ from sim.harness.pdk import (  # noqa: E402
     find_pdk,
     write_local_ngspice_init,
 )
-from sim.harness.runner import run_wrdata_deck  # noqa: E402
+from sim.harness.runner import (  # noqa: E402
+    diagnostic_ngspice_path,
+    fill_template,
+    model_lib_lines,
+    run_wrdata_deck,
+)
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "serializer_output_phase.spice"
@@ -113,12 +117,12 @@ def _launch_s(k: int, style: str) -> float | None:
     return (k - 1) * TBIT_S + tcq
 
 
-def _pwl(bits: dict[int, int], style: str, vih: float, vil: float) -> str:
-    """One PWL source body for the word carrying `bits` ({bit index: value})."""
+def _pwl(first_bit: int, style: str, vih: float, vil: float) -> str:
+    """One PWL source body for the word carrying every other bit from `first_bit`."""
     points: list[tuple[float, float]] = []
     current = None
-    for k in sorted(bits):
-        level = vih if bits[k] else vil
+    for k in range(first_bit, len(PATTERN), 2):
+        level = vih if PATTERN[k] == "1" else vil
         if current is None:
             points.append((0.0, level))
             current = level
@@ -134,26 +138,13 @@ def _pwl(bits: dict[int, int], style: str, vih: float, vil: float) -> str:
     return " ".join(f"{t:.6e} {v:.6f}" for t, v in points)
 
 
-def _find_ngspice() -> str:
-    path = shutil.which("ngspice")
-    if not path:
-        raise RuntimeError("ngspice not found on PATH")
-    return str(Path(path).absolute())
-
-
-def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) -> Path:
+def run_case(
+    case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk, pdk_version: str
+) -> Path:
     """Write the deck for one case, run it once, return the wrdata path."""
     write_local_ngspice_init(case_dir)
 
     lv = LEVELS[levels]
-    even = {k: int(c) for k, c in enumerate(PATTERN) if k % 2 == 0}
-    odd = {k: int(c) for k, c in enumerate(PATTERN) if k % 2 == 1}
-    data = {
-        "d0p": _pwl(even, style, lv["vih_d"], lv["vil_d"]),
-        "d0n": _pwl(even, style, lv["vil_d"], lv["vih_d"]),
-        "d1p": _pwl(odd, style, lv["vih_d"], lv["vil_d"]),
-        "d1n": _pwl(odd, style, lv["vil_d"], lv["vih_d"]),
-    }
     n_bits = len(PATTERN)
     tstop = (n_bits + 1) * TBIT_S
     out_data = case_dir / "pad.dat"
@@ -178,7 +169,7 @@ def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) ->
         "rate_mbps": f"{RATE_MBPS:g}",
         "tbit_ps": f"{TBIT_S * 1e12:.1f}",
         "pdk_variant": pdk.variant,
-        "pdk_version": pdk.version,
+        "pdk_version": pdk_version,
         "timing_note": timing_notes[style],
         "levels_note": (
             "the analog benches' own (data 0.85/0.55 x vdd, clock 0.60/0.30 x vdd)"
@@ -186,27 +177,21 @@ def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) ->
             else "rail-to-rail complementary data and clock"
         ),
         "design_include": pdk.design_include,
-        "lib_lines": "\n".join(f'.lib "{pdk.model_lib}" {s}' for s in CORNERS[CORNER].sections),
-        "vih_d": f"{lv['vih_d']:.6f}",
-        "vil_d": f"{lv['vil_d']:.6f}",
+        "lib_lines": "\n".join(model_lib_lines(pdk, CORNERS[CORNER])),
         "vih_c": f"{lv['vih_c']:.6f}",
         "vil_c": f"{lv['vil_c']:.6f}",
         "dut": DUT,
-        "d0p": data["d0p"],
-        "d0n": data["d0n"],
-        "d1p": data["d1p"],
-        "d1n": data["d1n"],
+        "d0p": _pwl(0, style, lv["vih_d"], lv["vil_d"]),
+        "d0n": _pwl(0, style, lv["vil_d"], lv["vih_d"]),
+        "d1p": _pwl(1, style, lv["vih_d"], lv["vil_d"]),
+        "d1n": _pwl(1, style, lv["vil_d"], lv["vih_d"]),
         "tstep_s": "10e-12",
         "tmax_s": "20e-12",
         "tstop_s": f"{tstop:.6e}",
         "out_data": out_data,
     }
     deck = case_dir / "deck.spice"
-    text = TEMPLATE.read_text()
-    for key, value in fields.items():
-        text = text.replace(f"@@{key}@@", str(value))
-    assert "@@" not in text, "unfilled placeholder in the deck template"
-    deck.write_text(text)
+    deck.write_text(fill_template(TEMPLATE, fields))
     returncode, log = run_wrdata_deck(ngspice, deck, out_data)
     text = log.read_text()
     if returncode != 0 or "there aren't any circuits" in text.lower() or not out_data.exists():
@@ -304,18 +289,18 @@ def main() -> int:
     if not DUT.exists():
         print(f"ERROR: {DUT} not found", file=sys.stderr)
         return 3
-    try:
-        ngspice = _find_ngspice()
-    except RuntimeError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+    ngspice = diagnostic_ngspice_path()
+    if not ngspice:
+        print("ERROR: ngspice not found on PATH", file=sys.stderr)
         return 3
+    pdk_version = pdk.version  # one sample for every deck and the heading
 
     rows: list[tuple[str, str, PadResult]] = []
     try:
         for levels in args.levels:
             for style in args.styles:
                 case_dir = WORK_ROOT / f"{style}-{levels}"
-                trace = run_case(case_dir, ngspice, style, levels, pdk)
+                trace = run_case(case_dir, ngspice, style, levels, pdk, pdk_version)
                 rows.append((style, levels, analyse_pad(trace)))
     except (RuntimeError, AssertionError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -324,7 +309,7 @@ def main() -> int:
     print(
         f"Serializer output phase at the pad -- {CORNER}, {TEMP_C:g} C, {VDD:g} V, "
         f"{RATE_MBPS:g} Mbps (UI = {TBIT_S * 1e12:.1f} ps); {pdk.variant} "
-        f"(open_pdks {pdk.version[:8]}); real tmds_final_mux + cml_driver, "
+        f"(open_pdks {pdk_version[:8]}); real tmds_final_mux + cml_driver, "
         "50 ohm and 1 pF per pad"
     )
     print(f"pattern (bit 0 first): {PATTERN}; bits {SKIP_BITS}..{len(PATTERN) - 1} analysed")

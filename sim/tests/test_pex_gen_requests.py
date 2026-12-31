@@ -305,57 +305,6 @@ class NodeRewriteTests(unittest.TestCase):
         )
 
 
-class MixedDependencyRejectionTests(unittest.TestCase):
-    """A dependency spanning a ``.meas`` card result and an expression
-    result is readable in neither ``klt sim`` form (the issue #371 fixture
-    finding: a later control-block expression could read neither spelling
-    of a card result) and must fail at generation time."""
-
-    def test_raw_and_expr_deps_rejected(self):
-        with self.assertRaises(SystemExit) as ctx:
-            gen._graded_measurements(_tb({
-                "ui_ref": RAW_UI,
-                "height_c0_0": "vecmin(v(vd_c0))",
-                "bad": "m_ui_ref*m_height_c0_0",
-            }))
-        self.assertIn("bad", str(ctx.exception))
-        self.assertIn("ui_ref", str(ctx.exception))
-        self.assertIn("#371", str(ctx.exception))
-        self.assertIn("cannot be expressed in either", str(ctx.exception))
-
-    def test_param_and_expr_deps_rejected(self):
-        # trise_ui_c0 lands in PARAM form; an expr reading BOTH it and an
-        # expr result is the same unreadable-vector failure.
-        with self.assertRaises(SystemExit) as ctx:
-            gen._graded_measurements(_tb({
-                "ui_ref": RAW_UI,
-                "trise_c0": RAW_TRISE,
-                "trise_ui_c0": "m_trise_c0/m_ui_ref",  # -> PARAM form
-                "height_c0_0": "vecmin(v(vd_c0))",
-                "bad": "m_trise_ui_c0*m_height_c0_0",
-            }))
-        self.assertIn("bad", str(ctx.exception))
-        self.assertIn("trise_ui_c0", str(ctx.exception))
-        self.assertIn("cannot be expressed in either", str(ctx.exception))
-
-    def test_expr_depending_only_on_param_result_rejected(self):
-        # PARAM-form names are removed from the expr set before the
-        # topological pass, so an expr reading ONLY a PARAM card's result
-        # used to pass silently as an expr entry reading an unknown
-        # vector. An expr left in expr form must have all its deps among
-        # expr-form names.
-        with self.assertRaises(SystemExit) as ctx:
-            gen._graded_measurements(_tb({
-                "ui_ref": RAW_UI,
-                "trise_c0": RAW_TRISE,
-                "trise_ui_c0": "m_trise_c0/m_ui_ref",  # -> PARAM form
-                "bad": "m_trise_ui_c0*2",
-            }))
-        self.assertIn("bad", str(ctx.exception))
-        self.assertIn("trise_ui_c0", str(ctx.exception))
-        self.assertIn("cannot be expressed in either", str(ctx.exception))
-
-
 class DependencyRejectionTests(unittest.TestCase):
     """The two dependency diagnostics no other test here reaches: a
     reference to a name the bench never declares, and a dependency cycle
@@ -401,7 +350,7 @@ class DependencyRejectionTests(unittest.TestCase):
 
 class AnalysisSelectionTests(unittest.TestCase):
     """Issue #530: a request's analysis is the one line its rate selects,
-    split by the batch backend's parser (``harness.batch._parse_analysis``).
+    split by the batch backend's parser (``harness.request_inputs._parse_analysis``).
 
     The generator used to keep ``analyses_for_rate(rate)[0]`` and drop the
     rest, so a bench edit that the batch backend rejects by name reached the
@@ -1220,16 +1169,24 @@ class SweptRequestTests(unittest.TestCase):
         """Each bench's requests expand to its harness grid, every point
         once: 90 units per bench, 180 in all -- what the 12 per-point
         requests covered. A whole-grid request also expands in the harness's
-        own order."""
+        own order. Each request sends the one analysis the manifest selects
+        for every rate it sweeps (issue #530)."""
         files = gen.generate_all()
         total = 0
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
             expected = _harness_points(tb)
-            per_request = [
-                _units(json.loads(files[gen.REQUESTS_DIR / f"{stem}.json"]))
+            requests = {
+                stem: json.loads(files[gen.REQUESTS_DIR / f"{stem}.json"])
                 for stem in self.STEMS[slug]
-            ]
+            }
+            for stem, request in requests.items():
+                for rate in sorted(set(request["corners"]["params"]["rate_val"])):
+                    with self.subTest(request=stem, rate=rate):
+                        self.assertEqual(
+                            request["analysis"], _rates_analysis(tb, rate)
+                        )
+            per_request = [_units(request) for request in requests.values()]
             units = [unit for request in per_request for unit in request]
             with self.subTest(slug=slug):
                 self.assertEqual(len(units), 90)
@@ -1332,7 +1289,7 @@ class SweptRequestTests(unittest.TestCase):
 class GradedLimitsTests(unittest.TestCase):
     """Issue #847: a request's measurements carry the ``limits`` of their
     source bench's ``checks`` entries -- the same per-point ``min``/``max``
-    ``harness.klt_envelope.tag_measurements`` puts on the item 5 envelopes
+    ``harness.request_inputs.tag_measurements`` puts on the item 5 envelopes
     and the per-point batch path -- so ``klt sim``, and so each ``klt pex``
     leg, grades a completed measurement outside its window as a failed limit
     instead of reporting it as a pass.
@@ -1353,9 +1310,10 @@ class GradedLimitsTests(unittest.TestCase):
     REQUESTS = {EYE: 1, MASK: 2}
 
     def test_every_bench_bound_is_a_limit_in_every_request(self):
-        """Each bench's generated requests: every ``checks`` entry with a
-        ``min`` or a ``max`` is its measurement's ``limits`` exactly, and
-        nothing else carries one."""
+        """Each bench's generated requests: every declared measurement is
+        present exactly once under its own name (issue #382), every
+        ``checks`` entry with a ``min`` or a ``max`` is its measurement's
+        ``limits`` exactly, and nothing else carries one."""
         files = gen.generate_all()
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
@@ -1373,7 +1331,9 @@ class GradedLimitsTests(unittest.TestCase):
             self.assertEqual(len(requests), self.REQUESTS[slug], slug)
             for path, text in requests:
                 measurements = json.loads(text)["measurements"]
-                self.assertEqual(len(measurements), len(tb.measure), path.name)
+                self.assertCountEqual(
+                    [m["name"] for m in measurements], tb.measure, path.name
+                )
                 self.assertEqual(
                     {m["name"]: m["limits"] for m in measurements if "limits" in m},
                     bounded,
@@ -1523,36 +1483,6 @@ class OutputLocationTests(unittest.TestCase):
         value."""
         self.assertEqual(gen.MAX_UNITS_PER_JOB, 11)
         self.assertEqual(gen.PEX_RELTOL, "1e-3")
-
-
-class RealManifestSmokeTests(unittest.TestCase):
-    """The guards reject nothing in today's bench manifests: both benches
-    still translate, with every declared measurement present exactly once
-    under its own name (issue #382 verified no measurement mixes forms), and
-    each rate still selects exactly one analysis through the shared parser."""
-
-    def test_both_benches_translate_every_measure(self):
-        for slug in gen.BENCHES:
-            with self.subTest(slug=slug):
-                tb = tb_mod.load(SIM_DIR / slug)
-                entries = gen._graded_measurements(tb)
-                self.assertEqual(
-                    sorted(entry["name"] for entry in entries),
-                    sorted(tb.measure),
-                )
-
-    def test_every_request_sends_its_rates_own_single_analysis(self):
-        for slug in gen.BENCHES:
-            tb = tb_mod.load(SIM_DIR / slug)
-            for rate in tb.rates_mbps:
-                with self.subTest(slug=slug, rate=rate):
-                    request = gen._build_request(
-                        tb,
-                        corners_mod.resolve_grid(tb, rates_mbps=[rate]),
-                        UNIT_BODY,
-                        [],
-                    )
-                    self.assertEqual(request["analysis"], _rates_analysis(tb, rate))
 
 
 if __name__ == "__main__":

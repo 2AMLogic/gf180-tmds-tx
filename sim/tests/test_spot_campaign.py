@@ -133,12 +133,23 @@ def counted_reads(path: Path):
         yield seen
 
 
+class LogInventoryTests(unittest.TestCase):
+    def test_one_log_cannot_satisfy_two_points_with_the_same_id(self):
+        log_dir = make_temp_dir(self)
+        point = make_point()
+        log = log_dir / f"{point.corner_id}.log"
+        log.touch()
+
+        self.assertEqual(spot_campaign._log_inventory(log_dir, [point, point]), ([log], []))
+
+
 class CampaignCase(unittest.TestCase):
     """A throwaway repo with one three-corner bench, a stub grid and a fake klt."""
 
     def setUp(self):
-        self.env_backup = dict(os.environ)
-        self.addCleanup(self._restore_env)
+        environ = patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
         self.root, self.git = init_git_repo(self)
         (self.root / ".gitignore").write_text("*.log\nsim/.work/\n")
         (self.root / "sim").mkdir()
@@ -184,10 +195,6 @@ class CampaignCase(unittest.TestCase):
         install_fake_klt(self, self.root / "bin")
         os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
 
-    def _restore_env(self):
-        os.environ.clear()
-        os.environ.update(self.env_backup)
-
     def _swap(self, obj, **attrs):
         saved = {name: getattr(obj, name) for name in attrs}
         self.addCleanup(lambda: [setattr(obj, k, v) for k, v in saved.items()])
@@ -203,10 +210,10 @@ class CampaignCase(unittest.TestCase):
             source="test fixture",
         )
 
-    def _fake_find_pdk(self, variant=None):
+    def _fake_find_pdk(self):
         return Pdk(
             path=self.root / "fake-pdk",
-            variant=variant or "gf180mcuD",
+            variant="gf180mcuD",
             source="test fixture",
         )
 
@@ -679,8 +686,9 @@ class PdkResolutionTests(unittest.TestCase):
     OTHER = "gf180mcuC"
 
     def setUp(self):
-        self.env_backup = dict(os.environ)
-        self.addCleanup(self._restore_env)
+        environ = patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
         for name in ("GF180_PDK_PATH", "PDK_ROOT", "PDK"):
             os.environ.pop(name, None)
         self.sim_dir = make_temp_dir(self) / "sim"
@@ -696,10 +704,6 @@ class PdkResolutionTests(unittest.TestCase):
             patcher = patch.object(pdk_mod, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-
-    def _restore_env(self):
-        os.environ.clear()
-        os.environ.update(self.env_backup)
 
     def modes(self) -> dict:
         """The two ways in, by name."""
@@ -730,7 +734,6 @@ class PdkResolutionTests(unittest.TestCase):
             ordinary = pdk_mod.find_pdk()
         self.assertEqual(reads, [self.committed])
         self.assertEqual((ordinary.variant, ordinary.path), (self.OTHER, self.pdks / self.OTHER))
-        self.assertEqual(pdk_mod.find_pdk(variant=self.PINNED).variant, self.PINNED)
 
         del os.environ["PDK"]
         self.assertEqual(pdk_mod.find_pdk().variant, self.OTHER)
@@ -1250,6 +1253,7 @@ class RecordTests(CampaignCase):
 
         with (
             patch.object(Pdk, "provenance", refused),
+            patch.object(report, "_git", wraps=report._git) as git,
             patch.object(
                 report,
                 "working_tree_dirty",
@@ -1259,6 +1263,7 @@ class RecordTests(CampaignCase):
         ):
             code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        git.assert_called_once_with(self.root, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
         env = write.call_args.args[0]["environment"]
         self.assertEqual(env["host"], "ip-10-0-0-23")
         self.assertIsNone(env["user"])
@@ -1872,6 +1877,33 @@ class RecordTests(CampaignCase):
             job["capacity"] = "on-demand"
         self.assertIn("capacity", self._stale_stage(edit))
 
+    def test_record_refuses_a_stage_without_a_job_capacity(self):
+        collected = self.finished()
+        job_path = self.stage / "job.json"
+        staged = json.loads(job_path.read_text())
+        status = json.loads((collected / "status.json").read_text())
+        observed = "spot" if status["spot"] else "on-demand"
+        self.assertEqual(status["lifecycle"], observed)
+        missing = f"job.json capacity None is not {observed!r}"
+        other = "on-demand" if status["spot"] else "spot"
+        conflict = f"status.json lifecycle says capacity {other!r}"
+        for label, edit, lifecycle, expected in (
+            ("missing", lambda job: job.pop("capacity"), observed, missing),
+            ("null", lambda job: job.update(capacity=None), observed, missing),
+            ("lifecycle first", lambda job: job.pop("capacity"), other, conflict),
+        ):
+            with self.subTest(label):
+                job = dict(staged)
+                edit(job)
+                job_path.write_text(json.dumps(job))
+                (collected / "status.json").write_text(
+                    json.dumps({**status, "lifecycle": lifecycle})
+                )
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(expected, out)
+                self.assert_nothing_written()
+
     def test_a_failed_check_is_recorded_as_a_fail_record(self):
         """A completed grid whose check fails is evidence (a disclosed FAIL):
         the job exits 1, the record is still written, and its verdict comes
@@ -2068,6 +2100,9 @@ class ConsoleSummaryParityTests(CampaignCase):
                 on_result(result)
         return results
 
+    def _fake_short_grid(self, *args, **kwargs):
+        return self._fake_run_grid(*args, **kwargs)[:-1]
+
     def _set_manifest(self, manifest: dict) -> None:
         (self.root / "sim" / EXPERIMENT / "testbench" / "tb.json").write_text(
             json.dumps(manifest)
@@ -2260,8 +2295,10 @@ class ConsoleSummaryParityTests(CampaignCase):
         self.assertIn("status    : PASS", cli_out)
         self.assertIn("status    : PASS", rec_out)
         self.assertEqual(spy.call_count, 3)
-        for call in spy.call_args_list:
-            self.assertEqual(call.kwargs["expected_points"], len(GRID))
+        cli, spot_run, record = spy.call_args_list
+        self.assertNotIn("expected_points", cli.kwargs)
+        self.assertEqual(spot_run.kwargs["expected_points"], len(GRID))
+        self.assertNotIn("expected_points", record.kwargs)
 
     def _run_cli_counting_report_calls(self, *argv: str):
         """The corner CLI on ``argv``, with the ``report`` calls a run may make
@@ -2300,16 +2337,12 @@ class ConsoleSummaryParityTests(CampaignCase):
     def test_no_write_run_decides_through_the_evaluator_without_building_a_record(self):
         """A ``--no-write`` run reaches its verdict through
         ``report.evaluate_results`` alone -- once, for the results the grid
-        returned, held to the count ``build_record`` gives them -- and never
-        probes the environment, scans the working tree or assembles the
-        record it would discard: the commit identity alone still names its
-        record id and work directory. Its summary, trailing lines and exit
+        returned. The commit identity alone names its record id and work
+        directory, so it skips the environment probe, working tree scan and
+        record construction. Its summary, trailing lines and exit
         code are those of a record-writing run."""
         complete = len(GRID)
         passing = [self.HEADER, f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
-
-        def short_grid(*args, **kwargs):
-            return self._fake_run_grid(*args, **kwargs)[:-1]
 
         def debug_run(name, **overrides):
             return {
@@ -2354,7 +2387,7 @@ class ConsoleSummaryParityTests(CampaignCase):
                 self.out_of_spec = expected.get("out_of_spec", set())
                 self.fail_points = expected.get("fail_points", set())
                 runner_patch = (
-                    patch.object(runner, "run_grid", short_grid)
+                    patch.object(runner, "run_grid", self._fake_short_grid)
                     if expected.get("short_grid")
                     else contextlib.nullcontext()
                 )
@@ -2367,7 +2400,7 @@ class ConsoleSummaryParityTests(CampaignCase):
                 self.assertEqual((environment.call_count, build_record.call_count), (0, 0))
                 self.assertEqual((scan.call_count, order), (0, ["grid"]))
                 self.assertEqual(verdict.call_count, 1)
-                self.assertEqual(verdict.call_args.kwargs["expected_points"], expected["returned"])
+                self.assertNotIn("expected_points", verdict.call_args.kwargs)
                 self.assertEqual(verdict.call_args.args[0].experiment, EXPERIMENT)
                 self.assertEqual(
                     [r.point.corner_id for r in verdict.call_args.args[1]],
@@ -2408,7 +2441,7 @@ class ConsoleSummaryParityTests(CampaignCase):
         self.assertEqual(
             (environment.call_count, build_record.call_count, verdict.call_count), (1, 1, 1)
         )
-        self.assertEqual(verdict.call_args.kwargs["expected_points"], len(GRID))
+        self.assertNotIn("expected_points", verdict.call_args.kwargs)
 
         pdk, ngspice, repo_root, git = environment.call_args.args
         self.assertEqual(pdk.path, self.root / "fake-pdk")
@@ -2586,10 +2619,7 @@ class ConsoleSummaryParityTests(CampaignCase):
         runner happened to return: with every log present and non-empty, a
         short result list alone makes the exit a simulation error."""
 
-        def short_grid(*args, **kwargs):
-            return self._fake_run_grid(*args, **kwargs)[:-1]
-
-        self._swap(runner, run_grid=short_grid)
+        self._swap(runner, run_grid=self._fake_short_grid)
         out = "sim/.work/spot-campaign/short-grid"
         code, stdout, stderr = self._run_spot("--out", out)
         self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
