@@ -114,6 +114,11 @@ class SplitCellsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"cell 1 \(\.subckt tmds_final_mux\) has no \.ends"):
             ctos.split_cells(text, CELL_NAMES)
 
+    def test_names_an_unterminated_extra_cell_by_its_own_header(self) -> None:
+        text = _deck(_MUX_CARDS, after=".SUBCKT Extra A B\n")
+        with self.assertRaisesRegex(ValueError, r"cell 2 \(\.subckt Extra\) has no \.ends"):
+            ctos.split_cells(text, CELL_NAMES[:1])
+
     def test_rejects_cells_in_the_wrong_order(self) -> None:
         text = _deck(_DRIVER_CARDS, _MUX_CARDS)
         with self.assertRaisesRegex(
