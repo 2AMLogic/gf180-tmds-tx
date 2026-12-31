@@ -679,6 +679,10 @@ class BodyTests(unittest.TestCase):
                 [".options method=gear"],
                 slug,
             )
+            lines = body.splitlines()
+            include_at = [i for i, ln in enumerate(lines) if ln.startswith(".include")]
+            self.assertEqual(len(include_at), 2, slug)
+            self.assertGreater(lines.index(".options method=gear"), max(include_at), slug)
             # The one line is the whole difference, body and request alike.
             self.assertEqual(body.replace(".options method=gear\n", ""), plain, slug)
             self.assertEqual(geared_request, plain_request, slug)
