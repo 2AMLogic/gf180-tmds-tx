@@ -150,6 +150,13 @@ class TestbenchNetlistTextTests(unittest.TestCase):
         self.assertIn("line 2: .temp 27", message)
         self.assertIn("line 3: .END", message)
 
+    def test_only_the_leading_token_is_matched_exactly_and_case_blind(self):
+        problems = tb_mod._offending_directives(
+            "  \t.TeMp 27  \n.ends cell\n* .end\nR1 a b 1 ; .end\n.param x=.END\n\t.End\n",
+            (".temp", ".end"),
+        )
+        self.assertEqual(problems, ["  line 1: .TeMp 27", "  line 6: .End"])
+
 
 class TestbenchManifestDigestTests(unittest.TestCase):
     """Issue #704: ``load`` parses the manifest and derives its digest from
