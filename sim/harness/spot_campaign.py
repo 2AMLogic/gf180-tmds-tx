@@ -620,7 +620,8 @@ def _check_staged_identity(
     if not isinstance(spot, bool):
         raise CampaignError("status.json does not say whether the job ran on Spot capacity")
     observed = "spot" if spot else "on-demand"
-    seen = {"job.json": job.get("capacity"), "status.json lifecycle": status.get("lifecycle")}
+    job_capacity = job.get("capacity")
+    seen = {"job.json": job_capacity, "status.json lifecycle": status.get("lifecycle")}
     if start_record is not None:
         seen["launch record"] = start_record.get("capacity")
     for source, capacity in seen.items():
@@ -628,8 +629,8 @@ def _check_staged_identity(
             raise CampaignError(
                 f"{source} says capacity {capacity!r} but the job ran {observed!r}"
             )
-    if job.get("capacity") != observed:
-        raise CampaignError(f"job.json capacity {job.get('capacity')!r} is not {observed!r}")
+    if job_capacity is None:
+        raise CampaignError(f"job.json capacity {job_capacity!r} is not {observed!r}")
 
     argv = spec.get("args")
     if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
