@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import re
+import subprocess
 import sys
 import threading
 import unittest
@@ -358,9 +359,10 @@ class GitProvenanceTests(unittest.TestCase):
 
     def test_git_identity_keeps_the_commit_when_the_branch_is_ambiguous(self):
         commit = self.git("rev-parse", "HEAD").stdout.strip()
-        self.git("config", "core.warnAmbiguousRefs", "true")
-        self.git("tag", "HEAD")
-        with mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git:
+        # Stubbed: what Git answers for an ambiguous HEAD is the commit alone,
+        # and newer releases refuse to create the ref that provokes it.
+        answer = subprocess.CompletedProcess([], 0, stdout=f"{commit}\n", stderr="")
+        with mock.patch.object(report_mod, "_git", return_value=answer) as git:
             identity = report_mod.git_identity(self.root)
         self.assertEqual(identity, {"commit": commit, "short": commit[:7], "branch": "unknown"})
         git.assert_called_once()
