@@ -514,15 +514,9 @@ def compose_body(
     circuits.
     """
     rates = grid.rates_mbps if grid.rates_mbps is not None else (None,)
-    nominal = PvtPoint(
-        corner=grid.corners[0],
-        temp_c=grid.temperatures_c[0],
-        vdd=grid.nominal_supply_v,
-        rate_mbps=rates[0],
-    )
     dut_rel = _relative_to(tb.dut, body_dir)
     netlist_rel = _relative_to(tb.netlist, body_dir)
-    rate = nominal.rate_mbps if tb.analyses_by_rate else None
+    rate = rates[0] if tb.analyses_by_rate else None
     grid_note = (
         f" = {len(grid.points)} corners at {rate:g} Mbps/lane (one rate slice),"
         if rate is not None
@@ -548,7 +542,7 @@ def compose_body(
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
     lines += _param_lines(
-        tb, vdd=nominal.vdd, temp_c=nominal.temp_c, rate_mbps=nominal.rate_mbps
+        tb, vdd=grid.nominal_supply_v, temp_c=grid.temperatures_c[0], rate_mbps=rates[0]
     )
     lines += _options_and_include_lines(
         _prepare_options(tb), (f'.include "{dut_rel}"',), netlist_rel
