@@ -148,16 +148,15 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     return 0
 
 
-def _slice_of(tb, record_id: str) -> tuple[float | None, bool]:
-    """``(rate, slice_rate)`` of the request that produced ``record_id``,
-    read off its ``corners.params`` axis."""
+def _slice_of(tb, record_id: str) -> float | None:
+    """Read the rate from the saved request, or return None for a whole-grid bench."""
     request = json.loads((_envelopes_dir(tb) / f"{record_id}.request.json").read_text())
     rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
     if not tb.analyses_by_rate:
-        return None, False
+        return None
     if len(rates) != 1:
         raise SystemExit(f"{record_id}: expected one rate in a per-rate request, found {sorted(rates)}")
-    return rates.pop(), True
+    return rates.pop()
 
 
 def _print_rows(report: dict, tb) -> None:
@@ -190,7 +189,7 @@ def _read_report(tb, record_id: str) -> tuple[float | None, dict]:
     job_ids = [str(r["job_id"]) for r in receipts if r.get("job_id")]
     workers = [r.get("worker_environment") or {} for r in receipts]
     stamps = sorted({(w.get("pdk") or {}).get("stamp_text") or "unreported" for w in workers})
-    rate, slice_rate = _slice_of(tb, record_id)
+    rate = _slice_of(tb, record_id)
     print(
         f"{path.relative_to(REPO_ROOT)}: status {report.get('status')},"
         f" {report.get('corner_count')} corners ({report.get('passed')} passed,"
@@ -199,7 +198,7 @@ def _read_report(tb, record_id: str) -> tuple[float | None, dict]:
         f" ngspice-{environment.get('engine_version')} on the worker,"
         f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
-    if slice_rate:
+    if tb.analyses_by_rate:
         print(f"rate slice {rate:g} Mbps/lane; analysis {klt_envelope.analysis_for(tb, rate)}")
     _print_rows(report, tb)
     return rate, report
