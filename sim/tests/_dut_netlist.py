@@ -241,8 +241,10 @@ def assert_check_mode_passes(test: TestCase, gen: ModuleType) -> None:
     test.assertEqual(status, 0)
 
 
-def _generate(test: TestCase, gen: ModuleType, source: Path, output: Path) -> str:
-    """Run `gen -i <source> -o <output>`; return the fragment it wrote."""
+def _generate(test: TestCase, gen: ModuleType, source: Path) -> str:
+    """Run `gen -i <source> -o dut.spice` beside the source; return the
+    fragment it wrote."""
+    output = source.with_name("dut.spice")
     sink = io.StringIO()
     with contextlib.redirect_stdout(sink):
         status = gen.main(["-i", str(source), "-o", str(output)])
@@ -297,7 +299,7 @@ def assert_source_hash_names_the_bytes_translated(
                 Path, "read_bytes", autospec=True, side_effect=read_bytes
             ),
         ):
-            rendered = _generate(test, gen, source, source.with_name("dut.spice"))
+            rendered = _generate(test, gen, source)
 
         test.assertEqual(
             source.read_bytes(),
@@ -333,7 +335,7 @@ def assert_crlf_source_hashes_its_raw_bytes(
     with tempfile.TemporaryDirectory() as tmp:
         source = (Path(tmp) / extracted.name).resolve()
         source.write_bytes(extracted.read_bytes().replace(b"\n", b"\r\n"))
-        rendered = _generate(test, gen, source, source.with_name("dut.spice"))
+        rendered = _generate(test, gen, source)
         expected = gen.translate(
             extracted.read_text(), _expected_source_label(source), sha256(source)
         )
