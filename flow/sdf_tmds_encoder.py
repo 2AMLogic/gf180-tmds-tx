@@ -275,7 +275,7 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
      delay genuinely rounds to 0.000 at 3-decimal SDF precision for every
      net checked; corroborated independently by `report_checks` showing
      identical worst-path timing with and without parasitics extracted.
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - Routed DEF (input, unmodified): `{routed_def}`
   - SDF: `flow/tmds_encoder/sta/tmds_encoder.sdf`

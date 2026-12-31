@@ -800,7 +800,7 @@ def render_record(
    This driver does not run it, and this record makes no claim about its
    result.
 
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - Netlist (input, unmodified): `flow/tmds_encoder/netlist/{TOP}.synth.v`
   - Routed DEF (input, unmodified): `{routed_def}`
