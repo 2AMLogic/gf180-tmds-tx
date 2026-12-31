@@ -439,7 +439,11 @@ def _runs_tran(tb: Testbench) -> bool:
     default list or a per-rate window? Only a transient deck has an
     integration method for ``--solver-method`` to select."""
     lines = (*tb.analyses, *tb.analyses_by_rate.values())
-    return any(line.split() and line.split()[0].lower() == "tran" for line in lines)
+    for line in lines:
+        words = line.split(None, 1)
+        if words and words[0].lower() == "tran":
+            return True
+    return False
 
 
 def validate_solver_method(tb: Testbench) -> None:
