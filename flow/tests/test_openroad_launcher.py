@@ -319,9 +319,11 @@ class DriverTest(unittest.TestCase):
         )
 
     def test_sta_driver_parses_the_returned_text_at_every_corner_and_target(self):
-        code, out, err, launcher = self.drive(
-            "sta", lambda script, log_path: (0, archived_sta_log(log_path))
-        )
+        with mock.patch.object(pnr, "openroad_version") as version:
+            code, out, err, launcher = self.drive(
+                "sta", lambda script, log_path: (0, archived_sta_log(log_path))
+            )
+        self.assertEqual(version.call_count, 0, "--no-record only needs timing results")
         runs = [
             (corner, target, freq_mhz, self.reports / f"{RID}.sta_{corner}_{target}.log")
             for (target, freq_mhz), (corner, _desc) in product(sta.TARGETS, sta.CORNERS)
