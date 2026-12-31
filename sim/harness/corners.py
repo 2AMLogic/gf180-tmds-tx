@@ -125,12 +125,11 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
     """Turn a list of corner *or* corner-set names into Corner objects."""
     if not names:
         names = [DEFAULT_CORNER_SET]
-    resolved: list[Corner] = []
-    seen: set[str] = set()
+    resolved: dict[str, Corner] = {}
     for name in names:
         expanded = CORNER_SETS.get(name, (name,))
         for corner_name in expanded:
-            if corner_name in seen:
+            if corner_name in resolved:
                 continue
             if corner_name not in CORNERS:
                 raise KeyError(
@@ -138,9 +137,8 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
                     f"known corners: {', '.join(sorted(CORNERS))}; "
                     f"known sets: {', '.join(sorted(CORNER_SETS))}"
                 )
-            seen.add(corner_name)
-            resolved.append(CORNERS[corner_name])
-    return resolved
+            resolved[corner_name] = CORNERS[corner_name]
+    return list(resolved.values())
 
 
 def supply_points(
