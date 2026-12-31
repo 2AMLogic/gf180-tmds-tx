@@ -426,12 +426,8 @@ _KNOWN_WARNINGS: list[tuple[re.Pattern[str], str]] = [
 
 def extract_warnings(log_text: str) -> list[str]:
     """Every distinct ``Warning: ...`` line in the captured log, in order."""
-    seen: list[str] = []
-    for line in log_text.splitlines():
-        line = line.strip()
-        if line.startswith("Warning:") and line not in seen:
-            seen.append(line)
-    return seen
+    lines = map(str.strip, log_text.splitlines())
+    return list(dict.fromkeys(line for line in lines if line.startswith("Warning:")))
 
 
 def explain_warning(warning: str) -> str | None:
