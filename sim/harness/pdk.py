@@ -60,6 +60,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -255,7 +256,7 @@ def _candidates(variant: str, config: dict) -> list[tuple[Path, str]]:
     pdk_root = os.environ.get("PDK_ROOT")
     if pdk_root:
         candidates.append((_expand(pdk_root) / variant, "PDK_ROOT"))
-    for root in list(config.get("search_roots") or ()) + list(BUILTIN_SEARCH_ROOTS):
+    for root in chain(config.get("search_roots") or (), BUILTIN_SEARCH_ROOTS):
         candidates.append((_expand(root) / variant, f"search_root:{root}"))
     return candidates
 
