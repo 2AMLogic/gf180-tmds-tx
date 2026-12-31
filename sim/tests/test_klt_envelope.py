@@ -984,8 +984,8 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         with self.allocating() as git:
             record_id = run_envelope._mint_record_id(self.directory)
         self.assertEqual(record_id, self.id_at(0))
-        # git_identity's two lookups, and nothing else: no ``status``.
-        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "rev-parse"])
+        # The commit lookup alone: no branch lookup, no ``status``.
+        self.assertEqual([call.args[1:] for call in git.call_args_list], [("rev-parse", "HEAD")])
 
     def test_a_yield_campaign_directory_is_not_an_envelope(self):
         # The other klt writer names its campaigns ``<id>/``; the envelope
@@ -1032,9 +1032,8 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             self.assertEqual(tags, ["6"] * 3)
         # One read of the DR-0013 map covers both slices.
         row_map.assert_called_once_with(tb)
-        # git_identity's two lookups per slice, for both slices: still no
-        # ``status``.
-        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse"] * 4)
+        # One commit lookup per slice: still no branch or ``status``.
+        self.assertEqual([call.args[1:] for call in git.call_args_list], [("rev-parse", "HEAD")] * 2)
 
     def test_an_explicit_record_id_is_used_verbatim_and_never_reused(self):
         record_id = "20990101-000000-abcdef0"

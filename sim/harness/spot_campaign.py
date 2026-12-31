@@ -818,7 +818,7 @@ def _campaign_record_id(
         return predecessor.value != (supersedes or "(none)")
 
     return report.allocate_record_id(
-        REPO_ROOT, records_dir, when=started, git={"short": short_sha}, occupied=occupied,
+        REPO_ROOT, records_dir, when=started, short_sha=short_sha, occupied=occupied,
     )
 
 
