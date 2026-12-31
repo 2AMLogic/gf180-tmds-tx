@@ -149,11 +149,16 @@ def git_identity(repo_root: Path) -> dict:
     flag from that commit -- the Spot campaign recorder -- reads this instead,
     and never pays for a checkout-wide ``git status`` it would discard.
     """
-    commit = _run_git("rev-parse", "HEAD", cwd=repo_root)
+    identity = _run_git("rev-parse", "HEAD", "--abbrev-ref", "HEAD", cwd=repo_root)
+    commit, _, branch = identity.partition("\n")
+    if not commit:
+        # An unborn checkout with a file named HEAD accepts the separate queries.
+        commit = _run_git("rev-parse", "HEAD", cwd=repo_root)
+        branch = _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root)
     return {
         "commit": commit or "unknown",
         "short": _short_sha(commit),
-        "branch": _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root) or "unknown",
+        "branch": branch.strip() or "unknown",
     }
 
 

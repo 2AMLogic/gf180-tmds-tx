@@ -1243,6 +1243,7 @@ class RecordTests(CampaignCase):
 
         with (
             patch.object(Pdk, "provenance", refused),
+            patch.object(report, "_git", wraps=report._git) as git,
             patch.object(
                 report,
                 "working_tree_dirty",
@@ -1252,6 +1253,7 @@ class RecordTests(CampaignCase):
         ):
             code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        git.assert_called_once_with(self.root, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
         env = write.call_args.args[0]["environment"]
         self.assertEqual(env["host"], "ip-10-0-0-23")
         self.assertIsNone(env["user"])
