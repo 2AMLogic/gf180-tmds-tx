@@ -116,13 +116,13 @@ def check(root: Path) -> CheckResult:
         tracked = dict.fromkeys(tracked_files(root))
     except subprocess.CalledProcessError as exc:
         raise SystemExit(f"error: git ls-files failed in {root}: {exc.stderr.strip()}") from exc
-    manifests = sorted(p for p in tracked if MANIFEST_PATH_RE.match(p))
+    manifests = {p for p in tracked if MANIFEST_PATH_RE.match(p)}
     problems: list[str] = []
     # size -> tracked paths, so a candidate is hashed only when its size matches.
     by_size: dict[int, list[str]] | None = None
     digests: dict[str, str] = {}
 
-    for rel in manifests:
+    for rel in sorted(manifests):
         try:
             text = (root / rel).read_text(encoding="utf-8")
             manifest = json.loads(text)
