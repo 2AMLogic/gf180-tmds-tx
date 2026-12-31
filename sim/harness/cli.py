@@ -385,7 +385,8 @@ def run(args: argparse.Namespace) -> int:
         if not batch:
             print(f"ngspice   : {ngspice}")
         if tb.dut is not None:
-            print(f"dut       : {tb.dut_path}  ({tb.dut_provenance_class})")
+            dut_path, dut_class = tb.dut_identity()
+            print(f"dut       : {dut_path}  ({dut_class})")
         method = tb.effective_solver_method
         if method:
             source = "--solver-method, every point" if tb.solver_method else "manifest options"
