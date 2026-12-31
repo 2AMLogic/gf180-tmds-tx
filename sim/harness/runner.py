@@ -364,24 +364,23 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
     """
     validate_solver_method(tb)
     lines: list[str] = []
-    keep_op_point_table = False
+    add_default_noinit = True
     keep_progress_trace = False
-    already_worded = False
     for option in tb.options:
         normalized = _normalized_option(option)
         if normalized == KEEP_OP_POINT_TABLE_OPTION:
-            keep_op_point_table = True
+            add_default_noinit = False
             continue
         if normalized == KEEP_PROGRESS_TRACE_OPTION:
             keep_progress_trace = True
             continue
         lines.append(f".options {option}")
         if NOINIT_OPTION in normalized:
-            already_worded = True
+            add_default_noinit = False
     for key in ("reltol", "abstol", "vntol"):
         if key in tb.transient:
             lines.append(f".options {key}={tb.transient[key]!r}")
-    if not keep_op_point_table and not already_worded:
+    if add_default_noinit:
         lines.append(f".options {NOINIT_OPTION}")
     after_includes = (f".options method={tb.solver_method}",) if tb.solver_method else ()
     return PreparedOptions(tuple(lines), keep_progress_trace, after_includes)
