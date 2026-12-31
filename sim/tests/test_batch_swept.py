@@ -199,10 +199,9 @@ class SweptAxesTests(unittest.TestCase):
     def expanded_ids(self, group) -> list[str]:
         """The corner ids ``klt sim`` expands one group's request to."""
         axes = batch_mod.swept_axes(group)
-        pairs = zip(axes.supplies, axes.rates_mbps or [None] * len(axes.supplies))
         return [
             corners_mod.PvtPoint(corner=c, temp_c=t, vdd=v, rate_mbps=r).corner_id
-            for c, t, (v, r) in itertools.product(axes.corners, axes.temperatures_c, pairs)
+            for c, t, (v, r) in itertools.product(axes.corners, axes.temperatures_c, axes.pairs)
         ]
 
     def check_cover(self, tb, points, requests):
@@ -240,7 +239,7 @@ class SweptAxesTests(unittest.TestCase):
         self.assertNotIn("* provenance:", body)
         self.assertEqual(sum(line.startswith(".include ") for line in body.splitlines()), 2)
         self.assertNotIn(".param rate_val", body)
-        self.assertEqual(batch_mod.swept_axes(grid_of(tb)).rates_mbps, None)
+        self.assertEqual({rate for _, rate in batch_mod.swept_axes(grid_of(tb)).pairs}, {None})
 
     def test_a_corner_subset_that_is_a_product_is_covered_exactly_once(self):
         tb = transient_testbench(self)
