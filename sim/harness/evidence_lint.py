@@ -775,14 +775,17 @@ def check_record(
             )
         problem_path = corner_dir
     rate_tokens: set[str] = set()
-    for name in sorted(logs):
+    malformed: list[tuple[str, str]] = []
+    for name in logs:
         corner_id = name[: -len(LOG_SUFFIX)]
         reason, rate_token = _parse_corner_id(corner_id)
         if reason:
-            problems.append(Problem(problem_path + ("" if manifest is not None else name), reason))
+            malformed.append((name, reason))
             continue
         if rate_token is not None:
             rate_tokens.add(rate_token)
+    for name, reason in sorted(malformed):
+        problems.append(Problem(problem_path + ("" if manifest is not None else name), reason))
     problems += _check_operating_point(path, fields, rate_tokens)
 
     if record_id not in superseded_ids and supersedes is not None:
