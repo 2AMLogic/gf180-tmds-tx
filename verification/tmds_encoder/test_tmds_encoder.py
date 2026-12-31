@@ -399,7 +399,7 @@ async def test_long_run_cumulative_disparity_bound(dut):
 
     def record(code: int) -> None:
         nonlocal cumulative, max_abs_cumulative, n_symbols
-        cumulative += bin(code).count("1") * 2 - 10
+        cumulative += code.bit_count() * 2 - 10
         max_abs_cumulative = max(max_abs_cumulative, abs(cumulative))
         n_symbols += 1
 

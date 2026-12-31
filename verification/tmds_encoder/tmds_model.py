@@ -42,7 +42,7 @@ CONTROL_CODES: dict[int, int] = {
 
 def count_ones(d: int) -> int:
     """Number of set bits in the 8-bit value `d`."""
-    return bin(d & 0xFF).count("1")
+    return (d & 0xFF).bit_count()
 
 
 def _stage1(d: int) -> tuple[list[int], int]:
