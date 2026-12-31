@@ -237,7 +237,7 @@ def _draw_vdd_clamp(
     return {"x": ox + tcx, "y": oy + tap_cy, "spine_x": ox + via_cx, "bus_y": oy + bus_cy}
 
 
-def _route(top, L, waypoints: list[tuple[float, float]], width: float, metal_spec) -> None:
+def _route(rect, waypoints: list[tuple[float, float]], width: float, metal_spec) -> None:
     """Draw a Manhattan metal path through `waypoints` (each consecutive
     pair sharing one coordinate) on a single metal layer.
 
@@ -252,8 +252,6 @@ def _route(top, L, waypoints: list[tuple[float, float]], width: float, metal_spe
     path's true start/end.
     """
 
-    _, rect, _ = make_drawers(top, L=L)
-
     half = width / 2
     for (x0, y0), (x1, y1) in zip(waypoints, waypoints[1:]):
         if x0 != x1 and y0 != y1:
@@ -261,13 +259,11 @@ def _route(top, L, waypoints: list[tuple[float, float]], width: float, metal_spe
         rect(metal_spec, min(x0, x1) - half, min(y0, y1) - half, max(x0, x1) + half, max(y0, y1) + half)
 
 
-def _land_via_stack(top, L, x: float, y: float) -> None:
+def _land_via_stack(rect, x: float, y: float) -> None:
     """Drop a Metal1<->Metal2 via1 stack at (x, y): a small Metal1 pad (to
     overlap whatever net already occupies that point -- a driver pin, or a
     pad's own cathode landing) plus Metal2 pad and the via1 cut joining
     them, so a Metal2 router segment can pick up an M1-level net."""
-
-    _, rect, _ = make_drawers(top, L=L)
 
     half = 0.4 / 2
     rect(METAL1, x - half, y - half, x + half, y + half)
@@ -348,8 +344,8 @@ def build(
 
     # -- Ring supply straps (DR-0011 ring continuity) -----------------------
     total_width = 2 * PAD_PITCH_UM
-    _draw_ring_strap(top, L, 0.0, total_width, *DVSS_BAND)
-    _draw_ring_strap(top, L, 0.0, total_width, *DVDD_BAND)
+    _draw_ring_strap(rect, 0.0, total_width, *DVSS_BAND)
+    _draw_ring_strap(rect, 0.0, total_width, *DVDD_BAND)
 
     # -- Substrate tap, tied into the DVSS strap at the pad-pair gap -------
     tap_x = PAD_PITCH_UM - 0.5
@@ -387,7 +383,7 @@ def build(
         rect(METAL1, land_cx - m1_half, psub_tap_cy - m1_half, bar_x1, psub_tap_cy + m1_half)
         rect(VIA1, land_cx - VIA_HALF, psub_tap_cy - VIA_HALF, land_cx + VIA_HALF, psub_tap_cy + VIA_HALF)
         rect(METAL2, land_cx - m1_half, psub_tap_cy - m1_half, land_cx + m1_half, psub_tap_cy + m1_half)
-        _route(top, L, [(land_cx, psub_tap_cy), (land_cx, dvss_cy)], 0.7, METAL2)
+        _route(rect, [(land_cx, psub_tap_cy), (land_cx, dvss_cy)], 0.7, METAL2)
         rect(VIA2, land_cx - VIA_HALF, dvss_cy - VIA_HALF, land_cx + VIA_HALF, dvss_cy + VIA_HALF)
 
     # -- VDD-side clamp per pad: pd2nw array + Nwell tap -> DVDD strap ------
@@ -412,26 +408,24 @@ def build(
             clamp["bus_y"] + bus_width / 2,
         )
         # Nwell tap -> DVDD strap: Metal2 straight down, via2 into Metal3.
-        _route(top, L, [(clamp["x"], clamp["y"]), (clamp["x"], strap_cy)], 0.7, METAL2)
+        _route(rect, [(clamp["x"], clamp["y"]), (clamp["x"], strap_cy)], 0.7, METAL2)
         rect(VIA2, clamp["x"] - VIA_HALF, strap_cy - VIA_HALF, clamp["x"] + VIA_HALF, strap_cy + VIA_HALF)
 
     # -- Route driver outputs up to their pads, on Metal2 -------------------
     # Landing point is each pad's row-0 Metal1 bus centre (scope item 5).
-    _land_via_stack(top, L, outp_x, outp_y)
-    _land_via_stack(top, L, pad0["x"], pad0["y"])
+    _land_via_stack(rect, outp_x, outp_y)
+    _land_via_stack(rect, pad0["x"], pad0["y"])
     _route(
-        top,
-        L,
+        rect,
         [(outp_x, outp_y), (outp_x, outp_y - 3.0), (pad0["x"], outp_y - 3.0), (pad0["x"], pad0["y"])],
         0.35,
         METAL2,
     )
 
-    _land_via_stack(top, L, outn_x, outn_y)
-    _land_via_stack(top, L, pad1["x"], pad1["y"])
+    _land_via_stack(rect, outn_x, outn_y)
+    _land_via_stack(rect, pad1["x"], pad1["y"])
     _route(
-        top,
-        L,
+        rect,
         [(outn_x, outn_y), (outn_x, outn_y + 3.0), (pad1["x"], outn_y + 3.0), (pad1["x"], pad1["y"])],
         0.35,
         METAL2,
@@ -442,11 +436,10 @@ def build(
     # returns -- two 0.26um vias 0.25um apart would merge into one 0.26 x
     # 0.51um via, which via1.width.1's fixed square size rejects.
     tap_land_x, tap_land_y = tap_land["x"], tap_land["y"]
-    _land_via_stack(top, L, vss_x, vss_y)
-    _land_via_stack(top, L, tap_land_x, tap_land_y)
+    _land_via_stack(rect, vss_x, vss_y)
+    _land_via_stack(rect, tap_land_x, tap_land_y)
     _route(
-        top,
-        L,
+        rect,
         [(vss_x, vss_y), (vss_x, tap_land_y), (tap_land_x, tap_land_y)],
         0.35,
         METAL2,
@@ -459,11 +452,10 @@ def build(
         # extra Metal2 wire -- a pure connectivity (net.merged) defect, not
         # a new DRC-illegal shape. Must FAIL `klt lvs` against the same
         # reference netlist the unshorted assembly passes.
-        _land_via_stack(top, L, pad0["x"] + 0.9, pad0["y"])
-        _land_via_stack(top, L, tap_land_x + 0.9, tap_land_y)
+        _land_via_stack(rect, pad0["x"] + 0.9, pad0["y"])
+        _land_via_stack(rect, tap_land_x + 0.9, tap_land_y)
         _route(
-            top,
-            L,
+            rect,
             [
                 (pad0["x"] + 0.9, pad0["y"]),
                 (pad0["x"] + 0.9, tap_land_y),
@@ -473,15 +465,13 @@ def build(
             METAL2,
         )
         _route(
-            top,
-            L,
+            rect,
             [(pad0["x"] + 0.9, pad0["y"]), (pad0["x"], pad0["y"])],
             0.35,
             METAL1,
         )
         _route(
-            top,
-            L,
+            rect,
             [(tap_land_x + 0.9, tap_land_y), (tap_land_x, tap_land_y)],
             0.35,
             METAL1,

@@ -239,14 +239,12 @@ def require_fits_pad_pitch(n_fingers: int) -> float:
 
 
 def _draw_ring_strap(
-    top, L, x0: float, x1: float, y0: float, y1: float, via_half: float = VIA_HALF
+    rect, x0: float, x1: float, y0: float, y1: float, via_half: float = VIA_HALF
 ) -> None:
     """Draw one DVDD/DVSS supply strap, continuous across [x0, x1] on
     Metal3/Metal4/Metal5, via-stitched every STRAP_STITCH_PITCH_UM so the
     three levels form one electrically continuous conductor (DR-0011's
     ring-continuity requirement)."""
-
-    _, rect, _ = make_drawers(top, L=L)
 
     for metal_spec in (METAL3, METAL4, METAL5):
         rect(metal_spec, x0, y0, x1, y1)

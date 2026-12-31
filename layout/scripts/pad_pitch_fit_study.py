@@ -82,7 +82,7 @@ except ModuleNotFoundError:  # pragma: no cover
 # gf180mcu GDS layer/datatype pairs (klayout_tools/decks/gf180mcu.py
 # EXTRACTION_DECK/DECK and the installed PDK's own layers_def.py).
 # ---------------------------------------------------------------------------
-from gf180_layers import DBU, layer_cache
+from gf180_layers import DBU, make_drawers
 
 # Shared drawing helpers, fold/slot-fit arithmetic and pad/strap constants
 # (issues #262, #413, #445).
@@ -172,11 +172,11 @@ def build(
     layout.dbu = DBU
     top = layout.create_cell(cell_name)
 
-    L = layer_cache(layout)
+    L, rect, _ = make_drawers(top)
 
     total_width = 2 * PAD_PITCH_UM
-    _draw_ring_strap(top, L, 0.0, total_width, *DVSS_BAND, via_half=VIA_HALF)
-    _draw_ring_strap(top, L, 0.0, total_width, *DVDD_BAND, via_half=VIA_HALF)
+    _draw_ring_strap(rect, 0.0, total_width, *DVSS_BAND, via_half=VIA_HALF)
+    _draw_ring_strap(rect, 0.0, total_width, *DVDD_BAND, via_half=VIA_HALF)
 
     # Substrate tap in the inter-slot gap, tied into the DVSS strap.
     _draw_substrate_tap(top, L, PAD_PITCH_UM - 0.5, DVSS_BAND[0], "VSS", via_half=VIA_HALF)
