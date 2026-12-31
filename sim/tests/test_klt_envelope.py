@@ -42,6 +42,7 @@ from _harness_fixtures import RecordIdAllocationMixin, init_git_repo, load_scrip
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
+from harness import request_inputs  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
@@ -230,7 +231,7 @@ class TagAndLimitTests(unittest.TestCase):
         entries = klt.translate_measurements(tb)
         name = next(n for n, c in tb.checks.items() if klt.limits_of(c))
         self.assertTrue(any(e["name"] not in tb.checks for e in entries))
-        with mock.patch.object(klt, "limits_of", wraps=klt.limits_of) as projected:
+        with mock.patch.object(request_inputs, "limits_of", wraps=klt.limits_of) as projected:
             klt.tag_measurements(entries, tb, {name: "1"})
         self.assertEqual(projected.call_count, len(tb.checks))
 
@@ -508,7 +509,7 @@ class RequestTests(unittest.TestCase):
 
 class AnalysisSelectionTests(unittest.TestCase):
     """Issue #805: the envelope validates and splits its one analysis line
-    through the batch backend's parser (``batch._parse_analysis``) -- the
+    through the batch backend's parser (``request_inputs._parse_analysis``) -- the
     one the per-point requests and the PEX generator already use -- so the
     accepted analysis syntax is kept in one place. Every selection is read
     on both request paths and must agree; the selection itself, the rate-less
@@ -547,7 +548,10 @@ class AnalysisSelectionTests(unittest.TestCase):
 
     def test_render_selects_the_slice_analysis_once(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
-        with mock.patch.object(klt, "analysis_of", wraps=klt.analysis_of) as select:
+        select = mock.Mock(wraps=klt.analysis_of)
+        with mock.patch.object(klt, "analysis_of", select), mock.patch.object(
+            request_inputs, "analysis_of", select
+        ):
             _render(tb, 742.5)
         # The body and request share the slice. Measurements use the bench default.
         self.assertEqual(select.call_args_list, [mock.call(tb, 742.5), mock.call(tb)])
@@ -573,11 +577,15 @@ class AnalysisSelectionTests(unittest.TestCase):
     def test_every_line_is_read_through_the_batch_parser(self):
         eye = _TB_BY_NAME["cml-driver-eye"]
         mask = _TB_BY_NAME["cml-driver-eye-mask"]
-        with mock.patch.object(klt, "_parse_analysis", wraps=batch_mod._parse_analysis) as spy:
+        with mock.patch.object(request_inputs, "_parse_analysis", wraps=batch_mod._parse_analysis) as spy:
             self.assertEqual(klt.analysis_of(eye, 742.5), ("tran", "10e-12 61e-9 0 20e-12"))
         spy.assert_called_once_with(eye, eye.analyses)
         # the window exception's fixed expected / collected lines as well
-        with mock.patch.object(klt, "_parse_analysis", wraps=batch_mod._parse_analysis) as spy:
+        # (the declared line is read in the shared module, the fixed ones here)
+        spy = mock.Mock(wraps=batch_mod._parse_analysis)
+        with mock.patch.object(klt, "_parse_analysis", spy), mock.patch.object(
+            request_inputs, "_parse_analysis", spy
+        ):
             self.assertEqual(klt.analysis_for(mask, 742.5), ("tran", "20e-12 300e-9 0 40e-12"))
         self.assertEqual(
             [c.args for c in spy.call_args_list],

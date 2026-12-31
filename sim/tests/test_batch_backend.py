@@ -379,7 +379,7 @@ def _forms(measurements: list[dict]) -> tuple[list[dict], list[dict], list[dict]
 
 class MeasurementTranslationTests(unittest.TestCase):
     """Issue #406: a batch request's measurements come from the shared
-    translator -- ``harness.klt_envelope.translate_measurements`` then
+    translator -- ``harness.request_inputs.translate_measurements`` then
     ``tag_measurements`` -- so they take the three forms ``klt sim`` can
     evaluate (raw ``.meas`` cards, ``PARAM`` cards over raw-card results,
     dependency-ordered ``expr`` entries) and each carries the ``limits`` of
@@ -518,10 +518,10 @@ class MeasurementTranslationTests(unittest.TestCase):
         expected = envelope_mod.translate_measurements(self.eye, kind="tran")
         with (
             mock.patch.object(
-                envelope_mod, "translate_measurements", wraps=envelope_mod.translate_measurements
+                batch_mod, "translate_measurements", wraps=batch_mod.translate_measurements
             ) as translate,
             mock.patch.object(
-                envelope_mod, "tag_measurements", wraps=envelope_mod.tag_measurements
+                batch_mod, "tag_measurements", wraps=batch_mod.tag_measurements
             ) as tag,
         ):
             measurements = batch_mod._measurements(self.eye, "tran")
@@ -538,7 +538,7 @@ class MeasurementTranslationTests(unittest.TestCase):
         with (
             swept_submit() as submitted,
             mock.patch.object(
-                envelope_mod, "translate_measurements", wraps=envelope_mod.translate_measurements
+                batch_mod, "translate_measurements", wraps=batch_mod.translate_measurements
             ) as translate,
         ):
             results = batch_mod.run_swept(self.eye, fake_pdk(), grid, workdir, jobs=2)
@@ -623,27 +623,43 @@ class MeasurementTranslationTests(unittest.TestCase):
             with self.subTest(measure=measure):
                 tb = dataclasses.replace(per_rate_testbench(self), measure=measure)
                 with (
-                    mock.patch.object(envelope_mod, "translate_measurements") as translate,
+                    mock.patch.object(batch_mod, "translate_measurements") as translate,
                     self.assertRaisesRegex(batch_mod.BatchError, message),
                 ):
                     batch_mod._measurements(tb, "tran")
                 translate.assert_not_called()
 
     def test_both_modules_import_in_either_order(self):
-        """``klt_envelope`` imports from ``batch`` at module level and
-        ``batch`` reaches the translator through ``_measurements``, so
-        whichever a caller imports first must work."""
+        """``klt_envelope`` imports from ``batch``; whichever a caller
+        imports first must work."""
         for order in (
             "harness.batch, harness.klt_envelope",
             "harness.klt_envelope, harness.batch",
         ):
             with self.subTest(order=order):
-                script = f"import sys; sys.path.insert(0, {str(SIM_DIR)!r}); import {order}"
-                proc = subprocess.run(
-                    [sys.executable, "-c", script],
-                    capture_output=True, text=True, check=False,
-                )
-                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self._run_isolated(f"import {order}")
+
+    def test_a_batch_preview_loads_no_envelope_module(self):
+        """The request inputs both builders share live below both, so building
+        a batch request must not load the envelope renderer and verifier
+        (issue #1501)."""
+        self._run_isolated(
+            "from harness import batch\n"
+            "from harness.corners import resolve_grid\n"
+            "from harness.pdk import PINNED_PDK\n"
+            "from harness.testbench import load\n"
+            f"tb = load({str(SIM_DIR / 'cml-driver-eye-mask')!r})\n"
+            "batch.dry_run_swept_text(tb, PINNED_PDK, list(resolve_grid(tb).points))\n"
+            "assert 'harness.klt_envelope' not in sys.modules"
+        )
+
+    def _run_isolated(self, statements: str) -> None:
+        """Run ``statements`` in a fresh interpreter, with ``harness`` importable."""
+        script = f"import sys; sys.path.insert(0, {str(SIM_DIR)!r})\n{statements}"
+        proc = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 def _deck_shared_lines(deck: str) -> list[str]:
@@ -1377,8 +1393,8 @@ class BatchCliFlagTests(unittest.TestCase):
     def test_the_default_preview_is_the_swept_requests_and_stages_no_models(self):
         tb = per_rate_testbench(self)
         with mock.patch.object(
-            envelope_mod, "translate_measurements", wraps=envelope_mod.translate_measurements
-        ) as translate:
+                batch_mod, "translate_measurements", wraps=batch_mod.translate_measurements
+            ) as translate:
             text, err = self._preview(tb)
         # Both documents and the summary's count come from one rendering.
         translate.assert_called_once()
