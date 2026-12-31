@@ -15,7 +15,6 @@ makes from it.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import json
 import sys
@@ -30,7 +29,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import make_temp_dir  # noqa: E402
+from _harness_fixtures import load_script, make_temp_dir  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
@@ -39,16 +38,9 @@ FULL_GRID_ID = "20261221-161307-63b4402"
 #: One value per load for a synthetic corner's eight DJ measurements.
 Grid = float | dict[str, float]
 
-
-def _load_compare_realmux():
-    path = SIM_DIR / "cml-driver-duty-eye" / "compare_realmux.py"
-    spec = importlib.util.spec_from_file_location("compare_realmux_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-cmp_mod = _load_compare_realmux()
+cmp_mod = load_script(
+    SIM_DIR / "cml-driver-duty-eye" / "compare_realmux.py", "compare_realmux_under_test"
+)
 
 
 def _corner(

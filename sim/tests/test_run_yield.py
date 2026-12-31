@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -37,7 +36,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin, load_script  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 
 YIELD_DIR = SIM_DIR / "cml-driver-mismatch" / "yield"
@@ -52,16 +51,7 @@ HOSTILE_PDK_ENV = {
     "PDK": "gf180mcuC",
 }
 
-
-def _load_run_yield():
-    path = SIM_DIR / "cml-driver-mismatch" / "run_yield.py"
-    spec = importlib.util.spec_from_file_location("run_yield_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-run_yield = _load_run_yield()
+run_yield = load_script(SIM_DIR / "cml-driver-mismatch" / "run_yield.py", "run_yield_under_test")
 
 
 class _Pdk:
