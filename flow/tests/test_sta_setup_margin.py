@@ -29,10 +29,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_sta_help as fixture  # noqa: E402
+from _fixtures import prose, slice_between  # noqa: E402
 
 sta = fixture.sta
 GUIDE = fixture.GUIDE
-prose = fixture.prose
 
 FULL_CYCLE = (
     r"zero input and output delay reserve the full cycle for the encoder's (own )?I/O paths"
@@ -78,11 +78,6 @@ def render_internal_worst(slack: float = 0.2799) -> str:
 def render_boundary_worst(slack: float = 0.2799, r2r_slack: float = 0.5) -> str:
     """A passing record whose worst path is an input-port-to-register path."""
     return render(slack, r2r_slack, "data[3] (input port clocked by clk)", f"_587_ {FF}")
-
-
-def slice_between(text: str, start_marker: str, end_marker: str) -> str:
-    start = text.index(start_marker)
-    return text[start : text.index(end_marker, start)]
 
 
 def item4(text: str) -> str:

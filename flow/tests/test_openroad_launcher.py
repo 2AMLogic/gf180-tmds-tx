@@ -38,7 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import RID  # noqa: E402
+from _fixtures import RID, touch  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 import sdf_tmds_encoder as sdf  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
@@ -76,12 +76,6 @@ def tracked_openroad_logs() -> list[Path]:
     for pattern in ("*.pnr.log", "*.sta.log", "*.sta_*_*.log"):
         logs.update(REPORTS_DIR.glob(pattern))
     return sorted(logs)
-
-
-def touch(path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("")
-    return path
 
 
 def stub_pdk(root: Path) -> SimpleNamespace:
