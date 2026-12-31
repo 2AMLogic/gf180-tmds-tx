@@ -18,7 +18,7 @@ The fold arithmetic (`clamp_rows`, `_row_span`, `_row_pitch`) and its
 constants moved here from `pad_pitch_fit_study.py` (issue #242's single
 implementation), and the slot-fit arithmetic built on it
 (`_struct_width_um`, `require_fits_pad_pitch`) from the two generators' own
-copies (issue #445); both generators re-export them under their old names.
+copies (issue #445).
 The ratified DR-0011 slot constants (`PAD_PITCH_UM`, `RING_DEPTH_UM`,
 `PAD_STRUCT_OY_UM`) live here too, once (issue #350) -- two copies of a
 ratified number are two places it can silently drift.
