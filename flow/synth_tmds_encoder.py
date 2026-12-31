@@ -434,11 +434,12 @@ def extract_warnings(log_text: str) -> list[str]:
     return seen
 
 
-def explain_warning(warning: str) -> str:
+def explain_warning(warning: str) -> str | None:
+    """The recorded explanation for ``warning``, or ``None`` if it is unknown."""
     for pattern, explanation in _KNOWN_WARNINGS:
         if pattern.match(warning):
             return explanation
-    return "NOT YET EXPLAINED -- investigate before trusting this record."
+    return None
 
 
 def render_record(
@@ -452,7 +453,7 @@ def render_record(
     counts: dict[str, int],
     sha: str,
     dirty: bool,
-    warnings: list[str],
+    warnings: dict[str, str],
 ) -> str:
     total_cells = sum(counts.values())
     seq_cells = sum(n for t, n in counts.items() if "dff" in t or "lat" in t)
@@ -460,7 +461,7 @@ def render_record(
     breakdown = "\n".join(f"  - `{t}`: {n}" for t, n in sorted(counts.items()))
     if warnings:
         warnings_block = "\n".join(
-            f"  - `{w}` -- {explain_warning(w)}" for w in warnings
+            f"  - `{w}` -- {explanation}" for w, explanation in warnings.items()
         )
     else:
         warnings_block = "  - none observed"
@@ -598,8 +599,8 @@ def main() -> int:
     total = sum(counts.values())
     print(f"OK: {total} cell instances, 0 unmapped -- netlist written to {NETLIST_PATH}")
 
-    warnings = extract_warnings(log_text)
-    unexplained = [w for w in warnings if explain_warning(w).startswith("NOT YET EXPLAINED")]
+    warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
+    unexplained = [w for w, explanation in warnings.items() if explanation is None]
     if unexplained:
         print("ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS", file=sys.stderr)
         for w in unexplained:
