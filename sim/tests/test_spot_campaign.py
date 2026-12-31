@@ -2061,6 +2061,9 @@ class ConsoleSummaryParityTests(CampaignCase):
                 on_result(result)
         return results
 
+    def _fake_short_grid(self, *args, **kwargs):
+        return self._fake_run_grid(*args, **kwargs)[:-1]
+
     def _set_manifest(self, manifest: dict) -> None:
         (self.root / "sim" / EXPERIMENT / "testbench" / "tb.json").write_text(
             json.dumps(manifest)
@@ -2301,9 +2304,6 @@ class ConsoleSummaryParityTests(CampaignCase):
         complete = len(GRID)
         passing = [self.HEADER, f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
 
-        def short_grid(*args, **kwargs):
-            return self._fake_run_grid(*args, **kwargs)[:-1]
-
         def debug_run(name, **overrides):
             return {
                 "name": name,
@@ -2347,7 +2347,7 @@ class ConsoleSummaryParityTests(CampaignCase):
                 self.out_of_spec = expected.get("out_of_spec", set())
                 self.fail_points = expected.get("fail_points", set())
                 runner_patch = (
-                    patch.object(runner, "run_grid", short_grid)
+                    patch.object(runner, "run_grid", self._fake_short_grid)
                     if expected.get("short_grid")
                     else contextlib.nullcontext()
                 )
@@ -2579,10 +2579,7 @@ class ConsoleSummaryParityTests(CampaignCase):
         runner happened to return: with every log present and non-empty, a
         short result list alone makes the exit a simulation error."""
 
-        def short_grid(*args, **kwargs):
-            return self._fake_run_grid(*args, **kwargs)[:-1]
-
-        self._swap(runner, run_grid=short_grid)
+        self._swap(runner, run_grid=self._fake_short_grid)
         out = "sim/.work/spot-campaign/short-grid"
         code, stdout, stderr = self._run_spot("--out", out)
         self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, stdout + stderr)
