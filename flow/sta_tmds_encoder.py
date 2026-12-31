@@ -494,7 +494,6 @@ def main() -> int:
     SDC.write_text(build_sdc(TARGETS[0][1], TARGETS[0][0]))
 
     results: list[Result] = []
-    or_version = "unknown"
     for target, freq_mhz in TARGETS:
         sdc_path = REPORTS_DIR / f"{rid}.sta_{target}.sdc"
         sdc_path.write_text(build_sdc(freq_mhz, target))
@@ -511,7 +510,6 @@ def main() -> int:
             if "=== END ===" not in log_text:
                 print(f"ERROR: OpenSTA run did not reach the end marker -- see {log_path}", file=sys.stderr)
                 return 1
-            or_version = pnr.openroad_version(log_text) or or_version
             try:
                 parsed = Result(corner, target, freq_mhz, log_text, log_path)
             except StaError as exc:
@@ -533,7 +531,7 @@ def main() -> int:
                 rid,
                 when,
                 pdk,
-                or_version,
+                pnr.openroad_version(log_text),
                 results,
                 instance_count,
                 physical_only_count,

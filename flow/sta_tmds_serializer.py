@@ -467,7 +467,6 @@ def main() -> int:
         work.mkdir(parents=True, exist_ok=True)
 
         results: dict[tuple[str, str], str] = {}
-        version = "unknown"
         for corner in CORNERS:
             scripts, logs = [], []
             for key, kind, mhz, duty in sessions():
@@ -481,7 +480,6 @@ def main() -> int:
                 if returncode != 0 or "=== END ===" not in log or re.search(r"^(Error|\[ERROR)", log, re.M):
                     raise StaError(f"openroad failed for {corner} {key} -- see {work}")
                 results[corner, key] = log
-                version = pnr.openroad_version(log) or version
             (synth.REPORTS_DIR / f"{rid}.sta_{corner}.tcl").write_text("".join(scripts))
             (synth.REPORTS_DIR / f"{rid}.sta_{corner}.log").write_text("".join(logs))
             print(f"STA: {corner} done")
@@ -495,6 +493,7 @@ def main() -> int:
             "flow/sta_tmds_serializer.py": enc.sha256(Path(__file__)),
             **{lib.name: enc.sha256(lib) for lib in liberties.values()},
         }
+        version = pnr.openroad_version(log)
         if version == "unknown":
             version = pnr.subprocess.run(
                 ["openroad", "-version"], capture_output=True, text=True, check=True
