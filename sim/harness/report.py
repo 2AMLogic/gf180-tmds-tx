@@ -207,18 +207,14 @@ def allocate_record_id(
         when += _dt.timedelta(seconds=1)
 
 
-def _summarize(ok_results: list[PointResult], measure_names: list[str]) -> dict:
-    """Min / max / mean / spread of each measurement across the PVT grid.
+_SamplesByName = dict[str, list[tuple[float, PvtPoint]]]
 
-    ``ok_results`` are the grid's ``ok`` results in grid order, selected
-    once by :func:`evaluate_results` -- the one place a point's eligibility
-    is decided, so the summary cannot adopt a reading the limit checks or
-    the completion count reject. A result without a measurement is left out
-    of that measurement's summary alone.
-    """
+
+def _summarize(samples_by_name: _SamplesByName, measure_names: Iterable[str]) -> dict:
+    """Min / max / mean / spread in the testbench's measurement order."""
     summary: dict[str, dict] = {}
     for name in measure_names:
-        samples = [(r.measurements[name], r.point) for r in ok_results if name in r.measurements]
+        samples = samples_by_name[name]
         if not samples:
             summary[name] = {"n": 0}
             continue
@@ -240,16 +236,10 @@ def _summarize(ok_results: list[PointResult], measure_names: list[str]) -> dict:
 
 def _evaluate_checks(
     checks: dict[str, dict],
-    ok_results: list[PointResult],
+    samples_by_name: _SamplesByName,
     summary: dict,
 ) -> list[dict]:
-    """Return a list of check failures (empty list == everything passed).
-
-    The point-level limits read ``ok_results`` -- the grid's ``ok`` results
-    in grid order, selected once by :func:`evaluate_results` -- and the
-    spread limits read the ``summary`` built from that same list. A result
-    without the measurement contributes no reading to that limit.
-    """
+    """Return each measurement's point and spread failures in check order."""
     failures: list[dict] = []
     for name, spec in checks.items():
         # (kind, limit, strict comparison that violates it), minimum first.
@@ -257,10 +247,7 @@ def _evaluate_checks(
             ("min", spec.get("min"), operator.lt),
             ("max", spec.get("max"), operator.gt),
         )
-        for result in ok_results:
-            if name not in result.measurements:
-                continue
-            value = result.measurements[name]
+        for value, point in samples_by_name[name]:
             for kind, limit, violates in bounds:
                 if limit is not None and violates(value, limit):
                     failures.append(
@@ -269,7 +256,7 @@ def _evaluate_checks(
                             "kind": kind,
                             "limit": limit,
                             "value": value,
-                            "at": result.point.corner_id,
+                            "at": point.corner_id,
                         }
                     )
         # Grid-level spread checks. max_spread_pct is the usual "this must be
@@ -321,17 +308,22 @@ def evaluate_results(
     ``pass``. Each caller keeps its own exit code and precedence -- the Spot
     runner's missing and empty log checks stay in its wrapper.
 
-    The ``ok`` results are selected here, once, in grid order: that one
-    list is the completion count, the only input to the measurement summary
-    (:func:`_summarize`) and the only input to the point-level limits
-    (:func:`_evaluate_checks`), so a change to what makes a point eligible
-    reaches all three together. Every point of ``results`` is still the
-    caller's to serialize.
+    Each ``ok`` point counts toward completion, even when it has no
+    readings. Summaries and point limits share the available readings
+    for each measurement in result order.
     """
-    ok_results = [r for r in results if r.status == "ok"]
-    summary = _summarize(ok_results, list(tb.measure))
-    failures = _evaluate_checks(tb.checks, ok_results, summary)
-    n_ok = len(ok_results)
+    samples_by_name: _SamplesByName = {name: [] for name in tb.measure.keys() | tb.checks.keys()}
+    n_ok = 0
+    for result in results:
+        if result.status != "ok":
+            continue
+        n_ok += 1
+        for name, value in result.measurements.items():
+            if name in samples_by_name:
+                samples_by_name[name].append((value, result.point))
+
+    summary = _summarize(samples_by_name, tb.measure)
+    failures = _evaluate_checks(tb.checks, samples_by_name, summary)
     if n_ok != expected_points:
         status = "error"
     elif failures:

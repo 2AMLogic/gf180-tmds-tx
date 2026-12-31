@@ -1083,6 +1083,34 @@ class SummarizeTests(unittest.TestCase):
             },
         )
 
+    def test_check_only_readings_are_graded_without_a_summary(self):
+        point = make_point("tt", 27.0, 3.3)
+        results = [
+            self._ok(point, {"vout": 3.0, "aux": -1.0}),
+            self._ok(make_point("ss", -40.0, 2.97), {}),
+            runner_mod.PointResult(
+                point=make_point("ff", 125.0, 3.63),
+                status="failed",
+                measurements={"aux": -9.0},
+            ),
+        ]
+        verdict = self._verdict(
+            results, "ileak", "vout",
+            checks={"aux": {"min": 0.0, "max_spread_pct": 10.0}, "vout": {"max": 2.0}},
+        )
+        self.assertEqual((verdict["n_ok"], verdict["status"]), (2, "error"))
+        self.assertEqual(list(verdict["summary"]), ["ileak", "vout"])
+        self.assertEqual(verdict["summary"]["ileak"], {"n": 0})
+        self.assertEqual(verdict["summary"]["vout"]["n"], 1)
+        self.assertEqual(
+            [(f["measurement"], f["kind"], f["value"], f["at"]) for f in verdict["failures"]],
+            [
+                ("aux", "min", -1.0, point.corner_id),
+                ("aux", "max_spread_pct", None, "grid"),
+                ("vout", "max", 3.0, point.corner_id),
+            ],
+        )
+
     def test_only_the_extrema_corner_ids_are_formatted(self):
         points = [
             make_point(corner, temp, vdd)
