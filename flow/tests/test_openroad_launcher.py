@@ -319,6 +319,16 @@ class DriverTest(unittest.TestCase):
             out,
         )
 
+    def test_sdf_driver_refuses_when_the_spef_was_not_written(self):
+        sdf.SPEF_PATH.unlink()
+        code, _out, err, _launcher = self.drive(
+            "sdf",
+            lambda script, log_path: (0, SDF_LOG.read_text()),
+            artifacts=[sdf.SDF_PATH],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(f"{sdf.SPEF_PATH} was not written", err)
+
     def test_sta_driver_parses_the_returned_text_at_every_corner_and_target(self):
         with (
             mock.patch.object(pnr, "openroad_version") as version,
