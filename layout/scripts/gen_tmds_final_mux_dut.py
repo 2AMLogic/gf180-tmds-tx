@@ -319,8 +319,8 @@ def _body_error(kind: str, stripped: str, body: str) -> TranslationError:
     )
 
 
-def _fet(nets: list[str], params_text: str, stripped: str) -> str:
-    """Validate one PDK-bound MOS card (header, 1); return it unchanged."""
+def _validate_fet(nets: list[str], params_text: str, stripped: str) -> None:
+    """Validate one PDK-bound MOS card (header, 1)."""
     body = nets[3]
     if body.upper() != BODY_NET.upper():
         raise _body_error("MOS", stripped, body)
@@ -337,11 +337,10 @@ def _fet(nets: list[str], params_text: str, stripped: str) -> str:
                 f"MOS card {stripped!r} states non-positive "
                 f"{key.upper()}={params[key]}"
             )
-    return stripped
 
 
-def _resistor(nets: list[str], params_text: str, stripped: str) -> str:
-    """Validate one PDK-bound poly-resistor card (header, 2); return it unchanged."""
+def _validate_resistor(nets: list[str], params_text: str, stripped: str) -> None:
+    """Validate one PDK-bound poly-resistor card (header, 2)."""
     body = nets[2]
     if body.upper() != BODY_NET.upper():
         raise _body_error("resistor", stripped, body)
@@ -367,7 +366,6 @@ def _resistor(nets: list[str], params_text: str, stripped: str) -> str:
                 f"resistor card {stripped!r} states non-positive "
                 f"{key.upper()}={params[key]}"
             )
-    return stripped
 
 
 def translate(text: str, source_label: str, source_sha256: str) -> str:
@@ -429,11 +427,12 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
                     f"terminal(s); expected {_ARITY[model]}"
                 )
             if model == FET_PDK_SUBCKT.lower():
-                body.append(_fet(nets, params_text, stripped))
+                _validate_fet(nets, params_text, stripped)
                 devices += 1
             else:
-                body.append(_resistor(nets, params_text, stripped))
+                _validate_resistor(nets, params_text, stripped)
                 resistors += 1
+            body.append(stripped)
             continue
 
         raise TranslationError(f"unhandled card in extracted netlist: {stripped!r}")
