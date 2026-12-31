@@ -140,8 +140,8 @@ exit
 
 
 def parse_worst_unconstrained_delay(log_text: str) -> str | None:
-    matches = _WORST_DELAY_RE.findall(log_text)
-    return matches[0] if matches else None
+    m = _WORST_DELAY_RE.search(log_text)
+    return m.group(1) if m else None
 
 
 def parse_net_counts(log_text: str) -> str | None:
@@ -198,7 +198,6 @@ def main() -> int:
 
     worst_delay = parse_worst_unconstrained_delay(log_text)
     net_counts = parse_net_counts(log_text)
-    or_version = pnr.openroad_version(log_text)
     print(
         f"OK: SDF written to {SDF_PATH}, SPEF written to {SPEF_PATH} "
         f"(worst unconstrained input-to-register delay: {worst_delay} ns; {net_counts})"
@@ -208,7 +207,7 @@ def main() -> int:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(
-                rid, when, pdk, worst_delay, net_counts, or_version, dirty, sha
+                rid, when, pdk, worst_delay, net_counts, pnr.openroad_version(log_text), dirty, sha
             ),
         )
         if status:
