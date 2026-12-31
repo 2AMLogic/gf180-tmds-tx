@@ -91,7 +91,6 @@ from pad_ring_cells import (
     DVDD_BAND,
     DVSS_BAND,
     FINGER_L,
-    MAX_FINGERS_PER_ROW,
     PAD_PITCH_UM,
     PAD_SIDE,
     PAD_STRUCT_OY_UM,
