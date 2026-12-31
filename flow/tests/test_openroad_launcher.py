@@ -86,7 +86,7 @@ def stub_pdk(root: Path) -> SimpleNamespace:
     for rel in (
         f"techlef/{lib}__nom.tlef",
         f"lef/{lib}.lef",
-        *(f"lib/{lib}__{corner}.lib" for corner, _desc in sta.CORNERS),
+        *(f"lib/{lib}__{corner}.lib" for corner in sta.CORNERS),
     ):
         touch(base / rel)
     return SimpleNamespace(path=root, variant="stubvariant", source="the stub PDK")
@@ -330,7 +330,7 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(version.call_count, 0, "--no-record only needs timing results")
         runs = [
             (corner, target, freq_mhz, self.reports / f"{RID}.sta_{corner}_{target}.log")
-            for (target, freq_mhz), (corner, _desc) in product(sta.TARGETS, sta.CORNERS)
+            for (target, freq_mhz), corner in product(sta.TARGETS, sta.CORNERS)
         ]
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path for _c, _t, _f, log_path in runs])

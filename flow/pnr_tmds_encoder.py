@@ -276,6 +276,11 @@ ORFS_LAYER_MAP = ORFS_GF180_PLATFORM / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_ed
 _DATABASE_MICRONS_RE = re.compile(r"DATABASE\s+MICRONS\s+(\d+)")
 _LYT_DBU_RE = re.compile(r"<dbu>[^<]*</dbu>")
 _NETLIST_INSTANCE_RE = re.compile(rf"^\s+({STD_CELL_LIB}__\S+)\s+(\S+)\s*\(", re.MULTILINE)
+# A comment, or a token that may legally contain comment markers (a string or
+# an escaped identifier), which has to be matched so it is skipped over.
+_COMMENT_OR_OPAQUE_RE = re.compile(
+    r'(?P<comment>//[^\n]*|/\*.*?\*/)|"(?:\\.|[^"\\\n])*"|\\\S+', re.DOTALL
+)
 
 
 class PnrError(RuntimeError):
@@ -283,7 +288,11 @@ class PnrError(RuntimeError):
 
 
 def netlist_instances(text: str) -> dict[str, str]:
-    """`{instance name: cell type}` for every standard-cell instance."""
+    """`{instance name: cell type}` for every standard-cell instance.
+
+    Comments count as whitespace, as they do to a Verilog compiler.
+    """
+    text = _COMMENT_OR_OPAQUE_RE.sub(lambda m: " " if m["comment"] else m[0], text)
     return {name: cell for cell, name in _NETLIST_INSTANCE_RE.findall(text)}
 
 

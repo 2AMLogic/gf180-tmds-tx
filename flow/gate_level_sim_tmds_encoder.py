@@ -97,6 +97,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk  # noqa: E402
+import pnr_tmds_encoder as pnr  # noqa: E402  (reuses netlist_instances)
 import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB/CELL_PREFIX)
 
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "gate_level_sim"
@@ -105,7 +106,6 @@ CLOCK_PERIOD_NS = 50  # see this module's docstring, "Test clock period"
 
 _GUARD_PREFIX = synth.CELL_PREFIX.upper()
 _CELL_NAME_PATTERN = re.escape(synth.CELL_PREFIX) + r"[a-z0-9_]+"
-_CELL_TYPE_RE = re.compile(rf"\b{_CELL_NAME_PATTERN}\b")
 _GUARD_BLOCK_RE = re.compile(
     rf"^`ifndef ({re.escape(_GUARD_PREFIX)}\w+_V)\n(.*?)\n`endif // \1\n",
     re.MULTILINE | re.DOTALL,
@@ -186,7 +186,7 @@ def build_filtered_library(pdk: Pdk, netlist_text: str) -> Path:
     if not blocks:
         raise GateLevelSimError(f"found no guarded cell blocks in {lib_path}")
 
-    used_types = set(_CELL_TYPE_RE.findall(netlist_text))
+    used_types = set(pnr.netlist_instances(netlist_text).values())
     needed = transitive_closure(used_types, blocks)
 
     out_blocks = []

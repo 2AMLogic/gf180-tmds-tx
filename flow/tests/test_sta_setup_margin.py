@@ -57,7 +57,7 @@ def render(slack: float, r2r_slack: float, startpoint: str, endpoint: str) -> st
     can have the same reported slack."""
     results = []
     for target, _freq in sta.TARGETS:
-        for corner, _desc in sta.CORNERS:
+        for corner in sta.CORNERS:
             is_worst = (corner, target) == WORST
             r = fixture.stub_result(corner, target, slack if is_worst else slack + 1.0)
             r.r2r_setup_slack = r2r_slack if is_worst else r.setup_slack + 1.0

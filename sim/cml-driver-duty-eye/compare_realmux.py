@@ -33,7 +33,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import operator
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -190,14 +189,14 @@ def compare_controls(
 MeasuredCorner = tuple[dict, dict[str, object]]
 
 
-def _extreme(corners: list[MeasuredCorner], prefix: str, pick) -> dict:
-    """Select the extreme over a duty slice, keeping the first corner and
+def _largest(corners: list[MeasuredCorner], prefix: str) -> dict:
+    """Select the largest reading over a duty slice, keeping the first corner and
     load on ties and the corner's measurement map for related readings."""
     best = None
     for corner, values in corners:
         for load in LOADS:
             value = values[f"{prefix}_{load}"]
-            if best is None or pick(value, best["value"]):
+            if best is None or value > best["value"]:
                 best = {
                     "value": value,
                     "corner": corner,
@@ -208,7 +207,7 @@ def _extreme(corners: list[MeasuredCorner], prefix: str, pick) -> dict:
 
 
 def duty_rows(corners: list[dict]) -> dict[float, dict]:
-    """Per duty slice: how many corners it holds, the largest and smallest
+    """Per duty slice: how many corners it holds, the largest
     ideal-grid DJ, the binding point and load, the signed margin to row 4's
     limit, the clock-referenced DJ at that same corner and load, and the
     largest clock-referenced DJ anywhere in the slice."""
@@ -218,15 +217,14 @@ def duty_rows(corners: list[dict]) -> dict[float, dict]:
 
     rows = {}
     for duty, slice_ in sorted(by_duty.items()):
-        grid = _extreme(slice_, "grid_dj_ui", operator.gt)
-        clock = _extreme(slice_, "dj_ui", operator.gt)
+        grid = _largest(slice_, "grid_dj_ui")
+        clock = _largest(slice_, "dj_ui")
         grid_point = point_of(grid["corner"])
         rows[duty] = {
             "corners": len(slice_),
             "grid": grid["value"],
             "grid_point": grid_point,
             "grid_load": grid["load"],
-            "grid_min": _extreme(slice_, "grid_dj_ui", operator.lt)["value"],
             "margin": ROW4_LIMIT_UI - grid["value"],
             "clock": grid["values"][f"dj_ui_{grid['load']}"],
             "clock_max": clock["value"],

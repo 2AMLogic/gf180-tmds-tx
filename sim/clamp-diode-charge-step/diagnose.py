@@ -45,7 +45,6 @@ import argparse
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -62,7 +61,12 @@ from sim.harness.pdk import (  # noqa: E402
     find_pdk,
     write_local_ngspice_init,
 )
-from sim.harness.runner import fill_template, model_lib_lines, run_wrdata_deck  # noqa: E402
+from sim.harness.runner import (  # noqa: E402
+    diagnostic_ngspice_path,
+    fill_template,
+    model_lib_lines,
+    run_wrdata_deck,
+)
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "clamp_diode_charge_step.spice"
@@ -205,10 +209,9 @@ def find_ngspice(explicit: str | None) -> str:
     or a symlink in it is left for the system to follow, as it would have
     from the caller's directory.
     """
-    path = explicit or shutil.which("ngspice")
+    path = diagnostic_ngspice_path(explicit)
     if not path:
         raise RuntimeError("ngspice not found (on PATH)")
-    path = str(Path(path).absolute())
     if not os.path.isfile(path) or not os.access(path, os.X_OK):
         raise RuntimeError(f"ngspice not found, or not an executable file ({path})")
     return path

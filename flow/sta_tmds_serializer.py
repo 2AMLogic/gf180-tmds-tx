@@ -53,7 +53,7 @@ from flow import synth_tmds_serializer as synth  # noqa: E402
 from sim.harness import report as harness  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
-CORNERS = [c for c, _ in encsta.CORNERS]
+CORNERS = encsta.CORNERS
 
 #: clk_bit runs at twice clk_half and clk_pix at one fifth.
 CLK_HALF_480P_MHZ = floor.CLK_HALF_MHZ["480p"]
@@ -294,7 +294,7 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
 
     control_met = [
         c for c in CORNERS
-        if min(slack(results[c, "720p60_duty50"], n) for n in ("R2R_SETUP",)) >= 0
+        if slack(results[c, "720p60_duty50"], "R2R_SETUP") >= 0
     ]
     half_t = encsta.period_ns(CLK_HALF_480P_MHZ)
     hashes_md = "\n".join(f"  - `{k}`: `{v}`" for k, v in hashes.items())

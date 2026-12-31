@@ -85,7 +85,7 @@ def render() -> str:
     results = [
         stub_result(corner, target, 0.2799)
         for target, _freq in sta.TARGETS
-        for corner, _desc in sta.CORNERS
+        for corner in sta.CORNERS
     ]
     return sta.render_record(RID, WHEN, PDK, "v0", results, 1000, 10, 5, [], False, "0123456789")
 

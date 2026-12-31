@@ -118,6 +118,7 @@ import hashlib
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -172,7 +173,7 @@ DRIVING_CELL_INPUT_CAP_PF = 0.006813  # inv_1 pin(I) capacitance, tt_025C_3v30
 OUTPUT_LOAD_PF = round(4 * DRIVING_CELL_INPUT_CAP_PF, 6)
 CONSTR_LOAD_FF = round(OUTPUT_LOAD_PF * 1000, 3)  # femtofarads, ABC's -constr unit
 
-_INSTANCE_RE = re.compile(r"^  (\S+) (\S+) \($", re.MULTILINE)
+_INSTANCE_RE = re.compile(r"^  (\S+) \S+ \($", re.MULTILINE)
 
 
 class SynthError(RuntimeError):
@@ -364,10 +365,7 @@ def cell_counts(netlist_path: Path) -> dict[str, int]:
     `select -assert-none t:$_*` -- see this module's docstring.
     """
     text = netlist_path.read_text()
-    counts: dict[str, int] = {}
-    for cell_type, _instance_name in _INSTANCE_RE.findall(text):
-        counts[cell_type] = counts.get(cell_type, 0) + 1
-    return counts
+    return Counter(_INSTANCE_RE.findall(text))
 
 
 def assert_fully_mapped(counts: dict[str, int]) -> None:

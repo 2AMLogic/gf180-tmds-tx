@@ -155,7 +155,7 @@ def compare(
                 continue
             pairs += 1
             delta = b - a
-            rel = (delta / a * 100.0) if a else float("nan")
+            rel = (delta / a * 100.0) if a else nan
             if worst_abs is None or abs(delta) > abs(worst_abs["delta"]):
                 worst_abs = {"corner": corner, "a": a, "b": b, "delta": delta, "rel": rel}
             if a and (worst_rel is None or abs(rel) > abs(worst_rel["rel"])):

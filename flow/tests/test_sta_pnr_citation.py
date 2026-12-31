@@ -72,7 +72,7 @@ def archived_results() -> list[sta.Result]:
     """The archived run's corner x target results, parsed from its ten logs."""
     results = []
     for target, freq_mhz in sta.TARGETS:
-        for corner, _desc in sta.CORNERS:
+        for corner in sta.CORNERS:
             log_path = REPORTS_DIR / f"{ARCHIVED_STA_ID}.sta_{corner}_{target}.log"
             results.append(
                 sta.Result(corner, target, freq_mhz, log_path.read_text(), log_path)
