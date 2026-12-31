@@ -121,24 +121,22 @@ def build(shorted: bool = False) -> db.Layout:
     # the deck's substrate global stays promoted onto a real, verified net.
     tap_y0, tap_y1 = -3.0, -1.0  # >=1.0um clear of the diode array (y=0..FINGER_DEPTH)
     tap_cy = (tap_y0 + tap_y1) / 2
-    bridge_cx = bridge_cy = 0.0  # anchor of the _shorted bridge: the LAST tap
-    for pos in tap_positions(pad["row_span"]):
-        tap_cx = array_x0 + pos + TAP_WIDTH_UM / 2
+    tap_cxs = [array_x0 + pos + TAP_WIDTH_UM / 2 for pos in tap_positions(pad["row_span"])]
+    for tap_cx in tap_cxs:
         _draw_tap(top, L, tap_cx, tap_cy, PPLUS, "VSS")
-        bridge_cx, bridge_cy = tap_cx, tap_cy  # last iteration wins, by intent
 
     # -- Negative control: short PAD to VSS with one extra Metal1 bridge ----
-    # Anchored explicitly on the LAST tap (bridge_cx/cy). Genuinely overlaps
-    # (not just edge-touches) both that tap's own Metal1
-    # square and the cathode bus -- an edge-touching rect here previously
+    # Anchored explicitly on the LAST tap (tap_cxs[-1], tap_cy). Genuinely
+    # overlaps (not just edge-touches) both that tap's own Metal1 square and
+    # the cathode bus -- an edge-touching rect here previously
     # produced a degenerate zero-width DRC violation at the seam.
     if shorted:
         overlap = 0.10
         rect(
             METAL1,
-            bridge_cx - TAP_M1_HALF_UM - overlap,
-            bridge_cy + TAP_M1_HALF_UM - overlap,
-            bridge_cx + TAP_M1_HALF_UM + overlap,
+            tap_cxs[-1] - TAP_M1_HALF_UM - overlap,
+            tap_cy + TAP_M1_HALF_UM - overlap,
+            tap_cxs[-1] + TAP_M1_HALF_UM + overlap,
             bus_y0 + overlap,
         )
 
