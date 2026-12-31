@@ -53,6 +53,30 @@ class CellSelectionTests(unittest.TestCase):
         self.assertIn(f"module {PREFIX}inv_func ", out)
         self.assertNotIn(f"{PREFIX}buf_1", out)
 
+    def test_comment_inside_a_declaration_is_whitespace(self) -> None:
+        for gap in (" /* gate */ ", "/* gate */", " // gate\n  "):
+            with self.subTest(gap=gap):
+                out = self.filtered(f"module top ();\n {PREFIX}buf_1{gap}u0 ();\nendmodule\n")
+
+                self.assertIn(f"module {PREFIX}buf_1 ", out)
+
+    def test_declaration_inside_a_block_comment_is_ignored(self) -> None:
+        out = self.filtered(
+            f"module top ();\n {PREFIX}buf_1 u0 ();\nendmodule\n"
+            f"/* unused example\n {PREFIX}absent_1 spare ();\n*/\n"
+        )
+
+        self.assertNotIn("absent_1", out)
+
+    def test_comment_markers_in_other_tokens_do_not_hide_instances(self) -> None:
+        for token in ('(* src = "a/*b" *)', "wire \\a/*b ;", "// a /* b"):
+            with self.subTest(token=token):
+                out = self.filtered(
+                    f"module top ();\n {token}\n {PREFIX}buf_1 u0 ();\n /* c */\nendmodule\n"
+                )
+
+                self.assertIn(f"module {PREFIX}buf_1 ", out)
+
     def test_instance_of_a_missing_cell_is_refused(self) -> None:
         with self.assertRaisesRegex(gl.GateLevelSimError, "no vendor-library block found.*ABSENT_1_V"):
             self.filtered(f"module top ();\n {PREFIX}absent_1 u0 ();\nendmodule\n")
