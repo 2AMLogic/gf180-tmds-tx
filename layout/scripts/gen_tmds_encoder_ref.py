@@ -105,7 +105,7 @@ import re
 import sys
 from pathlib import Path
 
-_PORT_RE = re.compile(r"^\s*(input|output|inout)\s+(\[(\d+):(\d+)\])?\s*(\w+)\s*;", re.MULTILINE)
+_PORT_RE = re.compile(r"^\s*(?:input|output|inout)\s+(?:\[(\d+):(\d+)\])?\s*(\w+)\s*;", re.MULTILINE)
 # One instance card, in OpenROAD's `write_verilog` layout (the post-P&R netlist):
 #   ` <celltype> <inst> (.A(n),\n    .Z(m));`  /  ` <celltype> <inst> ();`
 # `\).*?\);` is non-greedy and `);` only ever terminates the card: a connection
@@ -123,7 +123,7 @@ POWER_PINS = ("VDD", "VSS")  # each power pin ties to a module-level net of the 
 def parse_ports(text: str) -> list[str]:
     """Bit-blasted top-level port net names, in declaration order."""
     ports: list[str] = []
-    for direction, _bus, msb, lsb, name in _PORT_RE.findall(text):
+    for msb, lsb, name in _PORT_RE.findall(text):
         if msb == "":
             ports.append(name)
         else:
