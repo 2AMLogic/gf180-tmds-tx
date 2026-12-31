@@ -193,11 +193,12 @@ def _gds_layer_at(top: db.Cell, bbox: tuple[int, int, int, int]) -> tuple[int, i
     query = db.Box(bbox[0], bbox[1], bbox[2], bbox[3])
     candidates: set[tuple[int, int]] = set()
     for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        for shape in top.shapes(layer_index).each_overlapping(query):
-            shape_bbox = shape.bbox()
-            if (shape_bbox & query) == query:
-                candidates.add((info.layer, info.datatype))
+        if any(
+            (shape.bbox() & query) == query
+            for shape in top.shapes(layer_index).each_overlapping(query)
+        ):
+            info = layout.get_info(layer_index)
+            candidates.add((info.layer, info.datatype))
     # Text/pin-label datatypes (e.g. Metal4's "10") also live on nearby
     # layer numbers but never *contain* the full pin rectangle (they are
     # zero-area label points) -- filtering by full containment above already
