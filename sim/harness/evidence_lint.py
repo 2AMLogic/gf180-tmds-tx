@@ -74,9 +74,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from git_tracked import tracked_files  # noqa: E402
 
 # Layout constants -- the one definition of the sim/ evidence layout (the
 # layout diagram in sim/README.md documents it). sim/harness/report.py and
@@ -454,18 +459,11 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
     ``.github/scripts/lint.sh``) so generated or ignored artefacts are never
     linted. Falls back to a filesystem walk outside a git checkout.
     """
-    completed = _git(
-        root,
-        "ls-files",
-        "-z",
-        "--",
-        "sim",
-        ":!:.loom/**",
-        ":!:.claude/**",
-    )
-    if completed is not None and completed.returncode == 0:
-        paths = [p for p in completed.stdout.split("\0") if p]
-        return paths, "tracked files"
+    try:
+        return tracked_files(root, "sim", ":!:.loom/**", ":!:.claude/**"), "tracked files"
+    except (OSError, subprocess.CalledProcessError):
+        pass
+
     sim_dir = root / "sim"
     paths = [
         str(p.relative_to(root)).replace(os.sep, "/")
@@ -1008,7 +1006,7 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
 
-    root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[2]
+    root = Path(args.root).resolve() if args.root else REPO_ROOT
     paths, source = list_evidence_paths(root)
     experiments = collect_experiments(paths)
     record_count = sum(len(e.records) for e in experiments.values())
