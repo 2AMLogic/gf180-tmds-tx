@@ -43,15 +43,18 @@ def _charge(v: float) -> float:
 
 
 def _sweep(offset_above: float | None = None, offset_c: float = 0.0):
-    """The diagnostic's own bias grid over the junction above, with
-    ``offset_c`` added to the charge at every bias above ``offset_above``."""
+    """(bias, charge, capacitance) rows on the diagnostic's own bias grid
+    over the junction above, with ``offset_c`` added to the charge at every bias above ``offset_above``."""
     count = round((diagnose.V_STOP - diagnose.V_START) / diagnose.V_STEP) + 1
     bias = [diagnose.V_START + i * diagnose.V_STEP for i in range(count)]
-    charge = [
-        _charge(v) + (offset_c if offset_above is not None and v > offset_above else 0.0)
+    return [
+        (
+            v,
+            _charge(v) + (offset_c if offset_above is not None and v > offset_above else 0.0),
+            _cap(v),
+        )
         for v in bias
     ]
-    return bias, charge, [_cap(v) for v in bias]
 
 
 def _step_sweep():
@@ -60,11 +63,11 @@ def _step_sweep():
     return _sweep(offset_above=0.2502, offset_c=1.5e-16)
 
 
-def _rows(bias, charge, cap) -> list[str]:
+def _wrdata(points) -> list[str]:
     """A sweep as ``wrdata`` writes it: the forced bias before each vector."""
     return [
         f"{v:.9e} {v:.9e} {v:.9e} {q:.12e} {v:.9e} {c:.12e}\n"
-        for v, q, c in zip(bias, charge, cap)
+        for v, q, c in points
     ]
 
 
@@ -76,27 +79,28 @@ def _with_field(row: str, column: int, token: str) -> str:
 
 class LargestExcessTests(unittest.TestCase):
     def test_a_charge_that_follows_its_capacitance_is_continuous(self):
-        step = diagnose.largest_excess(*_sweep())
+        step = diagnose.largest_excess(_sweep())
         self.assertFalse(step.is_step)
         self.assertLess(step.ratio, 1e-3)
 
     def test_an_offset_above_one_bias_is_a_step_of_that_size_there(self):
         # The ngspice-47 shape: the capacitance is unchanged and the charge
         # carries a constant offset once the bias passes a boundary.
-        step = diagnose.largest_excess(*_sweep(offset_above=0.2502, offset_c=1.5e-16))
+        step = diagnose.largest_excess(_sweep(offset_above=0.2502, offset_c=1.5e-16))
         self.assertTrue(step.is_step)
         self.assertAlmostEqual(step.bias_v, 0.2505, places=4)
         self.assertAlmostEqual(step.excess_c, 1.5e-16, delta=1e-19)
 
     def test_a_downward_offset_is_a_step_too(self):
-        step = diagnose.largest_excess(*_sweep(offset_above=0.4002, offset_c=-1.5e-16))
+        step = diagnose.largest_excess(_sweep(offset_above=0.4002, offset_c=-1.5e-16))
         self.assertTrue(step.is_step)
         self.assertLess(step.excess_c, 0.0)
 
-    def test_columns_of_different_length_are_refused(self):
-        bias, charge, cap = _sweep()
-        with self.assertRaises(RuntimeError):
-            diagnose.largest_excess(bias, charge[:-1], cap)
+    def test_a_sweep_too_short_to_compare_is_refused(self):
+        for count in (0, 1):
+            with self.subTest(count=count):
+                with self.assertRaisesRegex(RuntimeError, "at least two"):
+                    diagnose.largest_excess(_sweep()[:count])
 
     def test_a_value_that_is_not_finite_is_refused_wherever_it_sits(self):
         # NaN compares false with everything. In the first interval it would
@@ -107,9 +111,11 @@ class LargestExcessTests(unittest.TestCase):
                 for value in (float("nan"), float("inf"), float("-inf")):
                     with self.subTest(column=column, index=index, value=value):
                         sweep = _step_sweep()
-                        sweep[column][index] = value
+                        point = list(sweep[index])
+                        point[column] = value
+                        sweep[index] = tuple(point)
                         with self.assertRaisesRegex(RuntimeError, "not finite"):
-                            diagnose.largest_excess(*sweep)
+                            diagnose.largest_excess(sweep)
 
 
 class ReadSweepTests(unittest.TestCase):
@@ -121,16 +127,15 @@ class ReadSweepTests(unittest.TestCase):
         return Path(handle.name)
 
     def test_a_full_sweep_round_trips(self):
-        bias, charge, cap = _sweep()
-        path = self._write(f" {v:.9e}  {v:.9e}  {v:.9e}  {q:.12e}  {v:.9e}  {c:.12e} \n" for v, q, c in zip(bias, charge, cap))
-        read_bias, read_charge, read_cap = diagnose.read_sweep(path)
-        self.assertEqual(len(read_bias), len(bias))
-        self.assertAlmostEqual(read_charge[-1], charge[-1], delta=1e-24)
-        self.assertAlmostEqual(read_cap[0], cap[0], delta=1e-24)
+        points = _sweep()
+        path = self._write(f" {v:.9e}  {v:.9e}  {v:.9e}  {q:.12e}  {v:.9e}  {c:.12e} \n" for v, q, c in points)
+        read = diagnose.read_sweep(path)
+        self.assertEqual(len(read), len(points))
+        self.assertAlmostEqual(read[-1][1], points[-1][1], delta=1e-24)
+        self.assertAlmostEqual(read[0][2], points[0][2], delta=1e-24)
 
     def test_an_interrupted_sweep_is_refused(self):
-        bias, charge, cap = _sweep()
-        rows = [f"{v:.9e} {v:.9e} {v:.9e} {q:.12e} {v:.9e} {c:.12e}\n" for v, q, c in zip(bias, charge, cap)]
+        rows = _wrdata(_sweep())
         with self.assertRaisesRegex(RuntimeError, "sweep points"):
             diagnose.read_sweep(self._write(rows[: len(rows) // 2]))
 
@@ -140,7 +145,7 @@ class ReadSweepTests(unittest.TestCase):
 
     def test_a_value_that_is_not_finite_is_refused(self):
         # `float` reads "nan" and "inf" without complaint.
-        rows = _rows(*_step_sweep())
+        rows = _wrdata(_step_sweep())
         for number in (1, 251, len(rows)):
             for column in range(6):
                 for token in ("nan", "inf", "-inf"):
@@ -153,14 +158,14 @@ class ReadSweepTests(unittest.TestCase):
     def test_the_junction_voltage_is_the_abscissa(self):
         # Forced bias 0..0.7 V, junction voltage compressed to three quarters
         # of it by a series drop: the charge follows the junction.
-        bias, _, _ = _sweep()
+        bias = [v for v, _, _ in _sweep()]
         rows = [
             f"{v:.9e} {0.75 * v:.12e} {v:.9e} {_charge(0.75 * v):.15e} {v:.9e} {_cap(0.75 * v):.15e}\n"
             for v in bias
         ]
-        read_bias, read_charge, read_cap = diagnose.read_sweep(self._write(rows))
-        self.assertAlmostEqual(read_bias[-1], 0.75 * bias[-1], places=12)
-        self.assertFalse(diagnose.largest_excess(read_bias, read_charge, read_cap).is_step)
+        read = diagnose.read_sweep(self._write(rows))
+        self.assertAlmostEqual(read[-1][0], 0.75 * bias[-1], places=12)
+        self.assertFalse(diagnose.largest_excess(read).is_step)
 
 
 class ComposeDeckTests(unittest.TestCase):
@@ -267,19 +272,19 @@ class CommandLineTests(unittest.TestCase):
         return status, out.getvalue(), err.getvalue()
 
     def test_a_step_is_exit_1_and_a_continuous_charge_exit_0(self):
-        stepping = self._engine(self.root / "stepping" / "ngspice", _rows(*_step_sweep()))
+        stepping = self._engine(self.root / "stepping" / "ngspice", _wrdata(_step_sweep()))
         status, out, err = self._main("--ngspice", str(stepping), *CASE)
         self.assertEqual((status, err), (1, ""))
         self.assertIn("| 0.2505 |", out)
         self.assertIn("| STEP |", out)
 
-        continuous = self._engine(self.root / "continuous" / "ngspice", _rows(*_sweep()))
+        continuous = self._engine(self.root / "continuous" / "ngspice", _wrdata(_sweep()))
         status, out, err = self._main("--ngspice", str(continuous), *CASE)
         self.assertEqual((status, err), (0, ""))
         self.assertIn("| continuous |", out)
 
     def test_every_run_launches_with_the_pdk_startup_file_in_its_cwd(self):
-        engine = self._engine(self.root / "ngspice", _rows(*_sweep()))
+        engine = self._engine(self.root / "ngspice", _wrdata(_sweep()))
         seen = self.work / CASE_DIR / "spiceinit.at-launch"
         for run in ("first", "rerun"):
             with self.subTest(run=run):
@@ -289,7 +294,7 @@ class CommandLineTests(unittest.TestCase):
                 self.assertEqual(seen.read_bytes(), b"set wnflag=1\nset num_threads=1\n")
 
     def test_a_zero_exit_rerun_without_a_fresh_sweep_is_exit_3(self):
-        engine = self._engine(self.root / "ngspice", _rows(*_sweep()))
+        engine = self._engine(self.root / "ngspice", _wrdata(_sweep()))
         args = ("--ngspice", str(engine), *CASE)
         status, _, err = self._main(*args)
         self.assertEqual((status, err), (0, ""))
@@ -305,7 +310,7 @@ class CommandLineTests(unittest.TestCase):
         # The stepping sweep with only its first row's charge unreadable. The
         # step is still in the file, so "continuous" and exit 0 would certify
         # an engine that has the defect.
-        rows = _rows(*_step_sweep())
+        rows = _wrdata(_step_sweep())
         rows[0] = _with_field(rows[0], 3, "nan")
         engine = self._engine(self.root / "ngspice", rows)
         status, out, err = self._main("--ngspice", str(engine), *CASE)
@@ -316,7 +321,7 @@ class CommandLineTests(unittest.TestCase):
     def test_a_relative_engine_path_runs_that_binary(self):
         # Every case runs from its own work directory, where a path left
         # relative to the caller's names nothing.
-        engine = self._engine(self.root / "build" / "ngspice", _rows(*_sweep()))
+        engine = self._engine(self.root / "build" / "ngspice", _wrdata(_sweep()))
         status, out, err = self._main("--ngspice", "build/ngspice", *CASE)
         self.assertEqual((status, err), (0, ""))
         self.assertEqual(self._ran_from(engine), [str(self.work / CASE_DIR)])
@@ -326,8 +331,8 @@ class CommandLineTests(unittest.TestCase):
         # `--ngspice ngspice` names ./ngspice. Handed to exec as it stands, a
         # name with no directory is searched on PATH: the engine that was
         # checked and the engine that was read would be two different files.
-        named = self._engine(self.root / "ngspice", _rows(*_sweep()))
-        on_path = self._engine(self.root / "on-path" / "ngspice", _rows(*_step_sweep()))
+        named = self._engine(self.root / "ngspice", _wrdata(_sweep()))
+        on_path = self._engine(self.root / "on-path" / "ngspice", _wrdata(_step_sweep()))
         search = f"{on_path.parent}{os.pathsep}{os.environ['PATH']}"
         with mock.patch.dict(os.environ, {"PATH": search}):
             status, out, err = self._main("--ngspice", "ngspice", *CASE)
@@ -340,8 +345,8 @@ class CommandLineTests(unittest.TestCase):
         # `link/..` is the parent of the directory `link` points at, not the
         # directory holding `link`. Folding it away textually would read
         # ./ngspice in place of the file the path names.
-        named = self._engine(self.root / "elsewhere" / "ngspice", _rows(*_sweep()))
-        folded = self._engine(self.root / "ngspice", _rows(*_step_sweep()))
+        named = self._engine(self.root / "elsewhere" / "ngspice", _wrdata(_sweep()))
+        folded = self._engine(self.root / "ngspice", _wrdata(_step_sweep()))
         (self.root / "elsewhere" / "dir").mkdir()
         (self.root / "link").symlink_to(self.root / "elsewhere" / "dir")
         status, _, err = self._main("--ngspice", "link/../ngspice", *CASE)
