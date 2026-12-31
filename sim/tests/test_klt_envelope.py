@@ -227,6 +227,14 @@ class TagAndLimitTests(unittest.TestCase):
         with self.assertRaises(klt.EnvelopeError):
             klt.tag_measurements(entries, tb, {"no_such_measure": "1"})
 
+    def test_unknown_check_name_reported_before_a_malformed_check(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        entries = klt.translate_measurements(tb)
+        name = entries[0]["name"]
+        tb = replace(tb, checks={name: 2e-12, "typo": {"max": 2e-12}})
+        with self.assertRaisesRegex(klt.EnvelopeError, "'typo' names no measurement"):
+            klt.tag_measurements(entries, tb)
+
 
 class DutySweepTests(unittest.TestCase):
     def test_each_duty_has_every_supply_at_270_mbps(self):
