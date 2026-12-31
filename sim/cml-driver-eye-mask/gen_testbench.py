@@ -178,12 +178,6 @@ def tran_line(rate_mbps: float) -> str:
     return f"tran {TRAN_TSTEP} {tran_tstop(rate_mbps)} 0 {TRAN_TMAX}"
 
 
-def bit_windows(bit_value: int) -> list[list[int]]:
-    """Which of the PERIOD measured bits (0-indexed within MAIN_BITS) equal
-    ``bit_value``? Global bit index (within ALL_BITS) is MEASURED_BASE + k."""
-    return [k for k, b in enumerate(MAIN_BITS) if b == bit_value]
-
-
 def gen_spice() -> str:
     lines: list[str] = []
     lines.append(
@@ -322,20 +316,20 @@ def gen_spice() -> str:
         f"* windowed -- the first {MEASURED_BASE} bits ({CALIB_LEN}-bit calibration lead-in"
     )
     lines.append(f"* + {PREFIX_LEN}-bit rolling-history prefix) are not measured.")
-    ones = bit_windows(1)
-    zeros = bit_windows(0)
+    indices_by_bit: dict[int, list[int]] = {1: [], 0: []}
+    for index, bit in enumerate(MAIN_BITS, start=MEASURED_BASE):
+        indices_by_bit[bit].append(index)
 
     edge = repr(COMB_EDGE_S)
     for i in range(N_PHASES):
         bin_lo = i / N_PHASES
         bin_hi = (i + 1) / N_PHASES
-        for bitval, occurrences in ((1, ones), (0, zeros)):
-            name = f"comb{bitval}_{i}"
+        for bit, indices in indices_by_bit.items():
+            name = f"comb{bit}_{i}"
             pts: list[str] = ["0 0"]
-            for k in occurrences:
-                gk = MEASURED_BASE + k  # global bit index
-                opening = f"({gk}+{bin_lo!r})*tbit_s"
-                closing = f"({gk}+{bin_hi!r})*tbit_s"
+            for index in indices:
+                opening = f"({index}+{bin_lo!r})*tbit_s"
+                closing = f"({index}+{bin_hi!r})*tbit_s"
                 pts.append(f"'{{{opening}}}' 0")
                 pts.append(f"'{{{opening}+{edge}}}' 1")
                 pts.append(f"'{{{closing}-{edge}}}' 1")
