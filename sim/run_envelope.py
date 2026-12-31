@@ -40,7 +40,7 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope  # noqa: E402
-from harness.batch import CAPACITY_WAIT_S, fleet_receipts  # noqa: E402
+from harness.batch import fleet_receipts, sim_command  # noqa: E402
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
 from harness.testbench import load as load_testbench  # noqa: E402
 
@@ -111,10 +111,10 @@ def _write_one(tb, record_id: str, rate: float | None, *, spec_rows: dict[str, s
     _write_new(body_path, body)
     _write_new(request_path, request_text)
     report = directory / f"{record_id}.json"
+    command = " ".join(sim_command("klt", request_path.relative_to(REPO_ROOT)))
     print(
         "run from the repo root:\n"
-        f"  klt sim {request_path.relative_to(REPO_ROOT)} --backend batch"
-        f" --wait-for-capacity {CAPACITY_WAIT_S} --format json \\\n"
+        f"  {command} \\\n"
         f"      --report-out {report.relative_to(REPO_ROOT)} -o {WORK_DIR.relative_to(REPO_ROOT)}/{record_id}"
     )
 

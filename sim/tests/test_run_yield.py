@@ -292,6 +292,13 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
                 run_yield.cmd_write(record_id, 200)
         self.assertEqual([path.name for path in self.yield_root.iterdir()], [record_id])
         self.assertIn(f"run_yield.py derive {record_id}", out.getvalue())
+        campaign = f"sim/cml-driver-mismatch/yield/{record_id}"
+        self.assertIn(
+            f"\n  klt sim {campaign}/nominal.request.json --backend batch"
+            f" --wait-for-capacity 600 --format json --report-out {campaign}/nominal.json"
+            f" -o sim/.work/yield/{record_id}/nominal\n",
+            out.getvalue(),
+        )
 
     def test_a_record_id_claimed_during_write_is_refused_and_left_alone(self):
         record_id = "20990101-000000-abcdef0"
