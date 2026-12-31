@@ -117,12 +117,12 @@ def _launch_s(k: int, style: str) -> float | None:
     return (k - 1) * TBIT_S + tcq
 
 
-def _pwl(bits: dict[int, int], style: str, vih: float, vil: float) -> str:
-    """One PWL source body for the word carrying `bits` ({bit index: value})."""
+def _pwl(first_bit: int, style: str, vih: float, vil: float) -> str:
+    """One PWL source body for the word carrying every other bit from `first_bit`."""
     points: list[tuple[float, float]] = []
     current = None
-    for k in sorted(bits):
-        level = vih if bits[k] else vil
+    for k in range(first_bit, len(PATTERN), 2):
+        level = vih if PATTERN[k] == "1" else vil
         if current is None:
             points.append((0.0, level))
             current = level
@@ -145,8 +145,6 @@ def run_case(
     write_local_ngspice_init(case_dir)
 
     lv = LEVELS[levels]
-    even = {k: int(c) for k, c in enumerate(PATTERN) if k % 2 == 0}
-    odd = {k: int(c) for k, c in enumerate(PATTERN) if k % 2 == 1}
     n_bits = len(PATTERN)
     tstop = (n_bits + 1) * TBIT_S
     out_data = case_dir / "pad.dat"
@@ -183,10 +181,10 @@ def run_case(
         "vih_c": f"{lv['vih_c']:.6f}",
         "vil_c": f"{lv['vil_c']:.6f}",
         "dut": DUT,
-        "d0p": _pwl(even, style, lv["vih_d"], lv["vil_d"]),
-        "d0n": _pwl(even, style, lv["vil_d"], lv["vih_d"]),
-        "d1p": _pwl(odd, style, lv["vih_d"], lv["vil_d"]),
-        "d1n": _pwl(odd, style, lv["vil_d"], lv["vih_d"]),
+        "d0p": _pwl(0, style, lv["vih_d"], lv["vil_d"]),
+        "d0n": _pwl(0, style, lv["vil_d"], lv["vih_d"]),
+        "d1p": _pwl(1, style, lv["vih_d"], lv["vil_d"]),
+        "d1n": _pwl(1, style, lv["vil_d"], lv["vih_d"]),
         "tstep_s": "10e-12",
         "tmax_s": "20e-12",
         "tstop_s": f"{tstop:.6e}",
