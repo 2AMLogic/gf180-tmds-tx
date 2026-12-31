@@ -1177,7 +1177,7 @@ class CitedEnvelopeTests(unittest.TestCase):
         for slug, record_id, _citation in self._cited():
             tb = load_tb(SIM_DIR / slug)
             directory = SIM_DIR / slug / "envelopes"
-            rate, _ = run_envelope._slice_of(tb, record_id)
+            rate = run_envelope._slice_of(tb, record_id)
             body_path = directory / f"{record_id}.body.spice"
             body, request = klt.render_envelope(
                 tb, body_path, rate=rate, spec_rows=run_envelope.spec_row_tags(tb)
@@ -1198,7 +1198,7 @@ class CitedEnvelopeTests(unittest.TestCase):
             tb = load_tb(SIM_DIR / slug)
             reports = []
             for record_id in run_envelope.cited_record_ids(self.manifest, slug):
-                rate, _ = run_envelope._slice_of(tb, record_id)
+                rate = run_envelope._slice_of(tb, record_id)
                 path = SIM_DIR / slug / "envelopes" / f"{record_id}.json"
                 reports.append((rate, json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
