@@ -126,7 +126,7 @@ class BenchTests(unittest.TestCase):
                 self.assertEqual(check.get("max"), LIMIT_F if name.endswith("_total") else None)
 
     def test_grid_is_the_mandated_45_points(self):
-        self.assertEqual(len(klt.grid_points(load(EXPERIMENT))), 45)
+        self.assertEqual(len(klt.resolve_envelope_grid(load(EXPERIMENT)).points), 45)
 
 
 class EnvelopeTests(unittest.TestCase):

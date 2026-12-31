@@ -101,7 +101,7 @@ def _synthetic_report(tb, rate=None, *, status="pass", value_of=_value):
     """A report shaped like ``klt sim``'s for ``tb``'s grid (or rate slice),
     every measurement passing."""
     corners = []
-    for point in klt.grid_points(tb, rate):
+    for point in klt.resolve_envelope_grid(tb, rate).points:
         params = {"vdd_val": point.vdd, "temp_c": point.temp_c}
         if point.rate_mbps is not None:
             params["rate_val"] = point.rate_mbps
@@ -269,7 +269,9 @@ class DutySweepTests(unittest.TestCase):
         report["corners"] = entries
         self.assertEqual(klt.grid_problems([(None, report)], tb), [])
         entries[-1]["params"]["duty_pct"] = 45
-        with mock.patch.object(klt, "grid_points", wraps=klt.grid_points) as resolve:
+        with mock.patch.object(
+            klt, "resolve_envelope_grid", wraps=klt.resolve_envelope_grid
+        ) as resolve:
             errors = klt.grid_problems([(None, report)], tb)
         resolve.assert_called_once()
         self.assertTrue(any("duty_pct=45:" in e and "2 report entries" in e for e in errors))
@@ -431,7 +433,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(request["options"], {"timeout_s": klt.TIMEOUT_S, "keep_artifacts": False, "ngspice_init": list(klt.NGSPICE_INIT)})
         self.assertEqual(request["batch"], {"capacity_wait_s": 600, "job_ceiling_check": "split"})
         self.assertEqual(request["netlist_source"], "schematic")
-        self.assertEqual(len(klt.grid_points(tb)), 90)
+        self.assertEqual(len(klt.resolve_envelope_grid(tb).points), 90)
         with self.assertRaisesRegex(klt.EnvelopeError, "single-request bench"):
             _render(tb, 742.5)
 
@@ -451,9 +453,9 @@ class RequestTests(unittest.TestCase):
         for request in (fast, slow):
             self.assertEqual(request["corners"]["params"]["vdd_val"], [2.97, 3.3, 3.63])
         self.assertEqual(len(set(fast["corners"]["params"]["rate_val"])), 1)
-        self.assertEqual(len(klt.grid_points(tb, 742.5)), 45)
+        self.assertEqual(len(klt.resolve_envelope_grid(tb, 742.5).points), 45)
         with self.assertRaises(klt.EnvelopeError):
-            klt.grid_points(tb, 600.0)
+            klt.resolve_envelope_grid(tb, 600.0)
         # the window still covers every driven bit (150 UI) and stops
         # before the non-convergence event (300 UI)
         tstop_ui = float(fast["analysis"]["args"].split()[1]) * 742.5e6
@@ -721,8 +723,8 @@ class SharedGridTests(unittest.TestCase):
                     with self.subTest(slug=slug, variation=label, rate=rate):
                         grid = resolve_grid(bench, rates_mbps=None if rate is None else [rate])
                         self.assertEqual(
-                            klt.grid_points(bench, rate),
-                            list(grid.points),
+                            klt.resolve_envelope_grid(bench, rate).points,
+                            grid.points,
                         )
                         block = klt.build_request(
                             bench, grid, "b.spice", analysis=klt.analysis_for(bench, rate)
@@ -758,7 +760,7 @@ class SharedGridTests(unittest.TestCase):
     def test_rate_must_be_a_declared_rate(self):
         for tb in (_TB_BY_NAME["cml-driver-eye"], _ALL_TB_BY_NAME["esd-clamp-cv"]):
             with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
-                klt.grid_points(tb, 600.0)
+                klt.resolve_envelope_grid(tb, 600.0)
         # a per-rate bench's request slice is validated the same way
         with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
             _render(_TB_BY_NAME["cml-driver-eye-mask"], 600.0)
@@ -906,7 +908,7 @@ class GridProblemTests(unittest.TestCase):
         # defect cannot pass one and fail the other.
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(tb)
-        expected = [p.corner_id for p in klt.grid_points(tb, None)]
+        expected = [p.corner_id for p in klt.resolve_envelope_grid(tb, None).points]
         with mock.patch.object(klt, "grid_coverage", wraps=klt.grid_coverage) as coverage:
             problems, ordered = klt._report_grid(report, tb, expected)
         self.assertEqual(problems, [])
