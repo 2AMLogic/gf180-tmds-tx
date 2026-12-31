@@ -118,15 +118,14 @@ issue #9, as amended by issue #127).
 
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
 from typing import Any
 
 if __package__:
-    from ._klt_gen import generate_block, run_generator_cli, run_klt_json
+    from ._klt_gen import generate_block, run_compose, run_generator_cli
 else:  # Direct script invocation
-    from _klt_gen import generate_block, run_generator_cli, run_klt_json
+    from _klt_gen import generate_block, run_compose, run_generator_cli
 
 DEFAULT_PDK = "gf180mcuD"  # DR-0010 -- see module docstring
 
@@ -541,8 +540,7 @@ def _compose_request(
 
 def _compose(klt: str, work: Path, request: dict[str, Any], name: str) -> dict[str, Any]:
     path = work / f"{name}_request.json"
-    path.write_text(json.dumps(request, indent=2))
-    result = run_klt_json([klt, "gen-compose", str(path)], ok_codes=(0, 3))
+    result = run_compose(klt, path, request)
     if result.get("unrouted_nets"):
         notes = result.get("drc_hints", {}).get("notes", [])
         raise RuntimeError(f"{name}: unrouted nets {result['unrouted_nets']}: {notes}")
