@@ -38,8 +38,10 @@ change the exit status: it is a result, and the record states it.
 from __future__ import annotations
 
 import argparse
+import functools
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -183,6 +185,15 @@ def slack(log: str, name: str) -> float:
     return found
 
 
+#: Slack of ``(corner, session key, section)``, as one render reads it.
+SlackLookup = Callable[[str, str, str], float]
+
+
+def slack_lookup(results: dict) -> SlackLookup:
+    """Parse each section of `results` once, when first asked for."""
+    return functools.cache(lambda corner, key, name: slack(results[corner, key], name))
+
+
 def sessions() -> list[tuple[str, str, float, float]]:
     """``(key, kind, clk_half MHz, duty)`` run at every corner."""
     out = [(key, "half", CLK_HALF_480P_MHZ, d) for d, key in DUTY_KEYS_480P.items()]
@@ -199,7 +210,7 @@ def negative_control_holds(results: dict) -> bool:
     return all(slack(log, s) < 0 for s in ("FULL_SETUP", "XFER_SETUP"))
 
 
-def _table(results: dict, key: str, columns: list[tuple[str, str]]) -> str:
+def _table(read: SlackLookup, key: str, columns: list[tuple[str, str]]) -> str:
     rows = [
         "| Corner | " + " | ".join(title for title, _ in columns) + " |",
         "|---" * (len(columns) + 1) + "|",
@@ -207,13 +218,13 @@ def _table(results: dict, key: str, columns: list[tuple[str, str]]) -> str:
     for c in CORNERS:
         cells = []
         for _title, name in columns:
-            value = slack(results[c, key], name)
+            value = read(c, key, name)
             cells.append(f"{value:+.4f}" + (" **VIOLATED**" if value < 0 else ""))
         rows.append(f"| `{c}` | " + " | ".join(cells) + " |")
     return "\n".join(rows)
 
 
-def floor_comparison(results: dict, mux_ns: float) -> str:
+def floor_comparison(read: SlackLookup, mux_ns: float) -> str:
     """Netlist requirement (span less slack) against the library floor."""
     corner = enc.TIMING_CORNER
     period = encsta.period_ns(CLK_HALF_480P_MHZ)
@@ -231,7 +242,7 @@ def floor_comparison(results: dict, mux_ns: float) -> str:
     items.append(("divider Q->D (`clk_bit` period)", "480p_div", "DIV_SETUP", round(period / 2, 4),
                   floor.SEQUENTIAL_OVERHEAD_NS_EXACT))
     for label, key, name, span, needed in items:
-        margin = slack(results[corner, key], name)
+        margin = read(corner, key, name)
         floor_margin = span - needed
         verdict = "**WORSE**" if margin < floor_margin else "better"
         rows.append(
@@ -245,6 +256,7 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
     corner = enc.TIMING_CORNER
     nominal = DUTY_KEYS_480P[0.5]
     main_log = results[corner, nominal]
+    read = slack_lookup(results)
     check = encsta.section(main_log, "CHECK_SETUP").strip()
     div_check = encsta.section(results[corner, "480p_div"], "CHECK_SETUP").strip()
 
@@ -267,19 +279,19 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
         f"### {round(d * 100)} % duty"
         + (" (the divider, the RTL as it is)" if d == 0.5 else " (only if an external 135 MHz clock replaces the divider)")
         + "\n\n"
-        + _table(results, key, [
+        + _table(read, key, [
             *register_columns,
             # Breakdowns of R2R, shown here but not selected for the headline.
             ("Full-period setup", "FULL_SETUP"), ("Full-period hold", "FULL_HOLD"),
             ("Half-period setup", "XFER_SETUP"), ("Half-period hold", "XFER_HOLD"),
         ])
         + "\n\nPixel-domain transfer and `ser` settling:\n\n"
-        + _table(results, key, transfer_columns)
+        + _table(read, key, transfer_columns)
         for d, key in DUTY_KEYS_480P.items()
     )
 
     def worst_of(keys: list[str], columns: list[tuple[str, str]]) -> tuple[float, str]:
-        return min((slack(results[c, k], n), c) for c in CORNERS for k in keys for _title, n in columns)
+        return min((read(c, k, n), c) for c in CORNERS for k in keys for _title, n in columns)
 
     half_worst, half_corner = worst_of(
         list(DUTY_KEYS_480P.values()),
@@ -293,7 +305,7 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
 
     control_met = [
         c for c in CORNERS
-        if slack(results[c, "720p60_duty50"], "R2R_SETUP") >= 0
+        if read(c, "720p60_duty50", "R2R_SETUP") >= 0
     ]
     half_t = encsta.period_ns(CLK_HALF_480P_MHZ)
     hashes_md = "\n".join(f"  - `{k}`: `{v}`" for k, v in hashes.items())
@@ -330,7 +342,7 @@ describe an external clock: the present divider cannot produce them.
 clock pin with no clock tree, so this path carries that whole load. Timed in a session with
 only `clk_bit` declared: with `clk_half` generated on Q, OpenSTA does not time Q -> D.
 
-{_table(results, "480p_div", divider_columns)}
+{_table(read, "480p_div", divider_columns)}
 
 The `ss_125C_3v00` result comes from the load: `{inst['div']}` is a drive-1 flop whose Q
 feeds every `clk_half` clock pin directly (the log's fanout and slew columns show it), so its
@@ -342,7 +354,7 @@ Electrical limits (max slew / capacitance / fanout): divider sessions, {limits("
 
 ## Comparison with the floor (`flow/serializer_rate_feasibility.py`, `{corner}`)
 
-{floor_comparison(results, mux_ns)}
+{floor_comparison(read, mux_ns)}
 
 **The floor is not like-for-like and is not retired by this.** Its
 {floor.SEQUENTIAL_OVERHEAD_NS_EXACT:.4f} ns sequential term is **post-route** (a routed
@@ -382,7 +394,7 @@ clock slew. A netlist row that is "better" can become worse after layout; a row 
   integration requirement, not something this block guarantees.
 - **Recovery / removal** at the `clk_half` flops, 50 % duty (the divider):
 
-{_table(results, nominal, [("Worst recovery", "RECOVERY"), ("Worst removal", "REMOVAL")])}
+{_table(read, nominal, [("Worst recovery", "RECOVERY"), ("Worst removal", "REMOVAL")])}
 
   OpenSTA does not know that `rst` holds `clk_half` stopped. It checks removal against a
   `clk_half` edge at the very `clk_bit` edge that launches the release, and reports what is
@@ -418,10 +430,10 @@ Same netlist and script. DR-0014 predicts a violation from its `{corner}` floor,
 run violates there on the full-period and half-period paths.
 {f"**At {', '.join(f'`{c}`' for c in control_met)} the register-to-register paths MEET timing pre-layout**; those corners still violate on other paths below. This is no evidence that 720p60 closes: there is no wire or clock tree, and DR-0014 is a slow-corner argument." if control_met else "Register-to-register paths violate at every corner."}
 
-{_table(results, "720p60_duty50", [("R2R setup", "R2R_SETUP"), ("Full-period setup", "FULL_SETUP"),
+{_table(read, "720p60_duty50", [("R2R setup", "R2R_SETUP"), ("Full-period setup", "FULL_SETUP"),
                                    ("Half-period setup", "XFER_SETUP"), ("`tmds`->`sh` setup", "TMDS_SETUP")])}
 
-{_table(results, "720p60_div", [("Divider Q->D setup (742.5 MHz)", "DIV_SETUP")])}
+{_table(read, "720p60_div", [("Divider Q->D setup (742.5 MHz)", "DIV_SETUP")])}
 
 ## What would not carry over to DR-0017 (`Proposed`, not ratified)
 
