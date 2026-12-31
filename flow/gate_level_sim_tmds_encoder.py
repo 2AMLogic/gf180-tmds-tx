@@ -125,10 +125,6 @@ def guard_for(cell_type: str) -> str:
     return f"{_GUARD_PREFIX}{cell_type[len(synth.CELL_PREFIX):].upper()}_V"
 
 
-def guarded_blocks(lib_text: str) -> dict[str, str]:
-    return {m.group(1): m.group(0) for m in _GUARD_BLOCK_RE.finditer(lib_text)}
-
-
 def transitive_closure(used_types: set[str], blocks: dict[str, str]) -> list[str]:
     """Every guard needed to compile `used_types`, plus every vendor-file
     module type those blocks themselves instantiate (each `_1` wrapper cell
@@ -181,8 +177,7 @@ def build_filtered_library(pdk: Pdk, netlist_text: str) -> Path:
     if not lib_path.is_file():
         raise GateLevelSimError(f"expected gf180mcu vendor Verilog library not found: {lib_path}")
 
-    lib_text = lib_path.read_text()
-    blocks = guarded_blocks(lib_text)
+    blocks = {m.group(1): m.group(0) for m in _GUARD_BLOCK_RE.finditer(lib_path.read_text())}
     if not blocks:
         raise GateLevelSimError(f"found no guarded cell blocks in {lib_path}")
 
