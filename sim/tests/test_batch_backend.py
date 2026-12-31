@@ -783,7 +783,9 @@ class SharedCompositionTests(unittest.TestCase):
         real = runner_mod._param_lines
 
         with mock.patch.object(
-            runner_mod, "_param_lines", lambda t, p: real(t, p) + [".param extra=1"]
+            runner_mod,
+            "_param_lines",
+            lambda t, **kw: real(t, **kw) + [".param extra=1"],
         ):
             # Only compose_deck reads the patched helper. The batch module
             # imported its own reference to the original.

@@ -214,23 +214,31 @@ def _rate_note(point: PvtPoint) -> str:
     return "n/a" if point.rate_mbps is None else f"{point.rate_mbps:g} Mbps/lane"
 
 
-def _param_lines(tb: Testbench, point: PvtPoint) -> list[str]:
-    """The ``.param`` block for one point: the PVT values, the optional rate
-    parameter, then the testbench's own declared params.
+def _param_lines(
+    tb: Testbench, *, vdd: float, temp_c: float | None, rate_mbps: float | None
+) -> list[str]:
+    """The ``.param`` block: the supply and temperature values, the optional
+    rate parameter, then the testbench's own declared params.
+
+    ``temp_c=None`` declares no temperature parameter at all, including one
+    the testbench's own params would declare.
     """
     lines = [
         f".param vdd_nom={tb.nominal_supply_v!r}",
-        f".param {SUPPLY_PARAM}={point.vdd!r}",
-        f".param {TEMP_PARAM}={point.temp_c!r}",
+        f".param {SUPPLY_PARAM}={vdd!r}",
     ]
-    if point.rate_mbps is not None:
+    if temp_c is not None:
+        lines.append(f".param {TEMP_PARAM}={temp_c!r}")
+    if rate_mbps is not None:
         # rate_nom is the nearest of the testbench's declared rates_mbps to
         # this point's own rate -- for the un-adapted single-rate case
         # (rates_mbps has one entry) it is simply that entry; a testbench
         # sweeping both spec rows (as sim/smoke-cml-pair does) gets a
         # ratio-style reference matching whichever row this point belongs to.
-        lines.append(f".param {RATE_PARAM}={point.rate_mbps!r}")
+        lines.append(f".param {RATE_PARAM}={rate_mbps!r}")
     for key, value in tb.params.items():
+        if temp_c is None and key == TEMP_PARAM:
+            continue
         lines.append(f".param {key}={value}")
     return lines
 
@@ -556,7 +564,9 @@ def compose_deck(
         "",
         "* ---- PVT parameters -------------------------------------------------",
     ]
-    lines += _param_lines(tb, point)
+    lines += _param_lines(
+        tb, vdd=point.vdd, temp_c=point.temp_c, rate_mbps=point.rate_mbps
+    )
 
     lines += [
         "",

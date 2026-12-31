@@ -1270,6 +1270,17 @@ class SweptRequestTests(unittest.TestCase):
                     )
                     self.assertIn(f"= {len(_units(request))} units", body)
 
+    def test_a_manifest_temperature_param_is_left_out_of_the_body(self):
+        """Temperature is the request's axis, so a ``temp_c`` the manifest
+        declares is omitted. A parameter with the same prefix still renders."""
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        tb.params = {**tb.params, "temp_c": 85, "temp_c_extra": 1}
+        files, _ = _generate_for(self.EYE, tb)
+        [body] = [text for path, text in files.items() if path.suffix == ".spice"]
+        lines = body.splitlines()
+        self.assertFalse([line for line in lines if line.startswith(".param temp_c=")])
+        self.assertIn(".param temp_c_extra=1", lines)
+
     def test_per_rate_windows_split_a_bench_into_one_request_per_rate(self):
         """A bench whose rates select different transient windows gets one
         request per rate: each sends its own window, sweeps the three rails

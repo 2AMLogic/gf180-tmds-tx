@@ -707,7 +707,9 @@ def compose_swept_body(
         "* swept in the request JSON (corners.process / temperature_c / params) over this one",
         "* body; the .param lines below are the defaults each corner overrides with alterparam.",
     ]
-    lines += _param_lines(tb, nominal)
+    lines += _param_lines(
+        tb, vdd=nominal.vdd, temp_c=nominal.temp_c, rate_mbps=nominal.rate_mbps
+    )
     lines += _pdk_include_lines(pdk)
     lines += _options_and_include_lines(options, dut.lines, tb.netlist)
     return "\n".join(lines) + "\n"

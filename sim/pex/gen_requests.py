@@ -110,12 +110,7 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness.batch import BatchError, _parse_analysis, build_mc_request  # noqa: E402
-from harness.corners import (  # noqa: E402
-    CORNERS,
-    PvtPoint,
-    ResolvedGrid,
-    resolve_grid,
-)
+from harness.corners import ResolvedGrid, resolve_grid  # noqa: E402
 from harness.klt_envelope import (  # noqa: E402
     EnvelopeError,
     swept_params,
@@ -295,12 +290,6 @@ def _compose_body(
     wrapper itself and every body carries the same lines (issue #739).
     """
     rates = grid.rates_mbps
-    nominal = PvtPoint(
-        corner=CORNERS["tt"],
-        temp_c=27.0,
-        vdd=grid.nominal_supply_v,
-        rate_mbps=rates[0],
-    )
     rate_span = (
         f" at {rates[0]:g} Mbps/lane" if len(rates) == 1 else f" x {len(rates)} rates"
     )
@@ -310,17 +299,15 @@ def _compose_body(
         f"* swept grid   : {grid.pvt_dimensions}"
         f"{rate_span} = {len(grid.points)} units, in the request JSON"
         " (corners.process / temperature_c / params) over this one body",
-        f"* defaults     : vdd_val={nominal.vdd:g} V  rate_val={rates[0]:g} Mbps/lane"
+        f"* defaults     : vdd_val={grid.nominal_supply_v:g} V  rate_val={rates[0]:g} Mbps/lane"
         " (nominal supply, first swept rate); each unit overrides both with"
         " alterparam + reset, which re-expands the bench's PWL stimuli",
         f"* DUT          : {dut_rel} (schematic leg; klt pex swaps this one"
         " include for the extracted netlist on the extracted leg)",
     ]
-    lines += [
-        line
-        for line in _param_lines(tb, nominal)
-        if not line.startswith(".param temp_c=")
-    ]
+    lines += _param_lines(
+        tb, vdd=grid.nominal_supply_v, temp_c=None, rate_mbps=rates[0]
+    )
     lines += option_lines
     lines += [
         "* reltol: ngspice's default 1e-3, not this bench's 1e-6. With 1e-6 every",
