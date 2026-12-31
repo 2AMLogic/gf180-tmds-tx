@@ -124,7 +124,8 @@ def coverage_problems(report: dict, expected: set[Point]) -> list[str]:
     measurement that is not a finite number."""
     names = [m["name"] for m in report.get("measurements") or []]
     corners = report.get("corners") or []
-    counts = Counter(point_of(c) for c in corners)
+    points = [point_of(c) for c in corners]
+    counts = Counter(points)
     problems = [
         f"point {point}: {n} report entries, expected exactly 1"
         for point, n in sorted(counts.items())
@@ -132,8 +133,7 @@ def coverage_problems(report: dict, expected: set[Point]) -> list[str]:
     ]
     problems += [f"missing point {point}" for point in sorted(expected - counts.keys())]
     problems += [f"unexpected point {point}" for point in sorted(counts.keys() - expected)]
-    for corner in corners:
-        point = point_of(corner)
+    for point, corner in zip(points, corners):
         if corner["status"] not in MEASURED_STATUSES:
             problems.append(f"corner {point}: status {corner['status']!r}, not measured")
         values = values_of(corner)
