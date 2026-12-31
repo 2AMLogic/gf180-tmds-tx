@@ -44,6 +44,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
+import pnr_tmds_encoder as pnr  # noqa: E402
+import sdf_tmds_encoder as sdf  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB, TARGET_PERIOD_NS)
 import sta_tmds_encoder as sta  # noqa: E402  (reuses CORNERS)
 
@@ -64,7 +66,7 @@ CLOCK_PERIOD_NS = synth.TARGET_PERIOD_NS  # 720p60, 74.25 MHz -> 13.4680 ns
 def build_request() -> dict:
     return {
         "schema": "klt.sta.request/1",
-        "def": str(FLOW_DIR / "pnr" / "tmds_encoder.def"),
+        "def": str(pnr.FINAL_DEF),
         "hdl_toplevel": "tmds_encoder",
         "pdk": {"cell_library": CELL_LIBRARY, "corners": CORNERS},
         "constraints": {
@@ -73,7 +75,7 @@ def build_request() -> dict:
             "input_delay_ns": 0,
             "output_delay_ns": 0,
         },
-        "spef": str(FLOW_DIR / "sta" / "tmds_encoder.spef"),
+        "spef": str(sdf.SPEF_PATH),
         "geometry_source": "routed",
     }
 

@@ -20,6 +20,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENVELOPE_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "klt_sta.json"
@@ -28,6 +29,8 @@ SPEC_PATH = REPO_ROOT / "spec" / "tmds-tx.md"
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 import klt_sta_tmds_encoder as sta  # noqa: E402
+import pnr_tmds_encoder as pnr  # noqa: E402
+import sdf_tmds_encoder as sdf  # noqa: E402
 
 # The pixel-clock period flow/tmds_encoder/klt_sta.json was graded under,
 # emitted by the build recorded in its provenance.klt_version
@@ -70,6 +73,20 @@ class KltStaRequestGuard(unittest.TestCase):
     def setUpClass(cls):
         cls.request = sta.build_request()
         cls.envelope = json.loads(ENVELOPE_PATH.read_text())
+
+    def test_routed_inputs_match_envelope(self):
+        for field in ("def", "spef"):
+            with self.subTest(field=field):
+                relative_path = Path(self.request[field]).relative_to(REPO_ROOT).as_posix()
+                self.assertEqual(relative_path, self.envelope[f"{field}_path"])
+
+    def test_routed_inputs_follow_producer_paths(self):
+        routed_def = REPO_ROOT / "moved" / "encoder.def"
+        spef = REPO_ROOT / "moved" / "extracted.spef"
+        with patch.object(pnr, "FINAL_DEF", routed_def), patch.object(sdf, "SPEF_PATH", spef):
+            request = sta.build_request()
+        self.assertEqual(request["def"], str(routed_def))
+        self.assertEqual(request["spef"], str(spef))
 
     def test_corners_match_envelope_same_order(self):
         envelope_corners = [c["corner"] for c in self.envelope["corners"]]
