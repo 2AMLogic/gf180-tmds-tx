@@ -34,6 +34,7 @@ from __future__ import annotations
 import datetime as _dt
 import getpass
 import operator
+import os
 import platform
 import re
 import socket
@@ -120,17 +121,21 @@ def working_tree_dirty(repo_root: Path, ignore: re.Pattern[str] = _EVIDENCE_PATH
     evidence directories) count. Callers whose runs write elsewhere (the
     ``flow/`` drivers) pass their own output-path pattern.
     """
-    result = _git(repo_root, "status", "--porcelain")
+    # ``-z``: NUL-delimited, unquoted paths. The display format quotes some
+    # names and writes renames as "old -> new", which a name can also contain.
+    result = _git(repo_root, "status", "--porcelain=v1", "-z", text=False)
     if result is None or result.returncode != 0:
         return False
-    # Do not ``.strip()`` the whole output: it eats the leading space of a
-    # first-line " M" / " D" code and shifts ``line[3:]`` (issue #100).
-    for line in result.stdout.splitlines():
-        path = line[3:].strip().strip('"')
-        # Renames read "old -> new"; the destination is what matters here.
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        if path and not ignore.match(path):
+    # Each entry is "XY path"; do not strip it, X is often a space.
+    fields = iter(result.stdout.split(b"\0"))
+    for entry in fields:
+        if not entry:
+            continue
+        # A rename or copy names its destination here and its source in the
+        # next field; the destination is what matters, so consume the source.
+        if b"R" in entry[:2] or b"C" in entry[:2]:
+            next(fields, None)
+        if not ignore.match(os.fsdecode(entry[3:])):
             return True
     return False
 
