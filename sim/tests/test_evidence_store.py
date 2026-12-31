@@ -226,11 +226,12 @@ class SharedPathContractTests(StoreCase):
             stored = self.store()
             self.assertEqual(stored["manifest"], expected_manifest)
             self.assertFalse(pending.exists())
-            logs, problems = evidence_lint._manifest_log_names(
+            parsed = evidence_lint._read_manifest(
                 self.root, "bench", RECORD_ID, stored["manifest"]
             )
-            self.assertEqual(problems, [])
-            self.assertEqual(logs, ["ss_-40c_2.97v.log", "tt_27c_3.30v.log"])
+            self.assertEqual(parsed.cited, expected_manifest)
+            self.assertEqual(parsed.problems, [])
+            self.assertEqual(parsed.logs, ["ss_-40c_2.97v.log", "tt_27c_3.30v.log"])
 
 
 class PreflightTests(StoreCase):
@@ -407,9 +408,10 @@ class ManifestBackedLintTests(StoreCase):
         self.assertTrue(any("must not be committed" in p for p in problems), problems)
 
     def test_wrong_manifest_name_or_missing_manifest_is_rejected(self):
-        problems = [str(p) for p in self.lint(self.record_citing("manifests/artifacts/nope.manifest.json"))]
-        self.assertTrue(any("must cite" in p for p in problems), problems)
-        self.assertTrue(any("unreadable" in p for p in problems), problems)
+        cited = "manifests/artifacts/nope.manifest.json"
+        wrong_path, read_error = self.lint(self.record_citing(cited))
+        self.assertIn("must cite", str(wrong_path))
+        self.assertIn("unreadable stored-evidence manifest", str(read_error))
 
     def test_legacy_record_without_logs_still_fails(self):
         problems = [str(p) for p in self.lint(None)]

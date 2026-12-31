@@ -278,7 +278,11 @@ class Testbench:
         """The DUT netlist as a repo-relative path (absolute if outside the repo)."""
         if self.dut is None:
             return ""
-        return _repo_relative(self.dut)
+        resolved = self.dut.resolve()
+        try:
+            return str(resolved.relative_to(REPO_ROOT))
+        except ValueError:
+            return str(resolved)
 
     @property
     def dut_provenance_class(self) -> str:
@@ -346,13 +350,6 @@ def _require(manifest: dict, key: str, path: Path):
     if key not in manifest:
         raise ValueError(f"{path}: missing required key {key!r}")
     return manifest[key]
-
-
-def _repo_relative(path: Path) -> str:
-    try:
-        return str(path.resolve().relative_to(REPO_ROOT))
-    except ValueError:
-        return str(path.resolve())
 
 
 def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:

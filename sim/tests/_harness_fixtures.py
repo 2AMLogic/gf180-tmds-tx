@@ -261,9 +261,15 @@ def frozen_clock(when: _dt.datetime = FROZEN_UTC):
 
 
 class RecordIdAllocationMixin:
-    """Helpers for allocation tests whose setup records the short commit SHA."""
+    """Setup and helpers for allocation tests: a one-commit temporary repo
+    whose short commit SHA the expected record IDs carry."""
 
-    short: str
+    def setUp(self):
+        self.root, self.git = init_git_repo(self)
+        (self.root / "README.md").write_text("seed\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "seed")
+        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
 
     def id_at(self, seconds: int = 0) -> str:
         """The expected record ID at an offset from the frozen clock."""

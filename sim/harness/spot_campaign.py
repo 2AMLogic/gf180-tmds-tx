@@ -1022,28 +1022,7 @@ def record_on_worker(
         price_per_hour=price_per_hour,
     )
 
-    record["campaign"] = {
-        "kind": "repo-script",
-        "job": envelope["job"],
-        "group": envelope["group"],
-        "shard": envelope["shard"],
-        "image_profile": envelope["image_profile"],
-        "image_id": envelope["image_id"],
-        "image_pin_digest": envelope["image_pin_digest"],
-        "instance_type": envelope["instance_type"],
-        "capacity": envelope["capacity"],
-        "script": envelope["script"],
-        "args": envelope["args"],
-        "args_verified": envelope["args_verified"],
-        "commit": source_commit,
-        "source_sha256": envelope["source_sha256"],
-        "exit_code": envelope["exit_code"],
-        "wall_seconds": envelope["wall_seconds"],
-        "grid_wall_seconds": payload["wall_seconds"],
-        "workers": payload.get("jobs"),
-        "retry_count": envelope["retry_count"],
-        "envelope": envelope_rel,
-    }
+    record["campaign"] = {"envelope": envelope, "envelope_rel": envelope_rel}
     record["written_by"] = f"{ENTRY_POINT} record"
 
     evidence_store.preflight(REPO_ROOT)

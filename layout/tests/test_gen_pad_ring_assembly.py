@@ -190,16 +190,18 @@ class ClampRowsTest(unittest.TestCase):
         pad_ring_cells.py, not copied, so they cannot drift apart."""
         self.assertIs(gen.clamp_rows, study.clamp_rows)
         self.assertIs(gen.clamp_rows, cells.clamp_rows)
-        for name in ("_draw_ring_strap", "_draw_substrate_tap", "_draw_production_pad"):
-            self.assertIs(getattr(gen, name), getattr(cells, name), name)
-            self.assertIs(getattr(study, name), getattr(cells, name), name)
-        for name in ("_struct_width_um", "require_fits_pad_pitch"):
+        shared_names = (
+            # Drawing helpers.
+            "_draw_ring_strap", "_draw_substrate_tap", "_draw_production_pad",
+            # Slot-fit arithmetic.
+            "_struct_width_um", "require_fits_pad_pitch",
+            # DR-0011 slot constants.
+            "PAD_PITCH_UM", "RING_DEPTH_UM", "PAD_STRUCT_OY_UM",
+        )
+        for name in shared_names:
             self.assertIs(getattr(gen, name), getattr(cells, name), name)
             self.assertIs(getattr(study, name), getattr(cells, name), name)
         self.assertEqual(gen.MAX_FINGERS_PER_ROW, study.MAX_FINGERS_PER_ROW)
-        for name in ("PAD_PITCH_UM", "RING_DEPTH_UM", "PAD_STRUCT_OY_UM"):
-            self.assertIs(getattr(gen, name), getattr(cells, name), name)
-            self.assertIs(getattr(study, name), getattr(cells, name), name)
 
 
 class SharedClampArrayTest(unittest.TestCase):

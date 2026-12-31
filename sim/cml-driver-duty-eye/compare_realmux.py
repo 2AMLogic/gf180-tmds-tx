@@ -118,11 +118,10 @@ def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def coverage_problems(report: dict, request: dict) -> list[str]:
-    """Where the report departs from the request's grid: a point reported
-    more or less than once, a corner klt sim did not measure, or a
+def coverage_problems(report: dict, expected: set[Point]) -> list[str]:
+    """Where the report departs from the request's ``expected`` grid: a point
+    reported more or less than once, a corner klt sim did not measure, or a
     measurement that is not a finite number."""
-    expected = expected_points(request)
     names = [m["name"] for m in report.get("measurements") or []]
     corners = report.get("corners") or []
     counts = Counter(point_of(c) for c in corners)
@@ -248,7 +247,7 @@ def _point(point: Point) -> str:
     return f"{_pvt(point[:3])}, {point[3]:g} Mbps, duty {point[4]:g} %"
 
 
-def header(record_id: str, report: dict, request: dict) -> str:
+def header(record_id: str, report: dict, n_points: int) -> str:
     """The report's identity and verdict counts, safe to print for an error
     envelope that carries no corners."""
     environment = report.get("environment") or {}
@@ -258,7 +257,7 @@ def header(record_id: str, report: dict, request: dict) -> str:
         f"duty-eye {record_id}: status {report.get('status')}, {len(corners)} corners"
         f" ({report.get('passed')} passed, {report.get('failed')} failed,"
         f" {report.get('errored')} errored), backend {backend};"
-        f" request declares {len(expected_points(request))} points"
+        f" request declares {n_points} points"
     )
 
 
@@ -324,8 +323,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(header(args.record_id, report, request))
-    problems = coverage_problems(report, request)
+    expected = expected_points(request)
+    print(header(args.record_id, report, len(expected)))
+    problems = coverage_problems(report, expected)
     if not problems:
         control = [c for c in report["corners"] if duty_of(c) == CONTROL_DUTY_PCT]
         reference = [c for c in realmux["corners"] if rate_of(c) == RATE_MBPS]

@@ -403,16 +403,20 @@ def _prepare_dut(tb: Testbench) -> PreparedDut:
 
 
 def _options_and_include_lines(
-    tb: Testbench, options: PreparedOptions, dut: PreparedDut, *, section_banners: bool = False
+    options: PreparedOptions,
+    dut_lines: tuple[str, ...],
+    bench_path: Path | str,
+    *,
+    section_banners: bool = False,
 ) -> list[str]:
     """Emit the solver override last so it takes precedence over either include."""
     lines = list(options.lines)
-    if section_banners and dut.lines:
+    if section_banners and dut_lines:
         lines += ["", "* ---- device under test ----------------------------------------------"]
-    lines.extend(dut.lines)
+    lines.extend(dut_lines)
     if section_banners:
         lines += ["", "* ---- testbench ------------------------------------------------------"]
-    lines.append(f'.include "{tb.netlist}"')
+    lines.append(f'.include "{bench_path}"')
     lines.extend(options.after_includes)
     return lines
 
@@ -576,7 +580,9 @@ def compose_deck(
         "",
         f".temp {point.temp_c!r}",
     ]
-    lines += _options_and_include_lines(tb, options, dut, section_banners=True)
+    lines += _options_and_include_lines(
+        options, dut.lines, tb.netlist, section_banners=True
+    )
     lines += [
         "",
         "* ---- measurement ----------------------------------------------------",

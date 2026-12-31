@@ -711,7 +711,7 @@ def compose_swept_body(
         tb, vdd=nominal.vdd, temp_c=nominal.temp_c, rate_mbps=nominal.rate_mbps
     )
     lines += _pdk_include_lines(pdk)
-    lines += _options_and_include_lines(tb, options, dut)
+    lines += _options_and_include_lines(options, dut.lines, tb.netlist)
     return "\n".join(lines) + "\n"
 
 

@@ -169,7 +169,7 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 import synth_assign_check  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
+import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
 
 TOP = "tmds_encoder"
 NETLIST_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / "tmds_encoder.synth.v"
@@ -183,8 +183,8 @@ LAYOUT_GDS_DIR = REPO_ROOT / "layout" / "gds"
 FINAL_DEF = PNR_DIR / "tmds_encoder.def"
 FINAL_GDS = LAYOUT_GDS_DIR / "tmds_encoder.gds"
 
-STD_CELL_LIB = "gf180mcu_fd_sc_mcu9t5v0"
-STD_CELL_CORNER = "tt_025C_3v30"
+STD_CELL_LIB = synth.STD_CELL_LIB
+STD_CELL_CORNER = synth.STD_CELL_CORNER
 # Two-corner timing view for the resizer (issue #115). Which `repair_timing`
 # pass is aimed at which corner, and why, is in this module's docstring,
 # "Two-corner optimization: setup at the slow corner, hold at the nominal
@@ -626,8 +626,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    when = synth._dt.datetime.now(synth._dt.timezone.utc)
-    rid = synth.record_id(when)
+    when, rid = synth.new_record_id()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = REPORTS_DIR / f"{rid}.pnr.log"
 

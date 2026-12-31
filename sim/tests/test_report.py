@@ -359,11 +359,7 @@ class AllocateRecordIdTests(RecordIdAllocationMixin, unittest.TestCase):
     """
 
     def setUp(self):
-        self.root, self.git = init_git_repo(self)
-        (self.root / "README.md").write_text("seed\n")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "seed")
-        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
+        super().setUp()
         self.records = self.root / "sim" / "x" / "records"
         self.records.mkdir(parents=True)
 

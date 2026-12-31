@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import check_artifact_manifests as checker  # noqa: E402
+import git_tracked  # noqa: E402
 
 PAYLOAD = b"* ngspice log\n"
 SHA = hashlib.sha256(PAYLOAD).hexdigest()
@@ -62,7 +63,7 @@ class CheckerTests(unittest.TestCase):
         """The CLI's output lines, exit status and number of ``git ls-files`` runs."""
         out = io.StringIO()
         with (
-            mock.patch.object(checker.subprocess, "run", wraps=subprocess.run) as run,
+            mock.patch.object(git_tracked.subprocess, "run", wraps=subprocess.run) as run,
             contextlib.redirect_stdout(out),
         ):
             status = checker.main(["--root", str(self.root)])

@@ -6,7 +6,9 @@ import hashlib
 import json
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
@@ -406,6 +408,19 @@ class ManifestLocatorTests(unittest.TestCase):
             str(caught.exception),
             f"{manifest.resolve()}: netlist {(bench / 'gone.spice').resolve()} does not exist",
         )
+
+
+class DutPathTests(unittest.TestCase):
+    def test_external_symlink_reports_its_target_after_one_resolve(self):
+        tmp = make_temp_dir(self).resolve()
+        target = tmp / "target.spice"
+        target.write_text("* dut\n")
+        link = tmp / "link.spice"
+        link.symlink_to(target)
+        tb = replace(per_rate_testbench(self), dut=link)
+        with mock.patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as spy:
+            self.assertEqual(tb.dut_path, str(target))
+        spy.assert_called_once_with(link)
 
 
 if __name__ == "__main__":

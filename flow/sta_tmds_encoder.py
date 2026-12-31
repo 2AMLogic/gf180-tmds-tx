@@ -72,7 +72,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
+import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_version)
 
 TOP = "tmds_encoder"
@@ -484,8 +484,7 @@ def main() -> int:
     for line in resized_instances:
         print(f"  resized by repair_timing: {line}")
 
-    when = synth._dt.datetime.now(synth._dt.timezone.utc)
-    rid = synth.record_id(when)
+    when, rid = synth.new_record_id()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     STA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -547,13 +546,13 @@ def main() -> int:
     return 0
 
 
-def _verdict_table(results: list[Result], target: str) -> str:
+def _verdict_table(results: list[Result]) -> str:
     rows = [
         "| Corner | Setup (whole design) | Setup (reg-to-reg) | Hold (whole design) | "
         "Setup TNS | Clock skew | Fmax |",
         "|---|---|---|---|---|---|---|",
     ]
-    for r in (x for x in results if x.target == target):
+    for r in results:
         rows.append(
             f"| `{r.corner}` "
             f"| {'PASS' if r.setup_pass else 'FAIL'} {r.setup_slack:+.4f} ns "
@@ -712,11 +711,11 @@ def render_record(
 
 ## Results -- 720p60 target ({TARGETS[0][1]:g} MHz pixel clock, {period_ns(TARGETS[0][1]):.4f} ns)
 
-{_verdict_table(results, "720p60")}
+{_verdict_table(by_target["720p60"])}
 
 ## Results -- 480p fallback ({TARGETS[1][1]:g} MHz pixel clock, {period_ns(TARGETS[1][1]):.4f} ns)
 
-{_verdict_table(results, "480p")}
+{_verdict_table(by_target["480p"])}
 
 - **Worst setup path (all runs)**: {worst.setup_slack:+.4f} ns at corner
   `{worst.corner}`, {worst.target} target -- startpoint `{worst.setup_startpoint}`,

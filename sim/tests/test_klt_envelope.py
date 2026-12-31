@@ -679,6 +679,10 @@ class BodyTests(unittest.TestCase):
                 [".options method=gear"],
                 slug,
             )
+            lines = body.splitlines()
+            include_at = [i for i, ln in enumerate(lines) if ln.startswith(".include")]
+            self.assertEqual(len(include_at), 2, slug)
+            self.assertGreater(lines.index(".options method=gear"), max(include_at), slug)
             # The one line is the whole difference, body and request alike.
             self.assertEqual(body.replace(".options method=gear\n", ""), plain, slug)
             self.assertEqual(geared_request, plain_request, slug)
@@ -958,13 +962,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     SLUG = "cml-driver-eye-mask"
 
     def setUp(self):
-        self.root, self.git = init_git_repo(self)
-        (self.root / "README.md").write_text("seed\n")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "seed")
+        super().setUp()
         # Dirty on purpose: a scan would have an answer, and must not run.
         (self.root / "README.md").write_text("changed\n")
-        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
         self.directory = self.root / "sim" / self.SLUG / "envelopes"
         self.directory.mkdir(parents=True)
         for patched in (
@@ -1181,7 +1181,7 @@ class CitedEnvelopeTests(unittest.TestCase):
         for slug, record_id, _citation in self._cited():
             tb = load_tb(SIM_DIR / slug)
             directory = SIM_DIR / slug / "envelopes"
-            rate, _ = run_envelope._slice_of(tb, record_id)
+            rate = run_envelope._slice_of(tb, record_id)
             body_path = directory / f"{record_id}.body.spice"
             body, request = klt.render_envelope(
                 tb, body_path, rate=rate, spec_rows=run_envelope.spec_row_tags(tb)
@@ -1202,7 +1202,7 @@ class CitedEnvelopeTests(unittest.TestCase):
             tb = load_tb(SIM_DIR / slug)
             reports = []
             for record_id in run_envelope.cited_record_ids(self.manifest, slug):
-                rate, _ = run_envelope._slice_of(tb, record_id)
+                rate = run_envelope._slice_of(tb, record_id)
                 path = SIM_DIR / slug / "envelopes" / f"{record_id}.json"
                 reports.append((rate, json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)

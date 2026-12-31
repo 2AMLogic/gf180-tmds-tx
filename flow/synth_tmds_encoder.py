@@ -208,6 +208,12 @@ def record_id(when: _dt.datetime) -> str:
     return _report.format_record_id(_git("rev-parse", "--short", "HEAD") or "nogit", when)
 
 
+def new_record_id() -> tuple[_dt.datetime, str]:
+    """Read the UTC clock once; return that timestamp and its record ID."""
+    when = _dt.datetime.now(_dt.timezone.utc)
+    return when, record_id(when)
+
+
 # Output trees this shared helper's callers write to, none of which counts
 # towards "dirty" -- each is exactly what that driver's own run leaves behind.
 # `layout/gds/` is there because flow/pnr_tmds_encoder.py writes
@@ -537,8 +543,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    when = _dt.datetime.now(_dt.timezone.utc)
-    rid = record_id(when)
+    when, rid = new_record_id()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     NETLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
     ys_path = REPORTS_DIR / f"{rid}.synth.ys"
