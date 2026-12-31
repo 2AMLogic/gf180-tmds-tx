@@ -601,10 +601,10 @@ def load(
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     problems: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = raw.strip().lower()
+        line = raw.lstrip()
         if not line.startswith("."):
             continue
-        if line.split()[0] in forbidden:
+        if line.split(maxsplit=1)[0].lower() in forbidden:
             problems.append(f"  line {lineno}: {raw.strip()}")
     return problems
 
