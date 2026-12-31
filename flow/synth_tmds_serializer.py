@@ -76,7 +76,8 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
+    if not args.no_record:
+        git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
     when, rid = enc.new_record_id()
     for directory in (REPORTS_DIR, RECORDS_DIR, NETLIST_PATH.parent):
         directory.mkdir(parents=True, exist_ok=True)

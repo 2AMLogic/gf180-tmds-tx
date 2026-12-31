@@ -142,9 +142,10 @@ class NetlistRecipeTest(unittest.TestCase):
             mock.patch.object(serializer, "RECORDS_DIR", out / "records"),
             mock.patch.object(serializer, "NETLIST_PATH", netlist),
             mock.patch.object(serializer.enc, "record_id", return_value=SERIALIZER_RECORD),
-            mock.patch.object(serializer.harness, "git_provenance", return_value={}),
+            mock.patch.object(serializer.harness, "git_provenance") as provenance,
         ):
             argv = self.run_failing_yosys(serializer, SERIALIZER_RECORD)
+        provenance.assert_not_called()
         script_path = reports / f"{SERIALIZER_RECORD}.synth.ys"
         self.assertEqual(argv, ["yosys", "-s", str(script_path)])
 
