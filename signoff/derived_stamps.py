@@ -44,10 +44,6 @@ def sha256_file(rel: str) -> str:
     return "sha256:" + hashlib.sha256((REPO_ROOT / rel).read_bytes()).hexdigest()
 
 
-def load() -> dict:
-    return json.loads(STAMPS.read_text())
-
-
 def check(doc: dict, only: str | None) -> int:
     bad = 0
     rows = [r for r in doc["rows"] if only is None or r["id"] == only]
@@ -103,7 +99,7 @@ def main() -> int:
     ap.add_argument("--only", metavar="ROW_ID", help="with --check: verify just this row")
     ap.add_argument("--include-unverified", action="store_true", help="with --refresh: also re-pin rows without a check_argv")
     args = ap.parse_args()
-    doc = load()
+    doc = json.loads(STAMPS.read_text())
     return refresh(doc, args.include_unverified) if args.refresh else check(doc, args.only)
 
 
