@@ -29,7 +29,7 @@ by resolved path, so one install reached twice (a root named twice, or two
 symlinks into one versions directory) is not shadowed.
 
 Two ways in, one resolver. ``find_pdk`` is ordinary discovery: the variant
-is the caller's, else ``PDK``, else the config files', else the default.
+is ``PDK``, else the config files', else the default.
 ``find_pinned_pdk`` is what a Spot campaign uses: the variant is the
 committed ``sim/pdk.json``'s alone -- whatever the image exports as ``PDK``
 -- and that one read of the file also supplies the search roots, over which
@@ -341,16 +341,16 @@ def _resolve(variant: str, config: dict) -> Pdk:
     )
 
 
-def find_pdk(variant: str | None = None) -> Pdk:
+def find_pdk() -> Pdk:
     """Locate a gf180mcu install, or raise :class:`PdkNotFound`.
 
-    ``variant`` wins over ``PDK``, then the config files' ``variant``, then
+    The variant is ``PDK``, else the config files' ``variant``, else
     :data:`DEFAULT_VARIANT`; the search roots come from ``sim/pdk.json``
     with ``sim/pdk.local.json`` overlaid. A config file that cannot be read
     or is not JSON raises :class:`PdkConfigError`.
     """
     config = _merge_local(_read_config(SIM_DIR / COMMITTED_CONFIG), SIM_DIR)
-    variant = variant or os.environ.get("PDK") or config.get("variant") or DEFAULT_VARIANT
+    variant = os.environ.get("PDK") or config.get("variant") or DEFAULT_VARIANT
     return _resolve(variant, config)
 
 

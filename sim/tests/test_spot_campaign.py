@@ -203,10 +203,10 @@ class CampaignCase(unittest.TestCase):
             source="test fixture",
         )
 
-    def _fake_find_pdk(self, variant=None):
+    def _fake_find_pdk(self):
         return Pdk(
             path=self.root / "fake-pdk",
-            variant=variant or "gf180mcuD",
+            variant="gf180mcuD",
             source="test fixture",
         )
 
@@ -730,7 +730,6 @@ class PdkResolutionTests(unittest.TestCase):
             ordinary = pdk_mod.find_pdk()
         self.assertEqual(reads, [self.committed])
         self.assertEqual((ordinary.variant, ordinary.path), (self.OTHER, self.pdks / self.OTHER))
-        self.assertEqual(pdk_mod.find_pdk(variant=self.PINNED).variant, self.PINNED)
 
         del os.environ["PDK"]
         self.assertEqual(pdk_mod.find_pdk().variant, self.OTHER)
