@@ -1811,6 +1811,7 @@ class RecordTests(CampaignCase):
         code, out = self.record(collected, "--ledger-record", str(end))
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
         self.assertIn("final attempt only", self.envelope(self.record_id())["spend"]["scope"])
+        self.assertIn("scope: final attempt only", out)
 
     def _unknown_attempts(self, collected: Path) -> None:
         path = collected / "run.json"
@@ -1836,17 +1837,6 @@ class RecordTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
         self.assertIn("coverage unknown", self.envelope(self.record_id())["spend"]["scope"])
         self.assertIn("scope: attempt coverage unknown", out)
-
-    def test_a_final_attempt_scope_is_printed_in_the_summary(self):
-        collected = self.finished()
-        self._retried(collected)
-        end = self.write_ledger_record()
-        receipt = json.loads(end.read_text())
-        receipt["ended_at"] = "2026-12-07T01:10:00Z"
-        end.write_text(json.dumps(receipt))
-        code, out = self.record(collected, "--ledger-record", str(end))
-        self.assertEqual(code, spot_campaign.EXIT_OK, out)
-        self.assertIn("scope: final attempt only", out)
 
     def test_a_legacy_payload_does_not_publish_the_staged_arguments_as_executed(self):
         collected = self.finished()
