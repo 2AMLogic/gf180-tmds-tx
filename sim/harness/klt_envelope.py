@@ -413,6 +413,14 @@ def tag_measurements(
     return out
 
 
+def request_rates(tb: Testbench) -> list[float | None]:
+    """The rate of each request the bench's manifest calls for. A request
+    carries one analysis, so a bench with per-rate windows is sliced into
+    every declared rate, in manifest order (default-window rates included);
+    any other bench is one whole-grid request, ``None``."""
+    return list(tb.rates_mbps) if tb.analyses_by_rate else [None]
+
+
 def _resolve_grid(tb: Testbench, rate: float | None) -> ResolvedGrid:
     """The bench's grid -- the same :func:`corners.resolve_grid` the corner
     runner and the Spot campaigns resolve -- or, given a ``rate``, that slice
@@ -682,7 +690,7 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
     its collected report. Check each report against its own grid before
     applying the bench checks to the union of the measured points.
     """
-    expected = list(tb.rates_mbps) if tb.analyses_by_rate else [None]
+    expected = request_rates(tb)
     counts = Counter(rate for rate, _ in reports)
     problems = [
         f"rate {rate}: {counts[rate]} reports, expected exactly 1"

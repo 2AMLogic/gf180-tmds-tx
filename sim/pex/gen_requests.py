@@ -113,6 +113,7 @@ from harness.batch import BatchError, _parse_analysis, build_mc_request  # noqa:
 from harness.corners import ResolvedGrid, resolve_grid  # noqa: E402
 from harness.klt_envelope import (  # noqa: E402
     EnvelopeError,
+    request_rates,
     swept_params,
     tag_measurements,
     translate_measurements as _translate,
@@ -441,12 +442,9 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
             for line in _prepare_options(tb).lines
             if not line.lower().startswith(".options reltol")
         )
-        rate_slices = (
-            [[rate] for rate in tb.rates_mbps] if tb.analyses_by_rate else [None]
-        )
-        for rates in rate_slices:
-            grid = resolve_grid(tb, rates_mbps=rates)
-            stem = tb.name if rates is None else f"{tb.name}_{rates[0]:g}mbps"
+        for rate in request_rates(tb):
+            grid = resolve_grid(tb, rates_mbps=None if rate is None else [rate])
+            stem = tb.name if rate is None else f"{tb.name}_{rate:g}mbps"
             request_path = requests_dir / f"{stem}.json"
             body_path = bodies_dir / f"{stem}.spice"
             body_rel = body_path.relative_to(request_path.parent).as_posix()
