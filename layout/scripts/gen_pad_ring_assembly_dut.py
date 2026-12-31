@@ -101,6 +101,7 @@ from pathlib import Path
 from _dut_translator_cli import (
     TranslationError,
     ends_card,
+    require_wrapper_pins,
     run_cli,
     subckt_header,
 )
@@ -240,12 +241,7 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
         raise TranslationError(f"no .SUBCKT {CORE_SUBCKT} found in the input netlist")
     if x_devices == 0:
         raise TranslationError("no recognized X-card devices found in the input netlist")
-    missing = [pin for pin in WRAPPER_PINS if pin not in core_pins]
-    if missing:
-        raise TranslationError(
-            f"extracted cell is missing pin(s) {missing} needed by "
-            f".subckt {WRAPPER_SUBCKT}; got {core_pins}"
-        )
+    require_wrapper_pins(core_pins, WRAPPER_PINS, WRAPPER_SUBCKT)
     if VDD_NET not in core_pins:
         raise TranslationError(
             f"extracted cell has no {VDD_NET!r} pin; the VDD-side clamp leg "

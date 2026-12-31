@@ -152,6 +152,7 @@ from pathlib import Path
 from _dut_translator_cli import (
     TranslationError,
     ends_card,
+    require_wrapper_pins,
     run_cli,
     subckt_header,
 )
@@ -449,12 +450,7 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
             "this cell's load network and bias reference are drawn poly bodies; "
             "an extraction without them is not this cell"
         )
-    missing = [pin for pin in WRAPPER_PINS if pin not in core_pins]
-    if missing:
-        raise TranslationError(
-            f"extracted cell is missing pin(s) {missing} needed by "
-            f".subckt {WRAPPER_SUBCKT}; got {core_pins}"
-        )
+    require_wrapper_pins(core_pins, WRAPPER_PINS, WRAPPER_SUBCKT)
     if BODY_NET not in core_pins:
         raise TranslationError(
             f"extracted cell has no {BODY_NET!r} pin -- the deck-synthesized body "

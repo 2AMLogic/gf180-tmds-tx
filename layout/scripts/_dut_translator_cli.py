@@ -4,8 +4,8 @@ translators.
 `gen_pad_ring_assembly_dut.py` and `gen_tmds_final_mux_dut.py` differ only in their `translate()`; the argument
 parsing, source-label derivation, the one source read every fragment's text
 and provenance digest come from, the stale-output check, write path, and the
-`.SUBCKT` / `.ENDS` handling every `translate()` starts from live
-here so a fix lands once.
+`.SUBCKT` / `.ENDS` handling every `translate()` starts from and the
+required-wrapper-pin check live here so a fix lands once.
 """
 
 from __future__ import annotations
@@ -76,6 +76,20 @@ def ends_card(stripped: str, emitted_name: str) -> str | None:
     if _ENDS_RE.match(stripped):
         return f".ENDS {emitted_name}"
     return None
+
+
+def require_wrapper_pins(
+    core_pins: list[str], wrapper_pins: list[str], wrapper_subckt: str
+) -> None:
+    """Require every schematic wrapper pin among the extracted cell's pins
+    (case-sensitive); missing ones are reported in `wrapper_pins` order.
+    Extra extracted pins are each translator's own concern."""
+    missing = [pin for pin in wrapper_pins if pin not in core_pins]
+    if missing:
+        raise TranslationError(
+            f"extracted cell is missing pin(s) {missing} needed by "
+            f".subckt {wrapper_subckt}; got {core_pins}"
+        )
 
 
 def run_cli(
