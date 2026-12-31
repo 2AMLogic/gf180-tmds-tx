@@ -82,7 +82,6 @@ OUT_DIR = REPO_ROOT / "flow" / TOP
 STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
 
-NETLIST = OUT_DIR / "netlist" / f"{TOP}.synth.v"
 SPEF = STA_DIR / f"{TOP}.spef"
 SDC = STA_DIR / f"{TOP}.sdc"
 
@@ -442,7 +441,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    for required in (NETLIST, pnr.FINAL_DEF, SPEF):
+    for required in (synth.NETLIST_PATH, pnr.FINAL_DEF, SPEF):
         if not required.is_file():
             print(
                 f"ERROR: required input not found at {required} -- run the upstream "
@@ -463,7 +462,7 @@ def main() -> int:
             physical_only_count,
             timing_inserted_count,
             resized_instances,
-        ) = assert_def_matches_netlist(NETLIST, pnr.FINAL_DEF)
+        ) = assert_def_matches_netlist(synth.NETLIST_PATH, pnr.FINAL_DEF)
     except StaError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -590,6 +589,7 @@ def render_record(
     dirty,
     sha,
 ) -> str:
+    netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
     routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
     by_target = {t: [r for r in results if r.target == t] for t, _f in TARGETS}
     worst = min(results, key=lambda r: r.setup_slack)
@@ -648,9 +648,9 @@ def render_record(
   constraints, so path delays are constraint-independent and `period - slack` is
   the true critical-path requirement.
 - **Netlist revision analyzed** (the exact revision, verified, not just cited):
-  - Netlist: `flow/tmds_encoder/netlist/{TOP}.synth.v`, issue #115's four-stage
+  - Netlist: `{netlist}`, issue #115's four-stage
     (DR-0009), timing-driven synthesis evidence record `{SYNTH_RECORD_ID}` --
-    SHA-256 `{synth.sha256(NETLIST)}`
+    SHA-256 `{synth.sha256(synth.NETLIST_PATH)}`
   - Routed DEF: `{routed_def}`, issue #115's CTS/timing-repair
     record `{PNR_RECORD_ID}` -- SHA-256 `{synth.sha256(pnr.FINAL_DEF)}`. The timing
     configuration that produced it -- corners, clock constraints, clock-tree
@@ -794,7 +794,7 @@ def render_record(
 
 - **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
-  - Netlist (input, unmodified): `flow/tmds_encoder/netlist/{TOP}.synth.v`
+  - Netlist (input, unmodified): `{netlist}`
   - Routed DEF (input, unmodified): `{routed_def}`
   - Parasitics (input, unmodified): `flow/tmds_encoder/sta/{TOP}.spef`
   - Constraints: `flow/tmds_encoder/sta/{TOP}.sdc`

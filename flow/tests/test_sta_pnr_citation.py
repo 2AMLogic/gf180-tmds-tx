@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, WHEN, prose, slice_between  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
+import synth_tmds_encoder as synth  # noqa: E402
 
 ARCHIVED_STA_ID = "20260817-110611-37e197a"
 ARCHIVED_RECORD = RECORDS_DIR / f"{ARCHIVED_STA_ID}.md"
@@ -82,7 +83,7 @@ def archived_results() -> list[sta.Result]:
 def render() -> str:
     """The record ``main()`` would write for the archived run's logs."""
     instance_count, physical_only, timing_inserted, resized = (
-        sta.assert_def_matches_netlist(sta.NETLIST, pnr.FINAL_DEF)
+        sta.assert_def_matches_netlist(synth.NETLIST_PATH, pnr.FINAL_DEF)
     )
     return sta.render_record(
         ARCHIVED_STA_ID,
