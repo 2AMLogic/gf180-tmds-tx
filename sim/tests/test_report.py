@@ -220,11 +220,20 @@ class GitProvenanceTests(unittest.TestCase):
 
     def test_git_provenance_reports_clean_tree_at_head(self):
         expected_commit = self.git("rev-parse", "HEAD").stdout.strip()
-        prov = report_mod.git_provenance(self.root)
+        expected_branch = self.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        with mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git:
+            prov = report_mod.git_provenance(self.root)
         self.assertEqual(prov["commit"], expected_commit)
         self.assertEqual(prov["short"], expected_commit[:7])
         self.assertFalse(prov["dirty"])
-        self.assertNotEqual(prov["branch"], "unknown")
+        self.assertEqual(prov["branch"], expected_branch)
+        self.assertEqual(
+            git.call_args_list,
+            [
+                mock.call(self.root, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"),
+                mock.call(self.root, "status", "--porcelain"),
+            ],
+        )
 
     def test_working_tree_dirty_true_for_a_tracked_edit(self):
         (self.root / "README.md").write_text("changed\n")
@@ -345,6 +354,30 @@ class GitProvenanceTests(unittest.TestCase):
         self.assertEqual(
             report_mod.git_identity(outside),
             {"commit": "unknown", "short": "unknown", "branch": "unknown"},
+        )
+
+    def test_git_identity_keeps_the_commit_when_the_branch_is_ambiguous(self):
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("config", "core.warnAmbiguousRefs", "true")
+        self.git("tag", "HEAD")
+        with mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git:
+            identity = report_mod.git_identity(self.root)
+        self.assertEqual(identity, {"commit": commit, "short": commit[:7], "branch": "unknown"})
+        git.assert_called_once()
+
+    def test_git_identity_retries_separately_for_unborn_head_with_a_file_named_head(self):
+        root, _ = init_git_repo(self)
+        (root / "HEAD").touch()
+        with mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git:
+            identity = report_mod.git_identity(root)
+        self.assertEqual(identity, {"commit": "HEAD", "short": "HEAD", "branch": "HEAD"})
+        self.assertEqual(
+            git.call_args_list,
+            [
+                mock.call(root, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"),
+                mock.call(root, "rev-parse", "HEAD"),
+                mock.call(root, "rev-parse", "--abbrev-ref", "HEAD"),
+            ],
         )
 
 
