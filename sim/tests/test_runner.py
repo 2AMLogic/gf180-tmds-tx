@@ -1298,6 +1298,11 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                 options.assert_not_called()
 
 
+def standalone_decks(tb, pdk, points) -> dict[str, str]:
+    """Render each point independently for a byte-for-byte comparison with the grid."""
+    return {p.corner_id: runner_mod.compose_deck(tb, pdk, p) for p in points}
+
+
 class LocalGridCommandPreparationTests(unittest.TestCase):
     """Issue #656: the local ``run_grid`` prepares the ``.control`` commands
     that depend on the testbench alone -- the ``save`` line naming the
@@ -1355,16 +1360,8 @@ class LocalGridCommandPreparationTests(unittest.TestCase):
         with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
             yield
 
-    def standalone_decks(self) -> dict[str, str]:
-        """Each point's deck as standalone ``compose_deck`` renders it: the
-        reference the grid's own decks must reproduce, byte for byte."""
-        return {
-            p.corner_id: runner_mod.compose_deck(self.tb, fake_pdk(), p)
-            for p in self.points
-        }
-
     def test_grid_prepares_once_and_each_deck_matches_standalone_composition(self):
-        expected = self.standalone_decks()
+        expected = standalone_decks(self.tb, fake_pdk(), self.points)
         fast, slow = (p.corner_id for p in self.points)
         self.assertIn(f"  {SHORT_TRAN_LINE}", expected[fast].splitlines())
         self.assertIn(f"  {DEFAULT_TRAN_LINE}", expected[slow].splitlines())
@@ -1410,7 +1407,7 @@ class LocalGridCommandPreparationTests(unittest.TestCase):
         prepared = runner_mod._control_commands(self.tb)
         self.assertIsInstance(prepared.save, tuple)
         self.assertIsInstance(prepared.measure, tuple)
-        expected = self.standalone_decks()
+        expected = standalone_decks(self.tb, fake_pdk(), self.points)
         for point in self.points:
             with self.subTest(rate_mbps=point.rate_mbps):
                 self.assertEqual(
@@ -1464,12 +1461,6 @@ class LocalGridPdkVersionTests(unittest.TestCase):
         with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
             yield
 
-    def standalone_decks(self, pdk) -> dict[str, str]:
-        """Each point's deck as standalone ``compose_deck`` renders it for
-        ``pdk``: the reference the grid's own decks must reproduce, byte for
-        byte."""
-        return {p.corner_id: runner_mod.compose_deck(self.tb, pdk, p) for p in self.points}
-
     def counted_grid_run(self, pdk, jobs: int) -> tuple[list, dict[str, str], list]:
         """Run the ``setUp`` grid over ``pdk``; returns the results, the
         decks written and the ``SOURCES`` reads made."""
@@ -1483,7 +1474,7 @@ class LocalGridPdkVersionTests(unittest.TestCase):
         """Serial and parallel workers alike: the grid makes ``reads``
         ``SOURCES`` reads, and every deck it wrote is byte-identical to its
         standalone rendering and carries ``version``."""
-        expected = self.standalone_decks(pdk)
+        expected = standalone_decks(self.tb, pdk, self.points)
         for jobs in (1, 2):
             with self.subTest(jobs=jobs):
                 results, decks, seen = self.counted_grid_run(pdk, jobs)
@@ -1526,7 +1517,7 @@ class LocalGridPdkVersionTests(unittest.TestCase):
         _, second, reads = self.counted_grid_run(pdk, jobs=2)
         # Read again for the new grid, which now carries the changed version.
         self.assertEqual(len(reads), 1)
-        self.assertEqual(second, self.standalone_decks(pdk))
+        self.assertEqual(second, standalone_decks(self.tb, pdk, self.points))
         for deck in second.values():
             self.assertIn("  pdk=gf180mcuD@legacy-install-2024-08-11", deck)
         self.assertNotEqual(second, first)
@@ -1585,11 +1576,6 @@ class LocalGridDutPreparationTests(unittest.TestCase):
         with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
             yield
 
-    def standalone_decks(self) -> dict[str, str]:
-        """Each point's deck as standalone ``compose_deck`` renders it: the
-        reference the grid's own decks must reproduce, byte for byte."""
-        return {p.corner_id: runner_mod.compose_deck(self.tb, fake_pdk(), p) for p in self.points}
-
     def counted_grid_run(self, jobs: int, outcome=None) -> tuple[list, dict[str, str], list]:
         """Run the ``setUp`` grid; returns the results, the decks written and
         the DUT reads made."""
@@ -1602,7 +1588,7 @@ class LocalGridDutPreparationTests(unittest.TestCase):
         return results, decks, reads
 
     def test_grid_reads_the_dut_once_and_each_deck_matches_standalone_composition(self):
-        expected = self.standalone_decks()
+        expected = standalone_decks(self.tb, fake_pdk(), self.points)
         digest = hashlib.sha256(self.dut.read_bytes()).hexdigest()
         for jobs in (1, 2):
             with self.subTest(jobs=jobs):
@@ -1673,7 +1659,7 @@ class LocalGridDutPreparationTests(unittest.TestCase):
         self.assertEqual(reads, [])
         self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
         self.assertEqual([r.dut_sha256 for r in results], [""] * len(self.points))
-        self.assertEqual(decks, self.standalone_decks())
+        self.assertEqual(decks, standalone_decks(self.tb, fake_pdk(), self.points))
         for deck in decks.values():
             self.assertNotIn("provenance:", deck)
             self.assertNotIn("device under test", deck)
@@ -1696,7 +1682,7 @@ class LocalGridDutPreparationTests(unittest.TestCase):
         self.assertEqual(len(reads), 1)
         edited = hashlib.sha256(self.dut.read_bytes()).hexdigest()
         self.assertNotEqual(edited, original)
-        self.assertEqual(second, self.standalone_decks())
+        self.assertEqual(second, standalone_decks(self.tb, fake_pdk(), self.points))
         for deck in second.values():
             self.assertIn(f"* provenance: schematic  sha256 {edited}", deck)
         self.assertEqual({r.dut_sha256 for r in results}, {edited})

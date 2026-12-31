@@ -41,7 +41,6 @@ fails.
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,7 +56,12 @@ from sim.harness.pdk import (  # noqa: E402
     find_pdk,
     write_local_ngspice_init,
 )
-from sim.harness.runner import fill_template, model_lib_lines, run_wrdata_deck  # noqa: E402
+from sim.harness.runner import (  # noqa: E402
+    diagnostic_ngspice_path,
+    fill_template,
+    model_lib_lines,
+    run_wrdata_deck,
+)
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "serializer_output_phase.spice"
@@ -132,13 +136,6 @@ def _pwl(bits: dict[int, int], style: str, vih: float, vil: float) -> str:
         current = level
     assert len(points) >= 2
     return " ".join(f"{t:.6e} {v:.6f}" for t, v in points)
-
-
-def _find_ngspice() -> str:
-    path = shutil.which("ngspice")
-    if not path:
-        raise RuntimeError("ngspice not found on PATH")
-    return str(Path(path).absolute())
 
 
 def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) -> Path:
@@ -300,10 +297,9 @@ def main() -> int:
     if not DUT.exists():
         print(f"ERROR: {DUT} not found", file=sys.stderr)
         return 3
-    try:
-        ngspice = _find_ngspice()
-    except RuntimeError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+    ngspice = diagnostic_ngspice_path()
+    if not ngspice:
+        print("ERROR: ngspice not found on PATH", file=sys.stderr)
         return 3
 
     rows: list[tuple[str, str, PadResult]] = []

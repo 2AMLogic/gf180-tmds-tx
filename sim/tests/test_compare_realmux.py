@@ -278,7 +278,19 @@ class DutyRowTests(unittest.TestCase):
         self.assertAlmostEqual(row["margin"], 0.04)
         self.assertEqual(row["clock"], 2e-4)
         self.assertEqual(row["clock_max"], 3e-4)
-        self.assertEqual(row["grid_min"], 0.08)
+
+    def test_tied_grid_maxima_keep_the_first_reported_corner_and_load(self):
+        request = _request(combinations=((3.3, 270.0, 45.0),))
+        corners = _grid_corners(request)
+        expected = cmp_mod.expected_points(request)
+        for ordered in (corners, corners[::-1]):
+            point = cmp_mod.point_of(ordered[0])
+            with self.subTest(point=point):
+                measured, problems = cmp_mod.check_coverage(_report(ordered), expected)
+                self.assertEqual(problems, [])
+                row = cmp_mod.duty_rows(measured)[45.0]
+                self.assertEqual(row["grid_point"], point)
+                self.assertEqual(row["grid_load"], "c0")
 
     def test_margin_is_negative_when_the_slice_exceeds_row_4(self):
         over = _corner("ss", 125.0, 2.97, 0.16, 1e-4, duty=44.375, status="fail")
@@ -435,8 +447,12 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 self.assertEqual(row["corners"], 45)
                 term = 2 * abs(50 - duty) / 100
                 self.assertLess(abs(row["grid"] - term), 1e-3)
-                self.assertLess(abs(row["grid_min"] - term), 1e-3)
                 self.assertLess(row["clock_max"], 1e-3)
+        for point, values in self.corners:
+            term = 2 * abs(50 - point[4]) / 100
+            for load in cmp_mod.LOADS:
+                with self.subTest(point=point, load=load):
+                    self.assertLess(abs(values[f"grid_dj_ui_{load}"] - term), 1e-3)
 
 
 if __name__ == "__main__":

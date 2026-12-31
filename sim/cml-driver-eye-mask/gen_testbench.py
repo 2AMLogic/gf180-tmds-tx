@@ -149,8 +149,9 @@ TRAN_TMAX = "40e-12"
 HISTORICAL_TRAN_TSTOP = "560e-9"
 #: Dead-time margin (bit periods) simulated past the last driven bit at
 #: rates whose window is derived rather than historical. The final comb-gate
-#: edge completes AT ``N_TOTAL_BITS x tbit`` (see ``_t``'s ``edge_sign=0``
-#: form), so any positive margin covers every ``.meas``/``expr`` window;
+#: edge completes AT ``N_TOTAL_BITS x tbit`` (the closing boundary of the
+#: last phase bin, with no edge offset), so any positive margin covers every
+#: ``.meas``/``expr`` window;
 #: two bit periods also leave room for the tail of the driver's response
 #: without approaching the Linux ngspice-47 solver abort this per-rate
 #: scheme exists to avoid (observed at 300 x tbit, far past the pattern).
@@ -175,11 +176,6 @@ def tran_tstop(rate_mbps: float) -> str:
 def tran_line(rate_mbps: float) -> str:
     """The ``.tran`` analysis line for ``rate_mbps``."""
     return f"tran {TRAN_TSTEP} {tran_tstop(rate_mbps)} 0 {TRAN_TMAX}"
-
-
-def fmt(x: float) -> str:
-    """Compact float formatting for generated SPICE param expressions."""
-    return repr(x)
 
 
 def bit_windows(bit_value: int) -> list[list[int]]:
@@ -329,17 +325,7 @@ def gen_spice() -> str:
     ones = bit_windows(1)
     zeros = bit_windows(0)
 
-    def _t(gk: int, frac: float, edge_sign: int) -> str:
-        """Time expression for global bit ``gk``, phase fraction ``frac``
-        of its UI, offset by one comb edge width in the given direction
-        (``edge_sign`` -1/0/+1) -- a single brace expression, matching
-        this repo's existing PWL-time-expression convention (e.g.
-        ``'{10.3*tbit_s+1p}'`` in sim/cml-driver-eye's testbench)."""
-        if edge_sign == 0:
-            return f"'{{({gk}+{fmt(frac)})*tbit_s}}'"
-        sign = "+" if edge_sign > 0 else "-"
-        return f"'{{({gk}+{fmt(frac)})*tbit_s{sign}{fmt(COMB_EDGE_S)}}}'"
-
+    edge = repr(COMB_EDGE_S)
     for i in range(N_PHASES):
         bin_lo = i / N_PHASES
         bin_hi = (i + 1) / N_PHASES
@@ -348,10 +334,12 @@ def gen_spice() -> str:
             pts: list[str] = ["0 0"]
             for k in occurrences:
                 gk = MEASURED_BASE + k  # global bit index
-                pts.append(f"{_t(gk, bin_lo, 0)} 0")
-                pts.append(f"{_t(gk, bin_lo, +1)} 1")
-                pts.append(f"{_t(gk, bin_hi, -1)} 1")
-                pts.append(f"{_t(gk, bin_hi, 0)} 0")
+                opening = f"({gk}+{bin_lo!r})*tbit_s"
+                closing = f"({gk}+{bin_hi!r})*tbit_s"
+                pts.append(f"'{{{opening}}}' 0")
+                pts.append(f"'{{{opening}+{edge}}}' 1")
+                pts.append(f"'{{{closing}-{edge}}}' 1")
+                pts.append(f"'{{{closing}}}' 0")
             src_line = f"v{name} {name} 0 PWL(" + pts[0]
             lines.append(src_line)
             for pt in pts[1:]:

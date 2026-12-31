@@ -35,7 +35,11 @@ from typing import NamedTuple
 
 from git_tracked import tracked_files
 
-MANIFEST_RE = re.compile(r"^manifests/artifacts/[^/]+\.manifest\.json$")
+# Resolved from this file, not --root or the working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sim"))
+
+from harness.evidence_lint import MANIFEST_PATH_RE  # noqa: E402
+
 SCHEMA_VERSION = 1
 REQUIRED = ("sha256", "size", "kind", "producer", "uri")
 OPTIONAL = ("name", "media_type")
@@ -112,7 +116,7 @@ def check(root: Path) -> CheckResult:
         tracked = dict.fromkeys(tracked_files(root))
     except subprocess.CalledProcessError as exc:
         raise SystemExit(f"error: git ls-files failed in {root}: {exc.stderr.strip()}") from exc
-    manifests = sorted(p for p in tracked if MANIFEST_RE.match(p))
+    manifests = sorted(p for p in tracked if MANIFEST_PATH_RE.match(p))
     problems: list[str] = []
     # size -> tracked paths, so a candidate is hashed only when its size matches.
     by_size: dict[int, list[str]] | None = None
