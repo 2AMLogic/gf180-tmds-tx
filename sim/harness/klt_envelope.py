@@ -48,6 +48,7 @@ prove a cited envelope still matches its bench.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import math
 import os
@@ -379,15 +380,23 @@ def tag_measurements(
     """
     spec_rows = spec_rows or {}
     known = {entry["name"] for entry in entries}
+    # Every check name is validated before any check is projected: a
+    # malformed (non-mapping) check must not mask an unknown name.
     for name in tb.checks:
         if name not in known:
             raise EnvelopeError(f"{tb.name}: check {name!r} names no measurement")
+
+    @functools.cache
+    def bounds_of(name: str) -> dict | None:
+        check = tb.checks.get(name)
+        return limits_of(check) if check else None
+
     for name in spec_rows:
         if name not in known:
             raise EnvelopeError(
                 f"{tb.name}: spec row tag names no measurement: {name!r}"
             )
-        if limits_of(tb.checks.get(name) or {}) is None:
+        if bounds_of(name) is None:
             raise EnvelopeError(
                 f"{tb.name}: spec row tag on unchecked measurement {name!r} "
                 "(a tag without limits grades nothing)"
@@ -395,7 +404,7 @@ def tag_measurements(
     out = []
     for entry in entries:
         tagged = dict(entry)
-        limits = limits_of(tb.checks.get(entry["name"]) or {})
+        limits = bounds_of(entry["name"])
         if limits is not None:
             tagged["limits"] = limits
         if entry["name"] in spec_rows:
