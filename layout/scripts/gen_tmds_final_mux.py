@@ -152,26 +152,14 @@ RES_DEVICES: dict[str, dict[str, Any]] = {
     "rref": {"length_um": 24.8, "width_um": 2.0},  # 4340 ohm
 }
 
-BLOCK_ORDER = (
-    "mu0p",
-    "mu0n",
-    "mcp",
-    "mb",
-    "mt",
-    "mcn",
-    "mu1p",
-    "mu1n",
-    "rlp",
-    "rln",
-    "rc",
-    "rref",
-)
-
 # ---------------------------------------------------------------------------
 # Floorplan. Each entry is (orientation, x_left_um, y_bottom_um) -- the block's
 # desired composed-frame lower-left corner, from which the `placement.origins_um`
 # offset gen-compose actually wants is derived (`_origins`), so the numbers here
 # read as the floorplan rather than as offsets into each block's own local bbox.
+#
+# Insertion order is significant: it drives device generation, the compose
+# request's `blocks` array, and its explicit `placement.order`.
 # ---------------------------------------------------------------------------
 ROW_A_Y = 0.0  # MU0P | MU0N          (bottom of the ring)
 MCP_Y = 14.46  # middle channel, bottom
@@ -233,7 +221,7 @@ ROUTE_WIDTH_M2_UM = 0.4  # clears metal2.width.1 with margin
 def generate_blocks(klt: str, pdk: str, work: Path) -> dict[str, dict[str, Any]]:
     """Run one `klt gen` per schematic device and return the reports by id."""
     reports: dict[str, dict[str, Any]] = {}
-    for bid in BLOCK_ORDER:
+    for bid in PLACEMENT:
         if bid in MOS_DEVICES:
             template = "mos_array"
             dev = MOS_DEVICES[bid]
@@ -524,11 +512,11 @@ def _compose_request(
                 "generator_report": f"{bid}.json",
                 "orientation": PLACEMENT[bid][0],
             }
-            for bid in BLOCK_ORDER
+            for bid in PLACEMENT
         ],
         "placement": {
             "strategy": "explicit",
-            "order": list(BLOCK_ORDER),
+            "order": list(PLACEMENT),
             "origins_um": origins,
         },
         "connectivity": connectivity,
