@@ -91,15 +91,14 @@ geometry-neutral for `cml_driver_core.gds`, not merely assumed.
 
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
 from typing import Any
 
 if __package__:
-    from ._klt_gen import generate_block, run_generator_cli, run_klt_json
+    from ._klt_gen import generate_block, run_compose, run_generator_cli
 else:  # Direct script invocation
-    from _klt_gen import generate_block, run_generator_cli, run_klt_json
+    from _klt_gen import generate_block, run_compose, run_generator_cli
 
 # ---------------------------------------------------------------------------
 # Device sizing (design/netlist/cml_driver.spice, design/cml-driver-sizing.md
@@ -236,8 +235,7 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
             )
         request = _compose_request(pdk, blocks, cell_name, output, shorted)
         request_path = work_dir / "compose_request.json"
-        request_path.write_text(json.dumps(request, indent=2))
-        result = run_klt_json([klt, "gen-compose", str(request_path)], ok_codes=(0, 3))
+        result = run_compose(klt, request_path, request)
         if result.get("unrouted_nets"):
             raise RuntimeError(f"unrouted nets: {result['unrouted_nets']}")
         return result
