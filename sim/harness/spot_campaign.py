@@ -285,7 +285,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         nonlocal completed
         completed += 1
         sys.stdout.write(
-            report.console_progress_row(result, completed, len(points), list(tb.measure)) + "\n"
+            report.console_progress_row(result, completed, len(points), tb.measure) + "\n"
         )
 
     wall_start = time.monotonic()
