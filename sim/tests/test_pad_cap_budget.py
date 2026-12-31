@@ -83,7 +83,7 @@ def layout_problems(params: dict, report: dict, gds_sha256: str) -> list[str]:
 
 
 def readings_of(report: dict, tb) -> dict[str, dict[str, float]]:
-    return {r.point.corner_id: r.measurements for r in klt.report_points(report, tb)}
+    return {r.point.corner_id: r.measurements for r in klt.report_points(report["corners"], tb)}
 
 
 class LayoutBindingTests(unittest.TestCase):
