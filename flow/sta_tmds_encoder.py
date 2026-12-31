@@ -72,7 +72,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
+import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_version)
 
 TOP = "tmds_encoder"
@@ -484,8 +484,7 @@ def main() -> int:
     for line in resized_instances:
         print(f"  resized by repair_timing: {line}")
 
-    when = synth._dt.datetime.now(synth._dt.timezone.utc)
-    rid = synth.record_id(when)
+    when, rid = synth.new_record_id()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     STA_DIR.mkdir(parents=True, exist_ok=True)
 
