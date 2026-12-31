@@ -1107,7 +1107,7 @@ def swept_results(report: dict, tb: Testbench) -> list[PointResult]:
                 backend="batch",
                 job_id=own or all_jobs,
                 engine_version=engine,
-                models_staged=staging_by_job[own] if own in staging_by_job else agreed,
+                models_staged=staging_by_job.get(own, agreed),
             )
         )
     return results
