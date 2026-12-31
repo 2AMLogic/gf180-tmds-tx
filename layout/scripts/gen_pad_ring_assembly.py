@@ -130,8 +130,6 @@ from gf180_layers import (  # shared layer table (issue #255)
     PPLUS,
     VIA1,
     VIA2,
-    _box,
-    layer_cache,
     make_drawers,
 )
 
@@ -270,15 +268,14 @@ def _route(top, L, waypoints: list[tuple[float, float]], width: float, metal_spe
     path's true start/end.
     """
 
-    def rect(x0, y0, x1, y1):
-        top.shapes(L(metal_spec)).insert(_box(top.layout(), x0, y0, x1, y1))
+    _, rect, _ = make_drawers(top, L=L)
 
     half = width / 2
     for (x0, y0), (x1, y1) in zip(waypoints, waypoints[1:]):
         if x0 == x1:
-            rect(x0 - half, min(y0, y1) - half, x1 + half, max(y0, y1) + half)
+            rect(metal_spec, x0 - half, min(y0, y1) - half, x1 + half, max(y0, y1) + half)
         elif y0 == y1:
-            rect(min(x0, x1) - half, y0 - half, max(x0, x1) + half, y1 + half)
+            rect(metal_spec, min(x0, x1) - half, y0 - half, max(x0, x1) + half, y1 + half)
         else:
             raise ValueError(f"non-Manhattan segment: ({x0},{y0}) -> ({x1},{y1})")
 
@@ -289,8 +286,7 @@ def _land_via_stack(top, L, x: float, y: float) -> None:
     pad's own cathode landing) plus Metal2 pad and the via1 cut joining
     them, so a Metal2 router segment can pick up an M1-level net."""
 
-    def rect(spec, x0, y0, x1, y1):
-        top.shapes(L(spec)).insert(_box(top.layout(), x0, y0, x1, y1))
+    _, rect, _ = make_drawers(top, L=L)
 
     half = 0.4 / 2
     rect(METAL1, x - half, y - half, x + half, y + half)
@@ -325,7 +321,7 @@ def build(
     top_name = "gf180_tmds_pad_ring_assembly_shorted" if shorted else "gf180_tmds_pad_ring_assembly"
     top = layout.create_cell(top_name)
 
-    L = layer_cache(layout)
+    L, rect, _ = make_drawers(top)
 
     # -- Import the driver core as a flattened instance --------------------
     # `Layout.read` merges the source GDS's cells directly into the
@@ -410,19 +406,11 @@ def build(
         land_cx = row_x0 + positions[0] + TAP_WIDTH_UM / 2
         bar_x1 = row_x0 + positions[-1] + TAP_WIDTH_UM / 2 + TAP_M1_HALF_UM
         m1_half = 0.35
-        top.shapes(L(METAL1)).insert(
-            _box(top.layout(), land_cx - m1_half, psub_tap_cy - m1_half, bar_x1, psub_tap_cy + m1_half)
-        )
-        top.shapes(L(VIA1)).insert(
-            _box(top.layout(), land_cx - VIA_HALF, psub_tap_cy - VIA_HALF, land_cx + VIA_HALF, psub_tap_cy + VIA_HALF)
-        )
-        top.shapes(L(METAL2)).insert(
-            _box(top.layout(), land_cx - m1_half, psub_tap_cy - m1_half, land_cx + m1_half, psub_tap_cy + m1_half)
-        )
+        rect(METAL1, land_cx - m1_half, psub_tap_cy - m1_half, bar_x1, psub_tap_cy + m1_half)
+        rect(VIA1, land_cx - VIA_HALF, psub_tap_cy - VIA_HALF, land_cx + VIA_HALF, psub_tap_cy + VIA_HALF)
+        rect(METAL2, land_cx - m1_half, psub_tap_cy - m1_half, land_cx + m1_half, psub_tap_cy + m1_half)
         _route(top, L, [(land_cx, psub_tap_cy), (land_cx, dvss_cy)], 0.7, METAL2)
-        top.shapes(L(VIA2)).insert(
-            _box(top.layout(), land_cx - VIA_HALF, dvss_cy - VIA_HALF, land_cx + VIA_HALF, dvss_cy + VIA_HALF)
-        )
+        rect(VIA2, land_cx - VIA_HALF, dvss_cy - VIA_HALF, land_cx + VIA_HALF, dvss_cy + VIA_HALF)
 
     # -- VDD-side clamp per pad: pd2nw array + Nwell tap -> DVDD strap ------
     # (DR-0011's symmetric P-clamp-toward-VDD leg, issue #210.) Each array
@@ -438,20 +426,16 @@ def build(
         # anode bus -> pad net: Metal1 spine from the pad's own bus up to this
         # array's bus, on the column both arrays' buses already reach.
         spine_half = max(0.60, bus_width / 2)
-        top.shapes(L(METAL1)).insert(
-            _box(
-                top.layout(),
-                clamp["spine_x"] - spine_half,
-                PAD_STRUCT_OY_UM,
-                clamp["spine_x"] + spine_half,
-                clamp["bus_y"] + bus_width / 2,
-            )
+        rect(
+            METAL1,
+            clamp["spine_x"] - spine_half,
+            PAD_STRUCT_OY_UM,
+            clamp["spine_x"] + spine_half,
+            clamp["bus_y"] + bus_width / 2,
         )
         # Nwell tap -> DVDD strap: Metal2 straight down, via2 into Metal3.
         _route(top, L, [(clamp["x"], clamp["y"]), (clamp["x"], strap_cy)], 0.7, METAL2)
-        top.shapes(L(VIA2)).insert(
-            _box(top.layout(), clamp["x"] - VIA_HALF, strap_cy - VIA_HALF, clamp["x"] + VIA_HALF, strap_cy + VIA_HALF)
-        )
+        rect(VIA2, clamp["x"] - VIA_HALF, strap_cy - VIA_HALF, clamp["x"] + VIA_HALF, strap_cy + VIA_HALF)
 
     # -- Route driver outputs up to their pads, on Metal2 -------------------
     # Landing point is each pad's row-0 Metal1 bus centre (scope item 5).
