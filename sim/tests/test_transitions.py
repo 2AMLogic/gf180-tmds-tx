@@ -408,7 +408,7 @@ class ArithmeticTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         holder = unittest.TestCase()
-        cls._holder = holder
+        cls.addClassCleanup(holder.doCleanups)
         tb = load_testbench(holder, SYNTHETIC_MANIFEST, FRAGMENT)
         workdir = make_temp_dir(holder)
         deck = "\n".join(
@@ -444,10 +444,6 @@ class ArithmeticTests(unittest.TestCase):
         ]
         cls.times = [row[0] for row in rows]
         cls.wave = {node: [row[1 + i] for row in rows] for i, node in enumerate(DUMPED)}
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._holder.doCleanups()
 
     def test_every_measurement_was_evaluated(self):
         tb = load_testbench(self, SYNTHETIC_MANIFEST, FRAGMENT)
