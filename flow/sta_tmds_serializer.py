@@ -53,7 +53,7 @@ from flow import synth_tmds_serializer as synth  # noqa: E402
 from sim.harness import report as harness  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
-CORNERS = [c for c, _ in encsta.CORNERS]
+CORNERS = encsta.CORNERS
 
 #: clk_bit runs at twice clk_half and clk_pix at one fifth.
 CLK_HALF_480P_MHZ = floor.CLK_HALF_MHZ["480p"]
