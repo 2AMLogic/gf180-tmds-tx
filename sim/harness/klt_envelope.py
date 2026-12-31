@@ -385,15 +385,19 @@ def tag_measurements(
     """
     spec_rows = spec_rows or {}
     known = {entry["name"] for entry in entries}
-    for name in tb.checks:
+    bounds = {}
+    for name, check in tb.checks.items():
         if name not in known:
             raise EnvelopeError(f"{tb.name}: check {name!r} names no measurement")
+        limits = limits_of(check or {})
+        if limits is not None:
+            bounds[name] = limits
     for name in spec_rows:
         if name not in known:
             raise EnvelopeError(
                 f"{tb.name}: spec row tag names no measurement: {name!r}"
             )
-        if limits_of(tb.checks.get(name) or {}) is None:
+        if name not in bounds:
             raise EnvelopeError(
                 f"{tb.name}: spec row tag on unchecked measurement {name!r} "
                 "(a tag without limits grades nothing)"
@@ -401,9 +405,8 @@ def tag_measurements(
     out = []
     for entry in entries:
         tagged = dict(entry)
-        limits = limits_of(tb.checks.get(entry["name"]) or {})
-        if limits is not None:
-            tagged["limits"] = limits
+        if entry["name"] in bounds:
+            tagged["limits"] = bounds[entry["name"]]
         if entry["name"] in spec_rows:
             tagged["spec_row"] = spec_rows[entry["name"]]
         out.append(tagged)
