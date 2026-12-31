@@ -67,7 +67,7 @@ class CommandLineTests(unittest.TestCase):
                 mock.patch.object(diagnose, "WORK_ROOT", work),
                 mock.patch.object(diagnose, "find_pdk", return_value=pdk),
                 mock.patch.object(sys, "argv", ["diagnose.py"]),
-                mock.patch.object(diagnose.shutil, "which", return_value="tools/ngspice") as which,
+                mock.patch("sim.harness.runner.shutil.which", return_value="tools/ngspice") as which,
                 mock.patch.object(subprocess, "run", side_effect=launch) as run,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -92,7 +92,7 @@ class CommandLineTests(unittest.TestCase):
         with (
             mock.patch.object(sys, "argv", ["diagnose.py"]),
             mock.patch.object(diagnose, "find_pdk"),
-            mock.patch.object(diagnose.shutil, "which", return_value=None),
+            mock.patch("sim.harness.runner.shutil.which", return_value=None),
             mock.patch.object(subprocess, "run") as run,
             contextlib.redirect_stderr(err),
         ):

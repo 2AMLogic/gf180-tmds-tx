@@ -166,6 +166,17 @@ def ngspice_version() -> str:
     return out.strip().splitlines()[0] if out.strip() else "unknown"
 
 
+def diagnostic_ngspice_path(explicit: str | None = None) -> str | None:
+    """``explicit``, else ngspice from PATH, made absolute; ``None`` on a miss.
+
+    Diagnostics launch from their own work directory, so a relative path is
+    anchored to the caller's here. Symlinks and ``..`` are left for the system
+    to follow. An explicit path is not checked for existence.
+    """
+    path = explicit or shutil.which(NGSPICE)
+    return str(Path(path).absolute()) if path else None
+
+
 def run_wrdata_deck(
     ngspice: str, deck: Path, output: Path, *, timeout_s: int | None = None
 ) -> tuple[int, Path]:
