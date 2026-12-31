@@ -1877,6 +1877,33 @@ class RecordTests(CampaignCase):
             job["capacity"] = "on-demand"
         self.assertIn("capacity", self._stale_stage(edit))
 
+    def test_record_refuses_a_stage_without_a_job_capacity(self):
+        collected = self.finished()
+        job_path = self.stage / "job.json"
+        staged = json.loads(job_path.read_text())
+        status = json.loads((collected / "status.json").read_text())
+        observed = "spot" if status["spot"] else "on-demand"
+        self.assertEqual(status["lifecycle"], observed)
+        missing = f"job.json capacity None is not {observed!r}"
+        other = "on-demand" if status["spot"] else "spot"
+        conflict = f"status.json lifecycle says capacity {other!r}"
+        for label, edit, lifecycle, expected in (
+            ("missing", lambda job: job.pop("capacity"), observed, missing),
+            ("null", lambda job: job.update(capacity=None), observed, missing),
+            ("lifecycle first", lambda job: job.pop("capacity"), other, conflict),
+        ):
+            with self.subTest(label):
+                job = dict(staged)
+                edit(job)
+                job_path.write_text(json.dumps(job))
+                (collected / "status.json").write_text(
+                    json.dumps({**status, "lifecycle": lifecycle})
+                )
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(expected, out)
+                self.assert_nothing_written()
+
     def test_a_failed_check_is_recorded_as_a_fail_record(self):
         """A completed grid whose check fails is evidence (a disclosed FAIL):
         the job exits 1, the record is still written, and its verdict comes
