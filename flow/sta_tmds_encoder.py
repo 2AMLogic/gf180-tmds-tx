@@ -223,8 +223,9 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
     if not instances:
         raise StaError(f"parsed no standard-cell instances from {netlist}")
 
-    missing = sorted(set(instances) - set(components))
+    missing = [name for name in instances if name not in components]
     if missing:
+        missing.sort()
         raise StaError(
             f"{len(missing)} netlist instance(s) absent from the routed DEF "
             f"(e.g. {missing[:5]}) -- the DEF does not realize this netlist; "
@@ -240,9 +241,8 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
             resized.append(f"{name}: {cell} -> {def_cell}")
         else:
             retyped.append(name)
-    retyped.sort()
-    resized.sort()
     if retyped:
+        retyped.sort()
         raise StaError(
             f"{len(retyped)} instance(s) have a different cell *function* in the DEF than "
             f"in the netlist (e.g. {[f'{n}: {instances[n]} -> {components[n][0]}' for n in retyped[:5]]}) "
@@ -267,6 +267,7 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
             "physical-only cells, nor SOURCE TIMING (CTS/hold-repair) insertions "
             f"(e.g. {unexpected[:5]}) -- unexplained layout content"
         )
+    resized.sort()
     return len(instances), physical_only, timing_inserted, resized
 
 
