@@ -54,7 +54,7 @@ def tracked_files(root: Path) -> set[str]:
 
 def through_symlink(path: Path, root: Path) -> bool:
     """Whether opening ``path`` would follow a symlink below ``root``."""
-    return any(p.is_symlink() for p in (path, *path.parents) if p != root and root in p.parents)
+    return any(p.is_symlink() for p in (path, *path.parents) if root in p.parents)
 
 
 def envelope_problems(envelope: Path, root: Path, tracked: set[str]) -> list[str]:
