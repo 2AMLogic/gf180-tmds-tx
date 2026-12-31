@@ -87,6 +87,33 @@ def run_stubbed_cli(argv: list[str], grid) -> dict:
     }
 
 
+class CliProgressTests(unittest.TestCase):
+    def test_only_visible_runs_register_a_progress_callback(self):
+        tb = options_testbench(self)
+
+        def results(tb, pdk, points, workdir, **kwargs):
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points
+            ]
+
+        for backend in ("local", "batch"):
+            for quiet in (False, True):
+                with self.subTest(backend=backend, quiet=quiet):
+                    grid = mock.Mock(side_effect=results)
+                    args = [str(tb.directory), "--backend", backend, "--no-write"]
+                    if quiet:
+                        args.append("--quiet")
+                    run = run_stubbed_cli(args, grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    grid.assert_called_once()
+                    callback = grid.call_args.kwargs["on_result"]
+                    if quiet:
+                        self.assertIsNone(callback)
+                    else:
+                        self.assertTrue(callable(callback))
+
+
 class CliCoverageCheckTests(unittest.TestCase):
     """The corner CLI checks matrix coverage once, before a recording run's
     grid runs, and that one result is the record's ``matrix`` field (issue

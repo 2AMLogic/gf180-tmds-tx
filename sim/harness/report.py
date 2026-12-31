@@ -38,7 +38,7 @@ import platform
 import re
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import HARNESS_VERSION
@@ -627,15 +627,14 @@ def console_progress_row(
     result: PointResult,
     completed: int,
     total: int,
-    measure_names: list[str],
+    measure_names: Iterable[str],
 ) -> str:
-    """Format one per-point progress row for the console.
+    """Format one per-point progress row with measurements in the supplied order.
 
     Shared by ``sim/harness/cli.py`` and the ``run`` command of
     ``sim/harness/spot_campaign.py``. Each caller keeps its own completion
-    count and output: the corner CLI's ``--quiet`` guard, and the Spot
-    runner's single ``sys.stdout.write`` of row plus newline, which keeps
-    rows from interleaving when callbacks fire inside worker threads.
+    count. The Spot runner writes the row and newline together to keep rows
+    from interleaving when callbacks fire inside worker threads.
     """
     flag = {"ok": "ok  ", "failed": "FAIL", "error": "ERR "}[result.status]
     if result.status == "ok":
