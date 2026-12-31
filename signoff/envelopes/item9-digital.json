@@ -80,14 +80,14 @@
         "role": "testbench",
         "path": "verification/tmds_serializer/serializer_model.py",
         "passed": true,
-        "content_hash": "sha256:d5285a36019668f45d124a5925818fe423c7a1311d7c20b06cd551bce4c07562"
+        "content_hash": "sha256:12ea2e89d0ef5bd43bbf469fb7c56a350a23c14b5fd939b98fe4109f77c0d275"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "verification/tmds_serializer/test_tmds_serializer.py",
         "passed": true,
-        "content_hash": "sha256:6827fe23118e99e7df88f73680dd649fa09bdd3f2b2db0ea4d4243d0b459e198"
+        "content_hash": "sha256:50ff24b4ea8e06917cbe606087c47f07fdc644b998084ea6b21061776492d9ba"
       },
       {
         "check": "present",
