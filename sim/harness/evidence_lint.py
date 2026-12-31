@@ -240,8 +240,7 @@ class ParsedManifest:
 
 @dataclass
 class ParsedSupersession:
-    """First valid predecessor for the head and log-count checks, and
-    diagnostics for the citing record in the order its references appear."""
+    """First valid predecessor, diagnostics in reference order, or both."""
 
     predecessor: str | None = None
     problems: list[Problem] = field(default_factory=list)
@@ -256,9 +255,9 @@ class ParsedRecord:
     Every check that needs the record -- the supersession scan,
     ``check_record`` and the predecessor-log lookup inside it -- shares
     this one parse, and so does every check that needs what the record's
-    fields name: a non-empty **Supersedes** value is read once into
-    ``supersession`` (``None`` when the field is missing or blank), and the
-    stored-evidence manifest a record cites is parsed with the record into
+    fields name: **Supersedes** is resolved once into ``supersession``
+    (``None`` for a missing field, blank value or explicit no-predecessor
+    marker). The stored-evidence manifest a record cites is parsed into
     ``manifest`` (``None`` when the record cites none).
 
     ``committed_logs`` is classified once per record too, and whether or
@@ -486,10 +485,10 @@ def _parsed_supersession(
     supersedes = fields.get("Supersedes")
     if supersedes is None or not supersedes.value:
         return None
-    parsed = ParsedSupersession()
     if _NO_SUPERSESSION_RE.match(supersedes.value):
-        return parsed
+        return None
 
+    parsed = ParsedSupersession()
     path = experiment.records[record_id]
     references = RECORD_ID_IN_TEXT_RE.findall(supersedes.value)
     if not references:
@@ -519,11 +518,10 @@ def _parsed_supersession(
 def _read_records(root: Path, experiment: Experiment) -> dict:
     """Every record in ``experiment``, each read and parsed exactly once.
 
-    Returns ``record-id -> ParsedRecord``. A record with a non-empty
-    **Supersedes** value carries that value's parse too
-    (``ParsedRecord.supersession``), and a record citing a stored-evidence
-    manifest carries that manifest's parse too (``ParsedRecord.manifest``),
-    so neither is read more than once per pass. The ``<corner-id>.log``
+    Returns ``record-id -> ParsedRecord``. Each record carries any predecessor
+    and diagnostics from **Supersedes** in ``ParsedRecord.supersession``.
+    A record citing a stored-evidence manifest carries its parse in
+    ``ParsedRecord.manifest``. The ``<corner-id>.log``
     basenames among a record's committed corner files are classified once
     here as well, into ``ParsedRecord.committed_logs``, before the record
     is read: the listing is the directory's, so it holds for a predecessor
