@@ -830,12 +830,17 @@ def dry_run_swept_text(
     return "\n".join(chunks) + "\n", len(chunks)
 
 
+def _remote_receipt(report: dict) -> dict:
+    """Return the report's remote receipt or an empty mapping when absent or null."""
+    return (report.get("environment") or {}).get("remote") or {}
+
+
 def fleet_receipts(report: dict) -> list[dict]:
     """The ``environment.remote`` receipt of each fleet job one ``klt sim``
     report names: the ``fleet[]`` entries of a split run -- ``klt sim`` leaves
     a ``null`` slot for a shard that never returned, skipped here -- or the
     one flat receipt of an unsplit run. ``[]`` when the report names none."""
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     fleet = remote.get("fleet")
     if isinstance(fleet, list):
         return [entry for entry in fleet if isinstance(entry, dict)]
@@ -848,7 +853,7 @@ def job_ids_from_report(report: dict) -> list[str]:
     ``job_id`` of an unsplit run; ``[]`` when it names none (no environment,
     no or a null ``remote`` receipt, no or a null id). A roll-up takes
     precedence even when it is empty."""
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     rollup = remote.get("job_ids")
     if isinstance(rollup, list):
         return [str(job_id) for job_id in rollup if job_id]
@@ -897,8 +902,7 @@ def _resumable(report: dict) -> bool:
     """Whether klt says it kept state to resume the run from:
     ``environment.remote.resumable`` is exactly ``True`` (an older client
     that writes no such field is not taken as resumable)."""
-    remote = (report.get("environment") or {}).get("remote") or {}
-    return remote.get("resumable") is True
+    return _remote_receipt(report).get("resumable") is True
 
 
 def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
@@ -1135,7 +1139,7 @@ def _write_swept_logs(
     the one at its own position. Entries that name one point twice share a
     filename, and the last one's log is what remains.
     """
-    remote = (report.get("environment") or {}).get("remote") or {}
+    remote = _remote_receipt(report)
     fleet = {
         key: remote[key]
         for key in ("job_ids", "job_id", "unrun_units", "unlaunched_shards", "resumable", "shard_map")
