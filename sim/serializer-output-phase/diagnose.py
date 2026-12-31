@@ -138,7 +138,9 @@ def _pwl(bits: dict[int, int], style: str, vih: float, vil: float) -> str:
     return " ".join(f"{t:.6e} {v:.6f}" for t, v in points)
 
 
-def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) -> Path:
+def run_case(
+    case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk, pdk_version: str
+) -> Path:
     """Write the deck for one case, run it once, return the wrdata path."""
     write_local_ngspice_init(case_dir)
 
@@ -169,7 +171,7 @@ def run_case(case_dir: Path, ngspice: str, style: str, levels: str, pdk: Pdk) ->
         "rate_mbps": f"{RATE_MBPS:g}",
         "tbit_ps": f"{TBIT_S * 1e12:.1f}",
         "pdk_variant": pdk.variant,
-        "pdk_version": pdk.version,
+        "pdk_version": pdk_version,
         "timing_note": timing_notes[style],
         "levels_note": (
             "the analog benches' own (data 0.85/0.55 x vdd, clock 0.60/0.30 x vdd)"
@@ -293,13 +295,14 @@ def main() -> int:
     if not ngspice:
         print("ERROR: ngspice not found on PATH", file=sys.stderr)
         return 3
+    pdk_version = pdk.version  # one sample for every deck and the heading
 
     rows: list[tuple[str, str, PadResult]] = []
     try:
         for levels in args.levels:
             for style in args.styles:
                 case_dir = WORK_ROOT / f"{style}-{levels}"
-                trace = run_case(case_dir, ngspice, style, levels, pdk)
+                trace = run_case(case_dir, ngspice, style, levels, pdk, pdk_version)
                 rows.append((style, levels, analyse_pad(trace)))
     except (RuntimeError, AssertionError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -308,7 +311,7 @@ def main() -> int:
     print(
         f"Serializer output phase at the pad -- {CORNER}, {TEMP_C:g} C, {VDD:g} V, "
         f"{RATE_MBPS:g} Mbps (UI = {TBIT_S * 1e12:.1f} ps); {pdk.variant} "
-        f"(open_pdks {pdk.version[:8]}); real tmds_final_mux + cml_driver, "
+        f"(open_pdks {pdk_version[:8]}); real tmds_final_mux + cml_driver, "
         "50 ohm and 1 pF per pad"
     )
     print(f"pattern (bit 0 first): {PATTERN}; bits {SKIP_BITS}..{len(PATTERN) - 1} analysed")
