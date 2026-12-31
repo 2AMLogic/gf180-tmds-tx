@@ -184,19 +184,19 @@ class ResDeviceInventoryTest(unittest.TestCase):
 
 
 class BlockOrderTest(unittest.TestCase):
-    """`BLOCK_ORDER` (the `klt gen-compose` block/placement iteration order)
-    must cover every device exactly once -- a missing or duplicated block id
-    would either drop a device from the composed cell or double-place it."""
+    """`PLACEMENT`'s insertion order is the block order: it must cover every
+    device, and both ordered fields of the `klt gen-compose` request must
+    follow it."""
 
-    def test_block_order_covers_every_device_exactly_once(self):
+    def test_floorplan_covers_every_device(self):
         expected = set(gen.MOS_DEVICES.keys()) | set(gen.RES_DEVICES.keys())
-        self.assertEqual(set(gen.BLOCK_ORDER), expected)
-        self.assertEqual(len(gen.BLOCK_ORDER), len(set(gen.BLOCK_ORDER)))
+        self.assertEqual(set(gen.PLACEMENT), expected)
 
-    def test_every_block_has_a_placement_entry(self):
-        for bid in gen.BLOCK_ORDER:
-            with self.subTest(block=bid):
-                self.assertIn(bid, gen.PLACEMENT)
+    def test_compose_request_follows_floorplan_order(self):
+        request = gen._compose_request(gen.DEFAULT_PDK, {}, [], "cell", Path("out.gds"))
+        order = list(gen.PLACEMENT)
+        self.assertEqual([block["id"] for block in request["blocks"]], order)
+        self.assertEqual(request["placement"]["order"], order)
 
 
 class DefaultPdkTest(unittest.TestCase):
