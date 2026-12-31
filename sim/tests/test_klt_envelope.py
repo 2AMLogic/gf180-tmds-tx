@@ -958,13 +958,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     SLUG = "cml-driver-eye-mask"
 
     def setUp(self):
-        self.root, self.git = init_git_repo(self)
-        (self.root / "README.md").write_text("seed\n")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "seed")
+        super().setUp()
         # Dirty on purpose: a scan would have an answer, and must not run.
         (self.root / "README.md").write_text("changed\n")
-        self.short = self.git("rev-parse", "HEAD").stdout.strip()[:7]
         self.directory = self.root / "sim" / self.SLUG / "envelopes"
         self.directory.mkdir(parents=True)
         for patched in (
