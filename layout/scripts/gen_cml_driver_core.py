@@ -91,16 +91,15 @@ geometry-neutral for `cml_driver_core.gds`, not merely assumed.
 
 from __future__ import annotations
 
-import argparse
 import json
 import tempfile
 from pathlib import Path
 from typing import Any
 
 if __package__:
-    from ._klt_gen import generate_block, run_klt_json
+    from ._klt_gen import generate_block, run_generator_cli, run_klt_json
 else:  # Direct script invocation
-    from _klt_gen import generate_block, run_klt_json
+    from _klt_gen import generate_block, run_generator_cli, run_klt_json
 
 # ---------------------------------------------------------------------------
 # Device sizing (design/netlist/cml_driver.spice, design/cml-driver-sizing.md
@@ -250,18 +249,12 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("-o", "--output", required=True, help="output GDS/OASIS path")
-    ap.add_argument("--shorted", action="store_true", help="emit the LVS negative-control (OUTP-shorted-to-VSS) variant")
-    ap.add_argument("--pdk", default=DEFAULT_PDK, help=f"PDK variant to resolve (default: {DEFAULT_PDK})")
-    ap.add_argument("--klt", default="klt", help="klt executable (default: klt on $PATH)")
-    args = ap.parse_args()
-
-    result = build(args.klt, args.pdk, Path(args.output), args.shorted)
-    print(
-        f"wrote {result['gds_path']}: cell {result['cell_name']!r}, "
-        f"bbox {result['bbox_um']}, {len(result['blocks'])} blocks, "
-        f"{len(result['nets'])} nets routed"
+    run_generator_cli(
+        build,
+        description=__doc__,
+        default_pdk=DEFAULT_PDK,
+        shorted_help="emit the LVS negative-control (OUTP-shorted-to-VSS) variant",
+        pdk_help=f"PDK variant to resolve (default: {DEFAULT_PDK})",
     )
 
 

@@ -1,12 +1,13 @@
-"""Run klt layout generators and write the block reports used by gen-compose."""
+"""Run klt layout generators, write gen-compose block reports, and share the cell CLI."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 def run_klt_json(args: list[str], *, ok_codes: tuple[int, ...]) -> dict[str, Any]:
@@ -40,3 +41,27 @@ def generate_block(
     )
     (work / f"{block_id}.json").write_text(json.dumps(report))
     return report
+
+
+def run_generator_cli(
+    build: Callable[[str, str, Path, bool], dict[str, Any]],
+    *,
+    description: str | None,
+    default_pdk: str,
+    shorted_help: str,
+    pdk_help: str,
+) -> None:
+    """Parse a cell generator's command line, call `build`, and print its summary."""
+    ap = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-o", "--output", required=True, help="output GDS/OASIS path")
+    ap.add_argument("--shorted", action="store_true", help=shorted_help)
+    ap.add_argument("--pdk", default=default_pdk, help=pdk_help)
+    ap.add_argument("--klt", default="klt", help="klt executable (default: klt on $PATH)")
+    args = ap.parse_args()
+
+    result = build(args.klt, args.pdk, Path(args.output), args.shorted)
+    print(
+        f"wrote {result['gds_path']}: cell {result['cell_name']!r}, "
+        f"bbox {result['bbox_um']}, {len(result['blocks'])} blocks, "
+        f"{len(result['nets'])} nets routed"
+    )
