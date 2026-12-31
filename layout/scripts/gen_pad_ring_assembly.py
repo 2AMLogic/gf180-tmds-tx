@@ -256,12 +256,9 @@ def _route(top, L, waypoints: list[tuple[float, float]], width: float, metal_spe
 
     half = width / 2
     for (x0, y0), (x1, y1) in zip(waypoints, waypoints[1:]):
-        if x0 == x1:
-            rect(metal_spec, x0 - half, min(y0, y1) - half, x1 + half, max(y0, y1) + half)
-        elif y0 == y1:
-            rect(metal_spec, min(x0, x1) - half, y0 - half, max(x0, x1) + half, y1 + half)
-        else:
+        if x0 != x1 and y0 != y1:
             raise ValueError(f"non-Manhattan segment: ({x0},{y0}) -> ({x1},{y1})")
+        rect(metal_spec, min(x0, x1) - half, min(y0, y1) - half, max(x0, x1) + half, max(y0, y1) + half)
 
 
 def _land_via_stack(top, L, x: float, y: float) -> None:
