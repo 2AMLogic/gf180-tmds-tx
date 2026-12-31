@@ -98,7 +98,6 @@ captured solver settings keep describing the deck that actually ran.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import math
 import re
@@ -113,6 +112,7 @@ from .corners import (
     DEFAULT_TEMPERATURES_C,
 )
 from .crossings import expand as expand_crossings
+from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
 MANIFEST_NAME = "tb.json"
@@ -396,23 +396,6 @@ def locate_manifest(path: str | Path, *, prefer_nested: bool = True) -> Path | N
         if manifest.is_file():
             return manifest
     return None
-
-
-def digest_and_text(source: Path) -> tuple[str, str]:
-    """``(sha256, text)`` of ``source``, both from one read of its bytes.
-
-    The one file-read contract behind every recorded input digest: the
-    manifest loader hashes the bytes it parses (issue #704), and a
-    publication's snapshot hashes the bytes it freezes the text of (issue
-    #639). A digest taken from one read and a text from another could carry
-    one file's digest above a replaced file's text, so both come from the
-    same read here. The digest is of the bytes themselves, CRLF included;
-    the text is what ``Path.read_text`` makes of them: the default encoding,
-    strict errors and universal newlines.
-    """
-    data = source.read_bytes()
-    with io.TextIOWrapper(io.BytesIO(data)) as stream:
-        return hashlib.sha256(data).hexdigest(), stream.read()
 
 
 # Read raw .options as separate flags or name=value pairs. Quoted values can
