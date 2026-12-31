@@ -52,7 +52,6 @@ import json
 import os
 import re
 import subprocess
-from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -506,15 +505,18 @@ def grid_coverage(expected: list[str], results: list[PointResult]) -> GridCovera
     evidence path and fail the other. Each keeps its own diagnostics and
     status handling over :class:`GridCoverage`.
     """
-    got = [r.point.corner_id for r in results]
-    counts = Counter(got)
-    known = set(expected)
-    mismatches = tuple((cid, counts[cid]) for cid in expected if counts[cid] != 1)
-    unexpected = tuple(cid for cid in got if cid not in known)
+    buckets: dict[str, list[PointResult]] = {cid: [] for cid in expected}
+    unexpected: list[str] = []
+    for result in results:
+        cid = result.point.corner_id
+        if cid in buckets:
+            buckets[cid].append(result)
+        else:
+            unexpected.append(cid)
+    mismatches = tuple((cid, len(buckets[cid])) for cid in expected if len(buckets[cid]) != 1)
     if mismatches or unexpected:
-        return GridCoverage(mismatches, unexpected, ())
-    by_id = dict(zip(got, results))
-    return GridCoverage((), (), tuple(by_id[cid] for cid in expected))
+        return GridCoverage(mismatches, tuple(unexpected), ())
+    return GridCoverage((), (), tuple(buckets[cid][0] for cid in expected))
 
 
 def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, float], list[str]]:
