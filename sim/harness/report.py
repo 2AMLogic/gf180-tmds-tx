@@ -248,22 +248,28 @@ def _evaluate_checks(
     failures: list[dict] = []
     for name, spec in checks.items():
         # (kind, limit, strict comparison that violates it), minimum first.
-        bounds = (
-            ("min", spec.get("min"), operator.lt),
-            ("max", spec.get("max"), operator.gt),
-        )
-        for value, point in samples_by_name[name]:
-            for kind, limit, violates in bounds:
-                if limit is not None and violates(value, limit):
-                    failures.append(
-                        {
-                            "measurement": name,
-                            "kind": kind,
-                            "limit": limit,
-                            "value": value,
-                            "at": point.corner_id,
-                        }
-                    )
+        # Only configured limits survive; with none, the samples are not read.
+        bounds = [
+            bound
+            for bound in (
+                ("min", spec.get("min"), operator.lt),
+                ("max", spec.get("max"), operator.gt),
+            )
+            if bound[1] is not None
+        ]
+        if bounds:
+            for value, point in samples_by_name[name]:
+                for kind, limit, violates in bounds:
+                    if violates(value, limit):
+                        failures.append(
+                            {
+                                "measurement": name,
+                                "kind": kind,
+                                "limit": limit,
+                                "value": value,
+                                "at": point.corner_id,
+                            }
+                        )
         # Grid-level spread checks. max_spread_pct is the usual "this must be
         # stable over PVT" assertion; min_spread_pct is its inverse and exists
         # to prove the harness is actually *moving* the corner -- a measurement
