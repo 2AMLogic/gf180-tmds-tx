@@ -475,14 +475,16 @@ def main() -> int:
         work = REPO_ROOT / "flow" / "build" / "sta_serializer"
         work.mkdir(parents=True, exist_ok=True)
 
+        # The constraints and queries do not depend on the corner; only the Liberty does.
+        prepared = [
+            (key, build_sdc(kind, mhz, duty, inst), build_queries(kind, inst))
+            for key, kind, mhz, duty in sessions()
+        ]
         results: dict[tuple[str, str], str] = {}
         for corner in CORNERS:
             scripts, logs = [], []
-            for key, kind, mhz, duty in sessions():
-                tcl = build_tcl(
-                    tech_lef, sc_lef, liberties[corner], netlist,
-                    build_sdc(kind, mhz, duty, inst), build_queries(kind, inst),
-                )
+            for key, sdc, queries in prepared:
+                tcl = build_tcl(tech_lef, sc_lef, liberties[corner], netlist, sdc, queries)
                 returncode, log = pnr.run_openroad(tcl, work / f"{corner}_{key}.log")
                 scripts.append(f"# ##### session {key} #####\n{tcl}")
                 logs.append(f"##### session {key} #####\n{log}")
