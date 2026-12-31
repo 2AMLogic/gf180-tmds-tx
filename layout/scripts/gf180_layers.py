@@ -79,6 +79,14 @@ def make_drawers(top, *, origin=(0.0, 0.0), L=None):
     return L, rect, label
 
 
+def write_gds(layout, output: str) -> None:
+    """Write layout to output and report its top cell and bounding box."""
+    layout.write(output)
+    top = layout.top_cell()
+    bbox = top.bbox()
+    print(f"wrote {output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")
+
+
 def run_pad_cli(build, description: str | None) -> None:
     """Write the selected pad variant and report its top cell and bounding box."""
     ap = argparse.ArgumentParser(description=description)
@@ -91,7 +99,4 @@ def run_pad_cli(build, description: str | None) -> None:
     args = ap.parse_args()
 
     layout = build(shorted=args.shorted)
-    layout.write(args.output)
-    top = layout.top_cell()
-    bbox = top.bbox()
-    print(f"wrote {args.output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")
+    write_gds(layout, args.output)
