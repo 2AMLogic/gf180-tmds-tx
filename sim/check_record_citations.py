@@ -107,8 +107,11 @@ def tracked_records(repo_root: Path) -> list[str]:
     Tracked-only, exactly like ``collect()`` in ``.github/scripts/lint.sh``:
     an experiment run in a dirty tree mints a record on disk, and that
     record should not gate the build until it is deliberately committed.
+
+    Already sorted: Git lists index entries in path-byte order, which for
+    UTF-8 paths is the order ``sorted()`` would give.
     """
-    return sorted(tracked_files(repo_root, RECORD_GLOB))
+    return tracked_files(repo_root, RECORD_GLOB)
 
 
 def cited_records(report_text: str) -> set[str]:
