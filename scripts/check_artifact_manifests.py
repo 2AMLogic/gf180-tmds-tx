@@ -33,6 +33,8 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+from git_tracked import tracked_files
+
 MANIFEST_RE = re.compile(r"^manifests/artifacts/[^/]+\.manifest\.json$")
 SCHEMA_VERSION = 1
 REQUIRED = ("sha256", "size", "kind", "producer", "uri")
@@ -85,15 +87,6 @@ def entry_problems(entry) -> list[str]:
     return problems
 
 
-def tracked_files(root: Path) -> list[str]:
-    done = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, check=False
-    )
-    if done.returncode != 0:
-        raise SystemExit(f"error: git ls-files failed in {root}: {done.stderr.strip()}")
-    return [p for p in done.stdout.split("\0") if p]
-
-
 def sha256_of(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -114,7 +107,10 @@ def check(root: Path) -> CheckResult:
     counts every tracked manifest the pass inspected, failing ones included.
     """
     # Ordered path index: keeps Git's listing order and answers membership.
-    tracked = dict.fromkeys(tracked_files(root))
+    try:
+        tracked = dict.fromkeys(tracked_files(root))
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"error: git ls-files failed in {root}: {exc.stderr.strip()}") from exc
     manifests = sorted(p for p in tracked if MANIFEST_RE.match(p))
     problems: list[str] = []
     # size -> tracked paths, so a candidate is hashed only when its size matches.
