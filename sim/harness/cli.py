@@ -277,13 +277,13 @@ def run(args: argparse.Namespace) -> int:
     tb_path = _resolve_tb_path(args.testbench)
     tb = tb_mod.load(tb_path, dut=args.dut, solver_method=args.solver_method)
 
-    if args.dry_run and args.backend != "batch":
+    batch = args.backend == "batch"
+    if args.dry_run and not batch:
         print("error: --dry-run is only meaningful with --backend batch", file=sys.stderr)
         return EXIT_ENVIRONMENT
-    if args.stage_models and args.backend != "batch":
+    if args.stage_models and not batch:
         print("error: --stage-models is only meaningful with --backend batch", file=sys.stderr)
         return EXIT_ENVIRONMENT
-    batch = args.backend == "batch"
     try:
         pdk = find_pdk()
         # The batch runner reports its own ngspice version; none runs here.
