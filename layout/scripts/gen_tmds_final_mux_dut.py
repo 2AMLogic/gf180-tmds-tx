@@ -408,8 +408,9 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
             # The model is the last token that is not a `key=value` parameter:
             # nets never carry `=`, every parameter does, and the model sits
             # between them.
-            at = max(
-                (i for i in range(3, len(tokens)) if "=" not in tokens[i]), default=None
+            at = next(
+                (i for i in reversed(range(3, len(tokens))) if "=" not in tokens[i]),
+                None,
             )
             if at is None or tokens[at].lower() not in _ARITY:
                 named = tokens[at] if at is not None else x.group("rest")
