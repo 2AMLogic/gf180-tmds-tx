@@ -74,12 +74,12 @@ from cocotb.utils import get_sim_time  # noqa: E402
 
 import serializer_model as model  # noqa: E402
 
-#: The two ratified operating points, as (label, clk_bit period ps,
-#: clk_pix period ps). The 10:1 ratio is spec/tmds-tx.md #2's; see this
-#: module's docstring for why the periods are rounded.
+#: The two ratified operating points, as (label, clk_bit period ps).
+#: `ClockPair` derives the clk_pix period; see this module's docstring for why
+#: the periods are rounded.
 OPERATING_POINTS = (
-    ("720p60", 1348, 13480),
-    ("480p", 3704, 37040),
+    ("720p60", 1348),
+    ("480p", 3704),
 )
 
 #: Settling margin used whenever a signal is read after a clock edge, so the
@@ -103,10 +103,8 @@ class ClockPair:
     serializer's character-boundary detector assumes.
     """
 
-    def __init__(self, dut, t_bit_ps: int, t_pix_ps: int) -> None:
-        assert t_pix_ps == 10 * t_bit_ps, "spec/tmds-tx.md #2 fixes a 10:1 ratio"
-        self.t_bit = t_bit_ps
-        self.t_pix = t_pix_ps
+    def __init__(self, dut, t_bit_ps: int) -> None:
+        t_pix_ps = 10 * t_bit_ps  # spec/tmds-tx.md #2 fixes a 10:1 ratio
         self._bit = Clock(dut.clk_bit, t_bit_ps, unit="ps")
         self._pix = Clock(dut.clk_pix, t_pix_ps, unit="ps")
 
@@ -162,8 +160,8 @@ async def test_divider_duty_cycle_and_phase_alignment(dut):
     "must verify the resulting half-rate clock's phase alignment to the
     bit-rate clock and 50% duty cycle directly".
     """
-    for label, t_bit, t_pix in OPERATING_POINTS:
-        clocks = ClockPair(dut, t_bit, t_pix)
+    for label, t_bit in OPERATING_POINTS:
+        clocks = ClockPair(dut, t_bit)
         clocks.start()
         try:
             await reset_dut(dut)
@@ -230,8 +228,8 @@ async def test_reset_forces_known_state(dut):
     raises `rst` mid-period and reads `ser` back before any further
     `clk_half` edge can occur.
     """
-    label, t_bit, t_pix = OPERATING_POINTS[0]
-    clocks = ClockPair(dut, t_bit, t_pix)
+    label, t_bit = OPERATING_POINTS[0]
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
@@ -299,9 +297,9 @@ async def _drive_symbols(dut, n: int, rng: random.Random) -> None:
         await RisingEdge(dut.clk_pix)
 
 
-async def _reduction_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int) -> None:
+async def _reduction_check(dut, label: str, t_bit: int, n_chars: int) -> None:
     rng = random.Random(0xA5 ^ t_bit)
-    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
@@ -359,13 +357,13 @@ async def _reduction_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int
 @cocotb.test()
 async def test_reduction_matches_encoder_720p60(dut):
     """10-bit character -> 2-bit half-rate words, LSB first, at the 720p60 point."""
-    await _reduction_check(dut, "720p60", 1348, 13480, n_chars=48)
+    await _reduction_check(dut, *OPERATING_POINTS[0], n_chars=48)
 
 
 @cocotb.test()
 async def test_reduction_matches_encoder_480p(dut):
     """The same check at the 480p fallback point (spec/tmds-tx.md #1)."""
-    await _reduction_check(dut, "480p", 3704, 37040, n_chars=48)
+    await _reduction_check(dut, *OPERATING_POINTS[1], n_chars=48)
 
 
 @cocotb.test()
@@ -379,9 +377,9 @@ async def test_ser_word_pairs_are_lsb_first(dut):
     DDR multiplexer cannot tolerate, since it emits `ser[0]` on the clock's
     high half and `ser[1]` on its low half.
     """
-    label, t_bit, t_pix = OPERATING_POINTS[0]
+    label, t_bit = OPERATING_POINTS[0]
     rng = random.Random(0x5A)
-    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
@@ -484,9 +482,9 @@ def _mux_windows(edges: list[Edge], changes: list[Change], initial: int) -> tupl
     return bits, inside
 
 
-async def _mux_phase_check(dut, label: str, t_bit: int, t_pix: int, n_chars: int) -> None:
+async def _mux_phase_check(dut, label: str, t_bit: int, n_chars: int) -> None:
     rng = random.Random(0xD2A1 ^ t_bit)
-    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
@@ -569,13 +567,13 @@ async def test_mux_input_stable_while_selected_720p60(dut):
     """DR-0022: through a behavioural 2:1 mux with delayed `ser`, no bit moves
     while it is the selected input, and the wire stream is the encoder's
     characters LSB first. At the 720p60 point."""
-    await _mux_phase_check(dut, "720p60", 1348, 13480, n_chars=48)
+    await _mux_phase_check(dut, *OPERATING_POINTS[0], n_chars=48)
 
 
 @cocotb.test()
 async def test_mux_input_stable_while_selected_480p(dut):
     """The same check at the 480p point (spec/tmds-tx.md #1)."""
-    await _mux_phase_check(dut, "480p", 3704, 37040, n_chars=48)
+    await _mux_phase_check(dut, *OPERATING_POINTS[1], n_chars=48)
 
 
 # ---------------------------------------------------------------------------
@@ -651,9 +649,9 @@ async def test_source_select_scoreboard(dut):
     mixed-source or mistimed character would corrupt the stream). Includes a
     mid-stream reset; the post-reset segment is checked end to end.
     """
-    for label, t_bit, t_pix in OPERATING_POINTS:
+    for label, t_bit in OPERATING_POINTS:
         rng = random.Random(0xC0DE ^ t_bit)
-        clocks = ClockPair(dut, t_bit, t_pix)
+        clocks = ClockPair(dut, t_bit)
         clocks.start()
         try:
             await reset_dut(dut)
@@ -725,9 +723,9 @@ async def test_external_path_is_identical_to_encoder_path(dut):
     """
     if SEL_MODE != 2:
         return
-    label, t_bit, t_pix = OPERATING_POINTS[1]
+    label, t_bit = OPERATING_POINTS[1]
     rng = random.Random(0x1D)
-    clocks = ClockPair(dut, t_bit, t_pix)
+    clocks = ClockPair(dut, t_bit)
     clocks.start()
     try:
         await reset_dut(dut)
