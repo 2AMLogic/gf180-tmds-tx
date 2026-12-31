@@ -34,7 +34,7 @@ import argparse
 import json
 import math
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -194,9 +194,9 @@ def duty_rows(corners: list[MeasuredCorner]) -> dict[float, dict]:
     limit, the clock-referenced DJ at that same corner and load, and the
     largest clock-referenced DJ anywhere in the slice. The first corner and
     load win ties."""
-    rows = {}
+    rows = defaultdict(lambda: {"corners": 0, "grid": -math.inf, "clock_max": -math.inf})
     for point, values in corners:
-        row = rows.setdefault(point[4], {"corners": 0, "grid": -math.inf, "clock_max": -math.inf})
+        row = rows[point[4]]
         row["corners"] += 1
         for load in LOADS:
             grid = values[f"grid_dj_ui_{load}"]
