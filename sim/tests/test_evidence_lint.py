@@ -559,12 +559,16 @@ class RecordCheckTests(unittest.TestCase):
         paths += write_experiment(self.root, record_id=OLDER_ID)
         self.assertEqual(self.check(paths), [])
 
-    def test_supersedes_none_forms_are_accepted(self):
+    def test_supersedes_none_forms_are_accepted_without_allocating_a_result(self):
         for value in ("(none)", "(none -- first record for this claim)", "N/A", "none"):
             with self.subTest(value=value):
                 root = make_temp_dir(self)
                 paths = write_experiment(root, text=valid_record(Supersedes=value))
-                self.assertEqual(self.check(paths, root), [])
+                with mock.patch.object(
+                    evidence_lint, "ParsedSupersession", wraps=evidence_lint.ParsedSupersession
+                ) as constructor:
+                    self.assertEqual(self.check(paths, root), [])
+                constructor.assert_not_called()
 
     def test_supersedes_prose_with_no_record_id_is_rejected(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes="the earlier run"))
