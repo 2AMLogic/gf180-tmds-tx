@@ -252,30 +252,40 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
         bad = [c for c in CORNERS if encsta.section(results[c, key], "LIMITS").strip()]
         return f"violations reported at {bad} (see the logs)" if bad else "none reported at any corner"
 
+    # Each list titles a table's columns and selects its sections for a headline minimum.
+    register_columns = [("R2R setup (all)", "R2R_SETUP"), ("R2R hold (all)", "R2R_HOLD")]
+    transfer_columns = [
+        ("`tmds`->`sh` setup", "TMDS_SETUP"), ("`tmds`->`sh` hold", "TMDS_HOLD"),
+        ("`ser[0]` setup", "SER0_SETUP"), ("`ser[1]` setup", "SER1_SETUP"),
+    ]
+    divider_columns = [
+        ("Q->D setup", "DIV_SETUP"), ("Q->D hold", "DIV_HOLD"),
+        ("`rst`->D setup", "RST_DIV_SETUP"), ("`rst`->D hold", "RST_DIV_HOLD"),
+    ]
+
     half_tables = "\n\n".join(
         f"### {round(d * 100)} % duty"
         + (" (the divider, the RTL as it is)" if d == 0.5 else " (only if an external 135 MHz clock replaces the divider)")
         + "\n\n"
         + _table(results, f"480p_duty{round(d * 100)}", [
-            ("R2R setup (all)", "R2R_SETUP"), ("R2R hold (all)", "R2R_HOLD"),
+            *register_columns,
+            # Breakdowns of R2R, shown here but not selected for the headline.
             ("Full-period setup", "FULL_SETUP"), ("Full-period hold", "FULL_HOLD"),
             ("Half-period setup", "XFER_SETUP"), ("Half-period hold", "XFER_HOLD"),
         ])
         + "\n\nPixel-domain transfer and `ser` settling:\n\n"
-        + _table(results, f"480p_duty{round(d * 100)}", [
-            ("`tmds`->`sh` setup", "TMDS_SETUP"), ("`tmds`->`sh` hold", "TMDS_HOLD"),
-            ("`ser[0]` setup", "SER0_SETUP"), ("`ser[1]` setup", "SER1_SETUP"),
-        ])
+        + _table(results, f"480p_duty{round(d * 100)}", transfer_columns)
         for d in DUTIES
     )
-    def worst_of(keys: list[str], names: tuple[str, ...]) -> tuple[float, str]:
-        return min((slack(results[c, k], n), c) for c in CORNERS for k in keys for n in names)
+
+    def worst_of(keys: list[str], columns: list[tuple[str, str]]) -> tuple[float, str]:
+        return min((slack(results[c, k], n), c) for c in CORNERS for k in keys for _title, n in columns)
 
     half_worst, half_corner = worst_of(
         [f"480p_duty{round(d * 100)}" for d in DUTIES],
-        ("R2R_SETUP", "R2R_HOLD", "TMDS_SETUP", "TMDS_HOLD", "SER0_SETUP", "SER1_SETUP"),
+        register_columns + transfer_columns,
     )
-    div_worst, div_corner = worst_of(["480p_div"], ("DIV_SETUP", "DIV_HOLD", "RST_DIV_SETUP", "RST_DIV_HOLD"))
+    div_worst, div_corner = worst_of(["480p_div"], divider_columns)
 
     def verdict(value: float, where: str) -> str:
         state = "met" if value >= 0 else "**VIOLATED**"
@@ -320,8 +330,7 @@ describe an external clock: the present divider cannot produce them.
 clock pin with no clock tree, so this path carries that whole load. Timed in a session with
 only `clk_bit` declared: with `clk_half` generated on Q, OpenSTA does not time Q -> D.
 
-{_table(results, "480p_div", [("Q->D setup", "DIV_SETUP"), ("Q->D hold", "DIV_HOLD"),
-                              ("`rst`->D setup", "RST_DIV_SETUP"), ("`rst`->D hold", "RST_DIV_HOLD")])}
+{_table(results, "480p_div", divider_columns)}
 
 The `ss_125C_3v00` result comes from the load: `{inst['div']}` is a drive-1 flop whose Q
 feeds every `clk_half` clock pin directly (the log's fanout and slew columns show it), so its
