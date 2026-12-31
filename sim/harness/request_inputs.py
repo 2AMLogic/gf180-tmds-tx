@@ -186,7 +186,7 @@ def translate_measurements(
     }
 
     for name, deps in dep_map.items():
-        unknown = deps - tb.measure.keys()
+        unknown = [dep for dep in deps if dep not in tb.measure]
         if unknown:
             raise EnvelopeError(
                 f"{tb.name}: measurement {name!r} references unknown "
@@ -199,7 +199,7 @@ def translate_measurements(
     # All references are known, so dependencies outside exprs are raw or
     # PARAM card results. A control-block expression cannot read either.
     for name in exprs:
-        unreadable = sorted(dep_map[name] - exprs.keys())
+        unreadable = sorted(dep for dep in dep_map[name] if dep not in exprs)
         if unreadable:
             raise EnvelopeError(
                 f"{tb.name}: measurement {name!r} depends on {unreadable} "
