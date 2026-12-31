@@ -41,7 +41,7 @@ import argparse
 import functools
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -59,9 +59,8 @@ CORNERS = encsta.CORNERS
 #: clk_bit runs at twice clk_half and clk_pix at one fifth.
 CLK_HALF_480P_MHZ = floor.CLK_HALF_MHZ["480p"]
 CLK_HALF_720P60_MHZ = floor.CLK_HALF_MHZ["720p60"]
-DUTIES = floor.CLK_HALF_DUTY_BAND
 #: Session key of each 480p ``half`` run, in duty-band order.
-DUTY_KEYS_480P = {d: f"480p_duty{round(d * 100)}" for d in DUTIES}
+DUTY_KEYS_480P = {d: f"480p_duty{round(d * 100)}" for d in floor.CLK_HALF_DUTY_BAND}
 
 #: Latest arrival of `tmds` after the pixel edge: the encoder's launch flop
 #: clock-to-Q as routed at ss_125C_3v00 (the sequential floor's own term).
@@ -292,14 +291,11 @@ def render_record(*, rid, when, pdk, results, read, mux_ns, inst, hashes, versio
         for d, key in DUTY_KEYS_480P.items()
     )
 
-    def worst_of(keys: list[str], columns: list[tuple[str, str]]) -> tuple[float, str]:
+    def worst_of(keys: Iterable[str], columns: list[tuple[str, str]]) -> tuple[float, str]:
         return min((read(c, k, n), c) for c in CORNERS for k in keys for _title, n in columns)
 
-    half_worst, half_corner = worst_of(
-        list(DUTY_KEYS_480P.values()),
-        register_columns + transfer_columns,
-    )
-    div_worst, div_corner = worst_of(["480p_div"], divider_columns)
+    half_worst, half_corner = worst_of(DUTY_KEYS_480P.values(), register_columns + transfer_columns)
+    div_worst, div_corner = worst_of(("480p_div",), divider_columns)
 
     def verdict(value: float, where: str) -> str:
         state = "met" if value >= 0 else "**VIOLATED**"
