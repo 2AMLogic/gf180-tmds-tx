@@ -227,7 +227,7 @@ class DriverTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         pdk = stub_pdk(root / "pdk")
-        netlist = touch(root / "upstream" / "tmds_encoder.synth.v")
+        self.netlist = touch(root / "upstream" / "relocated.v")
         spef = touch(root / "upstream" / "tmds_encoder.spef")
         final_def = touch(root / "pnr" / "tmds_encoder.def")
         self.reports = root / "reports"
@@ -252,12 +252,11 @@ class DriverTest(unittest.TestCase):
             REPORTS_DIR=self.reports,
             STA_DIR=root / "sta",
             SDC=root / "sta" / "tmds_encoder.sdc",
-            NETLIST=netlist,
             SPEF=spef,
             find_pdk=lambda: pdk,
             assert_def_matches_netlist=mock.Mock(return_value=(7, 3, 2, [])),
         )
-        self.replace(synth, record_id=lambda when: RID)
+        self.replace(synth, NETLIST_PATH=self.netlist, record_id=lambda when: RID)
 
     def replace(self, module, **attrs):
         for name, value in attrs.items():
@@ -289,11 +288,17 @@ class DriverTest(unittest.TestCase):
         return code, out.getvalue(), err.getvalue(), launcher
 
     def test_pnr_driver_parses_the_returned_text(self):
+        netlist_text = "module tmds_encoder;\n  wire signed [1:0] sample;\nendmodule\n"
+        self.netlist.write_text(netlist_text)
         text = PNR_LOG.read_text()
         code, out, err, launcher = self.drive("pnr", lambda script, log_path: (0, text))
         log_path = self.reports / f"{RID}.pnr.log"
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path])
+        scratch = pnr.BUILD_DIR / "tmds_encoder.pnr_input.v"
+        self.assertIn(f"read_verilog {scratch}", launcher.calls[0][0].splitlines())
+        self.assertEqual(scratch.read_text(), netlist_text.replace("wire signed", "wire"))
+        self.assertEqual(self.netlist.read_text(), netlist_text)
         self.assertFalse(log_path.exists())
         self.assertIn(
             f"OK: routed DEF written to {pnr.FINAL_DEF} ({pnr.parse_utilization(text)})", out
@@ -321,7 +326,7 @@ class DriverTest(unittest.TestCase):
             code, out, err, launcher = self.drive(
                 "sta", lambda script, log_path: (0, archived_sta_log(log_path))
             )
-        sta.assert_def_matches_netlist.assert_called_once_with(sta.NETLIST, pnr.FINAL_DEF)
+        sta.assert_def_matches_netlist.assert_called_once_with(self.netlist, pnr.FINAL_DEF)
         self.assertEqual(version.call_count, 0, "--no-record only needs timing results")
         runs = [
             (corner, target, freq_mhz, self.reports / f"{RID}.sta_{corner}_{target}.log")
@@ -339,6 +344,14 @@ class DriverTest(unittest.TestCase):
             ],
         )
         self.assertFalse(list(self.reports.glob("*.log")))
+
+    def test_sta_requires_the_synthesis_output_before_launch(self):
+        self.netlist.unlink()
+        code, _out, err, launcher = self.drive("sta", lambda script, log_path: (0, ""))
+        self.assertEqual(code, 1)
+        self.assertIn(f"required input not found at {self.netlist}", err)
+        sta.assert_def_matches_netlist.assert_not_called()
+        self.assertEqual(launcher.calls, [])
 
     def test_nonzero_exit_stops_each_driver(self):
         for driver in DRIVERS:

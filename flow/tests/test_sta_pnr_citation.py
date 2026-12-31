@@ -23,10 +23,13 @@ the replayed record is compared against the archived one, never written.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
@@ -38,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import PDK, WHEN, prose, slice_between  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 import sta_tmds_encoder as sta  # noqa: E402
+import synth_tmds_encoder as synth  # noqa: E402
 
 ARCHIVED_STA_ID = "20260817-110611-37e197a"
 ARCHIVED_RECORD = RECORDS_DIR / f"{ARCHIVED_STA_ID}.md"
@@ -82,7 +86,7 @@ def archived_results() -> list[sta.Result]:
 def render() -> str:
     """The record ``main()`` would write for the archived run's logs."""
     instance_count, physical_only, timing_inserted, resized = (
-        sta.assert_def_matches_netlist(sta.NETLIST, pnr.FINAL_DEF)
+        sta.assert_def_matches_netlist(synth.NETLIST_PATH, pnr.FINAL_DEF)
     )
     return sta.render_record(
         ARCHIVED_STA_ID,
@@ -126,6 +130,17 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
     def test_cites_it_where_the_routed_def_is(self):
         self.assertIn(f"record {sta.PNR_RECORD_ID}", self.provenance)
         self.assertIn(UPSTREAM_TCL, self.provenance)
+
+    def test_record_cites_and_hashes_the_relocated_synthesis_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            netlist = Path(tmp) / "relocated.v"
+            netlist.write_bytes(synth.NETLIST_PATH.read_bytes() + b"\n// relocated copy\n")
+            with mock.patch.object(synth, "NETLIST_PATH", netlist):
+                text = render()
+            citation = Path(os.path.relpath(netlist, REPO_ROOT)).as_posix()
+            self.assertIn(f"Netlist: `{citation}`", text)
+            self.assertIn(f"SHA-256 `{synth.sha256(netlist)}`", text)
+            self.assertIn(f"Netlist (input, unmodified): `{citation}`", text)
 
     def test_cited_tcl_is_the_timing_configuration(self):
         tcl = (REPO_ROOT / UPSTREAM_TCL).read_text()

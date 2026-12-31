@@ -158,6 +158,7 @@ it, see the evidence record
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -172,7 +173,6 @@ import synth_assign_check  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
 
 TOP = "tmds_encoder"
-NETLIST_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / "tmds_encoder.synth.v"
 
 OUT_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 PNR_DIR = OUT_DIR / "pnr"
@@ -634,7 +634,7 @@ def main() -> int:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     pnr_input = BUILD_DIR / "tmds_encoder.pnr_input.v"
     try:
-        preprocess_netlist_for_openroad(NETLIST_PATH, pnr_input)
+        preprocess_netlist_for_openroad(synth.NETLIST_PATH, pnr_input)
     except PnrError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -686,13 +686,14 @@ def main() -> int:
 def render_record(
     rid, when, pdk, metrics, dirty, sha, gds_log
 ) -> str:
+    netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
     return f"""\
 # Record {rid}
 
 - **Record ID**: {rid}
 - **Claim**: A block-level digital place-and-routed layout for `tmds_encoder`
   exists (DEF + merged GDS), built against the gate-level netlist issue #82
-  produced (`flow/tmds_encoder/netlist/tmds_encoder.synth.v`, unmodified) and
+  produced (`{netlist}`, unmodified) and
   the gf180mcu `{STD_CELL_LIB}` standard-cell library at the `{STD_CELL_CORNER}`
   corner (spec/tmds-tx.md DR-0003's synthesized-domain corner, same as #82).
   Addresses #65 item 2 (layout) on the digital partition.
@@ -729,7 +730,7 @@ def render_record(
 - **Result metrics** (from the captured OpenROAD log): {metrics}
 - **Preprocessing** (mechanical, zero-semantic-impact, applied only to an
   in-memory/`flow/build/`-scratch copy fed to OpenROAD's simplified Verilog
-  reader -- the committed `tmds_encoder.synth.v` is never modified): see
+  reader -- the committed `{synth.NETLIST_PATH.name}` is never modified): see
   `flow/pnr_tmds_encoder.py`'s "Two mechanical ... preprocessing steps".
 - **Known limitations (disclosed, not silently worked around)**:
   1. **No standalone timing-closure verdict** -- CTS, setup repair and hold
@@ -746,7 +747,7 @@ def render_record(
      record.
 - **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
-  - Netlist (input, unmodified): `flow/tmds_encoder/netlist/tmds_encoder.synth.v`
+  - Netlist (input, unmodified): `{netlist}`
   - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def`
   - Merged GDS: `layout/gds/tmds_encoder.gds`
   - OpenROAD script: `flow/tmds_encoder/reports/{rid}.pnr.tcl`
