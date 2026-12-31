@@ -1347,15 +1347,23 @@ class BatchCliFlagTests(unittest.TestCase):
         self.assertIn("nothing submitted", err.getvalue())
         return out.getvalue(), err.getvalue()
 
-    def test_dry_run_requires_batch_backend(self):
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertNotEqual(cli_mod.main(["esd-clamp-cv", "--dry-run"]), 0)
-
-    def test_stage_models_requires_batch_backend(self):
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertNotEqual(
-                cli_mod.main(["esd-clamp-cv", "--stage-models", "--dry-run"]), 0
-            )
+    def test_local_backend_rejects_batch_flags_before_pdk_lookup(self):
+        for flags, rejected in (
+            (["--dry-run"], "--dry-run"),
+            (["--stage-models"], "--stage-models"),
+            (["--stage-models", "--dry-run"], "--dry-run"),
+        ):
+            with self.subTest(flags=flags):
+                with (
+                    mock.patch.object(cli_mod, "find_pdk") as find_pdk,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = cli_mod.main(["esd-clamp-cv", *flags])
+                find_pdk.assert_not_called()
+                self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT)
+                self.assertEqual(
+                    err.getvalue().strip(), f"error: {rejected} is only meaningful with --backend batch"
+                )
 
     def test_local_default_unchanged(self):
         args = cli_mod.build_parser().parse_args(["esd-clamp-cv"])
