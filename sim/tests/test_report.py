@@ -74,6 +74,22 @@ class MatrixConformanceRateAxisTests(unittest.TestCase):
         self.assertFalse(conformance["full"])
         self.assertTrue(any("rate" in m for m in conformance["missing"]))
 
+    def test_partial_matrix_reports_all_four_axes_in_order(self):
+        tb = self._tb(rates_mbps=(742.5, 540.0, 270.0))
+        points = [make_point(rate_mbps=540.0)]
+        self.assertEqual(
+            report_mod.matrix_conformance(tb, points),
+            {
+                "full": False,
+                "missing": [
+                    "temperature: missing -40 C, 125 C",
+                    "supply: missing 2.97 V, 3.63 V",
+                    "process: missing MOS corners ff, ss, fs, sf",
+                    "rate: missing 270 Mbps/lane, 742.5 Mbps/lane",
+                ],
+            },
+        )
+
     def test_rate_bearing_matrix_with_both_rates_is_full(self):
         tb = self._tb(rates_mbps=(742.5, 270.0))
         corners = corners_mod.resolve_corners(["mos"])
