@@ -62,6 +62,20 @@ class MuxArcTests(unittest.TestCase):
         self.assertEqual(srf.mux2_i0_to_z_fall_ns(text), 2.0)
 
 
+class IndexTests(unittest.TestCase):
+    def test_reads_only_the_first_quoted_row(self):
+        block = 'index_1("0.01, 0.111", "unused"); index_2("0.001, 0.005, 0.015");'
+        self.assertEqual(srf._parse_index(block, "index_1"), [0.01, 0.111])
+        self.assertEqual(srf._parse_index(block, "index_2"), [0.001, 0.005, 0.015])
+
+    def test_requires_a_complete_index_group(self):
+        for block in ("", 'index_1("0.111"'):
+            with self.subTest(block=block), self.assertRaisesRegex(
+                srf.FeasibilityError, r"no index_1\(\.\.\.\) group found"
+            ):
+                srf._parse_index(block, "index_1")
+
+
 class FlipFlopArcTests(unittest.TestCase):
     def test_reads_the_worst_of_each_pair_for_both_edges(self):
         for ff in (srf.RISING_FF, srf.FALLING_FF):

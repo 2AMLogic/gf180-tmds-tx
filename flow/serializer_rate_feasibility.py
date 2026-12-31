@@ -241,10 +241,10 @@ def mux2_i0_to_z_fall_ns(liberty_text: str) -> float:
 
 def _parse_index(block: str, name: str) -> list[float]:
     """Parse a liberty ``index_1("a, b, ...")`` / ``index_2(...)`` group."""
-    match = re.search(name + r'\((".*?")\s*\)', block)
+    match = re.search(name + r'\("([^"\n]*)"(?:.*?")?\s*\)', block)
     if not match:
         raise FeasibilityError(f"no {name}(...) group found in the expected timing block")
-    return [float(x) for x in re.findall(r'"([^"]*)"', match.group(1))[0].split(",")]
+    return [float(x) for x in match.group(1).split(",")]
 
 
 def _worst_arc_at(
