@@ -17,7 +17,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-SIM_DIR = Path(__file__).resolve().parents[2] / "sim"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SIM_DIR = REPO_ROOT / "sim"
 if str(SIM_DIR) not in sys.path:
     sys.path.insert(0, str(SIM_DIR))
 
@@ -87,7 +88,6 @@ def run_cli(
     argv: list[str] | None,
     *,
     script: Path,
-    repo_root: Path,
     doc: str,
     default_input: Path,
     default_output: Path,
@@ -126,7 +126,7 @@ def run_cli(
 
     source = args.input.resolve()
     try:
-        label = str(source.relative_to(repo_root))
+        label = str(source.relative_to(REPO_ROOT))
     except ValueError:
         label = source.name
 
@@ -144,7 +144,7 @@ def run_cli(
         if args.output.read_text() != rendered:
             print(
                 f"error: {args.output} is stale -- regenerate it with\n"
-                f"  python3 {script.relative_to(repo_root)}",
+                f"  python3 {script.relative_to(REPO_ROOT)}",
                 file=sys.stderr,
             )
             return 1
