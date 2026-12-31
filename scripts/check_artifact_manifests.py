@@ -46,6 +46,8 @@ OPTIONAL = ("name", "media_type")
 KINDS = ("evidence", "transcript", "log", "pdk")
 PRODUCER_TEXT_FIELDS = ("tool", "version", "loom.repo")
 PRODUCER_FIELDS = (*PRODUCER_TEXT_FIELDS, "commit")
+ENTRY_FIELD_SET = frozenset((*REQUIRED, *OPTIONAL))
+PRODUCER_FIELD_SET = frozenset(PRODUCER_FIELDS)
 URI_PREFIX = "artifact:"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 STORAGE_LOCATION_RE = re.compile(r"s3://|arn:aws:")
@@ -57,7 +59,7 @@ def entry_problems(entry) -> list[str]:
         return ["entry is not an object"]
     problems = []
     missing = [f for f in REQUIRED if f not in entry]
-    extra = sorted(set(entry) - set(REQUIRED) - set(OPTIONAL))
+    extra = sorted(entry.keys() - ENTRY_FIELD_SET)
     if missing:
         problems.append(f"missing {', '.join(missing)}")
     if extra:
@@ -74,7 +76,7 @@ def entry_problems(entry) -> list[str]:
     if not isinstance(producer, dict):
         problems.append("producer is not an object")
     else:
-        if set(producer) != set(PRODUCER_FIELDS):
+        if producer.keys() != PRODUCER_FIELD_SET:
             problems.append(f"producer must carry exactly {', '.join(PRODUCER_FIELDS)}")
         for name in PRODUCER_TEXT_FIELDS:
             if not isinstance(producer.get(name), str) or not producer.get(name):
