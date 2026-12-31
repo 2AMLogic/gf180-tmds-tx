@@ -369,6 +369,14 @@ def build_mc_request(
     return request
 
 
+def apply_schematic_signoff_settings(request: dict) -> None:
+    """Configure a batch request in place for committed schematic signoff evidence."""
+    # Kept artifacts would record the collecting host's scratch paths.
+    request["options"]["keep_artifacts"] = False
+    request["batch"]["job_ceiling_check"] = "split"
+    request["netlist_source"] = "schematic"
+
+
 def _models_staged_from_receipt(receipt: dict) -> bool | None:
     """The worker-reported model-staging state of one job's receipt.
 
@@ -482,6 +490,10 @@ def _no_json_message(proc: subprocess.CompletedProcess) -> str:
     return f"klt sim exit {proc.returncode}, no JSON report: {reason}"
 
 
+def _is_json_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def corner_values(corner: dict) -> dict[str, float]:
     """Numeric measurement values of one ``klt sim`` report corner entry.
 
@@ -492,7 +504,7 @@ def corner_values(corner: dict) -> dict[str, float]:
     out: dict[str, float] = {}
     for m in corner.get("measurements") or []:
         value = m.get("value")
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if _is_json_number(value):
             out[m.get("name")] = float(value)
     return out
 
@@ -986,9 +998,6 @@ def swept_point(entry: dict) -> PvtPoint:
     name = str(entry.get("process") or "")
     params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
 
-    def number(value) -> bool:
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-
     if name not in CORNERS:
         raise BatchError(
             f"report corner {entry.get('corner_id')!r}: unknown process corner {name!r}"
@@ -999,10 +1008,10 @@ def swept_point(entry: dict) -> PvtPoint:
             ("temperature_c", entry.get("temperature_c")),
             (SUPPLY_PARAM, params.get(SUPPLY_PARAM)),
         )
-        if not number(value)
+        if not _is_json_number(value)
     ]
     rate = params.get(RATE_PARAM)
-    if rate is not None and not number(rate):
+    if rate is not None and not _is_json_number(rate):
         unnamed.append(RATE_PARAM)
     if unnamed:
         raise BatchError(

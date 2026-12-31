@@ -91,7 +91,7 @@ LOGS_DIRNAME = "logs"
 ENVELOPE_SUFFIX = ".job.json"
 SCRATCH_DIRNAME = "spot-campaign"
 DEFAULT_OUT_ROOT = f"sim/.work/{SCRATCH_DIRNAME}"
-MAX_JOBS = 8
+MAX_JOBS = runner.MAX_DEFAULT_LOCAL_JOBS
 IMAGE_MANIFEST = Path("/etc/eda-batch-image.json")
 ENTRY_POINT = "sim/run_spot_campaign.py"
 
@@ -258,7 +258,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     out_dir.mkdir(parents=True, exist_ok=True)
     log_dir.mkdir(parents=True, exist_ok=True)
     workdir = SIM_DIR / ".work" / experiment / SCRATCH_DIRNAME
-    workers = jobs or min(MAX_JOBS, os.cpu_count() or 2)
+    workers = jobs or runner.default_local_jobs()
     rs = runner_identity()
     started = _dt.datetime.now(_dt.timezone.utc)
 

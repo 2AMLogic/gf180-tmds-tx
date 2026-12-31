@@ -59,10 +59,6 @@ def load_record(path: Path) -> Record:
     return Record(path=path, text=path.read_text())
 
 
-def _cells(line: str) -> list[str]:
-    return [cell.strip() for cell in line.strip().strip("|").split("|")]
-
-
 def parse_results(record: Record) -> Results:
     """Return (measurement names, {corner-id: {name: value}}, {corner-id: verdict}).
 
@@ -83,9 +79,7 @@ def parse_results(record: Record) -> Results:
             # that follows the per-corner one) would be parsed as corners.
             in_table = False
             continue
-        cells = _cells(stripped)
-        if not cells:
-            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
         if cells[0] == "corner-id":
             names = [c for c in cells[1:] if c != "pass/fail"]
             in_table = True

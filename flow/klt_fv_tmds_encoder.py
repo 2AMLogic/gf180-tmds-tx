@@ -45,12 +45,13 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 import gate_level_sim_tmds_encoder as gl  # noqa: E402
+import gen_pnr_netlist  # noqa: E402
+import sdf_tmds_encoder as sdf  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 FLOW_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "klt"
 TESTBENCH = {"module": "test_tmds_encoder", "search_path": str(REPO_ROOT / "verification" / "tmds_encoder")}
-SDF_NETLIST_PATH = FLOW_DIR / "netlist" / "tmds_encoder.pnr.v"
 
 
 def zero_delay_request() -> dict:
@@ -65,7 +66,7 @@ def zero_delay_request() -> dict:
 
 def sdf_request() -> dict:
     pdk = find_pdk()
-    netlist = SDF_NETLIST_PATH
+    netlist = gen_pnr_netlist.DEFAULT_OUT
     filtered_lib = gl.build_filtered_library(pdk, netlist.read_text())
     return {
         "schema": "klt.functional_verification.request/1",
@@ -73,7 +74,7 @@ def sdf_request() -> dict:
         "hdl_toplevel": "tmds_encoder",
         "testbench": TESTBENCH,
         "engine": "icarus",
-        "options": {"sdf": {"file": str(gl.SDF_PATH), "corner": "typ"}},
+        "options": {"sdf": {"file": str(sdf.SDF_PATH), "corner": "typ"}},
     }
 
 

@@ -46,6 +46,14 @@ _SUBCKT_RE = re.compile(r"^\.SUBCKT\s+(?P<name>\S+)\s+(?P<pins>.*)$", re.IGNOREC
 _ENDS_RE = re.compile(r"^\.ENDS\b", re.IGNORECASE)
 
 
+def parse_subckt_card(stripped: str) -> tuple[str, list[str]] | None:
+    """Return the declared cell name and ordered pins of a stripped `.SUBCKT` card."""
+    match = _SUBCKT_RE.match(stripped)
+    if match is None:
+        return None
+    return match.group("name"), match.group("pins").split()
+
+
 def subckt_header(
     stripped: str, extracted_name: str, emitted_name: str | None = None
 ) -> tuple[list[str], str] | None:
@@ -54,14 +62,12 @@ def subckt_header(
     `gen_tmds_final_mux_dut.py` renames the extracted cell), else `None`.
     Any other name is a `TranslationError`: a translator handed the wrong
     extraction must fail loudly, not silently translate a foreign cell."""
-    match = _SUBCKT_RE.match(stripped)
-    if match is None:
+    card = parse_subckt_card(stripped)
+    if card is None:
         return None
-    if match.group("name") != extracted_name:
-        raise TranslationError(
-            f"expected .SUBCKT {extracted_name}, found {match.group('name')!r}"
-        )
-    pins = match.group("pins").split()
+    name, pins = card
+    if name != extracted_name:
+        raise TranslationError(f"expected .SUBCKT {extracted_name}, found {name!r}")
     return pins, f".SUBCKT {emitted_name or extracted_name} {' '.join(pins)}"
 
 

@@ -384,6 +384,9 @@ class TranslationErrorTests(unittest.TestCase):
     def test_wrong_extracted_cell_name_is_an_error(self):
         self._refused(".SUBCKT tmds_final_mux ", ".SUBCKT some_other_cell ")
 
+    def test_extracted_cell_name_is_case_sensitive(self):
+        self._refused(".SUBCKT tmds_final_mux ", ".SUBCKT TMDS_FINAL_MUX ")
+
     def test_orphan_continuation_line_is_an_error(self):
         with self.assertRaises(gen.TranslationError):
             gen.translate("+ VDD VSS vsubs\n", "synthetic", "0" * 64)

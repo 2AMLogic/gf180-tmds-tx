@@ -33,8 +33,6 @@ minimums are not required to prove the DRC/LVS flow at the pad boundary.
 
 from __future__ import annotations
 
-import argparse
-
 import klayout.db as db
 
 # ---------------------------------------------------------------------------
@@ -61,6 +59,7 @@ from gf180_layers import (
     VIA3,
     VIA4,
     make_drawers,
+    run_pad_cli,
 )
 
 
@@ -177,20 +176,7 @@ def build(shorted: bool = False) -> db.Layout:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("-o", "--output", required=True, help="output GDS path")
-    ap.add_argument(
-        "--shorted",
-        action="store_true",
-        help="emit the LVS negative-control (PAD-shorted-to-VSS) variant",
-    )
-    args = ap.parse_args()
-
-    layout = build(shorted=args.shorted)
-    layout.write(args.output)
-    top = layout.top_cell()
-    bbox = top.bbox()
-    print(f"wrote {args.output}: cell {top.name!r}, bbox {bbox.to_dtype(layout.dbu)}")
+    run_pad_cli(build, __doc__)
 
 
 if __name__ == "__main__":

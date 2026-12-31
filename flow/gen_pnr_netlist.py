@@ -46,7 +46,6 @@ section for which question each LVS run actually settles.
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -99,11 +98,7 @@ def main() -> int:
         script.write_text(
             build_tcl(tech_lef, sc_lef, DEF_PATH.resolve(), args.output.resolve())
         )
-        proc = subprocess.run(
-            ["openroad", "-no_init", "-exit", str(script)],
-            capture_output=True,
-            text=True,
-        )
+        proc = pnr.run_openroad_script(script)
     if proc.returncode != 0:
         sys.stderr.write(proc.stdout)
         sys.stderr.write(proc.stderr)

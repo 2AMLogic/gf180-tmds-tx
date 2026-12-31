@@ -132,7 +132,8 @@ SCRIPTS_DIR = REPO_ROOT / "layout" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from pad_ring_wrapper import wrapper_cards  # noqa: E402
+from _dut_translator_cli import parse_subckt_card  # noqa: E402
+from pad_ring_wrapper import CORE_SUBCKT as DUT_SUBCKT, wrapper_cards  # noqa: E402
 
 PEX_DIR = SIM_DIR / "pex"
 #: Default output folder, under the git-ignored simulation scratch root.
@@ -146,7 +147,6 @@ REQUESTS_DIR = SIM_DIR / ".work" / "pex"
 #: ``pin_order_mismatch`` at run time).
 DUT_FILE = PEX_DIR / "gf180_tmds_pad_ring_assembly.spice"
 EXPECTED_PINS = ["IBIAS", "INN", "INP", "OUTN", "OUTP", "VDD", "VSS"]
-DUT_SUBCKT = "gf180_tmds_pad_ring_assembly"
 
 #: The benches whose rows the pex requests cover (DR-0013 rows 1, 2, 4, 5,
 #: 6, 8, 9 -- see sim/pex/README.md's coverage table).
@@ -187,17 +187,17 @@ MAX_UNITS_PER_JOB = 11
 NODE_REWRITES = (("xvhi.tail", "xvhi.xcore.tail"),)
 
 _INCLUDE_RE = re.compile(r"^\s*\.inc(lude)?\b", re.IGNORECASE)
-_SUBCKT_RE = re.compile(r"^\.subckt\s+(\S+)\s+(.*)$", re.IGNORECASE)
 
 
 def _dut_pins(dut_text: str) -> list[str]:
     """Parse the DUT's ``.SUBCKT <name> <pins...>`` header pin list."""
     for line in dut_text.splitlines():
-        match = _SUBCKT_RE.match(line.strip())
-        if match:
-            if match.group(1).lower() != DUT_SUBCKT.lower():
-                continue
-            return match.group(2).split()
+        card = parse_subckt_card(line.strip())
+        if card is None:
+            continue
+        name, pins = card
+        if name.lower() == DUT_SUBCKT.lower():
+            return pins
     raise SystemExit(f"{DUT_FILE.name}: no .SUBCKT {DUT_SUBCKT} header found")
 
 

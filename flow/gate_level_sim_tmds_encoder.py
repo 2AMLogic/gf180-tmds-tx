@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Filtered gf180mcu vendor Verilog models for the `tmds_encoder` SDF
-gate-level run, and the inputs that run shares.
+"""Vendor Verilog models and test clock for the `tmds_encoder` SDF run.
 
 `flow/klt_fv_tmds_encoder.py` re-runs the *exact same, unmodified* cocotb
 testbench (`verification/tmds_encoder/test_tmds_encoder.py`) that already
@@ -9,12 +8,9 @@ verifies `rtl/tmds_encoder.v` -- against the routed gate-level netlist
 `flow/sdf_tmds_encoder.py` extracted
 (`flow/tmds_encoder/sta/tmds_encoder.sdf`) back-annotated through `klt`'s
 `options.sdf`. Icarus Verilog cannot compile the vendor cell-library
-Verilog as shipped, so this module builds the filtered copy that run reads
-(`build_filtered_library`) and locates the vendor `primitives.v` beside it
-(`primitives_path`), and holds the SDF path (`SDF_PATH`) and the test
-clock period (`CLOCK_PERIOD_NS`) that run uses. It is a library only:
-there is no command line, and nothing here invokes the simulator or
-writes a record.
+Verilog as shipped, so this module builds a filtered copy
+(`build_filtered_library`) and locates the vendor `primitives.v`
+(`primitives_path`). It also defines the test clock period (`CLOCK_PERIOD_NS`).
 
 The standalone `$sdf_annotate` driver this file used to carry is retired
 (issue #863). It was documented as an SDF-back-annotated re-simulation of
@@ -103,8 +99,6 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 from sim.harness.pdk import Pdk  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses STD_CELL_LIB/CORNER)
 
-SDF_PATH = REPO_ROOT / "flow" / "tmds_encoder" / "sta" / "tmds_encoder.sdf"
-
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "gate_level_sim"
 
 CLOCK_PERIOD_NS = 50  # see this module's docstring, "Test clock period"
@@ -123,10 +117,6 @@ _IFNONE_EDGE_RE = re.compile(
 
 class GateLevelSimError(RuntimeError):
     pass
-
-
-def used_cell_types(netlist_text: str) -> set[str]:
-    return set(_CELL_TYPE_RE.findall(netlist_text))
 
 
 def guard_for(cell_type: str) -> str:
@@ -159,19 +149,9 @@ def transitive_closure(used_types: set[str], blocks: dict[str, str]) -> list[str
 
 def rewrite_ifnone_edge_paths(text: str) -> tuple[str, int]:
     """See this module's docstring, limitation 1."""
-    out: list[str] = []
-    pos = 0
-    n = 0
-    for m in _IFNONE_EDGE_RE.finditer(text):
-        out.append(text[pos : m.start()])
-        pos = m.end()
-        # Deduplicate within this call's overall output stream is handled by
-        # the caller re-invoking per-block; here we just rewrite in place.
-        src, dst, val = m.group(1), m.group(2), m.group(3)
-        out.append(f"\t({src} => {dst}) = {val};\n\n")
-        n += 1
-    out.append(text[pos:])
-    return "".join(out), n
+    # Captures: \1 source pin, \2 destination pin, \3 placeholder delay.
+    # Duplicate pin pairs are dropped afterwards by `dedupe_module_paths`.
+    return _IFNONE_EDGE_RE.subn(r"\t(\1 => \2) = \3;\n\n", text)
 
 
 def dedupe_module_paths(block_text: str) -> str:
@@ -206,7 +186,8 @@ def build_filtered_library(pdk: Pdk, netlist_text: str) -> Path:
     if not blocks:
         raise GateLevelSimError(f"found no guarded cell blocks in {lib_path}")
 
-    needed = transitive_closure(used_cell_types(netlist_text), blocks)
+    used_types = set(_CELL_TYPE_RE.findall(netlist_text))
+    needed = transitive_closure(used_types, blocks)
 
     out_blocks = []
     total_rewritten = 0

@@ -19,7 +19,6 @@ breaks the build until a fresh envelope is minted and cited.
 from __future__ import annotations
 
 import contextlib
-import datetime as _dt
 import importlib.util
 import io
 import itertools
@@ -40,11 +39,10 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import FROZEN_UTC, frozen_clock, init_git_repo  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin, init_git_repo  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
-from harness import report as report_mod  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
@@ -448,17 +446,13 @@ class RequestTests(unittest.TestCase):
 
     def test_mask_window_exception_rejects_a_changed_bench_analysis(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
-        directory = SIM_DIR / tb.experiment / "envelopes"
         for changed in ("tran 20e-12 100e-9 0 40e-12",
                         "tran 20e-12 350e-9 0 40e-12",
                         "tran 10e-12 205e-9 0 40e-12"):
             with self.subTest(analysis=changed):
                 edited = replace(tb, analyses_by_rate={**tb.analyses_by_rate, 742.5: changed})
-                grid = resolve_grid(edited, rates_mbps=[742.5])
                 with self.assertRaisesRegex(klt.EnvelopeError, "declared analysis changed"):
-                    klt.build_request(edited, grid, "b.spice")
-                with self.assertRaisesRegex(klt.EnvelopeError, "declared analysis changed"):
-                    klt.compose_body(edited, grid, directory)
+                    _render(edited, 742.5)
 
     def test_other_bench_uses_its_declared_per_rate_analysis(self):
         tb = replace(_TB_BY_NAME["cml-driver-eye"],
@@ -523,14 +517,15 @@ class AnalysisSelectionTests(unittest.TestCase):
         self.assertIn("declares 2", str(ctx.exception))
         self.assertIsInstance(ctx.exception.__cause__, batch_mod.BatchError)
         self.assertNotIsInstance(ctx.exception.__cause__, klt.EnvelopeError)
-        directory = SIM_DIR / two.experiment / "envelopes"
-        grid = resolve_grid(two)
-        for build in (
-            lambda: klt.build_request(two, grid, "b.spice"),
-            lambda: klt.compose_body(two, grid, directory),
-        ):
-            with self.assertRaisesRegex(klt.EnvelopeError, "carries exactly one analysis"):
-                build()
+        with self.assertRaisesRegex(klt.EnvelopeError, "carries exactly one analysis"):
+            _render(two)
+
+    def test_render_selects_the_slice_analysis_once(self):
+        tb = _TB_BY_NAME["cml-driver-eye-mask"]
+        with mock.patch.object(klt, "analysis_of", wraps=klt.analysis_of) as select:
+            _render(tb, 742.5)
+        # The body and request share the slice. Measurements use the bench default.
+        self.assertEqual(select.call_args_list, [mock.call(tb, 742.5), mock.call(tb)])
 
     def test_rateless_fallback_supplies_a_bare_tran(self):
         raw = "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1"
@@ -708,7 +703,9 @@ class SharedGridTests(unittest.TestCase):
                             klt.grid_points(bench, rate),
                             list(grid.points),
                         )
-                        block = klt.build_request(bench, grid, "b.spice")["corners"]
+                        block = klt.build_request(
+                            bench, grid, "b.spice", analysis=klt.analysis_for(bench, rate)
+                        )["corners"]
                         self.assertEqual(_block_axes(block), _grid_axes(grid))
                         # the axes the request declares, crossed, are exactly
                         # the resolved points
@@ -737,7 +734,7 @@ class SharedGridTests(unittest.TestCase):
             self.assertEqual(klt.grid_problems([(None, report)], tb), [])
             resolve.assert_called_once_with(tb, rates_mbps=None)
 
-    def test_slice_rate_must_be_a_declared_rate(self):
+    def test_rate_must_be_a_declared_rate(self):
         for tb in (_TB_BY_NAME["cml-driver-eye"], _ALL_TB_BY_NAME["esd-clamp-cv"]):
             with self.assertRaisesRegex(klt.EnvelopeError, "not one of its declared rates"):
                 klt.grid_points(tb, 600.0)
@@ -746,7 +743,9 @@ class SharedGridTests(unittest.TestCase):
             _render(_TB_BY_NAME["cml-driver-eye-mask"], 600.0)
         rateless = _ALL_TB_BY_NAME["esd-clamp-cv"]
         grid = resolve_grid(rateless)
-        block = klt.build_request(rateless, grid, "b.spice")["corners"]
+        block = klt.build_request(
+            rateless, grid, "b.spice", analysis=klt.analysis_for(rateless, None)
+        )["corners"]
         self.assertEqual(_block_axes(block), _grid_axes(grid))
 
     def test_render_requires_a_dut(self):
@@ -757,12 +756,11 @@ class SharedGridTests(unittest.TestCase):
         rateless = replace(_ALL_TB_BY_NAME["esd-clamp-cv"], dut=_ALL_TB_BY_NAME["esd-clamp-cv"].netlist)
         benches = [(slug, tb) for slug, tb in _TB_BY_NAME.items()] + [("esd-clamp-cv", rateless)]
         for slug, tb in benches:
-            directory = (SIM_DIR / slug / "envelopes").resolve()
             slices = tb.rates_mbps if tb.analyses_by_rate else [None]
             for rate in slices:
                 with self.subTest(slug=slug, rate=rate):
                     grid = resolve_grid(tb, rates_mbps=None if rate is None else [rate])
-                    body = klt.compose_body(tb, grid, directory)
+                    body, _ = _render(tb, rate)
                     self.assertIn(
                         f"* grid: {len(grid.corners)} process corners x"
                         f" {len(grid.temperatures_c)} temperatures x {len(grid.supplies)} supplies",
@@ -949,7 +947,7 @@ class GridProblemTests(unittest.TestCase):
         self.assertTrue(all(p.startswith("check swing_c0 min: observed 0.39") for p in problems))
 
 
-class RecordIdAllocationTests(unittest.TestCase):
+class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     """``run_envelope.py`` mints ids through ``report.allocate_record_id``
     (issue #779) under its own occupancy rule -- any ``<id>.*`` envelope
     file -- and never the working-tree scan: the envelope writer records no
@@ -975,20 +973,6 @@ class RecordIdAllocationTests(unittest.TestCase):
         ):
             patched.start()
             self.addCleanup(patched.stop)
-
-    def id_at(self, seconds: int = 0) -> str:
-        """The id an allocation mints ``seconds`` after the frozen clock."""
-        return report_mod.format_record_id(self.short, FROZEN_UTC + _dt.timedelta(seconds=seconds))
-
-    @contextlib.contextmanager
-    def allocating(self):
-        """The frozen clock, yielding a trace of every ``git`` subcommand
-        run inside -- the record of whether an allocation scanned the tree."""
-        with (
-            frozen_clock(),
-            mock.patch.object(report_mod, "_git", wraps=report_mod._git) as git,
-        ):
-            yield git
 
     def bench_in(self, root: Path):
         """The per-rate bench with its ``experiment_dir`` under ``root``, so

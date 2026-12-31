@@ -178,7 +178,8 @@ class SynthError(RuntimeError):
     """A synthesis run failed, or its output failed a sanity check."""
 
 
-def _liberty_path(pdk: Pdk, corner: str) -> Path:
+def liberty_path(pdk: Pdk, corner: str = STD_CELL_CORNER) -> Path:
+    """A corner's liberty, checked to exist; defaults to the nominal (tt_025C_3v30) corner."""
     path = pdk.path / "libs.ref" / STD_CELL_LIB / "lib" / f"{STD_CELL_LIB}__{corner}.lib"
     if not path.is_file():
         raise SynthError(
@@ -189,14 +190,9 @@ def _liberty_path(pdk: Pdk, corner: str) -> Path:
     return path
 
 
-def liberty_path(pdk: Pdk) -> Path:
-    """The nominal (tt_025C_3v30) corner liberty -- reporting/provenance only."""
-    return _liberty_path(pdk, STD_CELL_CORNER)
-
-
 def timing_liberty_path(pdk: Pdk) -> Path:
     """The worst-setup-corner liberty ABC's `-D` delay target is mapped against."""
-    return _liberty_path(pdk, TIMING_CORNER)
+    return liberty_path(pdk, TIMING_CORNER)
 
 
 def sha256(path: Path) -> str:

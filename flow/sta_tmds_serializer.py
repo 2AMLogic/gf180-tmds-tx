@@ -56,9 +56,9 @@ from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 CORNERS = [c for c, _ in encsta.CORNERS]
 
-#: (name, clk_half MHz). clk_bit is twice it and clk_pix a fifth of it.
-TARGET_480P = ("480p", floor.CLK_HALF_MHZ["480p"])
-TARGET_720P60 = ("720p60", floor.CLK_HALF_MHZ["720p60"])
+#: clk_bit runs at twice clk_half and clk_pix at one fifth.
+CLK_HALF_480P_MHZ = floor.CLK_HALF_MHZ["480p"]
+CLK_HALF_720P60_MHZ = floor.CLK_HALF_MHZ["720p60"]
 DUTIES = floor.CLK_HALF_DUTY_BAND
 
 #: Latest arrival of `tmds` after the pixel edge: the encoder's launch flop
@@ -183,12 +183,12 @@ def slack(log: str, name: str) -> float:
     return found[1]
 
 
-def sessions() -> list[tuple[str, str, str, float, float]]:
-    """``(key, kind, target, clk_half MHz, duty)`` run at every corner."""
-    out = [(f"480p_duty{round(d * 100)}", "half", *TARGET_480P, d) for d in DUTIES]
-    out.append(("480p_div", "div", *TARGET_480P, 0.5))
-    out.append(("720p60_duty50", "half", *TARGET_720P60, 0.5))
-    out.append(("720p60_div", "div", *TARGET_720P60, 0.5))
+def sessions() -> list[tuple[str, str, float, float]]:
+    """``(key, kind, clk_half MHz, duty)`` run at every corner."""
+    out = [(f"480p_duty{round(d * 100)}", "half", CLK_HALF_480P_MHZ, d) for d in DUTIES]
+    out.append(("480p_div", "div", CLK_HALF_480P_MHZ, 0.5))
+    out.append(("720p60_duty50", "half", CLK_HALF_720P60_MHZ, 0.5))
+    out.append(("720p60_div", "div", CLK_HALF_720P60_MHZ, 0.5))
     return out
 
 
@@ -216,7 +216,7 @@ def _table(results: dict, key: str, columns: list[tuple[str, str]]) -> str:
 def floor_comparison(results: dict, mux_ns: float) -> str:
     """Netlist requirement (span less slack) against the library floor."""
     corner = enc.TIMING_CORNER
-    period = encsta.period_ns(TARGET_480P[1])
+    period = encsta.period_ns(CLK_HALF_480P_MHZ)
     rows = [
         "| Path | Span ns | Floor requires | Floor margin | Netlist requires | Netlist margin | Netlist vs floor |",
         "|---|---|---|---|---|---|---|",
@@ -285,7 +285,7 @@ def render_record(*, rid, when, pdk, results, mux_ns, inst, hashes, versions, sh
         c for c in CORNERS
         if min(slack(results[c, "720p60_duty50"], n) for n in ("R2R_SETUP",)) >= 0
     ]
-    half_t = encsta.period_ns(TARGET_480P[1])
+    half_t = encsta.period_ns(CLK_HALF_480P_MHZ)
     hashes_md = "\n".join(f"  - `{k}`: `{v}`" for k, v in hashes.items())
 
     return f"""\
@@ -403,7 +403,7 @@ they are covered by the sessions above):
 {div_check}
 ```
 
-## Negative control: 720p60 (`clk_half` {TARGET_720P60[1]} MHz)
+## Negative control: 720p60 (`clk_half` {CLK_HALF_720P60_MHZ} MHz)
 
 Same netlist and script. DR-0014 predicts a violation from its `{corner}` floor, and the
 run violates there on the full-period and half-period paths.
@@ -452,11 +452,9 @@ def main() -> int:
     netlist = synth.NETLIST_PATH
     try:
         tech_lef, sc_lef = pnr.lef_paths(pdk)
-        lib_dir = pdk.path / "libs.ref" / enc.STD_CELL_LIB / "lib"
-        liberties = {c: lib_dir / f"{enc.STD_CELL_LIB}__{c}.lib" for c in CORNERS}
-        for required in (netlist, *liberties.values()):
-            if not required.is_file():
-                raise StaError(f"required input not found: {required}")
+        if not netlist.is_file():
+            raise StaError(f"required input not found: {netlist}")
+        liberties = {c: enc.liberty_path(pdk, c) for c in CORNERS}
         inst = roles(netlist.read_text())
         mux_ns = floor.mux2_i0_to_z_fall_ns(liberties[enc.TIMING_CORNER].read_text())
 
@@ -472,7 +470,7 @@ def main() -> int:
         version = "unknown"
         for corner in CORNERS:
             scripts, logs = [], []
-            for key, kind, _target, mhz, duty in sessions():
+            for key, kind, mhz, duty in sessions():
                 tcl = build_tcl(
                     tech_lef, sc_lef, liberties[corner], netlist,
                     build_sdc(kind, mhz, duty, inst), build_queries(kind, inst),
@@ -506,7 +504,7 @@ def main() -> int:
             hashes=hashes, versions=version,
             sha=git["commit"], dirty=git["dirty"],
         )
-    except (StaError, encsta.StaError, pnr.PnrError, floor.FeasibilityError) as exc:
+    except (StaError, encsta.StaError, enc.SynthError, pnr.PnrError, floor.FeasibilityError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
