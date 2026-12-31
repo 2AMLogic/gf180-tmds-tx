@@ -1498,10 +1498,13 @@ class EvaluateResultsTests(unittest.TestCase):
         results = self._results(1.0, 1.0, 1.0)
         complete = report_mod.evaluate_results(tb, results, expected_points=len(results))
         short = report_mod.evaluate_results(tb, results, expected_points=len(results) + 1)
+        self.assertEqual(report_mod.evaluate_results(tb, results), complete)
         self.assertEqual(complete["status"], "pass")
         self.assertEqual(short["status"], "error")
         self.assertEqual(short["n_ok"], len(results))
         self.assertEqual(short["failures"], [])
+        zero_expected = report_mod.evaluate_results(tb, results, expected_points=0)
+        self.assertEqual(zero_expected["status"], "error")
 
     def test_build_record_publishes_the_verdict_of_the_results_it_is_supplied(self):
         """The record's status, points ok, summary and checks are the

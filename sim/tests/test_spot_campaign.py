@@ -2268,8 +2268,10 @@ class ConsoleSummaryParityTests(CampaignCase):
         self.assertIn("status    : PASS", cli_out)
         self.assertIn("status    : PASS", rec_out)
         self.assertEqual(spy.call_count, 3)
-        for call in spy.call_args_list:
-            self.assertEqual(call.kwargs["expected_points"], len(GRID))
+        cli, spot_run, record = spy.call_args_list
+        self.assertNotIn("expected_points", cli.kwargs)
+        self.assertEqual(spot_run.kwargs["expected_points"], len(GRID))
+        self.assertNotIn("expected_points", record.kwargs)
 
     def _run_cli_counting_report_calls(self, *argv: str):
         """The corner CLI on ``argv``, with the ``report`` calls a run may make
@@ -2308,10 +2310,9 @@ class ConsoleSummaryParityTests(CampaignCase):
     def test_no_write_run_decides_through_the_evaluator_without_building_a_record(self):
         """A ``--no-write`` run reaches its verdict through
         ``report.evaluate_results`` alone -- once, for the results the grid
-        returned, held to the count ``build_record`` gives them -- and never
-        probes the environment, scans the working tree or assembles the
-        record it would discard: the commit identity alone still names its
-        record id and work directory. Its summary, trailing lines and exit
+        returned. The commit identity alone names its record id and work
+        directory, so it skips the environment probe, working tree scan and
+        record construction. Its summary, trailing lines and exit
         code are those of a record-writing run."""
         complete = len(GRID)
         passing = [self.HEADER, f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
@@ -2372,7 +2373,7 @@ class ConsoleSummaryParityTests(CampaignCase):
                 self.assertEqual((environment.call_count, build_record.call_count), (0, 0))
                 self.assertEqual((scan.call_count, order), (0, ["grid"]))
                 self.assertEqual(verdict.call_count, 1)
-                self.assertEqual(verdict.call_args.kwargs["expected_points"], expected["returned"])
+                self.assertNotIn("expected_points", verdict.call_args.kwargs)
                 self.assertEqual(verdict.call_args.args[0].experiment, EXPERIMENT)
                 self.assertEqual(
                     [r.point.corner_id for r in verdict.call_args.args[1]],
@@ -2413,7 +2414,7 @@ class ConsoleSummaryParityTests(CampaignCase):
         self.assertEqual(
             (environment.call_count, build_record.call_count, verdict.call_count), (1, 1, 1)
         )
-        self.assertEqual(verdict.call_args.kwargs["expected_points"], len(GRID))
+        self.assertNotIn("expected_points", verdict.call_args.kwargs)
 
         pdk, ngspice, repo_root, git = environment.call_args.args
         self.assertEqual(pdk.path, self.root / "fake-pdk")

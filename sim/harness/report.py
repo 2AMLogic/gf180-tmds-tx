@@ -306,7 +306,7 @@ def _evaluate_checks(
 
 
 def evaluate_results(
-    tb: Testbench, results: list[PointResult], *, expected_points: int
+    tb: Testbench, results: list[PointResult], *, expected_points: int | None = None
 ) -> dict:
     """The PVT verdict of one grid: summary, check failures, points ok, status.
 
@@ -315,19 +315,20 @@ def evaluate_results(
     skip record construction, and the ``run`` command of
     ``sim/harness/spot_campaign.py``, so a runner's exit code and the record
     rebuilt from the same results cannot disagree on what the measurements
-    mean. ``expected_points`` is the grid the caller holds its results to:
-    record construction and a ``--no-write`` run classify the results they
-    were supplied (``len(results)``), the Spot runner checks against the
-    grid it requested. A grid with fewer ``ok`` points than that
-    is ``error`` whatever the checks say (their failures are still
-    returned); otherwise a violated check is ``fail`` and a clean grid is
-    ``pass``. Each caller keeps its own exit code and precedence -- the Spot
-    runner's missing and empty log checks stay in its wrapper.
+    mean. ``expected_points`` defaults to the number of supplied results.
+    The Spot runner passes the size of the grid it requested. If the number
+    of ``ok`` points differs from the expected count, the status is ``error``
+    and any check failures are still returned. Otherwise a violated check
+    is ``fail`` and a clean grid is ``pass``. Each caller keeps its own exit
+    code and precedence -- the Spot runner's missing and empty log checks
+    stay in its wrapper.
 
     Each ``ok`` point counts toward completion, even when it has no
     readings. Summaries and point limits share the available readings
     for each measurement in result order.
     """
+    if expected_points is None:
+        expected_points = len(results)
     samples_by_name: _SamplesByName = {name: [] for name in tb.measure.keys() | tb.checks.keys()}
     n_ok = 0
     for result in results:
@@ -524,7 +525,7 @@ def build_record(
     """
     if conformance is None:
         conformance = matrix_conformance(tb, points)
-    verdict = evaluate_results(tb, results, expected_points=len(results))
+    verdict = evaluate_results(tb, results)
 
     corners = []
     seen = set()

@@ -433,7 +433,7 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
             problems.append(str(exc))
     if problems:
         return problems
-    verdict = evaluate_results(tb, points, expected_points=len(points))
+    verdict = evaluate_results(tb, points)
     return [
         f"check {f['measurement']} {f['kind']}: observed {f['value']!r} at {f['at']} "
         f"(limit {f['limit']!r})"
