@@ -1979,24 +1979,25 @@ class DefaultGridTests(unittest.TestCase):
     def test_a_campaign_record_renders_its_job_and_its_writer(self):
         record = self._record()
         record["campaign"] = {
-            "job": "rs-g-s00",
-            "group": "rs-g",
-            "shard": "s00",
-            "image_profile": "sim",
-            "image_id": IMAGE_ID,
-            "image_pin_digest": None,
-            "instance_type": "m6i.4xlarge",
-            "capacity": "spot",
-            "script": spot_campaign.ENTRY_POINT,
-            "args": ["run", "exp"],
-            "commit": "861c7a8",
-            "source_sha256": TARBALL_SHA,
-            "exit_code": 0,
-            "wall_seconds": 42,
-            "grid_wall_seconds": 9.5,
-            "workers": 8,
-            "retry_count": None,
-            "envelope": "sim/exp/records/20260731-112754-861c7a8.job.json",
+            "envelope": {
+                "job": "rs-g-s00",
+                "group": "rs-g",
+                "shard": "s00",
+                "image_profile": "sim",
+                "image_id": IMAGE_ID,
+                "image_pin_digest": None,
+                "instance_type": "m6i.4xlarge",
+                "capacity": "spot",
+                "script": spot_campaign.ENTRY_POINT,
+                "args": ["run", "exp"],
+                "commit": "861c7a8",
+                "source_sha256": TARBALL_SHA,
+                "exit_code": 0,
+                "wall_seconds": 42,
+                "campaign": {"grid_wall_seconds": 9.5, "workers": 8},
+                "retry_count": None,
+            },
+            "envelope_rel": "sim/exp/records/20260731-112754-861c7a8.job.json",
         }
         record["written_by"] = "sim/run_spot_campaign.py record"
         text = report.render_record(record, "exp")

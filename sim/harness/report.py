@@ -960,30 +960,32 @@ def campaign_lines(campaign: dict) -> list[str]:
     it names a storage location; ``sim/README.md`` (``Spot campaigns``) owns
     the field list.
     """
-    retries = campaign.get("retry_count")
-    pin = campaign.get("image_pin_digest")
+    envelope = campaign["envelope"]
+    grid = envelope["campaign"]
+    retries = envelope.get("retry_count")
+    pin = envelope.get("image_pin_digest")
     return [
         "## Campaign",
         "",
         "- Kind: `repo-script` job on the Spot batch fleet",
-        f"- Job: `{campaign['job']}` (group `{campaign['group']}`, shard "
-        f"`{campaign['shard']}`), image profile `{campaign['image_profile']}`, "
-        f"{campaign['capacity']}",
-        f"- Instance: `{campaign['instance_type']}`, image `{campaign['image_id']}`"
+        f"- Job: `{envelope['job']}` (group `{envelope['group']}`, shard "
+        f"`{envelope['shard']}`), image profile `{envelope['image_profile']}`, "
+        f"{envelope['capacity']}",
+        f"- Instance: `{envelope['instance_type']}`, image `{envelope['image_id']}`"
         + (f" (pin digest `{pin}`)" if pin else ""),
         (
-            f"- Script: `{' '.join([campaign['script'], *campaign['args']])}` at "
-            if campaign.get("args_verified", True)
-            else f"- Script: `{campaign['script']}` (arguments not verified: this "
-            f"result predates the recorded request; {campaign['workers']} worker(s) "
+            f"- Script: `{' '.join([envelope['script'], *envelope['args']])}` at "
+            if envelope.get("args_verified", True)
+            else f"- Script: `{envelope['script']}` (arguments not verified: this "
+            f"result predates the recorded request; {grid['workers']} worker(s) "
             "observed) at "
         )
-        + f"commit `{campaign['commit']}`",
-        f"- Source tarball sha256: `{campaign['source_sha256']}`",
-        f"- Exit code {campaign['exit_code']}; job wall {campaign['wall_seconds']} s "
-        f"(grid {_fmt(campaign['grid_wall_seconds'])} s on {campaign['workers']} "
+        + f"commit `{envelope['commit']}`",
+        f"- Source tarball sha256: `{envelope['source_sha256']}`",
+        f"- Exit code {envelope['exit_code']}; job wall {envelope['wall_seconds']} s "
+        f"(grid {_fmt(grid['grid_wall_seconds'])} s on {grid['workers']} "
         f"worker(s)); retries {'unknown' if retries is None else retries}",
-        f"- Job envelope (public-safe): `{campaign['envelope']}`",
+        f"- Job envelope (public-safe): `{campaign['envelope_rel']}`",
     ]
 
 
