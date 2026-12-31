@@ -238,9 +238,9 @@ class Testbench:
         analysis line; every other point -- an unmapped rate, a DC bench's
         ``rate_mbps=None`` -- runs the default ``analyses`` list unchanged.
         The single backend composers (``runner.compose_deck``'s control
-        block, ``batch._analysis``'s one-analysis request contract, the pex
-        request generator) all pick their line through here, so a per-rate
-        window applies to every path at once.
+        block, ``batch.build_swept_request``'s one-analysis request contract,
+        the pex request generator) all pick their line through here, so a
+        per-rate window applies to every path at once.
         """
         if rate_mbps is not None:
             mapped = self.analyses_by_rate.get(rate_mbps)
