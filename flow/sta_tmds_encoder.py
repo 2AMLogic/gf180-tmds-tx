@@ -480,14 +480,15 @@ def main() -> int:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     STA_DIR.mkdir(parents=True, exist_ok=True)
 
-    # The canonical committed constraint file is the 720p60 one; per-target
-    # copies live beside the per-run scripts.
-    SDC.write_text(build_sdc(TARGETS[0][1], TARGETS[0][0]))
-
     results: list[Result] = []
-    for target, freq_mhz in TARGETS:
+    for index, (target, freq_mhz) in enumerate(TARGETS):
+        sdc_text = build_sdc(freq_mhz, target)
+        # The canonical committed constraint file is the 720p60 (first) one;
+        # per-target copies live beside the per-run scripts.
+        if index == 0:
+            SDC.write_text(sdc_text)
         sdc_path = REPORTS_DIR / f"{rid}.sta_{target}.sdc"
-        sdc_path.write_text(build_sdc(freq_mhz, target))
+        sdc_path.write_text(sdc_text)
         for corner in CORNERS:
             stem = f"{rid}.sta_{corner}_{target}"
             log_path = REPORTS_DIR / f"{stem}.log"

@@ -322,7 +322,10 @@ class DriverTest(unittest.TestCase):
         )
 
     def test_sta_driver_parses_the_returned_text_at_every_corner_and_target(self):
-        with mock.patch.object(pnr, "openroad_version") as version:
+        with (
+            mock.patch.object(pnr, "openroad_version") as version,
+            mock.patch.object(sta, "build_sdc", wraps=sta.build_sdc) as render,
+        ):
             code, out, err, launcher = self.drive(
                 "sta", lambda script, log_path: (0, archived_sta_log(log_path))
             )
@@ -344,6 +347,12 @@ class DriverTest(unittest.TestCase):
             ],
         )
         self.assertFalse(list(self.reports.glob("*.log")))
+        # One render per target; the canonical SDC reuses the first one's text.
+        self.assertEqual(
+            render.call_args_list, [mock.call(freq, target) for target, freq in sta.TARGETS]
+        )
+        first_copy = self.reports / f"{RID}.sta_{sta.TARGETS[0][0]}.sdc"
+        self.assertEqual(sta.SDC.read_bytes(), first_copy.read_bytes())
 
     def test_sta_requires_the_synthesis_output_before_launch(self):
         self.netlist.unlink()
