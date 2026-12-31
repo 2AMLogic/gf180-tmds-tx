@@ -38,7 +38,6 @@ change the exit status: it is a result, and the record states it.
 from __future__ import annotations
 
 import argparse
-import datetime as _dt
 import re
 import sys
 from pathlib import Path
@@ -468,8 +467,7 @@ def main() -> int:
         mux_ns = floor.mux2_i0_to_z_fall_ns(liberties[enc.TIMING_CORNER].read_text())
 
         git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
-        when = _dt.datetime.now(_dt.timezone.utc)
-        rid = enc.record_id(when)
+        when, rid = enc.new_record_id()
         synth.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
         synth.RECORDS_DIR.mkdir(parents=True, exist_ok=True)
         work = REPO_ROOT / "flow" / "build" / "sta_serializer"

@@ -24,7 +24,6 @@ Needs ``yosys`` on PATH and the gf180mcu PDK (resolved as for the encoder).
 from __future__ import annotations
 
 import argparse
-import datetime as _dt
 import re
 import sys
 from pathlib import Path
@@ -78,8 +77,7 @@ def main() -> int:
         return 1
 
     git = harness.git_provenance(REPO_ROOT)  # before this run writes anything
-    when = _dt.datetime.now(_dt.timezone.utc)
-    rid = enc.record_id(when)
+    when, rid = enc.new_record_id()
     for directory in (REPORTS_DIR, RECORDS_DIR, NETLIST_PATH.parent):
         directory.mkdir(parents=True, exist_ok=True)
     paths = {ext: REPORTS_DIR / f"{rid}.synth.{ext}" for ext in ("ys", "constr", "log")}

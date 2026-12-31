@@ -28,7 +28,7 @@ Takes the routed DEF issue #84 already produced and committed
 
 PDK resolution reuses ``sim/harness/pdk.py``'s ``find_pdk``, the record ID and
 the append-only record writer are ``flow/synth_tmds_encoder.py``'s
-(``record_id``, ``write_flow_record``) along with its nominal-corner liberty
+(``new_record_id``, ``write_flow_record``) along with its nominal-corner liberty
 lookup (``liberty_path``), and standard-cell LEF resolution reuses
 ``flow/pnr_tmds_encoder.py``'s ``lef_paths`` -- same PDK-pinning convention
 as both those scripts.
@@ -87,7 +87,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-import synth_tmds_encoder as synth  # noqa: E402  (reuses record_id, write_flow_record)
+import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record)
 import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB/CORNER, run_openroad, openroad_version)
 
 TOP = "tmds_encoder"
@@ -187,8 +187,7 @@ def main() -> int:
         )
         return 1
 
-    when = synth._dt.datetime.now(synth._dt.timezone.utc)
-    rid = synth.record_id(when)
+    when, rid = synth.new_record_id()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = REPORTS_DIR / f"{rid}.sta.log"
 
