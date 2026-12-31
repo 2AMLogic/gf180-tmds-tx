@@ -45,11 +45,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, RID, WHEN, touch  # noqa: E402
+from _fixtures import PDK, RID, SHA, WHEN, touch  # noqa: E402
 import pnr_tmds_encoder as pnr  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402
 
-SHA = "0a1b2c3d"
 TCL_PATH = f"flow/tmds_encoder/reports/{RID}.pnr.tcl"
 GDS_LOG = Path(f"flow/tmds_encoder/reports/{RID}.gds_merge.log")
 
