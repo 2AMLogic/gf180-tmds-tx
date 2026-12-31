@@ -918,6 +918,35 @@ class AppendOnlyTests(_SeededRepo):
         problems = self.check()
         self.assertTrue(any("deleted since" in p for p in problems), problems)
 
+    def test_append_only_reports_literal_git_paths(self):
+        record = f"sim/café/records/{RECORD_ID}.md"
+        manifest = f"manifests/artifacts/café-{RECORD_ID}.manifest.json"
+        corners = f"sim/output-voltage-tc/corners/{RECORD_ID}"
+        tabbed = f"{corners}/run\tnotes"
+        spaced = f"{corners}/notes "
+        for path in (record, manifest, tabbed, spaced):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("original\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "add evidence with literal paths")
+
+        for path in (record, manifest):
+            (self.root / path).write_text("changed\n")
+        for path in (tabbed, spaced):
+            (self.root / path).unlink()
+        problems, skipped = evidence_lint.check_append_only(self.root, "HEAD")
+        self.assertIsNone(skipped)
+        self.assertCountEqual(
+            [(p.path, p.message.split(" since ", 1)[0]) for p in problems],
+            [
+                (record, "modified"),
+                (manifest, "modified"),
+                (tabbed, "deleted"),
+                (spaced, "deleted"),
+            ],
+        )
+
     def test_deleting_a_netlist_snapshot_is_rejected(self):
         snapshot = self.root / "sim/output-voltage-tc/netlist-snapshots" / f"{RECORD_ID}.spice"
         snapshot.unlink()
@@ -953,6 +982,7 @@ class AppendOnlyTests(_SeededRepo):
                 (
                     "diff",
                     "--name-status",
+                    "-z",
                     "--no-renames",
                     "--diff-filter=MD",
                     self.base,
