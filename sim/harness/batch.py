@@ -459,29 +459,16 @@ def _stderr_error(stderr: str) -> tuple[str, str] | None:
     return None
 
 
-def _capacity_refusal(proc: subprocess.CompletedProcess) -> str:
-    """The ``error.code`` of the fleet capacity refusal a ``klt sim`` run
-    ended in, or ``""`` for any other outcome: stdout is empty, as it is
-    whenever klt wrote no report, and the error envelope on stderr carries
-    one of :data:`CAPACITY_REFUSAL_CODES`. A stderr line that only mentions
-    capacity is not a refusal."""
-    if proc.stdout.strip():
-        return ""
-    error = _stderr_error(proc.stderr)
-    return error[0] if error is not None and error[0] in CAPACITY_REFUSAL_CODES else ""
-
-
 def _resubmit_count(count: int) -> str:
     return f"{count} resubmit" + ("" if count == 1 else "s")
 
 
-def _no_json_message(proc: subprocess.CompletedProcess) -> str:
+def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] | None) -> str:
     """The diagnosis for a ``klt sim`` run that printed no JSON report: the
     exit status and the reason klt gave on stderr -- a JSON error envelope's
     ``error.message`` (where a ``batch backend failed: ...`` fault lands),
     prefixed ``[error.code]`` when klt classified the fault (issue #807),
     else the last stderr line, else ``no output`` when klt said nothing."""
-    error = _stderr_error(proc.stderr)
     if error is None:
         reason = (proc.stderr.strip().splitlines() or ["no output"])[-1]
     else:
@@ -918,12 +905,13 @@ def _unrun_summary(unrun: list[dict]) -> str:
 
 @dataclass(frozen=True)
 class _SweptSubmission:
-    """Final report and retry state for one swept request."""
+    """Final report or stderr diagnostic and the retry state for one swept request."""
 
     report: dict | None
     unrun: list[dict]
     resumed: bool
     attempts: list[tuple[str, subprocess.CompletedProcess]]
+    error: tuple[str, str] | None
     refusal: str
     resubmits: int
 
@@ -934,8 +922,8 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
     ``attempts`` is every ``klt sim`` run in order as ``(separator,
     process)``, the separator naming why that run was made ("" for the
     first) -- what the per-corner logs are written from. The fleet's own
-    capacity wait runs inside each submit. A whole request that ``klt sim``
-    exits ``1`` on with a capacity code (:func:`_capacity_refusal`) is
+    capacity wait runs inside each submit. A whole request that ends with
+    blank stdout and a stderr code in :data:`CAPACITY_REFUSAL_CODES` is
     submitted again, up to :data:`CAPACITY_RESUBMITS` times; ``refusal`` is
     the last code and ``resubmits`` how many were made. A report that came
     back with corners that never ran (:func:`_unrun_corners`) gets one
@@ -957,7 +945,9 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
             report = json.loads(proc.stdout)
         except ValueError:
             report = None
-        refusal = _capacity_refusal(proc)
+        error = None if isinstance(report, dict) else _stderr_error(proc.stderr)
+        code = error[0] if error and not proc.stdout.strip() else ""
+        refusal = code if code in CAPACITY_REFUSAL_CODES else ""
         if isinstance(report, dict):
             unrun = _unrun_corners(report)
             if not unrun or resume or not _resumable(report):
@@ -979,6 +969,7 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
         unrun=unrun,
         resumed=resume,
         attempts=attempts,
+        error=error,
         refusal=refusal,
         resubmits=resubmits,
     )
@@ -1257,7 +1248,7 @@ def run_swept(
                 f"for capacity). 0 of {len(points)} points measured, {len(points)} not measured "
                 f"(1 request refused for capacity)"
             )
-        raise BatchError(_no_json_message(submission.attempts[-1][1]))
+        raise BatchError(_no_json_message(submission.attempts[-1][1], submission.error))
     ordered = assemble(points, results)
     for result in ordered:
         result.dut_sha256 = dut.sha256
