@@ -154,6 +154,11 @@ SOLVER_METHODS = ("trap", "gear")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _file_sha256(path: Path) -> str:
+    """SHA-256 hex digest of the file's bytes as they are on disk now (uncached)."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 @dataclass(frozen=True)
 class SpiceInput:
     """One SPICE input as a single publication captured it: the sha256 of the
@@ -262,15 +267,15 @@ class Testbench:
 
     @property
     def netlist_sha256(self) -> str:
-        return hashlib.sha256(self.netlist.read_bytes()).hexdigest()
+        return _file_sha256(self.netlist)
 
     @property
     def manifest_sha256(self) -> str:
-        return hashlib.sha256((self.directory / MANIFEST_NAME).read_bytes()).hexdigest()
+        return _file_sha256(self.directory / MANIFEST_NAME)
 
     @property
     def dut_sha256(self) -> str:
-        return "" if self.dut is None else hashlib.sha256(self.dut.read_bytes()).hexdigest()
+        return "" if self.dut is None else _file_sha256(self.dut)
 
     @property
     def dut_path(self) -> str:
