@@ -88,7 +88,7 @@ sys.path.insert(0, str(REPO_ROOT / "flow"))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record)
-import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB/CORNER, run_openroad, openroad_version)
+import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, ORFS_GF180_PLATFORM, STD_CELL_LIB/CORNER, run_openroad, openroad_version)
 
 TOP = "tmds_encoder"
 
@@ -112,16 +112,7 @@ SPEF_PATH = STA_DIR / "tmds_encoder.spef"
 # platform's typical-process deck) -- see this module's docstring's "RC
 # extraction corner" section for why pairing it with the `tt_025C_3v30`
 # liberty corner is not a mismatch.
-ORFS_ROOT = Path("/OpenROAD-flow-scripts")
-ORFS_RCX_RULES = (
-    ORFS_ROOT
-    / "flow"
-    / "platforms"
-    / "gf180"
-    / "openROAD"
-    / "rcx"
-    / "gf180mcu_1p5m_1tm_9k_sp_smim_OPTB_typ.rules"
-)
+ORFS_RCX_RULES = pnr.ORFS_GF180_PLATFORM / "openROAD" / "rcx" / "gf180mcu_1p5m_1tm_9k_sp_smim_OPTB_typ.rules"
 RCX_CORNER_NAME = "TYP"
 RCX_RC_CORNER = "FuncRCtyp"  # config.mk's own TC_RCX_RC_CORNER label
 

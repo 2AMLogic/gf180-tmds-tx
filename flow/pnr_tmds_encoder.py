@@ -269,11 +269,9 @@ SETUP_MARGIN_NS = 0.5
 # metadata (KLayout technology file + GDS layer map), not design data. Paths
 # are inside the `openroad/orfs` container image this driver was run
 # through; see flow/README.md's "Pinned toolchain".
-ORFS_ROOT = Path("/OpenROAD-flow-scripts")
-ORFS_KLAYOUT_LYT = ORFS_ROOT / "flow" / "platforms" / "gf180" / "KLayout" / "gf180mcu_5LM_1TM_9K_9t.lyt"
-ORFS_LAYER_MAP = (
-    ORFS_ROOT / "flow" / "platforms" / "gf180" / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_edi2gds.layermap"
-)
+ORFS_GF180_PLATFORM = Path("/OpenROAD-flow-scripts/flow/platforms/gf180")
+ORFS_KLAYOUT_LYT = ORFS_GF180_PLATFORM / "KLayout" / "gf180mcu_5LM_1TM_9K_9t.lyt"
+ORFS_LAYER_MAP = ORFS_GF180_PLATFORM / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_edi2gds.layermap"
 
 _DATABASE_MICRONS_RE = re.compile(r"DATABASE\s+MICRONS\s+(\d+)")
 _LYT_DBU_RE = re.compile(r"<dbu>[^<]*</dbu>")
