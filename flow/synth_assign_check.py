@@ -8,7 +8,7 @@ import re
 #: A top-level continuous assignment in the written netlist, e.g.
 #: `  assign cnt[0] = 1'h0;` or `  assign word_keep_s3[9:8] = { 1'h0, qm8_s3 };`.
 ASSIGN_RE = re.compile(
-    r"^  assign (?P<net>\w+)\[(?P<msb>\d+)(?::(?P<lsb>\d+))?\] = (?P<rhs>[^;]+);\n",
+    r"^  assign (?P<net>\w+)\[(?P<msb>\d+)(?::(?P<lsb>\d+))?\] = [^;]+;\n",
     re.MULTILINE,
 )
 
