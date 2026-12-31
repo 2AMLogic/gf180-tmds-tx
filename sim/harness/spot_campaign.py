@@ -918,12 +918,7 @@ def record_on_worker(
             f"this checkout is at {now['commit'][:12]} but the campaign ran at "
             f"{source_commit[:12]}; record from the commit that ran"
         )
-    git = {
-        "commit": source_commit,
-        "short": source_commit[:7],
-        "branch": now["branch"],
-        "dirty": False,
-    }
+    git = {**now, "dirty": False}
 
     ran = payload["testbench"]
     inputs = report.capture_inputs(tb)
