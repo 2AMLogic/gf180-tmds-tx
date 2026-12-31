@@ -249,12 +249,12 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
             f"in the netlist (e.g. {[f'{n}: {instances[n]} -> {components[n][0]}' for n in retyped[:5]]}) "
             "-- netlist and layout are out of sync"
         )
-    extra = sorted(set(components) - set(instances))
     physical_only = 0
     timing_inserted = 0
     unexpected = []
-    for name in extra:
-        cell, source_timing = components[name]
+    for name, (cell, source_timing) in components.items():
+        if name in instances:
+            continue
         if _PHYSICAL_ONLY_RE.search(cell):
             physical_only += 1
         elif source_timing:
@@ -262,6 +262,7 @@ def assert_def_matches_netlist(netlist: Path, routed_def: Path) -> tuple[int, in
         else:
             unexpected.append(name)
     if unexpected:
+        unexpected.sort()
         raise StaError(
             f"{len(unexpected)} DEF component(s) are neither netlist instances, "
             "physical-only cells, nor SOURCE TIMING (CTS/hold-repair) insertions "
