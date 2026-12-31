@@ -818,23 +818,21 @@ def check_experiments(root: Path, experiments: dict) -> list:
         for record_id in sorted(experiment.records):
             problems += check_record(experiment, record_id, records, superseded_ids)
         # Orphans: evidence with no record is evidence nobody can cite.
-        for record_id in sorted(experiment.snapshots):
-            if record_id not in experiment.records:
-                problems.append(
-                    Problem(
-                        experiment.snapshots[record_id],
-                        f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
-                        f"{record_id}{RECORD_SUFFIX}",
-                    )
+        for record_id in sorted(experiment.snapshots.keys() - experiment.records.keys()):
+            problems.append(
+                Problem(
+                    experiment.snapshots[record_id],
+                    f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
+                    f"{record_id}{RECORD_SUFFIX}",
                 )
-        for record_id in sorted(experiment.corner_files):
-            if record_id not in experiment.records:
-                problems.append(
-                    Problem(
-                        stored_log_prefix(slug, record_id),
-                        f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
-                        f"{record_id}{RECORD_SUFFIX}",
-                    )
+            )
+        for record_id in sorted(experiment.corner_files.keys() - experiment.records.keys()):
+            problems.append(
+                Problem(
+                    stored_log_prefix(slug, record_id),
+                    f"orphan: no summary record at sim/{slug}/{RECORDS_DIR}/"
+                    f"{record_id}{RECORD_SUFFIX}",
+                )
                 )
     return problems
 
