@@ -125,6 +125,14 @@ class RecordTimingDescriptionTest(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertIn("'instance_count': '123'", render({"instance_count": "123"}))
 
+    def test_record_cites_the_relocated_synthesis_output(self):
+        netlist = Path("relocated/encoder.v")
+        with mock.patch.object(synth, "NETLIST_PATH", REPO_ROOT / netlist):
+            text = render()
+        self.assertIn(f"produced (`{netlist.as_posix()}`, unmodified)", text)
+        self.assertIn(f"the committed `{netlist.name}`", text)
+        self.assertIn(f"Netlist (input, unmodified): `{netlist.as_posix()}`", text)
+
 
 class SavedTclRecipeTest(unittest.TestCase):
     """The saved Tcl is the one recipe the record points at, so it must carry

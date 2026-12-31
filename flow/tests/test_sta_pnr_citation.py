@@ -23,10 +23,13 @@ the replayed record is compared against the archived one, never written.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
@@ -127,6 +130,17 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
     def test_cites_it_where_the_routed_def_is(self):
         self.assertIn(f"record {sta.PNR_RECORD_ID}", self.provenance)
         self.assertIn(UPSTREAM_TCL, self.provenance)
+
+    def test_record_cites_and_hashes_the_relocated_synthesis_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            netlist = Path(tmp) / "relocated.v"
+            netlist.write_bytes(synth.NETLIST_PATH.read_bytes() + b"\n// relocated copy\n")
+            with mock.patch.object(synth, "NETLIST_PATH", netlist):
+                text = render()
+            citation = Path(os.path.relpath(netlist, REPO_ROOT)).as_posix()
+            self.assertIn(f"Netlist: `{citation}`", text)
+            self.assertIn(f"SHA-256 `{synth.sha256(netlist)}`", text)
+            self.assertIn(f"Netlist (input, unmodified): `{citation}`", text)
 
     def test_cited_tcl_is_the_timing_configuration(self):
         tcl = (REPO_ROOT / UPSTREAM_TCL).read_text()
