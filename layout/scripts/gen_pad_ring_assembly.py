@@ -355,8 +355,11 @@ def build(
     # Each structure is centred in its own PAD_PITCH_UM slot (scope item 4)
     # rather than offset by the pre-#149 placeholder's fixed 0.5um, which was
     # fine for a 6.6um plate and is not for a struct_width-um one.
-    pad0 = _draw_production_pad(top, L, pad0_cx - struct_width / 2, PAD_STRUCT_OY_UM, "OUTP", n_fingers, bus_width)
-    pad1 = _draw_production_pad(top, L, pad1_cx - struct_width / 2, PAD_STRUCT_OY_UM, "OUTN", n_fingers, bus_width)
+    # The taps and the VDD-side clamps below reuse these two x origins.
+    pad0_ox = pad0_cx - struct_width / 2
+    pad1_ox = pad1_cx - struct_width / 2
+    pad0 = _draw_production_pad(top, L, pad0_ox, PAD_STRUCT_OY_UM, "OUTP", n_fingers, bus_width)
+    pad1 = _draw_production_pad(top, L, pad1_ox, PAD_STRUCT_OY_UM, "OUTN", n_fingers, bus_width)
 
     # -- Distributed substrate taps along each VSS-side clamp row -----------
     # DF.14_MV's 15 um reach, the VSS-side counterpart of the Nwell row in
@@ -372,8 +375,7 @@ def build(
     psub_tap_cy = tap_top - TAP_WIDTH_UM / 2
     positions = tap_positions(pad0["row_span"], pad0["finger_top"] - tap_top)
     dvss_cy = (DVSS_BAND[0] + DVSS_BAND[1]) / 2
-    for slot_cx in (pad0_cx, pad1_cx):
-        row_x0 = slot_cx - struct_width / 2
+    for row_x0 in (pad0_ox, pad1_ox):
         for pos in positions:
             _draw_tap(top, L, row_x0 + pos + TAP_WIDTH_UM / 2, psub_tap_cy, PPLUS, "VSS")
         land_cx = row_x0 + positions[0] + TAP_WIDTH_UM / 2
@@ -392,8 +394,7 @@ def build(
     # strap's Metal3 through one via2.
     vdd_oy = pad0["array_top"] + VDD_CLAMP_GAP_UM  # both slots share it
     strap_cy = (DVDD_BAND[0] + DVDD_BAND[1]) / 2
-    for slot_cx in (pad0_cx, pad1_cx):
-        ox = slot_cx - struct_width / 2
+    for ox in (pad0_ox, pad1_ox):
         clamp = _draw_vdd_clamp(top, L, ox, vdd_oy, "VDD", n_fingers, bus_width)
         # anode bus -> pad net: Metal1 spine from the pad's own bus up to this
         # array's bus, on the column both arrays' buses already reach.
