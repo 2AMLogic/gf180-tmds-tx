@@ -7,8 +7,10 @@ other copy's exception class.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -23,7 +25,9 @@ from pathlib import Path
 
 repo = Path(sys.argv[1])
 sys.path.insert(0, str(repo))
-stems = sorted(path.stem for path in (repo / "flow").glob("*.py"))
+stems = sorted(
+    path.stem for path in (repo / "flow").glob("*.py") if path.name != "__init__.py"
+)
 for stem in stems:
     importlib.import_module(f"flow.{stem}")
 print(*(stem for stem in stems if stem in sys.modules))
@@ -31,6 +35,22 @@ print(*(stem for stem in stems if stem in sys.modules))
 
 
 class ModuleIdentityTests(unittest.TestCase):
+    def test_direct_script_uses_local_flow_package(self):
+        driver = REPO_ROOT / "flow" / "pnr_tmds_encoder.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            other_flow = Path(tmp) / "flow"
+            other_flow.mkdir()
+            (other_flow / "__init__.py").touch()
+            proc = subprocess.run(
+                [sys.executable, str(driver), "--help"],
+                cwd=tmp,
+                env={**os.environ, "PYTHONPATH": tmp},
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(driver.name, proc.stdout)
+
     def test_no_flow_module_is_also_loaded_under_its_bare_name(self):
         proc = subprocess.run(
             [sys.executable, "-c", PROBE, str(REPO_ROOT)],
