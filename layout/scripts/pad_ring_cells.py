@@ -336,9 +336,9 @@ def _draw_diode_clamp_array(
 
     Returns the array metrics the callers' own terminal work needs:
     `array_x1`/`array_y1` (array extents), `via_cx` (the spine column, where
-    the pad's via stack lands), row 0's gather-bus `bus_cy`/`bus_dy0`/
-    `bus_dy1`, and `finger_top`, the last finger row's top edge (below
-    `array_y1` when the bus is taller than a finger).
+    the pad's via stack lands), `bus_cy` and `bus_dy0` (the centre and
+    lower edge of row 0's gather bus), and `finger_top`, the last finger row's
+    top edge (below `array_y1` when the bus is taller than a finger).
     """
 
     _, rect, _ = make_drawers(top, origin=(ox, oy), L=L)
@@ -391,7 +391,6 @@ def _draw_diode_clamp_array(
         "via_cx": via_cx,
         "bus_cy": bus_cy,
         "bus_dy0": bus_dy0,
-        "bus_dy1": bus_dy1,
         "finger_top": finger_top,
     }
 
@@ -430,9 +429,8 @@ def _draw_production_pad(
     via_cx = m["via_cx"]
     bus_cy = m["bus_cy"]
     bus_dy0 = m["bus_dy0"]
-    bus_dy1 = m["bus_dy1"]
 
-    label(METAL1_LABEL, net_name, 1.0, (bus_dy0 + bus_dy1) / 2)
+    label(METAL1_LABEL, net_name, 1.0, bus_cy)
 
     stack_cy = array_y1 / 2
     for metal_spec in (METAL2, METAL3, METAL4):
