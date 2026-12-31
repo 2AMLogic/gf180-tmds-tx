@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import json
 import unittest
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -33,27 +34,28 @@ def load_item6() -> dict:
     return json.loads(ITEM6_PATH.read_text(encoding="utf-8"))
 
 
+def _check_row_ids(
+    rows: list, label: str, location: str, out: list[str]
+) -> list[str]:
+    """Report blank and repeated row ids into ``out``; return all ids in order."""
+    ids = [str(r.get("id", "")) for r in rows]
+    for index, rid in enumerate(ids, 1):
+        if not rid.strip():
+            out.append(f"{label} #{index}: id must be a nonempty string")
+    dupes = sorted(i for i, n in Counter(ids).items() if n > 1 and i.strip())
+    if dupes:
+        out.append(f"duplicate row ids in {location}: {dupes}")
+    return ids
+
+
 def problems(spec: dict, item6: dict) -> list[str]:
     """Every way the digital map can rot. An empty list means it is sound."""
     out: list[str] = []
     rows = spec.get("rows", [])
-    ids = [str(r.get("id", "")) for r in rows]
-    for index, rid in enumerate(ids, 1):
-        if not rid.strip():
-            out.append(f"spec row #{index}: id must be a nonempty string")
-    dupes = sorted({i for i in ids if i.strip() and ids.count(i) > 1})
-    if dupes:
-        out.append(f"duplicate row ids in the map: {dupes}")
-
-    item6_ids = [str(r.get("id", "")) for r in item6.get("rows", [])]
-    for index, rid in enumerate(item6_ids, 1):
-        if not rid.strip():
-            out.append(f"item6 row #{index}: id must be a nonempty string")
-    item6_dupes = sorted(
-        {i for i in item6_ids if i.strip() and item6_ids.count(i) > 1}
+    ids = _check_row_ids(rows, "spec row", "the map", out)
+    item6_ids = _check_row_ids(
+        item6.get("rows", []), "item6 row", "item6-digital-na.json", out
     )
-    if item6_dupes:
-        out.append(f"duplicate row ids in item6-digital-na.json: {item6_dupes}")
 
     missing = [i for i in item6_ids if i.strip() and i not in ids]
     if missing:
