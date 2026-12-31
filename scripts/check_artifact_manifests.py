@@ -119,8 +119,10 @@ def check(root: Path) -> CheckResult:
     manifests = {p for p in tracked if MANIFEST_PATH_RE.match(p)}
     problems: list[str] = []
     # size -> tracked paths, so a candidate is hashed only when its size matches.
+    # A size is popped the first time an entry asks for it, moving its paths into
+    # ``by_content``.
     by_size: dict[int, list[str]] | None = None
-    digests: dict[str, str] = {}
+    by_content: dict[tuple[int, str], list[str]] = {}
 
     for rel in sorted(manifests):
         try:
@@ -159,14 +161,14 @@ def check(root: Path) -> CheckResult:
                         by_size.setdefault((root / path).stat().st_size, []).append(path)
                     except OSError:
                         continue
-            for path in by_size.get(entry["size"], []):
-                if path not in digests:
-                    digests[path] = sha256_of(root / path)
-                if digests[path] == entry["sha256"]:
-                    problems.append(
-                        f"{where}: stored object (sha256 {entry['sha256'][:12]}...) "
-                        f"is also committed at {path}"
-                    )
+            size = entry["size"]
+            for path in by_size.pop(size, ()):
+                by_content.setdefault((size, sha256_of(root / path)), []).append(path)
+            for path in by_content.get((size, entry["sha256"]), ()):
+                problems.append(
+                    f"{where}: stored object (sha256 {entry['sha256'][:12]}...) "
+                    f"is also committed at {path}"
+                )
     return CheckResult(problems, len(manifests))
 
 
