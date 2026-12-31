@@ -93,7 +93,7 @@ def main() -> int:
             )
             for mode in SEL_MODES
         ],
-        broken_leg=Leg(build_subdir="broken", run_kwargs={"sel_mode": 2}),
+        broken_kwargs={"sel_mode": 2},
     )
 
 

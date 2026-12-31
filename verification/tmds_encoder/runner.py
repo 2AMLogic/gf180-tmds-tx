@@ -63,7 +63,6 @@ def main() -> int:
         broken_dut=BROKEN_DUT,
         run_leg=run_leg,
         good_legs=[Leg(build_subdir="good")],
-        broken_leg=Leg(build_subdir="broken"),
     )
 
 
