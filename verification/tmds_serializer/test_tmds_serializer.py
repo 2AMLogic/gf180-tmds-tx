@@ -297,6 +297,49 @@ async def _drive_symbols(dut, n: int, rng: random.Random) -> None:
         await RisingEdge(dut.clk_pix)
 
 
+def _assert_stream_matches(
+    observed: list[int],
+    expected: list[int],
+    *,
+    label: str,
+    never_appears: str,
+    position: str,
+    units: str,
+    mismatch: str,
+) -> int:
+    """Assert `observed` carries the **whole** of `expected`, and return where.
+
+    Finds the first match of the alignment probe, rejects a capture too short
+    to hold all of `expected` from there, and reports the first unequal bit as
+    an index into the aligned stream. The keyword arguments name the signal
+    and its units in the failure messages.
+    """
+    offset = model.find_alignment(observed, expected)
+    assert offset >= 0, (
+        f"{label}: {never_appears}.\n"
+        f"  expected (first 30 bits): {expected[:30]}\n"
+        f"  observed (first {model.ALIGNMENT_PROBE_BITS} {units}): "
+        f"{observed[:model.ALIGNMENT_PROBE_BITS]}"
+    )
+
+    end = offset + len(expected)
+    assert end <= len(observed), (
+        f"{label}: aligned at {position} {offset} but only {len(observed)} {units} were "
+        f"captured for {len(expected)} expected -- capture too short"
+    )
+    assert observed[offset:end] == expected, (
+        f"{label}: {mismatch} "
+        + str(
+            next(
+                i
+                for i, (a, b) in enumerate(zip(observed[offset:end], expected))
+                if a != b
+            )
+        )
+    )
+    return offset
+
+
 async def _reduction_check(dut, label: str, t_bit: int, n_chars: int) -> None:
     rng = random.Random(0xA5 ^ t_bit)
     clocks = ClockPair(dut, t_bit)
@@ -318,28 +361,14 @@ async def _reduction_check(dut, label: str, t_bit: int, n_chars: int) -> None:
         expected = model.chars_to_bitstream(chars[2:])
         observed = model.ser_words_to_bitstream(pairs)
 
-        offset = model.find_alignment(observed, expected)
-        assert offset >= 0, (
-            f"{label}: the encoder's own character stream never appears on ser.\n"
-            f"  expected (first 30 bits): {expected[:30]}\n"
-            f"  observed (first {model.ALIGNMENT_PROBE_BITS} bits): "
-            f"{observed[:model.ALIGNMENT_PROBE_BITS]}"
-        )
-
-        end = offset + len(expected)
-        assert end <= len(observed), (
-            f"{label}: aligned at offset {offset} but only {len(observed)} bits were "
-            f"captured for {len(expected)} expected -- capture too short"
-        )
-        assert observed[offset:end] == expected, (
-            f"{label}: reduction mismatch at bit "
-            + str(
-                next(
-                    i
-                    for i, (a, b) in enumerate(zip(observed[offset:end], expected))
-                    if a != b
-                )
-            )
+        offset = _assert_stream_matches(
+            observed,
+            expected,
+            label=label,
+            never_appears="the encoder's own character stream never appears on ser",
+            position="offset",
+            units="bits",
+            mismatch="reduction mismatch at bit",
         )
 
         dut._log.info(
@@ -511,27 +540,14 @@ async def _mux_phase_check(dut, label: str, t_bit: int, n_chars: int) -> None:
         # Same skip as _reduction_check: the first two characters are emitted
         # while the shift register still holds reset zeros.
         expected = model.chars_to_bitstream(chars[2:])
-        offset = model.find_alignment(observed, expected)
-        assert offset >= 0, (
-            f"{label}: the encoder's character stream never appears on the wire bit.\n"
-            f"  expected (first 30 bits): {expected[:30]}\n"
-            f"  observed (first {model.ALIGNMENT_PROBE_BITS} half-periods): "
-            f"{observed[:model.ALIGNMENT_PROBE_BITS]}"
-        )
-        end = offset + len(expected)
-        assert end <= len(observed), (
-            f"{label}: aligned at window {offset} but only {len(observed)} half-periods "
-            f"were captured for {len(expected)} expected -- capture too short"
-        )
-        assert observed[offset:end] == expected, (
-            f"{label}: wire stream mismatch at half-period "
-            + str(
-                next(
-                    i
-                    for i, (a, b) in enumerate(zip(observed[offset:end], expected))
-                    if a != b
-                )
-            )
+        offset = _assert_stream_matches(
+            observed,
+            expected,
+            label=label,
+            never_appears="the encoder's character stream never appears on the wire bit",
+            position="window",
+            units="half-periods",
+            mismatch="wire stream mismatch at half-period",
         )
 
         # The character's FIRST bit is passed while clk_half is high (ser[0]),
@@ -545,6 +561,7 @@ async def _mux_phase_check(dut, label: str, t_bit: int, n_chars: int) -> None:
             "high half (ser[0]), the second on a low half (ser[1])"
         )
 
+        end = offset + len(expected)
         wire_changes = sum(1 for a, b in zip(observed[offset:end], observed[offset + 1 : end]) if a != b)
         dut._log.info(
             "%s: mux input phase OK -- %d half-periods, %d wire transitions, all at "
