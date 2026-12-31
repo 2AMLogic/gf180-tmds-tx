@@ -522,7 +522,7 @@ def load(
     measure: dict[str, str] = {}
     if "transitions" in manifest:
         measure = expand_transitions(manifest["transitions"], str(manifest_path))
-        clash = sorted(set(measure) & set(declared))
+        clash = sorted(measure.keys() & declared.keys())
         if clash:
             raise ValueError(
                 f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
@@ -533,7 +533,7 @@ def load(
     # its own entries, so it follows the manifest's measurements.
     if "crossings" in manifest:
         crossings = expand_crossings(manifest["crossings"], str(manifest_path))
-        clash = sorted(set(crossings) & set(measure))
+        clash = sorted(crossings.keys() & measure.keys())
         if clash:
             raise ValueError(
                 f"{manifest_path}: measurement(s) {clash} are also expanded by "
