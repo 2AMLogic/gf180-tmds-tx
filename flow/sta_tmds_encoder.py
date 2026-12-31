@@ -369,9 +369,7 @@ class Result:
     def __init__(self, corner: str, target: str, freq_mhz: float, log_text: str, log_path: Path):
         self.corner = corner
         self.target = target
-        self.freq_mhz = freq_mhz
         self.period = period_ns(freq_mhz)
-        self.log_path = log_path
 
         worst_max = _WORST_MAX_RE.search(section(log_text, "WORST_SLACK"))
         worst_min = _WORST_MIN_RE.search(section(log_text, "WORST_SLACK"))
