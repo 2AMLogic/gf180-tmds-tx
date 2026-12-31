@@ -509,7 +509,6 @@ def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_
     opts.lefdef_config.map_file = str(ORFS_LAYER_MAP)
     opts.lefdef_config.lef_files = [str(tech_lef), str(sc_lef)]
 
-    log_lines: list[str] = []
     main_layout = kdb.Layout()
     try:
         main_layout.read(str(def_path), opts)
@@ -571,24 +570,22 @@ def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_
     top.copy_tree(main_layout.cell(TOP))
 
     missing = sorted(cell.name for cell in top_only.each_cell() if cell.is_empty())
-    for name in missing:
-        log_lines.append(f"[ERROR] LEF Cell '{name}' has no matching GDS/OAS cell. Cell will be empty.")
     if missing:
         raise PnrError(
             "DEF/GDS merge produced empty (unmatched) cells: "
             + ", ".join(missing[:10])
             + (f" (+{len(missing) - 10} more)" if len(missing) > 10 else "")
         )
-    log_lines.append("[INFO] All LEF cells have matching GDS/OAS cells")
 
     FINAL_GDS.parent.mkdir(parents=True, exist_ok=True)
     try:
         top_only.write(str(FINAL_GDS))
     except OSError as exc:
         raise PnrError(f"could not write merged GDS '{FINAL_GDS}': {exc}") from exc
-    log_lines.append(f"[INFO] wrote {FINAL_GDS} (dbu={top_only.dbu}, corrected tech file: {corrected_lyt})")
-
-    log_path.write_text("\n".join(log_lines) + "\n")
+    log_path.write_text(
+        "[INFO] All LEF cells have matching GDS/OAS cells\n"
+        f"[INFO] wrote {FINAL_GDS} (dbu={top_only.dbu}, corrected tech file: {corrected_lyt})\n"
+    )
 
 
 def parse_utilization(log_text: str) -> dict[str, str]:
