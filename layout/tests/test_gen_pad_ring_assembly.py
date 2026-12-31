@@ -278,7 +278,8 @@ class SubstrateTapLandingTest(unittest.TestCase):
         cell = _StandInCell()
         with mock.patch.object(layers, "db", _FakeDb):
             landing = cells._draw_substrate_tap(cell, lambda spec: spec, 349.5, 2.0, "VSS")
-            gen._land_via_stack(cell, lambda spec: spec, landing["x"], landing["y"])
+            _, rect, _ = layers.make_drawers(cell, L=lambda spec: spec)
+            gen._land_via_stack(rect, landing["x"], landing["y"])
         # Identical database-unit boxes: KLayout merges the two into the one
         # 0.26um square the tap drew, never into a 0.26 x 0.51um cut.
         tap_cut, landed_cut = (_corners(s) for s in cell.inserted[cells.VIA1])
