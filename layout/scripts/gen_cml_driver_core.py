@@ -93,11 +93,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+if __package__:
+    from ._klt_gen import generate_block, run_klt_json
+else:  # Direct script invocation
+    from _klt_gen import generate_block, run_klt_json
 
 # ---------------------------------------------------------------------------
 # Device sizing (design/netlist/cml_driver.spice, design/cml-driver-sizing.md
@@ -132,21 +135,9 @@ VSS_WAYPOINT_X_UM = -3.0
 DEFAULT_PDK = "gf180mcuD"  # DR-0010 -- see module docstring's provenance note
 
 
-def _run_klt(klt: str, args: list[str]) -> dict[str, Any]:
-    """Run a `klt` subcommand with --format json and return the parsed
-    response. Raises CalledProcessError (with stderr surfaced) on failure."""
-    cmd = [klt, *args, "--format", "json"]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode not in (0, 3):  # 3 == klt gen-compose partial success
-        sys.stderr.write(proc.stderr)
-        raise subprocess.CalledProcessError(proc.returncode, cmd, proc.stdout, proc.stderr)
-    return json.loads(proc.stdout)
-
-
 def _gen_block(
     klt: str, pdk: str, work_dir: Path, block_id: str, fingers: int, l_um: float
 ) -> dict[str, Any]:
-    gds_path = work_dir / f"{block_id}.gds"
     params = {
         "w_um": W_UM,
         "l_um": l_um,
@@ -156,24 +147,7 @@ def _gen_block(
         "dummy": 0,
         "gate_contact": True,
     }
-    report = _run_klt(
-        klt,
-        [
-            "gen",
-            "mos_array",
-            "--pdk",
-            pdk,
-            "--params",
-            json.dumps(params),
-            "--cell-name",
-            f"{block_id}_unit",
-            "-o",
-            str(gds_path),
-        ],
-    )
-    report_path = work_dir / f"{block_id}.json"
-    report_path.write_text(json.dumps(report))
-    return report
+    return generate_block(klt, pdk, work_dir, block_id, "mos_array", params, ok_codes=(0, 3))
 
 
 def _compose_request(
@@ -269,7 +243,7 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
         request = _compose_request(pdk, blocks, cell_name, output, shorted)
         request_path = work_dir / "compose_request.json"
         request_path.write_text(json.dumps(request, indent=2))
-        result = _run_klt(klt, ["gen-compose", str(request_path)])
+        result = run_klt_json([klt, "gen-compose", str(request_path)], ok_codes=(0, 3))
         if result.get("unrouted_nets"):
             raise RuntimeError(f"unrouted nets: {result['unrouted_nets']}")
         return result
