@@ -63,7 +63,6 @@ from gf180_layers import (
     VIA2,
     VIA3,
     VIA4,
-    _box,
     make_drawers,
 )
 
@@ -247,8 +246,7 @@ def _draw_ring_strap(
     three levels form one electrically continuous conductor (DR-0011's
     ring-continuity requirement)."""
 
-    def rect(spec, rx0, ry0, rx1, ry1):
-        top.shapes(L(spec)).insert(_box(top.layout(), rx0, ry0, rx1, ry1))
+    _, rect, _ = make_drawers(top, L=L)
 
     for metal_spec in (METAL3, METAL4, METAL5):
         rect(metal_spec, x0, y0, x1, y1)
