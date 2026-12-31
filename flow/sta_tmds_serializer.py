@@ -452,11 +452,9 @@ def main() -> int:
     netlist = synth.NETLIST_PATH
     try:
         tech_lef, sc_lef = pnr.lef_paths(pdk)
-        lib_dir = pdk.path / "libs.ref" / enc.STD_CELL_LIB / "lib"
-        liberties = {c: lib_dir / f"{enc.STD_CELL_LIB}__{c}.lib" for c in CORNERS}
-        for required in (netlist, *liberties.values()):
-            if not required.is_file():
-                raise StaError(f"required input not found: {required}")
+        if not netlist.is_file():
+            raise StaError(f"required input not found: {netlist}")
+        liberties = {c: enc.liberty_path(pdk, c) for c in CORNERS}
         inst = roles(netlist.read_text())
         mux_ns = floor.mux2_i0_to_z_fall_ns(liberties[enc.TIMING_CORNER].read_text())
 
@@ -506,7 +504,7 @@ def main() -> int:
             hashes=hashes, versions=version,
             sha=git["commit"], dirty=git["dirty"],
         )
-    except (StaError, encsta.StaError, pnr.PnrError, floor.FeasibilityError) as exc:
+    except (StaError, encsta.StaError, enc.SynthError, pnr.PnrError, floor.FeasibilityError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

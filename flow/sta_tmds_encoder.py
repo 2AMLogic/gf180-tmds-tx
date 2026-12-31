@@ -459,14 +459,11 @@ def main() -> int:
             )
             return 1
 
-    lib_dir = pdk.path / "libs.ref" / pnr.STD_CELL_LIB / "lib"
-    liberties: dict[str, Path] = {}
-    for corner, _desc in CORNERS:
-        lib = lib_dir / f"{pnr.STD_CELL_LIB}__{corner}.lib"
-        if not lib.is_file():
-            print(f"ERROR: liberty for corner {corner} not found at {lib}", file=sys.stderr)
-            return 1
-        liberties[corner] = lib
+    try:
+        liberties = {corner: synth.liberty_path(pdk, corner) for corner, _desc in CORNERS}
+    except synth.SynthError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
     try:
         (
