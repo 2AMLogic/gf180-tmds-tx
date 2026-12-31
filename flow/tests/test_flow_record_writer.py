@@ -173,6 +173,17 @@ class FlowRecordWriterTest(unittest.TestCase):
         self.assertEqual((self.out.getvalue(), self.err.getvalue()), ("", ""))
 
 
+class WorkingTreeStatusTest(unittest.TestCase):
+    def test_dirty_wording_names_the_prefixes_the_filter_ignores(self):
+        line = synth.working_tree_status(True)
+        for prefix in ("flow/tmds_encoder/", "layout/gds/"):
+            self.assertIn(prefix, line)
+            self.assertIsNotNone(synth._OWN_OUTPUT_RE.match(prefix + "file"))
+        for path in ("layout/scripts/file", "rtl/file"):
+            self.assertIsNone(synth._OWN_OUTPUT_RE.match(path))
+        self.assertEqual(synth.working_tree_status(False), "clean")
+
+
 class EncoderRecordProvenanceTest(unittest.TestCase):
     def record_provenance(self, first_sha, dirty):
         tmp = tempfile.TemporaryDirectory()

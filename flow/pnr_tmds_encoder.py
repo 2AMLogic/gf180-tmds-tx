@@ -731,7 +731,7 @@ def render_record(
      `layout/lvs_reports/tmds_encoder.lvs.json`/`.txt` -- read (or re-run)
      against the layout revision being evaluated, never asserted by this
      record.
-- **Reproducibility**: working tree {"DIRTY (uncommitted changes outside flow/tmds_encoder/ and layout/ at run time -- re-run against a clean checkout before trusting this record)" if dirty else "clean"} at commit `{sha}`.
+- **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - Netlist (input, unmodified): `flow/tmds_encoder/netlist/tmds_encoder.synth.v`
   - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def`
