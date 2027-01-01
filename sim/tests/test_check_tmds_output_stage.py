@@ -240,17 +240,34 @@ class CheckAgainstSchematicsTest(unittest.TestCase):
         self.assertEqual(0, ctos.check())
 
     def test_a_port_swapped_driver_block_is_refused(self) -> None:
-        """The card the old hand recipe produces from design/netlist/cml_driver.spice."""
+        """The card the old hand recipe produces from design/netlist/cml_driver.spice.
+
+        `check` returns 1 for any nonzero `klt` exit, and `klt netlist --check`
+        exits 3 on `drifted` but 1 on an error such as a timeout. So the
+        refusal has to be the driver's drift verdict: a tool failure must not
+        pass for a detected swap.
+        """
         committed = (REPO_ROOT / ctos.COMPOSITE).read_text()
         swapped = committed.replace(
             ".subckt cml_driver OUTP OUTN INP INN IBIAS VSS",
             ".subckt cml_driver INP INN OUTP OUTN IBIAS VSS",
         )
         self.assertNotEqual(committed, swapped)
+        driver_exits: list[int] = []
+
+        def run(argv: Sequence[str], cwd: Path, check: bool) -> subprocess.CompletedProcess:
+            # The mux block is the committed one, which the test above already netlists.
+            if argv[2] == "design/tmds_final_mux.sch":
+                return subprocess.CompletedProcess(list(argv), 0)
+            result = subprocess.run(argv, cwd=cwd, check=check)
+            driver_exits.append(result.returncode)
+            return result
+
         with tempfile.TemporaryDirectory() as tmp:
             composite = Path(tmp) / "tmds_output_stage.spice"
             composite.write_text(swapped)
-            self.assertEqual(1, ctos.check(composite))
+            self.assertEqual(1, ctos.check(composite, run))
+        self.assertEqual([3], driver_exits)
 
 
 if __name__ == "__main__":
