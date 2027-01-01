@@ -1011,14 +1011,18 @@ class AppendOnlyTests(_SeededRepo):
         corners = f"sim/output-voltage-tc/corners/{RECORD_ID}"
         tabbed = f"{corners}/run\tnotes"
         spaced = f"{corners}/notes "
-        for path in (record, manifest, tabbed, spaced):
+        # Not evidence, and committed with it: edited after the base it is an
+        # M entry the path filter must drop. Added after the base it would be
+        # an A entry, which --diff-filter=MD drops before the filter sees it.
+        harness = "sim/harness/report.py"
+        for path in (record, manifest, tabbed, spaced, harness):
             file = self.root / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("original\n")
         self.git("add", "-A")
         self.git("commit", "--quiet", "-m", "add evidence with literal paths")
 
-        for path in (record, manifest):
+        for path in (record, manifest, harness):
             (self.root / path).write_text("changed\n")
         for path in (tabbed, spaced):
             (self.root / path).unlink()
@@ -1049,15 +1053,6 @@ class AppendOnlyTests(_SeededRepo):
         self.git("commit", "--quiet", "-m", "rename a record")
         problems = self.check()
         self.assertTrue(any("deleted since" in p for p in problems), problems)
-
-    def test_non_evidence_files_under_sim_may_change_freely(self):
-        harness = self.root / "sim" / "harness"
-        harness.mkdir(parents=True, exist_ok=True)
-        (harness / "report.py").write_text("# v1\n")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "add a harness module")
-        (harness / "report.py").write_text("# v2\n")
-        self.assertEqual(self.check(), [])
 
     def test_a_comparable_checkout_runs_only_merge_base_and_diff(self):
         with count_git_calls() as git:
