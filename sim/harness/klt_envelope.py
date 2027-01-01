@@ -363,7 +363,7 @@ def report_points(corners: list[dict], tb: Testbench) -> list[PointResult]:
 
 def _report_grid(
     status: str | None, corners: list[dict], tb: Testbench, expected: list[str]
-) -> tuple[list[str], list[PointResult]]:
+) -> tuple[list[str], tuple[PointResult, ...]]:
     """Map corner rows onto exactly the grid their request declared.
 
     ``status`` is the status of the whole report the rows came from.
@@ -374,21 +374,20 @@ def _report_grid(
     try:
         results = report_points(corners, tb)
     except (EnvelopeError, KeyError, TypeError, ValueError) as exc:
-        return problems + [f"a corner entry does not map onto the bench grid: {exc}"], []
+        return problems + [f"a corner entry does not map onto the bench grid: {exc}"], ()
     coverage = grid_coverage(expected, results)
     grid = [
         f"point {cid}: {n} report entries, expected exactly 1" for cid, n in coverage.mismatches
     ] + [f"unexpected point {cid}" for cid in sorted(set(coverage.unexpected))]
     if grid:
-        return problems + grid, []
-    ordered = list(coverage.ordered)
+        return problems + grid, ()
     problems += [
         f"corner {r.point.corner_id}: klt sim status not 'pass'"
         + (f" ({r.message})" if r.message else "")
-        for r in ordered
+        for r in coverage.ordered
         if r.status != "ok"
     ]
-    return problems, ordered
+    return problems, coverage.ordered
 
 
 def _parameter_slices(corners: list[dict], tb: Testbench):
