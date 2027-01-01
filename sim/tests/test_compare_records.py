@@ -47,23 +47,26 @@ RECORD_TEMPLATE = """# Record {rid}
 """
 
 
-def _write_record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> Path:
+def _record(rid: str, provenance: str, rows: list[tuple]) -> cmp_mod.Record:
     body = "\n".join(
         f"  | `{corner}` | {swing} | {vcm} | {verdict} |" for corner, swing, vcm, verdict in rows
     )
-    path.write_text(RECORD_TEMPLATE.format(rid=rid, provenance=provenance, rows=body))
+    return cmp_mod.Record(
+        path=Path(f"{rid}.md"),
+        text=RECORD_TEMPLATE.format(rid=rid, provenance=provenance, rows=body),
+    )
+
+
+def _write_record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> Path:
+    path.write_text(_record(rid, provenance, rows).text)
     return path
 
 
-def _record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> cmp_mod.Record:
-    return cmp_mod.load_record(_write_record(path, rid, provenance, rows))
-
-
-def _pair(dir: Path, stem: str, table: list[tuple]) -> tuple[cmp_mod.Results, cmp_mod.Results]:
+def _pair(stem: str, table: list[tuple]) -> tuple[cmp_mod.Results, cmp_mod.Results]:
     baseline = [(corner, swing_a, vcm_a, "PASS") for corner, swing_a, _, vcm_a, _ in table]
     candidate = [(corner, swing_b, vcm_b, "PASS") for corner, _, swing_b, _, vcm_b in table]
-    a = _record(dir / f"{stem}_a.md", f"20260105-000000-{stem}a1", "schematic", baseline)
-    b = _record(dir / f"{stem}_b.md", f"20260106-000000-{stem}b2", "extracted", candidate)
+    a = _record(f"20260105-000000-{stem}a1", "schematic", baseline)
+    b = _record(f"20260106-000000-{stem}b2", "extracted", candidate)
     return cmp_mod.parse_results(a), cmp_mod.parse_results(b)
 
 
@@ -72,12 +75,8 @@ def _row(rows: list[dict], measurement: str) -> dict:
 
 
 class ParseTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = make_temp_dir(self)
-
     def test_parses_measurements_corners_and_verdicts(self):
         record = _record(
-            self.dir / "a.md",
             "20260101-000000-abcdef1",
             "schematic",
             [("tt_27c_3.30v", "0.5", "3.05", "PASS"), ("ss_125c_2.97v", "0.48", "3.06", "FAIL")],
@@ -90,7 +89,6 @@ class ParseTests(unittest.TestCase):
 
     def test_spread_table_is_not_mistaken_for_results(self):
         record = _record(
-            self.dir / "a.md",
             "20260101-000000-abcdef1",
             "schematic",
             [("tt_27c_3.30v", "0.5", "3.05", "PASS")],
@@ -99,15 +97,13 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(list(values), ["tt_27c_3.30v"])
 
     def test_record_without_a_result_table_is_an_error(self):
-        path = self.dir / "empty.md"
-        path.write_text("# Record\n\nno tables here\n")
+        record = cmp_mod.Record(path=Path("records/empty.md"), text="# Record\n\nno tables here\n")
         with self.assertRaises(cmp_mod.RecordError) as caught:
-            cmp_mod.parse_results(cmp_mod.load_record(path))
-        self.assertIn(str(path), str(caught.exception))
+            cmp_mod.parse_results(record)
+        self.assertIn(str(record.path), str(caught.exception))
 
     def test_provenance_is_reported(self):
         record = _record(
-            self.dir / "a.md",
             "20260101-000000-abcdef1",
             "extracted — DUT `layout/sim/x.spice`",
             [("tt_27c_3.30v", "0.5", "3.05", "PASS")],
@@ -115,16 +111,15 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(cmp_mod.provenance(record), "extracted")
 
     def test_provenance_falls_back_when_unstated(self):
-        path = self.dir / "a.md"
-        path.write_text("# Record\n\n- **Record ID**: 20260101-000000-abcdef1\n")
-        self.assertEqual(cmp_mod.provenance(cmp_mod.load_record(path)), "(unstated)")
+        record = cmp_mod.Record(
+            path=Path("a.md"), text="# Record\n\n- **Record ID**: 20260101-000000-abcdef1\n"
+        )
+        self.assertEqual(cmp_mod.provenance(record), "(unstated)")
 
 
 class CompareTests(unittest.TestCase):
     def setUp(self):
-        self.dir = make_temp_dir(self)
         a = _record(
-            self.dir / "a.md",
             "20260101-000000-abcdef1",
             "schematic",
             [
@@ -133,7 +128,6 @@ class CompareTests(unittest.TestCase):
             ],
         )
         b = _record(
-            self.dir / "b.md",
             "20260102-000000-abcdef2",
             "extracted",
             [
@@ -156,7 +150,6 @@ class CompareTests(unittest.TestCase):
 
     def test_worst_relative_delta_can_differ_from_worst_absolute(self):
         a, b = _pair(
-            self.dir,
             "split",
             [
                 ("tt_27c_3.30v", "1.000", "1.030", "3.05", "3.05"),
@@ -173,7 +166,6 @@ class CompareTests(unittest.TestCase):
 
     def test_zero_baseline_counts_for_absolute_delta_only(self):
         a, b = _pair(
-            self.dir,
             "zero",
             [
                 ("ff_-40c_3.63v", "0.000", "0.050", "3.05", "3.05"),
@@ -190,7 +182,6 @@ class CompareTests(unittest.TestCase):
 
     def test_ties_go_to_the_first_sorted_corner(self):
         a, b = _pair(
-            self.dir,
             "tie",
             [
                 ("ff_-40c_3.63v", "0.500", "0.750", "1.000", "1.500"),
@@ -209,7 +200,6 @@ class CompareTests(unittest.TestCase):
 
     def test_invalid_pair_is_omitted_from_both_winners(self):
         a, b = _pair(
-            self.dir,
             "gap",
             [
                 ("ff_-40c_3.63v", "0.500", "n/a", "n/a", "3.10"),
@@ -252,7 +242,6 @@ class CompareTests(unittest.TestCase):
 
     def test_corner_present_in_only_one_record_is_reported(self):
         c = _record(
-            self.dir / "c.md",
             "20260103-000000-abcdef3",
             "extracted",
             [
@@ -265,7 +254,6 @@ class CompareTests(unittest.TestCase):
 
     def test_disjoint_records_are_an_error(self):
         d = _record(
-            self.dir / "d.md",
             "20260104-000000-abcdef4",
             "extracted",
             [("ff_-40c_3.63v", "0.52", "3.04", "PASS")],
@@ -282,7 +270,6 @@ class CompareTests(unittest.TestCase):
 
     def test_pair_count_is_out_of_the_shared_corners_not_the_union(self):
         a = _record(
-            self.dir / "wide_a.md",
             "20260107-000000-abcdef7",
             "schematic",
             [
@@ -292,7 +279,6 @@ class CompareTests(unittest.TestCase):
             ],
         )
         b = _record(
-            self.dir / "wide_b.md",
             "20260108-000000-abcdef8",
             "extracted",
             [
@@ -316,7 +302,6 @@ class CompareTests(unittest.TestCase):
 
     def test_partial_record_against_itself_shows_its_gap_only_in_the_count(self):
         a, _ = _pair(
-            self.dir,
             "self",
             [
                 ("ff_-40c_3.63v", "n/a", "n/a", "n/a", "n/a"),
@@ -334,7 +319,6 @@ class CompareTests(unittest.TestCase):
 
     def test_measurement_without_a_usable_pair_keeps_its_row(self):
         a, b = _pair(
-            self.dir,
             "none",
             [
                 ("ff_-40c_3.63v", "0.500", "0.510", "3.05", "n/a"),
@@ -362,7 +346,6 @@ class CompareTests(unittest.TestCase):
 
     def test_non_finite_corner_is_not_a_pair_and_cannot_hide_a_finite_delta(self):
         a, b = _pair(
-            self.dir,
             "inf",
             [
                 ("ff_-40c_3.63v", "inf", "inf", "3.05", "-inf"),
@@ -385,7 +368,6 @@ class CompareTests(unittest.TestCase):
 
     def test_measurement_without_a_finite_pair_reports_unavailable_extrema(self):
         a, b = _pair(
-            self.dir,
             "nofinite",
             [
                 ("ff_-40c_3.63v", "-inf", "0.510", "3.05", "3.05"),
@@ -403,7 +385,7 @@ class CompareTests(unittest.TestCase):
         self.assertIn("| `swing` | 0/2 | n/a | n/a | n/a | n/a | n/a | n/a |", text)
 
     def test_all_zero_baseline_renders_an_unavailable_relative_delta(self):
-        a, b = _pair(self.dir, "flat", [("tt_27c_3.30v", "0.000", "0.050", "3.05", "3.05")])
+        a, b = _pair("flat", [("tt_27c_3.30v", "0.000", "0.050", "3.05", "3.05")])
         rows, unmatched, verdicts = cmp_mod.compare(a, b)
         text = cmp_mod.render(
             rows, "demo", "a", "b", "schematic", "extracted", unmatched, verdicts
@@ -412,7 +394,6 @@ class CompareTests(unittest.TestCase):
 
     def test_lookup_inputs_are_built_once_per_comparison(self):
         a, b = _pair(
-            self.dir,
             "once",
             [
                 ("ff_-40c_3.63v", "0.000", "0.010", "3.05", "3.06"),
