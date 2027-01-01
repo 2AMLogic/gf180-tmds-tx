@@ -627,8 +627,13 @@ whose **Links** cite the manifest and whose "Stored evidence" table lists name,
 size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
 or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
 before simulating; a broker failure after the grid exits 3 with the staged
-bytes kept and no manifest or record written. `--no-write` debugging runs
-touch neither the store nor the evidence tree. Layout and rules:
+bytes kept and no manifest or record written.
+
+Before upload, the harness requires exactly one `<corner-id>.log` per
+requested point and no other `*.log` files. If a retry finds extra logs
+from a failed run, it exits 3 and keeps the files in the stage directory
+for inspection. `--no-write` debugging runs touch neither the store nor
+the evidence tree. See the layout and rules in
 `manifests/artifacts/README.md`.
 
 ## Spot campaigns (`sim/run_spot_campaign.py`)

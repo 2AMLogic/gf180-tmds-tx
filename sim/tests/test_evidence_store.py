@@ -401,7 +401,7 @@ class ManifestBackedLintTests(ManifestLintMixin, unittest.TestCase):
         self.assertEqual(self.lint_experiment(paths), [])
 
     def test_duplicate_manifest_path_cannot_hide_a_head_log_deficit(self):
-        rel = self.store()["manifest"]
+        rel = self.write_manifest()
         repeated = self.repeat_manifest_name(rel)
         paths = write_experiment(
             self.root,
