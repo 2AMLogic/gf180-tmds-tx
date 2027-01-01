@@ -281,9 +281,10 @@ pin the driver scripts (`flow/synth_tmds_encoder.py`,
 `flow/synth_tmds_serializer.py`, `flow/gen_pnr_netlist.py`): the recipe
 those emit is checked by `flow/tests/test_netlist_recipe.py`, which CI runs
 with the other `flow/tests`. It compares the synthesis scripts with those saved
-by the run that made the netlist, and the post-route script with a copy held in
+by each driver's latest recorded run, and the post-route script with a copy held in
 the test. A deliberate recipe change regenerates the netlist and updates the
-test. An edit outside the recipe (the Yosys command line, a later step that
+test; the row's `basis` says how that run's netlist compares with the
+committed one. An edit outside the recipe (the Yosys command line, a later step that
 rewrites the netlist) is not flagged. The regeneration evidence is recorded in each row's
 `basis`. For the analog rows, `derived_stamps.py --refresh` runs the
 `klt netlist --check` command in `check_argv`. The three digital rows have
