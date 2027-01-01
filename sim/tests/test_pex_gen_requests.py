@@ -373,44 +373,19 @@ class AnalysisSelectionTests(unittest.TestCase):
         manifest_path.write_text(json.dumps(manifest))
         return tb_mod.load(bench_dir)
 
-    def _patched_bench(self, tb: tb_mod.Testbench):
-        """``load_testbench`` stand-in: ``tb`` for the eye bench, the real
-        loader for every other bench."""
-        real_load = gen.load_testbench
-
-        def load(directory):
-            if Path(directory).name == self.EYE:
-                return tb
-            return real_load(directory)
-
-        return mock.patch.object(gen, "load_testbench", side_effect=load)
-
     def test_two_analysis_bench_is_rejected_by_name_before_writing(self):
-        """Nothing reaches the output tree. The valid bench is generated
-        first (``BENCHES`` reversed here), so an empty tree also rules out a
-        generator that wrote each bench as it went."""
         tb = self._eye_bench_with_appended_op()
         self.assertEqual(len(tb.analyses), 2)
-        out_dir = make_temp_dir(self) / "requests"
-        out_dir.mkdir()
-        with self._patched_bench(tb), mock.patch.multiple(
-            gen,
-            BENCHES=("cml-driver-eye-mask", self.EYE),
-            REPO_ROOT=out_dir.parent,
-            REQUESTS_DIR=out_dir,
-        ), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(SystemExit) as ctx:
-                gen.main([])
-        self.assertIn(self.EYE, str(ctx.exception))
-        self.assertIn("exactly one analysis", str(ctx.exception))
-        self.assertEqual(list(out_dir.iterdir()), [])
+        message = _assert_rejected_before_writing(self, tb, SystemExit)
+        self.assertIn(self.EYE, message)
+        self.assertIn("exactly one analysis", message)
 
     def test_check_mode_rejects_the_same_bench(self):
         """``--check`` (CI's structural check, ``.github/scripts/lint.sh``)
         refuses it too: with the second analysis dropped it used to PASS on
         this bench."""
         tb = self._eye_bench_with_appended_op()
-        with self._patched_bench(tb), contextlib.redirect_stdout(
+        with _patched_loader(self.EYE, tb), contextlib.redirect_stdout(
             io.StringIO()
         ), self.assertRaises(SystemExit) as ctx:
             gen.main(["--check"])
@@ -615,6 +590,24 @@ def _patched_loader(slug: str, tb: tb_mod.Testbench):
     return mock.patch.object(gen, "load_testbench", side_effect=load)
 
 
+def _assert_rejected_before_writing(
+    case: unittest.TestCase, eye: tb_mod.Testbench, error: type[BaseException]
+) -> str:
+    """Return the rejection message after checking for partial writes.
+
+    Generate both slices of the real mask bench first so the empty directory
+    check catches a generator that writes each slice as it goes.
+    """
+    out_dir = make_temp_dir(case)
+    with _patched_loader(eye.name, eye), mock.patch.multiple(
+        gen, BENCHES=("cml-driver-eye-mask", eye.name), REQUESTS_DIR=out_dir
+    ), contextlib.redirect_stdout(io.StringIO()):
+        with case.assertRaises(error) as ctx:
+            gen.main([])
+    case.assertEqual(list(out_dir.iterdir()), [])
+    return str(ctx.exception)
+
+
 def _of_bench(path: Path, slug: str) -> bool:
     """Whether a generated file belongs to the ``slug`` bench: its stem is
     the bench's name, or that name and a ``_<rate>mbps`` slice suffix. A
@@ -759,27 +752,14 @@ class CornerResolutionTests(unittest.TestCase):
                     self.assertEqual(default[path], text, path.name)
 
     def test_unknown_corner_name_is_the_resolvers_error_before_writing(self):
-        """The resolver's ``KeyError`` surfaces unwrapped, and nothing reaches
-        the output tree -- the valid bench is generated first (``BENCHES``
-        reversed here), so an empty tree also rules out a generator that
-        wrote each bench as it went."""
+        """The resolver's ``KeyError`` surfaces unwrapped."""
         tb = tb_mod.load(SIM_DIR / self.EYE)
         tb.corners = ("tt", "no_such_corner")
-        out_dir = make_temp_dir(self) / "requests"
-        out_dir.mkdir()
-        with _patched_loader(self.EYE, tb), mock.patch.multiple(
-            gen,
-            BENCHES=("cml-driver-eye-mask", self.EYE),
-            REPO_ROOT=out_dir.parent,
-            REQUESTS_DIR=out_dir,
-        ), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(KeyError) as ctx:
-                gen.main([])
+        message = _assert_rejected_before_writing(self, tb, KeyError)
         with self.assertRaises(KeyError) as oracle:
             corners_mod.resolve_corners(["tt", "no_such_corner"])
-        self.assertEqual(str(ctx.exception), str(oracle.exception))
-        self.assertIn("'no_such_corner'", str(ctx.exception))
-        self.assertEqual(list(out_dir.iterdir()), [])
+        self.assertEqual(message, str(oracle.exception))
+        self.assertIn("'no_such_corner'", message)
 
 
 def _emitted_options(body: str) -> list[str]:
@@ -1418,19 +1398,9 @@ class GradedLimitsTests(unittest.TestCase):
         naming the bench and the check, before any file is written."""
         tb = tb_mod.load(SIM_DIR / self.EYE)
         tb.checks = {**tb.checks, "no_such_measure": {"max": 1.0}}
-        out_dir = make_temp_dir(self) / "requests"
-        out_dir.mkdir()
-        with _patched_loader(self.EYE, tb), mock.patch.multiple(
-            gen,
-            BENCHES=(self.MASK, self.EYE),
-            REPO_ROOT=out_dir.parent,
-            REQUESTS_DIR=out_dir,
-        ), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(SystemExit) as ctx:
-                gen.main([])
-        self.assertIn(self.EYE, str(ctx.exception))
-        self.assertIn("no_such_measure", str(ctx.exception))
-        self.assertEqual(list(out_dir.iterdir()), [])
+        message = _assert_rejected_before_writing(self, tb, SystemExit)
+        self.assertIn(self.EYE, message)
+        self.assertIn("no_such_measure", message)
 
 
 class OutputLocationTests(unittest.TestCase):
