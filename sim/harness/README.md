@@ -379,6 +379,11 @@ rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
 the start time as the third argument and the matching maximum step as the
 fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
+Each numeric rate may appear only once in `analyses_by_rate` and once in
+`transient.tstop_s_by_rate`. You can use `"270"` in one map and `"270.0"`
+in the other. If both keys appear in the same map, keep only the entry
+for the intended window.
+
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
 On top of whatever a manifest declares, the harness always appends
