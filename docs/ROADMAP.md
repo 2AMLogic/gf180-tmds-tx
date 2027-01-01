@@ -234,12 +234,16 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   (T1) requires a tagged GitHub release per block carrying the top-level
   layout, its renders and the `signoff/` files, and Bronze is awarded to a
   specific tag (operator requirements, 2026-12-30 and 2026-12-31). The repo
-  has no tagged release. The packer is shared, not written here
-  (2AMLogic/klayout-tools#12407, open), so this waits on that tool; see
+  has no tagged release. The packer and its checker are shared, not written
+  here (2AMLogic/klayout-tools#12407, open), so this waits on that tool; see
   Blocked and waiting. Done when a version tag resolves to a commit whose
   top-level layout passes DRC and LVS, the release carries the renders and
-  signoff files, and the README links it — marked pre-release with the unmet
-  T1 items listed while any remain.
+  signoff files, the shared release check passes against the published tag,
+  and the README links it — marked pre-release with the unmet T1 items listed
+  while any remain. A clean tag is not the same claim: the check is what binds
+  the released layout to the DRC, LVS and signoff evidence it cites, so a
+  release built from an earlier commit than the tag fails it. The package
+  inventory stays in #1793.
 
 ## Later
 
@@ -301,10 +305,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 - DR-0017, DR-0018, DR-0019, DR-0020, DR-0022: ratification. A Status line
   is not flipped by hand.
 - #158: a maintainer digest issue, not design work.
-- #1793 (the Bronze tagged release): blocked on the shared release packer,
-  2AMLogic/klayout-tools#12407 (open). Per this repo's friction protocol the
-  packer is a tool deliverable and is not reimplemented here, so the release
-  workflow waits on it.
+- #1793 (the Bronze tagged release): blocked on the shared release packer and
+  its checker, 2AMLogic/klayout-tools#12407 (open). Per this repo's friction
+  protocol both are tool deliverables and are not reimplemented here, so the
+  release workflow waits on them.
 
 For what is dispatchable right now, read the live queue, not this section.
 
