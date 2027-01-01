@@ -269,27 +269,16 @@ def gen_spice() -> str:
     lines.append("")
 
     # ---- differential stimulus over all N_TOTAL_BITS bits -----------------
-    def pwl_points(levels_high_first: bool) -> list[str]:
-        """levels_high_first=True -> INP polarity (bit=1 -> vih); False -> INN."""
-        def level(bit: int) -> str:
-            hi = "{vih}" if levels_high_first else "{vil}"
-            lo = "{vil}" if levels_high_first else "{vih}"
-            return hi if bit == 1 else lo
-
-        pts = [f"0 '{level(ALL_BITS[0])}'"]
-        for n in range(1, N_TOTAL_BITS):
-            pts.append(f"'{{{n}*tbit_s}}' '{level(ALL_BITS[n - 1])}'")
-            pts.append(f"'{{{n}*tbit_s+tedge}}' '{level(ALL_BITS[n])}'")
-        # hold flat to the end of the pattern
-        pts.append(f"'{{{N_TOTAL_BITS}*tbit_s}}' '{level(ALL_BITS[-1])}'")
-        return pts
-
     lines.append("* ---- stimulus: PRBS7 (see header) -----------------------------------------")
-    for node, levels_high_first in (("inp", True), ("inn", False)):
-        pts = pwl_points(levels_high_first)
-        lines.append(f"v{node} {node} 0 PWL(" + pts[0])
-        for pt in pts[1:]:
-            lines.append("+ " + pt)
+    # Each source's levels are indexed by bit value: INP drives a 1 to vih,
+    # INN is its complement.
+    for node, level in (("inp", ("{vil}", "{vih}")), ("inn", ("{vih}", "{vil}"))):
+        lines.append(f"v{node} {node} 0 PWL(0 '{level[ALL_BITS[0]]}'")
+        for n in range(1, N_TOTAL_BITS):
+            lines.append(f"+ '{{{n}*tbit_s}}' '{level[ALL_BITS[n - 1]]}'")
+            lines.append(f"+ '{{{n}*tbit_s+tedge}}' '{level[ALL_BITS[n]]}'")
+        # hold flat to the end of the pattern
+        lines.append(f"+ '{{{N_TOTAL_BITS}*tbit_s}}' '{level[ALL_BITS[-1]]}'")
         lines.append("+ r=0 td=0)")
     lines.append("")
     lines.append(
