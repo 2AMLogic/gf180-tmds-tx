@@ -28,6 +28,7 @@ from _harness_fixtures import (  # noqa: E402
     FAKE_KLT,
     FixtureError,
     fake_klt,
+    fake_klt_fault,
     init_git_repo,
     install_fake_klt,
     make_temp_dir,
@@ -57,9 +58,6 @@ class StoreCase(unittest.TestCase):
         self.stage.mkdir(parents=True)
         (self.stage / "tt_27c_3.30v.log").write_text("log one\n")
         (self.stage / "ss_-40c_2.97v.log").write_text("log two\n")
-        environ = mock.patch.dict(os.environ)
-        environ.start()
-        self.addCleanup(environ.stop)
 
     def store(self):
         return evidence_store.store_run(
@@ -125,7 +123,7 @@ class StoreRunTests(StoreCase):
         )
 
     def test_broker_failure_keeps_staged_bytes_and_writes_nothing(self):
-        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        fake_klt_fault(self.klt, "fail-on", "tt_27c")
         with self.assertRaisesRegex(
             evidence_store.EvidenceStoreError, "broker unreachable"
         ) as raised:
@@ -201,7 +199,7 @@ class SharedPathContractTests(StoreCase):
                 f"{expected_prefix}tt_27c_3.30v.log",
             )
 
-            os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+            fake_klt_fault(self.klt, "fail-on", "tt_27c")
             with self.recorded_puts() as puts:
                 with self.assertRaisesRegex(
                     evidence_store.EvidenceStoreError, "broker unreachable"
@@ -215,7 +213,7 @@ class SharedPathContractTests(StoreCase):
             # put leaves no pending file behind.
             self.assertFalse(pending.exists(), list(self.stage.parent.iterdir()))
 
-            del os.environ["FAKE_KLT_FAIL_ON"]
+            fake_klt_fault(self.klt, "fail-on", None)
             stored = self.store()
             self.assertEqual(stored["manifest"], expected_manifest)
             self.assertFalse(pending.exists())
@@ -250,7 +248,7 @@ class PreflightTests(StoreCase):
             evidence_store.preflight(self.root, "no-such-klt", env=self.broker_env)
 
     def test_klt_without_artifact_put_fails_closed(self):
-        os.environ["FAKE_KLT_HELP_RC"] = "2"
+        fake_klt_fault(self.klt, "no-put")
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "artifact put"):
             evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
 
@@ -259,7 +257,7 @@ class PreflightTests(StoreCase):
         ``--name-root`` (klayout-tools 0.10.1 on). A ``klt`` whose help lacks
         them -- the 0.10.0 grading pin is one -- is refused here, before a
         grid is simulated, not at the store after it."""
-        os.environ["FAKE_KLT_NO_NAME_PREFIX"] = "1"
+        fake_klt_fault(self.klt, "no-prefix")
         with self.assertRaisesRegex(
             evidence_store.EvidenceStoreError, r"--name-prefix, --name-root.*0\.10\.1"
         ):
@@ -524,6 +522,79 @@ class FakeKltFixtureTests(unittest.TestCase):
             with self.assertRaisesRegex(FixtureError, "TMPDIR"):
                 fake_klt(stub)
         access.assert_called_once_with(stub, os.X_OK)
+
+
+class FakeKltFaultTests(unittest.TestCase):
+    """A simulated failure belongs to one stub (issue #1876).
+
+    The stub used to read its failures from the environment, so a setting
+    inherited from the parent process, or still set by a case whose cleanup
+    had not run, failed every other stub as well.
+    """
+
+    def put(self, stub, *args):
+        return subprocess.run(
+            [str(stub), "artifact", "put", *args], capture_output=True, text=True
+        )
+
+    def test_overlapping_cases_keep_their_simulated_failures_apart(self):
+        failing = StoreRunTests("test_broker_failure_keeps_staged_bytes_and_writes_nothing")
+        storing = StoreRunTests("test_stores_each_log_and_writes_manifest")
+        for case in (failing, storing):
+            self.addCleanup(case.doCleanups)
+            case.setUp()
+        failing.test_broker_failure_keeps_staged_bytes_and_writes_nothing()
+        storing.test_stores_each_log_and_writes_manifest()
+
+    def test_a_stub_takes_no_failure_from_the_environment_it_inherits(self):
+        directory = make_temp_dir(self)
+        stub = fake_klt(directory / "fake-klt")
+        log = directory / "tt_27c_3.30v.log"
+        log.write_text("log one\n")
+        manifest = directory / "manifest.json"
+        inherited = {
+            "FAKE_KLT_FAIL_ON": "tt_27c",
+            "FAKE_KLT_HELP_RC": "2",
+            "FAKE_KLT_NO_NAME_PREFIX": "1",
+        }
+        with mock.patch.dict(os.environ, inherited):
+            probed = self.put(stub, "--help")
+            stored = self.put(
+                stub,
+                "--manifest", str(manifest),
+                "--name-prefix", "sim/bench/",
+                "--name-root", str(directory),
+                "--media-type", evidence_store.LOG_MEDIA_TYPE,
+                str(log),
+            )
+        self.assertEqual((probed.returncode, probed.stderr), (0, ""))
+        for option in evidence_store.REQUIRED_PUT_OPTIONS:
+            self.assertIn(option, probed.stdout)
+        self.assertEqual((stored.returncode, stored.stderr), (0, ""))
+        (entry,) = json.loads(manifest.read_text())["entries"]
+        self.assertEqual(entry["name"], "sim/bench/tt_27c_3.30v.log")
+
+    def test_two_stubs_in_one_directory_are_switched_separately(self):
+        """One launched by path, one resolved from PATH -- the two ways the
+        suites reach the stub."""
+        probe = unittest.TestCase()
+        self.addCleanup(probe.doCleanups)
+        directory = make_temp_dir(probe)
+        direct = fake_klt(directory / "fake-klt")
+        on_path = install_fake_klt(probe, directory)
+        fake_klt_fault(direct, "no-put")
+        self.assertEqual(self.put(direct, "--help").returncode, 2)
+        self.assertEqual(self.put(on_path.name, "--help").returncode, 0)
+        fake_klt_fault(direct, "no-put", None)
+        fake_klt_fault(on_path, "no-put")
+        self.assertEqual(self.put(direct, "--help").returncode, 0)
+        self.assertEqual(self.put(on_path.name, "--help").returncode, 2)
+
+    def test_an_unknown_fault_is_refused(self):
+        stub = make_temp_dir(self) / "fake-klt"
+        with self.assertRaisesRegex(ValueError, "no_put"):
+            fake_klt_fault(stub, "no_put")
+        self.assertEqual(list(stub.parent.iterdir()), [])
 
 
 if __name__ == "__main__":
