@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import io
 import itertools
 import json
@@ -1309,16 +1310,112 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             )
         self.assertEqual(record_id, self.id_at(0))
 
+    def _bench_with_lone_file(self, suffix, case=""):
+        # Isolate each subtest so one failed write cannot affect the next.
+        tb = _bench_in(self.root / suffix / case, self.SLUG)
+        directory = tb.experiment_dir / "envelopes"
+        directory.mkdir(parents=True)
+        taken = directory / f"{self.id_at(0)}.{suffix}"
+        taken.write_bytes(b"taken\n")
+        return tb, directory, taken
+
     def test_any_envelope_file_under_the_id_occupies_it(self):
+        """One lone file takes the id for both ways of choosing it: the
+        allocator skips it, and ``--record-id`` is refused before anything
+        is written (issue #1992). The writer used to find out file by file,
+        so a lone request gained a body it was not rendered with, and a lone
+        report a whole pair plus the ``klt sim`` command aimed at it."""
         for suffix in ("body.spice", "request.json", "json"):
             with self.subTest(file=suffix):
-                (self.directory / f"{self.id_at(0)}.{suffix}").write_text("taken\n")
+                tb, directory, taken = self._bench_with_lone_file(suffix)
                 with self.allocating():
                     record_id = run_envelope.allocate_record_id(
-                        run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+                        run_envelope.REPO_ROOT, directory, occupied=run_envelope._envelope_occupied
                     )
                 self.assertEqual(record_id, self.id_at(1))
-                (self.directory / f"{self.id_at(0)}.{suffix}").unlink()
+                refusal = f"{taken.relative_to(self.root)} already exists; envelopes are append-only"
+                with (
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    self.assertRaises(SystemExit) as refused,
+                ):
+                    run_envelope.cmd_write(self.SLUG, self.id_at(0), tb.rates_mbps[0])
+                self.assertEqual(refused.exception.code, refusal)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    {path.name: path.read_bytes() for path in directory.iterdir()},
+                    {taken.name: b"taken\n"},
+                )
+
+    def test_a_missing_directory_cannot_hide_an_existing_envelope(self):
+        # Listing new/.. fails until mkdir creates new. The write would then
+        # land beside the existing report or request in envelopes/ (#1992).
+        for suffix in ("json", "request.json"):
+            with self.subTest(file=suffix):
+                tb, directory, taken = self._bench_with_lone_file(suffix)
+                record_id = f"new/../{self.id_at(0)}"
+                with (
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = run_envelope.main(["write", self.SLUG, "--rate", "742.5", "--record-id", record_id])
+                self.assertEqual(code, 2)
+                self.assertIn("--record-id", err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(list(directory.iterdir()), [taken])
+                self.assertEqual(taken.read_bytes(), b"taken\n")
+
+    def test_explicit_id_must_be_a_single_filename_even_when_free(self):
+        tb = _bench_in(self.root, self.SLUG)
+        with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+            for record_id in ("", ".", "..", "./id", "id/", "sub/id", "../id", str(self.root / "id")):
+                with self.subTest(record_id=record_id), self.assertRaisesRegex(klt.EnvelopeError, "--record-id"):
+                    run_envelope.cmd_write(self.SLUG, record_id, 742.5)
+
+    def test_a_directory_that_cannot_be_listed_is_never_read_as_free(self):
+        """Write and search permission without read still lets files be
+        created, so a denied listing stops both ways of choosing an id
+        before anything is written. ``Path.glob`` skipped the directory
+        instead, and a lone report gained a pair it does not describe."""
+
+        def deny(real, denied):
+            # Denied by path, not by mode bits, which root ignores.
+            def listing(path="."):
+                if Path(path) == denied:
+                    raise PermissionError(errno.EACCES, "Permission denied", str(path))
+                return real(path)
+            return listing
+
+        explicit = ["--record-id", self.id_at(0)]
+        for suffix, chosen in itertools.product(("body.spice", "request.json", "json"), (explicit, [])):
+            with self.subTest(file=suffix, chosen=chosen):
+                tb, directory, taken = self._bench_with_lone_file(suffix, "explicit" if chosen else "minted")
+                with (
+                    self.allocating(),
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    mock.patch.object(os, "listdir", deny(os.listdir, directory)),
+                    mock.patch.object(os, "scandir", deny(os.scandir, directory)),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = run_envelope.main(["write", self.SLUG, "--rate", "742.5", *chosen])
+                self.assertEqual(code, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("Permission denied", err.getvalue())
+                self.assertEqual(
+                    {path.name: path.read_bytes() for path in directory.iterdir()},
+                    {taken.name: b"taken\n"},
+                )
+
+    def test_an_id_is_matched_as_written_not_as_a_pattern(self):
+        # ``[x]`` read as a pattern takes ``x.json`` for its own file and
+        # misses ``[x].json``.
+        (self.directory / "x.json").write_text("another id\n")
+        for record_id in ("[x]", "?", "*"):
+            self.assertFalse(run_envelope._envelope_occupied(self.directory, record_id), record_id)
+        (self.directory / "[x].json").write_text("taken\n")
+        self.assertTrue(run_envelope._envelope_occupied(self.directory, "[x]"))
 
     def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
         # A per-rate bench writes one record per declared rate; the second
