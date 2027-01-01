@@ -550,8 +550,9 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   every point has all required measurements. The recorder parses each log
   and checks its measurements against the point in `results.json` before upload.
   The terminal receipts must confirm the declared output and agree with the
-  measurement verdict. A completed grid with a failed measurement check and
-  exit 1 records a FAIL.
+  measurement verdict. That holds for every entry the submitter's
+  `group.json` lists for the job, in whatever order it lists them. A
+  completed grid with a failed measurement check and exit 1 records a FAIL.
   The recorder stages the collected logs under `sim/.work/.stage/`, stores them with
   `klt artifact put` (`evidence_store.store_run`), and commits only the
   manifest, the record, the netlist snapshot and the job envelope. After a
