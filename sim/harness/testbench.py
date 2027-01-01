@@ -388,6 +388,26 @@ def is_finite_number(value: object) -> bool:
         return False
 
 
+def _sweep(values: object, name: str, path: Path) -> tuple:
+    """The manifest's ``name`` sweep as a tuple, in the order written: a
+    nonempty list of distinct finite numbers (:func:`is_finite_number`), each
+    kept as the ``int`` or ``float`` the manifest wrote.
+
+    The one shape rule for ``temperatures_c`` and every ``envelope_sweeps``
+    entry, applied to the decoded JSON value before any conversion: a string
+    would otherwise iterate as its characters (``"125"`` as 1, 2 and 5) and an
+    empty list would leave a grid with no points, which nothing can fail
+    (issue #1993).
+    """
+    if not isinstance(values, list) or not values or not all(
+        is_finite_number(v) for v in values
+    ) or len(set(values)) != len(values):
+        raise ValueError(
+            f"{path}: {name!r} sweep needs a nonempty list of distinct finite numeric values"
+        )
+    return tuple(values)
+
+
 def _require(manifest: dict, key: str, path: Path):
     if key not in manifest:
         raise ValueError(f"{path}: missing required key {key!r}")
@@ -617,9 +637,6 @@ def load(
         subset_reason=manifest.get("subset_reason", ""),
         nominal_supply_v=float(manifest.get("nominal_supply_v", DEFAULT_NOMINAL_SUPPLY_V)),
         supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
-        temperatures_c=tuple(
-            float(t) for t in manifest.get("temperatures_c", DEFAULT_TEMPERATURES_C)
-        ),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
         analyses=tuple(manifest.get("analyses", ("op",))),
         analyses_by_rate={
@@ -635,14 +652,15 @@ def load(
         transient=dict(manifest.get("transient", {})),
         manifest_digest=manifest_digest,
     )
+    # An omitted 'temperatures_c' keeps the dataclass default.
+    if "temperatures_c" in manifest:
+        tb.temperatures_c = tuple(
+            float(t) for t in _sweep(manifest["temperatures_c"], "temperatures_c", manifest_path)
+        )
     for name, values in manifest.get("envelope_sweeps", {}).items():
         if name not in tb.params:
             raise ValueError(f"{manifest_path}: swept parameter {name!r} needs a default in params")
-        if not isinstance(values, list) or not values or not all(
-            is_finite_number(v) for v in values
-        ) or len(set(values)) != len(values):
-            raise ValueError(f"{manifest_path}: {name!r} sweep needs distinct finite numeric values")
-        tb.envelope_sweeps[name] = tuple(values)
+        tb.envelope_sweeps[name] = _sweep(values, name, manifest_path)
     validate_checks(tb)
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)

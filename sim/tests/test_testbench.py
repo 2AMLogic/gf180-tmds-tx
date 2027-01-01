@@ -183,13 +183,62 @@ class FiniteNumberTests(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(load_with([50, 44.375]).envelope_sweeps, {"duty_pct": (50, 44.375)})
+        swept = load_with([50, 44.375]).envelope_sweeps
+        self.assertEqual(swept, {"duty_pct": (50, 44.375)})
+        # Each value stays the number the manifest wrote: nothing is converted.
+        self.assertEqual([type(v) for v in swept["duty_pct"]], [int, float])
         # An integer too large for a float is refused as a manifest error,
         # like the rest, rather than escaping as an OverflowError.
         for bad in (float("inf"), float("nan"), 10**400, True, "45"):
             with self.subTest(bad=repr(bad)[:12]):
                 with self.assertRaisesRegex(ValueError, "distinct finite numeric values"):
                     load_with([50, bad])
+        for bad in ([], "45", [50, 50.0]):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(
+                    ValueError, "'duty_pct' sweep needs a nonempty list of distinct finite"
+                ):
+                    load_with(bad)
+
+    def test_the_loader_holds_temperatures_to_the_sweep_rule(self):
+        """Issue #1993: ``temperatures_c`` meets the sweep check before it is
+        converted, so an empty list cannot leave a grid with no point to
+        fail, and a string is not read as one temperature per character."""
+
+        def load_with(**manifest):
+            return load_testbench(
+                self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}, **manifest}
+            )
+
+        self.assertEqual(load_with().temperatures_c, (-40.0, 27.0, 125.0))
+        self.assertEqual(load_with(temperatures_c=[125]).temperatures_c, (125.0,))
+        # Manifest order is kept and every value is a float, a fraction included.
+        ordered = load_with(temperatures_c=[125, -40, 4.5]).temperatures_c
+        self.assertEqual(ordered, (125.0, -40.0, 4.5))
+        self.assertEqual({type(t) for t in ordered}, {float})
+        malformed = {
+            "an empty list": [],
+            "a string": "125",
+            "a bare number": 125,
+            "null": None,
+            "a boolean": [True],
+            "a boolean beside a number": [27, False],
+            "a repeat": [27, 27],
+            "a repeat across int and float": [27, 27.0],
+            "a quoted number": [27, "125"],
+            "an infinity": [27, float("inf")],
+            "a NaN": [float("nan")],
+            "an integer too large for a float": [27, 10**400],
+            "a nested list": [[27]],
+        }
+        for label, value in malformed.items():
+            with self.subTest(temperatures_c=label):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"tb\.json: 'temperatures_c' sweep needs a nonempty list of distinct "
+                    "finite numeric values$",
+                ):
+                    load_with(temperatures_c=value)
 
 
 class CheckKeyTests(unittest.TestCase):

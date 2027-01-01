@@ -19,6 +19,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 from _harness_fixtures import (  # noqa: E402
     dc_testbench,
     fake_pdk,
+    load_testbench,
     make_point,
     transient_testbench,
 )
@@ -207,6 +208,32 @@ class ManifestGridResolverTests(unittest.TestCase):
         self.assertTrue(all(p.rate_mbps is None for p in grid.points))
         self.assertEqual(grid.points[0].corner_id, "tt_-40c_2.97v")
         self.assertEqual(grid.points[-1].corner_id, "sf_125c_3.63v")
+
+    def test_resolve_grid_keeps_manifest_temperatures_and_converts_an_override(self):
+        """Issue #1993: the grid carries the loader's float tuple as loaded,
+        and an explicit override -- ``--temps`` -- is the only conversion."""
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)"},
+                "corners": ["tt"],
+                "supply_tolerance": 0,
+                "temperatures_c": [125, -40, 4.5],
+            },
+        )
+        grid = corners_mod.resolve_grid(tb)
+        self.assertIs(grid.temperatures_c, tb.temperatures_c)
+        self.assertEqual(grid.temperatures_c, (125.0, -40.0, 4.5))
+        self.assertEqual(
+            [p.corner_id for p in grid.points],
+            ["tt_125c_3.30v", "tt_-40c_3.30v", "tt_4.5c_3.30v"],
+        )
+
+        overridden = corners_mod.resolve_grid(tb, temperatures_c=[27, -40])
+        self.assertEqual(overridden.temperatures_c, (27.0, -40.0))
+        self.assertEqual([type(t) for t in overridden.temperatures_c], [float, float])
+        self.assertEqual([p.temp_c for p in overridden.points], [27.0, -40.0])
 
     def test_resolve_grid_corner_precedence(self):
         tb = dc_testbench(self)

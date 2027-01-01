@@ -1032,5 +1032,81 @@ class CliListCheckKeyTests(unittest.TestCase):
         self.assertEqual(out.count("!!"), 2)
 
 
+class CliMalformedTemperatureTests(unittest.TestCase):
+    """Issue #1993: a manifest whose ``temperatures_c`` is not a nonempty list
+    of distinct finite numbers is refused by name before a grid is resolved.
+    ``--list`` marks the bench ``!!`` for CI, and a run or a batch preview
+    exits 3 with nothing run, previewed or graded."""
+
+    MALFORMED = {
+        "an empty list": [],
+        "a string": "125",
+        "null": None,
+        "a boolean": [True],
+        "a repeat": [27, 27.0],
+        "an infinity": [27, float("inf")],
+    }
+
+    def _bench(self, temperatures: object) -> tuple[Path, str]:
+        """An experiment declaring ``temperatures``, and the refusal naming
+        its manifest."""
+        exp, bench, _ = _experiment(self, name="bad-temps")
+        manifest = _write_manifest(
+            bench,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)"},
+                "temperatures_c": temperatures,
+            },
+        )
+        return exp, (
+            f"{manifest}: 'temperatures_c' sweep needs a nonempty list of distinct "
+            "finite numeric values"
+        )
+
+    def test_a_run_and_a_batch_preview_exit_3_naming_the_manifest_and_field(self):
+        commands = (["--no-write", "-j", "3"], ["--backend", "batch", "--dry-run"])
+        for label, temperatures in self.MALFORMED.items():
+            exp, refusal = self._bench(temperatures)
+            for extra in commands:
+                with self.subTest(temperatures_c=label, command=" ".join(extra)):
+                    grid = mock.Mock()
+                    run = run_stubbed_cli([str(exp), *extra], grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertEqual(run["err"], f"error: {refusal}\n")
+                    self.assertEqual(run["out"], "")
+                    grid.assert_not_called()
+
+    def test_a_valid_list_runs_its_own_temperatures(self):
+        exp, _ = self._bench([125, -40, 4.5])
+        seen = []
+
+        def grid(tb, pdk, points, workdir, **kwargs):
+            seen.extend(points)
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points
+            ]
+
+        run = run_stubbed_cli([str(exp), "--corners", "tt", "--supply-tol", "0", "--no-write"], grid)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual([p.temp_c for p in seen], [125.0, -40.0, 4.5])
+        self.assertIn("summary (3/3 points ok", run["out"])
+
+    def test_list_marks_the_bench_and_keeps_listing(self):
+        for label, temperatures in self.MALFORMED.items():
+            with self.subTest(temperatures_c=label):
+                exp, refusal = self._bench(temperatures)
+                out = io.StringIO()
+                with (
+                    mock.patch.object(cli_mod, "SIM_DIR", exp.parent),
+                    contextlib.redirect_stdout(out),
+                ):
+                    code = cli_mod.main(["--list"])
+                self.assertEqual(code, cli_mod.EXIT_OK)
+                self.assertIn(f"  {'bad-temps':<20} !! {refusal}\n", out.getvalue())
+                self.assertIn("\nCorner sets:\n", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
