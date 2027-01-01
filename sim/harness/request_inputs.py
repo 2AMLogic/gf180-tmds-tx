@@ -173,22 +173,20 @@ def translate_measurements(
 
     entries: list[dict] = []
     raw_names: set[str] = set()
-    exprs: dict[str, str] = {}
     for name, expr in tb.measure.items():
         if _is_raw_meas_expr(expr):
             entries.append({"name": name, "spice": f".meas {kind} {name} {expr}"})
             raw_names.add(name)
-        else:
-            exprs[name] = expr
 
-    # Each non-raw measurement's m_ references, parsed once: PARAM
-    # selection, the unreadable-result check and the topological pass all
-    # read this one map rather than re-scanning the formula.
-    dep_map: dict[str, set[str]] = {
-        name: measurement_refs(expr) for name, expr in exprs.items()
-    }
-
-    for name, deps in dep_map.items():
+    # The control-block expressions still awaiting emission, in declared
+    # order, each with its m_ references parsed once. A formula over raw-card
+    # results alone is emitted here as a PARAM card and never enters the
+    # map, so the map's keys are exactly the names an expression can read.
+    pending: dict[str, set[str]] = {}
+    for name, expr in tb.measure.items():
+        if name in raw_names:
+            continue
+        deps = measurement_refs(expr)
         unknown = [dep for dep in deps if dep not in tb.measure]
         if unknown:
             raise EnvelopeError(
@@ -196,13 +194,15 @@ def translate_measurements(
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw_names:
-            rewritten = rewrite(exprs.pop(name))
+            rewritten = rewrite(expr)
             entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
+        else:
+            pending[name] = deps
 
-    # All references are known, so dependencies outside exprs are raw or
-    # PARAM card results. A control-block expression cannot read either.
-    for name in exprs:
-        unreadable = sorted(dep for dep in dep_map[name] if dep not in exprs)
+    # All references are known, so a dependency outside pending is a raw or
+    # PARAM card result. A control-block expression cannot read either.
+    for name, deps in pending.items():
+        unreadable = sorted(dep for dep in deps if dep not in pending)
         if unreadable:
             raise EnvelopeError(
                 f"{tb.name}: measurement {name!r} depends on {unreadable} "
@@ -212,19 +212,20 @@ def translate_measurements(
                 "klt sim form"
             )
 
-    # Topological order over remaining exprs (deps on other exprs), stable:
-    # declared order wherever it already satisfies the dependencies. The
-    # two checks above leave every reference of a name still in exprs
-    # pointing at another name still in exprs, so the parsed references
-    # are the dependency set as they stand.
+    # Topological order over the pending expressions, stable: declared order
+    # wherever it already satisfies the dependencies. The two checks above
+    # leave every pending reference pointing at another pending name, so the
+    # parsed references are the dependency set as they stand. An emitted
+    # name is visible to the rest of its round, and its entry is dropped.
     emitted: set[str] = set()
-    deferred = list(exprs)
+    deferred = list(pending)
     while deferred:
         waiting: list[str] = []
         for name in deferred:
-            if dep_map[name] <= emitted:
-                entries.append({"name": name, "expr": rewrite(exprs[name])})
+            if pending[name] <= emitted:
+                entries.append({"name": name, "expr": rewrite(tb.measure[name])})
                 emitted.add(name)
+                del pending[name]
             else:
                 waiting.append(name)
         if len(waiting) == len(deferred):
