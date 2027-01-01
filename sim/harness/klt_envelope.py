@@ -78,8 +78,9 @@ from .request_inputs import (
     analysis_of,
     limits_of,  # noqa: F401 -- re-exported for sim/run_envelope.py and tests
     measurement_refs,  # noqa: F401 -- re-exported for tests
-    tag_measurements,
-    translate_measurements,
+    request_measurements,
+    tag_measurements,  # noqa: F401 -- re-exported for tests
+    translate_measurements,  # noqa: F401 -- re-exported for tests
 )
 from .runner import (
     RATE_PARAM,
@@ -305,15 +306,18 @@ def build_request(
 
     The ``.meas`` cards are emitted for ``analysis``'s own kind (issue
     #1720), so a slice whose kind differs from the bench default cannot
-    carry cards for an analysis the request does not run.
+    carry cards for an analysis the request does not run. The measurements
+    come from the builders' one step (``request_measurements``, issue
+    #1960), which refuses an ``expr`` entry ``klt sim`` would not accept --
+    its name or a line break in it -- before the writer saves anything.
     """
     _checked_manifest_params(tb, EnvelopeError)
     request = build_mc_request(
         PINNED_PDK,
         grid.corners,
         body_name,
-        measurements=tag_measurements(
-            translate_measurements(tb, kind=analysis[0]), tb, spec_rows
+        measurements=request_measurements(
+            tb, analysis[0], spec_rows=spec_rows, check_cards=False
         ),
         temperatures_c=grid.temperatures_c,
         analysis=analysis,

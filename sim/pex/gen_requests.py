@@ -115,10 +115,9 @@ from harness.klt_envelope import (  # noqa: E402
     request_rates,
     resolve_envelope_grid,
     swept_params,
-    tag_measurements,
-    translate_measurements as _translate,
 )
 from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED_PDK  # noqa: E402
+from harness.request_inputs import request_measurements  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import _option_tokens, directive_token, load as load_testbench  # noqa: E402
 
@@ -224,15 +223,15 @@ def _wrapper_block() -> list[str]:
 
 
 def _graded_measurements(tb) -> list[dict]:
-    """The bench's measurements for a request: the shared translator's
-    ``klt sim`` measurement entries
-    (``harness.request_inputs.translate_measurements``: raw ``.meas`` cards,
-    then ``PARAM`` cards over raw-card results, then dependency-ordered
-    ``expr`` entries) with this generator's wrapper node rewrites
-    (``NODE_REWRITES``), each entry then carrying the ``limits`` of its
-    ``checks`` entry (issue #847): ``harness.request_inputs.tag_measurements``,
-    the same per-corner ``min``/``max`` the item 5 envelopes and the batch
-    record leg attach, so ``klt sim`` grades a completed
+    """The bench's measurements for a request, from the request builders'
+    one measurements step (``harness.request_inputs.request_measurements``,
+    issue #1960): the shared translator's ``klt sim`` measurement entries
+    (``translate_measurements``: raw ``.meas`` cards, then ``PARAM`` cards
+    over raw-card results, then dependency-ordered ``expr`` entries) with
+    this generator's wrapper node rewrites (``NODE_REWRITES``), each entry
+    then carrying the ``limits`` of its ``checks`` entry (issue #847):
+    ``tag_measurements``, the same per-corner ``min``/``max`` the item 5
+    envelopes and the batch record leg attach, so ``klt sim`` grades a completed
     measurement outside its window as a failed limit on every unit of each
     pex leg instead of reporting it as a pass. A 65 ohm termination drove
     ``swing_c0`` to 658 mV, above DR-0002's 600 mV ceiling, and the ungraded
@@ -244,11 +243,12 @@ def _graded_measurements(tb) -> list[dict]:
     construction. Before #847 the translation-only wrapper was an entry
     point too, and that negative control passed. Callers and tests that
     need the translation alone use the shared translator with
-    ``NODE_REWRITES``. Either step's ``EnvelopeError`` -- an un-rewritten
-    node, an unknown reference, a dependency cycle, a check naming no
-    translated measurement (which would silently drop a bound from every
-    request) -- is a ``SystemExit``, like every other generation failure
-    here.
+    ``NODE_REWRITES``. Any step's ``EnvelopeError`` -- an un-rewritten
+    node, an unknown reference, a dependency cycle, an ``expr`` entry whose
+    name or line break ``klt sim`` would refuse at submission, a check
+    naming no translated measurement (which would silently drop a bound
+    from every request) -- is a ``SystemExit``, like every other generation
+    failure here.
 
     Only ``min``/``max`` are carried: a grid-level ``*_spread_pct`` check
     and a diagnostic measurement (no check) take no ``limits`` and keep
@@ -256,7 +256,7 @@ def _graded_measurements(tb) -> list[dict]:
     5 envelope.
     """
     try:
-        return tag_measurements(_translate(tb, node_rewrites=NODE_REWRITES), tb)
+        return request_measurements(tb, node_rewrites=NODE_REWRITES, check_cards=False)
     except EnvelopeError as exc:
         raise SystemExit(str(exc)) from exc
 

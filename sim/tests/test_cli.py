@@ -31,6 +31,7 @@ from _harness_fixtures import (  # noqa: E402
     make_temp_dir,
     metadata_pdk,
     options_testbench,
+    run_cli,
     transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
@@ -912,6 +913,50 @@ class CliManifestResolutionTests(unittest.TestCase):
             f"{(bench / 'gone.spice').resolve()} does not exist\n",
         )
         self.assertEqual(out.getvalue(), "")
+
+
+class CliListCheckKeyTests(unittest.TestCase):
+    """``--list`` is the PR gate on manifests: CI fails on any ``!!`` row
+    (``.github/workflows/ci.yml``, "Testbench manifests load")."""
+
+    def test_a_misspelled_limit_key_is_listed_as_a_load_failure(self):
+        """A check's limits are read by key, so a misspelled one would load
+        as a field nothing grades and the measurement would pass with that
+        limit gone (issue #1980). Each bench holds a valid minimum beside
+        its second bound; only the spelling of that bound differs."""
+        root = make_temp_dir(self)
+        second_bound = {"point-typo": "max ", "spread-typo": "min_spread_pc", "valid": "max"}
+        for slug, key in second_bound.items():
+            bench = root / slug / tb_mod.TESTBENCH_DIRNAME
+            bench.mkdir(parents=True)
+            _write_manifest(
+                bench,
+                {
+                    "netlist": "frag.spice",
+                    "description": f"the {slug} bench",
+                    "measure": {"vout": "v(out)"},
+                    "checks": {"vout": {"min": 0, key: 2, "description": "output level"}},
+                },
+            )
+        with mock.patch.object(cli_mod, "SIM_DIR", root):
+            code, out = run_cli(cli_mod.main, ["--list"])
+
+        self.assertEqual(code, cli_mod.EXIT_OK)
+        rows = {
+            slug: next(line for line in out.splitlines() if line.startswith(f"  {slug} "))
+            for slug in second_bound
+        }
+        for slug in ("point-typo", "spread-typo"):
+            manifest = root / slug / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME
+            self.assertTrue(
+                rows[slug].startswith(
+                    f"  {slug:<20} !! {manifest}: check 'vout' has unknown key(s) "
+                    f"{second_bound[slug]!r} -- "
+                ),
+                rows[slug],
+            )
+        self.assertEqual(rows["valid"], f"  {'valid':<20} the valid bench")
+        self.assertEqual(out.count("!!"), 2)
 
 
 if __name__ == "__main__":
