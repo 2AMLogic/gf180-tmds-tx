@@ -65,14 +65,19 @@ from .evidence_lint import (
 from .pdk import Pdk
 from .provenance import digest_and_text
 from .runner import PointResult
-from .testbench import SpiceInput, SpiceInputs, Testbench
+from .testbench import (
+    MANIFEST_NAME,
+    TESTBENCH_DIRNAME,
+    SpiceInput,
+    SpiceInputs,
+    Testbench,
+)
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
 #: The three evidence directories are ``sim/harness/evidence_lint.py``'s own
 #: constants, imported rather than repeated, so this writer and the checker
-#: that reads its output cannot disagree about the layout; ``TESTBENCH_DIR``
-#: is the writer's alone (the checker does not look inside it).
-TESTBENCH_DIR = "testbench"
+#: that reads its output cannot disagree about the layout. The testbench
+#: directory and manifest names are the loader's (``sim/harness/testbench.py``).
 
 #: The process corners a matrix must hold to count as "full" without a
 #: written justification: the five MOS corners DR-0013
@@ -1044,15 +1049,17 @@ def render_record(record: dict, experiment: str) -> str:
     tb = record["testbench"]
     git = env["git"]
     pdk = env["pdk"]
+    testbench_prefix = f"sim/{experiment}/{TESTBENCH_DIRNAME}"
+    netlist = f"{testbench_prefix}/{tb['netlist']}"
 
     if tb.get("dut"):
         provenance = (
             f"{tb['dut_provenance_class']} — DUT `{tb['dut']}` "
             f"(sha256 `{tb['dut_sha256']}`), driven by "
-            f"`sim/{experiment}/{TESTBENCH_DIR}/{tb['netlist']}`"
+            f"`{netlist}`"
         )
     else:
-        provenance = f"schematic (`sim/{experiment}/{TESTBENCH_DIR}/{tb['netlist']}`)"
+        provenance = f"schematic (`{netlist}`)"
     if git["dirty"]:
         provenance += (
             f" — **taken against a dirty working tree** at commit `{git['commit']}`; "
@@ -1076,8 +1083,7 @@ def render_record(record: dict, experiment: str) -> str:
     lines += _result_lines(record)
     lines += [
         "- **Links**:",
-        f"  - Testbench: `sim/{experiment}/{TESTBENCH_DIR}/{tb['netlist']}`, "
-        f"`sim/{experiment}/{TESTBENCH_DIR}/tb.json`",
+        f"  - Testbench: `{netlist}`, `{testbench_prefix}/{MANIFEST_NAME}`",
     ]
     if tb.get("dut"):
         lines.append(f"  - DUT netlist: `{tb['dut']}`")
