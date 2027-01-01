@@ -431,10 +431,12 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   with the record. Worst case, a request the fleet keeps refusing adds 30
   minutes (3 × 600 s) to the 600 s its first submit waited. A request still
   refused after that stops the leg: `run_corners.py` exits 2 with a message
-  naming the refusal code and how many points were and were not measured. It
-  writes no record, netlist snapshot or artifact manifest, and the
-  transcripts stay in the scratch directory the message names. Run the leg
-  again when the fleet has capacity; a stopped leg does not resume.
+  naming the refusal code and how many points were and were not measured.
+  Each earlier report contributes only the distinct `ok` points its own
+  request asked for. The harness writes no record, netlist snapshot or
+  artifact manifest. The transcripts stay in the scratch directory the
+  message names. Run the leg again when the fleet has capacity. A stopped
+  leg does not resume.
 - **A lost or reclaimed shard gets one resume attempt** (issue #942). After
   klt's own capacity retry passes, a report whose corners never ran
   (`lost_shard`, `batch_job_interrupted`, ...) gets one `klt sim --resume` on
@@ -458,8 +460,7 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   ends the leg with klt's diagnosis (`batch.BatchError`, exit 2, nothing
   recorded). An errored corner, or one that answers fewer measurements than
   the bench declares, is an `error`/`failed` point, so the record's status
-  is `error` and never `pass`. A report that does not map onto the grid
-  exactly once is refused (`batch.assemble`).
+  is `error` and never `pass`.
 - **Receipt identity.** A corner is recorded under the point its receipt
   names: every corner of a swept report echoes its `process`,
   `temperature_c` and `params` (`vdd_val`, `rate_val`), so all four of a
@@ -468,7 +469,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   could confirm only process and temperature. The harness rejects an
   unknown process or a missing, non-numeric or non-finite coordinate.
   An absent or null rate identifies a point without a rate axis.
-  `batch.assemble` requires every point in the grid exactly once.
+  `batch.assemble` requires each report to cover its own request's points
+  exactly once. A corner returned for a different analysis window cannot
+  fill a gap. Once all reports pass this check, the harness restores the
+  original grid order before printing progress or recording results.
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
   reported (not this host's). A corner's `batch job` is the shard job that
