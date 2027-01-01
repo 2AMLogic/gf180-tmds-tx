@@ -1244,12 +1244,13 @@ def run_swept(
         _write_no_report_log(submission.attempts, log_dir, stem)
         if submission.refusal:
             noun = "resubmit" if submission.resubmits == 1 else "resubmits"
+            measured = len(set(points).intersection(r.point for r in results if r.status == "ok"))
             raise CapacityRefused(
                 f"batch leg stopped on a fleet capacity refusal: the swept request "
                 f"was still refused after {submission.resubmits} {noun} [{submission.refusal}] "
                 f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
-                f"for capacity). 0 of {len(points)} points measured, {len(points)} not measured "
-                f"(1 request refused for capacity)"
+                f"for capacity). {measured} of {len(points)} points measured, "
+                f"{len(points) - measured} not measured (1 request refused for capacity)"
             )
         raise BatchError(_no_json_message(submission.attempts[-1][1], submission.error))
     ordered = assemble(points, results)
