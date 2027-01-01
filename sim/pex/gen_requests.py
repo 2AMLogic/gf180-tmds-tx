@@ -124,6 +124,7 @@ from harness.testbench import (  # noqa: E402
     directive_token,
     load as load_testbench,
     normalize_newlines,
+    read_checked_netlist,
 )
 
 # The pad-ring wrapper's four cards are rendered beside the extracted-DUT
@@ -412,6 +413,8 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
     violates a ``klt pex`` contract fails loudly instead of writing a
     request #230 cannot use.
 
+    The eye manifests name a different DUT. Read the schematic assembly
+    once under the harness's DUT rules and check its pins on that same text.
     The schematic DUT and the body directory are resolved once here, before
     the bench loop: every body carries the one include spelling derived from
     them, and the structural checker compares each body's own include
@@ -451,8 +454,10 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
     manifest ``name`` is only a display label (issue #1987). Reject
     duplicate stems so rates that format alike cannot overwrite a pair.
     """
-    dut_text = DUT_FILE.read_text()
-    pins = _dut_pins(dut_text)
+    try:
+        pins = _dut_pins(read_checked_netlist(DUT_FILE, dut=True))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     if pins != EXPECTED_PINS:
         raise SystemExit(
             f"{DUT_FILE.name}: .SUBCKT pins {pins} != expected {EXPECTED_PINS} "
