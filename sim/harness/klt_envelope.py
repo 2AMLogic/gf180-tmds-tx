@@ -191,9 +191,9 @@ def swept_params(
     return columns
 
 
-def _relative_to(path: Path, directory: Path) -> str:
-    """A portable forward-slash relative path from ``directory`` to ``path``."""
-    return os.path.relpath(path.resolve(), directory.resolve()).replace(os.sep, "/")
+def _relative_to(path: Path, resolved_dir: Path) -> str:
+    """A portable forward-slash relative path from ``resolved_dir`` to ``path``."""
+    return os.path.relpath(path.resolve(), resolved_dir).replace(os.sep, "/")
 
 
 def render_envelope(
@@ -244,8 +244,9 @@ def compose_body(
     circuits.
     """
     rates = grid.rates_mbps if grid.rates_mbps is not None else (None,)
-    dut_rel = _relative_to(tb.dut, body_dir)
-    netlist_rel = _relative_to(tb.netlist, body_dir)
+    resolved_dir = body_dir.resolve()
+    dut_rel = _relative_to(tb.dut, resolved_dir)
+    netlist_rel = _relative_to(tb.netlist, resolved_dir)
     rate = rates[0] if tb.analyses_by_rate else None
     grid_note = (
         f" = {len(grid.points)} corners at {rate:g} Mbps/lane (one rate slice),"
