@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
-import operator
 import os
 import platform
 import re
@@ -67,7 +66,10 @@ from .provenance import digest_and_text
 from .runner import PointResult
 from .testbench import (
     MANIFEST_NAME,
+    POINT_CHECKS,
+    SPREAD_CHECKS,
     TESTBENCH_DIRNAME,
+    TRAN_TIME_TOKENS,
     SpiceInput,
     SpiceInputs,
     Testbench,
@@ -264,12 +266,9 @@ def _evaluate_checks(
         # (kind, limit, strict comparison that violates it), minimum first.
         # Only configured limits survive; with none, the samples are not read.
         bounds = [
-            bound
-            for bound in (
-                ("min", spec.get("min"), operator.lt),
-                ("max", spec.get("max"), operator.gt),
-            )
-            if bound[1] is not None
+            (kind, spec[kind], violates)
+            for kind, violates in POINT_CHECKS.items()
+            if spec.get(kind) is not None
         ]
         if bounds:
             for result in samples_by_name[name]:
@@ -290,19 +289,13 @@ def _evaluate_checks(
         # to prove the harness is actually *moving* the corner -- a measurement
         # that is supposed to be strongly PVT-sensitive but comes back flat
         # means .temp / .lib never took effect.
-        for kind, limit in (
-            ("max_spread_pct", spec.get("max_spread_pct")),
-            ("min_spread_pct", spec.get("min_spread_pct")),
-        ):
+        for kind, violates in SPREAD_CHECKS.items():
+            limit = spec.get(kind)
             if limit is None:
                 continue
             observed = (summary.get(name) or {}).get("spread_pct")
-            violated = (
-                observed is None
-                or (kind == "max_spread_pct" and observed > limit)
-                or (kind == "min_spread_pct" and observed < limit)
-            )
-            if violated:
+            # An undefined spread (no readings, or a zero mean) fails.
+            if observed is None or violates(observed, limit):
                 failures.append(
                     {
                         "measurement": name,
@@ -924,11 +917,8 @@ def _operating_point_lines(record: dict) -> list[str]:
     manifest setting carries its source because an included netlist can
     override a manifest option. The explicit run selection follows all includes.
 
-    Only a bench that declares rates has a rate-bearing grid
-    (``corners.resolve_grid``), and its provenance then carries the manifest's
-    ``transient`` block with the ``tstep_s``/``tstop_s`` the loader requires.
-    Those are read directly: a rate-bearing record with no solver settings
-    fails here instead of rendering ``tstep=n/as tstop=n/as`` (issue #1984).
+    A rate-bearing grid requires the manifest's transient settings. Of the
+    times checked by ``validate_transient``, only ``tmax_s`` may be absent.
     """
     rates = record["grid"]["rates_mbps"]
     method = record["testbench"].get("solver_method")
@@ -941,14 +931,11 @@ def _operating_point_lines(record: dict) -> list[str]:
     labels = ", ".join(f"{r:g} Mbps/lane ({_operating_point_label(r)})" for r in rates)
     lines = [f"- **Operating point**: {labels}"]
     t = record["testbench"]["transient"]
-    settings = [
-        f"tstep={_fmt(t['tstep_s'])}s",
-        f"tstop={_fmt(t['tstop_s'])}s",
-        f"tmax={_fmt(t.get('tmax_s'))}s",
-        f"reltol={_fmt(t.get('reltol'))}",
-        f"abstol={_fmt(t.get('abstol'))}",
-        f"vntol={_fmt(t.get('vntol'))}",
-    ]
+    settings = []
+    for key in TRAN_TIME_TOKENS:
+        value = t.get(key) if key == "tmax_s" else t[key]
+        settings.append(f"{key.removesuffix('_s')}={_fmt(value)}s")
+    settings.extend(f"{key}={_fmt(t.get(key))}" for key in ("reltol", "abstol", "vntol"))
     if method_setting:
         settings.append(method_setting)
     # Per-rate windows (issue #405): when a rate maps to its own tstop, the
@@ -1004,7 +991,7 @@ def _result_lines(record: dict) -> list[str]:
         spec = record["checks"]["spec"].get(name, {})
         limits = ", ".join(
             f"{key}={_fmt(spec[key])}"
-            for key in ("min", "max", "max_spread_pct", "min_spread_pct")
+            for key in (*POINT_CHECKS, *SPREAD_CHECKS)
             if key in spec
         ) or "—"
         if not stats.get("n"):

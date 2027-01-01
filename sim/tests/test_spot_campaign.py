@@ -148,7 +148,7 @@ class LogInventoryTests(unittest.TestCase):
         log = log_dir / f"{point.corner_id}.log"
         log.touch()
 
-        self.assertEqual(spot_campaign._log_inventory(log_dir, [point, point]), ([log], []))
+        self.assertEqual(evidence_store._log_inventory(log_dir, [point, point]), ([log], []))
 
 
 class CampaignCase(unittest.TestCase):
@@ -575,6 +575,20 @@ class RunTests(CampaignCase):
         self.assertIn("process: missing MOS corners fs, sf", out)
         self.assertEqual(self.grid_calls, 0)
 
+    def test_run_refuses_a_grid_that_spells_one_log_twice_before_launch(self):
+        """Issue #1959: 27 and 27.00001 C both print ``27c``, so this grid's
+        60 points write 45 logs. Before the check the campaign ran every
+        point and exited 2 on the inventory; it now exits 3 before launch."""
+        manifest = {**MANIFEST, "name": "neardup", "temperatures_c": [-40, 27, 27.00001, 125]}
+        write_testbench(self.root, "neardup", manifest)
+        code, out = run_quietly(spot_campaign.main, ["run", "neardup"], self.runner_env())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn(
+            "would write one log, tt_27c_2.97v.log: tt 27.0c 2.97v, tt 27.00001c 2.97v", out
+        )
+        self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / spot_campaign.default_out("neardup")).exists())
+
     def test_run_refuses_a_manifest_supply_override_without_a_receipt(self):
         manifest = self.root / "sim" / EXPERIMENT / "testbench" / "tb.json"
         manifest.write_text(json.dumps({**MANIFEST, "params": {"VDD_VAL": 3.3}}))
@@ -586,6 +600,22 @@ class RunTests(CampaignCase):
             code, out = self.run_campaign(None, "-j", "1")
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
         self.assertIn("already defines the swept parameter 'vdd_val'", out)
+        ngspice.assert_not_called()
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
+    def test_run_refuses_a_manifest_param_assigned_twice_without_a_receipt(self):
+        """Issue #1997: ngspice keeps the last assignment of a name, so a
+        second spelling set every deck's value by its position in ``params``."""
+        manifest = self.root / "sim" / EXPERIMENT / "testbench" / "tb.json"
+        manifest.write_text(json.dumps({**MANIFEST, "params": {"iload": "10u", " ILOAD ": "20u"}}))
+        simulated = CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+        with (
+            patch.object(runner, "run_grid", real_run_grid),
+            patch.object(runner.subprocess, "run", return_value=simulated) as ngspice,
+        ):
+            code, out = self.run_campaign(None, "-j", "1")
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("assigns 'iload' twice: 'iload' and ' ILOAD '", out)
         ngspice.assert_not_called()
         self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
 
@@ -1463,6 +1493,25 @@ class RecordTests(CampaignCase):
         (self.root / "sim" / EXPERIMENT / "testbench" / "frag.spice").write_text("* edited\n")
         code, _ = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assert_nothing_written()
+
+    def test_record_refuses_a_campaign_whose_grid_spelled_one_log_twice(self):
+        """Issue #1959: a campaign that ran at a commit without the check
+        collected 60 points over 45 logs. Recording it would file two
+        readings under one log, so ``record`` refuses before storing any."""
+        self._set_manifest({**MANIFEST, "temperatures_c": [-40, 27, 27.00001, 125]})
+        with patch.object(
+            spot_campaign, "_distinct_points", side_effect=lambda grid: list(grid.points)
+        ):
+            code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_SIM_ERROR, out)
+        self.assertEqual(self.grid_calls, 1)
+        logs = list((self.root / OUT_REL / "logs").glob("*.log"))
+        self.assertEqual(len(logs), 45)
+        collected = self.collected(code)
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn("would write one log, tt_27c_2.97v.log", out)
         self.assert_nothing_written()
 
     def test_record_refuses_a_manifest_changed_since_the_run(self):

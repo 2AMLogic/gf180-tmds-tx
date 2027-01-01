@@ -29,6 +29,7 @@ import subprocess
 from pathlib import Path
 
 from . import SIM_DIR, evidence_lint
+from .corners import PvtPoint
 from .evidence_lint import _git
 
 #: Environment variable naming the artifact broker (read by ``klt artifact``).
@@ -117,14 +118,38 @@ def preflight(repo_root: Path, klt: str = "klt", env: dict | None = None) -> Non
         )
 
 
+def _log_inventory(
+    log_dir: Path, points: list[PvtPoint] | None
+) -> tuple[list[Path], list[str] | None]:
+    """Return sorted log paths and, on a mismatch, the missing names.
+
+    An exact match or no grid returns None for the missing names. Extra logs
+    alone yield [].
+    """
+    logs = sorted(log_dir.glob("*.log"), key=lambda log: log.name)
+    if points is None:
+        return logs, None
+    found = {log.name for log in logs}
+    expected = {point.log_name for point in points}
+    # Repeated corner IDs share a filename but still count as separate points.
+    if len(logs) == len(points) and found == expected:
+        return logs, None
+    return logs, sorted(expected - found)
+
+
 def store_run(
     bench: str,
     run_id: str,
     stage_dir: Path,
     repo_root: Path,
     klt: str = "klt",
+    *,
+    points: list[PvtPoint] | None = None,
 ) -> dict:
     """Store every ``*.log`` in ``stage_dir``; write and return the manifest.
+
+    With ``points``, require exactly one log per requested point before upload.
+    A retry can share a stage directory with a failed run.
 
     Returns ``{"manifest": <repo-relative path>, "entries": [...]}``. One
     ``klt artifact put`` stores the whole run and writes the manifest beside
@@ -133,7 +158,12 @@ def store_run(
     failure part way leaves no partial manifest behind. Refuses to overwrite
     a manifest.
     """
-    logs = sorted(stage_dir.glob("*.log"))
+    logs, missing = _log_inventory(stage_dir, points)
+    if missing is not None:
+        detail = f"missing {', '.join(missing)}" if missing else "extra logs or repeated corner IDs"
+        raise EvidenceStoreError(
+            f"expected one staged log per grid point in {stage_dir} ({detail})"
+        )
     if not logs:
         raise EvidenceStoreError(f"no staged logs in {stage_dir}")
     for log in logs:
@@ -147,11 +177,12 @@ def store_run(
     pending = stage_dir.parent / f"{final.name}.pending"
     pending.unlink(missing_ok=True)
 
+    prefix = evidence_lint.stored_log_prefix(bench, run_id)
     proc = subprocess.run(
         [
             klt, "artifact", "put",
             "--manifest", str(pending),
-            "--name-prefix", evidence_lint.stored_log_prefix(bench, run_id),
+            "--name-prefix", prefix,
             "--name-root", str(stage_dir),
             "--media-type", LOG_MEDIA_TYPE,
             *(str(log) for log in logs),
@@ -174,7 +205,7 @@ def store_run(
         raise EvidenceStoreError(f"`klt artifact put` left no readable manifest: {exc}") from exc
     entries = sorted(manifest.get("entries", []), key=lambda e: e.get("name", ""))
     names = [entry.get("name", "") for entry in entries]
-    expected = sorted(entry_name(bench, run_id, log.name) for log in logs)
+    expected = [prefix + log.name for log in logs]
     if names != expected:
         # klt chose the names: one entry per staged log is not enough, each
         # log must be named the way the record and the linter look it up.

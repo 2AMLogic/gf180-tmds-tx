@@ -63,8 +63,11 @@ from .pdk import GF180_NGSPICE_INIT, Pdk
 from .request_inputs import (
     BatchError,
     _parse_analysis,
-    tag_measurements,
-    translate_measurements,
+    # The record leg's measurements (issue #406) are the request builders'
+    # one step as it stands: every ``measure`` entry held to the name and
+    # one-line rules before translation, no node rewrites, no ``spec_row``
+    # tags. Called as ``_measurements(tb, kind)``.
+    request_measurements as _measurements,
 )
 from .runner import (
     DEFAULT_TIMEOUT_S,
@@ -126,8 +129,6 @@ UNRUN_CODES = frozenset({
 #: several (a bench with per-rate windows) take ``swept-1``, ``swept-2`` ...
 SWEPT_STEM = "swept"
 
-_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
 
 class CapacityRefused(BatchError):
     """The leg stopped on a fleet capacity refusal: a request was still
@@ -152,38 +153,6 @@ class GridPreflight:
 
     measurements: tuple[dict, ...]
     analyses: Mapping[float | None, tuple[str, str]]
-
-
-def _measurements(tb: Testbench, kind: str) -> list[dict]:
-    """``tb``'s ``measure`` map as the ``klt sim`` measurements of a request
-    whose analysis is of ``kind`` (issue #406).
-
-    The bench's measurements in the three forms ``klt sim`` can evaluate,
-    from the translator the whole-grid envelopes and the PEX generator share
-    (:func:`request_inputs.translate_measurements`): raw ``.meas`` cards, then
-    ``.meas ... PARAM='...'`` cards over raw-card results -- the
-    UI-normalised ``trise_ui_*``/``tfall_ui_*``/``dj_ui_*`` formulas, which
-    a control-block ``expr`` cannot read a ``.meas`` result to evaluate --
-    then dependency-ordered ``expr`` entries. Each entry then takes the
-    ``limits`` of its ``checks`` entry (:func:`request_inputs.tag_measurements`,
-    no ``spec_row`` tags: those grade an envelope), so ``klt sim`` reports a
-    completed limit failure as a ``fail`` corner that :func:`swept_results`
-    keeps as a graded point. The grid-level spread checks are not per-corner
-    limits and stay with the harness.
-
-    The batch-only shape guards run first -- a ``klt sim`` measurement
-    name, a one-line expression -- then the translator's own refusals
-    (unknown, cyclic or unreadable dependencies) fail request generation as
-    the ``BatchError`` its ``EnvelopeError`` is. ``kind`` is the one the
-    caller selected for this request, so the cards and the request's
-    ``analysis`` agree.
-    """
-    for name, expr in tb.measure.items():
-        if not _NAME_RE.match(name):
-            raise BatchError(f"measurement name {name!r} is not a valid klt sim name")
-        if "\n" in expr:
-            raise BatchError(f"measurement {name!r}: expression must be one line")
-    return tag_measurements(translate_measurements(tb, kind=kind), tb)
 
 
 def _preflight(tb: Testbench, points: list[PvtPoint]) -> GridPreflight:
@@ -894,12 +863,12 @@ def _resumable(report: dict) -> bool:
     return _remote_receipt(report).get("resumable") is True
 
 
-def _diagnostic_corner_id(entry: object) -> str | None:
-    """Use a point name for diagnostics only when the echo identifies one."""
+def _diagnostic_point(entry: object) -> PvtPoint | None:
+    """The point a report corner names, or None when its echo identifies none."""
     if not isinstance(entry, dict):
         return None
     try:
-        return swept_point(entry).corner_id
+        return swept_point(entry)
     except BatchError:
         return None
 
@@ -911,7 +880,8 @@ def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
     per code."""
     by_code: dict[str, list[str]] = {}
     for corner, codes in unrun:
-        name = _diagnostic_corner_id(corner) or str(corner.get("corner_id"))
+        point = _diagnostic_point(corner)
+        name = point.corner_id if point else str(corner.get("corner_id"))
         for code in sorted(codes):
             by_code.setdefault(code, []).append(name)
     parts = []
@@ -1104,7 +1074,7 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
                 measurements=values,
                 missing=missing,
                 seconds=float(entry.get("runtime_s") or 0.0),
-                log=f"{point.corner_id}.log",
+                log=point.log_name,
                 message=message,
                 backend="batch",
                 job_id=own or all_jobs,
@@ -1144,8 +1114,8 @@ def _incomplete_log_names(report: dict, stem: str) -> Iterator[str]:
     """Keep unmappable entries under the request stem and their report
     position. A raw klt corner id can contain path separators."""
     for index, entry in enumerate(report["corners"], 1):
-        name = _diagnostic_corner_id(entry)
-        yield f"{name}.log" if name else f"{stem}.unmapped-{index}.log"
+        point = _diagnostic_point(entry)
+        yield point.log_name if point else f"{stem}.unmapped-{index}.log"
 
 
 def _write_swept_logs(
@@ -1279,12 +1249,13 @@ def run_swept(
         _write_no_report_log(submission.attempts, log_dir, stem)
         if submission.refusal:
             noun = "resubmit" if submission.resubmits == 1 else "resubmits"
+            measured = len(set(points).intersection(r.point for r in results if r.status == "ok"))
             raise CapacityRefused(
                 f"batch leg stopped on a fleet capacity refusal: the swept request "
                 f"was still refused after {submission.resubmits} {noun} [{submission.refusal}] "
                 f"(limit {CAPACITY_RESUBMITS}, each submit waiting up to {CAPACITY_WAIT_S} s "
-                f"for capacity). 0 of {len(points)} points measured, {len(points)} not measured "
-                f"(1 request refused for capacity)"
+                f"for capacity). {measured} of {len(points)} points measured, "
+                f"{len(points) - measured} not measured (1 request refused for capacity)"
             )
         raise BatchError(_no_json_message(submission.attempts[-1][1], submission.error))
     ordered = assemble(points, results)

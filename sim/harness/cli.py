@@ -301,7 +301,11 @@ def run(args: argparse.Namespace) -> int:
         supply_tolerance=args.supply_tol,
         rates_mbps=args.rates,
     )
-    points = list(grid.points)
+    try:
+        points = grid.points_with_distinct_logs()
+    except corners_mod.LogNameCollision as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
     # Resolved once, so a --dry-run preview shows what a submission sends. A
     # batch leg's jobs are klt's split shard jobs, which default to a modest
     # count and take -j as given (issue #910).
@@ -488,7 +492,7 @@ def run(args: argparse.Namespace) -> int:
     if not args.no_write:
         try:
             record["stored_evidence"] = evidence_store.store_run(
-                tb.experiment, record_id, log_dir, REPO_ROOT
+                tb.experiment, record_id, log_dir, REPO_ROOT, points=points
             )
         except evidence_store.EvidenceStoreError as exc:
             print(f"error: evidence not recorded: {exc}", file=sys.stderr)

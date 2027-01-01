@@ -97,6 +97,34 @@ class TestbenchTransientValidationTests(unittest.TestCase):
                 },
             )
 
+    def test_every_tran_in_the_analysis_list_must_match(self):
+        settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
+        first = "tran 2e-12 20e-9 0 20e-12"
+        second = "TrAn\t2p 20n 1n 20p"
+        for lines in (["op", second], [first, second]):
+            tb = per_rate_testbench(self, transient=settings, analyses=lines, analyses_by_rate={})
+            self.assertEqual(tb.analyses, tuple(lines))
+        for key, conflict in (
+            ("tstep_s", "tran 1e-12 20e-9 0 20e-12"),
+            ("tstop_s", "TrAn\t2e-12 10e-9 0 20e-12"),
+            ("tmax_s", "tran 2e-12 20e-9 0 5e-12"),
+        ):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, key) as caught:
+                    per_rate_testbench(
+                        self, transient=settings, analyses=[first, conflict], analyses_by_rate={}
+                    )
+                self.assertIn(repr(conflict), str(caught.exception))
+
+    def test_maximum_step_hidden_from_ngspice_by_a_comment_is_rejected(self):
+        settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
+        for start in (";", "$", ";0", "uic"):
+            line = f"tran 2e-12 20e-9 {start} 20e-12"
+            with self.subTest(start=start), self.assertRaisesRegex(ValueError, "tmax_s"):
+                per_rate_testbench(
+                    self, transient=settings, analyses=[line], analyses_by_rate={}
+                )
+
     def test_valid_transient_testbench_loads(self):
         tb = load_testbench(
             self,
@@ -162,6 +190,49 @@ class FiniteNumberTests(unittest.TestCase):
             with self.subTest(bad=repr(bad)[:12]):
                 with self.assertRaisesRegex(ValueError, "distinct finite numeric values"):
                     load_with([50, bad])
+
+
+class CheckKeyTests(unittest.TestCase):
+    """``validate_checks``: a check holds the grading keys and its metadata,
+    nothing else (issue #1980). ``test_cli.py`` covers the misspelled keys
+    through ``--list``, the path CI gates on."""
+
+    def _load(self, check):
+        return load_testbench(
+            self,
+            {"netlist": "frag.spice", "measure": {"vout": "v(out)"}, "checks": {"vout": check}},
+        )
+
+    def test_every_grading_key_loads_and_a_null_limit_stays_unset(self):
+        check = {
+            "min": 0,
+            "max": None,
+            "max_spread_pct": 10.0,
+            "min_spread_pct": None,
+            "description": "output level",
+        }
+        self.assertEqual(
+            list(check), [*tb_mod.POINT_CHECKS, *tb_mod.SPREAD_CHECKS, *tb_mod.CHECK_METADATA_KEYS]
+        )
+        self.assertEqual(self._load(check).checks, {"vout": check})
+        self.assertEqual(self._load({}).checks, {"vout": {}})
+
+    def test_every_unknown_key_of_a_check_is_quoted(self):
+        with self.assertRaises(ValueError) as caught:
+            self._load({"min": 0, "Max": 2, "max": 3, "unit": "V"})
+        self.assertIn(
+            f"{tb_mod.MANIFEST_NAME}: check 'vout' has unknown key(s) 'Max', 'unit' -- "
+            "a check holds only min, max, max_spread_pct, min_spread_pct, description,",
+            str(caught.exception),
+        )
+
+    def test_a_check_that_is_not_a_map_is_refused_by_name(self):
+        for check, kind in ((2e-12, "float"), (["max", 2.0], "list"), ("max", "str"), (None, "NoneType")):
+            with self.subTest(check=check):
+                with self.assertRaisesRegex(
+                    ValueError, rf"check 'vout' must be a map of limits, not {kind}$"
+                ):
+                    self._load(check)
 
 
 class TestbenchNetlistTextTests(unittest.TestCase):
@@ -304,6 +375,49 @@ class PerRateTransientWindowTests(unittest.TestCase):
                 transient={"tstep_s": 2e-12, "tstop_s": 20e-9},
             )
 
+    def _with_tmax(self, default="20e-12", mapped="20e-12", **overrides):
+        return self._tb(
+            transient={
+                "tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12,
+                "tstop_s_by_rate": {"742.5": 5e-9},
+                **overrides,
+            },
+            analyses=[f"{DEFAULT_TRAN_LINE} 0 {default}".rstrip()],
+            analyses_by_rate={"742.5": f"{SHORT_TRAN_LINE} 0 {mapped}".rstrip()},
+        )
+
+    def test_declared_tmax_applies_to_default_and_per_rate_windows(self):
+        tb = self._with_tmax("20p", "20PS")
+        record = {"grid": {"rates_mbps": tb.rates_mbps}, "testbench": tb.provenance()}
+        self.assertIn("tmax=2.000000e-11s", report_mod._operating_point_lines(record)[-1])
+        self.assertIn(f"  {DEFAULT_TRAN_LINE} 0 20p", self._deck(tb, 270.0))
+        self.assertIn(f"  {SHORT_TRAN_LINE} 0 20PS", self._deck(tb, 742.5))
+        self._with_tmax("20.0005p", "19.9995p")  # Within the 1 fs absolute tolerance.
+        for window in ("default", "mapped"):
+            for invalid in ("5e-12", "20.002p", "", "NaN", "inf", "1e999", "uic"):
+                with self.subTest(window=window, invalid=invalid), self.assertRaisesRegex(
+                    ValueError, "tmax_s"
+                ):
+                    self._with_tmax(**{window: invalid})
+
+    def test_mapped_window_can_use_default_stop_and_an_undeclared_maximum(self):
+        settings = {"tstep_s": 2e-12, "tstop_s": "20e-9"}
+        tb = self._tb(
+            transient=settings,
+            analyses_by_rate={"742.5": "tran 2p 20n 0 5p"},
+        )
+        self.assertEqual(tb.provenance()["transient"], settings)
+
+    def test_nonfinite_declared_times_are_rejected(self):
+        for key, value in (
+            ("tstep_s", float("nan")),
+            ("tstop_s", float("inf")),
+            ("tstop_s_by_rate", {"742.5": "NaN"}),
+            ("tmax_s", float("nan")),
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self._with_tmax(**{key: value})
+
     def test_orphan_rate_key_is_rejected(self):
         with self.assertRaises(ValueError):
             self._tb(
@@ -357,7 +471,7 @@ class PerRateTransientWindowTests(unittest.TestCase):
             }
         )
         settings = [ln for ln in lines if ln.startswith("- **Transient settings**")][0]
-        self.assertIn("tstop=5.600000e-07s", settings)
+        self.assertIn("tstep=2.000000e-11s tstop=5.600000e-07s tmax=n/as", settings)
         self.assertIn("2.050000e-07s@742.5 Mbps", settings)
         self.assertIn("5.600000e-07s@270 Mbps", settings)
 

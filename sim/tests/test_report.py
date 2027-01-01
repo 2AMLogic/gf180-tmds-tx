@@ -867,7 +867,7 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
                 for p in points_
             ]
 
-        def store_replacing(bench, record_id, stage, repo_root):
+        def store_replacing(bench, record_id, stage, repo_root, *, points):
             for path, data in sources.items():
                 path.write_bytes(data.replace(b"as captured", b"REPLACED"))
             return {"manifest": "manifests/artifacts/none.manifest.json", "entries": []}
@@ -1054,15 +1054,25 @@ class OperatingPointLinesTests(unittest.TestCase):
         )
 
     def test_a_rate_bearing_record_without_its_timing_is_refused(self):
-        for testbench in (
-            {},
-            {"transient": {}},
-            {"transient": {"tstop_s": 20e-9}},
-            {"transient": {"tstep_s": 2e-12}},
+        for testbench, missing in (
+            ({}, "transient"),
+            ({"transient": {}}, "tstep_s"),
+            ({"transient": {"tstop_s": 20e-9, "tmax_s": 2e-12}}, "tstep_s"),
+            ({"transient": {"tstep_s": 2e-12}}, "tstop_s"),
         ):
             with self.subTest(testbench=testbench):
-                with self.assertRaises(KeyError):
+                with self.assertRaises(KeyError) as error:
                     self._lines(testbench)
+                self.assertEqual(error.exception.args, (missing,))
+
+    def test_per_rate_windows_do_not_replace_the_required_default_stop(self):
+        transient = {
+            "tstep_s": 2e-12,
+            "tmax_s": 20e-12,
+            "tstop_s_by_rate": {"742.5": 5e-9, "270": 20e-9},
+        }
+        with self.assertRaisesRegex(KeyError, "tstop_s"):
+            self._lines({"transient": transient})
 
     def test_the_optional_settings_stay_optional(self):
         self.assertEqual(

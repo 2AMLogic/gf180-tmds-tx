@@ -31,6 +31,7 @@ from _harness_fixtures import (  # noqa: E402
     make_temp_dir,
     metadata_pdk,
     options_testbench,
+    run_cli,
     transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
@@ -288,6 +289,79 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertIn("# 1 request(s) over 6 point(s); nothing submitted", run["err"])
         self.assertFalse(run["dispatched"])
         self.assertIsNone(run["record"])
+
+
+class CliLogCollisionTests(unittest.TestCase):
+    """Issue #1959: every point writes ``<corner-id>.log``, and the id prints
+    each axis at a fixed precision. A grid whose points spell one log name
+    twice would have the later point's log overwrite the earlier one's, so
+    the CLI refuses it before a preview, a launch, a deck or a record -- on
+    both backends, and for a ``--no-write`` debug run too, whose scratch
+    decks collide the same way."""
+
+    LOG = "tt_27c_3.30v_270mbps.log"
+
+    #: ``--corners tt`` on one supply rail, so each axis collides on its own.
+    COLLISIONS = (
+        ("supply", ("--temps", "27", "--rates", "270", "--supply-tol", ".001")),
+        ("temperature", ("--supply-tol", "0", "--rates", "270", "--temps", "27", "27.00001")),
+        ("bit rate", ("--supply-tol", "0", "--temps", "27", "--rates", "270", "270.00001")),
+        ("exact repeat", ("--supply-tol", "0", "--temps", "27", "27", "--rates", "270")),
+    )
+
+    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+        """``run_stubbed_cli`` with the grid and the batch preview both
+        armed to fail if reached; reports whether either was."""
+        grid = mock.Mock(side_effect=AssertionError("the grid must not run"))
+        with mock.patch.object(
+            batch_mod, "dry_run_swept_text", side_effect=AssertionError("no preview")
+        ) as preview:
+            run = run_stubbed_cli([str(tb.directory), *extra], grid)
+        return {**run, "dispatched": grid.called, "previewed": preview.called}
+
+    def assert_refused_before_anything_ran(self, run: dict, log: str = LOG):
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+        self.assertIn(f"would write one log, {log}", run["err"])
+        self.assertFalse(run["dispatched"])
+        self.assertFalse(run["previewed"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+        self.assertFalse(run["snapshotted"])
+        self.assertFalse(run["written"])
+        self.assertIsNone(run["record"])
+
+    def test_every_axis_collision_is_refused_before_the_grid_runs(self):
+        tb = transient_testbench(self)
+        for axis, args in self.COLLISIONS:
+            for backend, mode in (
+                ("local", ("--no-write",)),
+                ("batch", ("--no-write",)),
+                ("batch", ("--dry-run",)),
+            ):
+                with self.subTest(axis=axis, backend=backend, mode=mode):
+                    run = self._cli(tb, "--backend", backend, "--corners", "tt", *args, *mode)
+                    self.assert_refused_before_anything_ran(run)
+
+    def test_the_refusal_names_the_points_that_share_the_log(self):
+        """The values are shown as asked, so the user sees where they differ."""
+        tb = transient_testbench(self)
+        run = self._cli(
+            tb, "--corners", "tt", "--temps", "27", "--rates", "270", "--supply-tol", ".001", "--no-write"
+        )
+        self.assertIn(
+            "3 grid points would write one log, tt_27c_3.30v_270mbps.log: "
+            "tt 27.0c 3.2967v 270.0mbps, tt 27.0c 3.3v 270.0mbps, tt 27.0c 3.3033v 270.0mbps",
+            run["err"],
+        )
+
+    def test_a_full_matrix_with_a_near_duplicate_value_is_refused_before_it_runs(self):
+        """The mandated matrix plus 27.00001 C is still a full matrix, so
+        nothing else stops a recording run of it: 120 points would write 90
+        logs and the record would pass on them."""
+        tb = transient_testbench(self)
+        run = self._cli(tb, "--temps", "-40", "27", "27.00001", "125")
+        self.assert_refused_before_anything_ran(run, "tt_27c_2.97v_742p5mbps.log")
+        self.assertNotIn("subset of the PVT matrix", run["err"])
 
 
 class CliInputDriftTests(unittest.TestCase):
@@ -975,6 +1049,50 @@ class CliManifestResolutionTests(unittest.TestCase):
             f"{(bench / 'gone.spice').resolve()} does not exist\n",
         )
         self.assertEqual(out.getvalue(), "")
+
+
+class CliListCheckKeyTests(unittest.TestCase):
+    """``--list`` is the PR gate on manifests: CI fails on any ``!!`` row
+    (``.github/workflows/ci.yml``, "Testbench manifests load")."""
+
+    def test_a_misspelled_limit_key_is_listed_as_a_load_failure(self):
+        """A check's limits are read by key, so a misspelled one would load
+        as a field nothing grades and the measurement would pass with that
+        limit gone (issue #1980). Each bench holds a valid minimum beside
+        its second bound; only the spelling of that bound differs."""
+        root = make_temp_dir(self)
+        second_bound = {"point-typo": "max ", "spread-typo": "min_spread_pc", "valid": "max"}
+        for slug, key in second_bound.items():
+            bench = root / slug / tb_mod.TESTBENCH_DIRNAME
+            bench.mkdir(parents=True)
+            _write_manifest(
+                bench,
+                {
+                    "netlist": "frag.spice",
+                    "description": f"the {slug} bench",
+                    "measure": {"vout": "v(out)"},
+                    "checks": {"vout": {"min": 0, key: 2, "description": "output level"}},
+                },
+            )
+        with mock.patch.object(cli_mod, "SIM_DIR", root):
+            code, out = run_cli(cli_mod.main, ["--list"])
+
+        self.assertEqual(code, cli_mod.EXIT_OK)
+        rows = {
+            slug: next(line for line in out.splitlines() if line.startswith(f"  {slug} "))
+            for slug in second_bound
+        }
+        for slug in ("point-typo", "spread-typo"):
+            manifest = root / slug / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME
+            self.assertTrue(
+                rows[slug].startswith(
+                    f"  {slug:<20} !! {manifest}: check 'vout' has unknown key(s) "
+                    f"{second_bound[slug]!r} -- "
+                ),
+                rows[slug],
+            )
+        self.assertEqual(rows["valid"], f"  {'valid':<20} the valid bench")
+        self.assertEqual(out.count("!!"), 2)
 
 
 if __name__ == "__main__":
