@@ -221,7 +221,15 @@ minting a record:
 The `--backend batch` record leg (`batch._measurements`, issue #406) goes
 through the same translator and tagger: each request carries the three
 forms for the kind of its analysis and the `limits` of every `checks`
-entry, with no `spec_row` tags. A corner that violates a limit therefore
+entry, with no `spec_row` tags. All three builders reach them through one
+function, `request_inputs.request_measurements`, which refuses an `expr`
+entry `klt sim` would reject at submission: a name that is not a letter or
+underscore followed by letters, digits or underscores, or an expression
+holding a line feed or a carriage return. The batch leg holds every
+`measure` entry to both rules before translating it, raw `TRIG` entries
+included. The envelope and PEX writers check the `expr` entries only,
+because the pinned `klt sim` validates a request with a continued `.meas`
+card or a digit-leading `.meas` name. A corner that violates a limit therefore
 completes as a `fail` corner; `batch.swept_results` keeps that point as a
 graded result (the harness's `evaluate_results` turns it into a `fail`
 record), and an `error` or `inconclusive` corner is an error point.
