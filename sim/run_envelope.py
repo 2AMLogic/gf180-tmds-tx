@@ -53,7 +53,12 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope  # noqa: E402
-from harness.batch import fleet_receipts, printed_sim_command  # noqa: E402
+from harness.batch import (  # noqa: E402
+    engine_version_from_report,
+    fleet_receipts,
+    format_engine_version,
+    printed_sim_command,
+)
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
 from harness.testbench import ManifestRefused  # noqa: E402
 from harness.testbench import load_for_command as load_testbench  # noqa: E402
@@ -249,7 +254,14 @@ def _print_rows(report: dict, tb) -> None:
 
 def _read_report(tb, path: Path) -> tuple[float | None, dict]:
     report = json.loads(path.read_text())
-    environment = report.get("environment") or {}
+    engine = format_engine_version(engine_version_from_report(report)) or "ngspice version unreported"
+    host = (report.get("environment") or {}).get("engine_host")
+    if host == "worker":
+        location = "on the worker"
+    elif host == "local":
+        location = "locally"
+    else:
+        location = "(host unreported)"
     receipts = fleet_receipts(report)
     job_ids = [str(r["job_id"]) for r in receipts if r.get("job_id")]
     workers = [r.get("worker_environment") or {} for r in receipts]
@@ -261,7 +273,7 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
         f" {report.get('corner_count')} corners ({report.get('passed')} passed,"
         f" {report.get('failed')} failed, {report.get('errored')} errored),"
         f" fleet jobs {', '.join(job_ids) or 'none'},"
-        f" ngspice-{environment.get('engine_version')} on the worker,"
+        f" {engine} {location},"
         f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
     if tb.analyses_by_rate:

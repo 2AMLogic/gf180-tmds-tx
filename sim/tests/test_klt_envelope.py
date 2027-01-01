@@ -1891,6 +1891,25 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         self.assertIn("fleet jobs none,", summary)
         self.assertTrue(summary.endswith("worker PDK unreported"), summary)
 
+    def test_engine_host_and_version_are_independent_of_receipts(self):
+        """A missing receipt says nothing about where ngspice ran (issue #2094)."""
+        for fields, expected in (
+            ({"engine_host": "local", "engine_version": "47"}, "ngspice-47 locally"),
+            ({"engine_host": "worker", "engine_version": "47"}, "ngspice-47 on the worker"),
+            ({"engine_version": "47"}, "ngspice-47 (host unreported)"),
+            ({"engine_host": "local", "engine_version": "ngspice-48"}, "ngspice-48 locally"),
+            ({"engine_host": "worker", "engine_version": "47p2"}, "47p2 on the worker"),
+            ({"engine_host": "worker"}, "ngspice version unreported on the worker"),
+            ({}, "ngspice version unreported (host unreported)"),
+        ):
+            with self.subTest(fields=fields):
+                code, out = self.verify(
+                    [None], mutate=lambda report: report["environment"].update(fields)
+                )
+                self.assertEqual(code, 1)
+                summary = out.splitlines()[0]
+                self.assertIn(f"fleet jobs none, {expected}, worker PDK unreported", summary)
+
     def test_measurement_without_a_summary_is_left_out_of_the_table(self):
         """A report saved before the bench gained a measurement (issue #1771)."""
         dropped = "xbrk_c0"
