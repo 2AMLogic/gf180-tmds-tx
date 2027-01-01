@@ -53,8 +53,8 @@ import os
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
 
@@ -479,16 +479,14 @@ class GridCoverage:
     """The results in grid order."""
 
 
-def grid_coverage(expected: list[str], results: list[PointResult]) -> GridCoverage:
+def grid_coverage(expected: Sequence[PvtPoint], results: list[PointResult]) -> GridCoverage:
     """Check ``results`` covers ``expected`` exactly once and restore grid order.
 
-    The one exact-once rule for every returned PVT grid (issue #786): batch
-    PVT's :func:`assemble` and the signoff envelope's ``_report_grid`` both
-    count returned corner ids here, so a coverage defect cannot pass one
-    evidence path and fail the other. Each keeps its own diagnostics and
-    status handling over :class:`GridCoverage`.
+    Batch assembly and envelope verification both count by corner id because
+    two results with the same id would share a log. The id rounds coordinates,
+    so we raise ``BatchError`` if a unique match differs from the requested point.
     """
-    buckets: dict[str, list[PointResult]] = {cid: [] for cid in expected}
+    buckets: dict[str, list[PointResult]] = {p.corner_id: [] for p in expected}
     unexpected: list[str] = []
     for result in results:
         cid = result.point.corner_id
@@ -496,10 +494,26 @@ def grid_coverage(expected: list[str], results: list[PointResult]) -> GridCovera
             buckets[cid].append(result)
         else:
             unexpected.append(cid)
-    mismatches = tuple((cid, len(buckets[cid])) for cid in expected if len(buckets[cid]) != 1)
+    mismatches = tuple(
+        (p.corner_id, count)
+        for p in expected
+        if (count := len(buckets[p.corner_id])) != 1
+    )
     if mismatches or unexpected:
         return GridCoverage(mismatches, tuple(unexpected), ())
-    return GridCoverage((), (), tuple(buckets[cid][0] for cid in expected))
+
+    ordered = tuple(buckets[p.corner_id][0] for p in expected)
+    for point, result in zip(expected, ordered):
+        if result.point == point:
+            continue
+        differences = []
+        for field in fields(PvtPoint):
+            want = getattr(point, field.name)
+            got = getattr(result.point, field.name)
+            if got != want:
+                differences.append(f"{field.name}: expected {want!r}, got {got!r}")
+        raise BatchError(f"point {point.corner_id}: " + "; ".join(differences))
+    return GridCoverage((), (), ordered)
 
 
 def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, float], list[str]]:
@@ -547,10 +561,10 @@ def diagnostic_summary(corner: dict) -> str:
 def assemble(points: list[PvtPoint], results: list[PointResult]) -> list[PointResult]:
     """Check ``results`` covers ``points`` exactly once, in grid order.
 
-    Raises ``BatchError`` on a missing, duplicate or unexpected point -- a
-    grid that is not fully accounted for must never become a record.
+    Raises ``BatchError`` on a missing, duplicate, unexpected or mismatched
+    point. A grid that is not fully accounted for must never become a record.
     """
-    coverage = grid_coverage([p.corner_id for p in points], results)
+    coverage = grid_coverage(points, results)
     problems = [
         f"missing point {cid}" if n == 0 else f"duplicate point {cid} (x{n})"
         for cid, n in coverage.mismatches

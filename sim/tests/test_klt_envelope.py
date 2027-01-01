@@ -264,7 +264,7 @@ class DutySweepTests(unittest.TestCase):
         self.assertEqual(len(corners["process"]) * len(corners["temperature_c"])
                          * len(params["duty_pct"]), 180)
 
-    def test_duplicate_duty_cannot_stand_in_for_a_missing_one(self):
+    def _single_point_per_duty(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
         tb = replace(tb, corners=("tt",), temperatures_c=(27,), supply_tolerance=0)
         report = _synthetic_report(tb)
@@ -275,7 +275,20 @@ class DutySweepTests(unittest.TestCase):
             entries.append(corner)
         report["corners"] = entries
         self.assertEqual(klt.grid_problems([(None, report)], tb), [])
-        entries[-1]["params"]["duty_pct"] = 45
+        return tb, report
+
+    def test_each_duty_reports_its_own_coordinate_mismatch(self):
+        tb, report = self._single_point_per_duty()
+        report["corners"][1]["params"]["vdd_val"] = 3.304
+        report["corners"][2]["params"]["vdd_val"] = 3.296
+        problems = klt.grid_problems([(None, report)], tb)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertRegex(problems[0], r"^duty_pct=45: .*3\.304")
+        self.assertRegex(problems[1], r"^duty_pct=55: .*3\.296")
+
+    def test_duplicate_duty_cannot_stand_in_for_a_missing_one(self):
+        tb, report = self._single_point_per_duty()
+        report["corners"][-1]["params"]["duty_pct"] = 45
         with mock.patch.object(
             klt, "resolve_envelope_grid", wraps=klt.resolve_envelope_grid
         ) as resolve:
@@ -945,6 +958,32 @@ class ReportPointTests(unittest.TestCase):
 
 
 class GridProblemTests(unittest.TestCase):
+    def test_rounded_corner_id_cannot_hide_a_different_operating_point(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        points = list(klt.resolve_envelope_grid(tb).points)
+        for field, value in (
+            ("temperature_c", -39.99999), ("vdd_val", 2.974), ("rate_val", 742.5001)
+        ):
+            with self.subTest(field=field):
+                report = _synthetic_report(tb)
+                report["environment"] = {"remote": {"job_id": "test-job"}}
+                entry = report["corners"][0]
+                echo = entry if field == "temperature_c" else entry["params"]
+                original = echo[field]
+                echo[field] = value
+                results = batch_mod.swept_results(report, tb)
+                self.assertEqual(results[0].status, "ok")
+                self.assertEqual(results[0].point.corner_id, points[0].corner_id)
+                with self.assertRaises(batch_mod.BatchError) as caught:
+                    batch_mod.assemble(points, results)
+                message = str(caught.exception)
+                self.assertIn(points[0].corner_id, message)
+                self.assertIn(f"expected {original!r}, got {value!r}", message)
+                self.assertEqual(
+                    klt.grid_problems([(None, report)], tb),
+                    [f"a corner entry does not map onto the bench grid: {message}"],
+                )
+
     def test_passing_report_has_no_problems(self):
         for slug in BENCHES:
             tb = _TB_BY_NAME[slug]
@@ -978,15 +1017,15 @@ class GridProblemTests(unittest.TestCase):
         # defect cannot pass one and fail the other.
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(tb)
-        expected = [p.corner_id for p in klt.resolve_envelope_grid(tb, None).points]
+        expected = klt.resolve_envelope_grid(tb, None).points
         with mock.patch.object(klt, "grid_coverage", wraps=klt.grid_coverage) as coverage:
             problems, ordered = klt._report_grid(report["status"], report["corners"], tb, expected)
         self.assertEqual(problems, [])
         self.assertEqual(len(ordered), len(report["corners"]))
         coverage.assert_called_once()
-        expected_ids, results = coverage.call_args.args
-        self.assertEqual(expected_ids, expected)
-        self.assertEqual([r.point.corner_id for r in results], expected_ids)
+        points, results = coverage.call_args.args
+        self.assertIs(points, expected)
+        self.assertEqual(tuple(r.point for r in results), expected)
 
     def test_flat_rate_axis_fails_the_spread_check_klt_sim_cannot_grade(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
