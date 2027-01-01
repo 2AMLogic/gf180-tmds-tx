@@ -168,7 +168,9 @@ sim/
 > measurement and nothing in the tree reads them; every other line (`m_*`,
 > warnings, `No. of Data Rows`) is preserved byte for byte -- on issue
 > #305's representative log, this takes the post-`noinit` residual from
-> 2,016 lines to 64. A debug testbench that wants the trace back opts out
+> 2,016 lines to 64. The point's measurements and its first ngspice error are
+> read from that same log text (issue #1723), so a log holds every line its
+> result was parsed from. A debug testbench that wants the trace back opts out
 > with `"options": ["reftrace=1"]` (see `sim/harness/README.md`). The batch
 > backend is unaffected either way: its log is a klt CLI wrapper around
 > klt's own JSON report, and raw ngspice text never reaches that write.
