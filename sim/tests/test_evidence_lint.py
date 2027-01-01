@@ -610,6 +610,26 @@ class RecordCheckTests(unittest.TestCase):
             problems[0],
         )
 
+    def test_untagged_committed_log_cannot_support_a_declared_rate(self):
+        paths = write_experiment(
+            self.root,
+            text=valid_record(**{"Operating point": "742.5 Mbps/lane"}),
+            logs=("tt_27c_3.30v.log",),
+        )
+        problems = self.check(paths)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            "declares [742.5] Mbps/lane but corner logs carry rate(s) []", problems[0]
+        )
+
+    def test_untagged_log_with_only_a_solver_method_passes(self):
+        paths = write_experiment(
+            self.root,
+            text=valid_record(**{"Transient settings": "method=gear"}),
+            logs=("tt_27c_3.30v.log",),
+        )
+        self.assertEqual(self.check(paths), [])
+
     def test_transient_settings_naming_the_integration_method_pass(self):
         """Issue #796: a record whose **Transient settings** name the run's
         ``--solver-method`` (``method=gear``) is well-formed -- the field is

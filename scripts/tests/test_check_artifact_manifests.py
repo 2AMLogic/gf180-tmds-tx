@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -125,6 +126,102 @@ class CheckerTests(unittest.TestCase):
             }
         ).problems
         self.assertTrue(any("does not end in" in p for p in problems), problems)
+
+    def test_problems_keep_file_then_entry_order_with_git_copies_in_place(self):
+        """The shared reader supplies the file and entry problems; the copy
+        checks stay here and are reported where their entry is."""
+        manifest = "manifests/artifacts/x.manifest.json"
+        stored_only = entry(
+            sha256=ABSENT_SHA, uri=f"artifact:evidence/o__r/{ABSENT_SHA}", name=UNTRACKED_NAME
+        )
+        problems = self.commit(
+            {
+                manifest: self.manifest(
+                    entry(),
+                    entry(size=0, uri=f"s3://bucket/{SHA}"),
+                    "not an object",
+                    stored_only,
+                    entry(name=UNTRACKED_NAME),
+                ),
+                NAME: NEAR_MISS,
+                "elsewhere/copy.log": PAYLOAD,
+            }
+        ).problems
+        self.assertEqual(
+            problems,
+            [
+                f"{manifest}: names a storage location (s3:// or arn:aws:)",
+                f"{manifest}: entries[0]: bytes are committed at {NAME} as well as stored",
+                f"{manifest}: entries[0]: {ELSEWHERE_MATCH}",
+                f"{manifest}: entries[1]: size must be a positive integer",
+                f"{manifest}: entries[1]: uri must be a logical artifact:<key> "
+                f"(got 's3://bucket/{SHA}')",
+                f"{manifest}: entries[2]: entry is not an object",
+                f"{manifest}: entries[4]: {ELSEWHERE_MATCH}",
+            ],
+        )
+
+    def test_unreadable_and_wrong_schema_manifests_report_one_problem_each(self):
+        problems = self.commit(
+            {
+                "manifests/artifacts/a.manifest.json": "{",
+                "manifests/artifacts/b.manifest.json": b"\xff",
+                "manifests/artifacts/c.manifest.json": json.dumps([entry()]),
+                "manifests/artifacts/d.manifest.json": self.manifest(),
+                "manifests/artifacts/e.manifest.json": self.manifest(
+                    entry(size=0), schema_version=2, note="s3://bucket"
+                ),
+            }
+        ).problems
+        schema = "not {schema_version: 1, entries: [<one or more>]}"
+        self.assertEqual(
+            [problem.split(": ", 2)[:2] for problem in problems[:2]],
+            [
+                ["manifests/artifacts/a.manifest.json", "unreadable manifest"],
+                ["manifests/artifacts/b.manifest.json", "unreadable manifest"],
+            ],
+        )
+        self.assertEqual(
+            problems[2:],
+            [
+                f"manifests/artifacts/c.manifest.json: {schema}",
+                f"manifests/artifacts/d.manifest.json: {schema}",
+                "manifests/artifacts/e.manifest.json: names a storage location "
+                "(s3:// or arn:aws:)",
+                f"manifests/artifacts/e.manifest.json: {schema}",
+            ],
+        )
+
+    def test_the_writer_refuses_a_manifest_this_check_rejects(self):
+        """One reader (issue #2054): ``klt artifact put`` exits 0 and leaves
+        a manifest whose URI names another digest. The writer refuses it with
+        the problem reported here and publishes nothing."""
+        from harness import artifact_manifest, evidence_store
+
+        self.assertIs(checker.entry_problems, artifact_manifest.entry_problems)
+        rel = "manifests/artifacts/x.manifest.json"
+        reported = self.commit(
+            {rel: self.manifest(entry(uri="artifact:evidence/o__r/" + "0" * 64))}
+        ).problems
+        self.assertEqual(
+            reported, [f"{rel}: entries[0]: uri key does not end in the entry's sha256"]
+        )
+
+        stage, checkout = self.root / "stage", self.root / "checkout"
+        stage.mkdir()
+        (stage / Path(NAME).name).write_bytes(PAYLOAD)
+
+        def put(argv, **kwargs):
+            shutil.copyfile(self.root / rel, argv[argv.index("--manifest") + 1])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(evidence_store.subprocess, "run", put),
+            self.assertRaises(evidence_store.EvidenceStoreError) as refused,
+        ):
+            evidence_store.store_run("bench", Path(NAME).parent.name, stage, checkout)
+        self.assertIn(reported[0].removeprefix(f"{rel}: "), str(refused.exception))
+        self.assertFalse(checkout.exists())
 
     def test_bytes_committed_at_entry_name_are_rejected(self):
         problems = self.commit(

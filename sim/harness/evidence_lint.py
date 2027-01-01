@@ -22,13 +22,10 @@ What is checked, per ``sim/<slug>/records/<record-id>.md``:
   the latter holding at least one log;
 - every ``corners/<record-id>/<corner-id>.log`` name parses under the
   corner-id grammar documented in ``sim/README.md``;
-- a record whose per-corner logs carry a bit-rate token (a transient/eye
-  measurement run against one of spec/tmds-tx.md §1's two operating points)
-  has non-empty **Operating point** and **Transient settings** fields, and
-  the rate(s) declared in **Operating point** match every log's rate token
-  exactly -- this is what makes a record covering only the 480p fallback
-  unable to pass while its **Operating point** field claims the 720p60
-  target row (see ``_check_operating_point``);
+- any bit-rate token in the per-corner log names requires non-empty
+  **Operating point** and **Transient settings** fields. The rates declared
+  in **Operating point** must match the set of rates in the log names,
+  even when that set is empty (see ``_check_operating_point``);
 - a **Supersedes** value that is not a "(none)" form names a record that
   exists in the same experiment directory;
 - a record that is the *current head* of its supersession chain (nothing
@@ -584,18 +581,18 @@ def _check_supersedes(
 def _check_operating_point(
     path: str, fields: dict, rate_tokens: set[str]
 ) -> list:
-    """**Operating point** / **Transient settings** for a rate-bearing record.
+    """Check declared rates against the rate tokens in valid corner log names.
 
-    ``rate_tokens`` is the set of trailing ``<rate>`` tokens actually found on
-    this record's ``corners/<record-id>/*.log`` names (empty for a DC/
-    op-point record, which skips this check entirely -- the two fields do not
-    exist in that case, same as the un-adapted source harness's records).
+    A run without rate tokens can still record a solver method in
+    **Transient settings**, but its logs support no numeric rate claim.
     """
-    if not rate_tokens:
-        return []
-    problems: list = []
     op_field = fields.get("Operating point")
-    if op_field is None or not op_field.value:
+    op_text = op_field.value if op_field is not None else ""
+    declared = {round(float(m), 6) for m in _OPERATING_POINT_RATE_RE.findall(op_text)}
+    observed = {round(decode_rate_token(t), 6) for t in rate_tokens}
+
+    problems: list = []
+    if observed and not op_text:
         problems.append(
             Problem(
                 path,
@@ -605,33 +602,26 @@ def _check_operating_point(
                 "spec/tmds-tx.md §1) this record substantiates",
             )
         )
-    else:
-        declared = {
-            round(float(m), 6) for m in _OPERATING_POINT_RATE_RE.findall(op_field.value)
-        }
-        if not declared:
-            problems.append(
-                Problem(
-                    path,
-                    f"**Operating point** value {op_field.value!r} names no numeric "
-                    "Mbps/lane rate",
-                )
+    elif observed and not declared:
+        problems.append(
+            Problem(
+                path,
+                f"**Operating point** value {op_text!r} names no numeric Mbps/lane rate",
             )
-        else:
-            observed = {round(decode_rate_token(t), 6) for t in rate_tokens}
-            if observed != declared:
-                problems.append(
-                    Problem(
-                        path,
-                        f"**Operating point** declares {sorted(declared)} Mbps/lane but "
-                        f"corner logs carry rate(s) {sorted(observed)} Mbps/lane -- a "
-                        "record covering only the fallback rate cannot claim the target "
-                        "row (or vice versa); every rate actually run must be declared "
-                        "and every declared rate must actually have been run",
-                    )
-                )
+        )
+    elif observed != declared:
+        problems.append(
+            Problem(
+                path,
+                f"**Operating point** declares {sorted(declared)} Mbps/lane but "
+                f"corner logs carry rate(s) {sorted(observed)} Mbps/lane -- a "
+                "record covering only the fallback rate cannot claim the target "
+                "row (or vice versa); every rate actually run must be declared "
+                "and every declared rate must actually have been run",
+            )
+        )
     ts_field = fields.get("Transient settings")
-    if ts_field is None or not ts_field.value:
+    if observed and (ts_field is None or not ts_field.value):
         problems.append(
             Problem(
                 path,

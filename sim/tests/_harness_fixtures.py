@@ -397,6 +397,31 @@ def run_cli(
     return code, buffer.getvalue()
 
 
+#: The shells a printed command is pasted into. Bash is the one the manual
+#: commands are documented for (``signoff/README.md``); ``sh`` is Dash on the
+#: CI image and the fleet hosts.
+PASTE_SHELLS = ("bash", "sh")
+
+
+def pasted_argv(shell: str, command: str, cwd: Path) -> list[str]:
+    """The arguments ``shell`` hands the program ``command`` names when the
+    text is pasted in ``cwd`` with no variable set but ``PATH``.
+
+    The text runs as ``set -- <command>``: the shell splits, expands and
+    globs it as it would before an exec, and nothing is launched. The
+    arguments come back NUL-separated, so one holding a space or a newline
+    stays one. Text the shell cannot parse fails the calling test.
+    """
+    proc = subprocess.run(
+        [shell, "-c", f"set -- {command}\nprintf '%s\\0' \"$@\"\n"],
+        cwd=cwd, capture_output=True, text=True, check=False,
+        env={"PATH": os.environ.get("PATH", os.defpath)},
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"{shell} cannot parse {command!r}: {proc.stderr.strip()}")
+    return proc.stdout.split("\0")[:-1]
+
+
 def options_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
     """The minimal op-point manifest the ``.options`` suites feed both
     composers, plus whatever ``options``/``transient`` the test adds."""
@@ -528,6 +553,13 @@ FAKE_KLT = textwrap.dedent(
             "name": head + "/" + relative.replace(os.sep, "/"),
             "media_type": opts["--media-type"],
         })
+    edit = fault("bad-entry")
+    if edit is not None:
+        for field, value in json.loads(edit).items():
+            if value is None:
+                del entries[0][field]
+            else:
+                entries[0][field] = value
     manifest = opts["--manifest"]
     doc = {"schema_version": 1, "entries": []}
     if os.path.exists(manifest):
@@ -589,9 +621,11 @@ def fake_klt(path: Path) -> Path:
 
 #: The failures :data:`FAKE_KLT` simulates: ``no-put`` (no ``artifact put``),
 #: ``no-prefix`` (the help of a ``klt`` before 0.10.1, without the two naming
-#: options) and ``fail-on`` (the broker fails on the first file whose name
-#: contains the value).
-FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on")
+#: options), ``fail-on`` (the broker fails on the first file whose name
+#: contains the value) and ``bad-entry`` (the put exits 0, but the first entry
+#: it writes takes the fields of the JSON object in the value; a ``null``
+#: removes the field).
+FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on", "bad-entry")
 
 
 def fake_klt_fault(stub: Path, fault: str, value: str | None = "") -> None:
