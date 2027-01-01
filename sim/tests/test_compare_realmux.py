@@ -217,12 +217,17 @@ class CoverageTests(unittest.TestCase):
 
 
 class ControlComparisonTests(unittest.TestCase):
-    def test_each_matched_pvt_point_is_one_pair_per_load(self):
-        control = [_corner("tt", 27.0, vdd, 1e-4, 2e-5, duty=50.0) for vdd in (2.97, 3.3, 3.63)]
+    def test_only_fifty_percent_duty_and_270_mbps_form_pairs_at_each_pvt(self):
+        corners = [_corner("tt", 27.0, vdd, 1e-4, 2e-5, duty=50.0) for vdd in (2.97, 3.3, 3.63)]
+        corners.append(_corner("tt", 27.0, 3.3, 0.1, 3e-5, duty=45.0))
         reference = [_corner("tt", 27.0, vdd, 0.0, 2e-5) for vdd in (2.97, 3.3, 3.63)]
-        rows, problems = cmp_mod.compare_controls(_measured(control), reference)
+        reference.append(_corner("tt", 27.0, 3.3, 0.0, 4e-5, rate=742.5))
+        rows, problems = cmp_mod.compare_controls(_measured(corners), reference)
         self.assertEqual(problems, [])
-        self.assertEqual([rows[load]["pairs"] for load in cmp_mod.LOADS], [3] * 4)
+        for load in cmp_mod.LOADS:
+            with self.subTest(load=load):
+                self.assertEqual(rows[load]["pairs"], 3)
+                self.assertEqual(rows[load]["clock"]["delta"], 0.0)
 
     def test_worst_delta_is_the_largest_absolute_difference_with_its_sign_and_corner(self):
         control = [
@@ -484,9 +489,7 @@ class CommittedEnvelopeTests(unittest.TestCase):
         self.assertEqual(klt.grid_problems([(None, self.report)], tb), [])
 
     def test_every_fifty_percent_control_matches_its_realmux_corner(self):
-        control = [(point, values) for point, values in self.corners if point[4] == cmp_mod.CONTROL_DUTY_PCT]
-        reference = [c for c in self.realmux["corners"] if cmp_mod.rate_of(c) == cmp_mod.RATE_MBPS]
-        rows, problems = cmp_mod.compare_controls(control, reference)
+        rows, problems = cmp_mod.compare_controls(self.corners, self.realmux["corners"])
         self.assertEqual(problems, [])
         for load in cmp_mod.LOADS:
             with self.subTest(load=load):
