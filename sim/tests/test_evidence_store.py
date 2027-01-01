@@ -363,6 +363,39 @@ class ManifestBackedLintTests(StoreCase):
             problems,
         )
 
+    def test_a_manifest_backed_head_is_counted_by_its_stored_logs_though_it_commits_more(self):
+        """The two counts behind the chain-head rule differ. A head citing a
+        manifest is held to the manifest's entry count for its own sake --
+        one here -- although three more logs sit committed beside it, which
+        is the mixed-storage error; the predecessor is counted by its two
+        committed logs. So the head reports the mixed storage, then a
+        one-versus-two deficit, although it commits more logs than the
+        predecessor has."""
+        stage = self.root / "sim" / ".work" / ".stage" / "bench" / OLDER_ID
+        stage.mkdir(parents=True)
+        (stage / "tt_27c_3.30v.log").write_text("head log\n")
+        rel = evidence_store.store_run(
+            "bench", OLDER_ID, stage, self.root, klt=str(self.klt)
+        )["manifest"]
+        write_experiment(
+            self.root, slug="bench", logs=("ff_125c_3.63v.log", "ss_-40c_2.97v.log")
+        )
+        write_experiment(
+            self.root,
+            slug="bench",
+            record_id=OLDER_ID,
+            text=self.record_citing(rel, record_id=OLDER_ID, Supersedes=RECORD_ID),
+            logs=("ff_125c_3.63v.log", "ss_-40c_2.97v.log", "tt_27c_3.30v.log"),
+        )
+        problems = [str(p) for p in self.lint_experiment("bench")]
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("must not be committed", problems[0])
+        self.assertIn(
+            f"corners/{OLDER_ID}/ holds 1 log(s), fewer than its Supersedes "
+            f"predecessor {RECORD_ID} (2 log(s))",
+            problems[1],
+        )
+
     def test_bad_corner_id_in_manifest_names_is_rejected(self):
         rel = self.store()["manifest"]
         path = self.root / rel
