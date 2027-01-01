@@ -648,6 +648,22 @@ class RunTests(CampaignCase):
         ngspice.assert_not_called()
         self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
 
+    def test_run_refuses_a_manifest_nominal_supply_without_a_receipt(self):
+        """Issue #2106: a manifest ``vdd_nom`` replaced the harness's nominal
+        reference in every deck, so a supply ratio read 1.0 at the low rail."""
+        manifest = self.root / "sim" / EXPERIMENT / "testbench" / "tb.json"
+        manifest.write_text(json.dumps({**MANIFEST, "params": {" VDD_NOM ": 2.97}}))
+        simulated = CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+        with (
+            patch.object(runner, "run_grid", real_run_grid),
+            patch.object(runner.subprocess, "run", return_value=simulated) as ngspice,
+        ):
+            code, out = self.run_campaign(None, "-j", "1")
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("already defines the nominal supply parameter 'vdd_nom'", out)
+        ngspice.assert_not_called()
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
     def test_run_refuses_a_manifest_param_assigned_twice_without_a_receipt(self):
         """Issue #1997: ngspice keeps the last assignment of a name, so a
         second spelling set every deck's value by its position in ``params``."""
