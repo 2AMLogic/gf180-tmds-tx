@@ -77,16 +77,22 @@ A manifest may declare a ``crossings`` block: crossing count, edge
 displacement and shortest pulse of one or more signals, expanded like
 ``transitions`` into expression measurements (``harness/crossings.py``).
 
+## Complementary input pairs (issue #2086)
+
+A manifest may declare an ``input_pairs`` block: the complement skew of each
+P/N pair it names, and on request each leg's levels, edge counts and edge
+times. Each pair's two probes are declared once and ``load`` expands the
+block into expression measurements ahead of the manifest's own ``measure``
+entries (``harness/crossings.py``).
+
 ## One command per measurement (issue #2111)
 
-A ``measure`` entry reaches the deck verbatim, as one ``let`` or one raw
-``meas`` command, so ``load`` refuses an entry that would reach ngspice as
-more (``_validate_measure_lines``): a line break in an expression, a
-carriage return anywhere, and a raw ``TRIG`` card with a following line that
-is not a ``+`` continuation. A command behind such a break ran unchecked
-after the declared analysis -- a second ``tran`` there replaced the one the
-record's transient settings describe. Entries a ``transitions`` or
-``crossings`` block expands to are held to the same rule.
+A ``measure`` entry reaches the deck verbatim as one ``let`` or one raw
+``meas`` command. A second ``tran`` behind a line break would replace the
+run described by the record's transient settings. After expanding
+``transitions``, ``input_pairs`` and ``crossings``, ``load`` checks every
+measurement for line breaks. Only ``+`` continuations of a raw ``TRIG``
+card are allowed (``_validate_measure_lines``).
 
 ## Per-rate transient windows (issue #405)
 
@@ -135,6 +141,7 @@ from .corners import (
     DEFAULT_TEMPERATURES_C,
 )
 from .crossings import expand as expand_crossings
+from .crossings import expand_input_pairs
 from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
@@ -773,24 +780,36 @@ def load(
     declared = _mapping(_require(manifest, "measure", manifest_path), manifest_path)
     if not declared:
         raise ValueError(f"{manifest_path}: 'measure' must define at least one measurement")
-    # A 'transitions' block expands to ordinary expression measurements
-    # (harness/transitions.py). They come first: the control block evaluates
-    # 'measure' in order, and the manifest's own entries may read them. The
-    # decoded objects are the maps the Testbench carries; a fresh one is
-    # built only where the block's entries have to precede the manifest's.
-    measure: dict[str, str] = declared
     # The block each generated entry comes from, for a refusal that names it.
     expanded_by: dict[str, str] = {}
+    # A 'transitions' block expands to ordinary expression measurements
+    # (harness/transitions.py). They come first: the control block evaluates
+    # 'measure' in order, and the manifest's own entries may read them.
+    leading: dict[str, str] = {}
     if "transitions" in manifest:
-        measure = expand_transitions(manifest["transitions"], str(manifest_path))
-        expanded_by.update(dict.fromkeys(measure, "transitions"))
-        clash = sorted(measure.keys() & declared.keys())
+        leading = expand_transitions(manifest["transitions"], str(manifest_path))
+        clash = sorted(leading.keys() & declared.keys())
         if clash:
             raise ValueError(
                 f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
                 "that the 'transitions' block expands to"
             )
-        measure.update(declared)
+        expanded_by.update(dict.fromkeys(leading, "transitions"))
+    # An 'input_pairs' block (harness/crossings.py) reads only node vectors
+    # and its own entries. It too precedes the manifest's measurements.
+    if "input_pairs" in manifest:
+        pairs = expand_input_pairs(manifest["input_pairs"], str(manifest_path))
+        clash = sorted(pairs.keys() & (leading.keys() | declared.keys()))
+        if clash:
+            raise ValueError(
+                f"{manifest_path}: measurement(s) {clash} are also expanded by "
+                "the 'input_pairs' block"
+            )
+        leading.update(pairs)
+        expanded_by.update(dict.fromkeys(pairs, "input_pairs"))
+    # The decoded objects are the maps the Testbench carries; a fresh one is
+    # built only where a block's entries have to precede the manifest's.
+    measure: dict[str, str] = {**leading, **declared} if leading else declared
     # A 'crossings' block (harness/crossings.py) reads only node vectors and
     # its own entries, so it follows the manifest's measurements.
     if "crossings" in manifest:
@@ -953,12 +972,9 @@ def _validate_measure_lines(
     too -- and an expression takes none, because ngspice drops the ``+``
     and evaluates something other than the sum the entry reads as.
 
-    ``measure`` is the merged map, so an entry a ``transitions`` or
-    ``crossings`` block expands to (``expanded_by`` maps it to that block)
-    is held to the rule as well: a signal name can carry a line break into
-    one. Only a string can carry one into the deck, so no other value is
-    judged here. The refusal is one line -- it is a ``--list`` row -- and
-    names the manifest, ``measure`` and the entry.
+    ``measure`` includes both declared and generated entries. For generated
+    entries, ``expanded_by`` identifies the source block in the one-line
+    diagnostic shown by ``--list``. Only strings can carry a line break.
     """
     for key, expr in measure.items():
         problem = _measure_line_problem(expr) if isinstance(expr, str) else None

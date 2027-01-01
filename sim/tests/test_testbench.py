@@ -334,11 +334,16 @@ class MeasureLineBreakTests(unittest.TestCase):
                             {"first": first, "npts": "length(time)"}, "'first'", problem, **fields
                         )
 
-    def test_the_entry_named_is_the_one_holding_the_break(self):
+    def test_a_declared_entry_between_generated_blocks_keeps_its_own_name(self):
         self._refused(
-            {"a": "v(x)", "card": self.CONTINUED, "late": "m_a\n*2", "z": "v(z)"},
+            {"card": self.CONTINUED, "late": "m_skr_d0\n*2", "z": "v(z)"},
             "'late'",
             self.EXPRESSION,
+            input_pairs={
+                "gate": "v(gin)", "supply": "v(vdd)",
+                "pairs": {"d0": {"p": "v(d0p)", "n": "v(d0n)"}},
+            },
+            crossings={"gate": "v(g)", "ui": "v(tui)", "slots": 2, "signals": {"a": "v(a)"}},
         )
 
     def test_measure_pairs_cannot_hide_a_command_after_a_continuation(self):
