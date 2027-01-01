@@ -122,7 +122,9 @@ sim/
 > (limits from `checks`, `spec_row` tags from `signoff/analog-spec.json`),
 > and `verify <experiment> <ID>` holds the collected report to the same
 > contract a record must meet (`klt sim`'s verdict, the full grid exactly
-> once, and the harness's grid-level checks). For a rate-sliced bench, pass
+> once, and the harness's grid-level checks) and its saved request to the
+> bench's process corners, each sent once with its own model sections. For
+> a rate-sliced bench, pass
 > all record IDs together, or omit them to check the manifest citations.
 > A report that fails `verify`
 > stays committed as evidence and is not cited. The mismatch campaign's

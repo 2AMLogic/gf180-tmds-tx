@@ -328,7 +328,14 @@ rather than resolved to a neighbouring file (#1904). A rate slice's saved
 request must have run exactly the analysis the bench resolves for that rate
 now — its declared window, or the `TRANSIENT_WINDOWS` exception below — so
 a slice collected over another window is refused by ID with both analyses
-instead of passing under the current one (#2033). The two cited
+instead of passing under the current one (#2033). A report names each
+corner's process and none of the model sections that ran, so a grid that
+would otherwise pass is also held to its saved request: every process
+corner of the bench sent exactly once, in any order, each with that harness
+corner's `sections` in order (`corners.request_corners`, the reader the PEX
+requests are checked with). Typical sections saved under `ss` fail by ID
+and corner with both section lists instead of being graded as the slow
+corner (#2107). The two cited
 slices have 93.33% UI spread against the 50% minimum. The grader derives a
 citation's row coverage from the tags, so the manifest's `rows` cannot
 claim more than the envelope shows, and `sim/tests/test_klt_envelope.py`

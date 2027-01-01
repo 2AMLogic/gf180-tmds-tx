@@ -62,7 +62,14 @@ from .batch import (
     grid_coverage,
     swept_point,
 )
-from .corners import PvtPoint, ResolvedGrid, resolve_grid
+from .corners import (
+    PvtPoint,
+    RequestCornerError,
+    ResolvedGrid,
+    request_corners,
+    resolve_corners,
+    resolve_grid,
+)
 from .pdk import (
     DEFAULT_VARIANT,
     GF180_NGSPICE_DESIGN_INCLUDE,
@@ -428,6 +435,39 @@ def _parameter_slices(corners: list[dict], tb: Testbench):
     for key, entries in groups.items():
         label = ", ".join(f"{name}={v}" for name, v in zip(tb.envelope_sweeps, key))
         yield (f"{label}: " if label else ""), entries
+
+
+def process_problems(request: object, tb: Testbench, record_id: str) -> list[str]:
+    """Where the saved request of ``record_id`` does not send ``tb``'s
+    process corners: one line per defect, none for a request that sends each
+    of them once with its own model sections.
+
+    A report names the process of each corner and none of the model sections
+    that ran, and :func:`grid_problems` maps that name back onto the harness
+    corner (``batch.swept_point``). The request is the only record of the
+    sections, so it is read through the harness's one reader
+    (``corners.request_corners``, the check the PEX requests are held to):
+    the typical bundle sent as ``ss`` is refused by ID with both section
+    lists, instead of its readings being graded as the slow corner's (issue
+    #2107). The corners sent are then counted against
+    ``resolve_corners(tb.corners)`` -- every request of a bench, a rate
+    slice included, sweeps the whole process axis -- so one the request
+    repeats, omits or adds is named too. Order is not compared: the grid
+    check places each point by its own coordinates.
+    """
+    block = request.get("corners") if isinstance(request, dict) else None
+    processes = block.get("process") if isinstance(block, dict) else None
+    try:
+        sent = Counter(corner.name for corner in request_corners(processes))
+    except RequestCornerError as exc:
+        return [f"{record_id}: the saved request's {exc}"]
+    expected = Counter(corner.name for corner in resolve_corners(tb.corners))
+    return [
+        f"{record_id}: process corner {name!r}: {sent[name]} entries in the saved"
+        f" request, expected exactly {expected[name]}"
+        for name in dict.fromkeys((*expected, *sent))
+        if sent[name] != expected[name]
+    ]
 
 
 def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> list[str]:

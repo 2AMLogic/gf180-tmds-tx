@@ -230,6 +230,12 @@ minting a record:
   `vdd_val`, `rate_val`, `temp_c` and the keys in the bench's current
   `envelope_sweeps`. Removing a sweep invalidates reports that still
   override that parameter. Ordinary corner runs use the defaults.
+  A report names each corner's process, not the model sections that ran,
+  so a grid that would otherwise pass is also held to its saved request
+  (`klt_envelope.process_problems`): each of the bench's process corners
+  once, in any order, with that corner's `sections` in order. The section
+  rule is `corners.request_corners`, the one reader the PEX request tests
+  use too.
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off

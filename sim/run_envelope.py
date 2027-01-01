@@ -37,7 +37,12 @@ that is not a ``.json`` report is an error, never a pointer to the report
 beside it. A rate slice is described by the analysis its saved request ran,
 which must be the one the bench resolves for that rate now; a slice
 collected over any other window is an error naming both, not a PASS under
-the current bench's window.
+the current bench's window. A report names each corner's process and not
+the model sections that ran, so a grid that would otherwise pass is also
+held to its saved request: each of the bench's process corners sent once,
+with that harness corner's sections in order
+(``harness.klt_envelope.process_problems``). Typical sections saved under
+``ss`` are a problem naming the ID, the corner and both section lists.
 """
 
 from __future__ import annotations
@@ -247,7 +252,10 @@ def _print_rows(report: dict, tb) -> None:
             )
 
 
-def _read_report(tb, path: Path) -> tuple[float | None, dict]:
+def _read_report(tb, path: Path) -> tuple[float | None, dict, dict]:
+    """Print one report's summary and graded rows. Returns the rate of its
+    saved request, the report, and that request, decoded once for all
+    three of its readers here and in :func:`cmd_verify`."""
     report = json.loads(path.read_text())
     environment = report.get("environment") or {}
     receipts = fleet_receipts(report)
@@ -268,7 +276,7 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
         analysis = _saved_analysis(tb, rate, request, path.stem)
         print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
     _print_rows(report, tb)
-    return rate, report
+    return rate, report, request
 
 
 def cited_reports(manifest: dict, slug: str) -> list[Path]:
@@ -296,8 +304,14 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
     else:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
-    reports = [_read_report(tb, path) for path in paths]
-    problems = klt_envelope.grid_problems(reports, tb)
+    reports, unsent = [], []
+    for path in paths:
+        rate, report, request = _read_report(tb, path)
+        reports.append((rate, report))
+        unsent += klt_envelope.process_problems(request, tb, path.stem)
+    # A failing grid keeps its own diagnostics. One that would pass is held
+    # to the model sections its request sent under each process name.
+    problems = klt_envelope.grid_problems(reports, tb) or unsent
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:
