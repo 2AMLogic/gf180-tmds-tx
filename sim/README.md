@@ -474,8 +474,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
   reported (not this host's). A corner's `batch job` is the shard job that
-  ran it, read from the corner's artifacts path in the report (klt keeps each
-  job's units under `<outdir>/<job id>/`); a corner nothing attributes lists
+  ran it, read from the corner's artifacts path in the report: klt keeps each
+  job's units under `<outdir>/<job id>/<unit>/`, and only that job directory
+  is read, so where the scratch tree sits never changes the job a corner
+  cites. A corner nothing attributes lists
   every job the receipt names. One log per corner holds the submit
   transcripts, that corner's report entry and the fleet's job ids; the whole
   report stays in `report.json` under the scratch output directory.
@@ -551,8 +553,9 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   every point has all required measurements. The recorder parses each log
   and checks its measurements against the point in `results.json` before upload.
   The terminal receipts must confirm the declared output and agree with the
-  measurement verdict. A completed grid with a failed measurement check and
-  exit 1 records a FAIL.
+  measurement verdict. That holds for every entry the submitter's
+  `group.json` lists for the job, in whatever order it lists them. A
+  completed grid with a failed measurement check and exit 1 records a FAIL.
   The recorder stages the collected logs under `sim/.work/.stage/`, stores them with
   `klt artifact put` (`evidence_store.store_run`), and commits only the
   manifest, the record, the netlist snapshot and the job envelope. After a
