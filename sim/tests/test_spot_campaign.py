@@ -298,10 +298,17 @@ class CampaignCase(unittest.TestCase):
         return json.loads((self.root / OUT_REL / spot_campaign.RESULTS_NAME).read_text())
 
     def collected(self, exit_code: int = 0) -> Path:
-        """Materialise what ``repo-script-submit.py`` collects for one shard."""
-        state = "done" if exit_code == 0 else "failed"
+        """Move the runner's output so the worker can only read it from the shard."""
         collected = self.root / "collected" / "s00"
-        shutil.copytree(self.root / OUT_REL, collected / "files" / OUT_REL)
+        destination = collected / "files" / OUT_REL
+        destination.parent.mkdir(parents=True)
+        (self.root / OUT_REL).rename(destination)
+        self.write_receipts(collected, exit_code)
+        return collected
+
+    def write_receipts(self, collected: Path, exit_code: int) -> None:
+        """Write the run, status and group receipts for the same collected output."""
+        state = "done" if exit_code == 0 else "failed"
         (collected / "run.json").write_text(
             json.dumps(
                 {
@@ -365,7 +372,6 @@ class CampaignCase(unittest.TestCase):
                 }
             )
         )
-        return collected
 
     def write_stage(self) -> Path:
         """The shard's staged job folder, as ``repo-script-submit.py --dry-run``
@@ -1985,8 +1991,7 @@ class RecordTests(CampaignCase):
             spot_campaign.build_envelope(*call.args, **call.kwargs)
 
         # The same call builds the envelope once the receipts report the verdict.
-        shutil.rmtree(collected.parent)
-        self.collected(measured)
+        self.write_receipts(collected, measured)
         envelope, _ = spot_campaign.build_envelope(*args, **kwargs)
         self.assertEqual(envelope["exit_code"], measured)
 
