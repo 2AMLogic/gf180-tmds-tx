@@ -94,6 +94,7 @@ cited schematic envelopes need no re-run. See ``_prepare_options``.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -115,12 +116,15 @@ DEFAULT_TIMEOUT_S = 300
 MAX_DEFAULT_LOCAL_JOBS = 8
 
 # Matches both this harness's own `let`/`print` output for a length-1 vector
-# ("m_vout = 6.9043645202e-01", anchored to end of line) and ngspice's
-# `meas` command output ("m_trise  = 8.00000e-10 targ=... trig=...",
-# trailing text after the number) -- the leading `^\s*m_` anchor plus the
-# unanchored tail is what lets one regex parse both without also matching
-# `meas`'s own `targ=`/`trig=` sub-fields (neither starts with `m_`).
-_MEAS_RE = re.compile(r"^\s*m_(\w+)\s*=\s*([-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?)")
+# ("m_vout = 6.9043645202e-01") and ngspice's `meas` command output
+# ("m_trise  = 8.00000e-10 targ=... trig=...", whitespace-separated fields
+# after the value). The value is the whole field, up to whitespace or the
+# end of the line, and `float()` decides whether it is a number (issue
+# #1943): a complex reading ("1.36e-17,2.15e-12", an `ac` expression that
+# kept both parts) has no such field, so its real part is never read as the
+# value. The leading `^\s*m_` anchor keeps `meas`'s own `targ=`/`trig=`
+# sub-fields out (neither starts with `m_`).
+_MEAS_RE = re.compile(r"^\s*m_(\w+)\s*=\s*([0-9.eE+-]+)(?=\s|$)")
 _ERROR_RE = re.compile(r"^\s*(?:Error|ERROR|Fatal|fatal error|doAnalyses:)", re.MULTILINE)
 
 # `v(node)` / `i(vsource)` / `v(node_a,node_b)` -- every vector-reference
@@ -681,15 +685,22 @@ class PointResult:
 
 def _measurements_from_lines(lines: Iterable[str]) -> dict[str, float]:
     """The ``m_*`` values in an ngspice transcript already split into lines
-    (``str.splitlines``), for readers that share one split of a transcript."""
+    (``str.splitlines``), for readers that share one split of a transcript.
+
+    A reading is a whole value field that is one finite number. A line whose
+    field is anything else -- a truncated exponent, an overflow to infinity
+    -- is not a reading: the name keeps its last valid one, or stays absent.
+    """
     found: dict[str, float] = {}
     for line in lines:
         match = _MEAS_RE.match(line)
         if match:
             try:
-                found[match.group(1)] = float(match.group(2))
-            except ValueError:  # pragma: no cover - regex already constrains this
+                value = float(match.group(2))
+            except ValueError:
                 continue
+            if math.isfinite(value):
+                found[match.group(1)] = value
     return found
 
 

@@ -1641,7 +1641,15 @@ class RecordTests(CampaignCase):
         collected = self.finished()
         log = collected / "files" / OUT_REL / "logs" / (GRID[0] + ".log")
         original = log.read_bytes()
-        for content in ("m_vout = 3.000000e+00", "solver finished"):
+        # The receipt holds 1.0. Issue #1943: a complex pair or a truncated
+        # exponent whose numeric prefix is 1.0 does not reproduce it -- the
+        # log must hold the complete value.
+        for content in (
+            "m_vout = 3.000000e+00",
+            "solver finished",
+            "m_vout = 1.000000e+00,2.0",
+            "m_vout = 1e-",
+        ):
             with self.subTest(content=content):
                 log.write_text(content)
                 with patch.object(evidence_store, "store_run") as upload:
