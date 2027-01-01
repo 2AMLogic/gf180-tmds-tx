@@ -945,15 +945,18 @@ def check_append_only(root: Path, base_ref: str) -> tuple[list, str | None]:
         return [], _append_only_skip_reason(root, base_ref)
     base_sha = merge_base.stdout.strip()
 
-    # --no-renames so a rename surfaces as delete+add and trips the D filter;
-    # git's rename detection would otherwise hide it behind an R status.
+    # --diff-filter=a drops additions and nothing else: every other status is
+    # a change to a committed path, a type change (T: a log replaced by a
+    # symlink to another) as much as an M or a D. --no-renames so a rename
+    # surfaces as delete+add and its D is kept; git's rename detection would
+    # otherwise report only the new path, behind an R status.
     diff = _git(
         root,
         "diff",
         "--name-status",
         "-z",
         "--no-renames",
-        "--diff-filter=MD",
+        "--diff-filter=a",
         base_sha,
         "--",
         "sim",
@@ -963,7 +966,6 @@ def check_append_only(root: Path, base_ref: str) -> tuple[list, str | None]:
     if diff is None or diff.returncode != 0:
         return [], "git diff against the merge base failed"
 
-    verb = {b"M": "modified", b"D": "deleted"}
     problems = []
     # With renames disabled, each -z entry is a status followed by one literal path.
     fields = iter(diff.stdout.split(b"\0"))
@@ -971,10 +973,11 @@ def check_append_only(root: Path, base_ref: str) -> tuple[list, str | None]:
         path = os.fsdecode(raw_path)
         if not (EVIDENCE_PATH_RE.match(path) or MANIFEST_PATH_RE.match(path)):
             continue
+        verb = "deleted" if status == b"D" else "modified"
         problems.append(
             Problem(
                 path,
-                f"{verb[status[:1]]} since {base_sha[:7]} -- sim/ evidence "
+                f"{verb} since {base_sha[:7]} -- sim/ evidence "
                 "is append-only: mint a new <record-id> and reference the old one "
                 "via **Supersedes** (sim/README.md)",
             )
