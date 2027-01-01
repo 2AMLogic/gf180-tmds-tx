@@ -155,6 +155,33 @@ def parse_net_counts(log_text: str) -> str | None:
     return f"{nets} nets, {rsegs} rsegs, {caps} caps, {ccs} coupling caps"
 
 
+def publish_extraction(run_sdf: Path, run_spef: Path) -> None:
+    """Check both outputs before publishing either and serialize competing writers."""
+    for output in (run_sdf, run_spef):
+        if output.is_symlink() or not output.is_file():
+            raise pnr.PnrError(f"openroad reported success but {output} was not written")
+        if output.stat().st_size == 0:
+            raise pnr.PnrError(f"openroad reported success but {output} is empty")
+
+    with (pnr.BUILD_DIR / "sdf.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Only the first rename needs a rollback if the second one fails.
+        previous = run_sdf.with_suffix(".previous")
+        try:
+            shutil.copy2(SDF_PATH, previous, follow_symlinks=False)
+        except FileNotFoundError:
+            previous = None
+        run_sdf.replace(SDF_PATH)
+        try:
+            run_spef.replace(SPEF_PATH)
+        except OSError:
+            if previous is None:
+                SDF_PATH.unlink()
+            else:
+                previous.replace(SDF_PATH)
+            raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-record", action="store_true")
@@ -188,32 +215,25 @@ def main() -> int:
     # A P&R run in this checkout can replace FINAL_DEF at any time, so hash and
     # extract a copy in a directory no other run writes to.
     pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR))
-    run_def = run_dir / pnr.FINAL_DEF.name
-    run_sdf = run_dir / SDF_PATH.name
-    run_spef = run_dir / SPEF_PATH.name
+    run_def = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR)) / pnr.FINAL_DEF.name
     shutil.copyfile(pnr.FINAL_DEF, run_def)
     def_sha256 = synth.sha256(run_def)
-    script = build_tcl(tech_lef, sc_lef, liberty, run_def, run_sdf, run_spef)
-    print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
-    try:
-        returncode, log_text = pnr.run_openroad(script, log_path)
-    except pnr.PnrError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    if pnr.openroad_failed(returncode, log_text, log_path):
-        return 1
-    for output in (run_sdf, run_spef):
-        if not output.is_file():
-            print(f"ERROR: openroad reported success but {output} was not written", file=sys.stderr)
-            return 1
 
-    # Check both files before publishing either. Keep two successful writers
-    # from interleaving their renames and leaving a pair from different runs.
-    with (pnr.BUILD_DIR / "sdf.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        run_sdf.replace(SDF_PATH)
-        run_spef.replace(SPEF_PATH)
+    # Renames must stay on the destination filesystem. Scratch can be a
+    # separate mount, so only the private DEF belongs there.
+    with tempfile.TemporaryDirectory(dir=STA_DIR) as tmp:
+        run_sdf = Path(tmp) / SDF_PATH.name
+        run_spef = Path(tmp) / SPEF_PATH.name
+        script = build_tcl(tech_lef, sc_lef, liberty, run_def, run_sdf, run_spef)
+        print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
+        try:
+            returncode, log_text = pnr.run_openroad(script, log_path)
+            if pnr.openroad_failed(returncode, log_text, log_path):
+                return 1
+            publish_extraction(run_sdf, run_spef)
+        except (pnr.PnrError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
     worst_delay = parse_worst_unconstrained_delay(log_text)
     net_counts = parse_net_counts(log_text)

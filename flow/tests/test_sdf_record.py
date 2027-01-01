@@ -152,8 +152,8 @@ class DriverHarness(unittest.TestCase):
             before_read()
             read.append(tcl_path(script, "read_def").read_bytes())
             after_read()
-            touch(tcl_path(script, "write_sdf"))
-            touch(tcl_path(script, "write_spef"))
+            tcl_path(script, "write_sdf").write_text("SDF")
+            tcl_path(script, "write_spef").write_text("SPEF")
             return 0, ""
 
         text = self.record(sdf, extract)
@@ -232,9 +232,9 @@ class SharedDefRaceTest(DriverHarness):
     def test_sdf_record_when_the_def_is_replaced_partway_through_its_copy(self):
         copyfile = shutil.copyfile
 
-        def interrupted(src, dst):
+        def interrupted(src, dst, **kwargs):
             if src != self.routed_def:
-                return copyfile(src, dst)
+                return copyfile(src, dst, **kwargs)
             with src.open("rb", buffering=0) as reader, dst.open("wb") as copy:
                 copy.write(reader.read(len(DEF_A) // 2))
                 self.pnr_record(DEF_B)
@@ -270,6 +270,75 @@ class SharedDefRaceTest(DriverHarness):
     def test_pnr_record_when_the_def_is_replaced_before_the_gds_merge(self):
         self.assert_pnr_binds_def_a(before_merge=self.another_run_routes)
         self.assertEqual(self.routed_def.read_bytes(), DEF_B)
+
+
+class ExtractionPublicationTest(DriverHarness):
+    def extract(self, script, log_path):
+        self.assertTrue(tcl_path(script, "read_def").is_relative_to(pnr.BUILD_DIR))
+        tcl_path(script, "write_sdf").write_text("new SDF")
+        tcl_path(script, "write_spef").write_text("new SPEF")
+        return 0, ""
+
+    def test_extraction_stages_both_outputs_on_the_destination_filesystem(self):
+        replace = Path.replace
+
+        def local_replace(source, destination):
+            # Simulate flow/build on a different mount from sta/.
+            self.assertTrue(source.is_relative_to(sdf.STA_DIR))
+            return replace(source, destination)
+
+        with mock.patch.object(Path, "replace", local_replace):
+            self.record(sdf, self.extract)
+        self.assertEqual(sdf.SDF_PATH.read_text(), "new SDF")
+        self.assertEqual(sdf.SPEF_PATH.read_text(), "new SPEF")
+        self.assertCountEqual(sdf.STA_DIR.iterdir(), [sdf.SDF_PATH, sdf.SPEF_PATH])
+
+    def test_empty_extraction_output_keeps_the_previous_pair(self):
+        sdf.STA_DIR.mkdir()
+        sdf.SDF_PATH.write_text("old SDF")
+        sdf.SPEF_PATH.write_text("old SPEF")
+
+        def write_empty(script, log_path):
+            self.extract(script, log_path)
+            tcl_path(script, command).write_bytes(b"")
+            return 0, ""
+
+        for command in ("write_sdf", "write_spef"):
+            with self.subTest(command=command), mock.patch.object(pnr, "run_openroad", write_empty):
+                code, err = self.run_driver(sdf)
+                self.assertEqual(code, 1)
+                self.assertIn("is empty", err)
+                self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+                self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+                self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+
+    def test_failed_spef_replacement_undoes_the_sdf_replacement(self):
+        replace = Path.replace
+
+        def fail_second(source, destination):
+            if destination == sdf.SPEF_PATH:
+                raise OSError("could not replace SPEF")
+            return replace(source, destination)
+
+        sdf.STA_DIR.mkdir()
+        for previous in (False, True):
+            if previous:
+                sdf.SDF_PATH.write_text("old SDF")
+                sdf.SPEF_PATH.write_text("old SPEF")
+            with (
+                self.subTest(previous=previous),
+                mock.patch.object(pnr, "run_openroad", self.extract),
+                mock.patch.object(Path, "replace", fail_second),
+            ):
+                code, err = self.run_driver(sdf)
+                self.assertEqual(code, 1)
+                self.assertIn("could not replace SPEF", err)
+                self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+                if previous:
+                    self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+                    self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+                else:
+                    self.assertEqual(list(sdf.STA_DIR.iterdir()), [])
 
 
 class OverlappingExtractionTest(DriverHarness):

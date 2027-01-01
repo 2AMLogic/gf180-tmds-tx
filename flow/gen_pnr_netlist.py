@@ -55,7 +55,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if not __package__:  # launched by file path
     sys.path.insert(0, str(REPO_ROOT))
 
-from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
+from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
 
 TOP = "tmds_encoder"
@@ -72,6 +72,52 @@ def build_tcl(tech_lef: Path, sc_lef: Path, def_path: Path, out: Path) -> str:
     )
 
 
+def output_permissions(path: Path) -> int:
+    """Limit replacements to the existing file's permissions, without following links."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return 0o777
+    if stat.S_ISLNK(mode):
+        return 0o777
+    if not stat.S_ISREG(mode):
+        raise pnr.PnrError(f"{path} exists and is not a regular file")
+    return mode & 0o777
+
+
+def export_netlist(pdk: Pdk, destination: Path) -> int:
+    tech_lef, sc_lef = pnr.lef_paths(pdk)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    allowed = output_permissions(destination)
+
+    # OpenROAD resolves the script path itself; keep it beside the output so a
+    # sandboxed run does not depend on a writable shared temp directory.
+    with tempfile.TemporaryDirectory(dir=destination.parent.resolve()) as tmp:
+        script = Path(tmp) / "def2v.tcl"
+        output = Path(tmp) / "netlist.v"
+        script.write_text(build_tcl(tech_lef, sc_lef, pnr.FINAL_DEF.resolve(), output))
+        proc = pnr.run_openroad_script(script)
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stdout)
+            sys.stderr.write(proc.stderr)
+            print(f"ERROR: openroad exited {proc.returncode}", file=sys.stderr)
+            return proc.returncode
+        if output.is_symlink() or not output.is_file():
+            raise pnr.PnrError(f"openroad reported success but {destination} was not written")
+
+        instances = len(pnr.netlist_instances(output.read_text()))
+        # The destination may have changed while OpenROAD ran. Apply the
+        # strictest permissions while the new file is still private.
+        allowed &= output_permissions(destination)
+        output.chmod(output.stat().st_mode & allowed)
+        output.replace(destination)
+    print(
+        f"OK: PDK {pdk.variant} ({pdk.version}); read {pnr.FINAL_DEF.name}; "
+        f"{instances} cell instances -- wrote {destination}"
+    )
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -83,46 +129,10 @@ def main() -> int:
         print(f"ERROR: routed DEF not found: {pnr.FINAL_DEF}", file=sys.stderr)
         return 1
     try:
-        pdk = find_pdk()
-    except (PdkConfigError, PdkNotFound) as exc:
+        return export_netlist(find_pdk(), args.output)
+    except (PdkConfigError, PdkNotFound, pnr.PnrError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-
-    tech_lef, sc_lef = pnr.lef_paths(pdk)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    # Publishing replaces the destination itself. Never replace a FIFO or device.
-    try:
-        mode = args.output.lstat().st_mode
-    except FileNotFoundError:
-        pass
-    else:
-        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
-            print(f"ERROR: {args.output} exists and is not a regular file", file=sys.stderr)
-            return 1
-
-    # OpenROAD resolves the script path itself; keep it beside the output so a
-    # sandboxed run does not depend on a writable shared temp directory.
-    with tempfile.TemporaryDirectory(dir=args.output.parent.resolve()) as tmp:
-        script = Path(tmp) / "def2v.tcl"
-        output = Path(tmp) / "netlist.v"
-        script.write_text(build_tcl(tech_lef, sc_lef, pnr.FINAL_DEF.resolve(), output))
-        proc = pnr.run_openroad_script(script)
-        if proc.returncode != 0:
-            sys.stderr.write(proc.stdout)
-            sys.stderr.write(proc.stderr)
-            print(f"ERROR: openroad exited {proc.returncode}", file=sys.stderr)
-            return proc.returncode
-        if not output.is_file():
-            print(f"ERROR: openroad reported success but {args.output} was not written", file=sys.stderr)
-            return 1
-
-        instances = len(pnr.netlist_instances(output.read_text()))
-        output.replace(args.output)
-    print(
-        f"OK: PDK {pdk.variant} ({pdk.version}); read {pnr.FINAL_DEF.name}; "
-        f"{instances} cell instances -- wrote {args.output}"
-    )
-    return 0
 
 
 if __name__ == "__main__":

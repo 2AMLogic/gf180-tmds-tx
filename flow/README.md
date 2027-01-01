@@ -108,11 +108,16 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
 Each run writes its netlist, routed DEF or SDF/SPEF pair in a private
 directory. The driver checks the files there before replacing the shared
 outputs, so a previous or overlapping run cannot supply a missing file.
-Extraction checks both files before replacing either. A missing output
-leaves the previous copy in place, so check the driver's exit status
-before using it. If two runs try to create the same report script, only
-one launches the tool. To replay a saved Yosys script directly, recreate
-the temporary output directory named on its `write_verilog` line.
+A missing output leaves the previous copy in place, so check the driver's
+exit status before using it. If two runs try to create the same report
+script, only one launches the tool. To replay a saved synthesis or extraction
+script directly, recreate the temporary output directory named by
+`write_verilog` or by `write_sdf` and `write_spef`.
+
+For post-route netlist export, `gen_pnr_netlist.py -o` checks the destination
+before launch and again before replacement. It refuses special files such
+as FIFOs, replaces a symlink itself and limits a regular file's permissions
+to the bits allowed by both the old file and the tool's output.
 
 From a clean checkout, with the gf180mcu PDK installed (same PDK-pinning
 convention as `sim/` -- see `sim/README.md`'s "PDK variant" and
@@ -164,6 +169,12 @@ Back-annotated SDF extraction (requires OpenROAD on `PATH`, same
 ```bash
 python3 flow/sdf_tmds_encoder.py
 ```
+
+Extraction keeps its private DEF in `flow/build/` and stages the SDF and
+SPEF together under `flow/tmds_encoder/sta/`, so scratch can be on another
+filesystem. It requires both files to be nonempty before replacing either.
+Writers take a lock for the two renames. If the SPEF rename fails, the
+driver restores the prior SDF or removes the new one on a first run.
 
 Multi-corner static timing analysis (requires OpenROAD/OpenSTA on `PATH`,
 same `openroad/orfs` Docker image as P&R; requires the routed DEF and the

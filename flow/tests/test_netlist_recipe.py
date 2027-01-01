@@ -283,6 +283,44 @@ class NetlistRecipeTest(unittest.TestCase):
                 self.assertTrue(is_type(after.st_mode))
                 self.assertEqual(after.st_ino, before.st_ino)
 
+    def test_post_route_does_not_widen_output_permissions(self) -> None:
+        out = self.tmp / "private.v"
+        out.write_text("old netlist")
+
+        def write_netlist(script):
+            staged = tcl_path(script.read_text(), "write_verilog")
+            staged.write_text("new netlist")
+            staged.chmod(tool_mode)
+            return subprocess.CompletedProcess([], 0)
+
+        for old_mode, tool_mode in ((0o600, 0o644), (0o644, 0o600)):
+            with (
+                self.subTest(old=oct(old_mode), tool=oct(tool_mode)),
+                mock.patch.object(gen_pnr.pnr, "run_openroad_script", write_netlist),
+            ):
+                out.chmod(old_mode)
+                status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
+                self.assertEqual((status, err), (0, ""))
+                self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+                self.assertEqual(out.read_text(), "new netlist")
+
+    def test_post_route_refuses_a_fifo_created_during_export(self) -> None:
+        out = self.tmp / "late.v"
+        before = None
+
+        def write_netlist(script):
+            nonlocal before
+            tcl_path(script.read_text(), "write_verilog").write_text("new netlist")
+            os.mkfifo(out)
+            before = out.lstat()
+            return subprocess.CompletedProcess([], 0)
+
+        with mock.patch.object(gen_pnr.pnr, "run_openroad_script", write_netlist):
+            status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
+        self.assertEqual((status, err), (1, f"ERROR: {out} exists and is not a regular file\n"))
+        self.assertTrue(out.is_fifo())
+        self.assertTrue(os.path.samestat(before, out.lstat()))
+
     def test_post_route_replaces_an_output_symlink_and_keeps_its_target(self) -> None:
         target = self.tmp / "target.v"
         target.write_text("old netlist")

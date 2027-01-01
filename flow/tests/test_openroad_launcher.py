@@ -131,7 +131,7 @@ class StubLauncher:
         if "\nwrite_def " in script:
             touch(tcl_path(script, "write_def"))
         for command in self.artifacts:
-            touch(tcl_path(script, command))
+            tcl_path(script, command).write_text(f"output from {command}")
         return self.reply(script, log_path)
 
 
