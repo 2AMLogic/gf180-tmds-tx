@@ -526,19 +526,6 @@ def _compose_request(
     }
 
 
-def _compose(klt: str, work: Path, request: dict[str, Any], name: str) -> dict[str, Any]:
-    path = work / f"{name}_request.json"
-    result = run_compose(klt, path, request)
-    if result.get("unrouted_nets"):
-        notes = result.get("drc_hints", {}).get("notes", [])
-        raise RuntimeError(f"{name}: unrouted nets {result['unrouted_nets']}: {notes}")
-    for net in result.get("nets", []):
-        for leg in net.get("legs", []):
-            if not leg.get("routed"):
-                raise RuntimeError(f"{name}: net {net['net']} leg not routed: {leg.get('reason')}")
-    return result
-
-
 def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
     cell_name = "tmds_final_mux_shorted" if shorted else "tmds_final_mux"
     with tempfile.TemporaryDirectory(prefix="gen_tmds_final_mux_") as tmp:
@@ -548,7 +535,15 @@ def build(klt: str, pdk: str, output: Path, shorted: bool) -> dict[str, Any]:
 
         nets = metal1_connectivity(reports, origins) + metal2_connectivity(reports, origins, shorted)
         request = _compose_request(pdk, origins, nets, cell_name, output)
-        return _compose(klt, work, request, cell_name)
+        result = run_compose(klt, work / f"{cell_name}_request.json", request)
+        if result.get("unrouted_nets"):
+            notes = result.get("drc_hints", {}).get("notes", [])
+            raise RuntimeError(f"{cell_name}: unrouted nets {result['unrouted_nets']}: {notes}")
+        for net in result.get("nets", []):
+            for leg in net.get("legs", []):
+                if not leg.get("routed"):
+                    raise RuntimeError(f"{cell_name}: net {net['net']} leg not routed: {leg.get('reason')}")
+        return result
 
 
 def main() -> None:
