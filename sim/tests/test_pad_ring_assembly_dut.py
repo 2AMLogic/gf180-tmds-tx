@@ -109,11 +109,12 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
 class ModelBindingTests(unittest.TestCase):
     """Every extracted device reaches a real PDK model, unchanged."""
 
-    def setUp(self):
-        self.extracted_x = _cards(EXTRACTED, _X_RE)
-        self.extracted_d = _cards(EXTRACTED, _D_RE)
-        self.translated_x = _cards(DUT, _X_RE)
-        self.translated_d = _cards(DUT, _D_RE)
+    @classmethod
+    def setUpClass(cls):
+        cls.extracted_x = _cards(EXTRACTED, _X_RE)
+        cls.extracted_d = _cards(EXTRACTED, _D_RE)
+        cls.translated_x = _cards(DUT, _X_RE)
+        cls.translated_d = _cards(DUT, _D_RE)
 
     def test_nfet_device_count_is_preserved(self):
         self.assertEqual(len(self.extracted_x), 338)
@@ -271,10 +272,11 @@ def _hub(net: str) -> str:
 class TopologyFoldTests(unittest.TestCase):
     """The per-finger extraction folds back onto the LVS reference cell."""
 
-    def setUp(self):
-        self.nfets = [m for m in _cards(DUT, _X_RE) if m.group("name") != "core"]
-        self.diodes = _cards(DUT, _D_RE)
-        self.folded = fold_mos_widths(self.nfets, normalize_net=_hub)
+    @classmethod
+    def setUpClass(cls):
+        cls.nfets = [m for m in _cards(DUT, _X_RE) if m.group("name") != "core"]
+        cls.diodes = _cards(DUT, _D_RE)
+        cls.folded = fold_mos_widths(cls.nfets, normalize_net=_hub)
 
     def test_every_nfet_terminal_uses_the_per_finger_star_node_form(self):
         # Asserted once, up front, so every other test in this class can

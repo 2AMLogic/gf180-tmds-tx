@@ -138,10 +138,6 @@ EXPECTED_WRAPPER_PINS = [
     "VDD",
     "VSS",
 ]
-#: Every non-comment logical card -- the catch-all `_cards` pattern for the
-#: one test that scans a whole deck rather than one card kind (the shared
-#: `_cards` folds `+` continuations before matching).
-_ANY_CARD_RE = re.compile(r".+")
 
 
 def _schematic_pins() -> list[str]:
@@ -385,17 +381,18 @@ class ModelBindingTests(unittest.TestCase):
     """Every extracted transistor reaches the PDK device, unchanged, with its
     drawn geometry -- and is the device the LVS reference signed off."""
 
-    def setUp(self):
-        self.extracted = _mos_cards(EXTRACTED)
-        self.translated = _mos_cards(DUT)
+    @classmethod
+    def setUpClass(cls):
+        cls.extracted = _mos_cards(EXTRACTED)
+        cls.translated = _mos_cards(DUT)
 
     def test_device_count_is_preserved(self):
         self.assertEqual(len(self.extracted), 658)
         self.assertEqual(len(self.translated), len(self.extracted))
 
     def test_no_bare_deck_class_survives_on_a_card(self):
-        for match in _cards(DUT, _ANY_CARD_RE):
-            card = match.group(0)
+        cards = _logical_cards(DUT)
+        for card in cards:
             self.assertNotRegex(
                 card,
                 r"\bnfet\b(?!_)",
@@ -405,7 +402,7 @@ class ModelBindingTests(unittest.TestCase):
         # The deck's resistor class label shares its name with the PDK
         # subcircuit, so the card shape is what tells them apart: it may
         # appear only as the model of an X-card, never on a plain R element.
-        for card in _logical_cards(DUT):
+        for card in cards:
             if re.search(r"\bppolyf_u\b", card, re.IGNORECASE):
                 self.assertRegex(
                     card,
@@ -413,7 +410,7 @@ class ModelBindingTests(unittest.TestCase):
                     "ppolyf_u must be an X-card against the PDK subcircuit",
                 )
         self.assertFalse(
-            [c for c in _logical_cards(DUT) if c.startswith(("R", "r"))],
+            [c for c in cards if c.startswith(("R", "r"))],
             "the DUT holds plain R elements: the poly bodies are fixed-ohm "
             "again (issue #842)",
         )
@@ -461,9 +458,10 @@ class ResistorTests(unittest.TestCase):
     the drawn geometry: the same bodies the LVS reference and the schematic
     state, now tracking rsh_ppolyf_u across corners."""
 
-    def setUp(self):
-        self.extracted = _cards(EXTRACTED, _R_PDK_RE)
-        self.translated = _cards(DUT, _R_PDK_RE)
+    @classmethod
+    def setUpClass(cls):
+        cls.extracted = _cards(EXTRACTED, _R_PDK_RE)
+        cls.translated = _cards(DUT, _R_PDK_RE)
 
     def test_resistor_count_is_preserved(self):
         self.assertEqual(len(self.extracted), 4)
