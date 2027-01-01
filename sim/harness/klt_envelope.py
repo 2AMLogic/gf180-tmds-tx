@@ -44,6 +44,14 @@ The body is composed for ``models.param_file`` (the PDK's design include as
 a request field) and repo-relative ``.include``s, so a committed body carries
 no host path, and ``sim/run_envelope.py`` can regenerate it byte for byte to
 prove a cited envelope still matches its bench.
+
+A body names its DUT and fragment by path, and the simulator opens them when
+it runs, so a body that regenerates says nothing about the bytes that run
+read. The report does: ``klt sim`` records the digest of every file of the
+run's include closure (``environment.netlist_closure``).
+:func:`include_problems` holds those digests to the bench's own files -- the
+pairs the body was rendered from (``Testbench.direct_includes``, issue
+#2100).
 """
 
 from __future__ import annotations
@@ -52,11 +60,13 @@ import itertools
 import math
 import os
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
 from .batch import (
     apply_schematic_signoff_settings,
     build_mc_request,
+    checked_corners,
     corner_coverage,
     diagnostic_summary,
     grid_coverage,
@@ -85,7 +95,6 @@ from .request_inputs import (
 from .runner import (
     RATE_PARAM,
     SUPPLY_PARAM,
-    SWEPT_PARAMS,
     TEMP_PARAM,
     PointResult,
     _checked_manifest_params,
@@ -93,7 +102,13 @@ from .runner import (
     _param_lines,
     _prepare_options,
 )
-from .testbench import MANIFEST_NAME, TESTBENCH_DIRNAME, Testbench, is_finite_number
+from .testbench import (
+    MANIFEST_NAME,
+    TESTBENCH_DIRNAME,
+    DirectInclude,
+    Testbench,
+    is_finite_number,
+)
 
 #: DR-0010 pins the PDK variant for this block; a committed request must not
 #: depend on which PDK install happened to generate it. The request's
@@ -247,8 +262,11 @@ def compose_body(
     """
     rates = grid.rates_mbps if grid.rates_mbps is not None else (None,)
     resolved_dir = body_dir.resolve()
-    dut_rel = _relative_to(tb.dut, resolved_dir)
-    netlist_rel = _relative_to(tb.netlist, resolved_dir)
+    # The files ``verify`` will hold a report's include closure to: each
+    # digest cited below belongs to the path included below it.
+    dut, fragment = tb.direct_includes()
+    dut_rel = _relative_to(dut.path, resolved_dir)
+    netlist_rel = _relative_to(fragment.path, resolved_dir)
     rate = rates[0] if tb.analyses_by_rate else None
     grid_note = (
         f" = {len(grid.points)} corners at {rate:g} Mbps/lane (one rate slice),"
@@ -272,8 +290,8 @@ def compose_body(
         f"* alterparam (nominal supply, {default_note}, first declared temperature).",
         f"* analysis  : {analysis[0]} {analysis[1]}"
         + (" (TRANSIENT_WINDOWS override of the manifest's window)" if window_overridden else ""),
-        f"* DUT       : {dut_rel} ({tb.dut_provenance_class}, sha256 {tb.dut_sha256})",
-        f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
+        f"* DUT       : {dut_rel} ({tb.dut_provenance_class}, sha256 {dut.sha256})",
+        f"* testbench : {netlist_rel} (sha256 {fragment.sha256})",
     ]
     lines += _param_lines(
         tb, vdd=grid.nominal_supply_v, temp_c=grid.temperatures_c[0], rate_mbps=rates[0],
@@ -333,6 +351,94 @@ def build_request(
     request["corners"]["temperature_param"] = TEMP_PARAM
     apply_schematic_signoff_settings(request)
     return request
+
+
+#: The ``scope`` of an ``environment.netlist_closure`` entry (klayout-tools
+#: ``docs/cli/sim.md``): a file of the checkout is placed by its path from
+#: the root, any other file carries no path and is known by its digest.
+CLOSURE_REPO = "repo"
+CLOSURE_EXTERNAL = "external"
+
+
+def include_problems(
+    record_id: str, report: dict, includes: Iterable[DirectInclude]
+) -> list[str]:
+    """Where ``report`` fails to show that its run read the bench's own
+    inputs: one line per defect, each naming ``record_id`` and the input,
+    and none for a report whose run read every one of ``includes``.
+
+    ``includes`` are the files the bench selects and their digests now
+    (``Testbench.direct_includes``) -- the pairs its envelope body is
+    rendered from. ``klt sim`` records the include closure of the netlist it
+    ran as ``environment.netlist_closure``: one ``{path, scope, sha256}``
+    entry per file, the digest being of the bytes it captured for the run.
+    The body names the DUT and the fragment by path, so its own digest does
+    not move when one of them does: a grid run while the DUT was edited, and
+    collected after the edit was undone, left a report that passed every
+    other check of ``verify`` for a circuit the bench does not describe
+    (issue #2100).
+
+    Each input must therefore be recorded as the bytes the bench holds:
+
+    - a file of the checkout by exactly one entry naming its path, with
+      scope ``repo`` and the bench file's digest. A second entry for the
+      path is a problem whatever it says, since two entries cannot both
+      describe the one file the run opened;
+    - a file outside the checkout, which a report gives no path, by an
+      ``external`` entry carrying its digest.
+
+    Entry order is not compared and other entries are not problems: the
+    closure starts with the body and lists whatever the DUT includes in
+    turn. A report with no closure list -- one saved before ``klt sim``
+    recorded it, or one whose closure could not be resolved -- proves
+    nothing about either input and needs a fresh run.
+
+    Nothing is opened here. A path in the report is compared, never read.
+    """
+    environment = report.get("environment")
+    closure = environment.get("netlist_closure") if isinstance(environment, dict) else None
+    entries = [e for e in closure if isinstance(e, dict)] if isinstance(closure, list) else None
+    problems = []
+    for include in includes:
+        path = include.repo_path
+        subject = f"{record_id}: {include.role} {path or include.path}"
+        if entries is None:
+            problems.append(
+                f"{subject}: the report has no environment.netlist_closure list,"
+                f" so nothing shows its run read sha256 {include.sha256}"
+            )
+        elif path is None:
+            if not any(
+                entry.get("path", "") is None  # present and null, as klt sim writes it
+                and entry.get("scope") == CLOSURE_EXTERNAL
+                and entry.get("sha256") == include.sha256
+                for entry in entries
+            ):
+                problems.append(
+                    f"{subject}: no {CLOSURE_EXTERNAL!r} environment.netlist_closure entry"
+                    f" has sha256 {include.sha256}, the digest of this file outside the"
+                    " checkout"
+                )
+        else:
+            named = [entry for entry in entries if entry.get("path") == path]
+            if len(named) != 1:
+                problems.append(
+                    f"{subject}: {len(named)} environment.netlist_closure entries name"
+                    " this path, expected exactly 1"
+                )
+                continue
+            scope, found = named[0].get("scope"), named[0].get("sha256")
+            if scope != CLOSURE_REPO:
+                problems.append(
+                    f"{subject}: environment.netlist_closure records scope {scope!r},"
+                    f" not {CLOSURE_REPO!r}"
+                )
+            if found != include.sha256:
+                problems.append(
+                    f"{subject}: environment.netlist_closure records sha256 {found!r},"
+                    f" but the bench's file is sha256 {include.sha256}"
+                )
+    return problems
 
 
 def report_points(corners: list[dict], tb: Testbench) -> list[PointResult]:
@@ -404,26 +510,24 @@ def _report_grid(
 
 
 def _parameter_slices(corners: list[dict], tb: Testbench):
-    """Verify each combination against its own full PVT grid, even if absent."""
-    if not isinstance(corners, list):
-        raise EnvelopeError("report corners must be an array")
-    allowed = {*SWEPT_PARAMS, *tb.envelope_sweeps}
+    """Verify each combination against its own full PVT grid, even if absent.
+
+    The row shape and the names a row's ``params`` may carry are the batch
+    module's :func:`~.batch.checked_corners` -- the rule the record path's
+    ``swept_results`` reads under (issue #2113) -- with the bench's
+    ``envelope_sweeps`` declared beside the harness's own three. Which
+    values those axes may take, and the grouping by them, stay here.
+    """
     # With no extra axes, product() gives one unlabeled group. Check its
     # rows too, so a report from a removed sweep cannot pass as the default.
     groups = {key: [] for key in itertools.product(*tb.envelope_sweeps.values())}
-    for entry in corners:
-        if not isinstance(entry, dict):
-            raise EnvelopeError("report corner must be an object")
-        corner_id = entry.get("corner_id")
-        params = entry.get("params")
-        if not isinstance(params, dict):
-            raise EnvelopeError(f"expected a params object at {corner_id}")
-        extra = params.keys() - allowed
-        if extra:
-            raise EnvelopeError(f"undeclared swept parameters at {corner_id}: {sorted(extra)}")
+    for entry in checked_corners(corners, declared=tb.envelope_sweeps, error=EnvelopeError):
+        params = entry["params"]
         key = tuple(params.get(name) for name in tb.envelope_sweeps)
         if not all(is_finite_number(v) for v in key) or key not in groups:
-            raise EnvelopeError(f"unexpected swept parameters at {corner_id}: {key}")
+            raise EnvelopeError(
+                f"unexpected swept parameters at {entry.get('corner_id')}: {key}"
+            )
         groups[key].append(entry)
     for key, entries in groups.items():
         label = ", ".join(f"{name}={v}" for name, v in zip(tb.envelope_sweeps, key))

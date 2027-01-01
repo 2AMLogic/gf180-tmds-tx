@@ -29,6 +29,7 @@ from _harness_fixtures import (  # noqa: E402
     make_temp_dir,
     per_rate_testbench,
 )
+from harness import corners as corners_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -428,6 +429,96 @@ class CrossingSlotCheckTests(unittest.TestCase):
         self.assertEqual(
             [(f["measurement"], f["kind"], f["limit"]) for f in failures], [("xn_se", "min", 13)]
         )
+
+
+class RateAxisTests(unittest.TestCase):
+    """Issue #2042: ``rates_mbps`` meets the sweep check before it is
+    converted. The grid crosses every PVT point with every entry, so a rate
+    written twice would put its points in the grid twice and an envelope
+    graded against that grid would count each of their readings twice."""
+
+    TRANSIENT = {
+        "netlist": "frag.spice",
+        "measure": {"x": "v(x)"},
+        "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+        "analyses": [DEFAULT_TRAN_LINE],
+    }
+    REFUSAL = r"tb\.json: 'rates_mbps' sweep needs a list of distinct finite numeric values$"
+
+    def test_rates_load_as_floats_in_the_order_written(self):
+        for written in ([742.5, 270.0], [270, 742.5], [270.0, 1485, 742.5], [540]):
+            with self.subTest(rates_mbps=written):
+                tb = load_testbench(self, {**self.TRANSIENT, "rates_mbps": written})
+                self.assertEqual(tb.rates_mbps, tuple(written))
+                self.assertEqual({type(r) for r in tb.rates_mbps}, {float})
+                grid = corners_mod.resolve_grid(tb)
+                # The order written is the order each PVT point is run in.
+                self.assertEqual(
+                    [p.rate_mbps for p in grid.points[: len(written)]], written
+                )
+                self.assertEqual(len(grid.points), 45 * len(written))
+
+    def test_an_omitted_or_empty_list_is_a_bench_with_no_rate_axis(self):
+        rateless = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for label, manifest in (("omitted", rateless), ("empty", {**rateless, "rates_mbps": []})):
+            with self.subTest(rates_mbps=label):
+                tb = load_testbench(self, manifest)
+                self.assertEqual(tb.rates_mbps, ())
+                grid = corners_mod.resolve_grid(tb)
+                self.assertIsNone(grid.rates_mbps)
+                self.assertEqual({p.rate_mbps for p in grid.points}, {None})
+                self.assertEqual(len(grid.points), 45)
+        # Neither adds a rate axis for a 'transient' block to pair with.
+        for label, rates in (("omitted", {}), ("empty", {"rates_mbps": []})):
+            with self.subTest(transient_beside=label):
+                with self.assertRaisesRegex(ValueError, "must be declared together"):
+                    load_testbench(self, {**self.TRANSIENT, **rates})
+
+    def test_a_rate_written_twice_is_refused(self):
+        repeats = {
+            "the first rate again": [742.5, 270.0, 742.5],
+            "the last rate again": [742.5, 270.0, 270.0],
+            "one rate twice": [270.0, 270.0],
+            "an integer beside its float": [270, 270.0],
+            "a float beside its integer": [742.5, 270.0, 270],
+            "two integers that are one float": [2**53, 2**53 + 1],
+        }
+        for label, rates in repeats.items():
+            with self.subTest(rates_mbps=label):
+                with self.assertRaisesRegex(ValueError, self.REFUSAL):
+                    load_testbench(self, {**self.TRANSIENT, "rates_mbps": rates})
+
+    def test_unique_per_rate_windows_still_require_distinct_rates(self):
+        with self.assertRaisesRegex(ValueError, self.REFUSAL):
+            per_rate_testbench(self, rates_mbps=[742.5, 270, 742.5])
+
+    def test_anything_but_a_list_of_finite_numbers_is_refused(self):
+        malformed = {
+            "a string": "270",
+            "an empty string": "",
+            "a bare number": 742.5,
+            "null": None,
+            "a map": {"742.5": DEFAULT_TRAN_LINE},
+            "an empty map": {},
+            "a quoted number": [742.5, "270"],
+            "a boolean": [True],
+            "a boolean beside a number": [742.5, False],
+            "a null entry": [742.5, None],
+            "an infinity": [742.5, float("inf")],
+            "a NaN": [float("nan")],
+            "an integer too large for a float": [742.5, 10**400],
+            "a nested list": [[742.5, 270.0]],
+        }
+        for label, rates in malformed.items():
+            # Beside a 'transient' block and without one: the refusal is the
+            # rate list's own, whatever else the manifest declares.
+            for beside, manifest in (
+                ("transient", self.TRANSIENT),
+                ("no transient", {"netlist": "frag.spice", "measure": {"x": "v(x)"}}),
+            ):
+                with self.subTest(rates_mbps=label, beside=beside):
+                    with self.assertRaisesRegex(ValueError, self.REFUSAL):
+                        load_testbench(self, {**manifest, "rates_mbps": rates})
 
 
 class FiniteNumberTests(unittest.TestCase):

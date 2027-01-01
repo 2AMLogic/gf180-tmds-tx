@@ -319,16 +319,21 @@ hash. `python3 sim/run_envelope.py verify <experiment> <ID>` then holds the
 collected report to the bench's contract: `klt sim`'s own verdict, every
 grid point exactly once, and the harness's own checks — including the
 grid-level `min_spread_pct` check that proves the rate axis reached the
-stimulus and that `klt sim` cannot grade per corner. For the eye mask,
+stimulus and that `klt sim` cannot grade per corner. It also requires the
+report's include closure (`environment.netlist_closure`) to record the
+bench's DUT and fragment with the digests those files have now, each once
+and by its repo path, so a grid run while either file differed is refused by
+record ID and input instead of being graded as the bench's (#2100). For the
+eye mask,
 `verify cml-driver-eye-mask` reads the manifest citations, requires one
 report per declared rate, and checks the 90-point union. Each citation is
 read as the path the manifest names — its request is the `.request.json`
 beside it — so a citation that is not a `.json` report is refused by name
-rather than resolved to a neighbouring file (#1904). A rate slice's saved
-request must have run exactly the analysis the bench resolves for that rate
-now — its declared window, or the `TRANSIENT_WINDOWS` exception below — so
-a slice collected over another window is refused by ID with both analyses
-instead of passing under the current one (#2033). The two cited
+rather than resolved to a neighbouring file (#1904). Before a whole grid
+can pass, the saved request's analysis kind and arguments must match the
+current bench exactly (#2098). For a sliced bench, `verify` checks each
+rate against its declared window or the `TRANSIENT_WINDOWS` exception below
+(#2033). A mismatch names the record ID and both analyses. The two cited
 slices have 93.33% UI spread against the 50% minimum. The grader derives a
 citation's row coverage from the tags, so the manifest's `rows` cannot
 claim more than the envelope shows, and `sim/tests/test_klt_envelope.py`

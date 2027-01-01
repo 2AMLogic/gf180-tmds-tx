@@ -30,14 +30,19 @@ a shell rewrites an unquoted ``[``, ``*``, ``$`` or space in one.
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. An envelope that fails ``verify`` is not cited. Without an
+binding corner. It also holds the report to the bench's own inputs
+(``harness.klt_envelope.include_problems``, issue #2100): the DUT and the
+fragment must each appear in the include closure the run recorded
+(``environment.netlist_closure``) with the digest of the bench's file now,
+so a grid run while either file was different is not graded as the bench's.
+The problem names the record and the input. Only the files the bench selects
+are read. An envelope that fails ``verify`` is not cited. Without an
 ``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
 that is not a ``.json`` report is an error, never a pointer to the report
-beside it. A rate slice is described by the analysis its saved request ran,
-which must be the one the bench resolves for that rate now; a slice
-collected over any other window is an error naming both, not a PASS under
-the current bench's window.
+beside it. Before a whole grid can pass, its saved request must specify
+the analysis the bench resolves now. For a sliced bench, ``verify`` checks
+and displays the analysis for each rate. A mismatch names both analyses.
 """
 
 from __future__ import annotations
@@ -53,7 +58,12 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope  # noqa: E402
-from harness.batch import fleet_receipts, printed_sim_command  # noqa: E402
+from harness.batch import (  # noqa: E402
+    engine_version_from_report,
+    fleet_receipts,
+    format_engine_version,
+    printed_sim_command,
+)
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
 from harness.testbench import ManifestRefused  # noqa: E402
 from harness.testbench import load_for_command as load_testbench  # noqa: E402
@@ -198,27 +208,21 @@ def _slice_of(tb, request: dict, record_id: str) -> float | None:
     return rates.pop()
 
 
-def _saved_analysis(tb, rate: float, request: dict, record_id: str) -> tuple[str, str]:
-    """The ``(kind, args)`` a rate slice's saved request ran, which must be
-    what the bench resolves for that rate now (``klt_envelope.analysis_for``:
-    the declared line, or its documented ``TRANSIENT_WINDOWS`` exception).
-
-    ``verify`` reports this as the window the slice's readings were
-    collected over, so it is read from the request that was submitted. A
-    request saved before the bench's window changed, or one carrying no
-    analysis, is refused by ID with both values instead of being described
-    by the current bench (issue #2033). The comparison is exact, as the
-    byte-for-byte regeneration the citation tests hold a request to is: an
-    equivalent spelling (``5.6e-7`` for ``560e-9``) is a different request.
+def _saved_analysis(tb, rate: float | None, request: dict, record_id: str) -> tuple[str, str]:
+    """Check the saved ``(kind, args)`` against the bench's effective analysis
+    for the whole grid (``rate=None``) or one rate slice, including any
+    documented ``TRANSIENT_WINDOWS`` exception. The comparison is exact so
+    even an equivalent spelling (``5.6e-7`` for ``560e-9``) counts as a
+    different request, as it does in the citation regeneration tests.
     """
     kind, args = klt_envelope.analysis_for(tb, rate)
     saved = request.get("analysis")
     found = (saved.get("kind"), saved.get("args")) if isinstance(saved, dict) else None
     if found != (kind, args):
+        suffix = f" at {rate:g} Mbps/lane" if rate is not None else ""
         raise klt_envelope.EnvelopeError(
             f"{record_id}: the saved request's analysis is {json.dumps(saved)}, but"
-            f" {tb.name} resolves {json.dumps({'kind': kind, 'args': args})}"
-            f" at {rate:g} Mbps/lane"
+            f" {tb.name} resolves {json.dumps({'kind': kind, 'args': args})}{suffix}"
         )
     return kind, args
 
@@ -249,7 +253,14 @@ def _print_rows(report: dict, tb) -> None:
 
 def _read_report(tb, path: Path) -> tuple[float | None, dict]:
     report = json.loads(path.read_text())
-    environment = report.get("environment") or {}
+    engine = format_engine_version(engine_version_from_report(report)) or "ngspice version unreported"
+    host = (report.get("environment") or {}).get("engine_host")
+    if host == "worker":
+        location = "on the worker"
+    elif host == "local":
+        location = "locally"
+    else:
+        location = "(host unreported)"
     receipts = fleet_receipts(report)
     job_ids = [str(r["job_id"]) for r in receipts if r.get("job_id")]
     workers = [r.get("worker_environment") or {} for r in receipts]
@@ -261,12 +272,15 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
         f" {report.get('corner_count')} corners ({report.get('passed')} passed,"
         f" {report.get('failed')} failed, {report.get('errored')} errored),"
         f" fleet jobs {', '.join(job_ids) or 'none'},"
-        f" ngspice-{environment.get('engine_version')} on the worker,"
+        f" {engine} {location},"
         f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
-    if tb.analyses_by_rate:
+    # A failed whole-grid run still needs its grid diagnostics, even if
+    # the request lacks an analysis. Every slice displays its saved window.
+    if rate is not None or report.get("status") == "pass":
         analysis = _saved_analysis(tb, rate, request, path.stem)
-        print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
+        if rate is not None:
+            print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
     _print_rows(report, tb)
     return rate, report
 
@@ -290,6 +304,11 @@ def cited_reports(manifest: dict, slug: str) -> list[Path]:
 
 
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
+    """Grade the bench's reports, by record ID or by citation. Each report
+    must show that its run read the bench's DUT and fragment
+    (``klt_envelope.include_problems``) and the set must pass the grid
+    check. Both kinds of problem are listed together, after the per-report
+    summaries, so an incomplete run keeps its receipts and diagnostics."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
@@ -297,7 +316,13 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
     reports = [_read_report(tb, path) for path in paths]
-    problems = klt_envelope.grid_problems(reports, tb)
+    # One read of each file the bench selects, whatever the number of reports.
+    includes = tb.direct_includes()
+    problems = [
+        problem
+        for path, (_rate, report) in zip(paths, reports)
+        for problem in klt_envelope.include_problems(path.stem, report, includes)
+    ] + klt_envelope.grid_problems(reports, tb)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:

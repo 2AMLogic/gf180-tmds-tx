@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import hashlib
 import importlib.util
 import io
 import json
@@ -37,6 +38,7 @@ if str(SIM_DIR) not in sys.path:
 from compare_records import Results, is_error, load_record, parse_results  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
+from harness import klt_envelope as klt_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -311,6 +313,69 @@ def clamp_cv_readings() -> tuple[dict[str, dict[str, float]], dict[str, Results]
     return readings, tables
 
 
+def assert_envelope_regenerates(
+    case: unittest.TestCase,
+    tb: tb_mod.Testbench,
+    report_path: Path,
+    *,
+    spec_rows: dict[str, str] | None = None,
+    slice_of: Callable[[dict], float | None] | None = None,
+) -> bytes:
+    """Fail ``case`` unless the envelope filed beside ``report_path`` is the
+    one ``tb`` writes now, byte for byte: its ``.body.spice`` and its
+    ``.request.json``, the siblings ``Path.with_suffix`` names. Returns the
+    body bytes that were compared.
+
+    The one assertion behind every "this committed envelope is of this
+    bench" test (issue #2100): the body cites the digests of the bench's DUT
+    and fragment, so either file changing fails it until the grid is re-run.
+    Each saved file is read once. ``slice_of`` selects a sliced bench's rate
+    from the decoded request, so the bytes compared are also the bytes that
+    chose the slice, and a caller pinning the body's digest hashes the bytes
+    returned instead of reading the file again.
+    """
+    body_path = report_path.with_suffix(".body.spice")
+    request_path = report_path.with_suffix(".request.json")
+    saved_body, saved_request = body_path.read_bytes(), request_path.read_bytes()
+    rate = None if slice_of is None else slice_of(json.loads(saved_request))
+    body, request = klt_mod.render_envelope(tb, body_path, rate=rate, spec_rows=spec_rows)
+    bench = tb.experiment
+    case.assertEqual(
+        body.encode(), saved_body, f"{bench}/{body_path.name} is stale against its bench"
+    )
+    case.assertEqual(
+        (json.dumps(request, indent=2) + "\n").encode(),
+        saved_request,
+        f"{bench}/{request_path.name} is stale against its bench",
+    )
+    return saved_body
+
+
+def recorded_closure(*files: Path) -> list[dict]:
+    """The ``environment.netlist_closure`` entries ``klt sim`` records for
+    ``files``, in the order given, each digest being of the file's bytes
+    now: a file of this checkout is ``{"path": <from the root>, "scope":
+    "repo", "sha256"}`` and any other file ``{"path": None, "scope":
+    "external", "sha256"}``.
+
+    For a synthetic report that ``sim/run_envelope.py verify`` must take as
+    a run of its bench's own DUT and fragment (issue #2100). It is written
+    from the report format and shares nothing with the harness's reader of
+    it: ``test_klt_envelope`` holds it to the closure of every archived
+    report whose inputs are unchanged.
+    """
+    root = SIM_DIR.parent
+    entries = []
+    for file in files:
+        resolved = Path(file).resolve()
+        if resolved.is_relative_to(root):
+            placed = {"path": resolved.relative_to(root).as_posix(), "scope": "repo"}
+        else:
+            placed = {"path": None, "scope": "external"}
+        entries.append({**placed, "sha256": hashlib.sha256(resolved.read_bytes()).hexdigest()})
+    return entries
+
+
 def init_git_repo(
     case: unittest.TestCase,
 ) -> tuple[Path, Callable[..., subprocess.CompletedProcess]]:
@@ -434,6 +499,27 @@ def pasted_argv(shell: str, command: str, cwd: Path) -> list[str]:
     if proc.returncode != 0:
         raise AssertionError(f"{shell} cannot parse {command!r}: {proc.stderr.strip()}")
     return proc.stdout.split("\0")[:-1]
+
+
+#: Directory names a shell reads as more than a name, each with the sibling
+#: an unquoted spelling of it names instead where one has to exist for that.
+#: A run of spaces splits the path and collapses, ``[1]`` is a pattern for
+#: ``1``, a lone quote never closes, ``$HOME`` expands and a backslash is
+#: dropped. ``plain`` is the control: nothing in it is quoted.
+PASTE_DIRECTORIES = (
+    ("plain", None),
+    ("two  words", None),
+    ("eye[1]", "eye1"),
+    ("it's", None),
+    ("$HOME", None),
+    ("back\\slash", None),
+)
+
+
+def logged_commands(transcript: str) -> list[str]:
+    """The command of every ``$ `` line of a ``klt sim`` transcript, in the
+    order the submits were made."""
+    return [line[2:] for line in transcript.split("\n") if line.startswith("$ ")]
 
 
 def options_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
