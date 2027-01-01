@@ -561,16 +561,30 @@ class RecordCheckTests(unittest.TestCase):
         paths += write_experiment(self.root, record_id=OLDER_ID)
         self.assertEqual(self.check(paths), [])
 
-    def test_supersedes_none_forms_are_accepted_without_allocating_a_result(self):
+    def test_supersedes_none_forms_are_accepted_without_a_record_id_scan(self):
         for value in ("(none)", "(none -- first record for this claim)", "N/A", "none"):
             with self.subTest(value=value):
                 root = make_temp_dir(self)
                 paths = write_experiment(root, text=valid_record(Supersedes=value))
-                with mock.patch.object(
-                    evidence_lint, "ParsedSupersession", wraps=evidence_lint.ParsedSupersession
-                ) as constructor:
+                with count_record_id_scans() as scans:
                     self.assertEqual(self.check(paths, root), [])
-                constructor.assert_not_called()
+                self.assertEqual(scans, [])
+
+    def test_a_missing_or_blank_supersedes_is_the_required_field_checks_alone(self):
+        """A record with no **Supersedes** field, or a blank one, gets the
+        required-field diagnostic and nothing else: the value is not scanned
+        for record ids and no second **Supersedes** problem is added."""
+        record = f"sim/output-voltage-tc/records/{RECORD_ID}.md"
+        for value, message in (
+            (None, "missing required field **Supersedes** (see sim/README.md)"),
+            ("", "required field **Supersedes** is empty (line 11)"),
+        ):
+            with self.subTest(value=value):
+                root = make_temp_dir(self)
+                paths = write_experiment(root, text=valid_record(Supersedes=value))
+                with count_record_id_scans() as scans:
+                    self.assertEqual(self.check(paths, root), [f"{record}: {message}"])
+                self.assertEqual(scans, [])
 
     def test_supersedes_prose_with_no_record_id_is_rejected(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes="the earlier run"))
