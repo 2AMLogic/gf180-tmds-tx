@@ -7,14 +7,14 @@ Stdlib ``unittest``, no PDK, no ``klt``, no ``openroad`` -- run by
 pure template, so both are exercised directly with a stub PDK and sample
 paths; every OpenROAD-touching helper is never called.
 
-``main()`` is called for its flag handling only (``SkipGdsRecordTest``): the
-PDK lookup, the netlist preprocessing, OpenROAD and the GDS merge are stubbed,
+``SkipGdsRecordTest`` exercises flag handling and record writing in ``main()``.
+The PDK lookup, netlist preprocessing, OpenROAD and GDS merge are stubbed,
 and every output path -- ``synth.RECORDS_DIR`` included, so nothing lands in
 the tracked, append-only ``flow/tmds_encoder/records/`` -- is pointed at a
 temporary directory. The regression there is issue #946: ``--skip-gds`` used
 to skip the merge and still mint the record, whose claim is "DEF + merged
-GDS" and whose links include a merge log the run never wrote. A full run is
-the control that proves this harness sees a record when one is written.
+GDS" and whose links include a merge log the run never wrote. The full run
+also checks the recorded OpenROAD and KLayout versions against the stubs (#1956).
 
 The other load-bearing regression is the record's timing description. The
 driver saves the exact OpenROAD Tcl it ran (``flow/tmds_encoder/reports/<record
@@ -51,11 +51,14 @@ from flow import synth_tmds_encoder as synth  # noqa: E402
 
 TCL_PATH = f"flow/tmds_encoder/reports/{RID}.pnr.tcl"
 GDS_LOG = Path(f"flow/tmds_encoder/reports/{RID}.gds_merge.log")
+OPENROAD_VERSION = "99Q1-42-g0123456789"
+KLAYOUT_VERSION = "0.99.42"
 
 
 def render(metrics=None) -> str:
     return pnr.render_record(
-        RID, WHEN, PDK, {} if metrics is None else metrics, False, "0123456789", GDS_LOG, "0" * 64
+        RID, WHEN, PDK, {} if metrics is None else metrics, False, "0123456789", GDS_LOG,
+        or_version=OPENROAD_VERSION, klayout_version=KLAYOUT_VERSION, def_sha256="0" * 64,
     )
 
 
@@ -155,8 +158,7 @@ class SkipGdsRecordTest(unittest.TestCase):
     enough that argparse does not wrap the flag's help mid-token: at the
     default 80 columns it splits ``--no-record`` after ``--no-``."""
 
-    #: Enough of an OpenROAD log for ``parse_utilization`` to find a metric.
-    LOG_TEXT = "Number of instances: 7\n"
+    LOG_TEXT = f"OpenROAD {OPENROAD_VERSION}\nNumber of instances: 7\n"
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -165,7 +167,12 @@ class SkipGdsRecordTest(unittest.TestCase):
         self.records = root / "records"
         self.final_def = root / "pnr" / "tmds_encoder.def"
         self.final_gds = root / "gds" / "tmds_encoder.gds"
-        self.merge = mock.Mock(side_effect=lambda *args: touch(self.final_gds))
+
+        def merge(*args):
+            touch(self.final_gds)
+            return KLAYOUT_VERSION
+
+        self.merge = mock.Mock(side_effect=merge)
 
         def route(script, log_path):
             touch(tcl_path(script, "write_def"))
@@ -244,6 +251,8 @@ class SkipGdsRecordTest(unittest.TestCase):
         text = prose(record.read_text())
         self.assertIn("(DEF + merged GDS)", text)
         self.assertIn(f"flow/tmds_encoder/reports/{RID}.gds_merge.log", text)
+        self.assertIn(f"OpenROAD: `{OPENROAD_VERSION}`", text)
+        self.assertIn(f"`{KLAYOUT_VERSION}`", text)
 
     def assert_refused_before_launch(self, missing: Path, *argv):
         missing.unlink()

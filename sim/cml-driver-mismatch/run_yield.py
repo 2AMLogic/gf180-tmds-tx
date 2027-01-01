@@ -78,6 +78,7 @@ from harness import batch  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, PINNED_PDK  # noqa: E402
 from harness.report import allocate_record_id  # noqa: E402
+from harness.testbench import is_finite_number  # noqa: E402
 
 YIELD_DIRNAME = "yield"
 WORK_DIR = SIM_DIR / ".work" / YIELD_DIRNAME
@@ -284,11 +285,14 @@ def report_problems(yield_report: dict, n: int) -> list[str]:
         if control.get("verdict") != "detected":
             problems.append(f"{name}: negative_control.verdict {control.get('verdict')!r}")
         dist = m.get("distribution") or {}
-        low, high = limits.get("min"), limits.get("max")
-        if low is not None and (dist.get("min") is None or dist["min"] < low):
-            problems.append(f"{name}: min {dist.get('min')!r} below limit {low!r}")
-        if high is not None and (dist.get("max") is None or dist["max"] > high):
-            problems.append(f"{name}: max {dist.get('max')!r} above limit {high!r}")
+        minimum, maximum = dist.get("min"), dist.get("max")
+        if not (is_finite_number(minimum) and is_finite_number(maximum) and minimum <= maximum):
+            problems.append(f"{name}: invalid range min {minimum!r}, max {maximum!r}")
+            continue
+        if minimum < limits["min"]:
+            problems.append(f"{name}: min {minimum!r} below limit {limits['min']!r}")
+        if maximum > limits["max"]:
+            problems.append(f"{name}: max {maximum!r} above limit {limits['max']!r}")
     return problems
 
 

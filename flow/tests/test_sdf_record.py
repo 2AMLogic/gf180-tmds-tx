@@ -157,6 +157,7 @@ class DriverHarness(unittest.TestCase):
             before_merge()
             merged.append(def_path.read_bytes())
             touch(pnr.FINAL_GDS)
+            return "0.0.0"
 
         with mock.patch.object(pnr, "merge_gds", merge):
             text = self.record(pnr, route)
