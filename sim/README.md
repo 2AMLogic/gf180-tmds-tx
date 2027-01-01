@@ -600,7 +600,8 @@ This convention is checked, not merely documented. `sim/check_records.py`
 `.github/scripts/lint.sh`, so `npm run lint` and the CI `lint` job both
 execute it on every PR. It reads tracked files only, needs nothing but
 `python3` and `git`, and stops with an error if git cannot list a checkout's
-files (a tree with no `.git`, such as an export, is read from disk instead).
+files. For an export with neither a `.git` entry at or above the root nor an
+explicit `GIT_DIR`, it lists files on disk instead.
 It fails on:
 
 - a missing or empty one of the nine always-required fields above;
@@ -613,9 +614,10 @@ It fails on:
   manifest-backed record, the log names are the manifest's entry names
   `sim/<slug>/corners/<record-id>/<corner-id>.log`; committed files under
   `corners/<record-id>/` alongside a cited manifest are an error);
-- a manifest-backed record whose cited manifest is not tracked — a manifest
-  left on disk but out of the index is reported and never opened, so it
-  contributes no logs to the record or to the log count below;
+- a cited manifest missing from the listing or reached through a symlink.
+  In a checkout, the index must hold a nonempty regular file. An untracked
+  file, a `git add -N` placeholder or a symlink supplies no logs. The checker
+  reports the path without opening the manifest;
 - a rate-bearing record (any of its per-corner logs carry a `<rate>` token)
   with a missing or empty **Operating point** or **Transient settings**
   field, or whose **Operating point** field names a different set of rates

@@ -10,7 +10,7 @@ the ratified format.
     python3 sim/check_records.py                     # check the whole repo
     python3 sim/check_records.py --require-append-only
 
-Run as step 4 of ``.github/scripts/lint.sh`` (so both ``npm run lint`` and the
+Run as step 5 of ``.github/scripts/lint.sh`` (so both ``npm run lint`` and the
 CI ``lint`` job execute it). Stdlib only, no venv, matching the harness rule.
 
 What is checked, per ``sim/<slug>/records/<record-id>.md``:
@@ -49,14 +49,15 @@ What is checked, per ``sim/<slug>/records/<record-id>.md``:
   <slug>-<record-id>.manifest.json`` in **Links**) needs no committed logs:
   the corner-id grammar, the rate cross-check and the log-count rule run over
   distinct paths in the manifest (``sim/<slug>/corners/<record-id>/<corner-id>.log``).
-  The manifest is listed like every other evidence file -- tracked, or on
-  disk outside a git checkout -- and one that is not listed is reported and
-  never opened, so an untracked manifest lends its record no logs. Repeated
+  A checkout must list a nonempty regular file in the index. Outside git,
+  the file must be present on disk. An unlisted manifest or one reached
+  through a symlink is never opened and contributes no logs. Repeated
   paths and committed files under ``corners/<record-id>/`` alongside such a
   manifest are errors. Records without a manifest keep the rules above.
 
 Inside a git checkout a failed ``git ls-files`` ends the run with an error
-before any record is read; only a tree with no ``.git`` is walked instead.
+before any record is read. Only a tree with neither ``.git`` nor an explicit
+``GIT_DIR`` is walked instead.
 
 What is deliberately *not* checked: the prose inside a field beyond the
 mechanical checks listed above (a record is a human/agent-written argument,
@@ -96,6 +97,7 @@ _git_tracked_spec = importlib.util.spec_from_file_location(
 _git_tracked = importlib.util.module_from_spec(_git_tracked_spec)
 _git_tracked_spec.loader.exec_module(_git_tracked)
 tracked_files = _git_tracked.tracked_files
+through_symlink = _git_tracked.through_symlink
 
 # Layout constants -- the one definition of the sim/ evidence layout (the
 # layout diagram in sim/README.md documents it). sim/harness/report.py and
@@ -470,12 +472,14 @@ class EvidenceListingError(RuntimeError):
 
 
 def _in_git_checkout(root: Path) -> bool:
-    """Whether ``root`` or a directory above it holds a ``.git`` entry.
+    """Whether Git has an explicit directory or can discover a ``.git`` entry.
 
-    Read from the filesystem, not asked of git: this runs once git has
-    already failed, and git that is missing, refuses the directory's owner
-    or finds its repository damaged fails ``rev-parse`` just the same.
+    Check the environment and filesystem directly. A missing Git binary,
+    a refused directory owner or a damaged repository can make both
+    ``ls-files`` and ``rev-parse`` fail.
     """
+    if "GIT_DIR" in os.environ:
+        return True
     root = root.resolve()
     return any(os.path.lexists(d / ".git") for d in (root, *root.parents))
 
@@ -485,22 +489,19 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
 
     Everything under ``sim/`` plus the flat ``manifests/artifacts/`` manifests
     the records there cite. Tracked files only (``git ls-files``, same
-    exclusions as ``collect()`` in ``.github/scripts/lint.sh``) so generated,
-    ignored or merely uncommitted artefacts are never linted. A listing that
-    fails inside a git checkout raises ``EvidenceListingError``: the files on
-    disk there may be untracked, so they cannot stand in for the index.
+    exclusions as ``collect()`` in ``.github/scripts/lint.sh``). Only manifests
+    need index metadata, since a name alone can be a link or a placeholder.
+    If either listing fails in a checkout, raise ``EvidenceListingError``.
+    The files on disk there may be untracked.
 
     Falls back to a filesystem walk outside a git checkout, whose paths come
     in traversal order: ``check_experiments`` and the CLI listing order what
     they print, so the walk is not sorted here.
     """
     try:
-        return (
-            tracked_files(
-                root, "sim", f":(glob){MANIFEST_GLOB}", ":!:.loom/**", ":!:.claude/**"
-            ),
-            "tracked files",
-        )
+        paths = tracked_files(root, "sim", ":!:.loom/**", ":!:.claude/**")
+        paths.extend(tracked_files(root, f":(glob){MANIFEST_GLOB}", require_content=True))
+        return paths, "tracked files"
     except (OSError, subprocess.CalledProcessError) as exc:
         if _in_git_checkout(root):
             stderr = os.fsdecode(getattr(exc, "stderr", None) or b"").strip()
@@ -641,10 +642,9 @@ def _read_manifest(
 ) -> ParsedManifest:
     """Read a cited stored-evidence manifest and validate its log entries.
 
-    The manifest has to be in the inventory (``experiment.manifests``). One
-    that is not -- on disk but untracked, or not there at all -- is reported
-    and never opened, so it names no logs: a file git does not carry cannot
-    stand behind a record, or meet the log count of the record it supersedes.
+    Require the manifest in the inventory (``experiment.manifests``) and
+    check the path on disk before opening it. Even a regular index entry
+    can have been replaced by a symlink in the working tree.
 
     Entry names must be ``sim/<slug>/corners/<record-id>/<corner-id>.log`` --
     the path the logs would have had on disk -- so the corner-id grammar and
@@ -656,20 +656,19 @@ def _read_manifest(
     expected = manifest_rel_path(slug, record_id)
     if cited != expected:
         parsed.problems.append(Problem(cited, f"record must cite {expected}"))
-    if cited not in experiment.manifests:
-        parsed.problems.append(
-            Problem(
-                cited,
-                "unreadable stored-evidence manifest: not a listed evidence file "
-                "(untracked, or missing) -- commit it with the record that cites it",
-            )
-        )
-        return parsed
     prefix = stored_log_prefix(slug, record_id)
     logs_by_path: dict[str, str] = {}
     entry_problems = []
     try:
-        manifest = json.loads((root / cited).read_text(encoding="utf-8"))
+        if cited not in experiment.manifests:
+            raise ValueError(
+                "not a listed evidence file -- stage a nonempty regular file "
+                "with the record (no symlinks or git add -N placeholders)"
+            )
+        path = root / cited
+        if through_symlink(path, root):
+            raise ValueError("manifest path goes through a symlink")
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         for entry in manifest["entries"]:
             name = entry["name"]
             if (

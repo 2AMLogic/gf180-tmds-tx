@@ -130,13 +130,15 @@ def _manifest_path_of(rel: str) -> str | None:
 def _count_reads(root: Path, key_of):
     """Tally ``Path.read_text`` calls under ``root`` by the key ``key_of``
     gives each path (``None``: not counted), whether or not the read succeeds."""
-    root = root.resolve()
+    root = root.absolute()
     counts: dict = {}
     read_text = Path.read_text
 
     def counting_read_text(self: Path, *args, **kwargs):
         try:
-            rel = self.resolve().relative_to(root).as_posix()
+            # Count the path passed to read_text, even if it is a symlink
+            # to a file whose name would not match the evidence layout.
+            rel = self.absolute().relative_to(root).as_posix()
         except ValueError:
             pass
         else:
@@ -1182,7 +1184,10 @@ class AppendOnlyTests(_SeededRepo):
 
     def test_a_directory_outside_git_skips(self):
         outside = make_temp_dir(self)
-        with count_git_calls() as git:
+        with (
+            mock.patch.dict(os.environ, GIT_CEILING_DIRECTORIES=str(outside.parent)),
+            count_git_calls() as git,
+        ):
             problems, skipped = evidence_lint.check_append_only(outside, "origin/main")
         self.assertEqual(problems, [])
         self.assertIn("not a git checkout", skipped)
@@ -1288,6 +1293,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("sim/smoke-cml-pair/records/", out)
 
+    @outside_git()
     def test_a_broken_tree_exits_non_zero(self):
         root = make_temp_dir(self)
         write_experiment(root, text=valid_record(Result=""), logs=("oops.log",))
@@ -1329,24 +1335,27 @@ class CliTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("git"), "git is not installed")
     def test_an_untracked_manifest_cannot_stand_behind_a_record(self):
-        """Issue #1990: a cited manifest is evidence once git lists it, not
-        before. On disk but left out of the index, it is reported without
-        being opened, and the head citing it is held to no logs against its
-        predecessor's two. Staged, the same tree passes on one read. A
-        manifest the index names but the checkout has lost fails again, this
-        time at the read."""
+        """Issue #1990: neither an untracked file nor an intent-to-add
+        placeholder puts a manifest in the tree Git would commit. Staged,
+        the same tree passes on one read. A manifest the index names but
+        the checkout has lost fails again, this time at the read."""
         root, git = init_git_repo(self)
         manifest, deficit = self.write_manifest_backed_head(root)
         git("add", "--", "sim")
 
-        code, out, reads = self.lint_counting_manifest_reads(root)
-        self.assertEqual((code, reads), (1, {}), out)
-        self.assertIn("[tracked files]", out)
-        self.assertIn(
-            f"{manifest}: unreadable stored-evidence manifest: not a listed evidence file",
-            out,
-        )
-        self.assertIn(deficit, out)
+        for state in ("untracked", "intent-to-add"):
+            with self.subTest(state=state):
+                if state == "intent-to-add":
+                    git("add", "-N", "--", manifest)
+                code, out, reads = self.lint_counting_manifest_reads(root)
+                self.assertEqual((code, reads), (1, {}), out)
+                self.assertIn("[tracked files]", out)
+                self.assertIn(
+                    f"{manifest}: unreadable stored-evidence manifest: "
+                    "not a listed evidence file",
+                    out,
+                )
+                self.assertIn(deficit, out)
 
         git("add", "--", manifest)
         code, out, reads = self.lint_counting_manifest_reads(root)
@@ -1360,13 +1369,49 @@ class CliTests(unittest.TestCase):
         self.assertIn(deficit, out)
 
     @unittest.skipUnless(shutil.which("git"), "git is not installed")
+    def test_a_symlink_cannot_supply_a_manifest(self):
+        """Check both the index entry and the path opened in the checkout."""
+        root, git = init_git_repo(self)
+        manifest, deficit = self.write_manifest_backed_head(root)
+        path = root / manifest
+        local = root / "sim/.work/local.json"
+        git("add", "--", "sim")
+        local.parent.mkdir()
+        path.rename(local)
+        path.symlink_to(os.path.relpath(local, path.parent))
+        git("add", "--", manifest)
+
+        def assert_rejected():
+            code, out, reads = self.lint_counting_manifest_reads(root)
+            self.assertEqual((code, reads), (1, {}), out)
+            self.assertIn(f"{manifest}: unreadable stored-evidence manifest:", out)
+            self.assertIn(deficit, out)
+
+        assert_rejected()
+        path.unlink()
+        local.rename(path)
+        assert_rejected()  # The index would still commit the link.
+        git("add", "--", manifest)
+        code, out, reads = self.lint_counting_manifest_reads(root)
+        self.assertEqual((code, reads), (0, {manifest: 1}), out)
+
+        # A regular index entry can still be reached through a local link.
+        for component in (path, path.parent, path.parent.parent):
+            with self.subTest(component=component):
+                component.rename(local)
+                component.symlink_to(local)
+                assert_rejected()
+                component.unlink()
+                local.rename(component)
+
+    @unittest.skipUnless(shutil.which("git"), "git is not installed")
     def test_a_failed_listing_in_a_checkout_is_an_error_not_a_walk(self):
         """The walk would list the untracked manifest and pass the head that
         cites it, so a checkout git cannot list is reported and nothing in it
         is read: with the listing alone failing (every other git call works,
         and the append-only check would be clean), with no git to run, and
-        with an index git cannot parse. Without its ``.git`` the same tree is
-        an export, and the walk passes it on one read."""
+        with an index git cannot parse. An explicit GIT_DIR also identifies
+        a checkout. Only an export passes through the walk on one read."""
         root, git = init_git_repo(self)
         (root / "README.md").write_text("seed\n")
         git("add", "--", "README.md")
@@ -1375,9 +1420,9 @@ class CliTests(unittest.TestCase):
         git("add", "--", "sim")
         append_only = ("--require-append-only", "--base-ref", "HEAD")
 
-        def assert_listing_error(detail: str):
+        def assert_listing_error(detail: str, args=append_only):
             with count_record_reads(root) as records:
-                code, out, reads = self.lint_counting_manifest_reads(root, *append_only)
+                code, out, reads = self.lint_counting_manifest_reads(root, *args)
             self.assertEqual((code, reads, records), (1, {}, {}), out)
             self.assertIn(f"error: cannot list tracked files under {root}: ", out)
             self.assertIn(detail, out)
@@ -1388,13 +1433,29 @@ class CliTests(unittest.TestCase):
         )
         with mock.patch.object(evidence_lint, "tracked_files", side_effect=failure):
             assert_listing_error("fatal: listing failed")
+        # The manifest listing can fail after the sim/ listing succeeded.
+        sim_paths = evidence_lint.tracked_files(root, "sim")
+        with mock.patch.object(
+            evidence_lint, "tracked_files", side_effect=[sim_paths, failure]
+        ):
+            assert_listing_error("fatal: listing failed")
         with mock.patch.object(subprocess, "Popen", side_effect=FileNotFoundError("no git")):
             assert_listing_error("no git")
-        (root / ".git" / "index").write_bytes(b"not an index")
+
+        external = make_temp_dir(self) / "external.git"
+        (root / ".git").rename(external)
+        with mock.patch.dict(os.environ, GIT_DIR=str(external), GIT_WORK_TREE=str(root)):
+            self.assertEqual(git("rev-parse", "--is-inside-work-tree").stdout.strip(), "true")
+            with mock.patch.object(evidence_lint, "tracked_files", side_effect=failure):
+                assert_listing_error("fatal: listing failed")
+            (external / "index").write_bytes(b"not an index")
+            assert_listing_error("index", args=())
+        external.rename(root / ".git")
         assert_listing_error("index")
 
         shutil.rmtree(root / ".git")
-        code, out, reads = self.lint_counting_manifest_reads(root)
+        with outside_git():
+            code, out, reads = self.lint_counting_manifest_reads(root)
         self.assertEqual((code, reads), (0, {manifest: 1}), out)
         self.assertIn("[filesystem walk (not a git checkout)]", out)
 
@@ -1517,6 +1578,7 @@ class CliTests(unittest.TestCase):
             self.assertIn(needle, out)
         self.assertEqual(reports[1:], reports[:1] * (len(reports) - 1))
 
+    @outside_git()
     def test_a_newline_after_any_corner_token_reports_the_malformed_log(self):
         record = valid_record(**{
             "Operating point": "270 Mbps/lane",
@@ -1535,6 +1597,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn(f"{corner_id!r}:", out)
 
+    @outside_git()
     def test_require_append_only_turns_a_skip_into_a_failure(self):
         root = make_temp_dir(self)
         write_experiment(root)

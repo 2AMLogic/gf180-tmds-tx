@@ -547,7 +547,9 @@ class ManifestBackedLintTests(ManifestLintMixin, unittest.TestCase):
         problems, reads = check(paths)
         self.assertEqual(reads, {})
         self.assertEqual([p.path for p in problems], [rel, record])
-        self.assertIn("not a listed evidence file (untracked, or missing)", problems[0].message)
+        self.assertIn(
+            "not a listed evidence file -- stage a nonempty regular file", problems[0].message
+        )
         self.assertIn(
             f"holds 0 log(s), fewer than its Supersedes predecessor {OLDER_ID} (2 log(s))",
             problems[1].message,
