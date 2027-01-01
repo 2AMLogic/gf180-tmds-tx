@@ -8,6 +8,7 @@ path alone: only a direct file launch adds the checkout root.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -21,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: ``sys.path`` already carry whatever the other tests put there.
 PROBE = """\
 import importlib
+import json
 import sys
 from pathlib import Path
 
@@ -29,10 +31,10 @@ sys.path.insert(0, str(repo))
 stems = sorted(
     path.stem for path in (repo / "flow").glob("*.py") if path.name != "__init__.py"
 )
-before = sys.path.count(str(repo))
+before = list(sys.path)
 for stem in stems:
     importlib.import_module(f"flow.{stem}")
-print(sys.path.count(str(repo)) - before)
+print(json.dumps([before, sys.path]))
 print(*(stem for stem in stems if stem in sys.modules))
 """
 
@@ -63,8 +65,9 @@ class ModuleIdentityTests(unittest.TestCase):
             cwd=REPO_ROOT,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        added, bare_names = proc.stdout.split("\n", 1)
-        self.assertEqual(added, "0", "importing flow modules grew sys.path")
+        paths, bare_names = proc.stdout.split("\n", 1)
+        before, after = json.loads(paths)
+        self.assertEqual(after, before, "importing flow modules changed sys.path")
         self.assertEqual(bare_names.split(), [])
 
 
