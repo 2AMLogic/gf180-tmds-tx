@@ -101,7 +101,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -409,6 +409,21 @@ _OPTION = re.compile(
 )
 
 
+def _option_tokens(entry: str) -> Iterator[re.Match[str]]:
+    """Each option a raw ``.options`` entry sets, in card order.
+
+    A token's ``name`` and ``value`` groups are as written (``value`` is
+    ``None`` for a bare flag) and its whole match is the option's own text.
+    The scan ends at the entry's first comment marker. Every reader of a
+    manifest ``options`` entry scans it here, so quotes, comments and option
+    boundaries have one interpretation.
+    """
+    for token in _OPTION.finditer(entry):
+        if token["comment"]:
+            return
+        yield token
+
+
 def _manifest_method(options: Iterable[str]) -> tuple[str | None, str]:
     """Return the raw entry naming method (for diagnostics) and its selection.
 
@@ -418,9 +433,7 @@ def _manifest_method(options: Iterable[str]) -> tuple[str | None, str]:
     entry = None
     method = ""
     for line in options:
-        for token in _OPTION.finditer(line):
-            if token["comment"]:
-                break
+        for token in _option_tokens(line):
             if token["name"].lower() != "method":
                 continue
             entry = line

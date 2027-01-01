@@ -79,6 +79,13 @@ the body byte-identically, so the schematic-vs-extracted *delta* — the thing
 (swing_c0 = 0.5065 V at `1e-3` vs 0.5066 V at `1e-6`, flat DUT). The
 harness's `1e-6` records remain the authoritative absolute evidence.
 
+The override replaces the tolerance and nothing else. Every `reltol` the bench
+declares — its `transient.reltol`, or one inside a manifest `options` entry —
+is removed from the body, and each other setting keeps its card and its
+order: `"options": ["reltol=1e-5 method=gear"]` reaches the body as
+`.options method=gear`, so a pex leg integrates with the method the harness
+records for the bench (issue #1939).
+
 ## Per-point limits: what a graded pex leg does and does not claim
 
 Each request's measurements carry the source bench's own per-point bounds
