@@ -214,11 +214,17 @@ SUPPLY_PARAM = "vdd_val"
 RATE_PARAM = "rate_val"
 TEMP_PARAM = "temp_c"
 
+# ngspice can stop reading a name at punctuation (vdd_val-extra sets
+# vdd_val), and a .param line can assign several names. Allow '=' in a
+# value only as part of a comparison operator (==, !=, <=, >=).
+_PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PARAM_VALUE = re.compile(r"(?:[^\s=]|[ \t]|[!<>=]=)+")
+
 
 def _checked_manifest_params(
     tb: Testbench, error: type[BaseException], *, omit_temp: bool = False
 ) -> list[tuple[str, str | float]]:
-    """Keep manifest entries verbatim unless they redefine a sweep parameter.
+    """Return one assignment per manifest entry, preserving spelling and order.
 
     SPICE ignores case and surrounding whitespace. Reserve all three names
     even on rateless grids, reporting conflicts in supply, rate, temperature
@@ -227,9 +233,18 @@ def _checked_manifest_params(
     entries = []
     names = set()
     for key, value in tb.params.items():
-        name = key.strip().lower()
+        name = key.strip(" \t")
+        if not _PARAM_NAME.fullmatch(name):
+            raise error(f"{tb.name}: manifest 'params' key {key!r} must be a single SPICE identifier")
+        name = name.lower()
         if omit_temp and name == TEMP_PARAM:
             continue
+        if type(value) not in (int, float) and (
+            not isinstance(value, str) or not _PARAM_VALUE.fullmatch(value.strip(" \t"))
+        ):
+            raise error(
+                f"{tb.name}: manifest 'params' entry {key!r} must contain one assignment on one line"
+            )
         names.add(name)
         entries.append((key, value))
     for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):

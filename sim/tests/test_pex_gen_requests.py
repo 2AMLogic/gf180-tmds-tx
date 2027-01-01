@@ -1237,6 +1237,14 @@ class SweptRequestTests(unittest.TestCase):
                 name = key.strip().lower()
                 self.assertIn(f"already defines the swept parameter {name!r}", message)
 
+    def test_ambiguous_params_are_rejected_before_writing(self):
+        for params in ({"vdd_val-extra": 3.2}, {"iload": "10u VDD_VAL=3.2"}):
+            with self.subTest(params=params):
+                tb = tb_mod.load(SIM_DIR / self.EYE)
+                tb.params.update(params)
+                message = _assert_rejected_before_writing(self, tb, SystemExit)
+                self.assertIn("manifest 'params'", message)
+
     def test_a_manifest_temperature_param_is_left_out_of_the_body(self):
         """Temperature is the request's axis, so a ``temp_c`` the manifest
         declares is omitted. A parameter with the same prefix still renders."""
