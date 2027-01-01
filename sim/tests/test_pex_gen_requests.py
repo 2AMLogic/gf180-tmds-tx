@@ -960,6 +960,42 @@ class AssemblyReadTests(unittest.TestCase):
         with mock.patch.object(gen, "DUT_FILE", self.dut), contextlib.redirect_stdout(io.StringIO()):
             return gen.main(["--outdir", str(self.out), *args])
 
+    def _assert_rejected(self, source: str, problem: str):
+        for args in (("--check",), ()):
+            with self.subTest(args=args):
+                with self.assertRaises(SystemExit) as ctx:
+                    self._generate(*args)
+                self.assertIn(source, str(ctx.exception))
+                self.assertIn(problem, str(ctx.exception))
+                self.assertFalse(self.out.exists())
+
+    def test_wrapped_rails_generate_the_same_requests_and_bodies(self):
+        self.dut.write_text(f"{self.HEADER}\n.ends\n")
+        with mock.patch.object(gen, "DUT_FILE", self.dut):
+            expected = gen.generate_all(self.out)
+
+        wrapped = self.HEADER.replace(" VDD VSS", "\n+ VDD VSS")
+        self.dut.write_text(f"{wrapped}\n.ends\n")
+        self.assertEqual(self._generate("--check"), 0)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self._generate(), 0)
+        for path, text in expected.items():
+            self.assertEqual(path.read_bytes(), text.encode(), path.name)
+
+    def test_bad_assembly_pins_and_stray_continuations_are_rejected_before_writing(self):
+        extra = f".SUBCKT pins {gen.EXPECTED_PINS + ['TAIL']}"
+        swapped = [*gen.EXPECTED_PINS[:-2], "VSS", "VDD"]
+        for header, problem in (
+            (f"{self.HEADER} TAIL", extra),
+            (f"{self.HEADER}\n+ TAIL", extra),
+            (f"{self.HEADER}\n* comment\n+ TAIL", extra),
+            (self.HEADER.replace(" VDD VSS", "\n+ VSS VDD"), f".SUBCKT pins {swapped}"),
+            (f"+ TAIL\n{self.HEADER}", "continuation line with no card to continue"),
+        ):
+            with self.subTest(header=header):
+                self.dut.write_text(f"{header}\n.ends\n")
+                self._assert_rejected(self.dut.name, problem)
+
     def test_bad_assembly_is_rejected_with_its_line_before_writing(self):
         # ngspice drops a lone CR, making D3 part of the comment.
         hidden = f"* VDD-side clamp\r{self.CLAMP}"
@@ -968,14 +1004,9 @@ class AssemblyReadTests(unittest.TestCase):
             (hidden, f"line 2: {hidden!r}"),
             (library, f"line 2: {library}"),
         ):
-            self.dut.write_bytes(f"{self.HEADER}\n{card}\n.ends\n".encode())
-            for args in (("--check",), ()):
-                with self.subTest(card=card, args=args):
-                    with self.assertRaises(SystemExit) as ctx:
-                        self._generate(*args)
-                    self.assertIn(str(self.dut), str(ctx.exception))
-                    self.assertIn(problem, str(ctx.exception))
-                    self.assertFalse(self.out.exists())
+            with self.subTest(card=card):
+                self.dut.write_bytes(f"{self.HEADER}\n{card}\n.ends\n".encode())
+                self._assert_rejected(str(self.dut), problem)
 
     def test_crlf_assembly_with_subordinate_include_is_allowed(self):
         text = f'.include "sub.spice"\n{self.HEADER}\n* VDD-side clamp\n{self.CLAMP}\n.ends\n'
