@@ -226,7 +226,10 @@ minting a record:
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
   combination at every PVT and rate. Verification requires complete PVT
-  coverage for each combination. Ordinary corner runs use the defaults.
+  coverage for each combination. Each corner's `params` may contain only
+  `vdd_val`, `rate_val`, `temp_c` and the keys in the bench's current
+  `envelope_sweeps`. Removing a sweep invalidates reports that still
+  override that parameter. Ordinary corner runs use the defaults.
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off

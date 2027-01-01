@@ -286,6 +286,46 @@ class TagAndLimitTests(unittest.TestCase):
         self.assertEqual(projected.call_count, len(tb.checks))
 
 
+class ParameterSliceTests(unittest.TestCase):
+    def test_removed_singleton_sweep_cannot_pass_as_the_default_grid(self):
+        tb = _ALL_TB_BY_NAME["pad-cap-budget"]
+        swept = replace(tb, envelope_sweeps={"cmetal_outp": (1e-15,)})
+        report = _synthetic_report(swept)
+        for corner in report["corners"]:
+            corner["params"]["cmetal_outp"] = 1e-15
+        self.assertEqual(klt.grid_problems([(None, report)], swept), [])
+
+        first = report["corners"][0]["corner_id"]
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {first}: ['cmetal_outp']"],
+        )
+
+    def test_one_corner_cannot_override_ordinary_deck_defaults(self):
+        tb = _ALL_TB_BY_NAME["pad-cap-budget"]
+        report = _synthetic_report(tb)
+        corner = report["corners"][-1]
+        corner["params"].update(cmetal_outp=1e-15, cmetal_outn=2e-15)
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {corner['corner_id']}: ['cmetal_outn', 'cmetal_outp']"],
+        )
+
+    def test_malformed_corner_data_is_reported_before_grouping(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        for corners, problem in (
+            (42, "report corners must be an array"),
+            ([None], "report corner must be an object"),
+            (
+                [{"corner_id": "tt/unit-0", "params": ["duty_pct"]}],
+                "expected a params object at tt/unit-0",
+            ),
+        ):
+            with self.subTest(corners=corners):
+                report = {"status": "pass", "corners": corners}
+                self.assertEqual(klt.grid_problems([(None, report)], tb), [problem])
+
+
 class DutySweepTests(unittest.TestCase):
     def test_each_duty_has_every_supply_at_270_mbps(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
@@ -319,6 +359,15 @@ class DutySweepTests(unittest.TestCase):
         self.assertEqual(len(problems), 2, problems)
         self.assertRegex(problems[0], r"^duty_pct=45: .*3\.304")
         self.assertRegex(problems[1], r"^duty_pct=55: .*3\.296")
+
+    def test_one_duty_corner_cannot_add_an_undeclared_axis(self):
+        tb, report = self._single_point_per_duty()
+        corner = report["corners"][2]
+        corner["params"]["extra"] = 1
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {corner['corner_id']}: ['extra']"],
+        )
 
     def test_duplicate_duty_cannot_stand_in_for_a_missing_one(self):
         tb, report = self._single_point_per_duty()
