@@ -1185,15 +1185,46 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         self.assertEqual(record_id, self.id_at(0))
 
     def test_any_envelope_file_under_the_id_occupies_it(self):
+        """One lone file takes the id for both ways of choosing it: the
+        allocator skips it, and ``--record-id`` is refused before anything
+        is written (issue #1992). The writer used to find out file by file,
+        so a lone request gained a body it was not rendered with, and a lone
+        report a whole pair plus the ``klt sim`` command aimed at it."""
         for suffix in ("body.spice", "request.json", "json"):
             with self.subTest(file=suffix):
-                (self.directory / f"{self.id_at(0)}.{suffix}").write_text("taken\n")
+                # Its own tree, so one failing case leaves the next one clean.
+                tb = _bench_in(self.root / suffix, self.SLUG)
+                directory = tb.experiment_dir / "envelopes"
+                directory.mkdir(parents=True)
+                taken = directory / f"{self.id_at(0)}.{suffix}"
+                taken.write_text("taken\n")
                 with self.allocating():
                     record_id = run_envelope.allocate_record_id(
-                        run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+                        run_envelope.REPO_ROOT, directory, occupied=run_envelope._envelope_occupied
                     )
                 self.assertEqual(record_id, self.id_at(1))
-                (self.directory / f"{self.id_at(0)}.{suffix}").unlink()
+                refusal = f"{taken.relative_to(self.root)} already exists; envelopes are append-only"
+                with (
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    self.assertRaises(SystemExit) as refused,
+                ):
+                    run_envelope.cmd_write(self.SLUG, self.id_at(0), tb.rates_mbps[0])
+                self.assertEqual(refused.exception.code, refusal)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    {path.name: path.read_bytes() for path in directory.iterdir()},
+                    {taken.name: b"taken\n"},
+                )
+
+    def test_an_id_is_matched_as_written_not_as_a_pattern(self):
+        # ``[x]`` read as a pattern takes ``x.json`` for its own file and
+        # misses ``[x].json``.
+        (self.directory / "x.json").write_text("another id\n")
+        for record_id in ("[x]", "?", "*"):
+            self.assertFalse(run_envelope._envelope_occupied(self.directory, record_id), record_id)
+        (self.directory / "[x].json").write_text("taken\n")
+        self.assertTrue(run_envelope._envelope_occupied(self.directory, "[x]"))
 
     def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
         # A per-rate bench writes one record per declared rate; the second

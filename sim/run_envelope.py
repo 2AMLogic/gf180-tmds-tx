@@ -11,7 +11,8 @@
 experiment's existing testbench definition -- the same DUT, fragment,
 measures, limits and corner grid its Markdown records were taken against --
 and commits them under ``sim/<experiment>/envelopes/<ID>.`` (``ID`` is a
-fresh ``<record-id>``; nothing already written is ever overwritten). One
+fresh ``<record-id>``; nothing already written is ever overwritten, and a
+``--record-id`` with any file already under it is refused). One
 request covers the whole grid; a bench with per-rate transient windows
 (``analyses_by_rate``) gets one request per rate,
 each its own record. Every graded check is tagged with the DR-0013 row it
@@ -35,6 +36,7 @@ beside it.
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import sys
 from pathlib import Path
@@ -84,32 +86,44 @@ def _envelopes_dir(tb) -> Path:
     return tb.experiment_dir / ENVELOPES_DIRNAME
 
 
+def _envelope_files(directory: Path, record_id: str) -> list[Path]:
+    """The files already under ``record_id`` -- its body, request or
+    collected report -- in name order. The id is read as written: a ``*``,
+    ``?`` or ``[`` in it matches only itself."""
+    return sorted(directory.glob(f"{glob.escape(record_id)}.*"))
+
+
 def _envelope_occupied(directory: Path, record_id: str) -> bool:
-    """An id is taken once any envelope file under it exists -- its body,
-    request or collected report."""
-    return any(directory.glob(f"{record_id}.*"))
+    """An id is taken once any envelope file under it exists."""
+    return bool(_envelope_files(directory, record_id))
 
 
-def _write_new(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    refusal = f"{path.relative_to(REPO_ROOT)} already exists; envelopes are append-only"
-    try:
-        _create_exclusive(path, text, refusal)
-    except RecordExists:
-        raise SystemExit(refusal) from None
-    print(f"wrote {path.relative_to(REPO_ROOT)}")
+def _refusal(path: Path) -> str:
+    return f"{path.relative_to(REPO_ROOT)} already exists; envelopes are append-only"
 
 
 def _write_one(tb, record_id: str, rate: float | None, *, spec_rows: dict[str, str]) -> None:
+    """Write the body and request of one fresh record. An id with any file
+    under it is refused before either is written -- the rule the allocator
+    skips ids by -- because a lone request or report would otherwise gain
+    files it was not made with. The ``"x"`` creates still settle two writers
+    that both find the id free."""
     directory = _envelopes_dir(tb)
+    taken = _envelope_files(directory, record_id)
+    if taken:
+        raise SystemExit(_refusal(taken[0]))
     body_path = directory / f"{record_id}.body.spice"
     request_path = directory / f"{record_id}.request.json"
     body, request = klt_envelope.render_envelope(
         tb, body_path, rate=rate, spec_rows=spec_rows
     )
-    request_text = json.dumps(request, indent=2) + "\n"
-    _write_new(body_path, body)
-    _write_new(request_path, request_text)
+    body_path.parent.mkdir(parents=True, exist_ok=True)
+    for path, text in ((body_path, body), (request_path, json.dumps(request, indent=2) + "\n")):
+        try:
+            _create_exclusive(path, text, _refusal(path))
+        except RecordExists as exists:
+            raise SystemExit(str(exists)) from None
+        print(f"wrote {path.relative_to(REPO_ROOT)}")
     report = directory / f"{record_id}.json"
     command = " ".join(sim_command("klt", request_path.relative_to(REPO_ROOT)))
     print(
@@ -255,7 +269,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     write = sub.add_parser("write", help="write a fresh <ID>.body.spice + <ID>.request.json")
     write.add_argument("experiment", metavar="EXPERIMENT")
-    write.add_argument("--record-id", default=None, help="use this record id instead of minting one")
+    write.add_argument(
+        "--record-id", default=None,
+        help="use this record id instead of minting one; refused if a file is already under it",
+    )
     write.add_argument(
         "--rate", type=float, default=None,
         help="build only this rate's request (benches with per-rate transient windows)",
