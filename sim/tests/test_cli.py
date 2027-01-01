@@ -529,6 +529,28 @@ class CliInputDriftTests(unittest.TestCase):
                         self.assertTrue(run["snapshotted"])
                         self.assertTrue(run["written"])
 
+    def test_both_backends_cite_the_selected_fragment_when_basenames_match(self):
+        bench = make_temp_dir(self) / "sim" / "exp" / "testbench"
+        (bench / "trial").mkdir(parents=True)
+        _write_manifest(
+            bench,
+            {"netlist": "trial/frag.spice", "dut": "dut.spice", "measure": {"vout": "v(out)"}},
+            "* other fragment\nV1 out 0 DC 2\n",
+        )
+        (bench / "trial" / "frag.spice").write_bytes(self.FRAGMENT)
+        (bench / "dut.spice").write_text(".subckt dut\n.ends\n")
+        tb = tb_mod.load(bench)
+        source = "sim/exp/testbench/trial/frag.spice"
+        digest = hashlib.sha256(self.FRAGMENT).hexdigest()
+        for backend in ("local", "batch"):
+            with self.subTest(backend=backend):
+                run = self._cli(tb, tb.dut, "--backend", backend)
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                text = report_mod.render_record(run["record"], tb.experiment)
+                self.assertIn(f"driven by `{source}`", text)
+                self.assertIn(f"  - Testbench: `{source}`, `sim/exp/testbench/tb.json`", text)
+                self.assertIn(f"- Testbench netlist sha256: `{digest}`", text)
+
     def test_a_fragment_rewritten_with_other_line_endings_is_still_recorded(self):
         """The comparison is of decoded text, as the loader kept it. The
         record cites the digest of the bytes captured, CRLF included."""

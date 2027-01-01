@@ -1560,6 +1560,33 @@ class RecordTests(CampaignCase):
         self.assertIn("manifest_sha256", out)
         self.assert_nothing_written()
 
+    def test_retry_cites_the_nested_fragment_and_keeps_the_receipt_basename(self):
+        experiment = self.root / "sim" / EXPERIMENT
+        fragment = experiment / "testbench" / "trial" / "frag.spice"
+        fragment.parent.mkdir()
+        fragment.write_text("* selected fragment\nV1 out 0 DC 1\n")
+        self._set_manifest({**MANIFEST, "netlist": "trial/frag.spice"})
+        collected = self.finished()
+        receipt = json.loads(
+            (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
+        )["testbench"]
+        digest = hashlib.sha256(fragment.read_bytes()).hexdigest()
+        self.assertEqual(receipt["netlist"], "frag.spice")
+        self.assertEqual(receipt["netlist_sha256"], digest)
+
+        for _ in range(2):
+            code, out = self.record(collected)
+            self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        text = (experiment / "records" / f"{record_id}.md").read_text()
+        frozen = (experiment / "netlist-snapshots" / f"{record_id}.spice").read_text()
+        source = f"sim/{EXPERIMENT}/testbench/trial/frag.spice"
+        self.assertIn(f"* source     : {source}\n* sha256     : {digest}\n", frozen)
+        self.assertIn(fragment.read_text(), frozen)
+        self.assertIn(f"- **Netlist provenance**: schematic (`{source}`)", text)
+        self.assertIn(f"  - Testbench: `{source}`, `sim/{EXPERIMENT}/testbench/tb.json`", text)
+        self.assertIn(f"- Testbench netlist sha256: `{digest}`", text)
+
     def test_record_and_snapshot_cite_the_inputs_the_receipt_check_read(self):
         """Issue #654: the recorder captures the fragment and the DUT once, to
         check them against the receipt; the Markdown cites that capture's
