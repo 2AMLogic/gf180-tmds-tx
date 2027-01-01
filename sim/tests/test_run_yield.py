@@ -16,7 +16,8 @@ turns the committed evidence into a contract: every ``klt yield`` report
 ``signoff/manifest.json`` cites for item 6
 (analog) must still pass ``report_problems``, must pin the samples
 document the manifest hashes, and that document's two source campaigns
-must be the committed Monte Carlo reports.
+must be the committed Monte Carlo reports, every draw of them simulated at
+the process corner the citation names (issue #1955).
 """
 
 from __future__ import annotations
@@ -44,6 +45,11 @@ from harness import pdk as pdk_mod  # noqa: E402
 from harness.provenance import digest_and_text  # noqa: E402
 
 YIELD_DIR = SIM_DIR / "cml-driver-mismatch" / "yield"
+#: The five process corners item 6 is claimed at, one ``klt yield`` report
+#: each. Written out here, never read from ``run_yield.PROCESS_CORNERS``: it
+#: is what the request inventory, the mismatch-off request, the citations and
+#: the worker reports behind them are each held to.
+PROCESS_CORNERS = ("tt", "ff", "ss", "fs", "sf")
 # Immutable fleet record in which the ground sensor includes the bias reference.
 GROUND_SENSOR_CAMPAIGN = "20261124-052148-d358846"
 # A host with no usable gf180mcu install that exports another variant: the
@@ -124,7 +130,7 @@ class CampaignFileTests(unittest.TestCase):
             sorted(self.files),
             sorted(
                 ["mc.body.spice", "negctl.body.spice", "nominal.body.spice", "nominal.request.json"]
-                + [f"{kind}_{c}.request.json" for kind in ("mc", "negctl") for c in ("tt", "ff", "ss", "fs", "sf")]
+                + [f"{kind}_{c}.request.json" for kind in ("mc", "negctl") for c in PROCESS_CORNERS]
             ),
         )
 
@@ -159,7 +165,7 @@ class CampaignFileTests(unittest.TestCase):
 
         nominal = json.loads(self.files["nominal.request.json"])
         self.assertNotIn("monte_carlo", nominal)
-        self.assertEqual(len(nominal["corners"]["process"]), 5)
+        self.assertCountEqual([p["name"] for p in nominal["corners"]["process"]], PROCESS_CORNERS)
         self.assertEqual(nominal["netlist"], "nominal.body.spice")
 
     def test_bodies_differ_only_where_the_campaign_says_so(self):
@@ -472,7 +478,9 @@ class CitedYieldReportTests(unittest.TestCase):
     document it pins and that document's two source reports must be that
     corner's files in the citation's own campaign directory, and each is
     hashed and parsed from one read (issue #1888): the bytes a recorded hash
-    pins are the bytes the simulation assertions run on.
+    pins are the bytes the simulation assertions run on. A filename is only
+    a claim about the corner, so every point of a source report must also
+    say the worker simulated it (issue #1955).
     """
 
     #: ``run_yield.cmd_derive``: derivation role -> source report prefix.
@@ -493,9 +501,12 @@ class CitedYieldReportTests(unittest.TestCase):
             self.assertEqual(path.parts[0], "sim", citation["file"])
             yield citation, REPO / path
 
-    def _assert_ran_the_committed_body(self, report: dict, directory: Path, body: str) -> None:
+    def _assert_ran_the_committed_body(
+        self, report: dict, directory: Path, body: str, processes: tuple[str, ...]
+    ) -> None:
         """``report`` is a fleet worker's ``klt sim`` run of ``directory``'s
-        committed ``<body>.body.spice``, with a tail current that is the
+        committed ``<body>.body.spice`` at ``processes`` -- one entry per
+        simulated point, in any order -- with a tail current that is the
         load current its own common mode implies."""
         body_path = directory / f"{body}.body.spice"
         self.assertEqual(report["netlist"], {"path": str(body_path.relative_to(REPO)), "scope": "repo"})
@@ -504,6 +515,7 @@ class CitedYieldReportTests(unittest.TestCase):
             "sha256:" + hashlib.sha256(body_path.read_bytes()).hexdigest(),
         )
         self.assertEqual(report["environment"]["engine_host"], "worker")
+        self.assertCountEqual([point["process"] for point in report["corners"]], processes)
         for point in report["corners"]:
             measured = {m["name"]: m["value"] for m in point["measurements"]}
             # Sum of the two 50-ohm termination currents at AVCC=3.3 V.
@@ -515,28 +527,24 @@ class CitedYieldReportTests(unittest.TestCase):
         for measurement in report["measurements"]:
             self.assertIn(measurement["name"], [m["name"] for m in run_yield.MEASUREMENTS])
 
-    def test_one_report_per_process_corner(self):
-        self.assertEqual(
-            sorted(Path(c["file"]).name for c, _ in self._cited()),
-            sorted(f"yield_{c}.json" for c in ("tt", "ff", "ss", "fs", "sf")),
-        )
-        self.assertEqual([r["id"] for r in self.rows], ["1", "2", "9"])
-        for citation, path in self._cited():
-            expected = ["1", "2"] if path.parent.name == GROUND_SENSOR_CAMPAIGN else ["1", "2", "9"]
-            self.assertEqual(citation["rows"], expected)
-
     def test_each_citation_grades_and_traces_to_its_own_corner_runs(self):
+        self.assertEqual([r["id"] for r in self.rows], ["1", "2", "9"])
+        corners = []
         for citation, path in self._cited():
+            directory, corner = path.parent, path.stem.removeprefix("yield_")
+            corners.append(corner)
             with self.subTest(report=citation["file"]):
-                directory, corner = path.parent, path.stem.removeprefix("yield_")
                 self.assertEqual(path.name, f"yield_{corner}.json")
                 report = json.loads(path.read_text())
                 samples = directory / f"samples_{corner}.json"
                 samples_digest, samples_text = digest_and_text(samples)
                 derived = json.loads(samples_text)
+                # Both sampled legs draw the count the nominal request asks for.
+                n = json.loads((directory / f"mc_{corner}.request.json").read_text())["monte_carlo"]["n"]
+                with self.subTest(check="rows"):
+                    expected = ["1", "2"] if directory.name == GROUND_SENSOR_CAMPAIGN else ["1", "2", "9"]
+                    self.assertEqual(citation["rows"], expected)
                 with self.subTest(check="grading"):
-                    request = directory / f"mc_{corner}.request.json"
-                    n = json.loads(request.read_text())["monte_carlo"]["n"]
                     self.assertEqual(run_yield.report_problems(report, n), [])
                     self.assertEqual(report["status"], "reported")
                 with self.subTest(check="samples pin"):
@@ -551,14 +559,17 @@ class CitedYieldReportTests(unittest.TestCase):
                         recorded = derived["derivation"][role]
                         self.assertEqual(recorded["path"], str(source.relative_to(REPO)))
                         self.assertEqual(recorded["content_hash"], "sha256:" + source_digest)
-                        self._assert_ran_the_committed_body(json.loads(source_text), directory, prefix)
+                        self._assert_ran_the_committed_body(
+                            json.loads(source_text), directory, prefix, (corner,) * n
+                        )
+        self.assertCountEqual(corners, PROCESS_CORNERS)
 
     def test_mismatch_off_references_ran_the_committed_body(self):
         """Each cited campaign shares one five-corner mismatch-off reference."""
         for directory in sorted({path.parent for _, path in self._cited()}):
             with self.subTest(campaign=directory.name):
                 report = json.loads((directory / "nominal.json").read_text())
-                self._assert_ran_the_committed_body(report, directory, "nominal")
+                self._assert_ran_the_committed_body(report, directory, "nominal", PROCESS_CORNERS)
 
     def test_campaign_inputs_regenerate_byte_for_byte(self):
         """Regenerated with the ``Pdk`` ``write`` itself builds against
