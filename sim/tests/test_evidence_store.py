@@ -292,6 +292,15 @@ class ManifestBackedLintTests(StoreCase):
     def record_citing(self, rel: str, **overrides) -> str:
         return valid_record(Links=f"Stored evidence manifest: `{rel}`", **overrides)
 
+    def repeat_manifest_name(self, rel: str) -> str:
+        """Give two different stored objects the same log path."""
+        path = self.root / rel
+        doc = json.loads(path.read_text())
+        first, second = doc["entries"]
+        second["name"] = first["name"]
+        path.write_text(json.dumps(doc))
+        return first["name"]
+
     def successor_chain(self, head_logs: tuple, predecessor_logs: tuple = ()) -> list[str]:
         """Return paths for a manifest-cited ``RECORD_ID`` and its head ``OLDER_ID``.
 
@@ -352,6 +361,39 @@ class ManifestBackedLintTests(StoreCase):
     def test_a_successor_with_as_many_logs_as_a_manifest_backed_predecessor_passes(self):
         paths = self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
         self.assertEqual(self.lint_experiment(paths), [])
+
+    def test_duplicate_manifest_path_cannot_hide_a_head_log_deficit(self):
+        rel = self.store()["manifest"]
+        repeated = self.repeat_manifest_name(rel)
+        paths = write_experiment(
+            self.root,
+            slug="bench",
+            record_id=OLDER_ID,
+            logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"),
+        )
+        paths += write_experiment(
+            self.root,
+            slug="bench",
+            text=self.record_citing(rel, Supersedes=OLDER_ID),
+            logs=(),
+        )
+        problems = self.lint_experiment(paths)
+        self.assertEqual(
+            [p.path for p in problems], [rel, f"sim/bench/records/{RECORD_ID}.md"]
+        )
+        self.assertIn(f"duplicate entry name {repeated!r}", problems[0].message)
+        self.assertIn(
+            f"holds 1 log(s), fewer than its Supersedes predecessor {OLDER_ID} (2 log(s))",
+            problems[1].message,
+        )
+
+    def test_duplicate_manifest_path_cannot_inflate_the_predecessor_count(self):
+        paths = self.successor_chain(head_logs=("ss_-40c_2.97v.log",))
+        rel = evidence_lint.manifest_rel_path("bench", RECORD_ID)
+        repeated = self.repeat_manifest_name(rel)
+        problems = self.lint_experiment(paths)
+        self.assertEqual([p.path for p in problems], [rel])
+        self.assertIn(f"duplicate entry name {repeated!r}", problems[0].message)
 
     def test_committed_predecessor_logs_outrank_its_manifest_in_the_head_count(self):
         """A predecessor with committed logs *and* a manifest is reported
