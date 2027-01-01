@@ -326,18 +326,14 @@ def gen_spice() -> str:
         bin_hi = (i + 1) / N_PHASES
         for bit, indices in indices_by_bit.items():
             name = f"comb{bit}_{i}"
-            pts: list[str] = ["0 0"]
+            lines.append(f"v{name} {name} 0 PWL(0 0")
             for index in indices:
                 opening = f"({index}+{bin_lo!r})*tbit_s"
                 closing = f"({index}+{bin_hi!r})*tbit_s"
-                pts.append(f"'{{{opening}}}' 0")
-                pts.append(f"'{{{opening}+{edge}}}' 1")
-                pts.append(f"'{{{closing}-{edge}}}' 1")
-                pts.append(f"'{{{closing}}}' 0")
-            src_line = f"v{name} {name} 0 PWL(" + pts[0]
-            lines.append(src_line)
-            for pt in pts[1:]:
-                lines.append("+ " + pt)
+                lines.append(f"+ '{{{opening}}}' 0")
+                lines.append(f"+ '{{{opening}+{edge}}}' 1")
+                lines.append(f"+ '{{{closing}-{edge}}}' 1")
+                lines.append(f"+ '{{{closing}}}' 0")
             lines.append("+ )")
     lines.append("")
 
