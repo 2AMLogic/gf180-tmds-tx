@@ -7,10 +7,10 @@ that experiment's ``testbench/`` subdirectory:
     sim/<experiment-slug>/testbench/tb.json            the manifest (this module)
     sim/<experiment-slug>/testbench/<something>.spice  a *netlist fragment*
 
-The fragment must NOT contain ``.include`` of models, ``.lib``, ``.temp``,
-``.control`` or ``.end``: the harness owns all of those so that one netlist
-can be swept across the whole PVT grid without editing. The harness hands
-the fragment these parameters:
+The harness owns ``.include`` (including short forms), ``.lib``, ``.temp``,
+``.control``, ``.endc`` and ``.end``. Keeping them out of the fragment lets
+the harness sweep one netlist across the whole PVT grid without editing.
+The harness supplies these parameters to the fragment.
 
     vdd_val   the supply for this PVT point (nominal, +tol or -tol)
     vdd_nom   the nominal supply, for ratio-style measurements
@@ -627,13 +627,23 @@ def load(
     return tb
 
 
+def directive_token(line: str) -> str | None:
+    """Return the leading SPICE directive, if any, in lowercase.
+
+    ngspice reads any token starting with ``.inc`` as an include. Other
+    directives match whole tokens so ``.ends`` stays distinct from ``.end``.
+    """
+    line = line.lstrip()
+    if not line.startswith("."):
+        return None
+    token = line.split(maxsplit=1)[0].lower()
+    return ".include" if token.startswith(".inc") else token
+
+
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     problems: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = raw.lstrip()
-        if not line.startswith("."):
-            continue
-        if line.split(maxsplit=1)[0].lower() in forbidden:
+        if directive_token(raw) in forbidden:
             problems.append(f"  line {lineno}: {raw.strip()}")
     return problems
 

@@ -187,6 +187,16 @@ class TestbenchNetlistTextTests(unittest.TestCase):
         self.assertIn("line 2: .temp 27", message)
         self.assertIn("line 3: .END", message)
 
+    def test_ngspice_includes_are_forbidden_in_stimuli_but_allowed_in_duts(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for token in (".include", ".inc", ".InC", ".incl", ".inclu", ".includ", ".inc_extra"):
+            with self.subTest(token=token):
+                card = f'{token}\t"pad-load.spice"'
+                with self.assertRaises(ValueError) as ctx:
+                    load_testbench(self, manifest, f"* {card}\nR1 x 0 1 ; {card}\n  {card}\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 3: {card}"])
+                dut_testbench(self, dut_body=f"  {card}\n.subckt cell x\n.ends cell\n")
+
     def test_only_the_leading_token_is_matched_exactly_and_case_blind(self):
         problems = tb_mod._offending_directives(
             "  \t.TeMp 27  \n.ends cell\n* .end\nR1 a b 1 ; .end\n.param x=.END\n\t.End\n",

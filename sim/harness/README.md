@@ -410,10 +410,9 @@ stays cited while a post-layout run opts in.
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
 
-`dut` (optional) names a **device under test**: a second fragment holding
-nothing but subcircuit definitions, `.include`d ahead of the testbench —
-useful once a schematic-level or post-layout-extracted netlist exists to
-swap in via `--dut`. No testbench in this repo uses it yet.
+The optional `dut` names a **device under test**. The harness includes its
+subcircuit definitions ahead of the testbench. A DUT may include subordinate
+netlists. Use `--dut` to swap in a schematic or extracted netlist.
 
 Every generated deck and batch body carries a `* provenance:` comment naming
 the DUT's class and sha256 above the include. A local or batch grid reads and
@@ -436,11 +435,13 @@ axis internally, say. `--subset-reason` still overrides it, and either way the
 text is copied verbatim onto the record, which is where `sim/README.md` wants
 the justification to live.
 
-The netlist is a **fragment**, not a complete deck. It must not contain
-`.include`, `.lib`, `.temp`, `.control`, `.endc` or `.end` — the harness owns
-all of those, which is what lets one netlist sweep the whole grid unedited.
-The loader rejects fragments that break this rule instead of silently pinning
-every corner to 27 °C. The harness hands the fragment:
+The harness supplies `.include`, `.lib`, `.temp`, `.control`, `.endc` and
+`.end` so one netlist can sweep the whole grid unedited. The loader rejects
+these directives in the **testbench fragment**. Like ngspice, it treats any
+directive starting with `.inc` (case-insensitive) as an include. Place the
+stimulus cards directly in the fragment so the snapshot captures them.
+
+The harness supplies these parameters to the fragment.
 
 | Parameter | Value |
 |---|---|

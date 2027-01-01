@@ -1021,7 +1021,7 @@ class FixedPathResolutionTests(unittest.TestCase):
         def without_include(*args):
             body = real_compose(*args)
             kept = [
-                line for line in body.splitlines() if not gen._INCLUDE_RE.match(line)
+                line for line in body.splitlines() if not line.startswith(".include ")
             ]
             return "\n".join(kept) + "\n"
 
@@ -1032,6 +1032,12 @@ class FixedPathResolutionTests(unittest.TestCase):
         def extra_include(*args):
             return real_compose(*args) + '.include "elsewhere.spice"\n'
 
+        def extra_abbreviated_include(*args):
+            return real_compose(*args) + '  .InCl "pad-load.spice"\n'
+
+        def unsupported_swap_point(*args):
+            return real_compose(*args).replace("\n.include ", "\n.incl ", 1)
+
         faults = (
             ("missing", without_include, "0 .include/.inc lines"),
             (
@@ -1041,13 +1047,25 @@ class FixedPathResolutionTests(unittest.TestCase):
                 " gf180_tmds_pad_ring_assembly.spice",
             ),
             ("extra", extra_include, "2 .include/.inc lines"),
+            ("abbreviated extra", extra_abbreviated_include, "2 .include/.inc lines"),
+            ("unsupported swap point", unsupported_swap_point, "expected .include or .inc"),
         )
         for fault, compose, message in faults:
             with self.subTest(fault=fault), mock.patch.object(
                 gen, "_compose_body", side_effect=compose
-            ), self.assertRaises(SystemExit) as ctx:
+            ), self.assertRaisesRegex(SystemExit, re.escape(message)):
                 gen.generate_all()
-            self.assertIn(message, str(ctx.exception))
+
+    def test_short_dut_include_and_commented_example_are_allowed(self):
+        real_compose = gen._compose_body
+
+        def short_include(*args):
+            return real_compose(*args).replace(
+                "\n.include ", '\n* .incl "example.spice"\n  .InC\t', 1
+            )
+
+        with mock.patch.object(gen, "_compose_body", side_effect=short_include):
+            gen.generate_all()
 
 
 class VddRailSourceTests(unittest.TestCase):
@@ -1561,7 +1579,7 @@ class OutputLocationTests(unittest.TestCase):
             (include,) = [
                 line
                 for line in body.read_text().splitlines()
-                if gen._INCLUDE_RE.match(line)
+                if line.startswith(".include ")
             ]
             target = include.split(None, 1)[1].strip('"')
             self.assertEqual(
