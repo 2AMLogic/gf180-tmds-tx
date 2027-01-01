@@ -864,6 +864,25 @@ class RecordCheckTests(unittest.TestCase):
             rng.shuffle(paths)
             self.assertEqual(report(paths), expected)
 
+    def test_a_trailing_newline_does_not_alias_an_evidence_path(self):
+        """``<name>\n`` is a different file from ``<name>``: it must not
+        replace the record or snapshot, whichever order the two arrive in."""
+        paths = write_experiment(self.root)
+        base = "sim/output-voltage-tc"
+        record = f"{base}/records/{RECORD_ID}.md"
+        snapshot = f"{base}/netlist-snapshots/{RECORD_ID}.spice"
+        (self.root / record).write_bytes(b"\xff\xfe not utf-8")
+        paths += [record + "\n", snapshot + "\n"]
+
+        for inventory in (paths, paths[::-1]):
+            experiments = evidence_lint.collect_experiments(inventory)
+            experiment = experiments["output-voltage-tc"]
+            self.assertEqual(experiment.records, {RECORD_ID: record})
+            self.assertEqual(experiment.snapshots, {RECORD_ID: snapshot})
+            problems = evidence_lint.check_experiments(self.root, experiments)
+            self.assertEqual([p.path for p in problems], [record], problems)
+            self.assertIn("unreadable", problems[0].message)
+
     def test_an_unreadable_record_keeps_its_diagnostic_and_names_nothing(self):
         """A record that cannot be read is reported once, where the per-record
         checks emit it, and nothing else is learned from it: the record it

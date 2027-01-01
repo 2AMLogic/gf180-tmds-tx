@@ -193,8 +193,12 @@ EVIDENCE_DIR_PREFIX = r"sim/(?P<slug>[^/]+)/(?P<kind>%s)/" % "|".join(
     re.escape(d) for d in (RECORDS_DIR, SNAPSHOT_DIR, CORNERS_DIR)
 )
 
-#: ``sim/<slug>/<evidence-dir>/<rest>``.
-EVIDENCE_PATH_RE = re.compile(rf"^{EVIDENCE_DIR_PREFIX}(?P<rest>.+)$")
+#: ``sim/<slug>/<evidence-dir>/<rest>``. ``rest`` runs to the true end of the
+#: path, newlines included: ``$`` would stop short of a trailing one and file
+#: two different paths under one record-id.
+EVIDENCE_PATH_RE = re.compile(
+    rf"^{EVIDENCE_DIR_PREFIX}(?P<rest>.+)\Z", re.DOTALL
+)
 
 
 @dataclass(frozen=True)
