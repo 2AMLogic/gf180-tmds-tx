@@ -108,7 +108,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -225,6 +225,46 @@ def run_wrdata_deck(
     return proc.returncode, log
 
 
+def read_wrdata_rows(
+    wrdata: Path, columns: int, *, exact: bool
+) -> Iterator[tuple[float, ...]]:
+    """Yield the first ``columns`` fields of each ``wrdata`` row as finite floats.
+
+    ``float`` reads "nan", "inf" and an overflowing "1e999" without complaint,
+    and a NaN compares false with everything: an analysis handed one does not
+    fail, it miscounts (issue #2091). A field that is not a finite number is
+    therefore refused here, as a ``RuntimeError`` naming the file and line.
+
+    With ``exact``, every row that is not blank must hold exactly ``columns``
+    fields. Without it, a row with fewer is skipped, and the fields after the
+    first ``columns`` are neither converted nor checked: they are vectors the
+    caller does not read. Skipped rows still count as lines.
+    """
+    with wrdata.open() as handle:
+        for number, line in enumerate(handle, start=1):
+            if exact:
+                fields = line.split()
+                if not fields:
+                    continue
+                if len(fields) != columns:
+                    raise RuntimeError(
+                        f"{wrdata}:{number}: expected {columns} columns, found {len(fields)}"
+                    )
+            else:
+                fields = line.split(maxsplit=columns)[:columns]
+                if len(fields) < columns:
+                    continue
+            try:
+                values = tuple(float(field) for field in fields)
+            except ValueError:
+                raise RuntimeError(
+                    f"{wrdata}:{number}: a value is not a number: {line.strip()}"
+                ) from None
+            if not all(math.isfinite(value) for value in values):
+                raise RuntimeError(f"{wrdata}:{number}: a value is not finite: {line.strip()}")
+            yield values
+
+
 # ---- shared netlist-assembly groups ---------------------------------------
 #
 # ``compose_deck`` (local backend, full deck) and ``batch.compose_swept_body``
@@ -250,6 +290,16 @@ RATE_PARAM = "rate_val"
 TEMP_PARAM = "temp_c"
 SWEPT_PARAMS = (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM)
 
+#: The nominal-supply reference every deck declares from the manifest's
+#: ``nominal_supply_v``. No request sweeps it, so it is not one of
+#: ``SWEPT_PARAMS`` (which also name a report's corner coordinates), but a
+#: manifest's ``params`` may not assign it either: ngspice keeps the last
+#: assignment, so ``vdd_val/vdd_nom`` would read 1.0 at a rail 10 % low
+#: (issue #2106). ``_RESERVED_PARAMS`` is every name the emitter declares
+#: itself, in the order a conflict with a manifest is reported.
+NOMINAL_PARAM = "vdd_nom"
+_RESERVED_PARAMS = (*SWEPT_PARAMS, NOMINAL_PARAM)
+
 # ngspice can stop reading a name at punctuation (vdd_val-extra sets
 # vdd_val), and a .param line can assign several names. Allow '=' in a
 # value only as part of a comparison operator (==, !=, <=, >=).
@@ -266,9 +316,11 @@ def _checked_manifest_params(
     differ only that way are one parameter assigned twice and the deck would
     keep whichever came last: refuse the pair, naming both spellings. The
     three swept names are reserved even on rateless grids and are reported
-    as swept, not as repeats, in supply, rate, temperature order. PEX omits
-    the temperature parameter entirely, so a repeated ``temp_c`` is skipped
-    before any comparison.
+    as swept, not as repeats, in supply, rate, temperature order. The
+    nominal reference is reserved the same way and reported after them:
+    its one value is ``nominal_supply_v``. PEX omits the temperature
+    parameter entirely, so a repeated ``temp_c`` is skipped before any
+    comparison.
     """
     entries: dict[str, tuple[str, str | float]] = {}
     for key, value in tb.params.items():
@@ -284,14 +336,19 @@ def _checked_manifest_params(
             raise error(
                 f"{tb.name}: manifest 'params' entry {key!r} must contain one assignment on one line"
             )
-        if name in entries and name not in SWEPT_PARAMS:
+        if name in entries and name not in _RESERVED_PARAMS:
             raise error(
                 f"{tb.name}: manifest 'params' assigns {name!r} twice: "
                 f"{entries[name][0]!r} and {key!r} (SPICE ignores case and surrounding whitespace)"
             )
         entries[name] = (key, value)
-    for name in SWEPT_PARAMS:
+    for name in _RESERVED_PARAMS:
         if name in entries:
+            if name == NOMINAL_PARAM:
+                raise error(
+                    f"{tb.name}: manifest 'params' already defines the nominal supply parameter "
+                    f"{name!r} (set 'nominal_supply_v', or use another name for a separate reference)"
+                )
             raise error(
                 f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
             )
@@ -311,14 +368,15 @@ def _param_lines(
     rate_mbps: float | None,
     error: type[BaseException] = ValueError,
 ) -> list[str]:
-    """The ``.param`` block: the supply and temperature values, the optional
-    rate parameter, then the testbench's own declared params.
+    """The ``.param`` block: the nominal reference, the supply and temperature
+    values, the optional rate parameter, then the testbench's own declared
+    params.
 
     ``temp_c=None`` declares no temperature parameter at all, including one
     the testbench's own params would declare.
     """
     lines = [
-        f".param vdd_nom={tb.nominal_supply_v!r}",
+        f".param {NOMINAL_PARAM}={tb.nominal_supply_v!r}",
         f".param {SUPPLY_PARAM}={vdd!r}",
     ]
     if temp_c is not None:

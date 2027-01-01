@@ -38,8 +38,10 @@ python3 sim/serializer-output-phase/diagnose.py
 
 One `ngspice -b` per case, sequentially, under the git-ignored
 `sim/.work/serializer-output-phase/<style>-<levels>/` (deck, log and the
-`wrdata` the analysis reads). `--styles` and `--levels` select a subset. It
-needs the PDK (`sim/harness/pdk.py`'s resolution) and ngspice; the deck
+`wrdata` the analysis reads). A trace that stops early is refused, and so is
+a time or pad voltage that is not a finite number, named by file and line:
+either is exit 1 with no table printed. `--styles` and `--levels` select a
+subset. It needs the PDK (`sim/harness/pdk.py`'s resolution) and ngspice; the deck
 seeds the scratch directory's `.spiceinit` with the same two settings the
 harness uses (`sim/harness/README.md`, issue #415).
 

@@ -22,6 +22,16 @@ reported measurements of the same run::
 ``levels`` and each edge's ``window`` name **gate** vectors: 0 outside a time
 window and 1 inside it, driven in the netlist fragment (a control block
 cannot read the rate-dependent ``.param`` a window bound is written in).
+
+A gate, a signal and the reference are each a one-line vector expression,
+and each enters every formula below as **one operand** (issue #2112). A
+whole ``v(...)`` probe is used exactly as written; anything else --
+``v(clkp)-v(clkn)``, ``0.37*v(y)+0.2`` -- is parenthesised first, because
+the formulas multiply and compare their inputs and ``v(clkp)-v(clkn)*mask``
+masks only ``v(clkn)``. An expression whose parentheses do not balance is a
+load error: wrapped, it could close that group early and be two operands
+again.
+
 For every signal tag ``X`` the block expands, in this order, to:
 
 ``lv_<level>_X``
@@ -66,6 +76,8 @@ ngspice's control language reads a bare ``<`` or ``>`` as redirection.
 
 from __future__ import annotations
 
+import re
+
 #: The two points of the swing a transition time is measured between.
 LOW_FRACTION = 0.1
 HIGH_FRACTION = 0.9
@@ -85,14 +97,47 @@ def _name_ok(name: object) -> bool:
     return isinstance(name, str) and bool(name) and name.replace("_", "").isalnum()
 
 
-def _expr_ok(expr: object) -> bool:
-    return (
+#: A whole probe of one vector -- ``v(node)``, ``v(a,b)`` -- and nothing else.
+_PROBE = re.compile(r"[vV]\([^()]+\)")
+
+
+def _balanced(expr: str) -> bool:
+    depth = 0
+    for char in expr:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def _operand(expr: object, field: str, where: str) -> str:
+    """``expr``, validated, as a single operand: text that can be multiplied,
+    compared or subtracted in a formula and still be taken whole.
+
+    A whole ``v(...)`` probe already is one and is returned exactly as
+    written, so a block of probes expands to the same bytes it always has
+    (an archived ``klt sim`` request is regenerated from them). Any other
+    expression is parenthesised, once, here: the formulas below are written
+    over what this returns and never group an input themselves. ``field`` is
+    the manifest key the expression was read from, for the error message.
+    """
+    if not (
         isinstance(expr, str)
         and bool(expr.strip())
         and "\n" not in expr
         and "<" not in expr
         and ">" not in expr
-    )
+    ):
+        raise ValueError(
+            f"{where}: 'transitions.{field}' must be a one-line vector "
+            "expression with no '<' or '>'"
+        )
+    if not _balanced(expr):
+        raise ValueError(
+            f"{where}: 'transitions.{field}' has unbalanced parentheses, so it "
+            "cannot be grouped as one operand"
+        )
+    return expr if _PROBE.fullmatch(expr) else f"({expr})"
 
 
 def _mask(gate: str) -> str:
@@ -174,47 +219,40 @@ def expand(block: object, where: str) -> dict[str, str]:
     if unknown:
         raise ValueError(f"{where}: 'transitions' has unknown key(s) {unknown}")
 
-    levels = block.get("levels")
-    edges = block.get("edges")
-    signals = block.get("signals")
-    reference = block.get("reference")
-    for key, value in (("levels", levels), ("edges", edges), ("signals", signals)):
-        if not isinstance(value, dict) or not value:
+    for key in ("levels", "edges", "signals"):
+        if not isinstance(block.get(key), dict) or not block[key]:
             raise ValueError(f"{where}: 'transitions.{key}' must be a non-empty object")
-    for key, group in (("levels", levels), ("signals", signals)):
-        for name, expr in group.items():
+    # Every expression the formulas read is validated and made one operand
+    # here (``_operand``), in the order the block declares it. The results
+    # are kept beside the block, which is left as it was given.
+    levels: dict[str, str] = {}
+    signals: dict[str, str] = {}
+    for key, operands in (("levels", levels), ("signals", signals)):
+        for name, expr in block[key].items():
             if not _name_ok(name):
                 raise ValueError(
                     f"{where}: 'transitions.{key}' name {name!r} must be "
                     "alphanumeric/underscore (it becomes part of a measurement name)"
                 )
-            if not _expr_ok(expr):
-                raise ValueError(
-                    f"{where}: 'transitions.{key}.{name}' must be a one-line vector "
-                    "expression with no '<' or '>'"
-                )
-    if reference is not None and not _expr_ok(reference):
-        raise ValueError(
-            f"{where}: 'transitions.reference' must be a one-line vector "
-            "expression with no '<' or '>'"
-        )
+            operands[name] = _operand(expr, f"{key}.{name}", where)
+    reference = block.get("reference")
+    if reference is not None:
+        reference = _operand(reference, "reference", where)
+    edges = block["edges"]
     stray = sorted(set(edges) - set(EDGES))
     if stray:
         raise ValueError(
             f"{where}: 'transitions.edges' has unknown edge(s) {stray}; "
             f"an edge is one of {list(EDGES)}"
         )
+    windows: dict[str, str] = {}
     for edge, spec in edges.items():
         if not isinstance(spec, dict) or set(spec) != _EDGE_KEYS:
             raise ValueError(
                 f"{where}: 'transitions.edges.{edge}' needs exactly the keys "
                 f"{sorted(_EDGE_KEYS)}"
             )
-        if not _expr_ok(spec["window"]):
-            raise ValueError(
-                f"{where}: 'transitions.edges.{edge}.window' must be a one-line "
-                "vector expression with no '<' or '>'"
-            )
+        windows[edge] = _operand(spec["window"], f"edges.{edge}.window", where)
         for end in ("from", "to"):
             if spec[end] not in levels:
                 raise ValueError(
@@ -238,7 +276,7 @@ def expand(block: object, where: str) -> dict[str, str]:
     if reference is not None:
         reference_gaps: list[str] = []
         for edge in declared:
-            time, gap = _crossing(reference, edges[edge]["window"], "0", edge)
+            time, gap = _crossing(reference, windows[edge], "0", edge)
             emit(f"tref_{edge}", time)
             reference_gaps.append(gap)
         emit("xbrk_ref", _fold_max(reference_gaps))
@@ -258,7 +296,7 @@ def expand(block: object, where: str) -> dict[str, str]:
             for label, fraction in (("10", LOW_FRACTION), ("90", HIGH_FRACTION)):
                 threshold = f"v{label}_{edge}_{tag}"
                 emit(threshold, f"{start}+{fraction}*({end}-{start})")
-                time, gap = _crossing(signal, spec["window"], f"m_{threshold}", edge)
+                time, gap = _crossing(signal, windows[edge], f"m_{threshold}", edge)
                 emit(f"t{label}_{edge}_{tag}", time)
                 gaps.append(gap)
             emit(f"t{edge}_{tag}", f"m_t90_{edge}_{tag}-m_t10_{edge}_{tag}")
