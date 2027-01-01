@@ -62,7 +62,7 @@ from .batch import (
     grid_coverage,
     swept_point,
 )
-from .corners import PvtPoint, ResolvedGrid, resolve_grid
+from .corners import ResolvedGrid, resolve_grid
 from .pdk import (
     DEFAULT_VARIANT,
     GF180_NGSPICE_DESIGN_INCLUDE,
@@ -325,7 +325,7 @@ def report_points(corners: list[dict], tb: Testbench) -> list[PointResult]:
     """A report's corner rows as harness results, in row order.
 
     Each corner's process, temperature and ``params`` echo map back onto the
-    bench's :class:`PvtPoint` through the batch module's
+    bench's :class:`~.corners.PvtPoint` through the batch module's
     :func:`~.batch.swept_point`, so a coordinate the swept runner would refuse
     is an :class:`EnvelopeError` here too; a corner's status is ``ok`` only when ``klt
     sim`` passed it and it reports every measurement of the bench. Which
