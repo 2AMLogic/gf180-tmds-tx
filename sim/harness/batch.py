@@ -1143,7 +1143,7 @@ def _write_swept_logs(
     head = _attempt_transcript(attempts)
     foot = f"--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
     log_dir.mkdir(parents=True, exist_ok=True)
-    for result, entry in zip(results, report.get("corners") or [], strict=True):
+    for result, entry in zip(results, report.get("corners") or []):
         (log_dir / result.log).write_text(f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n{foot}")
 
 

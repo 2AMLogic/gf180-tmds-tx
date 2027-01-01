@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import os
 import subprocess
 import sys
 import unittest
@@ -682,15 +683,16 @@ class CliManifestResolutionTests(unittest.TestCase):
         )
 
     def test_cli_falls_back_to_the_sim_directory_for_a_bare_slug(self):
-        with contextlib.chdir(make_temp_dir(self)):
-            self.assertEqual(
-                cli_mod._resolve_tb_path("esd-clamp-cv"), cli_mod.SIM_DIR / "esd-clamp-cv"
-            )
+        elsewhere = make_temp_dir(self)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(elsewhere)
+        self.assertEqual(cli_mod._resolve_tb_path("esd-clamp-cv"), cli_mod.SIM_DIR / "esd-clamp-cv")
 
     def test_cli_prefers_the_working_directory_over_the_sim_directory(self):
         cwd_exp, _, _ = _experiment(self, name="esd-clamp-cv")
-        with contextlib.chdir(cwd_exp.parent):
-            self.assertEqual(cli_mod._resolve_tb_path("esd-clamp-cv"), Path("esd-clamp-cv"))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(cwd_exp.parent)
+        self.assertEqual(cli_mod._resolve_tb_path("esd-clamp-cv"), Path("esd-clamp-cv"))
 
     def test_cli_lists_available_benches_when_no_candidate_matches(self):
         with self.assertRaises(FileNotFoundError) as caught:

@@ -1131,7 +1131,10 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
         # every paired (supply, rate) row, in the order ``klt sim`` expands
         # them.
         axes = request["corners"]
-        pairs = zip(axes["params"]["vdd_val"], axes["params"]["rate_val"], strict=True)
+        supplies, rates = axes["params"]["vdd_val"], axes["params"]["rate_val"]
+        if len(supplies) != len(rates):
+            raise AssertionError("the request pairs its supplies and rates row by row")
+        pairs = zip(supplies, rates)
         cls.keys = [
             (process["name"], temp_c, vdd, rate)
             for process, temp_c, (vdd, rate) in itertools.product(axes["process"], axes["temperature_c"], pairs)
@@ -1219,11 +1222,12 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
                 log_dir = make_temp_dir(self) / name
                 with mock.patch.object(batch_mod, "swept_point", side_effect=AssertionError("decoded twice")):
                     batch_mod._write_swept_logs(results, attempts, report, log_dir)
+                self.assertEqual(len(results), len(corners))
                 # A later entry under the same identity overwrites the earlier one.
                 expected = {
                     result.log: f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n"
                     f"--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
-                    for result, entry in zip(results, corners, strict=True)
+                    for result, entry in zip(results, corners)
                 }
                 self.assertEqual({p.name: p.read_text() for p in log_dir.iterdir()}, expected)
                 self.assertEqual(len(expected), min(len(corners), 2))
