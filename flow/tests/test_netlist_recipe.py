@@ -38,10 +38,10 @@ from flow import synth_tmds_serializer as serializer  # noqa: E402
 
 # A run whose saved scripts make the committed synthesized netlist, apart
 # from its first line: that names the Yosys build, and this run's was 0.67.
-SYNTH_RECORD = "20270101-201406-cbe0996f"
+SYNTH_RECORD = "20270101-204215-57f799c2"
 
 # A run whose saved scripts make the committed serializer netlist.
-SERIALIZER_RECORD = "20270101-201420-463f064b"
+SERIALIZER_RECORD = "20270101-204304-aaa144ce"
 
 # The liberty corners the synthesis drivers look up.
 SYNTH_CORNERS = ("tt_025C_3v30", "ss_125C_3v00")

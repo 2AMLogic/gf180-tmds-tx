@@ -14,7 +14,7 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
 - `synth_tmds_serializer.py` -- Yosys synthesis of `rtl/tmds_serializer.v`
   alone, on the encoder's library and recipe, for 480p. Writes
   `tmds_serializer/netlist/`, `reports/` and an append-only record
-  (`tmds_serializer/records/20270101-201420-463f064b.md`).
+  (`tmds_serializer/records/20270101-204304-aaa144ce.md`).
 - `sta_tmds_serializer.py` -- pre-layout OpenSTA of that netlist at the five
   3.3 V corners: `clk_half` paths at three duties, the divider in the
   `clk_bit` domain, both pixel-domain transfers, reset recovery/removal and a
