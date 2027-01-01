@@ -683,7 +683,7 @@ class CornerResolutionTests(unittest.TestCase):
         tb = tb_mod.load(SIM_DIR / self.EYE)
         grid = corners_mod.resolve_grid(tb, corners=["ss", "tt"])
         with mock.patch.object(
-            gen, "resolve_grid", side_effect=AssertionError("renderer resolved a grid")
+            gen, "resolve_envelope_grid", side_effect=AssertionError("renderer resolved a grid")
         ):
             body = gen._compose_body(
                 tb,
@@ -706,7 +706,7 @@ class CornerResolutionTests(unittest.TestCase):
         grid = corners_mod.resolve_grid(tb, corners=["ss", "tt"])
         with mock.patch.object(
             gen,
-            "resolve_grid",
+            "resolve_envelope_grid",
             side_effect=AssertionError("request builder resolved a grid"),
         ), mock.patch.object(
             gen, "build_mc_request", wraps=batch_mod.build_mc_request

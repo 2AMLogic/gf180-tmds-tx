@@ -84,8 +84,8 @@ measurement entries and graded -- see ``_graded_measurements`` for the
 dependency rules -- each entry carrying its ``checks`` entry's per-point
 ``min``/``max`` as ``limits`` (issue #847), so a pex leg grades the
 same bounds the bench's records do. A request and its body are derived from
-one resolved grid (``harness.corners.resolve_grid``, the bench's own or one
-rate's slice of it), so the grid a body's header states is the one its
+one resolved grid (``harness.klt_envelope.resolve_envelope_grid``, the bench's
+own or one rate's slice of it), so the grid a body's header states is the one its
 request sweeps.
 
 The analysis a request sends is the one line its rates select
@@ -110,10 +110,11 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness.batch import BatchError, _parse_analysis, build_mc_request  # noqa: E402
-from harness.corners import ResolvedGrid, resolve_grid  # noqa: E402
+from harness.corners import ResolvedGrid  # noqa: E402
 from harness.klt_envelope import (  # noqa: E402
     EnvelopeError,
     request_rates,
+    resolve_envelope_grid,
     swept_params,
     tag_measurements,
     translate_measurements as _translate,
@@ -443,7 +444,7 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
             if not line.lower().startswith(".options reltol")
         )
         for rate in request_rates(tb):
-            grid = resolve_grid(tb, rates_mbps=None if rate is None else [rate])
+            grid = resolve_envelope_grid(tb, rate)
             stem = tb.name if rate is None else f"{tb.name}_{rate:g}mbps"
             request_path = requests_dir / f"{stem}.json"
             body_path = bodies_dir / f"{stem}.spice"
