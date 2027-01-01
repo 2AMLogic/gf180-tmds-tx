@@ -14,7 +14,8 @@ committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
 must still pass ``grid_problems``, so a bench edit or a failing report
 breaks the build until a fresh envelope is minted and cited. Each citation
-is read as the file the manifest names (issue #1904), and a rate slice's
+is read as the file the manifest names (issue #1904). Each report must
+name and pin the circuit body beside it (issue #2029). A rate slice's
 saved request must have run the analysis its bench resolves now (issue
 #2033).
 """
@@ -24,6 +25,8 @@ from __future__ import annotations
 import contextlib
 import copy
 import errno
+import functools
+import hashlib
 import io
 import itertools
 import json
@@ -1846,12 +1849,261 @@ class SavedAnalysisTests(unittest.TestCase):
         self.assertEqual({path.name: path.stat().st_mtime_ns for path in directory.iterdir()}, before)
         self.assertEqual({path: path.read_bytes() for path in archived}, archived)
 
+    def test_verify_checks_the_last_body_pin_when_both_slice_analyses_match(self):
+        """Both windows match, but the last slice's body changed on disk."""
+        report = self.cited[-1]
+        body = report.with_suffix(".body.spice")
+        read_bytes = Path.read_bytes
+
+        def edited_body(path):
+            data = read_bytes(path)
+            return data + b"* edited\n" if path == body else data
+
+        with mock.patch.object(Path, "read_bytes", edited_body):
+            code, out, err = self.verify(self.tb, [])
+        self.assertEqual((code, err), (1, ""), out)
+        self.assertIn(f"PROBLEM: {report.relative_to(REPO)}: provenance.input.content_hash", out)
+        self.assertIn("FAIL: 1 problem(s)", out)
+
+
+@functools.cache
+def _cited_reports_by_bench() -> dict[str, list[tuple[Path, float | None, dict, dict]]]:
+    """Every item-5 citation decoded once per run and grouped by bench, in
+    manifest order: ``bench -> [(report path, rate, report, citation)]``, the
+    paths ``cited_reports`` selects and the pairs ``cmd_verify`` grades.
+    The grid and pin tests share these objects as read-only data."""
+    manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
+    by_file = {citation["file"]: citation for citation in manifest["evidence"]["5.analog"]}
+    by_bench: dict[str, list[tuple[Path, float | None, dict, dict]]] = {}
+    for slug in sorted({Path(file).parts[1] for file in by_file}):
+        tb = load_tb(SIM_DIR / slug)
+        entries = []
+        for cited in run_envelope.cited_reports(manifest, slug):
+            path = REPO / cited
+            request = json.loads(path.with_suffix(".request.json").read_text())
+            rate = run_envelope._slice_of(tb, request, path.stem)
+            entries.append((path, rate, json.loads(path.read_text()), by_file[cited.as_posix()]))
+        by_bench[slug] = entries
+    return by_bench
+
+
+class VerifyBodyPinTests(unittest.TestCase):
+    """``verify`` binds each report to the circuit body beside it (issue
+    #2029) before it grades the grid. The report must name its sibling
+    ``<ID>.body.spice`` from the repo root with scope ``repo`` and pin the
+    SHA-256 of the bytes in that file now. A synthetic passing report so
+    pinned passes; the same report filed under another record's ID, naming
+    any other path, or beside an edited or missing body is refused by name
+    and by digest. Whatever path the report names, only the sibling is read.
+
+    The report is ``r.json`` under a temporary bench directory, rewritten
+    from ``self.report`` by every :meth:`verify`, so each test edits the
+    in-memory report or the files beside it and grades the result."""
+
+    SLUG = "cml-driver-eye"
+    BODY = b"* the circuit body r's request named\n"
+
+    def setUp(self):
+        root = make_temp_dir(self)
+        self.tb = _bench_in(root, self.SLUG)
+        self.directory = self.tb.experiment_dir / "envelopes"
+        self.directory.mkdir(parents=True)
+        (self.directory / "r.request.json").write_text("{}")
+        self.write_body("r", self.BODY)
+        self.report = _synthetic_report(self.tb)
+        self.pin("r")
+        for patcher in (
+            mock.patch.object(run_envelope, "REPO_ROOT", root),
+            mock.patch.object(run_envelope, "load_testbench", return_value=self.tb),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def body_ref(self, record_id: str) -> str:
+        return f"sim/{self.SLUG}/envelopes/{record_id}.body.spice"
+
+    def write_body(self, record_id: str, body: bytes) -> None:
+        (self.directory / f"{record_id}.body.spice").write_bytes(body)
+
+    def pin(self, record_id: str) -> None:
+        """Make ``self.report`` name and pin ``record_id``'s body."""
+        digest = "sha256:" + hashlib.sha256((self.directory / f"{record_id}.body.spice").read_bytes()).hexdigest()
+        self.report["netlist"] = {"path": self.body_ref(record_id), "scope": "repo"}
+        self.report["provenance"] = {"input": {"content_hash": digest}}
+
+    def verify(self, *record_ids: str) -> tuple[int, str, str]:
+        """``verify``'s exit status, output and stderr on ``self.report``,
+        written to ``r.json``, graded under ``record_ids`` (``r`` by default)."""
+        (self.directory / "r.json").write_text(json.dumps(self.report))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = run_envelope.main(["verify", self.SLUG, *(record_ids or ("r",))])
+        return code, out.getvalue(), err.getvalue()
+
+    def assertRefused(self, count: int = 1) -> list[str]:
+        """``verify`` must exit 1 listing exactly ``count`` problems and no
+        PASS line; returns the problems without their ``PROBLEM:`` prefix."""
+        code, out, err = self.verify()
+        self.assertEqual((code, err), (1, ""))
+        self.assertNotIn("PASS", out)
+        self.assertTrue(out.splitlines()[-1].startswith(f"FAIL: {count} problem(s);"), out)
+        return [line.removeprefix("PROBLEM: ") for line in out.splitlines() if line.startswith("PROBLEM:")]
+
+    def test_a_report_named_for_and_pinned_to_the_body_beside_it_passes(self):
+        code, out, err = self.verify()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("PASS:", out)
+        self.assertNotIn("PROBLEM:", out)
+
+    def test_a_report_collected_for_another_body_is_refused_under_this_id(self):
+        """The reproduction: record ``s``'s report copied over ``r.json``.
+        Its grid is this bench's, so grading alone passed it; it names and
+        pins ``s``'s body, not the one beside it."""
+        self.write_body("s", b"* another circuit body\n")
+        self.pin("s")
+        (self.directory / "s.json").write_text(json.dumps(self.report))
+        (self.directory / "s.request.json").write_text("{}")
+        pinned = self.report["provenance"]["input"]["content_hash"]
+        self.assertEqual(
+            self.assertRefused(2),
+            [
+                f"sim/{self.SLUG}/envelopes/r.json: netlist {{'path': '{self.body_ref('s')}', 'scope': 'repo'}}"
+                f" is not the body beside the report, {{'path': '{self.body_ref('r')}', 'scope': 'repo'}}",
+                f"sim/{self.SLUG}/envelopes/r.json: provenance.input.content_hash {pinned!r} is not"
+                f" sha256:{hashlib.sha256(self.BODY).hexdigest()}, the sha256 of {self.body_ref('r')}",
+            ],
+        )
+        code, out, _err = self.verify("s")
+        self.assertEqual(code, 0, out)
+
+    def test_each_way_a_report_disowns_its_body_is_one_named_problem(self):
+        """The path, the scope, a netlist block that is not the sibling's,
+        and every defect of the hash: one problem each, so the pin is
+        checked as a whole."""
+        prefix = f"sim/{self.SLUG}/envelopes/r.json"
+        sibling = {"path": self.body_ref("r"), "scope": "repo"}
+        digest = "sha256:" + hashlib.sha256(self.BODY).hexdigest()
+        hexdigest = digest.removeprefix("sha256:")
+        another = "sha256:" + "0" * 64
+
+        def named(netlist):
+            return f"{prefix}: netlist {netlist!r} is not the body beside the report, {sibling!r}"
+
+        def pinned(content_hash):
+            return (
+                f"{prefix}: provenance.input.content_hash {content_hash!r} is not {digest},"
+                f" the sha256 of {self.body_ref('r')}"
+            )
+
+        cases = (
+            ("netlist: another file in the envelopes directory",
+             lambda r: r["netlist"].update(path=self.body_ref("s")),
+             {"path": self.body_ref("s"), "scope": "repo"}, named),
+            ("netlist: a file elsewhere in the repo",
+             lambda r: r["netlist"].update(path="signoff/manifest.json"),
+             {"path": "signoff/manifest.json", "scope": "repo"}, named),
+            ("netlist: an absolute path",
+             lambda r: r["netlist"].update(path="/etc/passwd"),
+             {"path": "/etc/passwd", "scope": "repo"}, named),
+            ("netlist: the sibling without the repo scope",
+             lambda r: r["netlist"].update(scope="absolute"),
+             {"path": self.body_ref("r"), "scope": "absolute"}, named),
+            ("netlist: no netlist block", lambda r: r.pop("netlist"), None, named),
+            ("netlist: a netlist block that is not a mapping",
+             lambda r: r.update(netlist=self.body_ref("r")), self.body_ref("r"), named),
+            ("hash: another body's digest",
+             lambda r: r["provenance"]["input"].update(content_hash=another), another, pinned),
+            ("hash: the digest without its scheme",
+             lambda r: r["provenance"]["input"].update(content_hash=hexdigest), hexdigest, pinned),
+            ("hash: the digest in another scheme",
+             lambda r: r["provenance"]["input"].update(content_hash="sha1:" + hexdigest), "sha1:" + hexdigest, pinned),
+            ("hash: no content hash", lambda r: r["provenance"]["input"].pop("content_hash"), None, pinned),
+            ("hash: no input block", lambda r: r["provenance"].pop("input"), None, pinned),
+            ("hash: no provenance block", lambda r: r.pop("provenance"), None, pinned),
+            ("hash: a provenance block that is not a mapping",
+             lambda r: r.update(provenance="pinned"), None, pinned),
+        )
+        for label, defect, carried, message in cases:
+            with self.subTest(defect=label):
+                self.report = _synthetic_report(self.tb)
+                self.pin("r")
+                defect(self.report)
+                self.assertEqual(self.assertRefused(), [message(carried)])
+
+    def test_an_edited_or_missing_body_is_refused_with_the_report_untouched(self):
+        """The bytes beside a sound report change or vanish: citing the
+        report would pin a circuit that is not the one on disk."""
+        pinned = self.report["provenance"]["input"]["content_hash"]
+        edited = self.BODY + b".param edited=1\n"
+        self.write_body("r", edited)
+        self.assertEqual(
+            self.assertRefused(),
+            [f"sim/{self.SLUG}/envelopes/r.json: provenance.input.content_hash {pinned!r} is not"
+             f" sha256:{hashlib.sha256(edited).hexdigest()}, the sha256 of {self.body_ref('r')}"],
+        )
+        (self.directory / "r.body.spice").unlink()
+        self.assertEqual(
+            self.assertRefused(),
+            [f"sim/{self.SLUG}/envelopes/r.json: body {self.body_ref('r')} cannot be read:"
+             f" {os.strerror(errno.ENOENT)}"],
+        )
+
+    def test_only_the_body_beside_the_report_is_read(self):
+        """The netlist the report names is compared, never opened: a report
+        naming a file that exists in the repo is refused without that file
+        being read. The report, its request and the sibling body are the
+        only files ``verify`` opens."""
+        named = "signoff/manifest.json"
+        self.report["netlist"]["path"] = named
+        real = {"read_bytes": Path.read_bytes, "read_text": Path.read_text}
+        read = []
+
+        def recording(reader):
+            def read_with(path, *args, **kwargs):
+                read.append((reader, path))
+                return real[reader](path, *args, **kwargs)
+            return read_with
+
+        with (
+            mock.patch.object(Path, "read_bytes", recording("read_bytes")),
+            mock.patch.object(Path, "read_text", recording("read_text")),
+        ):
+            problems = self.assertRefused()
+        self.assertEqual(
+            sorted(set(read)),
+            sorted([
+                ("read_text", self.directory / "r.json"),
+                ("read_text", self.directory / "r.request.json"),
+                ("read_bytes", self.directory / "r.body.spice"),
+            ]),
+        )
+        self.assertIn(f"netlist {{'path': '{named}', 'scope': 'repo'}}", problems[0])
+
+    def test_an_incomplete_run_keeps_its_diagnostics_beside_the_pin_problem(self):
+        """A split run that lost its shard still prints its receipts and
+        the corner diagnostic, and the pin's problems are listed with that
+        diagnostic rather than in place of it."""
+        self.report["corners"][0].update(status="error", measurements=[])
+        self.report["corners"][0]["diagnostics"] = [{"code": "lost_shard", "message": "shard never returned"}]
+        self.report.update(status="error", passed=self.report["corner_count"] - 1, errored=1)
+        self.report["environment"] = {
+            "remote": {"fleet": [{"job_id": "job-a", "worker_environment": {"pdk": {"stamp_text": "stamp-a"}}}, None]}
+        }
+        (self.directory / "r.body.spice").unlink()
+        problems = self.assertRefused(3)
+        self.assertIn("(shard never returned)", problems[2])
+        code, out, _err = self.verify()
+        summary = out.splitlines()[0]
+        self.assertIn("fleet jobs job-a,", summary)
+        self.assertTrue(summary.endswith("worker PDK stamp-a"), summary)
+
 
 class CitedEnvelopeTests(unittest.TestCase):
     """The committed contract: every item-5 (analog) citation in
-    ``signoff/manifest.json`` regenerates byte for byte from its bench and
-    passes ``grid_problems``. The report is the cited path itself; its
-    request and body are the siblings ``Path.with_suffix`` names."""
+    ``signoff/manifest.json`` regenerates byte for byte from its bench,
+    belongs to the body beside it and passes ``grid_problems``. The report is
+    the cited path itself; its request and body are the siblings
+    ``Path.with_suffix`` names."""
 
     def setUp(self):
         manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
@@ -1900,16 +2152,29 @@ class CitedEnvelopeTests(unittest.TestCase):
             )
 
     def test_cited_reports_cover_the_bench_and_pass_its_grid_checks(self):
-        slugs = {slug for slug, _, _ in self._cited()} | {slug for slug, tb in _TB_BY_NAME.items() if tb.analyses_by_rate}
-        for slug in sorted(slugs):
+        """One subtest per bench over the citations ``verify`` grades
+        together -- for a bench with per-rate windows both rates in one
+        subtest, because their union is what the bench's checks spread over --
+        then, per slice, that going without it or repeating it is a problem
+        of its own."""
+        by_bench = _cited_reports_by_bench()
+        sliced = {slug for slug, tb in _TB_BY_NAME.items() if tb.analyses_by_rate}
+        for slug in sorted(set(by_bench) | sliced):
             tb = load_tb(SIM_DIR / slug)
-            reports = []
-            for cited in run_envelope.cited_reports(self.manifest, slug):
-                path = REPO / cited
-                request = json.loads(path.with_suffix(".request.json").read_text())
-                rate = run_envelope._slice_of(tb, request, path.stem)
-                reports.append((rate, json.loads(path.read_text())))
-            self.assertEqual(klt.grid_problems(reports, tb), [], slug)
+            reports = [(rate, report) for _path, rate, report, _citation in by_bench.get(slug, [])]
+            with self.subTest(bench=slug, check="grid"):
+                self.assertEqual(klt.grid_problems(reports, tb), [])
+            unit = "slice" if tb.analyses_by_rate else "report"
+            for index, (rate, report) in enumerate(reports):
+                for defect, varied, count in (
+                    (f"absent {unit}", reports[:index] + reports[index + 1 :], 0),
+                    (f"duplicate {unit}", reports + [(rate, report)], 2),
+                ):
+                    with self.subTest(bench=slug, check=defect, rate=rate):
+                        self.assertIn(
+                            f"rate {rate}: {count} reports, expected exactly 1",
+                            klt.grid_problems(varied, tb),
+                        )
 
     def test_cited_reports_keep_the_manifest_order_and_duplicates(self):
         files = [
@@ -1974,25 +2239,84 @@ class CitedEnvelopeTests(unittest.TestCase):
                 self.assertNotIn("PASS", out.getvalue())
 
     def test_cited_envelopes_match_body_pins_and_spec_rows(self):
-        import hashlib
+        """Per citation, as independent subtests (issue #1832) so that one
+        defect cannot hide another on the same report: the report names and
+        pins the body beside it -- the check ``verify`` applies, issue #2029
+        -- the manifest pins the same bytes, and ``rows`` is the set of the
+        report's graded ``spec_row`` tags."""
+        for slug, entries in _cited_reports_by_bench().items():
+            for report_path, _rate, report, citation in entries:
+                with self.subTest(bench=slug, citation=citation["file"], check="body pin"):
+                    self.assertEqual(run_envelope.body_pin_problems(report, report_path), [])
 
-        for slug, report_path, citation in self._cited():
-            report = json.loads(report_path.read_text())
+                with self.subTest(bench=slug, citation=citation["file"], check="manifest pin"):
+                    body_path = report_path.with_suffix(".body.spice")
+                    body_hash = "sha256:" + hashlib.sha256(body_path.read_bytes()).hexdigest()
+                    self.assertEqual(citation["content_hash"], body_hash)
 
-            with self.subTest(bench=slug, citation=citation["file"], check="body pin"):
-                body_path = report_path.with_suffix(".body.spice")
+                with self.subTest(bench=slug, citation=citation["file"], check="spec rows"):
+                    tagged = {
+                        m["spec_row"] for m in report["measurements"] if m.get("spec_row") and m.get("limits")
+                    }
+                    self.assertEqual(sorted(citation["rows"]), sorted(tagged))
+
+    def test_verify_refuses_a_report_filed_under_another_records_id(self):
+        """Issue #2029, replayed in memory so the archived files stay as they
+        are: a read of the nominal duty-eye control's four-point report
+        answers with the 180-point sweep's report. The grid check passed on
+        the sweep's points, so ``verify`` printed PASS for a record whose
+        request names four corners and whose body is another circuit. In
+        either CLI mode the report is held to the body beside it instead."""
+        directory = Path("sim/cml-driver-duty-eye/envelopes")
+        sweep = directory / "20261221-161307-63b4402.json"
+        control = directory / "20261221-161308-63b4402.json"
+        sweep_text = (REPO / sweep).read_text()
+        sweep_report = json.loads(sweep_text)
+        control_body = control.with_suffix(".body.spice")
+        expected = (
+            f"{control.as_posix()}: netlist {sweep_report['netlist']!r} is not the body beside"
+            f" the report, {{'path': '{control_body.as_posix()}', 'scope': 'repo'}}",
+            f"{control.as_posix()}: provenance.input.content_hash"
+            f" {sweep_report['provenance']['input']['content_hash']!r} is not"
+            f" sha256:{hashlib.sha256((REPO / control_body).read_bytes()).hexdigest()}, the sha256"
+            f" of {control_body.as_posix()}",
+        )
+        manifest_path = REPO / "signoff" / "manifest.json"
+        citing_control = copy.deepcopy(self.manifest)
+        citing_control["evidence"]["5.analog"].append({"file": control.as_posix()})
+        real_read_text = Path.read_text
+        read = []
+
+        def read_text(path, *args, **kwargs):
+            read.append(path)
+            if path == REPO / control:
+                return sweep_text
+            if path == manifest_path:
+                return json.dumps(citing_control)
+            return real_read_text(path, *args, **kwargs)
+
+        for mode, argv in (
+            ("record ID", ["verify", "cml-driver-duty-eye", control.stem]),
+            ("citation", ["verify", "cml-driver-duty-eye"]),
+        ):
+            read.clear()
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(mode=mode),
+                mock.patch.object(Path, "read_text", read_text),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                code = run_envelope.main(argv)
+                self.assertIn(REPO / control, read, "the control's report was not the one read")
+                self.assertEqual(code, 1, out.getvalue())
+                self.assertNotIn("PASS", out.getvalue())
+                # The sweep's points cover the grid: every problem is the pin's.
                 self.assertEqual(
-                    report["netlist"], {"path": body_path.relative_to(REPO).as_posix(), "scope": "repo"}
+                    [line.removeprefix("PROBLEM: ") for line in out.getvalue().splitlines() if line.startswith("PROBLEM:")],
+                    list(expected),
                 )
-                body_hash = "sha256:" + hashlib.sha256(body_path.read_bytes()).hexdigest()
-                self.assertEqual(report["provenance"]["input"]["content_hash"], body_hash)
-                self.assertEqual(citation["content_hash"], body_hash, "manifest pin")
-
-            with self.subTest(bench=slug, citation=citation["file"], check="spec rows"):
-                tagged = {
-                    m["spec_row"] for m in report["measurements"] if m.get("spec_row") and m.get("limits")
-                }
-                self.assertEqual(sorted(citation["rows"]), sorted(tagged))
+                self.assertTrue(out.getvalue().splitlines()[-1].startswith("FAIL: 2 problem(s)"), out.getvalue())
 
 
 if __name__ == "__main__":

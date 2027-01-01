@@ -26,19 +26,20 @@ straight into its committed path. ``verify`` then holds that report to the
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. An envelope that fails ``verify`` is not cited. Without an
-``ID``, ``verify`` reads the bench's item-5 citations from
-``signoff/manifest.json``, each as the path the manifest names: a citation
-that is not a ``.json`` report is an error, never a pointer to the report
-beside it. A rate slice is described by the analysis its saved request ran,
-which must be the one the bench resolves for that rate now; a slice
-collected over any other window is an error naming both, not a PASS under
-the current bench's window.
+binding corner. Each report must name its sibling ``<ID>.body.spice`` from
+the repo root and pin the SHA-256 of its current bytes (issue #2029).
+For a rate slice, the analysis in the saved request must match the one
+the bench resolves for that rate now. A mismatch names both analyses.
+
+An envelope that fails ``verify`` is not cited. Without an ``ID``, ``verify``
+reads the bench's item-5 citations from ``signoff/manifest.json``. Each must
+name a ``.json`` report directly.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -54,6 +55,7 @@ from harness.testbench import load as load_testbench  # noqa: E402
 
 ENVELOPES_DIRNAME = "envelopes"
 REPORT_SUFFIX = ".json"
+BODY_SUFFIX = ".body.spice"
 ANALOG_SPEC = REPO_ROOT / "signoff" / "analog-spec.json"
 MANIFEST = Path("signoff") / "manifest.json"
 WORK_DIR = SIM_DIR / ".work" / ENVELOPES_DIRNAME
@@ -122,7 +124,7 @@ def _write_one(tb, record_id: str, rate: float | None, *, spec_rows: dict[str, s
     taken = _envelope_files(directory, record_id)
     if taken:
         raise SystemExit(_refusal(taken[0]))
-    body_path = directory / f"{record_id}.body.spice"
+    body_path = directory / f"{record_id}{BODY_SUFFIX}"
     request_path = directory / f"{record_id}.request.json"
     body, request = klt_envelope.render_envelope(
         tb, body_path, rate=rate, spec_rows=spec_rows
@@ -264,6 +266,58 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
     return rate, report
 
 
+def _pinned_body_hash(report: dict):
+    """``report``'s ``provenance.input.content_hash`` -- whatever JSON value
+    it holds -- or ``None`` when a key on the way is missing or the value
+    there is not a mapping."""
+    node = report
+    for key in ("provenance", "input", "content_hash"):
+        node = node.get(key) if isinstance(node, dict) else None
+    return node
+
+
+def body_pin_problems(report: dict, report_path: Path) -> list[str]:
+    """Where ``report``, already decoded from ``report_path``, fails to
+    belong to the circuit body beside it: one line per defect, none for a
+    report the request beside it produced.
+
+    A ``klt sim`` report names the netlist it ran (``netlist``: a path with
+    its ``scope``, ``repo`` for one relative to the repo root) and pins the
+    bytes it read (``provenance.input.content_hash``, ``sha256:`` over the
+    body). The writer puts that body at the report's sibling
+    ``<ID>.body.spice`` and the request names that file, so a report belongs
+    under this ID only when it names exactly that path and pins the SHA-256
+    of the bytes in it now. The grid check alone lets a sweep's report filed
+    under a smaller control's ID pass on the sweep's points (issue #2029).
+    Only the sibling is read: the path the report names is a claim to
+    compare, never a file to open. A body that cannot be read is a problem,
+    not a crash, so ``verify`` still lists the run's other problems.
+    """
+    name = report_path.relative_to(REPO_ROOT).as_posix()
+    body_path = report_path.with_suffix(BODY_SUFFIX)
+    expected = {"path": body_path.relative_to(REPO_ROOT).as_posix(), "scope": "repo"}
+    problems = []
+    netlist = report.get("netlist")
+    if netlist != expected:
+        problems.append(
+            f"{name}: netlist {netlist!r} is not the body beside the report, {expected!r}"
+        )
+    try:
+        body = body_path.read_bytes()
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        problems.append(f"{name}: body {expected['path']} cannot be read: {reason}")
+        return problems
+    digest = "sha256:" + hashlib.sha256(body).hexdigest()
+    pinned = _pinned_body_hash(report)
+    if pinned != digest:
+        problems.append(
+            f"{name}: provenance.input.content_hash {pinned!r} is not {digest},"
+            f" the sha256 of {expected['path']}"
+        )
+    return problems
+
+
 def cited_reports(manifest: dict, slug: str) -> list[Path]:
     """The bench's item-5 (analog) citations: repo-relative report paths, in
     manifest order, duplicates kept. A citation is read as the file it names,
@@ -283,6 +337,11 @@ def cited_reports(manifest: dict, slug: str) -> list[Path]:
 
 
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
+    """Grade the bench's reports, by record ID or by citation: each is
+    bound to the body beside it (:func:`body_pin_problems`) before the grid
+    is graded, so an unrelated report's passing points cannot stand in for
+    the record's. Both land in one problem list, after the per-report
+    summaries, so an incomplete run keeps its diagnostics either way."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
@@ -290,7 +349,11 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
     reports = [_read_report(tb, path) for path in paths]
-    problems = klt_envelope.grid_problems(reports, tb)
+    problems = [
+        problem
+        for path, (_rate, report) in zip(paths, reports)
+        for problem in body_pin_problems(report, path)
+    ] + klt_envelope.grid_problems(reports, tb)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:
