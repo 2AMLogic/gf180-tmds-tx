@@ -74,6 +74,14 @@ A manifest may declare a ``crossings`` block: crossing count, edge
 displacement and shortest pulse of one or more signals, expanded like
 ``transitions`` into expression measurements (``harness/crossings.py``).
 
+## Complementary input pairs (issue #2086)
+
+A manifest may declare an ``input_pairs`` block: the complement skew of each
+P/N pair it names, and on request each leg's levels, edge counts and edge
+times. Each pair's two probes are declared once and ``load`` expands the
+block into expression measurements ahead of the manifest's own ``measure``
+entries (``harness/crossings.py``).
+
 ## Per-rate transient windows (issue #405)
 
 A transient bench whose operating points need different ``.tran`` windows
@@ -121,6 +129,7 @@ from .corners import (
     DEFAULT_TEMPERATURES_C,
 )
 from .crossings import expand as expand_crossings
+from .crossings import expand_input_pairs
 from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
@@ -651,6 +660,17 @@ def load(
                 f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
                 "that the 'transitions' block expands to"
             )
+    # An 'input_pairs' block (harness/crossings.py) reads only node vectors
+    # and its own entries. It too precedes the manifest's measurements.
+    if "input_pairs" in manifest:
+        pairs = expand_input_pairs(manifest["input_pairs"], str(manifest_path))
+        clash = sorted(pairs.keys() & (measure.keys() | declared.keys()))
+        if clash:
+            raise ValueError(
+                f"{manifest_path}: measurement(s) {clash} are also expanded by "
+                "the 'input_pairs' block"
+            )
+        measure.update(pairs)
     measure.update(declared)
     # A 'crossings' block (harness/crossings.py) reads only node vectors and
     # its own entries, so it follows the manifest's measurements.

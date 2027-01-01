@@ -1,9 +1,18 @@
-"""Zero-crossing count, edge displacement and shortest pulse (issue #998).
+"""Threshold-crossing measurements: pad crossings and complementary input
+pairs (issues #998, #2086).
+
+Both blocks here turn a manifest declaration into ordinary expression
+measurements that every backend evaluates, and both are built on the same two
+expressions over adjacent solver samples: the signed step across a threshold
+(:func:`_step`) and the crossing time interpolated between the two samples
+(:func:`_when`).
+
+## The ``crossings`` block: count, edge displacement, shortest pulse
 
 ``sim/serializer-output-phase/diagnose.py`` computes these in Python from a
 ``wrdata`` trace. A harness record is built from ``measure`` entries, so a
 manifest declares a ``crossings`` block and :func:`expand` turns it into
-ordinary expression measurements that every backend evaluates::
+ordinary expression measurements::
 
     "crossings": {
       "gate": "v(gpad)",      # 0 outside the analysis window, 1 inside
@@ -41,13 +50,96 @@ figures are numbers without a meaning; read ``xn_X`` first.
 
 An extra crossing is assigned to the nearest bit boundary, not to the nearest
 *ideal* transition as ``diagnose.py`` assigns it.
+
+## The ``input_pairs`` block: complement skew of a P/N pair
+
+A complementary pair's skew is a formula over both legs, and written out it
+names each leg eleven times. A manifest therefore declares each pair once and
+:func:`expand_input_pairs` writes the formulas, so a pair's expression cannot
+read another pair's node (issue #2086)::
+
+    "input_pairs": {
+      "gate": "v(gin)",       # 0 outside the analysis window, 1 inside
+      "supply": "v(vdd)",     # the rail the legs swing to
+      "per_leg": true,        # optional: each leg's own figures as well
+      "pairs": {"d0": {"p": "v(d0p_c1)", "n": "v(d0n_c1)"}}
+    }
+
+The threshold is half the supply's maximum. A crossing belongs to the window
+when the sample that completes it does. For every pair tag ``X`` the block
+expands to:
+
+``skr_X``
+    The mean time of the P leg's rising crossings minus the mean time of the
+    N leg's falling ones, in seconds.
+``skf_X``
+    The mean time of the P leg's falling crossings minus the mean time of the
+    N leg's rising ones, in seconds.
+
+Each is a difference of two means, so it is the pair's skew only while both
+legs make the same number of those crossings inside the window. If one leg
+completes an edge outside it, the two means are taken over different edges
+and their difference is not a skew.
+
+With ``"per_leg": true`` each leg is also reported on its own, ahead of every
+skew. A leg is named by its pair's tag followed by ``p`` or ``n``; for a leg
+``L``:
+
+``vhi_L`` / ``vlo_L``
+    The leg's highest and lowest value inside the window.
+``nr_L`` / ``nf_L``
+    The number of rising and of falling crossings inside the window.
+``tr_L`` / ``tf_L``
+    The mean 10-90 % rise and fall time: the time the leg spends between
+    10 % and 90 % of the supply while rising (falling) inside the window,
+    over ``nr_L`` (``nf_L``).
+
+Every probe is one node vector, and the block names each node once: the gate,
+the supply and each leg of each pair are all different nodes.
 """
 
 from __future__ import annotations
 
+import re
+
 _KEYS = {"gate", "ui", "slots", "signals"}
 #: Seconds. A slot with no crossing reads this or more.
 _MISSING = 1
+
+#: Adjacent solver samples: sample ``k+1`` and sample ``k``, as two vectors
+#: one entry shorter than the transient.
+_HEAD, _TAIL = "[1,length(time)-1]", "[0,length(time)-2]"
+
+_PAIR_KEYS = {"gate", "supply", "pairs"}
+_PAIR_OPTIONAL_KEYS = {"per_leg"}
+#: A pair's two legs, in expansion order. Each is the key a pair declares the
+#: leg's probe under and the suffix that makes the leg's name from the tag.
+_LEGS = ("p", "n")
+#: The fractions of the supply an input edge time is measured between.
+_LOW_FRACTION, _HIGH_FRACTION = 0.1, 0.9
+#: What selects a rising and a falling signed step, and the slope of each.
+_STEP_UP, _STEP_DOWN = "gt 0.5", "lt -0.5"
+_SLOPE_UP, _SLOPE_DOWN = "gt 0", "lt 0"
+#: One node's voltage: a two-node probe, an expression and a current are not.
+_NODE_VECTOR = re.compile(r"v\(([^\s(),]+)\)")
+
+
+def _step(sig: str, thr: str) -> str:
+    """The signed step of ``sig`` across ``thr`` between adjacent samples:
+    +1 where the pair crosses upward, -1 downward, 0 where it does not."""
+    return f"(({sig}{_HEAD} gt {thr})-({sig}{_TAIL} gt {thr}))"
+
+
+def _when(sig: str, thr: str) -> str:
+    """When ``sig`` crosses ``thr`` between adjacent samples, linearly
+    interpolated. The denominator is guarded: it is 1 wherever there is no
+    crossing to divide for, and the value there is not a crossing time."""
+    step = _step(sig, thr)
+    span = f"({sig}{_HEAD}-{sig}{_TAIL})"
+    return (
+        f"(time{_TAIL}+({thr}-{sig}{_TAIL})*(time{_HEAD}-time{_TAIL})"
+        f"/({span}*abs({step})+(1-abs({step}))))"
+    )
 
 
 def _min_of(terms: list[str]) -> str:
@@ -77,8 +169,7 @@ def expand(block: object, where: str) -> dict[str, str]:
 
     ui = f"(vecmax({block['ui']})*1e-9)"
     gate = block["gate"]
-    head, tail = "[1,length(time)-1]", "[0,length(time)-2]"
-    inside = f"({gate}{head} gt 0.5)"
+    inside = f"({gate}{_HEAD} gt 0.5)"
 
     measures: dict[str, str] = {}
     for tag, sig in signals.items():
@@ -87,14 +178,8 @@ def expand(block: object, where: str) -> dict[str, str]:
         hi = f"vecmax({sig}*({gate} gt 0.5)-100*({gate} le 0.5))"
         lo = f"vecmin({sig}*({gate} gt 0.5)+100*({gate} le 0.5))"
         thr = f"m_xthr_{tag}"
-        step = f"(({sig}{head} gt {thr})-({sig}{tail} gt {thr}))"
-        mask = f"(abs({step})*{inside})"
-        span = f"({sig}{head}-{sig}{tail})"
-        # Guarded denominator: 1 wherever there is no crossing to divide for.
-        when = (
-            f"(time{tail}+({thr}-{sig}{tail})*(time{head}-time{tail})"
-            f"/({span}*abs({step})+(1-abs({step}))))"
-        )
+        mask = f"(abs({_step(sig, thr)})*{inside})"
+        when = _when(sig, thr)
         measures[f"xthr_{tag}"] = f"0.5*({hi}+{lo})"
         measures[f"xpp_{tag}"] = f"{hi}-{lo}"
         measures[f"xn_{tag}"] = f"mean({mask})*(length(time)-1)"
@@ -116,4 +201,107 @@ def expand(block: object, where: str) -> dict[str, str]:
             for k in range(2, slots + 1)
         ]
         measures[f"xmin_{tag}"] = f"{_min_of(pulses)}/{ui}"
+    return measures
+
+
+def _mean_crossing(sig: str, thr: str, gate: str, stepped: str) -> str:
+    """The mean time of ``sig``'s crossings of ``thr`` in the direction
+    ``stepped`` selects, inside the gate's window: the interpolated times
+    weighted by a 0/1 selection of those crossings, over the selection's
+    own mean."""
+    selected = f"({_step(sig, thr)} {stepped})*({gate}{_HEAD} gt 0.5)"
+    return f"mean({_when(sig, thr)}*({selected}))/mean(({selected}))"
+
+
+def _leg_measures(leg: str, sig: str, gate: str, supply: str) -> dict[str, str]:
+    """One leg's own figures, in evaluation order: each edge time reads the
+    crossing count above it."""
+    window = f"({gate} gt 0.5)"
+    rail = f"vecmax({supply})"
+    step = _step(sig, f"(0.5*{rail})")
+    between = f"({sig} gt {_LOW_FRACTION}*{rail})*({sig} lt {_HIGH_FRACTION}*{rail})"
+    measures = {
+        f"vhi_{leg}": f"vecmax({sig}*{window}-100*(1-{window}))",
+        f"vlo_{leg}": f"vecmin({sig}*{window}+100*(1-{window}))",
+    }
+    for edge, stepped in (("r", _STEP_UP), ("f", _STEP_DOWN)):
+        measures[f"n{edge}_{leg}"] = (
+            f"mean(({step} {stepped})*({gate}{_HEAD} gt 0.5))*(length(time)-1)"
+        )
+    for edge, slope in (("r", _SLOPE_UP), ("f", _SLOPE_DOWN)):
+        measures[f"t{edge}_{leg}"] = (
+            f"integ({between}*{window}*(deriv({sig}) {slope}))[length(time)-1]"
+            f"/m_n{edge}_{leg}"
+        )
+    return measures
+
+
+def expand_input_pairs(block: object, where: str) -> dict[str, str]:
+    """The ``measure`` entries a manifest's ``input_pairs`` block declares,
+    in evaluation order (module docstring). ``where`` names the manifest in
+    error messages. A malformed block is a load error."""
+    if not isinstance(block, dict):
+        raise ValueError(f"{where}: 'input_pairs' must be an object")
+    missing = sorted(_PAIR_KEYS - block.keys())
+    if missing:
+        raise ValueError(f"{where}: 'input_pairs' needs the key(s) {missing}")
+    unknown = sorted(block.keys() - _PAIR_KEYS - _PAIR_OPTIONAL_KEYS)
+    if unknown:
+        raise ValueError(f"{where}: 'input_pairs' has unknown key(s) {unknown}")
+    per_leg = block.get("per_leg", False)
+    if type(per_leg) is not bool:
+        raise ValueError(f"{where}: 'input_pairs.per_leg' must be true or false")
+    pairs = block["pairs"]
+    if not isinstance(pairs, dict) or not pairs:
+        raise ValueError(f"{where}: 'input_pairs.pairs' must be a non-empty object")
+
+    # Every probe is sliced or read as one saved vector, and no node is named
+    # twice: a leg that reads another pair's node is the copying mistake the
+    # block exists to rule out.
+    owner: dict[str, str] = {}
+
+    def claim(role: str, probe: object) -> str:
+        match = _NODE_VECTOR.fullmatch(probe) if isinstance(probe, str) else None
+        if match is None:
+            raise ValueError(
+                f"{where}: 'input_pairs.{role}' must be one node vector v(<node>), "
+                f"not {probe!r}"
+            )
+        node = match[1].lower()  # ngspice node names are case-insensitive
+        if node in owner:
+            raise ValueError(
+                f"{where}: 'input_pairs.{role}' and 'input_pairs.{owner[node]}' both "
+                f"name {probe}; each probe belongs to one leg of one pair"
+            )
+        owner[node] = role
+        return probe
+
+    gate = claim("gate", block["gate"])
+    supply = claim("supply", block["supply"])
+    legs: dict[str, dict[str, str]] = {}
+    for tag, pair in pairs.items():
+        if not tag.replace("_", "").isalnum():
+            raise ValueError(
+                f"{where}: 'input_pairs.pairs' tag {tag!r} must be alphanumeric/underscore"
+            )
+        if not isinstance(pair, dict) or set(pair) != set(_LEGS):
+            raise ValueError(
+                f"{where}: 'input_pairs.pairs.{tag}' needs exactly the keys {list(_LEGS)}"
+            )
+        legs[tag] = {leg: claim(f"pairs.{tag}.{leg}", pair[leg]) for leg in _LEGS}
+
+    measures: dict[str, str] = {}
+    if per_leg:
+        for tag, pair in legs.items():
+            for leg in _LEGS:
+                measures.update(_leg_measures(f"{tag}{leg}", pair[leg], gate, supply))
+    thr = f"(0.5*vecmax({supply}))"
+    for tag, pair in legs.items():
+        p, n = pair["p"], pair["n"]
+        measures[f"skr_{tag}"] = (
+            f"{_mean_crossing(p, thr, gate, _STEP_UP)}-{_mean_crossing(n, thr, gate, _STEP_DOWN)}"
+        )
+        measures[f"skf_{tag}"] = (
+            f"{_mean_crossing(p, thr, gate, _STEP_DOWN)}-{_mean_crossing(n, thr, gate, _STEP_UP)}"
+        )
     return measures

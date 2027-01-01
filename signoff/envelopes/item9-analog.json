@@ -3,14 +3,14 @@
   "kind": "generic",
   "status": "pass",
   "t1_item": 9,
-  "summary": "T1 item 9 (Testbenches shipped): 61/61 attestation checks passed (klt signoff --attest)",
+  "summary": "T1 item 9 (Testbenches shipped): 63/63 attestation checks passed (klt signoff --attest)",
   "source": "signoff/attest/item9-analog.json",
   "attestation": {
     "producer": "klt signoff --attest",
     "inventory_schema_version": 1,
     "hash_algorithm": "sha256-raw-bytes",
-    "check_count": 61,
-    "passed_count": 61,
+    "check_count": 63,
+    "passed_count": 63,
     "checks": [
       {
         "check": "present",
@@ -129,7 +129,7 @@
         "role": "testbench",
         "path": "sim/final-mux-stdcell-skew/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:2f6c30fe65fd99f5cb8a350404c279ffd97a36d32b79ab50e26240a8dd028923"
+        "content_hash": "sha256:b75fa2155cadc1d849cc3178361495d4c49b2e22247e2a42e0578891d7939be5"
       },
       {
         "check": "present",
@@ -143,7 +143,14 @@
         "role": "testbench",
         "path": "sim/final-mux-stdcell/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:14a83e57c71eee16a4fa0499f68bba2de12e2f3fc9fcb28d8520f72a9e82a242"
+        "content_hash": "sha256:7d851a8c85959df8b6e56f4bfe980d2f88c0fda7e3ea8a10c65a27fa6f327a06"
+      },
+      {
+        "check": "present",
+        "role": "testbench",
+        "path": "sim/harness/crossings.py",
+        "passed": true,
+        "content_hash": "sha256:18d08c1d8147368ac2cbefaca1be4f5e1188149fdb4c44ad5019049ee28bf905"
       },
       {
         "check": "present",
@@ -363,6 +370,13 @@
       {
         "check": "dependency_binding",
         "role": "testbench",
+        "testbench": "sim/harness/crossings.py",
+        "declared": 0,
+        "passed": true
+      },
+      {
+        "check": "dependency_binding",
+        "role": "testbench",
         "testbench": "sim/pad-cap-budget/testbench/pad_cap_budget.spice",
         "declared": 0,
         "passed": true
@@ -449,7 +463,7 @@
         }
       }
     ],
-    "description": "Analog partition: every sim/<slug>/testbench fragment and manifest. cold_start is the harness entry point loading every manifest (no PDK/ngspice needed, so CI can run it); the PVT sweeps themselves need the pinned PDK and ngspice and are recorded append-only under sim/*/records/, they are NOT re-run by this attestation."
+    "description": "Analog partition: every sim/<slug>/testbench fragment and manifest, and sim/harness/crossings.py, which holds the measurement formulas a manifest's input_pairs and crossings blocks expand to. cold_start is the harness entry point loading every manifest (no PDK/ngspice needed, so CI can run it); the PVT sweeps themselves need the pinned PDK and ngspice and are recorded append-only under sim/*/records/, they are NOT re-run by this attestation."
   },
   "provenance": {
     "klt_version": "0.10.0",
@@ -463,7 +477,7 @@
         "path": "signoff/attest/item9-analog.json",
         "scope": "repo"
       },
-      "content_hash": "sha256:938e11b3c2b53ea9e205151d2ff4fae3d2b05e5954b3011f417df7ad8d6f78c4"
+      "content_hash": "sha256:c672e1bba814c5eddae8e466caee83d02e625d00d86a1c0bc934eb46f89951fa"
     }
   }
 }
