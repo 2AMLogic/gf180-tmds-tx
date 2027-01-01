@@ -63,7 +63,7 @@ def fake_pdk(root: Path, corners: tuple[str, ...] = ()) -> SimpleNamespace:
         path = root / "libs.ref" / lib / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
-    return SimpleNamespace(path=root)
+    return SimpleNamespace(path=root, variant="stub", version="test", source="the stub PDK")
 
 
 class NetlistRecipeTest(unittest.TestCase):
@@ -94,6 +94,43 @@ class NetlistRecipeTest(unittest.TestCase):
         self.assertEqual(log.read_text(), "stdout\nstderr\n")
         self.assertEqual((status, err), (1, f"ERROR: yosys exited 17 -- see {log}\n"))
         return run.call_args.args[0]
+
+    def test_synthesis_refuses_an_old_netlist_when_yosys_writes_nothing(self) -> None:
+        fake_pdk(self.pdk.path, SYNTH_CORNERS)
+        for driver in (synth, serializer):
+            with self.subTest(top=driver.TOP):
+                netlist = self.tmp / driver.NETLIST_PATH.name
+                netlist.write_bytes(driver.NETLIST_PATH.read_bytes())
+                records = self.tmp / driver.TOP / "records"
+                # Even a plausible area report must not let the serializer pass.
+                log = f"Chip area for module '\\{driver.TOP}': 12.34\n"
+                with (
+                    mock.patch.multiple(
+                        driver,
+                        NETLIST_PATH=netlist,
+                        REPORTS_DIR=self.tmp / driver.TOP / "reports",
+                        RECORDS_DIR=records,
+                    ),
+                    mock.patch.object(synth, "run_yosys", return_value=(0, log)) as launch,
+                    mock.patch.object(synth, "yosys_version", return_value="stub"),
+                ):
+                    status, err = self.run_driver(driver, [f"synth_{driver.TOP}.py"])
+                launch.assert_called_once()
+                self.assertEqual(status, 1)
+                self.assertIn(f"{netlist} was not written", err)
+                self.assertFalse(netlist.exists())
+                self.assertEqual(list(records.glob("*.md")), [])
+
+    def test_post_route_refuses_an_old_netlist_when_openroad_writes_nothing(self) -> None:
+        out = self.tmp / "custom.v"
+        out.write_bytes(gen_pnr.DEFAULT_OUT.read_bytes())
+        success = subprocess.CompletedProcess([], returncode=0, stdout="", stderr="")
+        with mock.patch.object(gen_pnr.pnr, "run_openroad_script", return_value=success) as launch:
+            status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
+        launch.assert_called_once()
+        self.assertEqual(status, 1)
+        self.assertIn(f"{out} was not written", err)
+        self.assertFalse(out.exists())
 
     def test_synthesis_recipe_matches_saved_scripts(self) -> None:
         fake_pdk(self.pdk.path, SYNTH_CORNERS)

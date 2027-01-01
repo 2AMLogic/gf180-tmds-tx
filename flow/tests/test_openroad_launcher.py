@@ -89,7 +89,7 @@ def stub_pdk(root: Path) -> SimpleNamespace:
         *(f"lib/{lib}__{corner}.lib" for corner in sta.CORNERS),
     ):
         touch(base / rel)
-    return SimpleNamespace(path=root, variant="stubvariant", source="the stub PDK")
+    return SimpleNamespace(path=root, variant="stubvariant", version="test", source="the stub PDK")
 
 
 def archived_sta_log(log_path: Path) -> str:
@@ -254,7 +254,9 @@ class DriverTest(unittest.TestCase):
             find_pdk=lambda: pdk,
             assert_def_matches_netlist=mock.Mock(return_value=(7, 3, 2, [])),
         )
-        self.replace(synth, NETLIST_PATH=self.netlist, record_id=lambda when: RID)
+        self.replace(
+            synth, NETLIST_PATH=self.netlist, RECORDS_DIR=root / "records", record_id=lambda when: RID
+        )
 
     def replace(self, module, **attrs):
         for name, value in attrs.items():
@@ -262,8 +264,8 @@ class DriverTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def drive(self, driver, reply, artifacts=()):
-        """One ``--no-record`` run of ``driver``, every launch answered by
+    def drive(self, driver, reply, artifacts=(), *, record=False):
+        """One run of ``driver`` (default ``--no-record``), every launch answered by
         ``reply``. Returns ``(exit code, stdout, stderr, launcher)``."""
         launcher = StubLauncher(reply, artifacts)
         self.replace(pnr, run_openroad=launcher)
@@ -278,7 +280,7 @@ class DriverTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.object(Path, "read_text", refuse_reread),
-            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(sys, "argv", argv[:1] if record else argv),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
@@ -289,7 +291,9 @@ class DriverTest(unittest.TestCase):
         netlist_text = "module tmds_encoder;\n  wire signed [1:0] sample;\nendmodule\n"
         self.netlist.write_text(netlist_text)
         text = PNR_LOG.read_text()
-        code, out, err, launcher = self.drive("pnr", lambda script, log_path: (0, text))
+        code, out, err, launcher = self.drive(
+            "pnr", lambda script, log_path: (0, text), artifacts=[pnr.FINAL_DEF]
+        )
         log_path = self.reports / f"{RID}.pnr.log"
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path])
@@ -304,7 +308,9 @@ class DriverTest(unittest.TestCase):
 
     def test_pnr_driver_ignores_bracketed_error_at_exit_zero(self):
         text = PNR_LOG.read_text() + STDERR
-        code, _out, err, _launcher = self.drive("pnr", lambda script, log_path: (0, text))
+        code, _out, err, _launcher = self.drive(
+            "pnr", lambda script, log_path: (0, text), artifacts=[pnr.FINAL_DEF]
+        )
         self.assertEqual((code, err), (0, ""))
 
     def test_sdf_driver_parses_the_returned_text(self):
@@ -323,6 +329,26 @@ class DriverTest(unittest.TestCase):
             f"{sdf.parse_worst_unconstrained_delay(text)} ns; {sdf.parse_net_counts(text)})",
             out,
         )
+
+    def assert_sdf_output_missing(self, missing, artifacts=()):
+        sdf.STA_DIR.mkdir()
+        sdf.SDF_PATH.write_text("old SDF")
+        sdf.SPEF_PATH.write_text("old SPEF")
+        code, _out, err, launcher = self.drive(
+            "sdf", lambda script, log_path: (0, SDF_LOG.read_text()), artifacts, record=True
+        )
+        self.assertEqual(len(launcher.calls), 1)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{missing} was not written", err)
+        self.assertEqual(sdf.SDF_PATH.exists(), sdf.SDF_PATH in artifacts)
+        self.assertFalse(sdf.SPEF_PATH.exists())
+        self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+
+    def test_sdf_driver_refuses_old_outputs_when_openroad_writes_nothing(self):
+        self.assert_sdf_output_missing(sdf.SDF_PATH)
+
+    def test_sdf_driver_refuses_old_spef_when_only_sdf_is_written(self):
+        self.assert_sdf_output_missing(sdf.SPEF_PATH, artifacts=[sdf.SDF_PATH])
 
     def test_sdf_driver_refuses_when_the_spef_was_not_written(self):
         sdf.SPEF_PATH.unlink()
@@ -383,9 +409,15 @@ class DriverTest(unittest.TestCase):
         self.assertIn(f"required input not found at {sdf.SPEF_PATH}", err)
         self.assertEqual(launcher.calls, [])
 
+    def restore_inputs(self):
+        # P&R and extraction remove outputs the next driver needs as inputs.
+        touch(pnr.FINAL_DEF)
+        touch(sdf.SPEF_PATH)
+
     def test_nonzero_exit_stops_each_driver(self):
         for driver in DRIVERS:
             with self.subTest(driver=driver):
+                self.restore_inputs()
                 code, _out, err, launcher = self.drive(
                     driver, lambda script, log_path: (3, STDOUT + STDERR)
                 )
@@ -397,6 +429,7 @@ class DriverTest(unittest.TestCase):
         for driver, needles in REFUSED_TEXT.items():
             for needle in needles:
                 with self.subTest(driver=driver, needle=needle):
+                    self.restore_inputs()
                     code, _out, err, launcher = self.drive(
                         driver, lambda script, log_path: (0, needle)
                     )

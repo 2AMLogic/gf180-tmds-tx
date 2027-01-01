@@ -624,7 +624,7 @@ def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_
     FINAL_GDS.parent.mkdir(parents=True, exist_ok=True)
     try:
         top_only.write(str(FINAL_GDS))
-    except OSError as exc:
+    except RuntimeError as exc:
         raise PnrError(f"could not write merged GDS '{FINAL_GDS}': {exc}") from exc
     log_path.write_text(
         "[INFO] All LEF cells have matching GDS/OAS cells\n"
@@ -695,6 +695,7 @@ def main() -> int:
 
     script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input)
     print(f"Place-and-routing {TOP} ...")
+    FINAL_DEF.unlink(missing_ok=True)
     returncode, log_text = run_openroad(script, log_path)
     if openroad_failed(returncode, log_text, log_path, check_bracketed=False):
         return 1
@@ -713,9 +714,6 @@ def main() -> int:
             merge_gds(FINAL_DEF, tech_lef, sc_lef, cell_gds, gds_log)
         except PnrError as exc:
             print(f"ERROR: GDS merge failed: {exc}", file=sys.stderr)
-            return 1
-        if not FINAL_GDS.is_file():
-            print(f"ERROR: merge_gds reported success but {FINAL_GDS} was not written", file=sys.stderr)
             return 1
         print(f"OK: merged GDS written to {FINAL_GDS} (see {gds_log})")
 

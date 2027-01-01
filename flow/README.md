@@ -105,6 +105,13 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
 
 ## Running it
 
+Before launching Yosys or OpenROAD, the synthesis, place-and-route,
+netlist export and SDF extraction drivers delete the files they expect
+the tool to write (netlist, routed DEF, or SDF and SPEF). This prevents a
+previous run's output from passing the current run's checks. If a run fails
+and leaves a tracked output missing, rerun that stage or use
+`git restore -- <path>` to recover the committed copy.
+
 From a clean checkout, with the gf180mcu PDK installed (same PDK-pinning
 convention as `sim/` -- see `sim/README.md`'s "PDK variant" and
 `sim/harness/README.md`'s "Prerequisites"; `sim/pdk.json` pins

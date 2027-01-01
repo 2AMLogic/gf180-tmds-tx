@@ -110,9 +110,13 @@ def main() -> int:
         )
     )
 
+    NETLIST_PATH.unlink(missing_ok=True)
     returncode, log = enc.run_yosys(["-s", str(paths["ys"])], paths["log"])
-    if returncode != 0 or not NETLIST_PATH.is_file():
+    if returncode != 0:
         print(f"ERROR: yosys exited {returncode} -- see {paths['log']}", file=sys.stderr)
+        return 1
+    if not NETLIST_PATH.is_file():
+        print(f"ERROR: yosys reported success but {NETLIST_PATH} was not written", file=sys.stderr)
         return 1
 
     try:

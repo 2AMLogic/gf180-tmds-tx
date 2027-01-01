@@ -577,6 +577,8 @@ def main() -> int:
         f"Synthesizing {TOP} against {timing_liberty} "
         f"(timing-driven, -D {ABC_TARGET_PS}ps target) ..."
     )
+    # The committed netlist must not satisfy this run's output check.
+    NETLIST_PATH.unlink(missing_ok=True)
     returncode, log_text = run_yosys(["-p", script], log_path)
     if returncode != 0:
         print(f"ERROR: yosys exited {returncode} -- see {log_path}", file=sys.stderr)

@@ -243,6 +243,18 @@ class SkipGdsRecordTest(unittest.TestCase):
         self.assertIn("(DEF + merged GDS)", text)
         self.assertIn(f"flow/tmds_encoder/reports/{RID}.gds_merge.log", text)
 
+    def test_old_def_cannot_reach_gds_merge_when_openroad_writes_nothing(self):
+        self.final_def.parent.mkdir()
+        self.final_def.write_text("old routed DEF")
+        self.launch.side_effect = lambda script, log_path: (0, self.LOG_TEXT)
+        code, _out, err = self.drive()
+        self.launch.assert_called_once()
+        self.assertEqual(code, 1)
+        self.assertIn(f"{self.final_def} was not written", err)
+        self.assertFalse(self.final_def.exists())
+        self.merge.assert_not_called()
+        self.assertEqual(self.records_written(), [])
+
     def assert_refused_before_launch(self, missing: Path, *argv):
         missing.unlink()
         code, _out, err = self.drive(*argv)

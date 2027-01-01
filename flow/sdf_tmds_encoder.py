@@ -184,15 +184,16 @@ def main() -> int:
     STA_DIR.mkdir(parents=True, exist_ok=True)
     script = build_tcl(tech_lef, sc_lef, liberty, pnr.FINAL_DEF)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
+    outputs = (SDF_PATH, SPEF_PATH)
+    for output in outputs:
+        output.unlink(missing_ok=True)
     returncode, log_text = pnr.run_openroad(script, log_path)
     if pnr.openroad_failed(returncode, log_text, log_path):
         return 1
-    if not SDF_PATH.is_file():
-        print(f"ERROR: openroad reported success but {SDF_PATH} was not written", file=sys.stderr)
-        return 1
-    if not SPEF_PATH.is_file():
-        print(f"ERROR: openroad reported success but {SPEF_PATH} was not written", file=sys.stderr)
-        return 1
+    for output in outputs:
+        if not output.is_file():
+            print(f"ERROR: openroad reported success but {output} was not written", file=sys.stderr)
+            return 1
 
     worst_delay = parse_worst_unconstrained_delay(log_text)
     net_counts = parse_net_counts(log_text)

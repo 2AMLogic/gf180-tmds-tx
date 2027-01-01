@@ -94,15 +94,19 @@ def main() -> int:
     # sandboxed run does not depend on a writable shared temp directory.
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         script = Path(tmp) / "def2v.tcl"
-        script.write_text(
-            build_tcl(tech_lef, sc_lef, pnr.FINAL_DEF.resolve(), args.output.resolve())
-        )
+        # Resolve only the parent: an old output symlink is about to be removed.
+        output = args.output.parent.resolve() / args.output.name
+        script.write_text(build_tcl(tech_lef, sc_lef, pnr.FINAL_DEF.resolve(), output))
+        args.output.unlink(missing_ok=True)
         proc = pnr.run_openroad_script(script)
     if proc.returncode != 0:
         sys.stderr.write(proc.stdout)
         sys.stderr.write(proc.stderr)
         print(f"ERROR: openroad exited {proc.returncode}", file=sys.stderr)
         return proc.returncode
+    if not args.output.is_file():
+        print(f"ERROR: openroad reported success but {args.output} was not written", file=sys.stderr)
+        return 1
 
     text = args.output.read_text()
     instances = len(pnr.netlist_instances(text))
