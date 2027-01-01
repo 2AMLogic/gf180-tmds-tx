@@ -552,6 +552,10 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   The terminal receipts must confirm the declared output and agree with the
   measurement verdict. A completed grid with a failed measurement check and
   exit 1 records a FAIL.
+  The results and logs are read from one directory, `--out`, and it must be
+  the one the staged command wrote (compared as paths, so a leading `./` or a
+  trailing slash is the same directory): a job's other declared outputs cannot
+  supply the run's readings.
   The recorder stages the collected logs under `sim/.work/.stage/`, stores them with
   `klt artifact put` (`evidence_store.store_run`), and commits only the
   manifest, the record, the netlist snapshot and the job envelope. After a

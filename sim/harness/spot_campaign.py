@@ -568,13 +568,13 @@ def spend_block(
 
 def _check_shard_receipts(
     run: dict, status: dict, shard_entry: dict | None,
-    spec: dict, out_rel: str, expected_exit: int,
+    declared: list, expected_exit: int,
 ) -> None:
-    """Require the runner, fleet and collector to agree with the measurement verdict."""
+    """Require the runner, fleet and collector to agree with the measurement verdict.
+
+    ``declared`` is the staged output list ``_check_staged_identity`` validated.
+    """
     outputs = run.get("outputs")
-    declared = spec.get("outputs")
-    if not isinstance(declared, list) or out_rel not in declared:
-        raise CampaignError(f"spec.json does not declare campaign output {out_rel!r}")
     if (
         not isinstance(outputs, dict)
         or outputs.get("missing") != []
@@ -615,14 +615,19 @@ def _check_shard_receipts(
 
 def _check_staged_identity(
     run: dict, status: dict, spec: dict, job: dict, payload: dict,
-    start_record: dict | None,
-) -> None:
+    start_record: dict | None, out_rel: str,
+) -> list:
     """Bind the dry-run stage to what the collected job observably did.
 
     The source tarball hash does not cover the command line, so a stale or
     edited dry run can share it with the executed job. The script, repository
     and capacity must agree with the runner and fleet receipts, and the
     arguments must parse to the campaign the results record.
+
+    ``out_rel`` is the output directory ``payload`` and the logs were read
+    from. It must be the one the staged command wrote and one the stage
+    declares, so a job's other declared outputs cannot supply the readings.
+    Returns the declared output list for the receipt checks.
     """
     script = run.get("script")
     if script != ENTRY_POINT or spec.get("script") != script:
@@ -661,10 +666,11 @@ def _check_staged_identity(
     except SystemExit as exc:
         raise CampaignError(f"the staged arguments {argv!r} are not a campaign command") from exc
     experiment = payload.get("experiment")
+    staged_out = parsed.out or default_out(experiment)
     if (
         parsed.command != "run"
         or parsed.experiment != experiment
-        or (parsed.out or default_out(experiment)) != payload.get("out")
+        or staged_out != payload.get("out")
         or parsed.timeout != payload.get("timeout_s")
         or not _jobs_agree(parsed.jobs, payload)
     ):
@@ -673,6 +679,16 @@ def _check_staged_identity(
             f"(experiment {experiment!r}, out {payload.get('out')!r}, "
             f"timeout {payload.get('timeout_s')!r}, jobs {payload.get('jobs')!r})"
         )
+    # Compared as paths: a leading ./ or a trailing slash names the same directory.
+    if Path(out_rel) != Path(staged_out):
+        raise CampaignError(
+            f"the recorded output {out_rel!r} is not the output {staged_out!r} "
+            "that the staged command wrote"
+        )
+    declared = spec.get("outputs")
+    if not isinstance(declared, list) or out_rel not in declared:
+        raise CampaignError(f"spec.json does not declare campaign output {out_rel!r}")
+    return declared
 
 
 def _jobs_agree(staged_jobs: int, payload: dict) -> bool:
@@ -743,7 +759,7 @@ def build_envelope(
     if status.get("job_id") not in (None, job_id):
         raise CampaignError(f"status.json is for job {status.get('job_id')!r}, not {job_id!r}")
 
-    _check_staged_identity(run, status, spec, job, payload, start_record)
+    declared = _check_staged_identity(run, status, spec, job, payload, start_record, out_rel)
 
     group_json_path = collected.parent / "group.json"
     shard_entry = None
@@ -752,7 +768,7 @@ def build_envelope(
         shard_entry = _shard_entry(group_json, job_id)
     # Check the runner's exit code against the rebuilt verdict before copying it.
     expected_exit = VERDICT_EXIT_CODES[record["status"]]
-    _check_shard_receipts(run, status, shard_entry, spec, out_rel, expected_exit)
+    _check_shard_receipts(run, status, shard_entry, declared, expected_exit)
     envelope = {
         "schema_version": ENVELOPE_SCHEMA_VERSION,
         "kind": "repo-script",
@@ -1127,7 +1143,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--out",
         default=None,
         metavar="DIR",
-        help="the output path the run declared (default: sim/.work/spot-campaign/<experiment>)",
+        help="the output path the staged run wrote and declared "
+        "(default: sim/.work/spot-campaign/<experiment>)",
     )
     record.add_argument(
         "--stage",
@@ -1170,15 +1187,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    out_rel = args.out or default_out(args.experiment)
     try:
         if args.command == "run":
-            return run_on_spot(
-                args.experiment, args.out or default_out(args.experiment), args.jobs, args.timeout
-            )
+            return run_on_spot(args.experiment, out_rel, args.jobs, args.timeout)
         return record_on_worker(
             args.experiment,
             Path(args.collected),
-            args.out or default_out(args.experiment),
+            out_rel,
             Path(args.stage),
             Path(args.ledger_record) if args.ledger_record else None,
             args.claim,
