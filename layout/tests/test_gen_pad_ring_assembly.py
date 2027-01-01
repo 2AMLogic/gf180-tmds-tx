@@ -374,8 +374,8 @@ class DistributedTapTest(unittest.TestCase):
         # rows share one pitch bound and one drawing in pad_ring_cells.py.
         self.assertIs(pad.tap_count, cells.tap_count)
         self.assertIs(pad.tap_positions, cells.tap_positions)
-        self.assertIs(pad._draw_tap, cells._draw_tap)
-        self.assertIs(gen._draw_tap, cells._draw_tap)
+        self.assertIs(pad._draw_tap_row, cells._draw_tap_row)
+        self.assertIs(gen._draw_tap_row, cells._draw_tap_row)
         for name in ("TAP_WIDTH_UM", "TAP_MAX_PITCH_UM"):
             self.assertIs(getattr(pad, name), getattr(cells, name), name)
 
@@ -452,10 +452,10 @@ class DistributedTapTest(unittest.TestCase):
         l, b, r, t = _corners(box)
         return l * layers.DBU, b * layers.DBU, r * layers.DBU, t * layers.DBU
 
-    def test_draw_tap_is_a_contacted_implanted_comp_square_labelled_on_metal1(self):
+    def test_tap_row_draws_a_contacted_implanted_comp_square_labelled_on_metal1(self):
         cell = _StandInCell()
         with mock.patch.object(layers, "db", _FakeDb):
-            cells._draw_tap(cell, lambda spec: spec, 10.0, 20.0, cells.PPLUS, "VSS")
+            cells._draw_tap_row(cell, lambda spec: spec, [10.0], 20.0, cells.PPLUS, "VSS")
         (comp,) = cell.inserted[cells.COMP]
         l, b, r, t = self._um(comp)
         self.assertAlmostEqual((r - l, t - b), (cells.TAP_WIDTH_UM, cells.TAP_WIDTH_UM))
