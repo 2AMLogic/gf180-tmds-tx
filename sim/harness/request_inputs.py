@@ -13,7 +13,7 @@ import functools
 import re
 
 from .runner import _is_raw_meas_expr
-from .testbench import Testbench
+from .testbench import POINT_CHECKS, Testbench
 
 
 class BatchError(RuntimeError):
@@ -244,7 +244,7 @@ def limits_of(check: dict) -> dict | None:
     keys compare corners with each other and have no per-corner meaning, so
     ``klt sim`` cannot grade them (``grid_problems`` re-applies them to the
     collected report). ``None`` when the entry carries neither bound."""
-    limits = {key: check[key] for key in ("min", "max") if check.get(key) is not None}
+    limits = {key: check[key] for key in POINT_CHECKS if check.get(key) is not None}
     return limits or None
 
 

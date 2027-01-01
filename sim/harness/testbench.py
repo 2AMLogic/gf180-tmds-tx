@@ -100,8 +100,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import operator
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -135,6 +136,27 @@ FORBIDDEN_DIRECTIVES = (*FORBIDDEN_DUT_DIRECTIVES, ".include")
 #: match the testbench's own ``.tran`` analysis line -- see
 #: ``validate_transient``).
 REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
+
+#: The limits a ``checks`` entry can set, each mapped to the strict comparison
+#: ``violates(observed, limit)``, in the order a failure of each is reported.
+#: A point check is held against every reading of the measurement; a spread
+#: check against its ``(max - min) / |mean|`` across the grid, in percent.
+#: These two maps are the grading keys' one definition: ``validate_checks``
+#: refuses a check carrying any other key, and the grader
+#: (``report._evaluate_checks``), the record's limits column and the
+#: ``klt sim`` limits projection (``request_inputs.limits_of``) iterate them,
+#: so no reader can skip a key the loader accepted as a limit (issue #1980).
+POINT_CHECKS: dict[str, Callable[[float, float], bool]] = {
+    "min": operator.lt,
+    "max": operator.gt,
+}
+SPREAD_CHECKS: dict[str, Callable[[float, float], bool]] = {
+    "max_spread_pct": operator.gt,
+    "min_spread_pct": operator.lt,
+}
+
+#: Keys a ``checks`` entry may carry that grade nothing.
+CHECK_METADATA_KEYS = ("description",)
 
 #: The ngspice transient integration methods ``--solver-method`` may select,
 #: each rendered as one ``.options method=<m>`` line: the trapezoidal rule
@@ -620,11 +642,39 @@ def load(
         ) or len(set(values)) != len(values):
             raise ValueError(f"{manifest_path}: {name!r} sweep needs distinct finite numeric values")
         tb.envelope_sweeps[name] = tuple(values)
+    validate_checks(tb)
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
     validate_transient(tb)
     validate_solver_method(tb)
     return tb
+
+
+def validate_checks(tb: Testbench) -> None:
+    """Refuse a ``checks`` entry holding a key nothing grades.
+
+    Every reader takes a check's limits by key (``POINT_CHECKS``,
+    ``SPREAD_CHECKS``), so a misspelled one -- ``"max "``,
+    ``"min_spread_pc"`` -- would load as a field nothing reads: that limit
+    would be missing from the verdict, the record and the ``klt sim``
+    request alike, and a reading beyond it would pass (issue #1980). Prose
+    goes in a ``CHECK_METADATA_KEYS`` field. A key mapped to ``null`` stays
+    an unset limit.
+    """
+    allowed = (*POINT_CHECKS, *SPREAD_CHECKS, *CHECK_METADATA_KEYS)
+    for name, spec in tb.checks.items():
+        if not isinstance(spec, dict):
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: check {name!r} must be a map of "
+                f"limits, not {type(spec).__name__}"
+            )
+        unknown = [key for key in spec if key not in allowed]
+        if unknown:
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: check {name!r} has unknown key(s) "
+                f"{', '.join(map(repr, unknown))} -- a check holds only "
+                f"{', '.join(allowed)}, and a misspelled limit would grade nothing"
+            )
 
 
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
