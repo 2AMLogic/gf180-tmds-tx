@@ -671,6 +671,23 @@ the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
 ordinary `measure` expressions. `harness/crossings.py` documents the block
 and every name it expands to.
 
+The count `xn_X` covers the whole window; the shortest pulse `xmin_X` covers
+only the first `slots` crossings. A signal with more crossings than slots
+therefore reports a shortest pulse from part of its window. Set
+`"check_slots": true` in the block to grade that (issue #2085): the loader
+then adds one ordinary check per signal, `xn_X: {"max": <slots>}`, in signal
+order, ahead of the manifest's own checks. The limit is read from `slots`, so
+shortening the search tightens it in the same edit — hand-written maxima did
+not, and a 26-slot search cut to 2 kept passing on a 2.958 UI figure that was
+the first interval of a window whose shortest pulse is 0.959 UI.
+
+A `checks` entry for the same `xn_X` keeps its other limits and its own
+description (`sim/final-mux-stdcell` holds its same-edge negative control to
+`"min": 13` this way) and is refused if it sets `max`, `null` included. The
+option defaults to off: without it the block adds no check, and a bench whose
+counts are reported and not graded (`sim/final-mux-stdcell-skew`) leaves it
+out.
+
 ## What a run writes
 
 One run mints one `<record-id>` (`<YYYYMMDD>-<HHMMSS>-<short-git-sha>`) and

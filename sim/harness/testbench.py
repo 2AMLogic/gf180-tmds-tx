@@ -74,6 +74,14 @@ A manifest may declare a ``crossings`` block: crossing count, edge
 displacement and shortest pulse of one or more signals, expanded like
 ``transitions`` into expression measurements (``harness/crossings.py``).
 
+The shortest pulse is searched over the block's first ``slots`` crossings.
+A block that sets ``"check_slots": true`` also has ``load`` derive one
+ordinary check per signal, ``xn_<tag>: {"max": slots}``, so a signal with
+more crossings than the search walked fails instead of reporting a figure
+from part of its window, and the limit cannot lag a changed ``slots``
+(issue #2085, ``_with_slot_checks``). Without the key the block adds no
+check.
+
 ## Per-rate transient windows (issue #405)
 
 A transient bench whose operating points need different ``.tran`` windows
@@ -121,6 +129,7 @@ from .corners import (
     DEFAULT_TEMPERATURES_C,
 )
 from .crossings import expand as expand_crossings
+from .crossings import slot_checks as crossing_slot_checks
 from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
@@ -510,6 +519,45 @@ def _mapping(value: object, path: Path) -> dict:
     return _unique_object(value, path)
 
 
+def _with_slot_checks(checks: dict, derived: dict[str, dict], manifest_path: Path) -> dict:
+    """The manifest's ``checks`` with the maxima its ``crossings`` block
+    derives from ``slots`` (``crossings.slot_checks``, issue #2085).
+
+    The derived checks come first, in the block's signal order, and the
+    manifest's other checks follow in their own. A manifest check on a
+    derived name is merged into it: its other limits (a floor that makes the
+    signal a negative control) and its own description are kept, and the
+    derived description is used only where it wrote none. A ``max`` there is
+    refused, ``null`` included: it is a second copy of the search depth, the
+    one a changed ``slots`` would leave behind, and an unset one would read
+    as switching the derived limit off. Nothing derived (``check_slots``
+    absent or false) returns ``checks`` itself, so a bench that does not opt
+    in loads exactly as written.
+
+    An entry that is not an object is left for ``validate_checks``, which
+    refuses it by name.
+    """
+    if not derived:
+        return checks
+    merged: dict = {}
+    for name, limit in derived.items():
+        own = checks.get(name, {})
+        if not isinstance(own, dict):
+            continue
+        if "max" in own:
+            raise ValueError(
+                f"{manifest_path}: check {name!r} sets 'max', but 'crossings.check_slots' "
+                f"derives that limit from 'crossings.slots' ({limit['max']}) -- remove "
+                "the 'max' (its other limits are kept), or drop 'check_slots' to write "
+                "the maxima by hand"
+            )
+        merged[name] = {"max": limit["max"], **own}
+        merged[name].setdefault("description", limit["description"])
+    for name, spec in checks.items():
+        merged.setdefault(name, spec)
+    return merged
+
+
 def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
     """Locate a DUT netlist named by a manifest or by ``--dut``.
 
@@ -704,7 +752,10 @@ def load(
             )
         measure.update(declared)
     # A 'crossings' block (harness/crossings.py) reads only node vectors and
-    # its own entries, so it follows the manifest's measurements.
+    # its own entries, so it follows the manifest's measurements. With
+    # 'check_slots' it also declares checks, merged into the manifest's own
+    # where the Testbench is built below.
+    slot_checks: dict[str, dict] = {}
     if "crossings" in manifest:
         crossings = expand_crossings(manifest["crossings"], str(manifest_path))
         clash = sorted(crossings.keys() & measure.keys())
@@ -714,6 +765,7 @@ def load(
                 "the 'crossings' block"
             )
         measure.update(crossings)
+        slot_checks = crossing_slot_checks(manifest["crossings"], str(manifest_path))
     for key in measure:
         if not key.replace("_", "").isalnum():
             raise ValueError(
@@ -753,7 +805,9 @@ def load(
         ),
         measure=measure,
         params=params,
-        checks=_mapping(manifest.get("checks", {}), manifest_path),
+        checks=_with_slot_checks(
+            _mapping(manifest.get("checks", {}), manifest_path), slot_checks, manifest_path
+        ),
         options=tuple(manifest.get("options", ())),
         solver_method=solver_method or "",
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),

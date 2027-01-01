@@ -9,6 +9,7 @@ ordinary expression measurements that every backend evaluates::
       "gate": "v(gpad)",      # 0 outside the analysis window, 1 inside
       "ui": "v(tui_ns)",      # a node held at the unit interval, in ns
       "slots": 26,            # crossings walked for the shortest pulse
+      "check_slots": true,    # optional: grade xn_X against slots (below)
       "signals": {"c1": "v(vd_c1)"}
     }
 
@@ -41,13 +42,43 @@ figures are numbers without a meaning; read ``xn_X`` first.
 
 An extra crossing is assigned to the nearest bit boundary, not to the nearest
 *ideal* transition as ``diagnose.py`` assigns it.
+
+## Grading the search depth: ``check_slots``
+
+``xn_X`` counts over the whole window while ``xmin_X`` reads only the first
+``slots`` crossings, so a signal with more crossings than slots reports a
+shortest pulse taken from part of its window, and nothing in the figure says
+so. A ``max`` on ``xn_X`` equal to ``slots`` turns that into a failed check.
+Written by hand in ``checks`` it is a second copy of the depth, one per
+signal, that a changed ``slots`` leaves behind: issue #2085 shortened a
+26-slot search to 2 and the bench still passed, on a 2.958 UI "shortest
+pulse" that was its first interval, because its four maxima still read 26.
+
+``"check_slots": true`` makes the block the one place the depth is written.
+:func:`slot_checks` then derives, for every signal in block order, the
+ordinary check ``xn_X: {"max": slots}``, and the loader merges those into
+the manifest's ``checks`` (``testbench.load``), where the grader, the record
+and the ``klt sim`` limits projection read them like any other. A manifest
+``checks`` entry for the same ``xn_X`` keeps its other limits and its own
+description (a floor that makes the signal a negative control, say), and is
+refused if it sets ``max`` itself. The key is optional and off unless it is
+``true``: a block without it grades nothing on its own, and a bench whose
+counts are reported and not graded leaves it out.
 """
 
 from __future__ import annotations
 
-_KEYS = {"gate", "ui", "slots", "signals"}
+_REQUIRED_KEYS = {"gate", "ui", "slots", "signals"}
+_OPTIONAL_KEYS = {"check_slots"}
 #: Seconds. A slot with no crossing reads this or more.
 _MISSING = 1
+
+#: The description of a maximum :func:`slot_checks` derives; ``{slots}`` is
+#: the block's search depth.
+SLOT_CHECK_DESCRIPTION = (
+    "Measurement integrity, not a design limit: the shortest-pulse figure walks "
+    "{slots} crossings, so a copy with more has crossings it did not see."
+)
 
 
 def _min_of(terms: list[str]) -> str:
@@ -60,11 +91,19 @@ def _min_of(terms: list[str]) -> str:
     return f"min({_min_of(terms[:half])},{_min_of(terms[half:])})"
 
 
-def expand(block: object, where: str) -> dict[str, str]:
-    """The ``measure`` entries a manifest's ``crossings`` block declares, in
-    evaluation order (module docstring)."""
-    if not isinstance(block, dict) or set(block) != _KEYS:
-        raise ValueError(f"{where}: 'crossings' needs exactly the keys {sorted(_KEYS)}")
+def _validated(block: object, where: str) -> tuple[int, dict[str, str], bool]:
+    """``(slots, signals, check_slots)`` of a well-formed block. A malformed
+    one is a load error naming the manifest, for :func:`expand` and
+    :func:`slot_checks` alike."""
+    if (
+        not isinstance(block, dict)
+        or not _REQUIRED_KEYS <= set(block)
+        or not set(block) <= _REQUIRED_KEYS | _OPTIONAL_KEYS
+    ):
+        raise ValueError(
+            f"{where}: 'crossings' needs the keys {sorted(_REQUIRED_KEYS)} and may "
+            f"add only {sorted(_OPTIONAL_KEYS)}"
+        )
     slots, signals = block["slots"], block["signals"]
     if type(slots) is not int or slots < 2:
         raise ValueError(f"{where}: 'crossings.slots' must be an integer of at least 2")
@@ -74,6 +113,36 @@ def expand(block: object, where: str) -> dict[str, str]:
         # Signals and the gate are sliced, so each must be one saved vector.
         if not isinstance(expr, str) or not (expr.startswith("v(") and expr.endswith(")")):
             raise ValueError(f"{where}: 'crossings' {name!r} must be a node vector v(...)")
+    for tag in signals:
+        if not tag.replace("_", "").isalnum():
+            raise ValueError(f"{where}: 'crossings' tag {tag!r} must be alphanumeric/underscore")
+    check_slots = block.get("check_slots", False)
+    if type(check_slots) is not bool:
+        # A truthy string or a 1 would switch the grading on, and a null or
+        # a 0 off, without the manifest saying which it meant.
+        raise ValueError(f"{where}: 'crossings.check_slots' must be true or false")
+    return slots, signals, check_slots
+
+
+def slot_checks(block: object, where: str) -> dict[str, dict]:
+    """The ``checks`` entries a manifest's ``crossings`` block declares: with
+    ``check_slots`` true, ``xn_<tag>: {"max": slots}`` for every signal, in
+    block order, each carrying :data:`SLOT_CHECK_DESCRIPTION`; otherwise
+    none (module docstring, "Grading the search depth"). The limit is the
+    ``slots`` :func:`expand` walks, read from the same validated block, so
+    the two cannot disagree."""
+    slots, signals, check_slots = _validated(block, where)
+    if not check_slots:
+        return {}
+    description = SLOT_CHECK_DESCRIPTION.format(slots=slots)
+    return {f"xn_{tag}": {"max": slots, "description": description} for tag in signals}
+
+
+def expand(block: object, where: str) -> dict[str, str]:
+    """The ``measure`` entries a manifest's ``crossings`` block declares, in
+    evaluation order (module docstring). ``check_slots`` changes none of
+    them: it only adds checks (:func:`slot_checks`)."""
+    slots, signals, _ = _validated(block, where)
 
     ui = f"(vecmax({block['ui']})*1e-9)"
     gate = block["gate"]
@@ -82,8 +151,6 @@ def expand(block: object, where: str) -> dict[str, str]:
 
     measures: dict[str, str] = {}
     for tag, sig in signals.items():
-        if not tag.replace("_", "").isalnum():
-            raise ValueError(f"{where}: 'crossings' tag {tag!r} must be alphanumeric/underscore")
         hi = f"vecmax({sig}*({gate} gt 0.5)-100*({gate} le 0.5))"
         lo = f"vecmin({sig}*({gate} gt 0.5)+100*({gate} le 0.5))"
         thr = f"m_xthr_{tag}"

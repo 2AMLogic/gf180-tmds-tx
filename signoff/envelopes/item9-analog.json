@@ -143,7 +143,7 @@
         "role": "testbench",
         "path": "sim/final-mux-stdcell/testbench/tb.json",
         "passed": true,
-        "content_hash": "sha256:14a83e57c71eee16a4fa0499f68bba2de12e2f3fc9fcb28d8520f72a9e82a242"
+        "content_hash": "sha256:e7a19037df480bd4918b606ad8f69cee506698f212d8cd5bdede12798948d2c6"
       },
       {
         "check": "present",
