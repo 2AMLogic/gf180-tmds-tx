@@ -107,12 +107,13 @@ class DigitalSpecMapTests(unittest.TestCase):
     def test_negative_missing_id_is_reported(self):
         spec = load_spec()
         spec["rows"] = [r for r in spec["rows"] if r["id"] != "latency-four-clock"]
+        errors = problems(spec, load_item6())
         self.assertTrue(
             any(
                 "absent from the map" in p and "latency-four-clock" in p
-                for p in problems(spec, load_item6())
+                for p in errors
             ),
-            problems(spec, load_item6()),
+            errors,
         )
 
     def test_negative_extra_id_is_reported(self):
@@ -120,41 +121,36 @@ class DigitalSpecMapTests(unittest.TestCase):
         spec["rows"].append(
             {"id": "made-up-row", "source": "spec/tmds-tx.md", "text": "x"}
         )
+        errors = problems(spec, load_item6())
         self.assertTrue(
-            any(
-                "not classified" in p and "made-up-row" in p
-                for p in problems(spec, load_item6())
-            ),
-            problems(spec, load_item6()),
+            any("not classified" in p and "made-up-row" in p for p in errors),
+            errors,
         )
 
     def test_negative_duplicate_id_is_reported(self):
         spec = load_spec()
         spec["rows"].append(copy.deepcopy(spec["rows"][0]))
-        self.assertTrue(
-            any("duplicate" in p for p in problems(spec, load_item6())),
-            problems(spec, load_item6()),
-        )
+        errors = problems(spec, load_item6())
+        self.assertTrue(any("duplicate" in p for p in errors), errors)
 
     def test_negative_empty_id_is_reported(self):
         spec = load_spec()
         spec["rows"][0] = dict(spec["rows"][0], id="")
-        self.assertTrue(
-            any("nonempty" in p for p in problems(spec, load_item6())),
-            problems(spec, load_item6()),
-        )
+        errors = problems(spec, load_item6())
+        self.assertTrue(any("nonempty" in p for p in errors), errors)
 
     def test_negative_nonexistent_source_path_is_reported(self):
         spec = load_spec()
         spec["rows"][0] = dict(
             spec["rows"][0], source="spec/no-such-file.md section 1"
         )
+        errors = problems(spec, load_item6())
         self.assertTrue(
             any(
                 "row pixel-clock-720p60" in p and "no-such-file.md" in p
-                for p in problems(spec, load_item6())
+                for p in errors
             ),
-            problems(spec, load_item6()),
+            errors,
         )
 
     def test_negative_prose_alone_does_not_resolve(self):
@@ -162,20 +158,22 @@ class DigitalSpecMapTests(unittest.TestCase):
         # (bare "DR-0003") must be reported, not silently skipped.
         spec = load_spec()
         spec["rows"][0] = dict(spec["rows"][0], source="DR-0003")
+        errors = problems(spec, load_item6())
         self.assertTrue(
             any(
                 "row pixel-clock-720p60" in p and "does not resolve" in p
-                for p in problems(spec, load_item6())
+                for p in errors
             ),
-            problems(spec, load_item6()),
+            errors,
         )
 
     def test_negative_item6_duplication_is_reported(self):
         item6 = load_item6()
         item6["rows"].append(copy.deepcopy(item6["rows"][0]))
+        errors = problems(load_spec(), item6)
         self.assertTrue(
-            any("item6-digital-na.json" in p and "duplicate" in p for p in problems(load_spec(), item6)),
-            problems(load_spec(), item6),
+            any("item6-digital-na.json" in p and "duplicate" in p for p in errors),
+            errors,
         )
 
 
