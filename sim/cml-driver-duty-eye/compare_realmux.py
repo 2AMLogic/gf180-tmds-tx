@@ -9,10 +9,10 @@ a collected whole-grid envelope owes that row (issue #825) is computed here
 instead of transcribed -- across 45 PVT points and four loads a hand-copied
 delta table cannot be checked by its reader.
 
-Coverage is held first, against the request the report was collected from:
-every process x temperature x (supply, rate, duty) point exactly once, every
-measurement a finite number. A gap, a duplicate or an unmeasured corner is a
-PROBLEM and the comparison is not valid.
+Check coverage against the saved request first. Each process x temperature
+x (supply, rate, duty) point must occur exactly once and supply a finite
+value for every requested measurement. A gap, a duplicate or an unmeasured
+corner is a PROBLEM and invalidates the comparison.
 
 What is then reported, per duty slice:
 
@@ -114,13 +114,15 @@ def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def check_coverage(report: dict, expected: set[Point]) -> tuple[list[MeasuredCorner], list[str]]:
+def check_coverage(
+    report: dict, expected: set[Point], requested_measurements: list[dict]
+) -> tuple[list[MeasuredCorner], list[str]]:
     """Return the points and values in report order, along with any grid,
     status or measurement problems that prevent their comparison."""
     corners = report.get("corners") or []
     if not expected and not corners:
         return [], ["request and report contain no points to compare"]
-    names = [m["name"] for m in report.get("measurements") or []]
+    names = [m["name"] for m in requested_measurements]
     counts = Counter()
     measured = []
     corner_problems = []
@@ -296,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
 
     expected = expected_points(request)
     print(header(args.record_id, report, len(expected)))
-    measured, problems = check_coverage(report, expected)
+    measured, problems = check_coverage(report, expected, request["measurements"])
     if not problems:
         control = [(point, values) for point, values in measured if point[4] == CONTROL_DUTY_PCT]
         reference = [c for c in realmux["corners"] if rate_of(c) == RATE_MBPS]
