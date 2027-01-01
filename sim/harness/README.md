@@ -389,7 +389,16 @@ a complete worked example):
 }
 ```
 
-`rates_mbps` and `transient` must be declared together. At load time,
+`rates_mbps` is a JSON array of distinct finite numbers. The harness runs
+each PVT point at every rate in the order written. Repeating a rate would
+count its readings twice when grading an envelope, so the loader rejects
+duplicates, including `270` alongside `270.0` and values that become equal
+when converted to floats. Quoted numbers, booleans and `null` are invalid.
+As with `temperatures_c`, `--list` marks the bench `!!` and a run or
+`--dry-run` exits 3, naming the manifest and field.
+
+Omit `rates_mbps` or use `[]` for a bench with no rate axis. Declare
+`transient` exactly when the rate list is nonempty. At load time,
 `validate_transient` checks every `tran` command in `analyses` and
 `analyses_by_rate` against the times the record will show. The first two
 arguments must match `tstep_s` and `tstop_s`. A per-rate command uses that
