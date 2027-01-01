@@ -418,9 +418,8 @@ class SharedBuilderTests(unittest.TestCase):
         self.assertEqual(request["netlist"], UNIT_BODY)
 
     def test_offline_generation_pins_models_and_key_order(self):
-        """Pinned on each emitted request, the files a PEX run reads: a
-        single rate slice that selects other models fails under its own
-        filename."""
+        """Check models, key order, batch settings and SPICE tolerance
+        for each generated pair so a single bad rate fails by filename."""
         misleading_env = {
             "GF180_PDK_PATH": "/tmp/wrong-pdk/gf180mcuC",
             "PDK_ROOT": "/tmp/wrong-pdk",
@@ -471,13 +470,25 @@ class SharedBuilderTests(unittest.TestCase):
                     ["timeout_s", "keep_artifacts", "ngspice_init"],
                 )
                 self.assertEqual(
-                    list(request["batch"]), ["capacity_wait_s", "max_units_per_job"]
+                    list(request["batch"].items()),
+                    [
+                        ("capacity_wait_s", batch_mod.CAPACITY_WAIT_S),
+                        ("max_units_per_job", 11),
+                    ],
                 )
                 body_path = path.parent / request["netlist"]
                 self.assertEqual(body_path.stem, path.stem)
+                body = generated[body_path]
                 self.assertTrue(
-                    generated[body_path].startswith(f"* {path.stem} -- "),
+                    body.startswith(f"* {path.stem} -- "),
                     f"{body_path.name} header must match its filename",
+                )
+                self.assertEqual(
+                    [
+                        line for line in _emitted_options(body)
+                        if re.search(r"\breltol\s*=", line, re.IGNORECASE)
+                    ],
+                    [".options reltol=1e-3"],
                 )
         eye = requests[gen.REQUESTS_DIR / "cml-driver-eye.json"]
         self.assertEqual(eye["corners"]["temperature_c"], [-40.0, 27.0, 125.0])
@@ -1436,12 +1447,6 @@ class OutputLocationTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(gen.main(["--check", "--outdir", str(out_dir)]), 0)
         self.assertFalse(out_dir.exists())
-
-    def test_batch_split_and_reltol_values_are_pinned(self):
-        """Both reach the generated files, and no other test names either
-        value."""
-        self.assertEqual(gen.MAX_UNITS_PER_JOB, 11)
-        self.assertEqual(gen.PEX_RELTOL, "1e-3")
 
 
 if __name__ == "__main__":
