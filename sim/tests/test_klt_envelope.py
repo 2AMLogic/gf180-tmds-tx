@@ -13,12 +13,14 @@ window, and what ``grid_problems`` accepts as a passing whole-grid report
 committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
 must still pass ``grid_problems``, so a bench edit or a failing report
-breaks the build until a fresh envelope is minted and cited.
+breaks the build until a fresh envelope is minted and cited. Each citation
+is read as the file the manifest names (issue #1904).
 """
 
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import itertools
 import json
@@ -1272,7 +1274,8 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
 class CitedEnvelopeTests(unittest.TestCase):
     """The committed contract: every item-5 (analog) citation in
     ``signoff/manifest.json`` regenerates byte for byte from its bench and
-    passes ``grid_problems``."""
+    passes ``grid_problems``. The report is the cited path itself; its
+    request and body are the siblings ``Path.with_suffix`` names."""
 
     def setUp(self):
         manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
@@ -1289,30 +1292,31 @@ class CitedEnvelopeTests(unittest.TestCase):
         self.assertEqual(sorted((r["id"] for r in self.rows), key=int), [str(i) for i in range(1, 12)])
 
     def _cited(self):
+        """Each citation as its bench, the report path it names, and itself."""
         for citation in self.citations:
-            path = citation["file"]
-            parts = Path(path).parts
-            self.assertEqual(parts[0], "sim", path)
-            self.assertEqual(parts[2], "envelopes", path)
-            yield parts[1], Path(path).stem, citation
+            path = Path(citation["file"])
+            self.assertEqual(path.parts[0], "sim", path)
+            self.assertEqual(path.parts[2], "envelopes", path)
+            self.assertEqual(path.suffix, ".json", path)
+            yield path.parts[1], REPO / path, citation
 
     def test_cited_envelopes_regenerate_byte_for_byte(self):
-        for slug, record_id, _citation in self._cited():
+        for slug, report_path, _citation in self._cited():
             tb = load_tb(SIM_DIR / slug)
-            directory = SIM_DIR / slug / "envelopes"
-            rate = run_envelope._slice_of(tb, record_id)
-            body_path = directory / f"{record_id}.body.spice"
+            rate = run_envelope._slice_of(tb, report_path)
+            body_path = report_path.with_suffix(".body.spice")
+            request_path = report_path.with_suffix(".request.json")
             body, request = klt.render_envelope(
                 tb, body_path, rate=rate, spec_rows=run_envelope.spec_row_tags(tb)
             )
             self.assertEqual(
                 body.encode(), body_path.read_bytes(),
-                f"{slug}/{record_id}.body.spice is stale against its bench",
+                f"{slug}/{body_path.name} is stale against its bench",
             )
             self.assertEqual(
                 (json.dumps(request, indent=2) + "\n").encode(),
-                (directory / f"{record_id}.request.json").read_bytes(),
-                f"{slug}/{record_id}.request.json is stale against its bench",
+                request_path.read_bytes(),
+                f"{slug}/{request_path.name} is stale against its bench",
             )
 
     def test_cited_reports_cover_the_bench_and_pass_its_grid_checks(self):
@@ -1320,20 +1324,71 @@ class CitedEnvelopeTests(unittest.TestCase):
         for slug in sorted(slugs):
             tb = load_tb(SIM_DIR / slug)
             reports = []
-            for record_id in run_envelope.cited_record_ids(self.manifest, slug):
-                rate = run_envelope._slice_of(tb, record_id)
-                path = SIM_DIR / slug / "envelopes" / f"{record_id}.json"
-                reports.append((rate, json.loads(path.read_text())))
+            for cited in run_envelope.cited_reports(self.manifest, slug):
+                path = REPO / cited
+                reports.append((run_envelope._slice_of(tb, path), json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
+
+    def test_cited_reports_keep_the_manifest_spelling_order_and_duplicates(self):
+        files = [
+            "sim/b/envelopes/2.json",
+            "sim/a/envelopes/1.json",
+            "sim/b/envelopes/nested/3.json",
+            "sim/b/envelopes/1.json",
+            "sim/b/envelopes/2.json",
+            "sim/bb/envelopes/4.jsno",
+        ]
+        manifest = {"evidence": {"5.analog": [{"file": file} for file in files]}}
+        # Another bench's mistyped citation is that bench's problem.
+        self.assertEqual(
+            run_envelope.cited_reports(manifest, "b"),
+            [Path(files[0]), Path(files[3]), Path(files[4])],
+        )
+        with self.assertRaisesRegex(klt.EnvelopeError, r"sim/bb/envelopes/4\.jsno"):
+            run_envelope.cited_reports(manifest, "bb")
+
+    def test_verify_refuses_a_mistyped_citation_instead_of_reading_its_neighbour(self):
+        """Issue #1904: each cited report in turn is renamed ``.jsno`` in
+        memory. ``verify`` used to drop the suffix, grade the ``.json``
+        beside the missing file and print PASS; it must name the citation and
+        fail without reading that report."""
+        manifest_path = REPO / "signoff" / "manifest.json"
+        real_read_text = Path.read_text
+        for index, (slug, report_path, citation) in enumerate(self._cited()):
+            mistyped = Path(citation["file"]).with_suffix(".jsno").as_posix()
+            manifest = copy.deepcopy(self.manifest)
+            manifest["evidence"]["5.analog"][index]["file"] = mistyped
+            read = []
+
+            def read_text(path, *args, _manifest=manifest, _read=read, **kwargs):
+                _read.append(path)
+                if path == manifest_path:
+                    return json.dumps(_manifest)
+                return real_read_text(path, *args, **kwargs)
+
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(citation=citation["file"]),
+                mock.patch.object(Path, "read_text", read_text),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                code = run_envelope.main(["verify", slug])
+                self.assertIn(manifest_path, read, "the doctored manifest was never read")
+                self.assertNotEqual(code, 0)
+                self.assertIn(mistyped, err.getvalue())
+                self.assertNotIn(report_path, read)
+                # ``verify`` prints each report it reads by its path.
+                self.assertNotIn(citation["file"], out.getvalue())
+                self.assertNotIn("PASS", out.getvalue())
 
     def test_cited_envelopes_match_body_pins_and_spec_rows(self):
         import hashlib
 
-        for slug, record_id, citation in self._cited():
-            report_path = SIM_DIR / slug / "envelopes" / f"{record_id}.json"
+        for slug, report_path, citation in self._cited():
             report = json.loads(report_path.read_text())
 
-            with self.subTest(bench=slug, record_id=record_id, check="body pin"):
+            with self.subTest(bench=slug, citation=citation["file"], check="body pin"):
                 body_path = report_path.with_suffix(".body.spice")
                 self.assertEqual(
                     report["netlist"], {"path": body_path.relative_to(REPO).as_posix(), "scope": "repo"}
@@ -1342,7 +1397,7 @@ class CitedEnvelopeTests(unittest.TestCase):
                 self.assertEqual(report["provenance"]["input"]["content_hash"], body_hash)
                 self.assertEqual(citation["content_hash"], body_hash, "manifest pin")
 
-            with self.subTest(bench=slug, record_id=record_id, check="spec rows"):
+            with self.subTest(bench=slug, citation=citation["file"], check="spec rows"):
                 tagged = {
                     m["spec_row"] for m in report["measurements"] if m.get("spec_row") and m.get("limits")
                 }
