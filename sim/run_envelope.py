@@ -30,7 +30,13 @@ a shell rewrites an unquoted ``[``, ``*``, ``$`` or space in one.
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. An envelope that fails ``verify`` is not cited. Without an
+binding corner. It also holds the report to the bench's own inputs
+(``harness.klt_envelope.include_problems``, issue #2100): the DUT and the
+fragment must each appear in the include closure the run recorded
+(``environment.netlist_closure``) with the digest of the bench's file now,
+so a grid run while either file was different is not graded as the bench's.
+The problem names the record and the input. Only the files the bench selects
+are read. An envelope that fails ``verify`` is not cited. Without an
 ``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
 that is not a ``.json`` report is an error, never a pointer to the report
@@ -290,6 +296,11 @@ def cited_reports(manifest: dict, slug: str) -> list[Path]:
 
 
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
+    """Grade the bench's reports, by record ID or by citation. Each report
+    must show that its run read the bench's DUT and fragment
+    (``klt_envelope.include_problems``) and the set must pass the grid
+    check. Both kinds of problem are listed together, after the per-report
+    summaries, so an incomplete run keeps its receipts and diagnostics."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
@@ -297,7 +308,13 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
     reports = [_read_report(tb, path) for path in paths]
-    problems = klt_envelope.grid_problems(reports, tb)
+    # One read of each file the bench selects, whatever the number of reports.
+    includes = tb.direct_includes()
+    problems = [
+        problem
+        for path, (_rate, report) in zip(paths, reports)
+        for problem in klt_envelope.include_problems(path.stem, report, includes)
+    ] + klt_envelope.grid_problems(reports, tb)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:

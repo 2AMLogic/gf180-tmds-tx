@@ -250,6 +250,16 @@ RATE_PARAM = "rate_val"
 TEMP_PARAM = "temp_c"
 SWEPT_PARAMS = (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM)
 
+#: The nominal-supply reference every deck declares from the manifest's
+#: ``nominal_supply_v``. No request sweeps it, so it is not one of
+#: ``SWEPT_PARAMS`` (which also name a report's corner coordinates), but a
+#: manifest's ``params`` may not assign it either: ngspice keeps the last
+#: assignment, so ``vdd_val/vdd_nom`` would read 1.0 at a rail 10 % low
+#: (issue #2106). ``_RESERVED_PARAMS`` is every name the emitter declares
+#: itself, in the order a conflict with a manifest is reported.
+NOMINAL_PARAM = "vdd_nom"
+_RESERVED_PARAMS = (*SWEPT_PARAMS, NOMINAL_PARAM)
+
 # ngspice can stop reading a name at punctuation (vdd_val-extra sets
 # vdd_val), and a .param line can assign several names. Allow '=' in a
 # value only as part of a comparison operator (==, !=, <=, >=).
@@ -266,9 +276,11 @@ def _checked_manifest_params(
     differ only that way are one parameter assigned twice and the deck would
     keep whichever came last: refuse the pair, naming both spellings. The
     three swept names are reserved even on rateless grids and are reported
-    as swept, not as repeats, in supply, rate, temperature order. PEX omits
-    the temperature parameter entirely, so a repeated ``temp_c`` is skipped
-    before any comparison.
+    as swept, not as repeats, in supply, rate, temperature order. The
+    nominal reference is reserved the same way and reported after them:
+    its one value is ``nominal_supply_v``. PEX omits the temperature
+    parameter entirely, so a repeated ``temp_c`` is skipped before any
+    comparison.
     """
     entries: dict[str, tuple[str, str | float]] = {}
     for key, value in tb.params.items():
@@ -284,14 +296,19 @@ def _checked_manifest_params(
             raise error(
                 f"{tb.name}: manifest 'params' entry {key!r} must contain one assignment on one line"
             )
-        if name in entries and name not in SWEPT_PARAMS:
+        if name in entries and name not in _RESERVED_PARAMS:
             raise error(
                 f"{tb.name}: manifest 'params' assigns {name!r} twice: "
                 f"{entries[name][0]!r} and {key!r} (SPICE ignores case and surrounding whitespace)"
             )
         entries[name] = (key, value)
-    for name in SWEPT_PARAMS:
+    for name in _RESERVED_PARAMS:
         if name in entries:
+            if name == NOMINAL_PARAM:
+                raise error(
+                    f"{tb.name}: manifest 'params' already defines the nominal supply parameter "
+                    f"{name!r} (set 'nominal_supply_v', or use another name for a separate reference)"
+                )
             raise error(
                 f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
             )
@@ -311,14 +328,15 @@ def _param_lines(
     rate_mbps: float | None,
     error: type[BaseException] = ValueError,
 ) -> list[str]:
-    """The ``.param`` block: the supply and temperature values, the optional
-    rate parameter, then the testbench's own declared params.
+    """The ``.param`` block: the nominal reference, the supply and temperature
+    values, the optional rate parameter, then the testbench's own declared
+    params.
 
     ``temp_c=None`` declares no temperature parameter at all, including one
     the testbench's own params would declare.
     """
     lines = [
-        f".param vdd_nom={tb.nominal_supply_v!r}",
+        f".param {NOMINAL_PARAM}={tb.nominal_supply_v!r}",
         f".param {SUPPLY_PARAM}={vdd!r}",
     ]
     if temp_c is not None:

@@ -204,7 +204,7 @@ def run_case(
         "tstep_s": "10e-12",
         "tmax_s": "20e-12",
         "tstop_s": f"{tstop:.6e}",
-        "out_data": out_data,
+        "out_data": out_data.name,
     }
     deck = case_dir / "deck.spice"
     deck.write_text(fill_template(TEMPLATE, fields))
