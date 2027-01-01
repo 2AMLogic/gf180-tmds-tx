@@ -97,8 +97,6 @@ OUT_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
 
-PNR_RECORD_ID = "20260817-105608-049c240"  # issue #115's four-stage (DR-0009) P&R record, cited below
-
 SDF_PATH = STA_DIR / "tmds_encoder.sdf"
 SPEF_PATH = STA_DIR / "tmds_encoder.spef"
 
@@ -222,10 +220,8 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
 - **Record ID**: {rid}
 - **Claim**: A back-annotated SDF (real per-cell and per-net delays) and its
   underlying extracted-parasitics SPEF exist for the post-route digital
-  layout issue #115 produced (routed DEF `{routed_def}`,
-  record `{PNR_RECORD_ID}`, git commit `{sha}`) -- the four-stage (DR-0009)
-  netlist, place-and-routed through the timing-driven-synthesis + CTS +
-  timing-repair machinery issue #100 built and issue #115 extended -- built against the gf180mcu
+  layout in the routed DEF `{routed_def}` (identified by hash under "P&R
+  revision cited"), built against the gf180mcu
   `{pnr.STD_CELL_LIB}` standard-cell library at the `{pnr.STD_CELL_CORNER}` corner
   (spec/tmds-tx.md DR-0003's synthesized-domain corner, same as #82/#84/#100).
   Addresses #65 item 7 (post-layout verification) on the digital partition.
@@ -235,9 +231,10 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
   -unconstrained` is used only to log the worst-case combinational delay
   found, not to render a setup/hold pass/fail verdict -- that is issue #83's
   (STA) job, not this one's.
-- **P&R revision cited**: issue #115's evidence record `{PNR_RECORD_ID}`
-  (`flow/tmds_encoder/records/{PNR_RECORD_ID}.md`), routed DEF
-  `{routed_def}`, git commit `{sha}`.
+- **P&R revision cited**: routed DEF `{routed_def}` -- SHA-256
+  `{synth.sha256(pnr.FINAL_DEF)}`.
+  Match it against the SHA-256 in a P&R record's "Routed DEF" link to find
+  the run that wrote this DEF.
 - **Tool versions**:
   - OpenROAD/OpenSTA: `{or_version}` (run via the `openroad/orfs:latest`
     Docker image -- see `flow/README.md`'s "Pinned toolchain")

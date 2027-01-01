@@ -797,7 +797,7 @@ def render_record(
 - **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - Netlist (input, unmodified): `{netlist}`
-  - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def`
+  - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def` -- SHA-256 `{synth.sha256(FINAL_DEF)}`
   - Merged GDS: `layout/gds/tmds_encoder.gds`
   - OpenROAD script: `flow/tmds_encoder/reports/{rid}.pnr.tcl`
   - Full OpenROAD log: `flow/tmds_encoder/reports/{rid}.pnr.log`
