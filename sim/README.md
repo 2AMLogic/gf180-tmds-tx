@@ -481,6 +481,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   could confirm only process and temperature. The harness rejects an
   unknown process or a missing, non-numeric or non-finite coordinate.
   An absent or null rate identifies a point without a rate axis.
+  A record request sweeps only `vdd_val`, `rate_val` and `temp_c`, so a
+  corner whose `params` names anything else ran under a deck default the
+  request never changed. `batch.checked_corners` refuses the whole report
+  with that corner and name, before any point is built from it.
   `batch.assemble` requires each report to cover its own request's points
   exactly once. A corner returned for a different analysis window cannot
   fill a gap. Once all reports pass this check, the harness restores the
@@ -495,6 +499,13 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   every job the receipt names. One log per corner holds the submit
   transcripts, that corner's report entry and the fleet's job ids; the whole
   report stays in `report.json` under the scratch output directory.
+  Each submit's `$ ` line in a transcript is the launched argument list
+  quoted for a POSIX shell (`shlex.join`), so a line copied into Bash or
+  Dash -- the `--resume` line included -- names the same request and output
+  directory, whatever the scratch path holds: unquoted, a work directory
+  named `eye[1]` is a pattern that selects the leg in `eye1` beside it, and
+  a space splits the path (issue #2101). A path with nothing for a shell
+  to read prints as before, and logs already stored are not rewritten.
   Otherwise the record format is unchanged, so `check_records.py` and
   `check_record_citations.py` apply as before.
 - **`--stage-models`** sets `options.stage_model_inputs: true` on every
@@ -740,7 +751,13 @@ record's author, not the harness:
   is machine-computed rather than transcribed by eye. It reads each record's
   measurements from the per-corner table under its **Result** field and from
   nowhere else: a table in a free-text note is not compared, even one that
-  repeats the `corner-id` heading to quote a few corners. A point that errored in
+  repeats the `corner-id` heading to quote a few corners. A `corner-id` has
+  one row in that table: a record giving one a second row — an identical
+  copy included — is not compared at all (exit 1, naming the file and the
+  id), because either row's position would otherwise decide which readings
+  and which verdict are reported. The harness writes one row per point, so
+  only a hand-written record can need its ids told apart first. A point
+  that errored in
   both records is not a verdict change, whatever message each run left: the
   records keep their own diagnostics. Each row also carries
   a `pairs` count — shared corners with a finite number in both records, over all

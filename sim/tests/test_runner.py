@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -664,6 +665,56 @@ class SweptParameterTests(unittest.TestCase):
             name = first.strip().lower()
             self._assert_rejected(
                 {first: 3.3, second: 3.6}, f"already defines the swept parameter {name!r}"
+            )
+
+    def test_manifest_cannot_redefine_the_nominal_supply_in_any_deck_or_request(self):
+        # Issue #2106: the harness assigns vdd_nom first and ngspice keeps the
+        # last assignment, so a manifest's 2.97 made vdd_val/vdd_nom read 1.0
+        # at the 2.97 V rail, where the ratio to the 3.3 V nominal is 0.9.
+        reason = (
+            "already defines the nominal supply parameter 'vdd_nom' "
+            "(set 'nominal_supply_v', or use another name for a separate reference)"
+        )
+        for params in (
+            {"vdd_nom": 2.97},
+            {" VDD_NOM ": 2.97},
+            {"Vdd_Nom\t": "{vdd_val}"},
+            # Two spellings are the one reserved name, not a bench's own repeat.
+            {"vdd_nom": 3.3, "VDD_NOM": 2.97},
+        ):
+            self._assert_rejected(params, reason)
+
+    def test_a_swept_name_is_reported_before_the_nominal_one(self):
+        for params, name in (
+            ({"vdd_nom": 2.97, "temp_c": 85}, "temp_c"),
+            ({"VDD_NOM": 2.97, "temp_c": 85, " vdd_val ": 3.3}, "vdd_val"),
+        ):
+            self._assert_rejected(params, f"already defines the swept parameter {name!r}")
+
+    def test_the_nominal_supply_is_assigned_once_beside_names_that_resemble_it(self):
+        # Only a second assignment of the name is refused: a longer name is
+        # another parameter to ngspice, and a value may read vdd_nom.
+        params = {
+            "VDD_NOM_EXTRA": 2.97, "my_vdd_nom": "{vdd_nom}", "rail_ratio": "{vdd_val/vdd_nom}",
+        }
+        tb, _ = dut_testbench(
+            self, **SOLVER_METHOD_TRANSIENT, params=params, nominal_supply_v=3.0
+        )
+        pdk, point = fake_pdk(), make_point(vdd=2.7, rate_mbps=742.5)
+        batch_mod.dry_run_swept_text(tb, pdk, [point])
+        for body in (
+            runner_mod.compose_deck(tb, pdk, point),
+            batch_mod.compose_swept_body(tb, pdk, [point]),
+            _envelope_body(tb),
+        ):
+            self.assertEqual(
+                re.findall(r"(?im)^\.param\s+vdd_nom\s*=.*$", body), [".param vdd_nom=3.0"]
+            )
+            self.assertIn(
+                ".param VDD_NOM_EXTRA=2.97\n"
+                ".param my_vdd_nom={vdd_nom}\n"
+                ".param rail_ratio={vdd_val/vdd_nom}\n",
+                body,
             )
 
     def test_unrelated_params_keep_their_spelling_values_and_order(self):
