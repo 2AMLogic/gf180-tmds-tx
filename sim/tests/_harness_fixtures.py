@@ -428,6 +428,27 @@ def pasted_argv(shell: str, command: str, cwd: Path) -> list[str]:
     return proc.stdout.split("\0")[:-1]
 
 
+#: Directory names a shell reads as more than a name, each with the sibling
+#: an unquoted spelling of it names instead where one has to exist for that.
+#: A run of spaces splits the path and collapses, ``[1]`` is a pattern for
+#: ``1``, a lone quote never closes, ``$HOME`` expands and a backslash is
+#: dropped. ``plain`` is the control: nothing in it is quoted.
+PASTE_DIRECTORIES = (
+    ("plain", None),
+    ("two  words", None),
+    ("eye[1]", "eye1"),
+    ("it's", None),
+    ("$HOME", None),
+    ("back\\slash", None),
+)
+
+
+def logged_commands(transcript: str) -> list[str]:
+    """The command of every ``$ `` line of a ``klt sim`` transcript, in the
+    order the submits were made."""
+    return [line[2:] for line in transcript.split("\n") if line.startswith("$ ")]
+
+
 def options_testbench(case: unittest.TestCase, **extra) -> tb_mod.Testbench:
     """The minimal op-point manifest the ``.options`` suites feed both
     composers, plus whatever ``options``/``transient`` the test adds."""

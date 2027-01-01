@@ -384,21 +384,20 @@ def _exec_klt(
     ``(proc, transcript)``.
 
     The command starts with :func:`sim_command`, so every submit carries
-    the host-mandated ``--wait-for-capacity``, and renders the same
-    ``$ cmd`` / ``exit=`` / ``--- stdout ---`` / ``--- stderr ---``
-    transcript. ``FileNotFoundError`` (no ``klt`` on PATH) propagates;
-    parsing ``proc.stdout`` is left to the caller, which maps a missing klt
-    and a run that printed no JSON to its own failure contract.
+    the host-mandated ``--wait-for-capacity``. The transcript is this one
+    submit as :func:`_attempt_transcript` writes it with both streams --
+    ``$ cmd`` / ``exit=`` / ``--- stdout ---`` / ``--- stderr ---`` -- the
+    text the leg's logs keep for the same process, so there is one
+    rendering of a submit's command line (issue #2101).
+    ``FileNotFoundError`` (no ``klt`` on PATH) propagates; parsing
+    ``proc.stdout`` is left to the caller, which maps a missing klt and a
+    run that printed no JSON to its own failure contract.
     """
     cmd = [*sim_command(klt or KLT, request_path), "-o", str(out_dir)]
     if resume:
         cmd.append("--resume")
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    transcript = (
-        f"$ {' '.join(cmd)}\nexit={proc.returncode}\n--- stdout ---\n{proc.stdout}\n"
-        f"--- stderr ---\n{proc.stderr}\n"
-    )
-    return proc, transcript
+    return proc, _attempt_transcript([("", proc)], include_stdout=True)
 
 
 def _stderr_error(stderr: str) -> tuple[str, str] | None:
@@ -1128,25 +1127,38 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
 def _command_line(proc: subprocess.CompletedProcess) -> str:
     """The ``klt sim`` command line a completed process ran, as
     ``subprocess.run`` was given it (``proc.args``); ``""`` when the process
-    object names none."""
+    object names none.
+
+    An argument list is quoted for a POSIX shell: a logged line is copied
+    back into one -- the ``--resume`` line to finish a leg by hand -- and
+    joined with bare spaces a ``[``, ``$`` or space in a path was the
+    shell's to rewrite, so ``eye[1]/...`` named the request and the output
+    directory of the leg in ``eye1`` beside it (issue #2101). An argument
+    with nothing for a shell to read prints as it always did. A command
+    given as one string is shell text already and is kept as written."""
     args = proc.args
-    return " ".join(str(arg) for arg in args) if isinstance(args, (list, tuple)) else str(args or "")
+    return shlex.join(map(str, args)) if isinstance(args, (list, tuple)) else str(args or "")
 
 
 def _attempt_transcript(
     attempts: list[tuple[str, subprocess.CompletedProcess]], *, include_stdout: bool = False
 ) -> str:
     """Every submit of one request as log text: the separator saying why it
-    was submitted again, the command line, the exit status and stderr, with
-    stdout ahead of stderr when ``include_stdout``."""
-    text = ""
+    was submitted again, the command line (:func:`_command_line`), the exit
+    status and stderr, with stdout ahead of stderr when ``include_stdout``.
+
+    The one rendering of a submit: the launcher's returned transcript and
+    the no-report log take it with stdout, a corner's log without. The
+    pieces are joined once, so a stream is copied into the text and nowhere
+    else on the way."""
+    parts: list[str] = []
     for separator, proc in attempts:
-        stdout = f"--- stdout ---\n{proc.stdout}\n" if include_stdout else ""
-        text += (
-            f"{separator}$ {_command_line(proc)}\nexit={proc.returncode}\n"
-            f"{stdout}--- stderr ---\n{proc.stderr}\n"
-        )
-    return text
+        parts += (separator, "$ ", _command_line(proc), "\nexit=", str(proc.returncode), "\n")
+        if include_stdout:
+            # ``str`` of a captured text stream is the stream itself, not a copy.
+            parts += ("--- stdout ---\n", str(proc.stdout), "\n")
+        parts += ("--- stderr ---\n", str(proc.stderr), "\n")
+    return "".join(parts)
 
 
 def _incomplete_log_names(report: dict, stem: str) -> Iterator[str]:
