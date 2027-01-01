@@ -1919,6 +1919,42 @@ class RecordTests(CampaignCase):
         ])
         self.assertEqual(self.grid_calls, 1)
 
+    def test_malformed_put_success_publishes_nothing_and_the_retry_reuses_the_grid(self):
+        """Issue #2054: ``klt artifact put`` exits 0 and names every log, but
+        one entry is not one the committed-manifest check accepts. A
+        mismatched URI used to be recorded as a PASS; a missing size raised
+        an uncaught ``KeyError`` while the record was rendered."""
+        collected = self.finished()
+        for edit, problem in (
+            (
+                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                "entries[0]: uri key does not end in the entry's sha256",
+            ),
+            ({"size": None}, "entries[0]: missing size"),
+        ):
+            with self.subTest(problem=problem):
+                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(problem, out)
+                self.assertFalse((self.root / "manifests").exists())
+                for kind in ("records", "netlist-snapshots", "corners"):
+                    self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
+                staged = evidence_store.STAGE_ROOT.glob(f"{EXPERIMENT}/*/*.log")
+                self.assertCountEqual([log.stem for log in staged], GRID)
+        fake_klt_fault(self.klt, "bad-entry", None)
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        manifests = list((self.root / "manifests" / "artifacts").glob("*.json"))
+        self.assertEqual([p.name for p in manifests], [f"{EXPERIMENT}-{record_id}.manifest.json"])
+        names = [entry["name"] for entry in json.loads(manifests[0].read_text())["entries"]]
+        self.assertCountEqual(names, [
+            evidence_store.entry_name(EXPERIMENT, record_id, c + ".log") for c in GRID
+        ])
+        self.assertEqual(self.grid_calls, 1)
+        self.assertEqual(self.lint_evidence(), [])
+
     def test_retry_refuses_staged_logs_that_differ_from_the_collection(self):
         collected = self.finished()
         fake_klt_fault(self.klt, "fail-on", "tt_27c")

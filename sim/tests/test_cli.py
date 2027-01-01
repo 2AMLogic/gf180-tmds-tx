@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -25,8 +26,12 @@ from _harness_fixtures import (  # noqa: E402
     _experiment,
     _write_manifest,
     counted_sources_reads,
+    dc_testbench,
     dut_testbench,
+    fake_klt_fault,
     fake_pdk,
+    frozen_clock,
+    install_fake_klt,
     make_point,
     make_temp_dir,
     metadata_pdk,
@@ -672,6 +677,99 @@ class CliPdkRevisionTests(unittest.TestCase):
         )
         self.assert_cites(run, "9a8b7c6d")
         self.assertIsNone(run["record"])
+
+
+class CliStoredManifestTests(unittest.TestCase):
+    """Issue #2054: ``klt artifact put`` exits 0 with a manifest the
+    committed-manifest check rejects. The run must exit 3 with nothing
+    published. The real CLI, ``run_grid``, store and record writers run
+    against the fake ``klt``; only ngspice and the PDK lookup are stubbed."""
+
+    def setUp(self):
+        self.tb = dc_testbench(self)
+        self.root = self.tb.experiment_dir.parent
+        self.klt = install_fake_klt(self, self.root / "bin")
+        real_run_grid = runner_mod.run_grid
+        simulated = subprocess.CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+
+        def grid(*args, **kwargs):
+            with mock.patch.object(runner_mod.subprocess, "run", return_value=simulated):
+                return real_run_grid(*args, **kwargs)
+
+        patches = contextlib.ExitStack()
+        self.addCleanup(patches.close)
+        for patcher in (
+            frozen_clock(),
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "REPO_ROOT", self.root),
+            mock.patch.object(cli_mod, "WORK_DIR", self.root / "work"),
+            mock.patch.object(evidence_store_mod, "STAGE_ROOT", self.root / "stage"),
+            mock.patch.object(evidence_store_mod, "preflight"),
+            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "run_grid", side_effect=grid),
+        ):
+            patches.enter_context(patcher)
+
+    def cli(self) -> tuple[int, str, str]:
+        """One recording run of a single corner: exit code, stdout, stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = run_cli(
+                cli_mod.main,
+                [
+                    str(self.tb.directory), "--corners", "tt", "--temps", "27",
+                    "--supply-tol", "0", "--subset-reason", "manifest check", "--quiet",
+                ],
+            )
+        return code, out, err.getvalue()
+
+    def published(self) -> list[str]:
+        """Every file under the manifest and evidence trees, relative to the root."""
+        trees = [self.root / "manifests"] + [
+            self.tb.experiment_dir / kind
+            for kind in (report_mod.RECORDS_DIR, report_mod.SNAPSHOT_DIR, report_mod.CORNERS_DIR)
+        ]
+        return sorted(
+            path.relative_to(self.root).as_posix()
+            for tree in trees
+            for path in tree.rglob("*")
+            if path.is_file()
+        )
+
+    def test_a_malformed_put_success_exits_3_and_publishes_nothing(self):
+        for edit, problem in (
+            (
+                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                "entries[0]: uri key does not end in the entry's sha256",
+            ),
+            ({"size": None}, "entries[0]: missing size"),
+        ):
+            with self.subTest(problem=problem):
+                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                code, out, err = self.cli()
+                self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, out + err)
+                self.assertIn("error: evidence not recorded: ", err)
+                self.assertIn(problem, err)
+                self.assertNotIn("status    :", out)
+                self.assertEqual(self.published(), [])
+                staged = [log.name for log in (self.root / "stage").rglob("*.log")]
+                self.assertEqual(staged, ["tt_27c_3.30v.log"])
+
+    def test_a_well_formed_put_publishes_the_manifest_snapshot_and_record(self):
+        code, out, err = self.cli()
+        self.assertEqual(code, cli_mod.EXIT_OK, out + err)
+        self.assertIn("status    : PASS", out)
+        snapshot, record, manifest = self.published()
+        exp = self.tb.experiment
+        record_id = Path(record).stem
+        self.assertEqual(manifest, f"manifests/artifacts/{exp}-{record_id}.manifest.json")
+        self.assertEqual(record, f"{exp}/records/{record_id}.md")
+        self.assertEqual(snapshot, f"{exp}/netlist-snapshots/{record_id}.spice")
+        (entry,) = json.loads((self.root / manifest).read_text())["entries"]
+        self.assertIn(
+            f"| `{entry['name']}` | {entry['size']} | `{entry['sha256']}` |",
+            (self.root / record).read_text(),
+        )
 
 
 class PdkConfigRefusalTests(unittest.TestCase):

@@ -81,6 +81,38 @@ class StoreCase(unittest.TestCase):
         with mock.patch.object(evidence_store.subprocess, "run", run):
             yield puts
 
+    @contextlib.contextmanager
+    def manifest_rewritten(self, rewrite):
+        """Each put inside the block runs for real and still exits 0; the
+        manifest it wrote is then replaced by the text ``rewrite`` returns
+        for its parsed JSON, or removed when that is ``None``."""
+        real_run = subprocess.run
+
+        def run(argv, *args, **kwargs):
+            done = real_run(argv, *args, **kwargs)
+            if list(argv[1:3]) == ["artifact", "put"] and "--manifest" in argv:
+                manifest = Path(argv[argv.index("--manifest") + 1])
+                text = rewrite(json.loads(manifest.read_text()))
+                if text is None:
+                    manifest.unlink()
+                else:
+                    manifest.write_text(text)
+            return done
+
+        with mock.patch.object(evidence_store.subprocess, "run", run):
+            yield
+
+    def assert_refused_with_nothing_published(self, pattern: str) -> str:
+        """``store`` raises, naming ``pattern`` and the stage directory, and
+        leaves both staged logs and no manifest tree. Returns the message."""
+        with self.assertRaisesRegex(evidence_store.EvidenceStoreError, pattern) as raised:
+            self.store()
+        message = str(raised.exception)
+        self.assertIn(str(self.stage), message)
+        self.assertFalse((self.root / "manifests").exists())
+        self.assertEqual(len(list(self.stage.glob("*.log"))), 2)
+        return message
+
 
 class ManifestLintMixin:
     """Lint the ``bench`` evidence a case wrote under ``self.root``."""
@@ -160,6 +192,85 @@ class StoreRunTests(ManifestLintMixin, StoreCase):
         self.assertIn(str(self.stage), str(raised.exception))
         self.assertFalse((self.root / "manifests").exists())
         self.assertEqual(len(list(self.stage.glob("*.log"))), 2)
+
+    def test_a_put_that_succeeds_with_a_malformed_entry_publishes_nothing(self):
+        """Issue #2054: ``klt`` exits 0 and names both logs, but one entry is
+        not one the committed-manifest check accepts. A mismatched URI used
+        to be published under a PASS record CI then rejected; a missing size
+        was published and only failed when the record was rendered."""
+        for edit, problem in (
+            (
+                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                r"entries\[0\]: uri key does not end in the entry's sha256",
+            ),
+            ({"size": None}, r"entries\[0\]: missing size"),
+            ({"sha256": "0" * 63}, r"entries\[0\]: sha256 must be 64 lowercase hex digits"),
+            ({"bucket": "b"}, r"entries\[0\]: unknown field\(s\) bucket"),
+            ({"media_type": "arn:aws:s3:::bucket"}, "names a storage location"),
+        ):
+            with self.subTest(edit=edit):
+                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                with self.recorded_puts() as puts:
+                    self.assert_refused_with_nothing_published(problem)
+                self.assertEqual(len(puts), 1, puts)
+        # The refusals left the stage as it was: the same logs store once the
+        # receipt is well formed.
+        fake_klt_fault(self.klt, "bad-entry", None)
+        self.assertEqual(len(self.store()["entries"]), 2)
+
+    def test_a_put_that_succeeds_with_a_malformed_manifest_publishes_nothing(self):
+        """The file itself, not one entry: unreadable, the wrong schema, or
+        entries that are not objects (an uncaught ``AttributeError`` before
+        issue #2054)."""
+        for label, rewrite, problem in (
+            ("removed", lambda doc: None, "unreadable manifest"),
+            ("not JSON", lambda doc: "{", "unreadable manifest"),
+            ("a list", lambda doc: json.dumps(doc["entries"]), r"not \{schema_version: 1"),
+            (
+                "schema 2",
+                lambda doc: json.dumps({**doc, "schema_version": 2}),
+                r"not \{schema_version: 1",
+            ),
+            (
+                "no entries",
+                lambda doc: json.dumps({**doc, "entries": []}),
+                r"not \{schema_version: 1",
+            ),
+            (
+                "entries are names",
+                lambda doc: json.dumps({**doc, "entries": [e["name"] for e in doc["entries"]]}),
+                r"entries\[0\]: entry is not an object; entries\[1\]: entry is not an object",
+            ),
+        ):
+            with self.subTest(label), self.manifest_rewritten(rewrite):
+                self.assert_refused_with_nothing_published(problem)
+
+    def test_a_refusal_spells_out_the_first_problems_and_counts_the_rest(self):
+        def rewrite(doc):
+            for entry in doc["entries"]:
+                del entry["size"], entry["kind"]
+            return json.dumps(doc)
+
+        with self.manifest_rewritten(rewrite):
+            message = self.assert_refused_with_nothing_published("missing size, kind")
+        self.assertEqual(message.count("entries["), evidence_store.MAX_REPORTED_PROBLEMS)
+        self.assertIn("(and 3 more)", message)
+
+    def test_the_published_manifest_is_the_bytes_klt_wrote(self):
+        """Validation reads the private manifest; it never rewrites it."""
+        written = []
+
+        def keep(doc):
+            written.append(json.dumps(doc, indent=1) + "\n")
+            return written[-1]
+
+        with self.manifest_rewritten(keep):
+            stored = self.store()
+        self.assertEqual((self.root / stored["manifest"]).read_text(), written[0])
+        self.assertEqual(
+            [entry["name"] for entry in stored["entries"]],
+            sorted(entry["name"] for entry in json.loads(written[0])["entries"]),
+        )
 
     def test_a_leftover_pending_manifest_never_reaches_the_final_one(self):
         """Remove scratch left beside the stage by older writers."""
