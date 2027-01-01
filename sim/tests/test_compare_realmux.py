@@ -361,6 +361,21 @@ class ControlComparisonTests(unittest.TestCase):
         )
         self.assertEqual(rows["cmis"]["pairs"], 1)
 
+    def test_duplicate_references_are_rejected_before_reading_either_corner(self):
+        control = [_corner("tt", 27.0, 3.3, 1e-4, 1e-5, duty=50.0)]
+        good = _corner("tt", 27.0, 3.3, 0.0, 1e-5)
+        bad = _corner("tt", 27.0, 3.3, 0.0, None, status="error")
+        measured = _measured(control)
+        with mock.patch.object(cmp_mod, "values_of", wraps=cmp_mod.values_of) as values_of:
+            rows, problems = cmp_mod.compare_controls(measured, [good, bad])
+        values_of.assert_not_called()
+        self.assertEqual(
+            problems,
+            ["control ('tt', 27.0, 3.3): 2 realmux corners at 270 Mbps, expected exactly 1"],
+        )
+        for load in cmp_mod.LOADS:
+            self.assertEqual(rows[load], {"pairs": 0, "clock": None, "grid": None})
+
     def test_unusable_reference_is_reported_in_control_order_and_forms_no_pair(self):
         control = [
             _corner(process, 27.0, 3.3, 1e-4, 1e-5, duty=50.0) for process in ("sf", "tt", "ff")
@@ -403,7 +418,11 @@ class ControlComparisonTests(unittest.TestCase):
         other_rate = _corner("tt", 27.0, 3.3, 0.0, False, rate=742.5, status="error")
         other_pvt = _corner("ss", 27.0, 3.3, 0.0, None, status="inconclusive")
         matched = _corner("tt", 27.0, 3.3, None, 1e-5)
-        for reference in ([other_rate, matched, other_pvt], [matched, other_pvt, other_rate]):
+        for reference in (
+            [other_rate, matched, other_pvt],
+            [matched, other_pvt, other_rate],
+            [other_rate, other_pvt, matched, other_pvt, other_rate],
+        ):
             rows, problems = cmp_mod.compare_controls(_measured(control), reference)
             self.assertEqual(problems, [])
             self.assertEqual([rows[load]["pairs"] for load in cmp_mod.LOADS], [1, 1, 1, 1])
@@ -616,6 +635,30 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("PROBLEM", out)
         worst = ["2", "0.12499", "tt/27C/3.3V", "0.1249", "tt/27C/3.3V"]
         self.assertEqual(self._control_table(out), {load: worst for load in cmp_mod.LOADS})
+
+    def test_duplicate_references_leave_only_the_unique_pair_on_every_load(self):
+        corners, (tt, ss) = self._two_controls()
+        other = _corner("tt", 27.0, 3.3, 0.0, 0.0625)
+        remaining = ["1", "0", "ss/27C/3.3V", "9e-05", "ss/27C/3.3V"]
+        for case, duplicates in (
+            ("first", [other, tt]),
+            ("last", [tt, other]),
+            ("identical", [tt, tt]),
+            ("triple", [tt, other, tt]),
+        ):
+            with self.subTest(case=case):
+                self._collect(_report(corners), [*duplicates, ss])
+                code, out, err = self._main(self.RECORD_ID)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(
+                    f"PROBLEM: control ('tt', 27.0, 3.3): {len(duplicates)} realmux corners"
+                    " at 270 Mbps, expected exactly 1\n",
+                    out,
+                )
+                self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
+                self.assertEqual(
+                    self._control_table(out), {load: remaining for load in cmp_mod.LOADS}
+                )
 
     def test_unusable_reference_reading_is_a_problem_not_a_pair_or_a_crash(self):
         corners, reference = self._two_controls()
