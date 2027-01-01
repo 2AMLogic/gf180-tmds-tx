@@ -24,6 +24,7 @@ import dataclasses
 import os
 import random
 import shutil
+import subprocess
 import sys
 import unittest
 from collections import Counter
@@ -1292,7 +1293,12 @@ class CliTests(unittest.TestCase):
         """Outside a git checkout the inventory is the directory walk's own:
         files only, repo-relative, in the order the walk yields them. The
         record listing and the diagnostics are ordered where they are
-        printed, so every walk order produces the same report."""
+        printed, so every walk order produces the same report.
+
+        Git cannot start throughout, so the CLI takes the fallback wherever
+        TMPDIR sits, and the inventory it hands to ``collect_experiments`` is
+        read from that one call rather than from a second, differently
+        shuffled walk."""
         root = make_temp_dir(self)
         newer_id = "20260801-120000-abc1234"
         base = "sim/output-voltage-tc"
@@ -1309,28 +1315,37 @@ class CliTests(unittest.TestCase):
             (root / rel).write_text("* unrecorded\n")
         files += unrecorded
 
-        real_rglob = Path.rglob
-        yielded: list = []
-
-        def walking(reorder):
-            def rglob(self, pattern, **kwargs):
-                yielded[:] = reorder(list(real_rglob(self, pattern, **kwargs)))
-                return iter(yielded)
-
-            return mock.patch.object(Path, "rglob", rglob)
-
+        inventory = sorted((root / "sim").rglob("*"))
         rng = random.Random(0)
         reorders = [sorted, lambda walk: sorted(walk, reverse=True)]
         reorders += [lambda walk: rng.sample(walk, len(walk))] * 20
         reports = []
         for reorder in reorders:
-            with walking(reorder):
-                paths, source = evidence_lint.list_evidence_paths(root)
-                walked = [p.relative_to(root).as_posix() for p in yielded if p.is_file()]
+            order = reorder(inventory)
+            walks: list = []
+
+            def rglob(walked, pattern):
+                walks.append((walked, pattern))
+                return iter(order)
+
+            with (
+                mock.patch.object(Path, "rglob", rglob),
+                mock.patch.object(
+                    subprocess, "Popen", side_effect=FileNotFoundError("git")
+                ),
+                mock.patch.object(
+                    evidence_lint,
+                    "collect_experiments",
+                    wraps=evidence_lint.collect_experiments,
+                ) as collect,
+            ):
                 reports.append(self.run_cli("--root", str(root)))
-            self.assertEqual(source, "filesystem walk (not a git checkout)")
+            paths = collect.call_args.args[0]
+            self.assertEqual(walks, [(root / "sim", "*")])
             self.assertIsInstance(paths, list)
-            self.assertEqual(paths, walked)
+            self.assertEqual(
+                paths, [p.relative_to(root).as_posix() for p in order if p.is_file()]
+            )
             self.assertEqual(Counter(paths), Counter(files))
 
         code, out = reports[0]
