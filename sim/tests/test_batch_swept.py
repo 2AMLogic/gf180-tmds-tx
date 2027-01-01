@@ -99,6 +99,10 @@ params = corners.get("params") or {}
 rows = [dict(zip(params, row)) for row in zip(*params.values())] if params else [{}]
 units = [(proc["name"], temp, {**row, "temp_c": temp})
          for proc in corners["process"] for temp in corners["temperature_c"] for row in rows]
+if mode in ("swap-all", "swap-first"):
+    # Exchange all or just the first corner between the two rate windows.
+    for _, _, row in (units if mode == "swap-all" else units[:1]):
+        row["rate_val"] = {742.5: 270.0, 270.0: 742.5}[row["rate_val"]]
 per_job = max(1, math.ceil(len(units) / math.ceil(len(units) / 11)))
 njobs = math.ceil(len(units) / per_job)
 
@@ -908,6 +912,7 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         for mode, measured in (
             ("ok", 3), ("fail", 3), ("missing", 2), ("error", 2), ("drop", 2), ("extra", 3), ("dup", 3),
+            ("swap-all", 0), ("swap-first", 2),
         ):
             with self.subTest(first_request=mode):
                 self.set_modes({"swept-1": mode, "swept-2": REFUSED})
@@ -950,10 +955,23 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         for call in run.call_args_list:
             self.assertNotIn("ngspice", str(call.args[0][0]))
 
+    def test_separate_requests_cannot_share_a_corner_log(self):
+        tb = per_rate_testbench(self)
+        # Only 742.5 selects the short window, but both rates print as 742p5.
+        points = [make_point(rate_mbps=rate) for rate in (742.5, 742.50001)]
+        self.assertEqual(points[0].log_name, points[1].log_name)
+        seen = []
+        with self.assertRaisesRegex(batch_mod.BatchError, "duplicate point"):
+            self.run_leg(tb=tb, points=points, on_result=seen.append)
+        self.assertEqual(self.submits("swept-2"), 1)
+        self.assertEqual(seen, [])
+
     def test_the_leg_writes_one_body_and_one_request_per_analysis(self):
         tb = per_rate_testbench(self)
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
-        results = self.run_leg(tb=tb, points=points)
+        seen = []
+        results = self.run_leg(tb=tb, points=points, on_result=seen.append)
+        self.assertEqual([r.point for r in seen], points)
         work = self.tmp / "work"
         self.assertEqual(
             sorted(p.name for p in work.iterdir() if p.suffix in (".spice", ".json")),
@@ -1158,6 +1176,23 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertEqual(run["out"].count("ok   "), 6)
         request = json.loads(next(self.tmp.glob("**/swept-1.request.json")).read_text())
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
+
+    def test_crossed_replies_stop_the_leg_before_progress_or_publication(self):
+        # Together the two reports still cover every point exactly once.
+        for mode, args in itertools.product(
+            ("swap-all", "swap-first"), (("--subset-reason", self.REASON), ("--no-write",))
+        ):
+            with self.subTest(mode=mode, args=args):
+                self.set_modes({"swept-1": mode, "swept-2": mode})
+                run = self.cli(*args)
+                self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+                self.assertIn("missing point tt_27c_2.97v_742p5mbps", run["err"])
+                self.assertIn("unexpected point tt_27c_2.97v_270mbps", run["err"])
+                self.assertNotIn("ok   ", run["out"])
+                self.assertNotIn("summary (", run["out"])
+                self.assertFalse(run["stored"])
+                self.assertFalse(run["snapshotted"])
+                self.assertIsNone(run["record"])
 
     def test_retry_rejects_leftover_logs_before_upload(self):
         """A failed leg leaves no Markdown to reserve its record ID (#1982)."""
