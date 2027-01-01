@@ -121,7 +121,7 @@ from harness.klt_envelope import (  # noqa: E402
 )
 from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED_PDK  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
-from harness.testbench import load as load_testbench  # noqa: E402
+from harness.testbench import _option_tokens, load as load_testbench  # noqa: E402
 
 # The pad-ring wrapper's four cards are rendered beside the extracted-DUT
 # translators, which close the standalone DUT around the same adapter.
@@ -264,6 +264,32 @@ def _graded_measurements(tb) -> list[dict]:
         raise SystemExit(str(exc)) from exc
 
 
+def _without_reltol(lines: tuple[str, ...]) -> tuple[str, ...]:
+    """The shared option builder's ``.options`` cards with every ``reltol``
+    setting removed, so ``PEX_RELTOL`` is the one tolerance a body carries.
+
+    Each card's entry is scanned by the harness's own option scan
+    (``harness.testbench._option_tokens``), so the generator and the harness
+    agree on where an option ends, what a quote holds and where a comment
+    starts. Only an option named exactly ``reltol`` (in any case) is
+    removed: a card naming none is returned as it was given, a card naming
+    one keeps its other options, each as written and in card order, and a
+    card left with no option is dropped. A prefix test on the whole card
+    used to stand here, which took ``method=gear`` out with a leading
+    ``reltol`` and kept a trailing one as a second tolerance (issue #1939).
+    """
+    kept = []
+    for line in lines:
+        directive, _, entry = line.partition(" ")
+        options = list(_option_tokens(entry))
+        others = [token[0] for token in options if token["name"].lower() != "reltol"]
+        if len(others) == len(options):
+            kept.append(line)
+        elif others:
+            kept.append(" ".join((directive, *others)))
+    return tuple(kept)
+
+
 def _compose_body(
     tb,
     grid: ResolvedGrid,
@@ -285,8 +311,9 @@ def _compose_body(
     ``option_lines`` is the bench's option block as the caller
     prepared it once per bench -- the shared option builder's rendering of
     the manifest options and transient tolerances with the manifest's own
-    ``reltol`` line filtered out (issue #694) -- so the renderer reads no
-    options itself and every body of a bench carries the same lines.
+    ``reltol`` settings removed (issue #694, ``_without_reltol``) -- so the
+    renderer reads no options itself and every body of a bench carries the
+    same lines.
     ``wrapper_lines`` is the shared DUT adapter block as the caller prepared
     it once per generation (``_wrapper_block``), so the renderer renders no
     wrapper itself and every body carries the same lines (issue #739).
@@ -397,9 +424,10 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
 
     Each bench's option lines are prepared the same way, once per loaded
     bench: the shared option builder renders its manifest options and
-    transient tolerances, the manifest's own ``reltol`` line is filtered
-    out, and that one tuple reaches every body of the bench, which
-    overrides it with ``PEX_RELTOL`` (issue #694).
+    transient tolerances, the manifest's own ``reltol`` settings are removed
+    (``_without_reltol``: those options alone, never the settings beside
+    them on a card), and that one tuple reaches every body of the bench,
+    which sets ``PEX_RELTOL`` in their place (issue #694).
 
     The shared DUT adapter block is prepared once per generation as well,
     after the DUT header's pin order is validated: it depends on that fixed
@@ -435,14 +463,10 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
         if not tb.rates_mbps:
             raise SystemExit(f"{slug}: pex requests require a rate axis")
         measurements = _graded_measurements(tb)
-        # The bench's own reltol line is dropped and overridden in the body
-        # with PEX_RELTOL: see PEX_RELTOL above for the full convergence
+        # The bench's own reltol settings are removed and the body sets
+        # PEX_RELTOL instead: see PEX_RELTOL above for the full convergence
         # matrix behind that.
-        option_lines = tuple(
-            line
-            for line in _prepare_options(tb).lines
-            if not line.lower().startswith(".options reltol")
-        )
+        option_lines = _without_reltol(_prepare_options(tb).lines)
         for rate in request_rates(tb):
             grid = resolve_envelope_grid(tb, rate)
             stem = tb.name if rate is None else f"{tb.name}_{rate:g}mbps"

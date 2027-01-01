@@ -26,10 +26,11 @@ one per rate for a bench with per-rate transient windows -- covering the
 harness's mandated grid exactly once, each request naming its own body and
 carrying its rates' analysis. And the option block (issue #694): prepared
 per bench -- the shared option builder's lines with the manifest's own
-``reltol`` filtered out -- and handed to every body's renderer, which reads
-no options itself. And the DUT adapter block (issue #739): prepared after
-the DUT header is validated, and handed to every body's renderer, which
-renders no wrapper itself. And the
+``reltol`` settings removed, and only those: a setting sharing a card with
+one keeps its place (issue #1939) -- and handed to every body's renderer,
+which reads no options itself. And the DUT adapter block (issue #739):
+prepared after the DUT header is validated, and handed to every body's
+renderer, which renders no wrapper itself. And the
 limits (issue #847): every request carries its source bench's per-point
 ``min``/``max`` as its measurements' ``limits`` -- the shared tagger's, so a
 post-layout swing outside the ratified window can no longer be reported as
@@ -783,7 +784,7 @@ def _emitted_options(body: str) -> list[str]:
 class OptionPreparationTests(unittest.TestCase):
     """Issue #694: a bench's option lines -- the shared option builder's
     rendering of its manifest options and transient tolerances with the
-    manifest's own ``reltol`` line filtered out -- are prepared per bench
+    manifest's own ``reltol`` settings removed -- are prepared per bench
     and handed to the renderer of every body of that bench, which reads no
     options itself.
 
@@ -791,11 +792,51 @@ class OptionPreparationTests(unittest.TestCase):
     every body (12 preparations across ``generate_all``, 6 per bench), so
     each one repeated the same normalization, formatting and filtering
     for lines that depend on the bench alone. The shared builder, the
-    filter, the option order and the PEX ``reltol`` override are unchanged.
+    option order and the PEX ``reltol`` override are unchanged.
+
+    Issue #1939: the removal is of the ``reltol`` option, not of the card
+    that names it. The filter used to drop any card starting with
+    ``.options reltol``, so a manifest entry ``reltol=1e-5 method=gear``
+    lost its integration method in every body (ngspice ran trapezoidal where
+    the harness records Gear) and ``method=gear reltol=1e-5`` kept a second
+    tolerance. The entry is now scanned by the harness's own option scan.
     """
 
     EYE = "cml-driver-eye"
     MASK = "cml-driver-eye-mask"
+
+    #: One manifest ``options`` entry, the card every body carries for it
+    #: (``None``: no card at all) and the integration method the harness
+    #: reads from the entry.
+    SHARED_CARDS = (
+        # Either order of the two settings on one card.
+        ("reltol=1e-5 method=gear", ".options method=gear", "gear"),
+        ("method=gear reltol=1e-5", ".options method=gear", "gear"),
+        # A quoted value, spaces around ``=`` and a comma between options.
+        ('RelTol = 1e-5, Method = "GEAR"', '.options Method = "GEAR"', "gear"),
+        # A commented-out method selects nothing, and the card left with no
+        # option is not emitted.
+        ("reltol=1e-5 ; method=gear", None, ""),
+        # Neighboring settings keep their card order on either side.
+        ("gmin=1e-13 reltol=1e-5", ".options gmin=1e-13", ""),
+        ("gmin=1e-13 reltol=1e-5 method=gear", ".options gmin=1e-13 method=gear", "gear"),
+        # A card naming no ``reltol`` is emitted exactly as written.
+        (
+            "gmin = 1e-13 ,  Method=Gear ; damped",
+            ".options gmin = 1e-13 ,  Method=Gear ; damped",
+            "gear",
+        ),
+    )
+
+    def _bodies_with_options(self, slug: str, options: tuple[str, ...]):
+        """The ``slug`` bench loaded with ``options`` as its manifest
+        options, and each body generated from it as ``(name, option lines)``."""
+        tb = tb_mod.load(SIM_DIR / slug)
+        tb.options = options
+        _files, pairs = _generate_for(slug, tb)
+        return tb, [
+            (request["netlist"], _emitted_options(body)) for body, request in pairs
+        ]
 
     def test_renderer_emits_the_option_lines_it_is_given(self):
         """The renderer reads no options: it appends the lines its caller
@@ -842,6 +883,40 @@ class OptionPreparationTests(unittest.TestCase):
         for body, request in pairs:
             with self.subTest(body=request["netlist"]):
                 self.assertEqual(_emitted_options(body), expected)
+
+    def test_a_setting_sharing_a_card_with_reltol_reaches_every_body(self):
+        """Issue #1939: each entry of ``SHARED_CARDS`` adds exactly its own
+        card, less the ``reltol`` setting, ahead of the lines the bench
+        emits without it -- on the eye body and both mask rates. The PEX
+        tolerance stays the only one a body assigns, and the harness's
+        method reader selects the same method from the emitted cards as
+        from the manifest entry."""
+        bodies = 0
+        for slug in (self.EYE, self.MASK):
+            _plain_tb, plain = self._bodies_with_options(slug, ())
+            for entry, card, method in self.SHARED_CARDS:
+                tb, emitted = self._bodies_with_options(slug, (entry,))
+                self.assertEqual(tb.effective_solver_method, method)
+                self.assertEqual(len(emitted), len(plain))
+                for (name, lines), (plain_name, plain_lines) in zip(emitted, plain):
+                    with self.subTest(entry=entry, body=name):
+                        bodies += 1
+                        self.assertEqual(name, plain_name)
+                        self.assertEqual(
+                            lines, [*([card] if card else []), *plain_lines]
+                        )
+                        self.assertEqual(
+                            [
+                                line for line in lines
+                                if re.search(r"\breltol\s*=", line, re.IGNORECASE)
+                            ],
+                            [f".options reltol={gen.PEX_RELTOL}"],
+                        )
+                        _named, emitted_method = tb_mod._manifest_method(
+                            line.partition(" ")[2] for line in lines
+                        )
+                        self.assertEqual(emitted_method, method)
+        self.assertEqual(bodies, 3 * len(self.SHARED_CARDS))
 
 
 class WrapperPreparationTests(unittest.TestCase):
