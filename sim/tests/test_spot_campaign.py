@@ -37,6 +37,7 @@ from _harness_fixtures import (  # noqa: E402
     NAMED_SOURCES,
     counted_sources_reads,
     metadata_pdk,
+    fake_klt_fault,
     fake_pdk,
     frozen_clock,
     init_git_repo,
@@ -196,7 +197,7 @@ class CampaignCase(unittest.TestCase):
         )
         self._swap(evidence_store, STAGE_ROOT=self.root / "sim" / ".work" / ".stage")
 
-        install_fake_klt(self, self.root / "bin")
+        self.klt = install_fake_klt(self, self.root / "bin")
         os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
 
     def _swap(self, obj, **attrs):
@@ -1663,13 +1664,13 @@ class RecordTests(CampaignCase):
 
     def test_broker_retry_publishes_one_complete_manifest_and_record(self):
         collected = self.finished()
-        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        fake_klt_fault(self.klt, "fail-on", "tt_27c")
         code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
         self.assertIn("broker unreachable", out)
         self.assertFalse((self.root / "manifests").exists())
         self.assertFalse((self.root / "sim" / EXPERIMENT / "records").exists())
-        del os.environ["FAKE_KLT_FAIL_ON"]
+        fake_klt_fault(self.klt, "fail-on", None)
         code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
         record_id = self.record_id()
@@ -1683,9 +1684,9 @@ class RecordTests(CampaignCase):
 
     def test_retry_refuses_staged_logs_that_differ_from_the_collection(self):
         collected = self.finished()
-        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        fake_klt_fault(self.klt, "fail-on", "tt_27c")
         self.assertEqual(self.record(collected)[0], spot_campaign.EXIT_ENVIRONMENT)
-        del os.environ["FAKE_KLT_FAIL_ON"]
+        fake_klt_fault(self.klt, "fail-on", None)
         staged, = evidence_store.STAGE_ROOT.glob(f"{EXPERIMENT}/*/{GRID[0]}.log")
         staged.write_text("different log bytes")
         code, out = self.record(collected)

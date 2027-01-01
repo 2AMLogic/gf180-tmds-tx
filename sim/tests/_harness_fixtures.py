@@ -447,15 +447,22 @@ FAKE_KLT = textwrap.dedent(
     '''\
     #!/usr/bin/env python3
     import hashlib, json, os, sys
+    def fault(name):
+        # A failure is on while its file exists beside this stub; nothing
+        # is read from the environment.
+        try:
+            return open(__file__ + "." + name).read()
+        except FileNotFoundError:
+            return None
     args = sys.argv[1:]
     assert args[:2] == ["artifact", "put"], args
     if "--help" in args:
         many = "[--name-prefix PREFIX] [--name-root DIR] "
-        if os.environ.get("FAKE_KLT_NO_NAME_PREFIX"):
+        if fault("no-prefix") is not None:
             many = ""
         print("usage: klt artifact put [-h] [--manifest PATH] [--name NAME] "
               + many + "[--media-type MEDIA_TYPE] FILE [FILE ...]")
-        sys.exit(int(os.environ.get("FAKE_KLT_HELP_RC", "0")))
+        sys.exit(0 if fault("no-put") is None else 2)
     opts, files = {}, []
     rest = iter(args[2:])
     for arg in rest:
@@ -466,10 +473,10 @@ FAKE_KLT = textwrap.dedent(
     assert "--name-prefix" in opts and "--name" not in opts, args
     head = opts["--name-prefix"].rstrip("/")
     root = os.path.realpath(opts["--name-root"])
-    fail_on = os.environ.get("FAKE_KLT_FAIL_ON")
+    fail_on = fault("fail-on")
     entries = []
     for path in files:
-        if fail_on and fail_on in os.path.basename(path):
+        if fail_on is not None and fail_on in os.path.basename(path):
             print("broker unreachable", file=sys.stderr)
             sys.exit(1)
         data = open(path, "rb").read()
@@ -528,10 +535,8 @@ def fake_klt(path: Path) -> Path:
     The stub stands in for ``klt artifact put`` storing a run in one call:
     it checks the subcommand, names each file ``--name-prefix`` plus its real
     path under ``--name-root`` and, like the real one, writes the manifest
-    only once every file is stored. Simulated failures: ``FAKE_KLT_HELP_RC``
-    (no ``artifact put``), ``FAKE_KLT_NO_NAME_PREFIX`` (the help of a ``klt``
-    before 0.10.1, without the two naming options) and ``FAKE_KLT_FAIL_ON``
-    (the broker fails on the file whose name contains it). Returns
+    only once every file is stored. It simulates a failure only when
+    :func:`fake_klt_fault` switches one on for this stub. Returns
     ``path`` for a caller that hands the stub to ``evidence_store``
     explicitly (``klt=str(path)``); the file lives in the caller's own
     fixture directory, so it registers no cleanup. Raises
@@ -541,6 +546,31 @@ def fake_klt(path: Path) -> Path:
     if not os.access(path, os.X_OK):
         raise FixtureError(_noexec_message(path, None))
     return path
+
+
+#: The failures :data:`FAKE_KLT` simulates: ``no-put`` (no ``artifact put``),
+#: ``no-prefix`` (the help of a ``klt`` before 0.10.1, without the two naming
+#: options) and ``fail-on`` (the broker fails on the first file whose name
+#: contains the value).
+FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on")
+
+
+def fake_klt_fault(stub: Path, fault: str, value: str | None = "") -> None:
+    """Switch one of :data:`FAKE_KLT_FAULTS` on for the stub at ``stub``, or off
+    with ``value=None``.
+
+    The switch is a file beside the stub, named after it, in the fixture
+    directory its case already owns and removes. The stub reads nothing else:
+    a setting inherited from the parent process, or left by another case's
+    stub, cannot change what this one does (issue #1876).
+    """
+    if fault not in FAKE_KLT_FAULTS:
+        raise ValueError(f"unknown fake klt fault {fault!r}; one of {FAKE_KLT_FAULTS}")
+    switch = stub.with_name(f"{stub.name}.{fault}")
+    if value is None:
+        switch.unlink(missing_ok=True)
+    else:
+        switch.write_text(value)
 
 
 def install_fake_klt(case: unittest.TestCase, directory: Path) -> Path:
