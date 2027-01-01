@@ -69,6 +69,7 @@ from .testbench import (
     POINT_CHECKS,
     SPREAD_CHECKS,
     TESTBENCH_DIRNAME,
+    TRAN_TIME_TOKENS,
     SpiceInput,
     SpiceInputs,
     Testbench,
@@ -927,14 +928,8 @@ def _operating_point_lines(record: dict) -> list[str]:
     labels = ", ".join(f"{r:g} Mbps/lane ({_operating_point_label(r)})" for r in rates)
     lines = [f"- **Operating point**: {labels}"]
     t = record["testbench"].get("transient", {})
-    settings = [
-        f"tstep={_fmt(t.get('tstep_s'))}s",
-        f"tstop={_fmt(t.get('tstop_s'))}s",
-        f"tmax={_fmt(t.get('tmax_s'))}s",
-        f"reltol={_fmt(t.get('reltol'))}",
-        f"abstol={_fmt(t.get('abstol'))}",
-        f"vntol={_fmt(t.get('vntol'))}",
-    ]
+    settings = [f"{key.removesuffix('_s')}={_fmt(t.get(key))}s" for key in TRAN_TIME_TOKENS]
+    settings.extend(f"{key}={_fmt(t.get(key))}" for key in ("reltol", "abstol", "vntol"))
     if method_setting:
         settings.append(method_setting)
     # Per-rate windows (issue #405): when a rate maps to its own tstop, the

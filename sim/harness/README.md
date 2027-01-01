@@ -335,13 +335,13 @@ a complete worked example):
 }
 ```
 
-`rates_mbps` and `transient` must be declared together — a rate axis with no
-solver-settings provenance, or solver settings with no declared operating
-point, are both load errors at manifest-load time
-(`sim/harness/testbench.py`'s `validate_transient`), which also
-cross-checks that `transient.tstep_s`/`tstop_s` actually match the `tran`
-line in `analyses` (a drifted-apart pair is exactly the kind of mistake that
-silently invalidates a "the eye is open" claim).
+`rates_mbps` and `transient` must be declared together. At load time,
+`validate_transient` checks every `tran` command in `analyses` and
+`analyses_by_rate` against the times the record will show. The first two
+arguments must match `tstep_s` and `tstop_s`. A per-rate command uses that
+rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
+the start time as the third argument and the matching maximum step as the
+fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
