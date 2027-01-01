@@ -108,7 +108,7 @@ class CitationsResolveTest(unittest.TestCase):
     def test_record_template_citations_resolve(self):
         record = pnr.render_record(
             RID, WHEN, PDK, {}, False, "0123456789", Path(f"flow/tmds_encoder/reports/{RID}.gds_merge.log"),
-            or_version="v0", klayout_version="0.0.0",
+            or_version="v0", klayout_version="0.0.0", def_sha256="0" * 64,
         )
         cited = self.cited_sections(record)
         self.assertGreaterEqual(len(cited), 3, cited)

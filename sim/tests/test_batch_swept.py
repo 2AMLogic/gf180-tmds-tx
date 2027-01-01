@@ -589,27 +589,38 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual(batch_mod._job_of_corner(entry, job_ids), "")
         self.assertEqual(batch_mod._job_of_corner({"corner_id": "x"}, job_ids), "")
 
-    def test_a_fleet_report_is_read_into_record_points(self):
+    def fleet_report(self, jobs, *, receipt_ids=None, attributed=True, extra_receipts=()):
         """The shape of the first swept leg's report (record
         20261227-222348-5b5d448), abbreviated: a split run's receipt with
         ``fleet[]`` beside the ``job_ids`` roll-up, per-job worker
-        environments and per-corner artifacts under the job's directory."""
+        environments and per-corner artifacts under the job's directory.
+
+        Three jobs of eight corners each; only the middle worker reports its
+        image models. ``receipt_ids`` names each job's ``fleet[]`` slot where
+        it differs from the roll-up -- ``None`` is the null slot of a shard
+        that never returned -- and ``attributed=False`` leaves every
+        artifacts path null."""
         tb = tb_mod.load(SIM_DIR / "tmds-final-mux-eye", dut="layout/sim/tmds_output_stage_dut.spice", solver_method="trap")
         points = grid_of(tb, corners=["ff", "fs"], temperatures_c=[-40.0, 27.0])
-        jobs = ["klt-sim-5ed5f3149f9d", "klt-sim-6b1d19f46b3b", "klt-sim-ef3ffd578c4e"]
         corners = []
         for i, p in enumerate(points):
             job = jobs[i * 3 // len(points)]
+            log = f"/w/swept.out/{job}/ff_novdd_n40C_params_c568/ngspice.log" if attributed else None
             corners.append({
                 "corner_id": f"{p.corner.name}/novdd/{p.temp_c}C/params:rate_val={p.rate_mbps},temp_c={p.temp_c},vdd_val={p.vdd}",
                 "process": p.corner.name, "supply_v": {}, "temperature_c": p.temp_c,
                 "params": {"rate_val": p.rate_mbps, "temp_c": p.temp_c, "vdd_val": p.vdd},
                 "status": "pass", "runtime_s": 72.6, "engine_exit_code": 0,
                 "engine_killed_by_signal": None, "diagnostics": [], "monte_carlo": None,
-                "artifacts": {"log": f"/w/swept.out/{job}/ff_novdd_n40C_params_c568/ngspice.log",
-                              "raw": None, "waveform": None, "deck": None},
+                "artifacts": {"log": log, "raw": None, "waveform": None, "deck": None},
                 "measurements": [{"name": name, "value": 1.0, "status": "pass"} for name in tb.measure],
             })
+        fleet = [
+            None if job is None else
+            {"job_id": job, "state": "done", "resumed": False,
+             "worker_environment": {"pdk": {"models_staged": j != 1}}}
+            for j, job in enumerate(jobs if receipt_ids is None else receipt_ids)
+        ]
         report = {
             "status": "pass", "corners": corners,
             "environment": {
@@ -617,14 +628,15 @@ class SweptLegTests(StubKlt, unittest.TestCase):
                 "remote": {
                     "job_ids": jobs, "runner_compatibility": "match", "max_concurrent_jobs": 2,
                     "capacity_retry_passes": [0, 0, 0],
-                    "fleet": [
-                        {"job_id": job, "state": "done", "resumed": False,
-                         "worker_environment": {"pdk": {"models_staged": j != 1}}}
-                        for j, job in enumerate(jobs)
-                    ],
+                    "fleet": [*fleet, *extra_receipts],
                 },
             },
         }
+        return tb, points, report
+
+    def test_a_fleet_report_is_read_into_record_points(self):
+        jobs = ["klt-sim-5ed5f3149f9d", "klt-sim-6b1d19f46b3b", "klt-sim-ef3ffd578c4e"]
+        tb, points, report = self.fleet_report(jobs)
         results = batch_mod.swept_results(report, tb)
         self.assertEqual([r.point for r in results], points)
         self.assertEqual([r.status for r in results], ["ok"] * 24)
@@ -636,6 +648,65 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual([r.models_staged for r in results[16:]], [True] * 8)
         self.assertTrue(all(r.engine_version == "47" and r.seconds == 72.6 for r in results))
         self.assertEqual(batch_mod.assemble(points, results), results)
+
+    def test_a_numeric_job_id_keeps_its_own_workers_staging_state(self):
+        """A job id is the same job whether the receipt spells it as a
+        number or as text: the artifacts path, the roll-up and the ``fleet[]``
+        slot all name it, so its corners keep what its worker reported and
+        never the state the other two workers agree on (issue #1976)."""
+        number, digits = 20261214001, "20261214001"
+        for rollup_id, receipt_id in ((number, number), (number, digits), (digits, number)):
+            with self.subTest(rollup_id=rollup_id, receipt_id=receipt_id):
+                jobs = ["klt-sim-5ed5f3149f9d", rollup_id, "klt-sim-ef3ffd578c4e"]
+                tb, points, report = self.fleet_report(jobs, receipt_ids=[jobs[0], receipt_id, jobs[2]])
+                results = batch_mod.swept_results(report, tb)
+                self.assertEqual([r.job_id for r in results], [jobs[0]] * 8 + [digits] * 8 + [jobs[2]] * 8)
+                self.assertEqual([r.models_staged for r in results], [True] * 8 + [False] * 8 + [True] * 8)
+                self.assertEqual(batch_mod.assemble(points, results), results)
+                # The record then says so, rather than that every worker ran
+                # the client's models.
+                record = self.record(results, tb=tb, points=points)
+                self.assertEqual(record["environment"]["models_staged"], "mixed")
+                text = report_mod.render_record(record, tb.experiment)
+                self.assertIn("mixed worker reports", text)
+                self.assertNotIn("staged from this client", text)
+                self.assertIn(
+                    f"batch job `{digits}`: `{points[8].corner_id}` -- model inputs: image models", text
+                )
+
+    def test_an_identified_job_without_a_receipt_stays_unknown(self):
+        """The corner's path names its job, and that job's worker said
+        nothing: a null ``fleet[]`` slot, or a slot that names another job.
+        Its staging state is unknown -- what the other workers ran says
+        nothing about this one (issue #1976)."""
+        jobs = ["klt-sim-5ed5f3149f9d", "klt-sim-6b1d19f46b3b", "klt-sim-ef3ffd578c4e"]
+        for middle in (None, "klt-sim-another"):
+            with self.subTest(middle=middle):
+                tb, _, report = self.fleet_report(jobs, receipt_ids=[jobs[0], middle, jobs[2]])
+                results = batch_mod.swept_results(report, tb)
+                self.assertEqual([r.job_id for r in results], [jobs[0]] * 8 + [jobs[1]] * 8 + [jobs[2]] * 8)
+                self.assertEqual([r.models_staged for r in results], [True] * 8 + [None] * 8 + [True] * 8)
+
+    def test_an_unattributed_corner_takes_the_state_the_listed_jobs_agree_on(self):
+        """No artifacts path names a job, so every corner takes the roll-up
+        and the one state the jobs it lists agree on. A ``fleet[]`` receipt
+        for a job the roll-up does not list has no vote (issue #1976)."""
+        jobs = ["klt-sim-5ed5f3149f9d", "klt-sim-6b1d19f46b3b", "klt-sim-ef3ffd578c4e"]
+        unlisted = {"job_id": "klt-sim-unlisted", "state": "done",
+                    "worker_environment": {"pdk": {"models_staged": False}}}
+        for name, receipt_ids, extra, expected in (
+            ("the listed jobs disagree", jobs, (), None),
+            ("the listed jobs that reported agree", [jobs[0], None, jobs[2]], (), True),
+            ("an unlisted job disagrees", [jobs[0], None, jobs[2]], (unlisted,), True),
+            ("only an unlisted job reported", [None, None, None], (unlisted,), None),
+        ):
+            with self.subTest(name):
+                tb, _, report = self.fleet_report(
+                    jobs, receipt_ids=receipt_ids, attributed=False, extra_receipts=extra
+                )
+                results = batch_mod.swept_results(report, tb)
+                self.assertEqual({r.job_id for r in results}, {", ".join(jobs)})
+                self.assertEqual({r.models_staged for r in results}, {expected})
 
     def test_missing_report_metadata_leaves_staging_unknown(self):
         corner = {
@@ -1010,6 +1081,26 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         run = self.cli("--dry-run", "-j", "4", tb=tb)
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         self.assertEqual(run["out"], batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=4)[0])
+
+    def test_a_grid_that_spells_one_log_twice_is_refused_before_any_submit(self):
+        """Issue #1959: the swept leg's results name ``<corner-id>.log`` per
+        point, so a grid holding one name twice would file two readings under
+        one log. Each axis collides on its own here; before the check the
+        stub took one submission per collision and the leg exited 2 after
+        it."""
+        for axis, extra, log in (
+            ("supply", ("--supply-tol", ".001"), "tt_27c_3.30v_742p5mbps.log"),
+            ("temperature", ("--supply-tol", "0", "--temps", "27", "27.00001"), "tt_27c_3.30v_742p5mbps.log"),
+            ("bit rate", ("--supply-tol", "0", "--rates", "270", "270.00001"), "tt_27c_3.30v_270mbps.log"),
+        ):
+            with self.subTest(axis=axis):
+                run = self.cli(*extra, "--no-write")
+                self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+                self.assertIn(f"would write one log, {log}", run["err"])
+                self.assertEqual(self.submits(), 0)
+                self.assertIsNone(run["record"])
+                self.assertFalse(run["stored"])
+                self.assertFalse(run["preflighted"])
 
     def test_startup_bodies_and_record_cite_one_pdk_sample(self):
         """Issue #1129: the install changes between two submissions of a leg."""

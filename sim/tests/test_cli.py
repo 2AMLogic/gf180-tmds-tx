@@ -291,6 +291,79 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertIsNone(run["record"])
 
 
+class CliLogCollisionTests(unittest.TestCase):
+    """Issue #1959: every point writes ``<corner-id>.log``, and the id prints
+    each axis at a fixed precision. A grid whose points spell one log name
+    twice would have the later point's log overwrite the earlier one's, so
+    the CLI refuses it before a preview, a launch, a deck or a record -- on
+    both backends, and for a ``--no-write`` debug run too, whose scratch
+    decks collide the same way."""
+
+    LOG = "tt_27c_3.30v_270mbps.log"
+
+    #: ``--corners tt`` on one supply rail, so each axis collides on its own.
+    COLLISIONS = (
+        ("supply", ("--temps", "27", "--rates", "270", "--supply-tol", ".001")),
+        ("temperature", ("--supply-tol", "0", "--rates", "270", "--temps", "27", "27.00001")),
+        ("bit rate", ("--supply-tol", "0", "--temps", "27", "--rates", "270", "270.00001")),
+        ("exact repeat", ("--supply-tol", "0", "--temps", "27", "27", "--rates", "270")),
+    )
+
+    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+        """``run_stubbed_cli`` with the grid and the batch preview both
+        armed to fail if reached; reports whether either was."""
+        grid = mock.Mock(side_effect=AssertionError("the grid must not run"))
+        with mock.patch.object(
+            batch_mod, "dry_run_swept_text", side_effect=AssertionError("no preview")
+        ) as preview:
+            run = run_stubbed_cli([str(tb.directory), *extra], grid)
+        return {**run, "dispatched": grid.called, "previewed": preview.called}
+
+    def assert_refused_before_anything_ran(self, run: dict, log: str = LOG):
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+        self.assertIn(f"would write one log, {log}", run["err"])
+        self.assertFalse(run["dispatched"])
+        self.assertFalse(run["previewed"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+        self.assertFalse(run["snapshotted"])
+        self.assertFalse(run["written"])
+        self.assertIsNone(run["record"])
+
+    def test_every_axis_collision_is_refused_before_the_grid_runs(self):
+        tb = transient_testbench(self)
+        for axis, args in self.COLLISIONS:
+            for backend, mode in (
+                ("local", ("--no-write",)),
+                ("batch", ("--no-write",)),
+                ("batch", ("--dry-run",)),
+            ):
+                with self.subTest(axis=axis, backend=backend, mode=mode):
+                    run = self._cli(tb, "--backend", backend, "--corners", "tt", *args, *mode)
+                    self.assert_refused_before_anything_ran(run)
+
+    def test_the_refusal_names_the_points_that_share_the_log(self):
+        """The values are shown as asked, so the user sees where they differ."""
+        tb = transient_testbench(self)
+        run = self._cli(
+            tb, "--corners", "tt", "--temps", "27", "--rates", "270", "--supply-tol", ".001", "--no-write"
+        )
+        self.assertIn(
+            "3 grid points would write one log, tt_27c_3.30v_270mbps.log: "
+            "tt 27.0c 3.2967v 270.0mbps, tt 27.0c 3.3v 270.0mbps, tt 27.0c 3.3033v 270.0mbps",
+            run["err"],
+        )
+
+    def test_a_full_matrix_with_a_near_duplicate_value_is_refused_before_it_runs(self):
+        """The mandated matrix plus 27.00001 C is still a full matrix, so
+        nothing else stops a recording run of it: 120 points would write 90
+        logs and the record would pass on them."""
+        tb = transient_testbench(self)
+        run = self._cli(tb, "--temps", "-40", "27", "27.00001", "125")
+        self.assert_refused_before_anything_ran(run, "tt_27c_2.97v_742p5mbps.log")
+        self.assertNotIn("subset of the PVT matrix", run["err"])
+
+
 class CliInputDriftTests(unittest.TestCase):
     """Issues #710 and #1940: a recording run refuses to publish when a SPICE
     input is no longer the one its grid ran.
@@ -784,6 +857,78 @@ class SolverMethodCliTests(unittest.TestCase):
         self.assertNotIn("method=", run["out"])
 
 
+class RatelessBenchRateOverrideTests(unittest.TestCase):
+    """Issue #1984: ``--rates`` overrides a rate axis a manifest declares and
+    cannot add one. A bench with no ``rates_mbps`` runs the same analysis
+    whatever rate a point is labelled with -- the 45-point pad capacitance
+    sweep became 90 points of one 100 MHz AC analysis, recorded as both
+    operating points -- so the corner CLI refuses the flag there before it
+    previews, dispatches or records anything."""
+
+    #: The committed benches with no rate axis: three single-frequency AC
+    #: benches and one operating-point bench.
+    BENCHES = ("esd-clamp-cv", "esd-diode-clamp-cv", "pad-cap-budget", "pad-clamp-sink-powered")
+    MODES = {
+        "local": (),
+        "no-write": ("--no-write",),
+        "batch": ("--backend", "batch"),
+        "batch preview": ("--backend", "batch", "--dry-run"),
+    }
+
+    def _cli(self, bench: str, *extra: str) -> dict:
+        """``run_stubbed_cli`` on the committed ``bench`` with the batch
+        preview stubbed too. Adds the points either grid runner or the
+        preview was handed (``None`` when neither was reached)."""
+        seen = {"points": None}
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            seen["points"] = list(points_)
+            return [runner_mod.PointResult(point=p, status="ok") for p in points_]
+
+        def preview(tb_, pdk_, points_, *args, **kwargs):
+            seen["points"] = list(points_)
+            return "", 1
+
+        with mock.patch.object(batch_mod, "dry_run_swept_text", side_effect=preview):
+            run = run_stubbed_cli([str(SIM_DIR / bench), *extra], grid)
+        return {**run, **seen}
+
+    def test_a_rate_override_is_refused_before_any_preview_dispatch_or_record(self):
+        for bench in self.BENCHES:
+            for mode, flags in self.MODES.items():
+                with self.subTest(bench=bench, mode=mode):
+                    run = self._cli(bench, *flags, "--rates", "270", "742.5")
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+                    self.assertIn(f"error: {bench}: --rates", run["err"])
+                    self.assertIn("declares none", run["err"])
+                    # Not the startup report, not a preview: nothing at all.
+                    self.assertEqual(run["out"], "")
+                    self.assertIsNone(run["points"])
+                    self.assertIsNone(run["record"])
+                    for step in ("preflighted", "stored", "snapshotted", "written"):
+                        self.assertFalse(run[step], step)
+
+    def test_without_the_flag_each_bench_previews_one_point_per_pvt_corner(self):
+        for bench in self.BENCHES:
+            with self.subTest(bench=bench):
+                run = self._cli(bench, "--backend", "batch", "--dry-run")
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                points = run["points"]
+                self.assertTrue(points)
+                self.assertTrue(all(p.rate_mbps is None for p in points))
+                pvt = {(p.corner.name, p.temp_c, p.vdd) for p in points}
+                self.assertEqual(len(pvt), len(points))
+
+    def test_a_declared_rate_axis_still_takes_the_override(self):
+        run = self._cli(
+            "cml-driver-eye", "--backend", "batch", "--dry-run", "--rates", "270", "540"
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(
+            list(dict.fromkeys(p.rate_mbps for p in run["points"])), [270.0, 540.0]
+        )
+
+
 class CliManifestResolutionTests(unittest.TestCase):
     """The CLI picks its candidate through the shared locator (issue #549)."""
 
@@ -822,6 +967,15 @@ class CliManifestResolutionTests(unittest.TestCase):
 
     def test_cli_has_no_private_manifest_predicate(self):
         self.assertFalse(hasattr(cli_mod, "_has_manifest"))
+
+    def test_list_marks_a_stimulus_include_for_ci(self):
+        exp, bench, _ = _experiment(self)
+        (bench / "frag.spice").write_text('* stimulus\n.incl "pad-load.spice"\n')
+        out = io.StringIO()
+        with mock.patch.object(cli_mod, "SIM_DIR", exp.parent), contextlib.redirect_stdout(out):
+            self.assertEqual(cli_mod.main(["--list"]), cli_mod.EXIT_OK)
+        self.assertIn("!!", out.getvalue())
+        self.assertIn('line 2: .incl "pad-load.spice"', out.getvalue())
 
     def _dry_run(self, argument: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -948,6 +1102,82 @@ class CliListCheckKeyTests(unittest.TestCase):
             )
         self.assertEqual(rows["valid"], f"  {'valid':<20} the valid bench")
         self.assertEqual(out.count("!!"), 2)
+
+
+class CliMalformedTemperatureTests(unittest.TestCase):
+    """Issue #1993: a manifest whose ``temperatures_c`` is not a nonempty list
+    of distinct finite numbers is refused by name before a grid is resolved.
+    ``--list`` marks the bench ``!!`` for CI, and a run or a batch preview
+    exits 3 with nothing run, previewed or graded."""
+
+    MALFORMED = {
+        "an empty list": [],
+        "a string": "125",
+        "null": None,
+        "a boolean": [True],
+        "a repeat": [27, 27.0],
+        "an infinity": [27, float("inf")],
+    }
+
+    def _bench(self, temperatures: object) -> tuple[Path, str]:
+        """An experiment declaring ``temperatures``, and the refusal naming
+        its manifest."""
+        exp, bench, _ = _experiment(self, name="bad-temps")
+        manifest = _write_manifest(
+            bench,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)"},
+                "temperatures_c": temperatures,
+            },
+        )
+        return exp, (
+            f"{manifest}: 'temperatures_c' sweep needs a nonempty list of distinct "
+            "finite numeric values"
+        )
+
+    def test_a_run_and_a_batch_preview_exit_3_naming_the_manifest_and_field(self):
+        commands = (["--no-write", "-j", "3"], ["--backend", "batch", "--dry-run"])
+        for label, temperatures in self.MALFORMED.items():
+            exp, refusal = self._bench(temperatures)
+            for extra in commands:
+                with self.subTest(temperatures_c=label, command=" ".join(extra)):
+                    grid = mock.Mock()
+                    run = run_stubbed_cli([str(exp), *extra], grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertEqual(run["err"], f"error: {refusal}\n")
+                    self.assertEqual(run["out"], "")
+                    grid.assert_not_called()
+
+    def test_a_valid_list_runs_its_own_temperatures(self):
+        exp, _ = self._bench([125, -40, 4.5])
+        seen = []
+
+        def grid(tb, pdk, points, workdir, **kwargs):
+            seen.extend(points)
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points
+            ]
+
+        run = run_stubbed_cli([str(exp), "--corners", "tt", "--supply-tol", "0", "--no-write"], grid)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual([p.temp_c for p in seen], [125.0, -40.0, 4.5])
+        self.assertIn("summary (3/3 points ok", run["out"])
+
+    def test_list_marks_the_bench_and_keeps_listing(self):
+        for label, temperatures in self.MALFORMED.items():
+            with self.subTest(temperatures_c=label):
+                exp, refusal = self._bench(temperatures)
+                out = io.StringIO()
+                with (
+                    mock.patch.object(cli_mod, "SIM_DIR", exp.parent),
+                    contextlib.redirect_stdout(out),
+                ):
+                    code = cli_mod.main(["--list"])
+                self.assertEqual(code, cli_mod.EXIT_OK)
+                self.assertIn(f"  {'bad-temps':<20} !! {refusal}\n", out.getvalue())
+                self.assertIn("\nCorner sets:\n", out.getvalue())
 
 
 if __name__ == "__main__":

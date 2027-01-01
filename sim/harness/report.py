@@ -916,6 +916,9 @@ def _operating_point_lines(record: dict) -> list[str]:
     A transient without a rate axis still records its chosen method. A
     manifest setting carries its source because an included netlist can
     override a manifest option. The explicit run selection follows all includes.
+
+    A rate-bearing grid requires the manifest's transient settings. Of the
+    times checked by ``validate_transient``, only ``tmax_s`` may be absent.
     """
     rates = record["grid"]["rates_mbps"]
     method = record["testbench"].get("solver_method")
@@ -927,8 +930,11 @@ def _operating_point_lines(record: dict) -> list[str]:
         return [f"- **Transient settings**: {method_setting}"] if method_setting else []
     labels = ", ".join(f"{r:g} Mbps/lane ({_operating_point_label(r)})" for r in rates)
     lines = [f"- **Operating point**: {labels}"]
-    t = record["testbench"].get("transient", {})
-    settings = [f"{key.removesuffix('_s')}={_fmt(t.get(key))}s" for key in TRAN_TIME_TOKENS]
+    t = record["testbench"]["transient"]
+    settings = []
+    for key in TRAN_TIME_TOKENS:
+        value = t.get(key) if key == "tmax_s" else t[key]
+        settings.append(f"{key.removesuffix('_s')}={_fmt(value)}s")
     settings.extend(f"{key}={_fmt(t.get(key))}" for key in ("reltol", "abstol", "vntol"))
     if method_setting:
         settings.append(method_setting)

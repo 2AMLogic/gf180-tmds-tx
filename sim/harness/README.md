@@ -126,6 +126,21 @@ the naming `sim/README.md` ratifies — and one raw `<corner-id>.log`, stored
 via the artifact broker for manifest-forward runs (see "Stored evidence"
 below) or committed under `corners/<record-id>/` for legacy records.
 
+**One log per point, checked before anything runs.** The corner id prints
+each axis at a fixed precision — `3.30v` for 3.2967, 3.3 and 3.3033 V alike,
+`27c` for 27.00001 °C — so a grid can hold two points that spell one
+`<corner-id>.log`: a tight `--supply-tol`, axis values that differ only past
+those digits, or an exact repeat. The later point's log would overwrite the
+earlier one's, and a record would pass on the one transcript left behind.
+Every grid runner (the local and batch CLI, `--dry-run` and `--no-write`
+included, and a Spot campaign's run and record) refuses such a grid before
+previewing, submitting, writing a deck or recording, naming the first
+repeated log and the points that share it:
+
+```
+error: 3 grid points would write one log, tt_27c_3.30v_270mbps.log: tt 27.0c 3.2967v 270.0mbps, tt 27.0c 3.3v 270.0mbps, tt 27.0c 3.3033v 270.0mbps. A corner id prints each axis at a fixed precision, so give these points values that spell distinct corner ids.
+```
+
 Override any axis from the command line:
 
 ```bash
@@ -280,7 +295,10 @@ in its PVT grid is then cross-produced with every declared rate
 (`sim/harness/corners.py`'s `build_grid`), and `<corner-id>` carries a
 trailing `<rate>` field (`742p5mbps`, `270mbps`). A testbench with no
 `rates_mbps` behaves identically to the un-adapted gf180-bandgap harness —
-this axis never applies unless a testbench asks for it.
+this axis never applies unless a testbench asks for it. `--rates` therefore
+overrides a declared axis and cannot add one: on a testbench with no
+`rates_mbps` it is refused (exit 3) before any preview, dispatch or record,
+because every rate would repeat the same analysis under another label.
 
 A `rates_mbps` axis requires a paired `transient` block declaring the
 solver settings actually used (`tstep_s`, `tstop_s`, and optionally
@@ -314,6 +332,14 @@ distinct claim under test, kebab-case.
   "checks": {"vref": {"min": 1.15, "max": 1.25, "max_spread_pct": 2.0}}
 }
 ```
+
+`temperatures_c` (optional; −40, 27 and 125 °C when omitted) is a nonempty
+JSON array of distinct finite numbers, run in the order written. Anything
+else — an empty array, a quoted `"125"`, a boolean, a repeat, `null` — is a
+load error naming the manifest and the field, the same check each
+`envelope_sweeps` entry meets: `--list` marks the bench `!!` and a run or a
+`--dry-run` preview exits 3 before any point runs. `--temps` overrides the
+manifest for one run and is not held to the manifest rule.
 
 A **transient testbench with a bit-rate axis** additionally declares
 `rates_mbps` and `transient` (see `sim/smoke-cml-pair/testbench/tb.json` for
@@ -418,10 +444,9 @@ stays cited while a post-layout run opts in.
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
 
-`dut` (optional) names a **device under test**: a second fragment holding
-nothing but subcircuit definitions, `.include`d ahead of the testbench —
-useful once a schematic-level or post-layout-extracted netlist exists to
-swap in via `--dut`. No testbench in this repo uses it yet.
+The optional `dut` names a **device under test**. The harness includes its
+subcircuit definitions ahead of the testbench. A DUT may include subordinate
+netlists. Use `--dut` to swap in a schematic or extracted netlist.
 
 Every generated deck and batch body carries a `* provenance:` comment naming
 the DUT's class and sha256 above the include. A local or batch grid reads and
@@ -444,11 +469,19 @@ axis internally, say. `--subset-reason` still overrides it, and either way the
 text is copied verbatim onto the record, which is where `sim/README.md` wants
 the justification to live.
 
-The netlist is a **fragment**, not a complete deck. It must not contain
-`.include`, `.lib`, `.temp`, `.control`, `.endc` or `.end` — the harness owns
-all of those, which is what lets one netlist sweep the whole grid unedited.
-The loader rejects fragments that break this rule instead of silently pinning
-every corner to 27 °C. The harness hands the fragment:
+The harness supplies `.include`, `.lib`, `.temp`, `.control`, `.endc` and
+`.end` so one netlist can sweep the whole grid unedited. The loader rejects
+these directives in the **testbench fragment**. Like ngspice, it recognizes
+`.inc` and `.lib` prefixes regardless of case. The loader rejects library
+cards such as `.libx "pad-load.spice" tt` in both the fragment and the DUT.
+A DUT may include sub-netlists. Place stimulus cards directly in the
+fragment so the snapshot captures them.
+
+Fragments and DUTs may use LF or CRLF line endings. The loader rejects any
+other carriage return because ngspice drops it, which would turn `.in<CR>c`
+into an include.
+
+The harness supplies these parameters to the fragment.
 
 | Parameter | Value |
 |---|---|

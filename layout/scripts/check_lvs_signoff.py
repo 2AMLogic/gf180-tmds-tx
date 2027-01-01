@@ -48,7 +48,10 @@ What is checked, per ``layout/lvs_reports/<cell>.lvs.json``
    mismatch`` **and** carries at least one ``severity: error`` finding. The
    error-severity half matters: ``klt lvs`` also emits ``severity: warning``
    topology notes on a perfectly clean cell, so "mismatch" alone could in
-   principle be reached without any real, disqualifying finding.
+   principle be reached without any real, disqualifying finding. The errors
+   are counted from the findings themselves, and a report's own
+   ``error_count`` total must agree with that count (issue #1985): a total
+   left over from an earlier run is not evidence that this one found anything.
 3. Every other (intact) cell reports ``status: match``, unless it is listed
    in ``DOCUMENTED_MISMATCHES`` below -- an explicit, rationale-carrying
    allowlist, so an accepted mismatch is a deliberate, reviewed entry in this
@@ -105,21 +108,85 @@ NEGATIVE_CONTROL_SUFFIXES = ("_shorted", "_negctl")
 _TXT_FIELD = re.compile(r"^(?P<key>status|mismatches):\s*(?P<value>.+?)\s*$")
 
 
+def _findings_omitted(report: dict) -> bool:
+    """True for a ``klt lvs --omit-mismatches`` report.
+
+    Such a run writes an empty ``mismatches`` beside ``mismatches_omitted:
+    true`` and keeps the totals. Both halves are required: an empty list alone
+    has not declared anything omitted, and the flag over a populated list is
+    contradicted by the findings sitting next to it.
+    """
+    return report.get("mismatches_omitted") is True and report.get("mismatches") == []
+
+
+def _declared_total(report: dict) -> int | None:
+    """The report's own ``error_count``, or None if absent or not a count.
+
+    ``type(...) is int`` rather than ``isinstance``: JSON ``true`` loads as a
+    ``bool``, which Python would otherwise accept as a total of 1.
+    """
+    total = report.get("error_count")
+    return total if type(total) is int and total >= 0 else None
+
+
 def _error_count(report: dict) -> int:
     """Number of error-severity findings in a ``klt lvs`` JSON report.
 
-    ``error_count`` is a newer top-level field; reports committed before it
-    existed carry the same information per-finding, so fall back to counting
-    ``mismatches[].severity`` rather than treating an older report as having
-    zero errors (which would silently pass rule 2).
+    Counted from ``mismatches[].severity``. The findings are the evidence and
+    the top-level ``error_count`` only summarises them, so a report that lists
+    its findings is never taken at its total's word (issue #1985). This is
+    also what keeps reports committed before ``error_count`` existed working:
+    they carry the findings and no total.
+
+    The total is the count only where there is nothing else to count: a
+    report whose findings really are omitted (`_findings_omitted`).
     """
-    if isinstance(report.get("error_count"), int):
-        return report["error_count"]
+    if _findings_omitted(report):
+        return _declared_total(report) or 0
+    findings = report.get("mismatches")
+    if not isinstance(findings, list):
+        return 0  # not a report `klt lvs` writes; `_summary_problems` fails it
     return sum(
         1
-        for finding in report.get("mismatches", [])
+        for finding in findings
         if isinstance(finding, dict) and finding.get("severity") == "error"
     )
+
+
+def _summary_problems(report: dict) -> list[str]:
+    """Ways a report's findings, omission flag and total contradict each other.
+
+    ``klt lvs`` derives all three from one list of findings, so any of these
+    means the report was edited or assembled from more than one run. An absent
+    ``error_count`` is not one of them (older reports have none), but a
+    supplied value must be a real count whether or not findings are omitted:
+    silently ignoring a malformed one would hide the contradiction it carries.
+    """
+    problems = []
+    findings = report.get("mismatches")
+    if not isinstance(findings, list):
+        problems.append(
+            f"mismatches is {type(findings).__name__}, expected a list of findings"
+        )
+    elif findings and report.get("mismatches_omitted") is True:
+        problems.append(
+            f"mismatches_omitted true contradicts the {len(findings)} "
+            f"finding(s) listed in mismatches"
+        )
+    if "error_count" in report:
+        declared = _declared_total(report)
+        errors = _error_count(report)
+        if declared is None:
+            problems.append(
+                f"error_count is {json.dumps(report['error_count'])}, expected "
+                f"a non-negative integer"
+            )
+        elif declared != errors:
+            problems.append(
+                f"error_count {declared} contradicts the {errors} "
+                f"error-severity finding(s) in its own mismatches"
+            )
+    return problems
 
 
 def _parse_txt_header(text: str) -> dict:
@@ -208,6 +275,15 @@ def check_report(path: Path) -> tuple[list[str], dict]:
                 f"{txt_path}: mismatches {txt_count} contradicts {path.name}'s "
                 f"{count}"
             )
+
+    # The report must agree with itself. `errors` already comes from the
+    # findings, so a stale total cannot carry rule 2 below; a contradiction in
+    # either direction still marks a report no single run wrote.
+    for problem in _summary_problems(report):
+        failures.append(
+            f"{path}: {problem} -- not something one `klt lvs` run writes; "
+            f"regenerate the pair from one run (layout/README.md)"
+        )
 
     # 2. a negative control must actually fail, on a real (error) finding.
     if negative_control:

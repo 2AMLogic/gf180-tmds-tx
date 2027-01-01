@@ -122,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         metavar="MBPS",
         help="bit rates in Mbps/lane (overrides the manifest's 'rates_mbps'; "
-        "only meaningful for a testbench that declares a rate axis)",
+        "refused for a testbench that declares no rate axis)",
     )
     parser.add_argument(
         "--backend",
@@ -301,7 +301,11 @@ def run(args: argparse.Namespace) -> int:
         supply_tolerance=args.supply_tol,
         rates_mbps=args.rates,
     )
-    points = list(grid.points)
+    try:
+        points = grid.points_with_distinct_logs()
+    except corners_mod.LogNameCollision as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
     # Resolved once, so a --dry-run preview shows what a submission sends. A
     # batch leg's jobs are klt's split shard jobs, which default to a modest
     # count and take -j as given (issue #910).

@@ -183,13 +183,62 @@ class FiniteNumberTests(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(load_with([50, 44.375]).envelope_sweeps, {"duty_pct": (50, 44.375)})
+        swept = load_with([50, 44.375]).envelope_sweeps
+        self.assertEqual(swept, {"duty_pct": (50, 44.375)})
+        # Each value stays the number the manifest wrote: nothing is converted.
+        self.assertEqual([type(v) for v in swept["duty_pct"]], [int, float])
         # An integer too large for a float is refused as a manifest error,
         # like the rest, rather than escaping as an OverflowError.
         for bad in (float("inf"), float("nan"), 10**400, True, "45"):
             with self.subTest(bad=repr(bad)[:12]):
                 with self.assertRaisesRegex(ValueError, "distinct finite numeric values"):
                     load_with([50, bad])
+        for bad in ([], "45", [50, 50.0]):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(
+                    ValueError, "'duty_pct' sweep needs a nonempty list of distinct finite"
+                ):
+                    load_with(bad)
+
+    def test_the_loader_holds_temperatures_to_the_sweep_rule(self):
+        """Issue #1993: ``temperatures_c`` meets the sweep check before it is
+        converted, so an empty list cannot leave a grid with no point to
+        fail, and a string is not read as one temperature per character."""
+
+        def load_with(**manifest):
+            return load_testbench(
+                self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}, **manifest}
+            )
+
+        self.assertEqual(load_with().temperatures_c, (-40.0, 27.0, 125.0))
+        self.assertEqual(load_with(temperatures_c=[125]).temperatures_c, (125.0,))
+        # Manifest order is kept and every value is a float, a fraction included.
+        ordered = load_with(temperatures_c=[125, -40, 4.5]).temperatures_c
+        self.assertEqual(ordered, (125.0, -40.0, 4.5))
+        self.assertEqual({type(t) for t in ordered}, {float})
+        malformed = {
+            "an empty list": [],
+            "a string": "125",
+            "a bare number": 125,
+            "null": None,
+            "a boolean": [True],
+            "a boolean beside a number": [27, False],
+            "a repeat": [27, 27],
+            "a repeat across int and float": [27, 27.0],
+            "a quoted number": [27, "125"],
+            "an infinity": [27, float("inf")],
+            "a NaN": [float("nan")],
+            "an integer too large for a float": [27, 10**400],
+            "a nested list": [[27]],
+        }
+        for label, value in malformed.items():
+            with self.subTest(temperatures_c=label):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"tb\.json: 'temperatures_c' sweep needs a nonempty list of distinct "
+                    "finite numeric values$",
+                ):
+                    load_with(temperatures_c=value)
 
 
 class CheckKeyTests(unittest.TestCase):
@@ -241,10 +290,11 @@ class TestbenchNetlistTextTests(unittest.TestCase):
     uses what was checked instead of reading the file again."""
 
     def test_loaded_testbench_carries_the_text_that_was_validated(self):
+        fragment = '\ufeff* .incl "example.spice"\nV1 in 0 DC 1\n'
         tb = load_testbench(
-            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, "V1 in 0 DC 1\n"
+            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, fragment
         )
-        self.assertEqual(tb.netlist_text, "V1 in 0 DC 1\n")
+        self.assertEqual(tb.netlist_text, fragment)
 
     def test_forbidden_directive_is_rejected_with_its_line(self):
         with self.assertRaises(ValueError) as ctx:
@@ -257,6 +307,73 @@ class TestbenchNetlistTextTests(unittest.TestCase):
         self.assertIn("netlist fragments must not contain", message)
         self.assertIn("line 2: .temp 27", message)
         self.assertIn("line 3: .END", message)
+
+    def test_bom_prefixed_include_is_rejected_with_the_original_card(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for card in ('\ufeff.InCl "pad-load.spice"', '\ufeff  .inc "pad-load.spice"'):
+            with self.subTest(card=card):
+                with self.assertRaises(ValueError) as ctx:
+                    load_testbench(self, manifest, card + "\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 1: {card}"])
+
+    def test_bare_carriage_return_is_rejected_with_its_line(self):
+        """ngspice drops a carriage return, so it reads each of these as one card."""
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for card in ('.in\rc "pad-load.spice"', '.\rinc "pad-load.spice"'):
+            with self.subTest(card=card):
+                with self.assertRaisesRegex(ValueError, "frag.spice: carriage return") as ctx:
+                    load_testbench(self, manifest, f"* stimulus\r\n{card}\nR1 x 0 1\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 2: {card!r}"])
+        with self.assertRaisesRegex(ValueError, "carriage return") as ctx:
+            dut_testbench(self, dut_body=".te\rmp 27\n.subckt cell x\n.ends cell\n")
+        self.assertEqual(str(ctx.exception).splitlines()[1:], ["  line 1: '.te\\rmp 27'"])
+
+    def test_crlf_fragment_loads_and_matches_its_capture(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        tb = load_testbench(self, manifest, "* stimulus\r\nV1 in 0 DC 1\r\n")
+        self.assertIn(b"\r\n", tb.netlist.read_bytes())
+        self.assertEqual(tb.netlist_text, "* stimulus\nV1 in 0 DC 1\n")
+        self.assertEqual(report_mod.capture_unchanged_inputs(tb, []).netlist.text, tb.netlist_text)
+        with self.assertRaises(ValueError) as ctx:
+            load_testbench(self, manifest, 'V1 in 0 DC 1\r\n.incl "pad-load.spice"\r\n')
+        self.assertEqual(
+            str(ctx.exception).splitlines()[1:], ['  line 2: .incl "pad-load.spice"']
+        )
+
+    def test_ngspice_includes_are_forbidden_in_stimuli_but_allowed_in_duts(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for token in (".include", ".inc", ".InC", ".incl", ".inclu", ".includ", ".inc_extra"):
+            with self.subTest(token=token):
+                card = f'{token}\t"pad-load.spice"'
+                with self.assertRaises(ValueError) as ctx:
+                    load_testbench(self, manifest, f"* {card}\nR1 x 0 1 ; {card}\n  {card}\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 3: {card}"])
+                dut_testbench(self, dut_body=f"  {card}\n.subckt cell x\n.ends cell\n")
+
+    def test_library_cards_and_end_are_rejected_in_fragments_and_duts(self):
+        for card in (
+            '.lib "pad-load.spice" tt',
+            '.libx "pad-load.spice" tt',
+            '  .LiBx "pad-load.spice" tt',
+            '.LIB_extra "pad-load.spice" tt',
+            ".end",
+        ):
+            for source in ("fragment", "dut"):
+                with self.subTest(source=source, card=card):
+                    tb, dut = dut_testbench(self)
+                    path = tb.netlist if source == "fragment" else dut
+                    path.write_text(f"* example\n{card}\n")
+                    with self.assertRaises(ValueError) as ctx:
+                        tb_mod.load(tb.directory)
+                    header, *problems = str(ctx.exception).splitlines()
+                    self.assertIn(str(path), header)
+                    self.assertEqual(problems, [f"  line 2: {card.strip()}"])
+
+    def test_library_mentions_and_ends_load_in_fragments_and_duts(self):
+        cards = '* .libx "pad-load.spice" tt\nR1 x 0 1 ; .LIB_extra "pad-load.spice" tt\n'
+        tb, _ = dut_testbench(self, dut_body=f".subckt cell x\n{cards}.ends cell\n")
+        tb.netlist.write_text(cards)
+        self.assertEqual(tb_mod.load(tb.directory).netlist_text, cards)
 
     def test_only_the_leading_token_is_matched_exactly_and_case_blind(self):
         problems = tb_mod._offending_directives(

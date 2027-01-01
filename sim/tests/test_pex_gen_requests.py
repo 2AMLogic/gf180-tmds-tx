@@ -523,17 +523,26 @@ class FragmentReadTests(unittest.TestCase):
         and no generated file may carry it."""
         fragments = {tb_mod.load(SIM_DIR / slug).netlist for slug in gen.BENCHES}
         validated_reads: list[Path] = []
-        real_read_text = Path.read_text
+        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+
+        def edited_after_first_read(path, data, edit):
+            if path in fragments:
+                if path in validated_reads:
+                    return data + edit
+                validated_reads.append(path)
+            return data
 
         def read_text(self, *args, **kwargs):
             text = real_read_text(self, *args, **kwargs)
-            if self in fragments:
-                if self in validated_reads:
-                    return text + "\n.end\n"
-                validated_reads.append(self)
-            return text
+            return edited_after_first_read(self, text, "\n.end\n")
 
-        with mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text):
+        def read_bytes(self):
+            return edited_after_first_read(self, real_read_bytes(self), b"\n.end\n")
+
+        with (
+            mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
+        ):
             files = gen.generate_all()
         self.assertCountEqual(validated_reads, fragments)
         self.assertEqual(len([path for path in files if path.suffix == ".spice"]), 3)
@@ -1021,7 +1030,7 @@ class FixedPathResolutionTests(unittest.TestCase):
         def without_include(*args):
             body = real_compose(*args)
             kept = [
-                line for line in body.splitlines() if not gen._INCLUDE_RE.match(line)
+                line for line in body.splitlines() if not line.startswith(".include ")
             ]
             return "\n".join(kept) + "\n"
 
@@ -1029,8 +1038,11 @@ class FixedPathResolutionTests(unittest.TestCase):
             tb, grid, _dut_rel, *rest = args
             return real_compose(tb, grid, "elsewhere.spice", *rest)
 
-        def extra_include(*args):
-            return real_compose(*args) + '.include "elsewhere.spice"\n'
+        def extra_include(token):
+            return lambda *args: real_compose(*args) + f'  {token} "pad-load.spice"\n'
+
+        def swap_point(token):
+            return lambda *args: real_compose(*args).replace("\n.include ", f"\n{token} ", 1)
 
         faults = (
             ("missing", without_include, "0 .include/.inc lines"),
@@ -1040,14 +1052,29 @@ class FixedPathResolutionTests(unittest.TestCase):
                 "include target elsewhere.spice does not resolve to"
                 " gf180_tmds_pad_ring_assembly.spice",
             ),
-            ("extra", extra_include, "2 .include/.inc lines"),
+            ("extra", extra_include(".include"), "2 .include/.inc lines"),
+            ("abbreviated extra", extra_include(".InCl"), "2 .include/.inc lines"),
+            ("BOM-prefixed extra", extra_include("\ufeff.incl"), "2 .include/.inc lines"),
+            ("split extra", extra_include(".in\rc"), "carriage return outside a CRLF"),
+            ("unsupported swap point", swap_point(".incl"), "expected .include or .inc"),
+            ("BOM-prefixed swap point", swap_point("\ufeff.include"), "expected .include or .inc"),
         )
         for fault, compose, message in faults:
             with self.subTest(fault=fault), mock.patch.object(
                 gen, "_compose_body", side_effect=compose
-            ), self.assertRaises(SystemExit) as ctx:
+            ), self.assertRaisesRegex(SystemExit, re.escape(message)):
                 gen.generate_all()
-            self.assertIn(message, str(ctx.exception))
+
+    def test_short_dut_include_and_commented_example_are_allowed(self):
+        real_compose = gen._compose_body
+
+        def short_include(*args):
+            return real_compose(*args).replace(
+                "\n.include ", '\n* .incl "example.spice"\n  .InC\t', 1
+            )
+
+        with mock.patch.object(gen, "_compose_body", side_effect=short_include):
+            gen.generate_all()
 
 
 class VddRailSourceTests(unittest.TestCase):
@@ -1732,7 +1759,7 @@ class OutputLocationTests(unittest.TestCase):
             (include,) = [
                 line
                 for line in body.read_text().splitlines()
-                if gen._INCLUDE_RE.match(line)
+                if line.startswith(".include ")
             ]
             target = include.split(None, 1)[1].strip('"')
             self.assertEqual(

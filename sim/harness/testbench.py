@@ -7,10 +7,10 @@ that experiment's ``testbench/`` subdirectory:
     sim/<experiment-slug>/testbench/tb.json            the manifest (this module)
     sim/<experiment-slug>/testbench/<something>.spice  a *netlist fragment*
 
-The fragment must NOT contain ``.include`` of models, ``.lib``, ``.temp``,
-``.control`` or ``.end``: the harness owns all of those so that one netlist
-can be swept across the whole PVT grid without editing. The harness hands
-the fragment these parameters:
+The harness owns ``.include`` (including short forms), ``.lib``, ``.temp``,
+``.control``, ``.endc`` and ``.end``. Keeping them out of the fragment lets
+the harness sweep one netlist across the whole PVT grid without editing.
+The harness supplies these parameters to the fragment.
 
     vdd_val   the supply for this PVT point (nominal, +tol or -tol)
     vdd_nom   the nominal supply, for ratio-style measurements
@@ -98,6 +98,7 @@ captured solver settings keep describing the deck that actually ran.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import operator
@@ -387,6 +388,26 @@ def is_finite_number(value: object) -> bool:
         return False
 
 
+def _sweep(values: object, name: str, path: Path) -> tuple:
+    """The manifest's ``name`` sweep as a tuple, in the order written: a
+    nonempty list of distinct finite numbers (:func:`is_finite_number`), each
+    kept as the ``int`` or ``float`` the manifest wrote.
+
+    The one shape rule for ``temperatures_c`` and every ``envelope_sweeps``
+    entry, applied to the decoded JSON value before any conversion: a string
+    would otherwise iterate as its characters (``"125"`` as 1, 2 and 5) and an
+    empty list would leave a grid with no points, which nothing can fail
+    (issue #1993).
+    """
+    if not isinstance(values, list) or not values or not all(
+        is_finite_number(v) for v in values
+    ) or len(set(values)) != len(values):
+        raise ValueError(
+            f"{path}: {name!r} sweep needs a nonempty list of distinct finite numeric values"
+        )
+    return tuple(values)
+
+
 def _require(manifest: dict, key: str, path: Path):
     if key not in manifest:
         raise ValueError(f"{path}: missing required key {key!r}")
@@ -616,9 +637,6 @@ def load(
         subset_reason=manifest.get("subset_reason", ""),
         nominal_supply_v=float(manifest.get("nominal_supply_v", DEFAULT_NOMINAL_SUPPLY_V)),
         supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
-        temperatures_c=tuple(
-            float(t) for t in manifest.get("temperatures_c", DEFAULT_TEMPERATURES_C)
-        ),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
         analyses=tuple(manifest.get("analyses", ("op",))),
         analyses_by_rate={
@@ -634,14 +652,15 @@ def load(
         transient=dict(manifest.get("transient", {})),
         manifest_digest=manifest_digest,
     )
+    # An omitted 'temperatures_c' keeps the dataclass default.
+    if "temperatures_c" in manifest:
+        tb.temperatures_c = tuple(
+            float(t) for t in _sweep(manifest["temperatures_c"], "temperatures_c", manifest_path)
+        )
     for name, values in manifest.get("envelope_sweeps", {}).items():
         if name not in tb.params:
             raise ValueError(f"{manifest_path}: swept parameter {name!r} needs a default in params")
-        if not isinstance(values, list) or not values or not all(
-            is_finite_number(v) for v in values
-        ) or len(set(values)) != len(values):
-            raise ValueError(f"{manifest_path}: {name!r} sweep needs distinct finite numeric values")
-        tb.envelope_sweeps[name] = tuple(values)
+        tb.envelope_sweeps[name] = _sweep(values, name, manifest_path)
     validate_checks(tb)
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
@@ -677,13 +696,58 @@ def validate_checks(tb: Testbench) -> None:
             )
 
 
+def normalize_newlines(text: str, source: str | Path) -> str:
+    """Return ``text`` with CRLF as LF, refusing any other carriage return.
+
+    ngspice drops every carriage return, so it reads ``.in<CR>c`` as ``.inc``.
+    Python ends a line there, which would hide that include from a line scan
+    and freeze different text from what ran. ``text`` must be read without
+    newline translation, or the carriage returns are gone before this check.
+    """
+    text = text.replace("\r\n", "\n")
+    bare = [
+        f"  line {lineno}: {line!r}"
+        for lineno, line in enumerate(text.split("\n"), start=1)
+        if "\r" in line
+    ]
+    if bare:
+        raise ValueError(
+            f"{source}: carriage return outside a CRLF line ending -- ngspice "
+            "drops it and joins the text on either side:\n" + "\n".join(bare)
+        )
+    return text
+
+
+def _read_netlist(path: Path) -> str:
+    """Read ``path`` once, as the lines ngspice will see."""
+    with io.TextIOWrapper(io.BytesIO(path.read_bytes()), newline="") as stream:
+        return normalize_newlines(stream.read(), path)
+
+
+def directive_token(line: str) -> str | None:
+    """Return the leading SPICE directive, if any, in lowercase.
+
+    ngspice recognizes includes and libraries by their ``.inc`` and ``.lib``
+    prefixes. Other directives match whole tokens so ``.ends`` stays distinct
+    from ``.end``.
+    """
+    # A fragment's UTF-8 BOM can land mid-body when PEX inlines it.
+    # Ignore it only for recognition, leaving the original card intact.
+    line = line.lstrip().removeprefix("\ufeff").lstrip()
+    if not line.startswith("."):
+        return None
+    token = line.split(maxsplit=1)[0].lower()
+    if token.startswith(".inc"):
+        return ".include"
+    if token.startswith(".lib"):
+        return ".lib"
+    return token
+
+
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     problems: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = raw.lstrip()
-        if not line.startswith("."):
-            continue
-        if line.split(maxsplit=1)[0].lower() in forbidden:
+        if directive_token(raw) in forbidden:
             problems.append(f"  line {lineno}: {raw.strip()}")
     return problems
 
@@ -699,7 +763,7 @@ def validate_dut(tb: Testbench) -> None:
     """
     if tb.dut is None:
         return
-    problems = _offending_directives(tb.dut.read_text(), FORBIDDEN_DUT_DIRECTIVES)
+    problems = _offending_directives(_read_netlist(tb.dut), FORBIDDEN_DUT_DIRECTIVES)
     if problems:
         raise ValueError(
             f"{tb.dut}: a DUT netlist must hold subcircuit definitions only, no "
@@ -720,7 +784,7 @@ def validate_netlist(tb: Testbench) -> str:
     so an edit landing between the two reads cannot hand the renderer a
     directive this check never saw (issue #689).
     """
-    text = tb.netlist.read_text()
+    text = _read_netlist(tb.netlist)
     problems = _offending_directives(text, FORBIDDEN_DIRECTIVES)
     if problems:
         raise ValueError(

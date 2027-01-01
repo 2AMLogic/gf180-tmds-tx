@@ -160,8 +160,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -388,7 +390,12 @@ set_load {synth.OUTPUT_LOAD_PF} [all_outputs]"""
 
 
 def build_tcl(
-    tech_lef: Path, sc_lef: Path, setup_liberty: Path, nominal_liberty: Path, pnr_input: Path
+    tech_lef: Path,
+    sc_lef: Path,
+    setup_liberty: Path,
+    nominal_liberty: Path,
+    pnr_input: Path,
+    routed_def: Path,
 ) -> str:
     return f"""\
 read_lef {tech_lef}
@@ -456,7 +463,7 @@ detailed_route -output_drc {BUILD_DIR}/route_drc.rpt -output_maze {BUILD_DIR}/ma
 
 filler_placement {STD_CELL_LIB}__fill_*
 
-write_def {FINAL_DEF}
+write_def {routed_def}
 write_verilog {BUILD_DIR}/tmds_encoder.pnr.v
 write_db {BUILD_DIR}/tmds_encoder.odb
 
@@ -478,14 +485,40 @@ def run_openroad_script(
 
 
 def run_openroad(script: str, log_path: Path) -> tuple[int, str]:
-    """Save the Tcl beside its combined OpenROAD log and return the status and log text."""
+    """Save the Tcl beside its combined OpenROAD log and return the status and log text.
+
+    Creating the Tcl claims both names. Two runs started on one commit in the
+    same second share a record ID, so an existing script belongs to another
+    run: raises ``PnrError`` without launching, leaving its script and log.
+    """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     script_path = log_path.with_suffix(".tcl")
-    script_path.write_text(script)
+    try:
+        with script_path.open("x") as handle:
+            handle.write(script)
+    except FileExistsError:
+        raise PnrError(
+            f"OpenROAD script {script_path} already exists -- refusing to overwrite another run's"
+        ) from None
     result = run_openroad_script(script_path, cwd=REPO_ROOT)
     log_text = (result.stdout or "") + (result.stderr or "")
     log_path.write_text(log_text)
     return result.returncode, log_text
+
+
+def publish_def(run_def: Path) -> None:
+    """Replace ``FINAL_DEF`` with a copy of ``run_def`` in one step.
+
+    A reader that has ``FINAL_DEF`` open keeps the complete revision it opened.
+    ``run_def``'s directory name is unique to the run, and so is the staged copy's.
+    """
+    FINAL_DEF.parent.mkdir(parents=True, exist_ok=True)
+    staged = FINAL_DEF.with_name(f".{FINAL_DEF.name}.{run_def.parent.name}")
+    try:
+        shutil.copyfile(run_def, staged)
+        os.replace(staged, FINAL_DEF)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def openroad_failed(
@@ -695,15 +728,23 @@ def main() -> int:
     when, rid = synth.new_record_id()
     log_path = REPORTS_DIR / f"{rid}.pnr.log"
 
-    script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input)
+    # Another run in this checkout can replace FINAL_DEF at any time, so this
+    # run's DEF is hashed and merged from a directory no other run writes to.
+    run_def = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=BUILD_DIR)) / FINAL_DEF.name
+    script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input, run_def)
     print(f"Place-and-routing {TOP} ...")
-    FINAL_DEF.unlink(missing_ok=True)
-    returncode, log_text = run_openroad(script, log_path)
+    try:
+        returncode, log_text = run_openroad(script, log_path)
+    except PnrError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if openroad_failed(returncode, log_text, log_path, check_bracketed=False):
         return 1
-    if not FINAL_DEF.is_file():
-        print(f"ERROR: openroad reported success but {FINAL_DEF} was not written", file=sys.stderr)
+    if not run_def.is_file():
+        print(f"ERROR: openroad reported success but {run_def} was not written", file=sys.stderr)
         return 1
+    def_sha256 = synth.sha256(run_def)
+    publish_def(run_def)
 
     metrics = parse_utilization(log_text)
     print(f"OK: routed DEF written to {FINAL_DEF} ({metrics})")
@@ -714,7 +755,7 @@ def main() -> int:
 
     gds_log = REPORTS_DIR / f"{rid}.gds_merge.log"
     try:
-        klayout_version = merge_gds(FINAL_DEF, tech_lef, sc_lef, cell_gds, gds_log)
+        klayout_version = merge_gds(run_def, tech_lef, sc_lef, cell_gds, gds_log)
     except PnrError as exc:
         print(f"ERROR: GDS merge failed: {exc}", file=sys.stderr)
         return 1
@@ -727,6 +768,7 @@ def main() -> int:
                 rid, when, pdk, metrics, dirty, sha, gds_log,
                 or_version=openroad_version(log_text),
                 klayout_version=klayout_version,
+                def_sha256=def_sha256,
             ),
         )
         if status:
@@ -736,7 +778,8 @@ def main() -> int:
 
 
 def render_record(
-    rid, when, pdk, metrics, dirty, sha, gds_log, *, or_version: str, klayout_version: str
+    rid, when, pdk, metrics, dirty, sha, gds_log,
+    *, or_version: str, klayout_version: str, def_sha256: str,
 ) -> str:
     netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
     return f"""\
@@ -800,7 +843,7 @@ def render_record(
 - **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - Netlist (input, unmodified): `{netlist}`
-  - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def`
+  - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def` -- SHA-256 `{def_sha256}`
   - Merged GDS: `layout/gds/tmds_encoder.gds`
   - OpenROAD script: `flow/tmds_encoder/reports/{rid}.pnr.tcl`
   - Full OpenROAD log: `flow/tmds_encoder/reports/{rid}.pnr.log`

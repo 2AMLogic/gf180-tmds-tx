@@ -1040,6 +1040,59 @@ class ConsoleGridLinesTests(unittest.TestCase):
         )
 
 
+class OperatingPointLinesTests(unittest.TestCase):
+    """Issue #1984: a rate-bearing record renders the timing its bench
+    declared. One with no such settings is an error, never a record that
+    prints ``tstep=n/as tstop=n/as`` beside an operating point."""
+
+    TIMING = {"tstep_s": 2e-12, "tstop_s": 20e-9}
+
+    @staticmethod
+    def _lines(testbench: dict, rates=(742.5, 270.0)) -> list[str]:
+        return report_mod._operating_point_lines(
+            {"grid": {"rates_mbps": list(rates)}, "testbench": testbench}
+        )
+
+    def test_a_rate_bearing_record_without_its_timing_is_refused(self):
+        for testbench, missing in (
+            ({}, "transient"),
+            ({"transient": {}}, "tstep_s"),
+            ({"transient": {"tstop_s": 20e-9, "tmax_s": 2e-12}}, "tstep_s"),
+            ({"transient": {"tstep_s": 2e-12}}, "tstop_s"),
+        ):
+            with self.subTest(testbench=testbench):
+                with self.assertRaises(KeyError) as error:
+                    self._lines(testbench)
+                self.assertEqual(error.exception.args, (missing,))
+
+    def test_per_rate_windows_do_not_replace_the_required_default_stop(self):
+        transient = {
+            "tstep_s": 2e-12,
+            "tmax_s": 20e-12,
+            "tstop_s_by_rate": {"742.5": 5e-9, "270": 20e-9},
+        }
+        with self.assertRaisesRegex(KeyError, "tstop_s"):
+            self._lines({"transient": transient})
+
+    def test_the_optional_settings_stay_optional(self):
+        self.assertEqual(
+            self._lines({"transient": self.TIMING}),
+            [
+                "- **Operating point**: 742.5 Mbps/lane (target (720p60)), "
+                "270 Mbps/lane (fallback (480p))",
+                "- **Transient settings**: tstep=2.000000e-12s tstop=2.000000e-08s "
+                "tmax=n/as reltol=n/a abstol=n/a vntol=n/a",
+            ],
+        )
+
+    def test_a_rateless_record_needs_no_transient_settings(self):
+        self.assertEqual(self._lines({}, rates=()), [])
+        self.assertEqual(
+            self._lines({"solver_method": "gear"}, rates=()),
+            ["- **Transient settings**: method=gear"],
+        )
+
+
 class SummarizeTests(unittest.TestCase):
     """The summary of the ``evaluate_results`` verdict: the one PVT summary
     behind the console lines, the record's spread table and the grid-level
