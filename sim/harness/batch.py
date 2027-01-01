@@ -53,7 +53,7 @@ import os
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
@@ -805,6 +805,13 @@ def fleet_receipts(report: dict) -> list[dict]:
     return [remote] if remote else []
 
 
+def _job_id_text(value: object) -> str:
+    """One receipt job id as the text every reader knows the job by: a
+    receipt may spell an id as a number, and a corner's artifacts path
+    spells it in text either way. ``""`` for a null, absent or empty id."""
+    return str(value or "")
+
+
 def job_ids_from_report(report: dict) -> list[str]:
     """Every fleet job id one ``klt sim`` report names: the ``job_ids``
     roll-up a split run's receipt carries beside ``fleet[]``, else the one
@@ -814,12 +821,12 @@ def job_ids_from_report(report: dict) -> list[str]:
     remote = _remote_receipt(report)
     rollup = remote.get("job_ids")
     if isinstance(rollup, list):
-        return [str(job_id) for job_id in rollup if job_id]
-    job_id = str(remote.get("job_id") or "")
+        return [job_id for job_id in map(_job_id_text, rollup) if job_id]
+    job_id = _job_id_text(remote.get("job_id"))
     return [job_id] if job_id else []
 
 
-def _job_of_corner(entry: dict, known: set[str]) -> str:
+def _job_of_corner(entry: dict, known: Container[str]) -> str:
     """The fleet job that ran one report corner, read from where ``klt sim``
     kept its artifacts: a split run writes each job's units under
     ``<outdir>/<job_id>/``, so the corner's ``artifacts.log`` or ``deck``
@@ -1035,21 +1042,26 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
     split run carries -- and otherwise the receipt's job id(s) for every
     corner: a corner nothing attributes takes every job the receipt names,
     joined, rather than none. A receipt that names no job at all makes
-    every corner an error. The engine version is the report's; the staging
-    state is the one its own job's receipt reported, else the state every
-    job agreed on, else unknown -- never a guess.
+    every corner an error. The engine version is the report's. The staging
+    state is never a guess: a corner its path attributes takes what its own
+    job's receipt reported, and unknown when that job returned no receipt;
+    a corner nothing attributes takes the one state the receipt's jobs
+    agree on, else unknown. One lookup, keyed by the ids the receipt names
+    (:func:`job_ids_from_report`), answers both the attribution and the
+    staging state, so a job is the same job to both, and a ``fleet[]``
+    receipt for a job the report does not name counts for nothing.
 
     ``dut_sha256`` is the digest of the DUT the submitted body cites; every
     result carries it, whatever its status. A report cannot say which bytes
     its body cited, so a caller without that digest leaves it empty.
     """
     job_ids = job_ids_from_report(report)
-    known_jobs = set(job_ids)
     all_jobs = ", ".join(job_ids)  # for a corner no path attributes
-    staging_by_job: dict[str, bool | None] = {}
+    # Every job the receipt names, unknown until its own receipt says more.
+    staging_by_job: dict[str, bool | None] = dict.fromkeys(job_ids)
     for receipt in fleet_receipts(report):
-        job_id = receipt.get("job_id")
-        if isinstance(job_id, str) and job_id:
+        job_id = _job_id_text(receipt.get("job_id"))
+        if job_id in staging_by_job:
             staging_by_job[job_id] = _models_staged_from_receipt(receipt)
     agreed = _agreed(staging_by_job.values())
     engine = engine_version_from_report(report)
@@ -1066,7 +1078,7 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
         if not job_ids:
             status, values, missing = "error", {}, []
             message = (message + "; " if message else "") + "report names no batch job_id"
-        own = _job_of_corner(entry, known_jobs)
+        own = _job_of_corner(entry, staging_by_job)
         results.append(
             PointResult(
                 point=point,
