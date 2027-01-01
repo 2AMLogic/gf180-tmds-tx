@@ -321,7 +321,10 @@ grid point exactly once, and the harness's own checks — including the
 grid-level `min_spread_pct` check that proves the rate axis reached the
 stimulus and that `klt sim` cannot grade per corner. For the eye mask,
 `verify cml-driver-eye-mask` reads the manifest citations, requires one
-report per declared rate, and checks the 90-point union. The two cited
+report per declared rate, and checks the 90-point union. Each citation is
+read as the path the manifest names — its request is the `.request.json`
+beside it — so a citation that is not a `.json` report is refused by name
+rather than resolved to a neighbouring file (#1904). The two cited
 slices have 93.33% UI spread against the 50% minimum. The grader derives a
 citation's row coverage from the tags, so the manifest's `rows` cannot
 claim more than the envelope shows, and `sim/tests/test_klt_envelope.py`

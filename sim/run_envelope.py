@@ -25,7 +25,11 @@ straight into its committed path. ``verify`` then holds that report to the
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. An envelope that fails ``verify`` is not cited.
+binding corner. An envelope that fails ``verify`` is not cited. Without an
+``ID``, ``verify`` reads the bench's item-5 citations from
+``signoff/manifest.json``, each as the path the manifest names: a citation
+that is not a ``.json`` report is an error, never a pointer to the report
+beside it.
 """
 
 from __future__ import annotations
@@ -45,7 +49,9 @@ from harness.report import RecordExists, _create_exclusive, allocate_record_id  
 from harness.testbench import load as load_testbench  # noqa: E402
 
 ENVELOPES_DIRNAME = "envelopes"
+REPORT_SUFFIX = ".json"
 ANALOG_SPEC = REPO_ROOT / "signoff" / "analog-spec.json"
+MANIFEST = Path("signoff") / "manifest.json"
 WORK_DIR = SIM_DIR / ".work" / ENVELOPES_DIRNAME
 #: Problems ``verify`` lists before summarising the rest as a count.
 MAX_PRINTED_PROBLEMS = 12
@@ -143,14 +149,17 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     return 0
 
 
-def _slice_of(tb, record_id: str) -> float | None:
-    """Read the rate from the saved request, or return None for a whole-grid bench."""
-    request = json.loads((_envelopes_dir(tb) / f"{record_id}.request.json").read_text())
+def _slice_of(tb, report_path: Path) -> float | None:
+    """Read the rate from the request saved beside the report, or return None
+    for a whole-grid bench."""
+    request = json.loads(report_path.with_suffix(".request.json").read_text())
     rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
     if not tb.analyses_by_rate:
         return None
     if len(rates) != 1:
-        raise SystemExit(f"{record_id}: expected one rate in a per-rate request, found {sorted(rates)}")
+        raise SystemExit(
+            f"{report_path.stem}: expected one rate in a per-rate request, found {sorted(rates)}"
+        )
     return rates.pop()
 
 
@@ -178,15 +187,14 @@ def _print_rows(report: dict, tb) -> None:
             )
 
 
-def _read_report(tb, record_id: str) -> tuple[float | None, dict]:
-    path = _envelopes_dir(tb) / f"{record_id}.json"
+def _read_report(tb, path: Path) -> tuple[float | None, dict]:
     report = json.loads(path.read_text())
     environment = report.get("environment") or {}
     receipts = fleet_receipts(report)
     job_ids = [str(r["job_id"]) for r in receipts if r.get("job_id")]
     workers = [r.get("worker_environment") or {} for r in receipts]
     stamps = sorted({(w.get("pdk") or {}).get("stamp_text") or "unreported" for w in workers})
-    rate = _slice_of(tb, record_id)
+    rate = _slice_of(tb, path)
     print(
         f"{path.relative_to(REPO_ROOT)}: status {report.get('status')},"
         f" {report.get('corner_count')} corners ({report.get('passed')} passed,"
@@ -201,18 +209,32 @@ def _read_report(tb, record_id: str) -> tuple[float | None, dict]:
     return rate, report
 
 
-def cited_record_ids(manifest: dict, slug: str) -> list[str]:
+def cited_reports(manifest: dict, slug: str) -> list[Path]:
+    """The bench's item-5 (analog) citations: repo-relative report paths, in
+    manifest order, duplicates kept. A citation is read as the file it names,
+    so one that is not a ``.json`` report is refused here instead of being
+    resolved to a report nearby. The manifest's own string is checked, because
+    ``Path`` drops a trailing ``/`` or ``/.`` and would open the report that
+    ``<report>.json/`` does not name."""
     directory = Path("sim") / slug / ENVELOPES_DIRNAME
-    paths = (Path(c["file"]) for c in manifest["evidence"]["5.analog"])
-    return [path.stem for path in paths if path.parent == directory]
+    files = [c["file"] for c in manifest["evidence"]["5.analog"]]
+    cited = [file for file in files if Path(file).parent == directory]
+    for file in cited:
+        if not file.endswith(REPORT_SUFFIX):
+            raise klt_envelope.EnvelopeError(
+                f"{MANIFEST.as_posix()}: item-5 citation {file} is not a {REPORT_SUFFIX} report"
+            )
+    return [Path(file) for file in cited]
 
 
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
     tb = load_testbench(SIM_DIR / slug)
-    if not record_ids:
-        manifest = json.loads((REPO_ROOT / "signoff" / "manifest.json").read_text())
-        record_ids = cited_record_ids(manifest, slug)
-    reports = [_read_report(tb, record_id) for record_id in record_ids]
+    if record_ids:
+        paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
+    else:
+        manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
+        paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
+    reports = [_read_report(tb, path) for path in paths]
     problems = klt_envelope.grid_problems(reports, tb)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
