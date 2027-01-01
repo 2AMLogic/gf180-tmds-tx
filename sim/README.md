@@ -652,7 +652,9 @@ can find from the rollup does not substantiate anything. So a **second**
 check, `sim/check_record_citations.py` (step 7 of `.github/scripts/lint.sh`),
 enforces the other direction — **every tracked `sim/<slug>/records/*.md`
 must be cited by `measurements/characterization.md`**, and every record path
-that document cites must resolve to a file that exists.
+that document cites must resolve to one of those tracked records with its
+file on disk. A cited record that was never staged fails the check: the link
+would not survive a checkout (issue #1983).
 
 This exists because the failure is real, not hypothetical (issue #142).
 `sim/cml-driver-mismatch/records/20260815-044555-9e8a33a.md` — the Monte
