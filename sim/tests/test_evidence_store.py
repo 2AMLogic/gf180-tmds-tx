@@ -299,18 +299,50 @@ class StoreRunTests(ManifestLintMixin, StoreCase):
     def test_an_unreadable_staged_log_is_refused(self):
         with mock.patch.object(
             evidence_store.artifact_manifest,
-            "sha256_of",
+            "size_and_sha256",
             side_effect=OSError("staged log vanished"),
         ):
             self.assert_refused_with_nothing_published(
                 rf"cannot read staged log {re.escape(str(self.stage))}/.*: staged log vanished"
             )
 
+    def test_a_log_rewritten_as_it_is_read_cannot_match_a_mixed_receipt(self):
+        """A run sharing the stage directory can rewrite a log while the
+        receipt is checked. The entry here has the old bytes' size and the new
+        bytes' digest, so it describes neither version: a size taken before
+        the log is opened for hashing would accept it."""
+        log = self.stage / "ss_-40c_2.97v.log"
+        new = b"new log bytes\n"
+        sha = hashlib.sha256(new).hexdigest()
+
+        def mix(doc):
+            (entry,) = [e for e in doc["entries"] if e["name"].endswith(log.name)]
+            self.assertEqual(entry["size"], log.stat().st_size)
+            entry.update(sha256=sha, uri=f"artifact:evidence/o__r/{sha}")
+            return json.dumps(doc)
+
+        path_open = Path.open
+
+        def rewrite_then_open(path, mode="r", *args, **kwargs):
+            if path == log and mode == "rb":
+                log.write_bytes(new)
+            return path_open(path, mode, *args, **kwargs)
+
+        with self.manifest_rewritten(mix), mock.patch.object(
+            Path, "open", rewrite_then_open
+        ):
+            message = self.assert_refused_with_nothing_published(
+                f"reports size 8 and sha256 {sha[:12]}"
+            )
+        self.assertIn(
+            f"but the staged log {log} has size {len(new)} and sha256 {sha[:12]}", message
+        )
+
     def test_each_staged_log_is_hashed_once(self):
         """One local read per matching log is the whole cost of the check."""
-        hashed = evidence_store.artifact_manifest.sha256_of
+        read = evidence_store.artifact_manifest.size_and_sha256
         with mock.patch.object(
-            evidence_store.artifact_manifest, "sha256_of", wraps=hashed
+            evidence_store.artifact_manifest, "size_and_sha256", wraps=read
         ) as reads:
             self.store()
         self.assertEqual(

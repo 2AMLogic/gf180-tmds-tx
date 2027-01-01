@@ -279,7 +279,7 @@ def _validated_entries(
         # the store, so the entry is compared with the log it names: equal-size
         # logs could otherwise be swapped under a PASS record (issue #2118).
         try:
-            size, sha256 = log.stat().st_size, artifact_manifest.sha256_of(log)
+            size, sha256 = artifact_manifest.size_and_sha256(log)
         except OSError as exc:
             raise EvidenceStoreError(f"cannot read staged log {log}: {exc}" + kept) from exc
         if (entry["size"], entry["sha256"]) != (size, sha256):

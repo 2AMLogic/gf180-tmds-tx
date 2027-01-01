@@ -10,9 +10,9 @@ A manifest is judged in two places, and both call :func:`read_manifest`:
 So a manifest the lint would reject for its own contents is refused while it
 is still private, and a run cannot publish a record that cites one.
 
-:func:`sha256_of` is the one streaming file hash both use: the writer checks
-each entry's digest against its staged log, the lint checks that no stored
-object's bytes are also committed.
+:func:`size_and_sha256` is the one streaming file read both use: the writer
+checks each entry's size and digest against its staged log, and the lint,
+through :func:`sha256_of`, that no stored object's bytes are also committed.
 
 The entry shape mirrors the ``klt artifact`` manifest (``schema_version`` 1);
 it is restated here so neither caller needs a klt install. Stdlib only.
@@ -38,24 +38,30 @@ URI_PREFIX = "artifact:"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 STORAGE_LOCATION_RE = re.compile(r"s3://|arn:aws:")
 
-#: Bytes read per update by :func:`sha256_of`; a log is hashed in chunks so a
-#: large one never has to be held in memory.
+#: Bytes read per update by :func:`size_and_sha256`; a log is hashed in chunks
+#: so a large one never has to be held in memory.
 HASH_CHUNK = 1 << 20
 
 
-def sha256_of(path: Path) -> str:
-    """The SHA-256 of the file at ``path``, read in :data:`HASH_CHUNK` pieces.
+def size_and_sha256(path: Path) -> tuple[int, str]:
+    """The byte count and SHA-256 of the file at ``path``, from one read.
 
-    Shared by the writer, which hashes each staged log to check the receipt
-    ``klt`` left against it, and by the committed-manifest lint, which hashes
-    each candidate for a stored object. Raises ``OSError`` for a file that
-    cannot be read.
+    The count is of the bytes hashed, not a separate ``stat``: for a file
+    rewritten between a ``stat`` and the hash, that would pair one version's
+    size with another's digest. Raises ``OSError`` for a file that cannot be
+    read.
     """
-    digest = hashlib.sha256()
+    size, digest = 0, hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(HASH_CHUNK), b""):
+            size += len(chunk)
             digest.update(chunk)
-    return digest.hexdigest()
+    return size, digest.hexdigest()
+
+
+def sha256_of(path: Path) -> str:
+    """The SHA-256 of the file at ``path``, as :func:`size_and_sha256` reads it."""
+    return size_and_sha256(path)[1]
 
 
 def entry_problems(entry) -> list[str]:

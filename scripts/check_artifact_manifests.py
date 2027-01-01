@@ -21,9 +21,8 @@ For every tracked ``manifests/artifacts/*.manifest.json``:
 Every check that reads only the manifest is
 ``sim/harness/artifact_manifest.py``'s ``read_manifest``, which the writer
 (``sim/harness/evidence_store.py``) applies to a manifest before publishing
-it, and both hash a file with that module's streaming ``sha256_of``. The
-checks against the Git index -- no stored object's bytes committed -- are
-made here.
+it, and both hash a file with that module's one streaming read. The checks
+against the Git index -- no stored object's bytes committed -- are made here.
 """
 
 from __future__ import annotations
