@@ -271,6 +271,8 @@ class SweptAxesTests(unittest.TestCase):
             batch_mod.swept_axes(points[:5] + points[6:])
         with self.assertRaisesRegex(batch_mod.BatchError, "full process x temperature"):
             batch_mod.swept_axes(points + points[:1])
+        with self.assertRaisesRegex(batch_mod.BatchError, "full process x temperature"):
+            batch_mod.swept_axes(points[:-1] + points[:1])  # right total, one repeated
         with self.assertRaisesRegex(batch_mod.BatchError, "mixes rateless and rated"):
             batch_mod.swept_axes(points[:1] + [make_point(temp_c=125.0)])
 

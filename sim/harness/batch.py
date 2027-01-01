@@ -613,8 +613,7 @@ def swept_axes(points: list[PvtPoint]) -> SweptAxes:
     # Every point lies in the product of the grid's own axes, so the distinct
     # points cover that product exactly when they number as many as it does.
     expected = len(corners) * len(temperatures) * len({vdd for vdd, _ in pairs}) * len(rates)
-    have = {(p.corner, p.temp_c, p.vdd, p.rate_mbps) for p in points}
-    if len(have) != expected or len(have) != len(points):
+    if len(points) != expected or len(set(points)) != expected:
         raise BatchError(
             "a swept request needs a full process x temperature x (supply, rate) "
             f"grid; {len(points)} points do not form one ({expected} points in "
