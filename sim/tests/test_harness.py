@@ -152,7 +152,7 @@ class EvidenceLayoutContractTests(unittest.TestCase):
             re.escape(d) for d in evidence_dirs
         )
         self.assertEqual(lint_mod.EVIDENCE_DIR_PREFIX, expected_prefix)
-        self.assertEqual(lint_mod.EVIDENCE_PATH_RE.pattern, rf"^{expected_prefix}(?P<rest>.+)$")
+        self.assertTrue(lint_mod.EVIDENCE_PATH_RE.pattern.startswith(f"^{expected_prefix}"))
         self.assertEqual(
             report_mod._EVIDENCE_PATH_RE.pattern,
             rf"^(?:{expected_prefix}|{re.escape(lint_mod.MANIFEST_DIR)}/)",
@@ -164,9 +164,11 @@ class EvidenceLayoutContractTests(unittest.TestCase):
         record_id = "20260731-112754-861c7a8"
         cases = [
             (f"sim/x/records/{record_id}.md", "records", True, False),
+            (f"sim/x/records/{record_id}.md\n", "records", True, False),
             (f"sim/x/records/{record_id}.job.json", "records", True, False),
             (f"sim/x/netlist-snapshots/{record_id}.spice", "netlist-snapshots", True, False),
             (f"sim/x/corners/{record_id}/tt_27c_3.30v.log", "corners", True, False),
+            (f"sim/x/corners/{record_id}/tt_27c_3.30v\n.log", "corners", True, False),
             (f"sim/x/records/nested/{record_id}.md", "records", True, False),
             # An untracked directory as git collapses it: no filename below.
             ("sim/x/records/", None, True, False),

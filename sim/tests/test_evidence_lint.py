@@ -22,9 +22,11 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import os
+import random
 import shutil
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -194,14 +196,14 @@ def count_record_id_scans():
 def count_rate_suffix_inspections():
     """Tally how often the lint weighs a corner id's last field as a ``<rate>``.
 
-    Wraps ``evidence_lint._RATE_RE.match`` for the duration of the ``with``
-    block and yields the wrapped ``match``: its ``call_count`` is complete
+    Wraps ``evidence_lint._RATE_RE.fullmatch`` for the duration of the ``with``
+    block and yields the wrapped ``fullmatch``: its ``call_count`` is complete
     once the block exits.
     """
     with mock.patch.object(
         evidence_lint, "_RATE_RE", wraps=evidence_lint._RATE_RE
     ) as rate_re:
-        yield rate_re.match
+        yield rate_re.fullmatch
 
 
 @contextlib.contextmanager
@@ -796,11 +798,11 @@ class RecordCheckTests(unittest.TestCase):
                 str(p) for p in evidence_lint.check_experiments(self.root, experiments)
             ]
         self.assertEqual(
-            checks,
+            {record_id: Counter(names) for record_id, names in checks.items()},
             {
-                OLDER_ID: sorted(predecessor_logs + (sidecar,)),
-                RECORD_ID: sorted(predecessor_logs[:4] + (sidecar,)),
-                sidecar_id: [sidecar],
+                OLDER_ID: Counter(predecessor_logs + (sidecar,)),
+                RECORD_ID: Counter(predecessor_logs[:4] + (sidecar,)),
+                sidecar_id: Counter([sidecar]),
             },
         )
         self.assertEqual(len(problems), 2, problems)
@@ -809,6 +811,77 @@ class RecordCheckTests(unittest.TestCase):
             problems[0],
         )
         self.assertIn(f"corners/{sidecar_id}/ holds no <corner-id>.log file", problems[1])
+
+    def test_diagnostic_order_does_not_depend_on_inventory_order(self):
+        """``collect_experiments`` takes the inventory as given, so the
+        checker alone fixes the order of what it reports: by experiment,
+        then strays by path, records by id, and the two orphan groups."""
+        newer_id = "20260801-120000-abc1234"
+        paths = write_experiment(self.root, record_id=OLDER_ID, logs=("b.log", "a.log"))
+        paths += write_experiment(self.root, record_id=newer_id, logs=("c.log",))
+        paths += write_experiment(self.root, slug="leakage", logs=("d.log",))
+        (self.root / "sim/output-voltage-tc/records" / f"{newer_id}.md").write_bytes(
+            b"\xff\xfe not utf-8"
+        )
+        base = "sim/output-voltage-tc"
+        strays = [
+            f"{base}/corners/loose.log",
+            f"{base}/netlist-snapshots/x/y.spice",
+            f"{base}/records/x/y.md",
+        ]
+        paths += strays + strays[:1]
+        for orphan in ("20260102-000000-0000000", "20260101-000000-0000000"):
+            paths.append(f"{base}/netlist-snapshots/{orphan}.spice")
+            paths.append(f"{base}/corners/{orphan}/tt_27c_3.30v.log")
+
+        def report(inventory):
+            experiments = evidence_lint.collect_experiments(inventory)
+            return [
+                str(p) for p in evidence_lint.check_experiments(self.root, experiments)
+            ]
+
+        expected = report(sorted(paths))
+        self.assertEqual(
+            [line.split(": ")[0] for line in expected],
+            [
+                f"sim/leakage/corners/{RECORD_ID}/d.log",
+                strays[0],
+                strays[0],
+                strays[1],
+                strays[2],
+                f"{base}/corners/{OLDER_ID}/a.log",
+                f"{base}/corners/{OLDER_ID}/b.log",
+                f"{base}/records/{newer_id}.md",
+                f"{base}/netlist-snapshots/20260101-000000-0000000.spice",
+                f"{base}/netlist-snapshots/20260102-000000-0000000.spice",
+                f"{base}/corners/20260101-000000-0000000/",
+                f"{base}/corners/20260102-000000-0000000/",
+            ],
+        )
+        self.assertEqual(report(paths[::-1]), expected)
+        rng = random.Random(0)
+        for _ in range(20):
+            rng.shuffle(paths)
+            self.assertEqual(report(paths), expected)
+
+    def test_a_trailing_newline_does_not_alias_an_evidence_path(self):
+        """``<name>\n`` is a different file from ``<name>``: it must not
+        replace the record or snapshot, whichever order the two arrive in."""
+        paths = write_experiment(self.root)
+        base = "sim/output-voltage-tc"
+        record = f"{base}/records/{RECORD_ID}.md"
+        snapshot = f"{base}/netlist-snapshots/{RECORD_ID}.spice"
+        (self.root / record).write_bytes(b"\xff\xfe not utf-8")
+        paths += [record + "\n", snapshot + "\n"]
+
+        for inventory in (paths, paths[::-1]):
+            experiments = evidence_lint.collect_experiments(inventory)
+            experiment = experiments["output-voltage-tc"]
+            self.assertEqual(experiment.records, {RECORD_ID: record})
+            self.assertEqual(experiment.snapshots, {RECORD_ID: snapshot})
+            problems = evidence_lint.check_experiments(self.root, experiments)
+            self.assertEqual([p.path for p in problems], [record], problems)
+            self.assertIn("unreadable", problems[0].message)
 
     def test_an_unreadable_record_keeps_its_diagnostic_and_names_nothing(self):
         """A record that cannot be read is reported once, where the per-record
@@ -1200,6 +1273,24 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("**Result** is empty", out)
         self.assertIn("does not parse", out)
+
+    def test_a_newline_after_any_corner_token_reports_the_malformed_log(self):
+        record = valid_record(**{
+            "Operating point": "270 Mbps/lane",
+            "Transient settings": "tstep=2e-12s tstop=2e-08s",
+        })
+        for corner_id in (
+            "tt\n_27c_3.30v",
+            "tt_27c\n_3.30v",
+            "tt_27c_3.30v\n",
+            "tt_27c_3.30v_270mbps\n",
+        ):
+            with self.subTest(corner_id=corner_id):
+                root = make_temp_dir(self)
+                write_experiment(root, text=record, logs=(f"{corner_id}.log",))
+                code, out = self.run_cli("--root", str(root), "--quiet")
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"{corner_id!r}:", out)
 
     def test_require_append_only_turns_a_skip_into_a_failure(self):
         root = make_temp_dir(self)

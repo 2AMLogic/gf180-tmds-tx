@@ -143,12 +143,12 @@ _NO_SUPERSESSION_RE = re.compile(r"^\(?\s*(none|n/?a)\b", re.IGNORECASE)
 # gf180mcu names a model section per device family, so a device-level
 # testbench selects `typical` / `bjt_ff` / `res_ss` rather than one of the
 # harness's five MOS corner names.
-_PROCESS_TOKEN_RE = re.compile(r"^[a-z][a-z0-9]*$")
+_PROCESS_TOKEN_RE = re.compile(r"[a-z][a-z0-9]*")
 #: Signed junction temperature in degrees C: `-40c`, `27c`, `125c`.
-_TEMP_RE = re.compile(r"^-?\d+(?:\.\d+)?c$")
+_TEMP_RE = re.compile(r"-?\d+(?:\.\d+)?c")
 #: `2.97v`, or `nwell2p97v` when the swept rail needs naming (`p` stands in
 #: for the decimal point so the field stays a single underscore-free token).
-_SUPPLY_RE = re.compile(r"^(?P<node>[a-z]+)?(?P<volts>\d+(?:[.p]\d+)?)v$")
+_SUPPLY_RE = re.compile(r"(?P<node>[a-z]+)?(?P<volts>\d+(?:[.p]\d+)?)v")
 #: A testbench with no supply rail to sweep (device testbenches drive the DUT
 #: from an ideal source). The record's Corner matrix run field must say why.
 NO_SUPPLY = "nosupply"
@@ -156,7 +156,7 @@ NO_SUPPLY = "nosupply"
 #: `742p5mbps`, `270mbps` (`p` stands in for the decimal point, same
 #: convention as `<supply>`). See `sim/harness/corners.py`'s
 #: `_format_rate_token` and the module docstring above.
-_RATE_RE = re.compile(r"^\d+(?:p\d+)?mbps$")
+_RATE_RE = re.compile(r"\d+(?:p\d+)?mbps")
 #: `742.5 Mbps` / `270Mbps` inside a free-text **Operating point** value --
 #: used to cross-check the declared rate(s) against the per-corner logs'
 #: rate tokens. See `_check_operating_point`.
@@ -193,8 +193,12 @@ EVIDENCE_DIR_PREFIX = r"sim/(?P<slug>[^/]+)/(?P<kind>%s)/" % "|".join(
     re.escape(d) for d in (RECORDS_DIR, SNAPSHOT_DIR, CORNERS_DIR)
 )
 
-#: ``sim/<slug>/<evidence-dir>/<rest>``.
-EVIDENCE_PATH_RE = re.compile(rf"^{EVIDENCE_DIR_PREFIX}(?P<rest>.+)$")
+#: ``sim/<slug>/<evidence-dir>/<rest>``. ``rest`` runs to the true end of the
+#: path, newlines included: ``$`` would stop short of a trailing one and file
+#: two different paths under one record-id.
+EVIDENCE_PATH_RE = re.compile(
+    rf"^{EVIDENCE_DIR_PREFIX}(?P<rest>.+)\Z", re.DOTALL
+)
 
 
 @dataclass(frozen=True)
@@ -390,24 +394,24 @@ def _parse_corner_id(corner_id: str) -> tuple[str | None, str | None]:
     the grammar check, the rate for the Operating point cross-check.
     """
     parts = corner_id.split("_")
-    rate_token = parts.pop() if len(parts) >= 4 and _RATE_RE.match(parts[-1]) else None
+    rate_token = parts.pop() if len(parts) >= 4 and _RATE_RE.fullmatch(parts[-1]) else None
     if len(parts) < 3:
         return (
             f"{corner_id!r} does not parse as <process>_<temp>c_<supply>[_<rate>] "
             "(see the corner-id grammar in sim/README.md)"
         ), None
     process, temp, supply = parts[:-2], parts[-2], parts[-1]
-    if not all(_PROCESS_TOKEN_RE.match(token) for token in process):
+    if not all(_PROCESS_TOKEN_RE.fullmatch(token) for token in process):
         return (
             f"{corner_id!r}: process field {'_'.join(process)!r} is not one or more "
             "lowercase alphanumeric tokens (tt, ss, bjt_ff, res_typical, ...)"
         ), None
-    if not _TEMP_RE.match(temp):
+    if not _TEMP_RE.fullmatch(temp):
         return (
             f"{corner_id!r}: temperature field {temp!r} is not a signed number "
             "followed by 'c' (-40c, 27c, 125c)"
         ), None
-    if supply != NO_SUPPLY and not _SUPPLY_RE.match(supply):
+    if supply != NO_SUPPLY and not _SUPPLY_RE.fullmatch(supply):
         return (
             f"{corner_id!r}: supply field {supply!r} is neither <volts>v / "
             f"<node><volts>v (2.97v, nwell2p97v) nor the literal {NO_SUPPLY!r}"
@@ -419,9 +423,13 @@ def _parse_corner_id(corner_id: str) -> tuple[str | None, str | None]:
 
 
 def collect_experiments(paths) -> dict:
-    """Group repo-relative paths into per-experiment evidence trees."""
+    """Group repo-relative paths into per-experiment evidence trees.
+
+    Paths are grouped in the order given; ``check_experiments`` orders what
+    it reports, so the inventory as a whole is never sorted here.
+    """
     experiments: dict = {}
-    for path in sorted(paths):
+    for path in paths:
         match = EVIDENCE_PATH_RE.match(path)
         if not match:
             continue
@@ -525,7 +533,7 @@ def _parsed_supersession(
 def _read_records(root: Path, experiment: Experiment) -> dict:
     """Every record in ``experiment``, each read and parsed exactly once.
 
-    Returns ``record-id -> ParsedRecord``. Each record carries any predecessor
+    Returns ``record-id -> ParsedRecord``, in record-id order. Each record carries any predecessor
     and diagnostics from **Supersedes** in ``ParsedRecord.supersession``.
     A record citing a stored-evidence manifest carries its parse in
     ``ParsedRecord.manifest``. The manifest is read and its entry names are
@@ -545,7 +553,7 @@ def _read_records(root: Path, experiment: Experiment) -> dict:
     committed logs classified here.
     """
     parsed: dict = {}
-    for record_id, path in experiment.records.items():
+    for record_id, path in sorted(experiment.records.items()):
         names = experiment.corner_files.get(record_id, [])
         committed_logs = [name for name in names if name.endswith(LOG_SUFFIX)]
         try:
@@ -822,10 +830,10 @@ def check_experiments(root: Path, experiments: dict) -> list:
     problems: list = []
     for slug in sorted(experiments):
         experiment = experiments[slug]
-        problems += experiment.strays
+        problems += sorted(experiment.strays, key=lambda stray: stray.path)
         records = _read_records(root, experiment)
         superseded_ids = _superseded_record_ids(records)
-        for record_id in sorted(experiment.records):
+        for record_id in records:
             problems += check_record(experiment, record_id, records, superseded_ids)
         # Orphans: evidence with no record is evidence nobody can cite.
         for record_id in sorted(experiment.snapshots.keys() - experiment.records.keys()):
