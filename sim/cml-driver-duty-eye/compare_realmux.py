@@ -14,6 +14,11 @@ x (supply, rate, duty) point must occur exactly once and supply a finite
 value for every requested measurement. A gap, a duplicate or an unmeasured
 corner is a PROBLEM and invalidates the comparison.
 
+The realmux corner a 50 % control is matched to is read by the same rule:
+it must be measured and supply a finite ``dj_ui_*`` for each load. One that
+does not is a PROBLEM too, and is left out of the pair counts and the
+largest differences instead of being compared.
+
 What is then reported, per duty slice:
 
 - the largest ideal-grid DJ (``grid_dj_ui_*``, DR-0013 row 4's graded
@@ -35,6 +40,7 @@ import json
 import math
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -50,6 +56,8 @@ ROW4_LIMIT_UI = 0.15
 DEFAULT_REALMUX_ID = "20261124-052136-d358846"
 #: A corner klt sim measured; ``fail`` overran a limit but is still a value.
 MEASURED_STATUSES = ("pass", "fail")
+#: What a control reads from its realmux corner: one ``dj_ui_*`` per load.
+REFERENCE_NAMES = tuple(f"dj_ui_{load}" for load in LOADS)
 
 #: ``(process, temperature_c, vdd_val)`` -- what a duty point shares with
 #: its realmux control.
@@ -92,8 +100,33 @@ def rate_of(corner: dict) -> float:
     return float(corner["params"]["rate_val"])
 
 
-def values_of(corner: dict) -> dict[str, object]:
-    return {m["name"]: m["value"] for m in corner["measurements"]}
+def _is_number(value: object) -> bool:
+    """Whether ``value`` can be a reading: an ``int`` or a ``float`` that is
+    finite. A boolean is not, although Python counts it as an integer, and
+    neither is an integer too large for the float arithmetic that follows."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def values_of(corner: dict, names: Iterable[str]) -> tuple[dict[str, object], list[str]]:
+    """A duty or a realmux corner's readings by name, and what stops them
+    being compared: a status klt sim did not measure, then each of ``names``
+    that is absent or not a finite number, in the order given. The caller
+    says which corner the problems belong to."""
+    values = {m["name"]: m["value"] for m in corner["measurements"]}
+    problems = []
+    if corner["status"] not in MEASURED_STATUSES:
+        problems.append(f"status {corner['status']!r}, not measured")
+    problems += [
+        f"measurement {name} is {values.get(name)!r}"
+        for name in names
+        if not _is_number(values.get(name))
+    ]
+    return values, problems
 
 
 def expected_points(request: dict) -> set[Point]:
@@ -108,10 +141,6 @@ def expected_points(request: dict) -> set[Point]:
         for temperature in corners["temperature_c"]
         for vdd, rate, duty in combinations
     }
-
-
-def _is_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def check_coverage(
@@ -129,15 +158,9 @@ def check_coverage(
     for corner in corners:
         point = point_of(corner)
         counts[point] += 1
-        if corner["status"] not in MEASURED_STATUSES:
-            corner_problems.append(f"corner {point}: status {corner['status']!r}, not measured")
-        values = values_of(corner)
+        values, unusable = values_of(corner, names)
         measured.append((point, values))
-        corner_problems += [
-            f"corner {point}: measurement {name} is {values.get(name)!r}"
-            for name in names
-            if not _is_number(values.get(name))
-        ]
+        corner_problems += [f"corner {point}: {problem}" for problem in unusable]
     problems = []
     if len(counts) != len(measured):
         problems = [
@@ -159,7 +182,8 @@ def compare_controls(
     Per load, find the largest ``|duty - realmux|`` for the clock-referenced
     ``dj_ui_*`` (the same definition in both benches) and for the ideal-grid
     ``grid_dj_ui_*``. The first match wins ties. A control point with no
-    realmux match is a problem."""
+    realmux match is a problem, and so is a match that is unmeasured or
+    lacks a finite ``dj_ui_*`` for a load: it forms no pair on any load."""
     by_pvt = {pvt_of(c): c for c in realmux if rate_of(c) == RATE_MBPS}
     rows = {load: {"pairs": 0, "clock": None, "grid": None} for load in LOADS}
     problems = []
@@ -171,7 +195,10 @@ def compare_controls(
         if match is None:
             problems.append(f"control {pvt}: no {RATE_MBPS:g} Mbps realmux corner to compare")
             continue
-        reference_values = values_of(match)
+        reference_values, unusable = values_of(match, REFERENCE_NAMES)
+        if unusable:
+            problems += [f"realmux {pvt} at {RATE_MBPS:g} Mbps: {problem}" for problem in unusable]
+            continue
         for load, row in rows.items():
             row["pairs"] += 1
             realmux = reference_values[f"dj_ui_{load}"]
