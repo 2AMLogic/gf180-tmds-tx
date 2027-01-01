@@ -352,6 +352,14 @@ distinct claim under test, kebab-case.
 }
 ```
 
+`nominal_supply_v` defaults to 3.3 V and `supply_tolerance` to 0.1 (±10%).
+Both accept finite numbers and numeric strings such as `"3.2"` and
+`"7.5e-2"`. For a single rail, set `supply_tolerance` to `0`. A negative
+tolerance also selects the nominal rail. JSON booleans are invalid.
+The calculated voltages must be finite before rounding to six decimal
+places. A bad manifest gets a `!!` in `--list` and a preview exits 3.
+The same number and voltage checks apply to `--supply` and `--supply-tol`.
+
 `temperatures_c` (optional; −40, 27 and 125 °C when omitted) is a nonempty
 JSON array of distinct finite numbers, run in the order written. Anything
 else — an empty array, a quoted `"125"`, a boolean, a repeat, `null` — is a

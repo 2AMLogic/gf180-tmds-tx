@@ -53,6 +53,13 @@ def _resolve_tb_path(argument: str) -> Path:
     )
 
 
+def _supply_value(text: str) -> float:
+    try:
+        return tb_mod.finite_float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="run_corners.py",
@@ -106,13 +113,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--supply",
-        type=float,
+        type=_supply_value,
         metavar="V",
         help="nominal supply in volts (overrides the manifest)",
     )
     parser.add_argument(
         "--supply-tol",
-        type=float,
+        type=_supply_value,
         metavar="FRAC",
         help="supply tolerance as a fraction, e.g. 0.10 (0 disables the V axis)",
     )
@@ -283,16 +290,6 @@ def run(args: argparse.Namespace) -> int:
     if args.stage_models and not batch:
         print("error: --stage-models is only meaningful with --backend batch", file=sys.stderr)
         return EXIT_ENVIRONMENT
-    try:
-        pdk = find_pdk()
-        # The batch runner reports its own ngspice version; none runs here.
-        # A local run looks ngspice up once: the executable that answers with
-        # its version here is the one every point launches (issue #2064).
-        engine = None if batch else runner.find_ngspice()
-    except (PdkConfigError, PdkNotFound, NgspiceMissing) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_ENVIRONMENT
-    ngspice = "pending (batch runner)" if engine is None else engine.version
 
     grid = corners_mod.resolve_grid(
         tb,
@@ -305,9 +302,16 @@ def run(args: argparse.Namespace) -> int:
     )
     try:
         points = grid.points_with_distinct_logs()
-    except corners_mod.LogNameCollision as exc:
+        pdk = find_pdk()
+        # The batch runner reports its own ngspice version; none runs here.
+        # A local run looks ngspice up once: the executable that answers with
+        # its version here is the one every point launches (issue #2064).
+        engine = None if batch else runner.find_ngspice()
+    except (corners_mod.LogNameCollision, PdkConfigError, PdkNotFound, NgspiceMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
+    ngspice = "pending (batch runner)" if engine is None else engine.version
+
     # Resolved once, so a --dry-run preview shows what a submission sends. A
     # batch leg's jobs are klt's split shard jobs, which default to a modest
     # count and take -j as given (issue #910).

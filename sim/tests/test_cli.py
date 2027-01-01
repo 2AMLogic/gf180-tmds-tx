@@ -1465,6 +1465,64 @@ class CliListCheckKeyTests(unittest.TestCase):
                     grid.assert_not_called()
 
 
+class CliSupplyTests(unittest.TestCase):
+    """Issue #2145: a boolean nominal voltage changed every point of a
+    full-size grid, and even finite inputs can overflow a computed rail."""
+
+    PREVIEW = ("--backend", "batch", "--dry-run")
+
+    def test_invalid_supply_marks_the_listing_and_blocks_even_an_overridden_preview(self):
+        exp, bench, manifest = _experiment(self)
+        for key, value in (
+            ("nominal_supply_v", True), ("supply_tolerance", False),
+            ("nominal_supply_v", 1.7e308), ("supply_tolerance", "1e308"),
+        ):
+            with self.subTest(key=key, value=value):
+                _write_manifest(
+                    bench, {"netlist": "frag.spice", "measure": {"x": "v(x)"}, key: value}
+                )
+                with mock.patch.object(cli_mod, "SIM_DIR", exp.parent):
+                    code, listing = run_cli(cli_mod.main, ["--list"])
+                self.assertEqual(code, cli_mod.EXIT_OK)
+                self.assertIn(f"!! {manifest}:", listing)
+                run = run_stubbed_cli(
+                    [str(exp), *self.PREVIEW, "--supply", "3.3", "--supply-tol", "0"],
+                    AssertionError("unexpected dispatch"),
+                )
+                self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn(f"error: {manifest}:", run["err"])
+                self.assertIn(key, run["err"])
+                self.assertIn("finite", run["err"])
+                self.assertEqual(run["out"], "")
+
+    def test_nonfinite_flags_fail_at_argument_parsing(self):
+        parser = cli_mod.build_parser()
+        for flag in ("--supply", "--supply-tol"):
+            for value in ("nan", "inf", "-inf", "1e999", "-1e999"):
+                arg = f"{flag}={value}"
+                with self.subTest(arg=arg), contextlib.redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit) as refused:
+                        parser.parse_args(["final-mux-stdcell", arg])
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn(flag, err.getvalue())
+                    self.assertIn("finite", err.getvalue())
+
+    def test_overflow_after_applying_an_override_stops_before_pdk_lookup(self):
+        exp, _, _ = _experiment(self)
+        for flags in ((), ("--no-write",), ("--backend", "batch"), self.PREVIEW):
+            with (
+                self.subTest(flags=flags),
+                mock.patch.object(cli_mod, "find_pdk", side_effect=AssertionError("PDK lookup")),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                code, out = run_cli(
+                    cli_mod.main, [str(exp), *flags, "--supply-tol=1e308"]
+                )
+                self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn("finite", err.getvalue())
+                self.assertEqual(out, "")
+
+
 class CliMalformedTemperatureTests(unittest.TestCase):
     """Issue #1993: a manifest whose ``temperatures_c`` is not a nonempty list
     of distinct finite numbers is refused by name before a grid is resolved.

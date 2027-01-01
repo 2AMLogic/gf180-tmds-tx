@@ -187,6 +187,25 @@ class CornerIdRateAxisTests(unittest.TestCase):
 
 
 class ManifestGridResolverTests(unittest.TestCase):
+    def test_finite_nonpositive_tolerance_keeps_one_rounded_rail(self):
+        for tolerance in (0.0, -0.1, -1e308):
+            with self.subTest(tolerance=tolerance):
+                self.assertEqual(corners_mod.supply_points(3.12345678, tolerance), [3.123457])
+
+    def test_overflow_depends_on_the_combination_of_manifest_and_override(self):
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice", "measure": {"x": "v(x)"},
+                "nominal_supply_v": 1.7e308, "supply_tolerance": 0,
+            },
+        )
+        self.assertEqual(corners_mod.resolve_grid(tb).supplies, (1.7e308,))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            corners_mod.resolve_grid(tb, supply_tolerance=0.1)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            corners_mod.resolve_grid(tb, supply_tolerance=float("-inf"))
+
     def test_resolve_grid_uses_manifest_defaults_with_rate_axis(self):
         tb = transient_testbench(self)
         grid = corners_mod.resolve_grid(tb)
