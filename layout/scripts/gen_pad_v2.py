@@ -84,7 +84,7 @@ from pad_ring_cells import (
     TAP_MAX_PITCH_UM,  # re-exported: layout/tests/test_gen_pad_v2.py pins the pitch bound
     TAP_WIDTH_UM,
     _draw_production_pad,
-    _draw_tap,
+    _draw_tap_row,
     tap_count,  # re-exported: layout/tests/test_gen_pad_v2.py pins the tap count
     tap_positions,
 )
@@ -122,8 +122,7 @@ def build(shorted: bool = False) -> db.Layout:
     tap_y0, tap_y1 = -3.0, -1.0  # >=1.0um clear of the diode array (y=0..FINGER_DEPTH)
     tap_cy = (tap_y0 + tap_y1) / 2
     tap_cxs = [array_x0 + pos + TAP_WIDTH_UM / 2 for pos in tap_positions(pad["row_span"])]
-    for tap_cx in tap_cxs:
-        _draw_tap(top, L, tap_cx, tap_cy, PPLUS, "VSS")
+    _draw_tap_row(top, L, tap_cxs, tap_cy, PPLUS, "VSS")
 
     # -- Negative control: short PAD to VSS with one extra Metal1 bridge ----
     # Anchored explicitly on the LAST tap (tap_cxs[-1], tap_cy). Genuinely

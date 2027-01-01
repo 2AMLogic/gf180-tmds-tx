@@ -89,7 +89,7 @@ from pad_ring_cells import (  # single source (issues #242, #262, #350, #413, #4
     _draw_production_pad,
     _draw_ring_strap,
     _draw_substrate_tap,
-    _draw_tap,
+    _draw_tap_row,
     require_fits_pad_pitch,
     tap_positions,
 )
@@ -214,8 +214,8 @@ def _draw_vdd_clamp(
 
     # The lowest finger edge is at y=0, even when the rows fold upward.
     positions = tap_positions(array_x1, tap_cy - TAP_WIDTH_UM / 2)
-    for pos in positions:
-        _draw_tap(top, L, ox + pos + TAP_WIDTH_UM / 2, oy + tap_cy, NPLUS, net_name)
+    tap_cxs = [ox + pos + TAP_WIDTH_UM / 2 for pos in positions]
+    _draw_tap_row(top, L, tap_cxs, oy + tap_cy, NPLUS, net_name)
     rect(METAL1, tcx - m1_half, tap_cy - m1_half, positions[-1] + TAP_WIDTH_UM / 2 + TAP_M1_HALF_UM, tap_cy + m1_half)
 
     # One Nwell over the tap row and every Pplus finger.
@@ -375,10 +375,10 @@ def build(
     positions = tap_positions(pad0["row_span"], pad0["finger_top"] - tap_top)
     dvss_cy = (DVSS_BAND[0] + DVSS_BAND[1]) / 2
     for row_x0 in (pad0_ox, pad1_ox):
-        for pos in positions:
-            _draw_tap(top, L, row_x0 + pos + TAP_WIDTH_UM / 2, psub_tap_cy, PPLUS, "VSS")
-        land_cx = row_x0 + positions[0] + TAP_WIDTH_UM / 2
-        bar_x1 = row_x0 + positions[-1] + TAP_WIDTH_UM / 2 + TAP_M1_HALF_UM
+        tap_cxs = [row_x0 + pos + TAP_WIDTH_UM / 2 for pos in positions]
+        _draw_tap_row(top, L, tap_cxs, psub_tap_cy, PPLUS, "VSS")
+        land_cx = tap_cxs[0]
+        bar_x1 = tap_cxs[-1] + TAP_M1_HALF_UM
         m1_half = 0.35
         rect(METAL1, land_cx - m1_half, psub_tap_cy - m1_half, bar_x1, psub_tap_cy + m1_half)
         rect(VIA1, land_cx - VIA_HALF, psub_tap_cy - VIA_HALF, land_cx + VIA_HALF, psub_tap_cy + VIA_HALF)

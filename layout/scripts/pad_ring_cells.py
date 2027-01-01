@@ -33,8 +33,8 @@ other's geometry.
 KLayout-free job (same convention as the two generators).
 
 Distributed well taps (issue #851) live here too: `tap_count` /
-`tap_positions` decide where along a finger row the taps go, and `_draw_tap`
-draws one. `gen_pad_v2.py`'s substrate row (issue #422) and the assembly's
+`tap_positions` decide where along a finger row the taps go, and `_draw_tap_row`
+draws the row. `gen_pad_v2.py`'s substrate row (issue #422) and the assembly's
 substrate and Nwell rows draw through them, so DF.13_MV / DF.14_MV's 15 um
 reach is bounded by one arithmetic in every cell that has clamp fingers.
 """
@@ -164,22 +164,24 @@ def tap_positions(row_span: float, vertical_distance: float = 0.0) -> list[float
     return [(i * span_steps // intervals) * MANUFACTURING_GRID_UM for i in range(intervals + 1)]
 
 
-def _draw_tap(top, L, cx: float, cy: float, implant_spec, net_name: str) -> None:
-    """Draw one well tap centred at absolute (cx, cy): a TAP_WIDTH_UM square
-    of COMP under `implant_spec` (PPLUS outside every Nwell for a substrate
-    tap, NPLUS inside one for an Nwell tap), one contact, and a contacted
-    Metal1 square labelled `net_name`. The label is the tie: klt's deck
-    derives the tap region from the implant and binds it to the labelled net,
-    so the tap reaches a real net without a dedicated tap mask."""
+def _draw_tap_row(top, L, tap_cxs: list[float], cy: float, implant_spec, net_name: str) -> None:
+    """Draw a well tap at each absolute x centre along the row at absolute y = cy.
+
+    Each tap has a TAP_WIDTH_UM square of COMP under `implant_spec` (PPLUS
+    outside every Nwell for a substrate tap, NPLUS inside one for an Nwell
+    tap), one contact, and a Metal1 square labelled `net_name`. The deck
+    derives the tap region from the implant and binds it to the labelled net.
+    """
     _, rect, label = make_drawers(top, L=L)
 
     h = TAP_WIDTH_UM / 2
     m = TAP_IMPLANT_MARGIN_UM
-    rect(COMP, cx - h, cy - h, cx + h, cy + h)
-    rect(implant_spec, cx - h - m, cy - h - m, cx + h + m, cy + h + m)
-    rect(CONTACT, cx - CONTACT_SIZE / 2, cy - CONTACT_SIZE / 2, cx + CONTACT_SIZE / 2, cy + CONTACT_SIZE / 2)
-    rect(METAL1, cx - TAP_M1_HALF_UM, cy - TAP_M1_HALF_UM, cx + TAP_M1_HALF_UM, cy + TAP_M1_HALF_UM)
-    label(METAL1_LABEL, net_name, cx, cy)
+    for cx in tap_cxs:
+        rect(COMP, cx - h, cy - h, cx + h, cy + h)
+        rect(implant_spec, cx - h - m, cy - h - m, cx + h + m, cy + h + m)
+        rect(CONTACT, cx - CONTACT_SIZE / 2, cy - CONTACT_SIZE / 2, cx + CONTACT_SIZE / 2, cy + CONTACT_SIZE / 2)
+        rect(METAL1, cx - TAP_M1_HALF_UM, cy - TAP_M1_HALF_UM, cx + TAP_M1_HALF_UM, cy + TAP_M1_HALF_UM)
+        label(METAL1_LABEL, net_name, cx, cy)
 
 
 def clamp_rows(n_fingers: int) -> list[int]:
