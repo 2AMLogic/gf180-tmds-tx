@@ -1180,5 +1180,57 @@ class CliMalformedTemperatureTests(unittest.TestCase):
                 self.assertIn("\nCorner sets:\n", out.getvalue())
 
 
+class CliDuplicateKeyTests(unittest.TestCase):
+    """Issue #2031: a manifest repeating a key in one object is refused
+    while it is decoded. ``--list`` marks the bench ``!!`` for CI, and a run
+    or a batch preview exits 3 with nothing run, previewed or graded."""
+
+    def _bench(self, member: str, key: str) -> tuple[Path, str]:
+        """An experiment whose one check carries ``member`` -- two floors in
+        one object -- and the refusal naming its manifest and the key."""
+        exp, bench, _ = _experiment(self, name="dup-key")
+        manifest = _write_manifest(
+            bench,
+            '{"netlist": "frag.spice", "measure": {"vout": "v(out)"}, '
+            '"checks": {"vout": {%s}}}' % member,
+        )
+        return exp, f"{manifest}: object repeats key {key!r} -- combine the entries into one"
+
+    def test_a_run_and_a_batch_preview_exit_3_naming_the_manifest_and_key(self):
+        commands = (["--no-write", "-j", "3"], ["--backend", "batch", "--dry-run"])
+        for label, member in (
+            ("the lower floor last", '"min": 0.9, "min": 0.2'),
+            ("the higher floor last", '"min": 0.2, "min": 0.9'),
+            ("an escaped spelling", '"min": 0.2, "\\u006din": 0.9'),
+        ):
+            exp, refusal = self._bench(member, "min")
+            for extra in commands:
+                with self.subTest(check=label, command=" ".join(extra)):
+                    grid = mock.Mock()
+                    run = run_stubbed_cli([str(exp), *extra], grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertEqual(run["err"], f"error: {refusal}\n")
+                    self.assertEqual(run["out"], "")
+                    grid.assert_not_called()
+                    self.assertIsNone(run["record"])
+                    self.assertEqual(
+                        (run["preflighted"], run["stored"], run["snapshotted"], run["written"]),
+                        (False, False, False, False),
+                    )
+
+    def test_list_marks_the_bench_and_keeps_listing(self):
+        exp, refusal = self._bench('"min": 0.2, "min": 0.9', "min")
+        out = io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "SIM_DIR", exp.parent),
+            contextlib.redirect_stdout(out),
+        ):
+            code = cli_mod.main(["--list"])
+        self.assertEqual(code, cli_mod.EXIT_OK)
+        self.assertEqual(out.getvalue().count("!!"), 1)
+        self.assertIn(f"  {'dup-key':<20} !! {refusal}\n", out.getvalue())
+        self.assertIn("\nCorner sets:\n", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

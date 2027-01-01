@@ -74,28 +74,36 @@ def make_temp_dir(case: unittest.TestCase) -> Path:
     return Path(tmp.name).resolve()
 
 
-def _write_manifest(bench: Path, manifest: dict, netlist_body: str = "* fragment\n") -> Path:
+def _write_manifest(
+    bench: Path, manifest: dict | str, netlist_body: str = "* fragment\n"
+) -> Path:
     """Write ``manifest`` and its netlist fragment into ``bench``; return the
     manifest path. The caller creates the directory.
 
     Every fixture's ``frag.spice`` and ``tb.json`` are written here, so the
-    file layout and the manifest's serialization change in one place. The
+    file layout and the manifest's serialization change in one place. A
+    ``str`` is the manifest's JSON text itself, for a file ``json.dumps``
+    cannot write -- one repeating a key within an object (issue #2031). The
     fragment is always ``frag.spice``, whatever ``netlist`` the manifest
     names: a manifest naming a file that is not there is how the
     missing-netlist cases are built.
     """
     (bench / "frag.spice").write_text(netlist_body)
     manifest_path = bench / tb_mod.MANIFEST_NAME
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(manifest if isinstance(manifest, str) else json.dumps(manifest))
     return manifest_path
 
 
 def load_testbench(
-    case: unittest.TestCase, manifest: dict, netlist_body: str = "* fragment\n"
+    case: unittest.TestCase, manifest: dict | str, netlist_body: str = "* fragment\n"
 ) -> tb_mod.Testbench:
     """Write ``manifest`` and its netlist fragment into a fresh temporary
     directory, register that directory's removal with the calling test's
     ``addCleanup``, and load a Testbench with the real loader (issue #394).
+
+    A ``str`` is the manifest's JSON text as written, for a file
+    ``json.dumps`` cannot produce -- one repeating a key within an object
+    (issue #2031).
 
     The directory outlives the call: unlike a Testbench returned from inside
     a ``TemporaryDirectory`` context manager -- whose files are deleted
