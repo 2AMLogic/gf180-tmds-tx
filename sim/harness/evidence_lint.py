@@ -48,9 +48,9 @@ What is checked, per ``sim/<slug>/records/<record-id>.md``:
 - a record that cites a stored-evidence manifest (``manifests/artifacts/
   <slug>-<record-id>.manifest.json`` in **Links**) needs no committed logs:
   the corner-id grammar, the rate cross-check and the log-count rule run over
-  the manifest's entry names (``sim/<slug>/corners/<record-id>/<corner-id>.log``)
-  instead, and committed files under ``corners/<record-id>/`` alongside such a
-  manifest are an error. Records without a manifest keep the rules above.
+  distinct paths in the manifest (``sim/<slug>/corners/<record-id>/<corner-id>.log``).
+  Repeated paths and committed files under ``corners/<record-id>/`` alongside
+  such a manifest are errors. Records without a manifest keep the rules above.
 
 What is deliberately *not* checked: the prose inside a field beyond the
 mechanical checks listed above (a record is a human/agent-written argument,
@@ -274,7 +274,7 @@ class CheckedRecord:
 
     The two counts can differ. ``own_log_count`` is the logs this record's
     corner-id and rate checks ran over: a record citing a stored-evidence
-    manifest counts the manifest's entry names, any other record its
+    manifest counts the manifest's distinct entry names, any other record its
     committed ``<corner-id>.log`` files. ``head_log_count`` is what a head
     superseding this record is counted against: its committed logs when it
     has any -- classified from the directory listing whether or not the
@@ -596,29 +596,41 @@ def _read_manifest(
 
     Entry names must be ``sim/<slug>/corners/<record-id>/<corner-id>.log`` --
     the path the logs would have had on disk -- so the corner-id grammar and
-    the Operating point cross-check apply to them unchanged.
+    the Operating point cross-check apply to them unchanged. Each path
+    contributes one log in first-seen order, even if an entry repeats.
     """
     parsed = ParsedManifest(cited=cited)
     expected = manifest_rel_path(slug, record_id)
     if cited != expected:
         parsed.problems.append(Problem(cited, f"record must cite {expected}"))
+    prefix = stored_log_prefix(slug, record_id)
+    logs_by_path: dict[str, str] = {}
+    entry_problems = []
     try:
         manifest = json.loads((root / cited).read_text(encoding="utf-8"))
-        entries = manifest["entries"]
-        names = [entry["name"] for entry in entries]
+        for entry in manifest["entries"]:
+            name = entry["name"]
+            if (
+                not isinstance(name, str)
+                or not name.startswith(prefix)
+                or "/" in name[len(prefix):]
+            ):
+                entry_problems.append(
+                    Problem(cited, f"entry name {name!r} is not {prefix}<corner-id>{LOG_SUFFIX}")
+                )
+            elif not name.endswith(LOG_SUFFIX):
+                entry_problems.append(
+                    Problem(cited, f"entry name {name!r} is not a {LOG_SUFFIX} file")
+                )
+            elif name in logs_by_path:
+                entry_problems.append(Problem(cited, f"duplicate entry name {name!r}"))
+            else:
+                logs_by_path[name] = name[len(prefix):]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parsed.problems.append(Problem(cited, f"unreadable stored-evidence manifest: {exc}"))
         return parsed
-    prefix = stored_log_prefix(slug, record_id)
-    for name in names:
-        if not isinstance(name, str) or not name.startswith(prefix) or "/" in name[len(prefix):]:
-            parsed.problems.append(
-                Problem(cited, f"entry name {name!r} is not {prefix}<corner-id>{LOG_SUFFIX}")
-            )
-        elif not name.endswith(LOG_SUFFIX):
-            parsed.problems.append(Problem(cited, f"entry name {name!r} is not a {LOG_SUFFIX} file"))
-        else:
-            parsed.logs.append(name[len(prefix):])
+    parsed.problems += entry_problems
+    parsed.logs = list(logs_by_path.values())
     if not parsed.logs:
         parsed.problems.append(Problem(cited, f"manifest names no {prefix}<corner-id>{LOG_SUFFIX} entry"))
     return parsed
@@ -728,8 +740,8 @@ def _check_record(root: Path, experiment: Experiment, record_id: str) -> Checked
     problems += _check_operating_point(path, fields, rate_tokens)
 
     checked.own_log_count = len(logs)
-    if not committed_logs and manifest is not None:
-        checked.head_log_count = len(manifest.logs)
+    if not committed_logs:
+        checked.head_log_count = checked.own_log_count
     return checked
 
 

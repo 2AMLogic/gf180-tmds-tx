@@ -622,6 +622,11 @@ execute it on every PR. It reads tracked files only, needs nothing but
   `netlist-snapshots/`, `corners/` or `manifests/artifacts/*.manifest.json` modified, renamed, or deleted relative
   to the merge base with `origin/main`. Only additions are allowed.
 
+A current head (a record that no other record supersedes) must carry at
+least as many distinct log paths as its **Supersedes** predecessor. The
+checker flags repeated paths within a cited manifest and counts each path
+once on either side of the comparison, even if the stored objects differ.
+
 The append-only half needs real git history; where the base ref does not
 resolve (a shallow clone, say) it prints `SKIP` rather than passing silently,
 and `--require-append-only` turns that skip into a failure — which is how CI
