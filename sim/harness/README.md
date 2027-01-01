@@ -344,6 +344,15 @@ load error naming the manifest and the field, the same check each
 `--dry-run` preview exits 3 before any point runs. `--temps` overrides the
 manifest for one run and is not held to the manifest rule.
 
+Every object in `tb.json` holds each key once. A repeated key used to load
+as one entry, whichever came last, with no other sign: two `min` lines in
+one check — `0.2` then `0.9` — decided which floor graded every reading by
+their order alone, under a check that still carried its valid name. The
+loader now refuses it while decoding the file, naming the manifest and the
+key, with the same `!!` and exit 3; combine the entries into one. The rule
+is per object and sees through an escaped spelling: the same key in two
+objects, such as `min` in two checks, is a legal manifest.
+
 A **transient testbench with a bit-rate axis** additionally declares
 `rates_mbps` and `transient` (see `sim/smoke-cml-pair/testbench/tb.json` for
 a complete worked example):

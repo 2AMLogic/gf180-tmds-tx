@@ -390,6 +390,20 @@ class InputPairsLoaderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"both name v\(d0p_c1\)"):
             load_testbench(self, {**self.MANIFEST, "input_pairs": _pairs(pairs=pairs)})
 
+    def test_a_pair_or_a_leg_written_twice_fails_the_load(self):
+        """``json`` keeps the last of two members with one key, so a pair
+        written twice would lose its first probes without a sign. The loader
+        refuses a repeated key in any object (issue #2031)."""
+        text = json.dumps(self.MANIFEST)
+        d0 = json.dumps(PAIRS["pairs"]["d0"])
+        for why, repeated in (
+            ("tag", text.replace(f'"d0": {d0}', f'"d0": {d0}, "d0": {{"p": "v(x)", "n": "v(y)"}}')),
+            ("leg", text.replace('"p": "v(d0p_c1)"', '"p": "v(d0p_c1)", "p": "v(x)"')),
+        ):
+            self.assertNotEqual(repeated, text)
+            with self.subTest(why), self.assertRaisesRegex(ValueError, "repeats key '(d0|p)'"):
+                load_testbench(self, repeated)
+
     def test_control_block_saves_each_probe_and_declares_a_count_before_its_edge_time(self):
         tb = load_testbench(self, self.MANIFEST)
         commands = runner_mod._control_commands(tb)
