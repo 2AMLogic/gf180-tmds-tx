@@ -222,6 +222,19 @@ minting a record:
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
   `verify <experiment> <ID>`. For the eye mask, pass both record IDs together
   to check UI spread across rates, or omit the IDs to check the cited pair.
+  `verify` also requires proof that the run read the bench's own inputs
+  (`include_problems`, #2100). The body names its DUT and fragment by path,
+  so its digest does not change when one of them does. The report's
+  `environment.netlist_closure` records the digest of each file the run
+  captured. Each file `Testbench.direct_includes` returns — the pairs the
+  body is rendered from — must have exactly one closure entry naming its
+  repo path, with scope `repo` and the digest of the bench's file now. A
+  file outside the checkout has no path in a report and is matched by an
+  `external` entry with its digest. Entry order and the other entries (the
+  body, anything the DUT includes) are not compared. A missing or different
+  entry is a problem naming the record and the input, and the exit code is
+  1. Only the bench's own two files are read. A report whose fragment or DUT
+  has since changed fails here and needs a fresh run.
   A bench can declare additional envelope axes, for example
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
