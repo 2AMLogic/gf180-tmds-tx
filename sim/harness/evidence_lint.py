@@ -419,9 +419,13 @@ def _parse_corner_id(corner_id: str) -> tuple[str | None, str | None]:
 
 
 def collect_experiments(paths) -> dict:
-    """Group repo-relative paths into per-experiment evidence trees."""
+    """Group repo-relative paths into per-experiment evidence trees.
+
+    Paths are grouped in the order given; ``check_experiments`` orders what
+    it reports, so the inventory as a whole is never sorted here.
+    """
     experiments: dict = {}
-    for path in sorted(paths):
+    for path in paths:
         match = EVIDENCE_PATH_RE.match(path)
         if not match:
             continue
@@ -525,7 +529,7 @@ def _parsed_supersession(
 def _read_records(root: Path, experiment: Experiment) -> dict:
     """Every record in ``experiment``, each read and parsed exactly once.
 
-    Returns ``record-id -> ParsedRecord``. Each record carries any predecessor
+    Returns ``record-id -> ParsedRecord``, in record-id order. Each record carries any predecessor
     and diagnostics from **Supersedes** in ``ParsedRecord.supersession``.
     A record citing a stored-evidence manifest carries its parse in
     ``ParsedRecord.manifest``. The manifest is read and its entry names are
@@ -545,7 +549,7 @@ def _read_records(root: Path, experiment: Experiment) -> dict:
     committed logs classified here.
     """
     parsed: dict = {}
-    for record_id, path in experiment.records.items():
+    for record_id, path in sorted(experiment.records.items()):
         names = experiment.corner_files.get(record_id, [])
         committed_logs = [name for name in names if name.endswith(LOG_SUFFIX)]
         try:
@@ -822,10 +826,10 @@ def check_experiments(root: Path, experiments: dict) -> list:
     problems: list = []
     for slug in sorted(experiments):
         experiment = experiments[slug]
-        problems += experiment.strays
+        problems += sorted(experiment.strays, key=lambda stray: stray.path)
         records = _read_records(root, experiment)
         superseded_ids = _superseded_record_ids(records)
-        for record_id in sorted(experiment.records):
+        for record_id in records:
             problems += check_record(experiment, record_id, records, superseded_ids)
         # Orphans: evidence with no record is evidence nobody can cite.
         for record_id in sorted(experiment.snapshots.keys() - experiment.records.keys()):
