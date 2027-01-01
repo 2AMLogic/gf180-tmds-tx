@@ -116,6 +116,15 @@ class TestbenchTransientValidationTests(unittest.TestCase):
                     )
                 self.assertIn(repr(conflict), str(caught.exception))
 
+    def test_maximum_step_hidden_from_ngspice_by_a_comment_is_rejected(self):
+        settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
+        for start in (";", "$", ";0", "uic"):
+            line = f"tran 2e-12 20e-9 {start} 20e-12"
+            with self.subTest(start=start), self.assertRaisesRegex(ValueError, "tmax_s"):
+                per_rate_testbench(
+                    self, transient=settings, analyses=[line], analyses_by_rate={}
+                )
+
     def test_valid_transient_testbench_loads(self):
         tb = load_testbench(
             self,

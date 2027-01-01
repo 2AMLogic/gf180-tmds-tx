@@ -809,10 +809,11 @@ def _validate_tran_lines(
         for key, expected in times.items():
             index = TRAN_TIME_TOKENS[key]
             try:
-                actual = _tran_seconds(tokens[index])
+                # Earlier arguments must be times too: ngspice ignores all after a ';'.
+                actual = [_tran_seconds(tokens[i]) for i in range(1, index + 1)][-1]
             except (IndexError, ValueError) as exc:
                 raise ValueError(
-                    f"{manifest_path}: 'transient.{key}' requires a finite time at "
+                    f"{manifest_path}: 'transient.{key}' requires finite times through "
                     f"argument {index} of {where} line {line!r}"
                 ) from exc
             if abs(actual - expected) > 1e-15 + 1e-9 * abs(expected):
