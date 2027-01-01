@@ -924,6 +924,50 @@ class OptionPreparationTests(unittest.TestCase):
         self.assertEqual(bodies, 3 * len(self.SHARED_CARDS))
 
 
+class AssemblyReadTests(unittest.TestCase):
+    """The PEX assembly is a separate DUT from the one the eye manifests name."""
+
+    HEADER = f".subckt {gen.DUT_SUBCKT} {' '.join(gen.EXPECTED_PINS)}"
+    CLAMP = "D3 OUTP VDD diode_pd2nw_06v0 area=40p pj=120u"
+
+    def setUp(self):
+        root = make_temp_dir(self)
+        self.dut = root / "assembly.spice"
+        self.out = root / "requests"
+
+    def _generate(self, *args):
+        with mock.patch.object(gen, "DUT_FILE", self.dut), contextlib.redirect_stdout(io.StringIO()):
+            return gen.main(["--outdir", str(self.out), *args])
+
+    def test_bad_assembly_is_rejected_with_its_line_before_writing(self):
+        # ngspice drops a lone CR, making D3 part of the comment.
+        hidden = f"* VDD-side clamp\r{self.CLAMP}"
+        library = '.LiBx "models.spice" tt'
+        for card, problem in (
+            (hidden, f"line 2: {hidden!r}"),
+            (library, f"line 2: {library}"),
+        ):
+            self.dut.write_bytes(f"{self.HEADER}\n{card}\n.ends\n".encode())
+            for args in (("--check",), ()):
+                with self.subTest(card=card, args=args):
+                    with self.assertRaises(SystemExit) as ctx:
+                        self._generate(*args)
+                    self.assertIn(str(self.dut), str(ctx.exception))
+                    self.assertIn(problem, str(ctx.exception))
+                    self.assertFalse(self.out.exists())
+
+    def test_crlf_assembly_with_subordinate_include_is_allowed(self):
+        text = f'.include "sub.spice"\n{self.HEADER}\n* VDD-side clamp\n{self.CLAMP}\n.ends\n'
+        self.dut.write_bytes(text.replace("\n", "\r\n").encode())
+        with mock.patch.object(gen, "_dut_pins", wraps=gen._dut_pins) as pins:
+            self.assertEqual(self._generate("--check"), 0)
+            pins.assert_called_once_with(text)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self._generate(), 0)
+        self.assertEqual(len(list(self.out.glob("*.json"))), 3)
+        self.assertEqual(len(list((self.out / "bodies").glob("*.spice"))), 3)
+
+
 class WrapperPreparationTests(unittest.TestCase):
     """Issue #739: the shared DUT adapter block is prepared after the DUT
     header's pin order is validated, and that one tuple is handed to every
@@ -1664,6 +1708,88 @@ class GradedLimitsTests(unittest.TestCase):
         message = _assert_rejected_before_writing(self, tb, SystemExit)
         self.assertIn(self.EYE, message)
         self.assertIn("no_such_measure", message)
+
+
+class NonNumericLimitTests(unittest.TestCase):
+    """Issue #2038: a check limit that is not a number is refused by the
+    shared loader, and the generator reports the loader's own line before
+    any file is written. Unrefused, an out-of-range ``1e999`` reached the
+    requests as ``"max": Infinity`` -- not JSON, and a bound nothing can
+    exceed -- and a boolean as ``"max": true``."""
+
+    EYE = "cml-driver-eye"
+    MEASURE = "dj_ui_c2"
+
+    def _generate(self, limit, *flags: str):
+        """``main`` over a copy of the eye bench alone whose ``dj_ui_c2``
+        maximum is ``limit``: the manifest edited, the output folder, and
+        the exit code or the ``SystemExit`` raised."""
+        sim_dir = make_temp_dir(self)
+        bench = sim_dir / self.EYE / "testbench"
+        shutil.copytree(SIM_DIR / self.EYE / "testbench", bench)
+        manifest = bench / tb_mod.MANIFEST_NAME
+        data = json.loads(manifest.read_text())
+        self.assertEqual(data["checks"][self.MEASURE]["max"], 0.15)
+        data["checks"][self.MEASURE]["max"] = limit
+        manifest.write_text(json.dumps(data))
+        out_dir = make_temp_dir(self) / "run"
+        with (
+            mock.patch.multiple(gen, BENCHES=(self.EYE,), SIM_DIR=sim_dir),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            try:
+                outcome = gen.main([*flags, "--outdir", str(out_dir)])
+            except SystemExit as exc:
+                outcome = exc
+        return manifest, out_dir, outcome
+
+    def test_a_numeric_limit_reaches_the_request_as_written(self):
+        for limit in (0.15, 0, 5e-324):
+            with self.subTest(limit=limit):
+                _, out_dir, outcome = self._generate(limit)
+                self.assertEqual(outcome, 0)
+                (request_path,) = sorted(out_dir.glob("*.json"))
+                request = json.loads(request_path.read_text())
+                (entry,) = [m for m in request["measurements"] if m["name"] == self.MEASURE]
+                self.assertEqual(entry["limits"], {"max": limit})
+                self.assertIs(type(entry["limits"]["max"]), type(limit))
+
+    def test_a_limit_that_is_not_a_number_is_refused_before_writing(self):
+        for limit, read_as in (
+            (True, "the boolean true"),
+            (False, "the boolean false"),
+            ("0.15", "a string"),
+            (float("inf"), "inf"),
+            (float("nan"), "nan"),
+            (10**400, "an integer too large for a float"),
+        ):
+            for flags in ((), ("--check",)):
+                with self.subTest(limit=repr(limit)[:8], flags=flags):
+                    manifest, out_dir, outcome = self._generate(limit, *flags)
+                    self.assertIsInstance(outcome, SystemExit)
+                    self.assertEqual(
+                        str(outcome),
+                        f"{manifest}: check {self.MEASURE!r} limit 'max' must be a finite "
+                        f"number, or null to leave it unset, not {read_as}",
+                    )
+                    self.assertFalse(out_dir.exists())
+
+    def test_the_boundary_catches_the_refusal_alone(self):
+        """``generate_all`` still raises the loader's ``ValueError``; only
+        ``main`` turns the refusal into the generator's one-line exit, and
+        any other ``ValueError`` keeps its traceback."""
+        with (
+            mock.patch.object(gen, "generate_all", side_effect=ValueError("a defect")),
+            self.assertRaisesRegex(ValueError, "^a defect$"),
+        ):
+            gen.main(["--check"])
+        refused = tb_mod.ManifestRefused("tb.json: refused")
+        with (
+            mock.patch.object(gen, "generate_all", side_effect=refused),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            gen.main(["--check"])
+        self.assertEqual(str(ctx.exception), "tb.json: refused")
 
 
 class UnusableExpressionTests(unittest.TestCase):

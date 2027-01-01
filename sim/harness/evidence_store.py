@@ -11,7 +11,8 @@ stays hand-checkable without the store.
 
 The writer fails closed: no broker configured, a ``klt`` without ``artifact
 put`` or older than :data:`MIN_KLT_VERSION` (it cannot name a run's logs in
-one call), an unreachable broker, or a stage directory git would track is an
+one call), an unreachable broker, a stage directory git would track, or a put
+that exits 0 with a manifest the committed-manifest check would reject is an
 :class:`EvidenceStoreError`, and there is no option to commit the bytes
 instead. :func:`preflight` runs before the simulation so a misconfigured host
 does not burn a grid; a failure after the grid leaves the staged bytes in
@@ -22,14 +23,13 @@ Stdlib only. Layout and rules: ``manifests/artifacts/README.md``.
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from . import SIM_DIR, evidence_lint
+from . import SIM_DIR, artifact_manifest, evidence_lint
 from .corners import PvtPoint
 from .evidence_lint import _git
 
@@ -54,6 +54,10 @@ REQUIRED_PUT_OPTIONS = ("--name-prefix", "--name-root")
 #: the older ``klayout-tools==0.10.0`` CI pins for signoff grading: CI never
 #: stores one.
 MIN_KLT_VERSION = "0.10.1"
+
+#: How many of a rejected manifest's problems the error spells out. The rest
+#: are counted: a grid can repeat one problem on every entry.
+MAX_REPORTED_PROBLEMS = 3
 
 
 class EvidenceStoreError(RuntimeError):
@@ -154,8 +158,10 @@ def store_run(
 
     Returns ``{"manifest": <repo-relative path>, "entries": [...]}``. One
     ``klt artifact put`` stores the whole run and writes a private manifest.
-    Publish it exclusively once it names exactly the staged logs, each under
-    its :func:`entry_name`. Even simultaneous writers cannot replace a manifest.
+    Publish it exclusively, as written, once it passes the committed-manifest
+    checks (:func:`artifact_manifest.read_manifest`) and names exactly the
+    staged logs, each under its :func:`entry_name`. Even simultaneous writers
+    cannot replace a manifest.
     """
     logs, missing = _log_inventory(stage_dir, points)
     if missing is not None:
@@ -222,11 +228,24 @@ def store_run(
 def _validated_entries(
     pending: Path, prefix: str, stage_dir: Path, logs: list[Path],
 ) -> list[dict]:
-    try:
-        manifest = json.loads(pending.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise EvidenceStoreError(f"`klt artifact put` left no readable manifest: {exc}") from exc
-    entries = sorted(manifest.get("entries", []), key=lambda e: e.get("name", ""))
+    """The private manifest's entries, sorted by name, if it may be published.
+
+    A put that exits 0 has not thereby written a manifest CI will accept, so
+    the checks CI runs on a committed manifest's own contents run here first;
+    any problem refuses the whole upload.
+    """
+    read = artifact_manifest.read_manifest(pending)
+    problems = read.problems
+    if problems:
+        unlisted = len(problems) - MAX_REPORTED_PROBLEMS
+        raise EvidenceStoreError(
+            "`klt artifact put` exited 0 but left a manifest the stored-evidence "
+            "checks reject: "
+            + "; ".join(problems[:MAX_REPORTED_PROBLEMS])
+            + (f" (and {unlisted} more)" if unlisted > 0 else "")
+            + f"; nothing published, staged bytes kept in {stage_dir}"
+        )
+    entries = sorted((entry for entry, _ in read.entries), key=lambda e: e.get("name", ""))
     names = [entry.get("name", "") for entry in entries]
     expected = [prefix + log.name for log in logs]
     if names != expected:

@@ -52,7 +52,10 @@ retired (issue #865) and kept in git history (``signoff/README.md``, item 6).
 PEX requests: no local PDK install is looked up, and every request names
 DR-0010's variant. The ``klt sim`` runs go to the batch fleet
 (``--wait-for-capacity`` per the host rule) and land in their committed
-paths with ``--report-out``. ``derive`` then runs ``klt yield-samples`` and
+paths with ``--report-out``. ``write`` prints each of those commands, and
+the ``derive`` after them, with every argument quoted for a POSIX shell, so
+an ID a shell would rewrite still names its own campaign when pasted.
+``derive`` then runs ``klt yield-samples`` and
 ``klt yield`` per corner with the pinned grading build
 (``klayout-tools[yield]==<pin>``, the extra ``klt yield`` needs), writes
 ``samples_<corner>.json`` / ``yield_<corner>.json`` beside the reports, and
@@ -65,6 +68,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 from collections import Counter
@@ -231,12 +235,16 @@ def cmd_write(record_id: str | None, n: int) -> int:
         if not name.endswith(".request.json"):
             continue
         stem = name[: -len(".request.json")]
-        command = " ".join(batch.sim_command("klt", f"{rel}/{name}"))
-        print(
-            f"  {command} --report-out {rel}/{stem}.json"
-            f" -o {os.path.relpath(WORK_DIR / record_id / stem, REPO_ROOT)}"
+        command, outputs = batch.printed_sim_command(
+            f"{rel}/{name}",
+            f"{rel}/{stem}.json",
+            os.path.relpath(WORK_DIR / record_id / stem, REPO_ROOT),
         )
-    print(f"  python3 sim/cml-driver-mismatch/run_yield.py derive {record_id} --n {n}")
+        print(f"  {command} {outputs}")
+    derive = shlex.join(
+        ["python3", "sim/cml-driver-mismatch/run_yield.py", "derive", record_id, "--n", str(n)]
+    )
+    print(f"  {derive}")
     return 0
 
 

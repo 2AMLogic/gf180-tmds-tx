@@ -24,6 +24,12 @@ git. One manifest per simulation run:
   simulating otherwise. The `klayout-tools==0.10.0` build CI pins for signoff
   grading (`signoff/README.md`) is older than that; CI never stores a run.
   There is no flag that commits the bytes instead.
+- **Checked before publishing**: the writer reads the manifest `klt` leaves
+  with the reader lint step 8 uses (`sim/harness/artifact_manifest.py`). A
+  put that exits 0 with a manifest that check rejects (a `uri` ending in
+  another digest, a missing `size`) publishes nothing: the run exits 3 with
+  the logs still staged. Only the Git checks (no stored bytes committed)
+  wait for lint.
 - **Checking against the store**: `klt artifact verify <manifest>` (needs the
   broker, so CI does not run it).
 - **Spot campaigns**: a record produced by `sim/run_spot_campaign.py` (the

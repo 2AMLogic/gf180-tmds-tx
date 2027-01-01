@@ -226,7 +226,10 @@ minting a record:
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
   combination at every PVT and rate. Verification requires complete PVT
-  coverage for each combination. Ordinary corner runs use the defaults.
+  coverage for each combination. Each corner's `params` may contain only
+  `vdd_val`, `rate_val`, `temp_c` and the keys in the bench's current
+  `envelope_sweeps`. Removing a sweep invalidates reports that still
+  override that parameter. Ordinary corner runs use the defaults.
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
@@ -377,6 +380,18 @@ arguments must match `tstep_s` and `tstop_s`. A per-rate command uses that
 rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
 the start time as the third argument and the matching maximum step as the
 fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
+
+Each `analyses` entry and each `analyses_by_rate` value is one command line,
+on a bench with or without `transient`. An entry holding a line feed or a
+carriage return is a load error naming the manifest and the entry: `--list`
+marks the bench `!!` and a run or a `--dry-run` preview exits 3 before any
+point runs. To run several commands, give each its own `analyses` entry; an
+`analyses_by_rate` value takes one command.
+
+Each numeric rate may appear only once in `analyses_by_rate` and once in
+`transient.tstop_s_by_rate`. You can use `"270"` in one map and `"270.0"`
+in the other. If both keys appear in the same map, keep only the entry
+for the intended window.
 
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
@@ -623,6 +638,22 @@ nothing and the measurement would pass without it; the manifest is refused
 when it loads instead, naming the measurement and quoting the key. A key set
 to `null` is an unset limit.
 
+Every limit a check does set is a finite JSON number, kept as written — zero
+included, which is a limit like any other. A boolean, a quoted `"50.0"`, and a
+number too large to be finite (`1e999`) are load errors naming the manifest,
+the measurement and the limit: Python compares `false` as zero, so
+`"min_spread_pct": false` would pass a sweep that never moved. Write `null`,
+or leave the key out, for a limit that is not set. The loader, the grader and
+the `klt sim` request limits all take a check's limits from one selection
+(`harness.testbench.configured_limits`), so a value one of them compares or
+emits is one the loader accepted.
+
+A refused manifest is reported the same way everywhere a bench is loaded:
+`--list` marks the bench `!!` (CI fails on that marker), a run or a
+`--dry-run` preview exits 3 before any point runs, and
+`sim/run_envelope.py` and `sim/pex/gen_requests.py` print the loader's line
+and write nothing.
+
 `min_spread_pct` is a harness-integrity check: if `.temp` or a `.lib` section
 silently failed to apply, a strongly PVT-sensitive measurement would come back
 flat, and this catches that instead of reporting a suspiciously perfect result.
@@ -690,7 +721,10 @@ whose **Links** cite the manifest and whose "Stored evidence" table lists name,
 size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
 or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
 before simulating; a broker failure after the grid exits 3 with the staged
-bytes kept and no manifest or record written.
+bytes kept and no manifest or record written. So does a put that exits 0 but
+leaves a manifest the committed-manifest lint would reject: the writer and
+`scripts/check_artifact_manifests.py` read it with one function
+(`sim/harness/artifact_manifest.py`).
 
 Before upload, the harness requires exactly one `<corner-id>.log` per
 requested point and no other `*.log` files. If a retry finds extra logs

@@ -35,10 +35,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness_fixtures import (  # noqa: E402
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    SELECTED_VOUT,
     _write_manifest,
     counted_sources_reads,
     metadata_pdk,
     fake_klt_fault,
+    fake_ngspice,
     fake_pdk,
     frozen_clock,
     init_git_repo,
@@ -46,7 +48,9 @@ from _harness_fixtures import (  # noqa: E402
     load_testbench,
     make_point,
     make_temp_dir,
+    recorded_ngspice_launches,
     run_cli,
+    shadowed_ngspice_engines,
 )
 from harness import (  # noqa: E402
     HARNESS_VERSION,
@@ -63,6 +67,7 @@ from harness import (  # noqa: E402
 )
 from harness.pdk import Pdk  # noqa: E402
 from harness.runner import PointResult  # noqa: E402
+from harness.runner import find_ngspice as real_find_ngspice  # noqa: E402
 from harness.runner import run_grid as real_run_grid  # noqa: E402
 
 EXPERIMENT = "bench"
@@ -73,6 +78,8 @@ RUNNER_SHA = "cd34" * 16
 IMAGE_ID = "ami-0123456789abcdef0"
 PIN_DIGEST = "sha256:" + "5678" * 16
 OUT_REL = spot_campaign.default_out(EXPERIMENT)
+#: What the stubbed lookup answers on the runner: an executable and its banner.
+ENGINE = fake_ngspice("ngspice-47-test")
 
 MANIFEST = {
     "name": "bench",
@@ -191,6 +198,7 @@ class CampaignCase(unittest.TestCase):
         )
 
         self.grid_calls = 0
+        self.grid_engines: list[str] = []
         self.fail_points: set[str] = set()
         self.out_of_spec: set[str] = set()
         self.measurements_for = None
@@ -206,7 +214,7 @@ class CampaignCase(unittest.TestCase):
         )
         self._swap(
             runner,
-            ngspice_version=lambda: "ngspice-47-test",
+            find_ngspice=lambda: ENGINE,
             run_grid=self._fake_run_grid,
         )
 
@@ -243,9 +251,10 @@ class CampaignCase(unittest.TestCase):
 
     def _fake_run_grid(
         self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None,
-        pdk_version=None,
+        pdk_version=None, ngspice=runner.NGSPICE,
     ):
         self.grid_calls += 1
+        self.grid_engines.append(ngspice)
         dut_sha256 = tb.dut_sha256
         results = []
         for point in points:
@@ -538,7 +547,11 @@ class RunTests(CampaignCase):
         self.assertEqual([p["corner_id"] for p in payload["points"]], GRID)
         self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
         self.assertTrue(all(r["status"] == "ok" for r in payload["results"]))
-        self.assertEqual(payload["ngspice"], "ngspice-47-test")
+        # The grid launches the executable the banner was read from (issue
+        # #2064); the receipt keeps the banner alone.
+        self.assertEqual(payload["ngspice"], ENGINE.version)
+        self.assertEqual(self.grid_engines, [ENGINE.executable])
+        self.assertNotIn(ENGINE.executable, json.dumps(payload))
         self.assertEqual(
             payload["pdk"],
             {
@@ -558,6 +571,38 @@ class RunTests(CampaignCase):
         logs = sorted((self.root / OUT_REL / "logs").glob("*.log"))
         self.assertEqual([log.name for log in logs], sorted(f"{c}.log" for c in GRID))
         self.assertTrue(all(log.stat().st_size > 0 for log in logs))
+
+    def test_run_launches_every_point_with_the_engine_its_receipt_names(self):
+        """Issue #2064: the real lookup, grid and launches against two stub
+        engines. ``PATH`` names the first by a directory relative to the
+        invoking one, which the scratch directory cannot see. The grid used
+        to look the name up again there, so every point ran the second
+        engine while the receipt named the first."""
+        engine = shadowed_ngspice_engines(self)
+        with (
+            patch.object(runner, "find_ngspice", real_find_ngspice),
+            patch.object(runner, "run_grid", real_run_grid),
+            recorded_ngspice_launches() as (lookups, launches),
+        ):
+            code, out = self.run_campaign(None, "-j", "2")
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+        # One lookup, and one executable for the version probe and every deck.
+        self.assertEqual(lookups, ["ngspice"])
+        self.assertEqual(launches, [engine.executable] * (1 + len(GRID)))
+
+        payload = self.results()
+        self.assertEqual(payload["ngspice"], engine.version)
+        self.assertIn(f"ngspice   : {engine.version}\n", out)
+        self.assertNotIn(engine.executable, json.dumps(payload))
+        self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
+        self.assertEqual(
+            [r["measurements"] for r in payload["results"]], [{"vout": SELECTED_VOUT}] * len(GRID)
+        )
+        logs = sorted((self.root / OUT_REL / "logs").glob("*.log"))
+        self.assertEqual(len(logs), len(GRID))
+        for log in logs:
+            self.assertIn("* simulated by ngspice-47\n", log.read_text())
 
     def test_run_refuses_a_subset_matrix(self):
         write_testbench(self.root, "thin", {**MANIFEST, "name": "thin", "temperatures_c": [27]})
@@ -1074,7 +1119,7 @@ class PdkSearchOrderTests(unittest.TestCase):
 
     def test_check_env_shows_the_warning(self):
         ciel, volare = self.install_ciel_and_volare()
-        with patch.object(runner, "ngspice_version", return_value="ngspice-42"):
+        with patch.object(runner, "find_ngspice", return_value=fake_ngspice("ngspice-42")):
             code, out = run_quietly(cli_mod.main, ["--check-env"])
         self.assertEqual(code, cli_mod.EXIT_OK, out)
         self.assertIn(self.warning(ciel, volare), out)
@@ -1560,6 +1605,33 @@ class RecordTests(CampaignCase):
         self.assertIn("manifest_sha256", out)
         self.assert_nothing_written()
 
+    def test_retry_cites_the_nested_fragment_and_keeps_the_receipt_basename(self):
+        experiment = self.root / "sim" / EXPERIMENT
+        fragment = experiment / "testbench" / "trial" / "frag.spice"
+        fragment.parent.mkdir()
+        fragment.write_text("* selected fragment\nV1 out 0 DC 1\n")
+        self._set_manifest({**MANIFEST, "netlist": "trial/frag.spice"})
+        collected = self.finished()
+        receipt = json.loads(
+            (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
+        )["testbench"]
+        digest = hashlib.sha256(fragment.read_bytes()).hexdigest()
+        self.assertEqual(receipt["netlist"], "frag.spice")
+        self.assertEqual(receipt["netlist_sha256"], digest)
+
+        for _ in range(2):
+            code, out = self.record(collected)
+            self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        text = (experiment / "records" / f"{record_id}.md").read_text()
+        frozen = (experiment / "netlist-snapshots" / f"{record_id}.spice").read_text()
+        source = f"sim/{EXPERIMENT}/testbench/trial/frag.spice"
+        self.assertIn(f"* source     : {source}\n* sha256     : {digest}\n", frozen)
+        self.assertIn(fragment.read_text(), frozen)
+        self.assertIn(f"- **Netlist provenance**: schematic (`{source}`)", text)
+        self.assertIn(f"  - Testbench: `{source}`, `sim/{EXPERIMENT}/testbench/tb.json`", text)
+        self.assertIn(f"- Testbench netlist sha256: `{digest}`", text)
+
     def test_record_and_snapshot_cite_the_inputs_the_receipt_check_read(self):
         """Issue #654: the recorder captures the fragment and the DUT once, to
         check them against the receipt; the Markdown cites that capture's
@@ -1748,6 +1820,220 @@ class RecordTests(CampaignCase):
                 finally:
                     path.write_text(original)
 
+    def second_declared_output(self, collected: Path) -> str:
+        """Declare and collect a second output: a copy of the campaign's own
+        directory whose first reading, in the result and in its log, is 1.75.
+        The copy still records the staged run's ``out``."""
+        other = str(Path(OUT_REL).with_name("retry"))
+        files = collected / "files"
+        shutil.copytree(files / OUT_REL, files / other)
+        results_path = files / other / spot_campaign.RESULTS_NAME
+        payload = json.loads(results_path.read_text())
+        self.assertEqual(payload["out"], OUT_REL)
+        payload["results"][0]["measurements"]["vout"] = 1.75
+        results_path.write_text(json.dumps(payload))
+        log = files / other / spot_campaign.LOGS_DIRNAME / f"{GRID[0]}.log"
+        log.write_text(log.read_text().replace(f"{1.0:e}", f"{1.75:e}"))
+
+        run_path = collected / "run.json"
+        group_path = collected.parent / "group.json"
+        spec_path = self.stage / "inputs" / "spec.json"
+        run = json.loads(run_path.read_text())
+        group = json.loads(group_path.read_text())
+        spec = json.loads(spec_path.read_text())
+        for declared in (
+            run["outputs"]["found"], group["shards"][0]["found_outputs"], spec["outputs"]
+        ):
+            declared.append(other)
+        run_path.write_text(json.dumps(run))
+        group_path.write_text(json.dumps(group))
+        spec_path.write_text(json.dumps(spec))
+        return other
+
+    def test_record_reads_only_the_output_the_staged_command_selected(self):
+        """Issue #2034: the staged command and the declared outputs are checked
+        against one directory, the one the readings come from. Another output
+        the job also declared cannot supply the named run's readings."""
+        collected = self.finished()
+        other = self.second_declared_output(collected)
+        message = (
+            f"the recorded output {other!r} is not the output {OUT_REL!r} "
+            "that the staged command wrote"
+        )
+        with (
+            patch.object(
+                spot_campaign, "build_envelope", wraps=spot_campaign.build_envelope
+            ) as build,
+            patch.object(evidence_store, "preflight") as preflight,
+            patch.object(evidence_store, "store_run") as upload,
+        ):
+            code, out = self.record(collected, "--out", other)
+            preflight.assert_not_called()
+            upload.assert_not_called()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(message, out)
+        self.assert_nothing_written()
+
+        # A direct call is bound the same way, through the unchanged signature.
+        build.assert_called_once()
+        call = inspect.signature(spot_campaign.build_envelope).bind(
+            *build.call_args.args, **build.call_args.kwargs
+        )
+        self.assertEqual(call.arguments["out_rel"], other)
+        with self.assertRaisesRegex(spot_campaign.CampaignError, re.escape(message)):
+            spot_campaign.build_envelope(*call.args, **call.kwargs)
+
+        # The other output stays declared; the staged run's own directory records.
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        envelope = self.envelope(record_id)
+        self.assertEqual(envelope["outputs"]["found"], [OUT_REL, other])
+        self.assertIs(envelope["args_verified"], True)
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(f"| `{GRID[0]}` | 1 | PASS |", text)
+        self.assertNotIn("1.75", text)
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_record_compares_the_selected_and_staged_outputs_as_paths(self):
+        """A staged ``--out`` spelled with a leading ``./`` or a trailing slash
+        names the directory the stage declares, and still records."""
+        staged_out = f"./{OUT_REL}/"
+        code, out = self.run_campaign(None, "--out", staged_out)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        collected = self.collected()
+        results_path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        self.assertEqual(json.loads(results_path.read_text())["out"], staged_out)
+        spec_path = self.stage / "inputs" / "spec.json"
+        spec = json.loads(spec_path.read_text())
+        spec["args"] = ["run", EXPERIMENT, "--out", staged_out]
+        self.assertEqual(spec["outputs"], [OUT_REL])
+        spec_path.write_text(json.dumps(spec))
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        envelope = self.envelope(self.record_id())
+        self.assertEqual(envelope["args"], spec["args"])
+        self.assertEqual(envelope["outputs"]["found"], [OUT_REL])
+        self.assertEqual(self.lint_evidence(), [])
+
+    def group_entry(self, collected: Path) -> dict:
+        """The one entry the fixture's ``group.json`` lists for the job."""
+        (entry,) = json.loads((collected.parent / "group.json").read_text())["shards"]
+        return entry
+
+    def list_group_shards(self, collected: Path, *shards: dict) -> None:
+        (collected.parent / "group.json").write_text(
+            json.dumps({"group": GROUP, "shards": list(shards)})
+        )
+
+    def assert_group_receipt_refused(self, collected: Path, message: str):
+        with (
+            patch.object(evidence_store, "preflight") as preflight,
+            patch.object(evidence_store, "store_run") as upload,
+        ):
+            code, out = self.record(collected)
+            preflight.assert_not_called()
+            upload.assert_not_called()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(message, out)
+        self.assert_nothing_written()
+
+    def assert_conflicting_group_receipt_refused(self, collected: Path, conflict: dict):
+        """One job, one output directory, two receipts: the one that disagrees
+        is refused wherever ``group.json`` lists it."""
+        agreeing = self.group_entry(collected)
+        conflicting = {**agreeing, **conflict}
+        for label, shards in (
+            ("agreeing first", (agreeing, conflicting)),
+            ("conflicting first", (conflicting, agreeing)),
+            ("conflicting between", (agreeing, conflicting, agreeing)),
+        ):
+            with self.subTest(label):
+                self.list_group_shards(collected, *shards)
+                self.assert_group_receipt_refused(
+                    collected, "group.json shard disagrees with the completed campaign"
+                )
+
+    def test_rejects_a_failed_group_receipt_for_the_job_in_either_order(self):
+        self.assert_conflicting_group_receipt_refused(
+            self.finished(),
+            {
+                "state": "failed",
+                "ok": False,
+                "exit_code": 2,
+                "failure_reason": "launch_attempts_exhausted",
+            },
+        )
+
+    def test_rejects_a_passing_group_receipt_for_a_measured_fail_in_either_order(self):
+        self.out_of_spec = {GRID[0]}
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_CHECK_FAILED, out)
+        self.assert_conflicting_group_receipt_refused(
+            self.collected(1), {"state": "done", "ok": True, "exit_code": 0}
+        )
+
+    def assert_agreeing_group_receipts_recorded(self, collected: Path, expected: int):
+        """Repeats that agree, and another job's failure on either side of
+        them, leave the record as one receipt would."""
+        agreeing = self.group_entry(collected)
+        other = {
+            **agreeing,
+            "job": f"{GROUP}-s01",
+            "state": "failed",
+            "ok": False,
+            "exit_code": 2,
+            "failure_reason": "launch_attempts_exhausted",
+            "found_outputs": [],
+            "missing_outputs": [OUT_REL],
+        }
+        self.list_group_shards(collected, other, agreeing, dict(agreeing), other)
+        with patch.object(
+            evidence_store, "store_run", wraps=evidence_store.store_run
+        ) as upload:
+            code, out = self.record(collected)
+        self.assertEqual(code, expected, out)
+        upload.assert_called_once()
+        envelope = self.envelope(self.record_id())
+        self.assertIs(envelope["shard_ok"], expected == spot_campaign.EXIT_OK)
+        self.assertIsNone(envelope["failure_reason"])
+        self.assertEqual(envelope["exit_code"], expected)
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_records_agreeing_group_receipts_beside_another_failed_job(self):
+        self.assert_agreeing_group_receipts_recorded(self.finished(), spot_campaign.EXIT_OK)
+
+    def test_records_a_measured_fail_with_agreeing_group_receipts(self):
+        self.out_of_spec = {GRID[0]}
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_CHECK_FAILED, out)
+        self.assert_agreeing_group_receipts_recorded(
+            self.collected(1), spot_campaign.EXIT_CHECK_FAILED
+        )
+
+    def test_rejects_a_group_receipt_that_does_not_list_the_job(self):
+        collected = self.finished()
+        other = {**self.group_entry(collected), "job": f"{GROUP}-s01"}
+        for label, shards in (("no shards", ()), ("another job only", (other,))):
+            with self.subTest(label):
+                self.list_group_shards(collected, *shards)
+                self.assert_group_receipt_refused(
+                    collected, f"group.json lists no shard {JOB!r}"
+                )
+
+    def test_records_without_a_group_receipt(self):
+        """``group.json`` is optional: without it the envelope still carries
+        both group fields, as nulls."""
+        collected = self.finished()
+        (collected.parent / "group.json").unlink()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        envelope = self.envelope(self.record_id())
+        self.assertIsNone(envelope["shard_ok"])
+        self.assertIsNone(envelope["failure_reason"])
+        self.assertEqual(self.lint_evidence(), [])
+
     def test_rejects_missing_or_invalid_required_measurements(self):
         collected = self.finished()
         path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
@@ -1918,6 +2204,42 @@ class RecordTests(CampaignCase):
             evidence_store.entry_name(EXPERIMENT, record_id, c + ".log") for c in GRID
         ])
         self.assertEqual(self.grid_calls, 1)
+
+    def test_malformed_put_success_publishes_nothing_and_the_retry_reuses_the_grid(self):
+        """Issue #2054: ``klt artifact put`` exits 0 and names every log, but
+        one entry is not one the committed-manifest check accepts. A
+        mismatched URI used to be recorded as a PASS; a missing size raised
+        an uncaught ``KeyError`` while the record was rendered."""
+        collected = self.finished()
+        for edit, problem in (
+            (
+                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                "entries[0]: uri key does not end in the entry's sha256",
+            ),
+            ({"size": None}, "entries[0]: missing size"),
+        ):
+            with self.subTest(problem=problem):
+                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(problem, out)
+                self.assertFalse((self.root / "manifests").exists())
+                for kind in ("records", "netlist-snapshots", "corners"):
+                    self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
+                staged = evidence_store.STAGE_ROOT.glob(f"{EXPERIMENT}/*/*.log")
+                self.assertCountEqual([log.stem for log in staged], GRID)
+        fake_klt_fault(self.klt, "bad-entry", None)
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        manifests = list((self.root / "manifests" / "artifacts").glob("*.json"))
+        self.assertEqual([p.name for p in manifests], [f"{EXPERIMENT}-{record_id}.manifest.json"])
+        names = [entry["name"] for entry in json.loads(manifests[0].read_text())["entries"]]
+        self.assertCountEqual(names, [
+            evidence_store.entry_name(EXPERIMENT, record_id, c + ".log") for c in GRID
+        ])
+        self.assertEqual(self.grid_calls, 1)
+        self.assertEqual(self.lint_evidence(), [])
 
     def test_retry_refuses_staged_logs_that_differ_from_the_collection(self):
         collected = self.finished()
