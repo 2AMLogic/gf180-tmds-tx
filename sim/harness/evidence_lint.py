@@ -230,9 +230,9 @@ class RecordField:
     the next top-level line -- so multi-line fields (Corner matrix run,
     Result, Links) are read whole -- each line stripped and joined with
     newlines, the blank ones dropped. ``parse_fields`` assembles it once,
-    when the field's block closes, so the required-field checks and the
-    semantic checks (Record ID, Supersedes, Links) read stored text rather
-    than rebuilding the same value per access.
+    from the block ``field_blocks`` found, so the required-field checks and
+    the semantic checks (Record ID, Supersedes, Links) read stored text
+    rather than rebuilding the same value per access.
     """
 
     name: str
@@ -305,48 +305,64 @@ class CheckedRecord:
 # --- parsing ----------------------------------------------------------------
 
 
+def field_blocks(text: str) -> tuple[dict[str, tuple[int, list[str]]], list[str]]:
+    """Find the block of lines each top-level field of a record body owns.
+
+    Returns ``(blocks, duplicate_names)``. ``blocks`` maps a field's name to
+    ``(line, lines)``: the record line its ``- **Name**:`` header is on, and
+    the block's lines, each stripped -- the header's inline text first, then
+    every line up to the next top-level line. A blank line keeps its place as
+    ``""``, so a reader that needs the block's layout still has it (a
+    Markdown table ends at a blank line). A name that repeats keeps its first
+    occurrence -- the repeat's own lines never reach it, and belong to no
+    block -- and is reported in ``duplicate_names``.
+
+    This is the one definition of where a field starts and ends.
+    ``parse_fields`` builds the lint's values from it and
+    ``sim/compare_records.py`` reads a record's measurements from it, so
+    text outside a field -- a free-text note after the record, say -- is
+    outside that field for both readers.
+    """
+    blocks: dict[str, tuple[int, list[str]]] = {}
+    duplicates: list[str] = []
+    block: list[str] | None = None  # the open field's lines; None outside a field
+
+    for number, line in enumerate(text.splitlines(), start=1):
+        match = FIELD_RE.match(line)
+        if match:
+            name = match.group("name").strip()
+            if name in blocks:
+                duplicates.append(name)
+                block = None
+                continue
+            block = []
+            blocks[name] = (number, block)
+            line = match.group("value")
+        elif block is None:
+            continue
+        elif line and not line[0].isspace():
+            block = None  # a heading, rule, or paragraph ends the field block
+            continue
+        block.append(line.strip())
+    return blocks, duplicates
+
+
 def parse_fields(text: str) -> tuple[dict, list[str]]:
     """Split a record body into its top-level fields.
 
     Returns ``(fields, duplicate_names)``. A field's value is its inline text
     plus every indented line up to the next top-level line, so multi-line
     fields (Corner matrix run, Result, Links) are read whole; it is
-    assembled here, once, when the field's block closes. A name that repeats
-    keeps its first occurrence's value and line -- the repeat's own lines
-    never reach it -- and is reported in ``duplicate_names``.
+    assembled here, once, from the block ``field_blocks`` found for it. A
+    name that repeats keeps its first occurrence's value and line -- the
+    repeat's own lines never reach it -- and is reported in
+    ``duplicate_names``.
     """
-    fields: dict = {}
-    duplicates: list[str] = []
-    header: tuple[str, int] | None = None
-    parts: list[str] = []
-
-    def close_block() -> None:
-        nonlocal header
-        if header is not None:
-            name, number = header
-            fields[name] = RecordField(name, number, "\n".join(parts))
-            header = None
-            parts.clear()
-
-    for number, line in enumerate(text.splitlines(), start=1):
-        match = FIELD_RE.match(line)
-        if match:
-            close_block()
-            name = match.group("name").strip()
-            if name in fields:
-                duplicates.append(name)
-                continue
-            header = (name, number)
-            line = match.group("value")
-        elif header is None:
-            continue
-        elif line and not line[0].isspace():
-            close_block()  # a heading, rule, or paragraph ends the field block
-            continue
-        fragment = line.strip()
-        if fragment:
-            parts.append(fragment)
-    close_block()
+    blocks, duplicates = field_blocks(text)
+    fields = {
+        name: RecordField(name, number, "\n".join(filter(None, lines)))
+        for name, (number, lines) in blocks.items()
+    }
     return fields, duplicates
 
 
