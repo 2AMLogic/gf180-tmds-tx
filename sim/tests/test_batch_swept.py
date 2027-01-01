@@ -12,8 +12,8 @@ under ``<outdir>/<job id>/`` as a ``keep_artifacts`` run does, writes the
 shard map while the run is incomplete, and answers with one ``klt sim`` JSON
 report whose corners echo the process, temperature and ``params`` they ran
 and name their artifacts. Its mode -- one answer for every submit, or a list
-with one answer per submit -- comes from the ``SWEEP_STUB_MODES`` file, keyed
-by request stem.
+with one answer per submit -- comes from the ``modes.json`` beside the stub,
+keyed by request stem, and its submits are counted there too.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ import dataclasses
 import io
 import itertools
 import json
-import os
 import stat
 import subprocess
 import sys
@@ -73,7 +72,7 @@ request_path = argv[1]
 resume = "--resume" in argv
 out_dir = argv[argv.index("-o") + 1]
 stem = os.path.basename(request_path)[: -len(".request.json")]
-modes_path = os.environ["SWEEP_STUB_MODES"]
+modes_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modes.json")
 counter_path = modes_path + "." + stem + ".submits"
 with open(counter_path, "a") as fh:
     fh.write("x")
@@ -421,21 +420,17 @@ class SweptRequestTests(unittest.TestCase):
         self.assertEqual(count, 2)
 
 
-class SweptLegTests(unittest.TestCase):
-    """``run_swept`` against the stub: what comes back is a record's points."""
+class StubKlt:
+    """The stub ``klt`` in a case's own ``self.tmp``, with its modes and its
+    submit counters beside it: the stub finds them from its own path, so two
+    cases alive in one process each answer from their own (issue #1872)."""
 
-    def setUp(self):
-        self.tmp = make_temp_dir(self)
-        self.tb = transient_testbench(self)
-        self.points = grid_of(self.tb, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0])
+    def install_stub(self):
         self.modes = self.tmp / "modes.json"
         self.set_modes({})
         self.klt = self.tmp / "klt-stub"
         self.klt.write_text(f"#!{sys.executable}\n" + STUB)
         self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
-        self.env = mock.patch.dict(os.environ, {"SWEEP_STUB_MODES": str(self.modes)})
-        self.env.start()
-        self.addCleanup(self.env.stop)
 
     def set_modes(self, modes):
         self.modes.write_text(json.dumps(modes))
@@ -443,6 +438,16 @@ class SweptLegTests(unittest.TestCase):
     def submits(self, stem="swept"):
         counter = Path(f"{self.modes}.{stem}.submits")
         return len(counter.read_text()) if counter.exists() else 0
+
+
+class SweptLegTests(StubKlt, unittest.TestCase):
+    """``run_swept`` against the stub: what comes back is a record's points."""
+
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+        self.tb = transient_testbench(self)
+        self.points = grid_of(self.tb, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0])
+        self.install_stub()
 
     def run_leg(self, points=None, tb=None, **kw):
         kw.setdefault("klt", str(self.klt))
@@ -897,7 +902,7 @@ def dataclasses_replace_checks(tb, checks):
     return dataclasses.replace(tb, checks=checks)
 
 
-class SweptCliTests(unittest.TestCase):
+class SweptCliTests(StubKlt, unittest.TestCase):
     """``run_corners.py --backend batch`` end to end against the stub: the
     batch backend's one record leg."""
 
@@ -906,16 +911,11 @@ class SweptCliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = make_temp_dir(self)
         self.tb = per_rate_testbench(self)
-        self.modes = self.tmp / "modes.json"
-        self.modes.write_text("{}")
-        self.klt = self.tmp / "klt-stub"
-        self.klt.write_text(f"#!{sys.executable}\n" + STUB)
-        self.klt.chmod(self.klt.stat().st_mode | stat.S_IEXEC)
+        self.install_stub()
 
     def cli(self, *extra, tb=None, pdk=None):
         out, err = io.StringIO(), io.StringIO()
         with (
-            mock.patch.dict(os.environ, {"SWEEP_STUB_MODES": str(self.modes)}),
             mock.patch.object(cli_mod, "find_pdk", return_value=pdk or fake_pdk()),
             mock.patch.object(cli_mod, "WORK_DIR", self.tmp / "scratch" / "work"),
             mock.patch.object(evidence_store_mod, "STAGE_ROOT", self.tmp / "scratch" / "stage"),
@@ -968,11 +968,6 @@ class SweptCliTests(unittest.TestCase):
         run = self.cli("--dry-run", "-j", "4", tb=tb)
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         self.assertEqual(run["out"], batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=4)[0])
-
-    def submits(self, stem="swept"):
-        for path in self.tmp.glob(f"**/modes.json.{stem}.submits"):
-            return len(path.read_text())
-        return 0
 
     def test_startup_bodies_and_record_cite_one_pdk_sample(self):
         """Issue #1129: the install changes between two submissions of a leg."""
@@ -1031,7 +1026,7 @@ class SweptCliTests(unittest.TestCase):
         self._assert_incomplete_leg(("--no-write",), "work")
 
     def _assert_incomplete_leg(self, argv, scratch_dir):
-        self.modes.write_text(json.dumps({"swept-2": LOST_FOREVER}))
+        self.set_modes({"swept-2": LOST_FOREVER})
         run = self.cli(*argv)
         self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
         self.assertIsNone(run["record"])
@@ -1046,7 +1041,7 @@ class SweptCliTests(unittest.TestCase):
         self.assertIn('"code": "lost_shard"', (log_dir / "tt_27c_2.97v_270mbps.log").read_text())
 
     def test_a_refused_leg_exits_nonzero_and_writes_nothing(self):
-        self.modes.write_text(json.dumps({"swept-1": [REFUSED] * 4}))
+        self.set_modes({"swept-1": [REFUSED] * 4})
         run = self.cli("--subset-reason", self.REASON)
         self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
         self.assertIn("error: batch leg stopped on a fleet capacity refusal: the swept request was still refused after 3 resubmits [batch_no_capacity]", run["err"])
@@ -1059,7 +1054,7 @@ class SweptCliTests(unittest.TestCase):
         # The stub's ``fail`` verdicts complete every measurement at 1e-13,
         # which the bench's own check then grades: a measured, ``fail`` record.
         tb = per_rate_testbench(self, checks={"x": {"min": 1.0}})
-        self.modes.write_text(json.dumps({"swept-1": "fail", "swept-2": "fail"}))
+        self.set_modes({"swept-1": "fail", "swept-2": "fail"})
         run = self.cli("--subset-reason", self.REASON, tb=tb)
         self.assertEqual(run["code"], cli_mod.EXIT_CHECK_FAILED, run["err"])
         self.assertEqual((run["record"]["status"], run["record"]["grid"]["points_ok"]), ("fail", 6))
