@@ -44,7 +44,6 @@ from _harness_fixtures import (  # noqa: E402
     dut_testbench,
     fake_pdk,
     grid_of,
-    load_testbench,
     make_point,
     make_temp_dir,
     metadata_pdk,
@@ -353,18 +352,13 @@ class SweptRequestTests(unittest.TestCase):
         self.assertEqual(request["corners"]["params"], {"vdd_val": [2.97, 3.3, 3.63]})
         self.assertEqual(request["analysis"], {"kind": "ac", "args": "lin 1 100meg 100meg"})
 
-    def test_a_manifest_defining_a_swept_parameter_is_refused(self):
-        manifest = {
-            "netlist": "frag.spice", "analyses": ["tran 2e-12 20e-9"], "measure": {"vout": "v(out)"},
-            "rates_mbps": [742.5, 270.0], "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
-        }
-        for name in ("vdd_val", "rate_val", "temp_c"):
-            with self.subTest(name=name):
-                tb = load_testbench(self, {**manifest, "params": {name: "1"}})
-                with self.assertRaisesRegex(batch_mod.BatchError, f"already defines the swept parameter {name!r}"):
-                    batch_mod.build_swept_request(
-                        tb, fake_pdk(), grid_of(tb, corners=["tt"], temperatures_c=[27.0]), "b.spice"
-                    )
+    def test_even_a_rateless_preview_reserves_rate_before_temperature(self):
+        tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
+        tb.params.update({"temp_c": 85, " RATE_VAL ": 270})
+        with self.assertRaisesRegex(
+            batch_mod.BatchError, "already defines the swept parameter 'rate_val'"
+        ):
+            batch_mod.dry_run_swept_text(tb, fake_pdk(), grid_of(tb))
 
     def test_body_defaults_prefer_nominal_supply_when_present(self):
         pdk = fake_pdk()

@@ -1,6 +1,5 @@
 """The rules a ``klt sim`` request reads from a testbench: its one analysis
-line, its ``measure`` map as ordered ``klt sim`` measurements with their
-limits, and the reservation of the swept parameter names.
+line and its ``measure`` map as ordered ``klt sim`` measurements with their limits.
 
 One implementation for every request builder -- the batch record leg
 (:mod:`.batch`), the whole-grid signoff envelopes (:mod:`.klt_envelope`) and
@@ -13,7 +12,7 @@ from __future__ import annotations
 import functools
 import re
 
-from .runner import RATE_PARAM, SUPPLY_PARAM, TEMP_PARAM, _is_raw_meas_expr
+from .runner import _is_raw_meas_expr
 from .testbench import Testbench
 
 
@@ -65,17 +64,6 @@ def analysis_of(tb, rate: float | None = None) -> tuple[str, str]:
             f"{tb.name}: an envelope request carries exactly one analysis; this "
             f"testbench declares {len(analyses)}"
         ) from exc
-
-
-def _refuse_swept_params(tb, error: type[Exception]) -> None:
-    """Raise ``error`` if ``tb``'s manifest ``params`` defines a swept
-    parameter; the first of supply, rate, temperature is the one named. All
-    three are reserved whether or not the grid has a rate axis."""
-    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
-        if name in tb.params:
-            raise error(
-                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
-            )
 
 
 #: One ``probe`` or ``name`` match. The ``probe`` branch is a SPICE probe

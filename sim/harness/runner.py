@@ -215,13 +215,43 @@ RATE_PARAM = "rate_val"
 TEMP_PARAM = "temp_c"
 
 
+def _checked_manifest_params(
+    tb: Testbench, error: type[BaseException], *, omit_temp: bool = False
+) -> list[tuple[str, str | float]]:
+    """Keep manifest entries verbatim unless they redefine a sweep parameter.
+
+    SPICE ignores case and surrounding whitespace. Reserve all three names
+    even on rateless grids, reporting conflicts in supply, rate, temperature
+    order. PEX omits the temperature parameter entirely.
+    """
+    entries = []
+    names = set()
+    for key, value in tb.params.items():
+        name = key.strip().lower()
+        if omit_temp and name == TEMP_PARAM:
+            continue
+        names.add(name)
+        entries.append((key, value))
+    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
+        if name in names:
+            raise error(
+                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
+            )
+    return entries
+
+
 def _rate_note(rate_mbps: float | None) -> str:
     """The ``rate=`` field of a composer's header comment."""
     return "n/a" if rate_mbps is None else f"{rate_mbps:g} Mbps/lane"
 
 
 def _param_lines(
-    tb: Testbench, *, vdd: float, temp_c: float | None, rate_mbps: float | None
+    tb: Testbench,
+    *,
+    vdd: float,
+    temp_c: float | None,
+    rate_mbps: float | None,
+    error: type[BaseException] = ValueError,
 ) -> list[str]:
     """The ``.param`` block: the supply and temperature values, the optional
     rate parameter, then the testbench's own declared params.
@@ -242,9 +272,7 @@ def _param_lines(
         # sweeping both spec rows (as sim/smoke-cml-pair does) gets a
         # ratio-style reference matching whichever row this point belongs to.
         lines.append(f".param {RATE_PARAM}={rate_mbps!r}")
-    for key, value in tb.params.items():
-        if temp_c is None and key == TEMP_PARAM:
-            continue
+    for key, value in _checked_manifest_params(tb, error, omit_temp=temp_c is None):
         lines.append(f".param {key}={value}")
     return lines
 

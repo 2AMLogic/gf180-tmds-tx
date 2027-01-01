@@ -75,7 +75,6 @@ from .request_inputs import (
     BatchError,
     EnvelopeError,
     _parse_analysis,
-    _refuse_swept_params,
     analysis_of,
     limits_of,  # noqa: F401 -- re-exported for sim/run_envelope.py and tests
     measurement_refs,  # noqa: F401 -- re-exported for tests
@@ -87,6 +86,7 @@ from .runner import (
     SUPPLY_PARAM,
     TEMP_PARAM,
     PointResult,
+    _checked_manifest_params,
     _options_and_include_lines,
     _param_lines,
     _prepare_options,
@@ -274,7 +274,8 @@ def compose_body(
         f"* testbench : {netlist_rel} (sha256 {tb.netlist_sha256})",
     ]
     lines += _param_lines(
-        tb, vdd=grid.nominal_supply_v, temp_c=grid.temperatures_c[0], rate_mbps=rates[0]
+        tb, vdd=grid.nominal_supply_v, temp_c=grid.temperatures_c[0], rate_mbps=rates[0],
+        error=EnvelopeError,
     )
     lines += _options_and_include_lines(
         _prepare_options(tb), (f'.include "{dut_rel}"',), netlist_rel
@@ -306,7 +307,7 @@ def build_request(
     #1720), so a slice whose kind differs from the bench default cannot
     carry cards for an analysis the request does not run.
     """
-    _refuse_swept_params(tb, EnvelopeError)
+    _checked_manifest_params(tb, EnvelopeError)
     request = build_mc_request(
         PINNED_PDK,
         grid.corners,

@@ -1228,15 +1228,24 @@ class SweptRequestTests(unittest.TestCase):
                     )
                     self.assertIn(f"= {len(_units(request))} units", body)
 
+    def test_duplicate_sweep_defaults_are_rejected_before_writing(self):
+        for key in ("vdd_val", " VDD_VAL ", "rate_val", "RaTe_VaL"):
+            with self.subTest(key=key):
+                tb = tb_mod.load(SIM_DIR / self.EYE)
+                tb.params[key] = 3.3
+                message = _assert_rejected_before_writing(self, tb, SystemExit)
+                name = key.strip().lower()
+                self.assertIn(f"already defines the swept parameter {name!r}", message)
+
     def test_a_manifest_temperature_param_is_left_out_of_the_body(self):
         """Temperature is the request's axis, so a ``temp_c`` the manifest
         declares is omitted. A parameter with the same prefix still renders."""
         tb = tb_mod.load(SIM_DIR / self.EYE)
-        tb.params = {**tb.params, "temp_c": 85, "temp_c_extra": 1}
+        tb.params = {**tb.params, "temp_c": 85, " TEMP_C ": 42, "temp_c_extra": 1}
         files, _ = _generate_for(self.EYE, tb)
         [body] = [text for path, text in files.items() if path.suffix == ".spice"]
         lines = body.splitlines()
-        self.assertFalse([line for line in lines if line.startswith(".param temp_c=")])
+        self.assertNotRegex(body, r"(?im)^\.param\s+temp_c\s*=")
         self.assertIn(".param temp_c_extra=1", lines)
 
     def test_per_rate_windows_split_a_bench_into_one_request_per_rate(self):

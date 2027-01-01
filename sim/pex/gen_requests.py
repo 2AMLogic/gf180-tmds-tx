@@ -308,7 +308,7 @@ def _compose_body(
         " include for the extracted netlist on the extracted leg)",
     ]
     lines += _param_lines(
-        tb, vdd=grid.nominal_supply_v, temp_c=None, rate_mbps=rates[0]
+        tb, vdd=grid.nominal_supply_v, temp_c=None, rate_mbps=rates[0], error=SystemExit
     )
     lines += option_lines
     lines += [

@@ -602,6 +602,44 @@ def _envelope_body(tb: tb_mod.Testbench) -> str:
     return body
 
 
+class SweptParameterTests(unittest.TestCase):
+    def test_manifest_cannot_override_a_point_in_any_deck_or_request(self):
+        pdk, point = fake_pdk(), make_point(vdd=2.97, rate_mbps=742.5)
+        for key in (
+            "vdd_val", "rate_val", "temp_c", "VDD_VAL", "RaTe_VaL", " TEMP_C ", " rate_val ",
+        ):
+            tb, _ = dut_testbench(self, **SOLVER_METHOD_TRANSIENT, params={key: 3.3})
+            name = key.strip().lower()
+            message = f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
+            for render, args, error in (
+                (runner_mod.compose_deck, (pdk, point), ValueError),
+                (batch_mod.compose_swept_body, (pdk, [point]), batch_mod.BatchError),
+                (batch_mod.build_swept_request, (pdk, [point], "b.spice"), batch_mod.BatchError),
+                (batch_mod.dry_run_swept_text, (pdk, [point]), batch_mod.BatchError),
+                (_envelope_body, (), envelope_mod.EnvelopeError),
+            ):
+                with self.subTest(key=key, path=render.__name__):
+                    with self.assertRaises(error) as caught:
+                        render(tb, *args)
+                    self.assertEqual(str(caught.exception), message)
+
+    def test_unrelated_params_keep_their_spelling_values_and_order(self):
+        params = {" VDD_VAL_extra ": "10u", "Temp_C_Extra": 85, "my_rate_val": "{2*rate_val}"}
+        tb, _ = dut_testbench(self, **SOLVER_METHOD_TRANSIENT, params=params)
+        pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
+        for body in (
+            runner_mod.compose_deck(tb, pdk, point),
+            batch_mod.compose_swept_body(tb, pdk, [point]),
+            _envelope_body(tb),
+        ):
+            self.assertIn(
+                ".param  VDD_VAL_extra =10u\n"
+                ".param Temp_C_Extra=85\n"
+                ".param my_rate_val={2*rate_val}\n",
+                body,
+            )
+
+
 class SolverMethodOptionTests(unittest.TestCase):
     """Issue #796: ``--solver-method`` opts a run into ngspice's ``trap`` or
     ``gear`` transient integration through the one shared
