@@ -52,6 +52,9 @@ sibling harness needs:
         "pattern": "worst-case-101010" -- named stimulus pattern (informative)
     }
 
+``rates_mbps`` is a list of distinct finite numbers, run in the order written
+(``_rates`` below); omitted or empty, the bench has no rate axis.
+
 A testbench with a ``rates_mbps`` axis MUST declare ``transient`` (and vice
 versa) -- see ``validate_transient`` below. ``sim/README.md``: an
 under-resolved ``.tran`` silently flatters an eye diagram, so the solver
@@ -393,11 +396,11 @@ def _sweep(values: object, name: str, path: Path) -> tuple:
     nonempty list of distinct finite numbers (:func:`is_finite_number`), each
     kept as the ``int`` or ``float`` the manifest wrote.
 
-    The one shape rule for ``temperatures_c`` and every ``envelope_sweeps``
-    entry, applied to the decoded JSON value before any conversion: a string
-    would otherwise iterate as its characters (``"125"`` as 1, 2 and 5) and an
-    empty list would leave a grid with no points, which nothing can fail
-    (issue #1993).
+    The one shape rule for ``temperatures_c``, ``rates_mbps`` (:func:`_rates`)
+    and every ``envelope_sweeps`` entry, applied to the decoded JSON value
+    before any conversion: a string would otherwise iterate as its characters
+    (``"125"`` as 1, 2 and 5) and an empty list would leave a grid with no
+    points, which nothing can fail (issue #1993).
     """
     if not isinstance(values, list) or not values or not all(
         is_finite_number(v) for v in values
@@ -406,6 +409,24 @@ def _sweep(values: object, name: str, path: Path) -> tuple:
             f"{path}: {name!r} sweep needs a nonempty list of distinct finite numeric values"
         )
     return tuple(values)
+
+
+def _rates(values: object, path: Path) -> tuple[float, ...]:
+    """The manifest's ``rates_mbps`` axis as floats, in the order written.
+
+    The sweep rule (:func:`_sweep`) with the one exception a rate axis needs:
+    an empty list, like an omitted key, is a bench with no rate axis. The
+    grid crosses every PVT point with every entry, so a rate written twice --
+    ``742.5`` again, or ``270`` beside ``270.0`` -- would put that rate's
+    points in the grid twice, and an envelope graded against it would count
+    each of their readings twice in every mean and spread (issue #2042). The
+    rule is held again after the conversion, because two integers can differ
+    as written and still be one float.
+    """
+    if values == []:
+        return ()
+    rates = [float(r) for r in _sweep(values, "rates_mbps", path)]
+    return _sweep(rates, "rates_mbps", path)
 
 
 def _require(manifest: dict, key: str, path: Path):
@@ -648,7 +669,7 @@ def load(
         checks=dict(manifest.get("checks", {})),
         options=tuple(manifest.get("options", ())),
         solver_method=solver_method or "",
-        rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
+        rates_mbps=_rates(manifest.get("rates_mbps", []), manifest_path),
         transient=dict(manifest.get("transient", {})),
         manifest_digest=manifest_digest,
     )

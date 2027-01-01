@@ -361,6 +361,16 @@ a complete worked example):
 }
 ```
 
+`rates_mbps` is a JSON array of distinct finite numbers, run in the order
+written; omitted or empty, the bench has no rate axis. Anything else — a
+rate written twice (`270` beside `270.0` counts), a quoted `"270"`, a
+boolean, `null` — is a load error naming the manifest and the field, the
+check `temperatures_c` meets, reported the same way by `--list`, a run and a
+`--dry-run` preview. Every PVT point is crossed with every entry, so a
+repeated rate would put its points in the grid twice, and an envelope graded
+against that grid (`sim/run_envelope.py verify`) would count each of their
+readings twice in every mean and spread.
+
 `rates_mbps` and `transient` must be declared together. At load time,
 `validate_transient` checks every `tran` command in `analyses` and
 `analyses_by_rate` against the times the record will show. The first two

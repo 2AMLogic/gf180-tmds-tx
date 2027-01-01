@@ -26,6 +26,7 @@ import io
 import itertools
 import json
 import os
+import shutil
 import sys
 import unittest
 from collections import Counter
@@ -1670,6 +1671,86 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         self.assertIn(dropped, table(full))
         self.assertEqual(table(out), [name for name in table(full) if name != dropped])
         self.assertTrue(out.splitlines()[-1].startswith("FAIL:"), out)
+
+
+class RepeatedRateEnvelopeTests(unittest.TestCase):
+    """Issue #2042: both envelope commands load the bench through the shared
+    loader, so a manifest that writes a rate twice is refused before a
+    request is written or a report graded. Graded against the repeat, the 90
+    readings of a ``cml-driver-eye`` report counted as 135 -- the 742.5 Mbps
+    half twice -- which moved the mean unit interval, and with it the spread
+    the rate-axis check on ``ui_ref`` reads."""
+
+    SLUG = "cml-driver-eye"
+
+    def _commands(self, rates: list[float]) -> dict:
+        """Both commands on a copy of the committed bench declaring
+        ``rates``, with the committed bench's own passing 90-point report
+        saved as record ``r``. Returns what each returned or raised, how
+        many points ``verify`` graded and the files ``write`` left."""
+        root = make_temp_dir(self)
+        bench = root / "sim" / self.SLUG / "testbench"
+        shutil.copytree(SIM_DIR / self.SLUG / "testbench", bench)
+        manifest = json.loads((bench / "tb.json").read_text())
+        manifest["rates_mbps"] = rates
+        (bench / "tb.json").write_text(json.dumps(manifest))
+        envelopes = bench.parent / "envelopes"
+        envelopes.mkdir()
+        report = _synthetic_report(_TB_BY_NAME[self.SLUG])
+        (envelopes / "r.json").write_text(json.dumps(report))
+        (envelopes / "r.request.json").write_text("{}")
+        before = sorted(p.name for p in envelopes.iterdir())
+
+        outcome: dict = {"corners": len(report["corners"]), "graded": None}
+
+        def grade(tb, points):
+            outcome["graded"] = len(points)
+            return evaluate_results(tb, points)
+
+        def run(command, *args):
+            try:
+                return command(self.SLUG, *args)
+            except ValueError as exc:
+                return exc
+
+        with (
+            mock.patch.object(run_envelope, "REPO_ROOT", root),
+            mock.patch.object(run_envelope, "SIM_DIR", root / "sim"),
+            mock.patch.object(run_envelope, "WORK_DIR", root / "sim" / ".work" / "envelopes"),
+            mock.patch.object(klt, "evaluate_results", side_effect=grade),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            outcome["verify"] = run(run_envelope.cmd_verify, ["r"])
+            outcome["write"] = run(run_envelope.cmd_write, "w", None)
+        outcome["written"] = sorted(
+            p.name for p in envelopes.iterdir() if p.name not in before
+        )
+        outcome["manifest"] = bench / "tb.json"
+        return outcome
+
+    def test_the_declared_rates_grade_each_reading_once(self):
+        for rates in ([742.5, 270.0], [270, 742.5]):
+            with self.subTest(rates_mbps=rates):
+                outcome = self._commands(rates)
+                self.assertEqual(outcome["verify"], 0)
+                self.assertEqual(outcome["graded"], outcome["corners"])
+                self.assertEqual(outcome["graded"], 90)
+                self.assertEqual(outcome["write"], 0)
+                self.assertEqual(outcome["written"], ["w.body.spice", "w.request.json"])
+
+    def test_a_repeated_rate_is_refused_before_a_write_or_a_grade(self):
+        for rates in ([742.5, 270.0, 742.5], [742.5, 270.0, 270], [270, 270.0]):
+            with self.subTest(rates_mbps=rates):
+                outcome = self._commands(rates)
+                refusal = (
+                    f"{outcome['manifest']}: 'rates_mbps' sweep needs a nonempty list "
+                    "of distinct finite numeric values"
+                )
+                for command in ("verify", "write"):
+                    self.assertIsInstance(outcome[command], ValueError, command)
+                    self.assertEqual(str(outcome[command]), refusal)
+                self.assertIsNone(outcome["graded"])
+                self.assertEqual(outcome["written"], [])
 
 
 class CitedEnvelopeTests(unittest.TestCase):
