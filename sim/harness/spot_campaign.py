@@ -388,6 +388,32 @@ def _require_payload(payload: dict, experiment: str) -> None:
         raise CampaignError("results.json's pdk.path must be a string")
 
 
+def _grid_results(
+    points: list[corners_mod.PvtPoint], payload: dict, required: dict[str, str]
+) -> list[PointResult]:
+    """Match both copies of each point to the local grid before using its measurements."""
+    for name in ("points", "results"):
+        rows = payload[name]
+        if not isinstance(rows, list) or len(rows) != len(points):
+            raise CampaignError(f"results.json: {name} must be an array of {len(points)} rows")
+
+    results = []
+    for point, submitted, data in zip(points, payload["points"], payload["results"]):
+        expected = point.as_dict()
+        for name, row in (("points", submitted), ("results", data)):
+            where = f"results.json: {name} for {point.corner_id}"
+            if not isinstance(row, dict):
+                raise CampaignError(f"{where}: expected an object")
+            for field, value in expected.items():
+                actual = row.get(field)
+                if isinstance(actual, bool) or actual != value:
+                    raise CampaignError(f"{where}: expected {field}={value!r}, got {actual!r}")
+            if "rate_mbps" not in expected and "rate_mbps" in row:
+                raise CampaignError(f"{where}: unexpected rate_mbps")
+        results.append(_result_from(point, data, required))
+    return results
+
+
 def _result_from(
     point: corners_mod.PvtPoint, data: dict, required: dict[str, str]
 ) -> PointResult:
@@ -934,15 +960,7 @@ def record_on_worker(
             + ")"
         )
     points = default_grid(tb)
-    grid_ids = [p.corner_id for p in points]
-    if [p.get("corner_id") for p in payload["points"]] != grid_ids:
-        raise CampaignError("the campaign's grid is not this testbench's mandated matrix")
-    if [r.get("corner_id") for r in payload["results"]] != grid_ids:
-        raise CampaignError("the campaign's results do not cover its grid exactly once")
-    results = [
-        _result_from(point, data, tb.measure)
-        for point, data in zip(points, payload["results"])
-    ]
+    results = _grid_results(points, payload, tb.measure)
     not_ok = [r for r in results if r.status != "ok"]
     if not_ok:
         raise CampaignError(
