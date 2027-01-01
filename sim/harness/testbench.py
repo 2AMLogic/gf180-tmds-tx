@@ -74,6 +74,17 @@ A manifest may declare a ``crossings`` block: crossing count, edge
 displacement and shortest pulse of one or more signals, expanded like
 ``transitions`` into expression measurements (``harness/crossings.py``).
 
+## One command per measurement (issue #2111)
+
+A ``measure`` entry reaches the deck verbatim, as one ``let`` or one raw
+``meas`` command, so ``load`` refuses an entry that would reach ngspice as
+more (``_validate_measure_lines``): a line break in an expression, a
+carriage return anywhere, and a raw ``TRIG`` card with a following line that
+is not a ``+`` continuation. A command behind such a break ran unchecked
+after the declared analysis -- a second ``tran`` there replaced the one the
+record's transient settings describe. Entries a ``transitions`` or
+``crossings`` block expands to are held to the same rule.
+
 ## Per-rate transient windows (issue #405)
 
 A transient bench whose operating points need different ``.tran`` windows
@@ -193,6 +204,18 @@ def configured_limits(spec: dict, kinds: Iterable[str]) -> dict[str, object]:
 #: instead name the method in its manifest ``options`` -- the flag is for
 #: one that does not (``validate_solver_method``).
 SOLVER_METHODS = ("trap", "gear")
+
+
+def is_raw_measure(expr: str) -> bool:
+    """Is this ``measure`` entry a raw ``meas`` card (starts with ``TRIG``,
+    case-insensitive) rather than a ``let`` vector expression?
+
+    The one classification of a ``measure`` value: the loader's line rule
+    (``_validate_measure_lines``), the deck (``runner._is_raw_meas_expr``)
+    and the ``klt sim`` translation all read it, so an entry is judged as
+    the form it is emitted in.
+    """
+    return expr.strip().upper().startswith("TRIG ")
 
 
 def _file_sha256(path: Path) -> str:
@@ -640,8 +663,11 @@ def load(
     # (harness/transitions.py). They come first: the control block evaluates
     # 'measure' in order, and the manifest's own entries may read them.
     measure: dict[str, str] = {}
+    # The block each generated entry comes from, for a refusal that names it.
+    expanded_by: dict[str, str] = {}
     if "transitions" in manifest:
         measure = expand_transitions(manifest["transitions"], str(manifest_path))
+        expanded_by.update(dict.fromkeys(measure, "transitions"))
         clash = sorted(measure.keys() & declared.keys())
         if clash:
             raise ValueError(
@@ -660,12 +686,14 @@ def load(
                 "the 'crossings' block"
             )
         measure.update(crossings)
+        expanded_by.update(dict.fromkeys(crossings, "crossings"))
     for key in measure:
         if not key.replace("_", "").isalnum():
             raise ValueError(
                 f"{manifest_path}: measurement name {key!r} must be alphanumeric/underscore "
                 "(it becomes an ngspice vector name)"
             )
+    _validate_measure_lines(manifest_path, measure, expanded_by)
 
     dut_value = dut if dut is not None else manifest.get("dut")
     dut_path = resolve_dut(dut_value, directory) if dut_value else None
@@ -739,6 +767,89 @@ def load_for_command(
         raise ManifestRefused(str(exc)) from exc
 
 
+#: How a ``measure`` entry may be written, as every refusal of
+#: ``_validate_measure_lines`` ends.
+_MEASURE_LINE_RULE = (
+    "A measurement is one command: write an expression on one line, and continue "
+    "a raw 'TRIG' card only with a line feed followed by '+'"
+)
+
+
+def _measure_line_problem(expr: str) -> str | None:
+    """Why ``expr`` would not reach ngspice as one command, or ``None`` when
+    it would. The text completes "<entry> ..." and is itself one line.
+
+    What ngspice-47 does with each refused form was measured on issue #2111:
+    it ends a command at a line feed, joins a following line that starts
+    with ``+`` (dropping the ``+``) and drops a carriage return wherever it
+    stands. A command of its own is reported ahead of a carriage return.
+    """
+    if not has_line_break(expr):
+        return None
+    if not is_raw_measure(expr):
+        if "\n" in expr:
+            return (
+                "is an expression holding a line break, and ngspice would read the "
+                "text after it as a separate command or, behind a '+', as a "
+                "continuation that drops the '+'"
+            )
+    else:
+        for number, line in enumerate(expr.split("\n")[1:], start=2):
+            if not line.lstrip(" \t").startswith("+"):
+                return (
+                    f"is a raw 'TRIG' card whose line {number} {line!r} does not "
+                    "start with '+' and so is not part of the card: ngspice would "
+                    "run a command there separately"
+                )
+    if "\r" in expr:
+        return (
+            "holds a carriage return, which ngspice drops, joining the text on "
+            "either side of it"
+        )
+    return None
+
+
+def _validate_measure_lines(
+    manifest_path: Path, measure: dict[str, str], expanded_by: dict[str, str]
+) -> None:
+    """Refuse a ``measure`` entry that would reach the deck as more than the
+    one command it is emitted as (issue #2111).
+
+    ``runner._control_commands`` puts each value verbatim behind ``let
+    m_<name> =`` or ``meas tran m_<name>``, after the analysis. A line break
+    inside one therefore started a command of its own there: a second
+    ``tran`` with a finer maximum step than ``transient`` declares ran
+    unchecked by ``validate_transient``, every later measurement read it,
+    and a check the declared run failed was graded as passed against a
+    record showing the declared settings.
+
+    One form of line break is one command and stays: a raw ``TRIG`` card
+    continued by a line feed and a ``+`` (spaces or tabs may precede the
+    ``+``), which ngspice joins into the card. Every line after the first
+    must be such a continuation -- a command behind a valid one is refused
+    too -- and an expression takes none, because ngspice drops the ``+``
+    and evaluates something other than the sum the entry reads as.
+
+    ``measure`` is the merged map, so an entry a ``transitions`` or
+    ``crossings`` block expands to (``expanded_by`` maps it to that block)
+    is held to the rule as well: a signal name can carry a line break into
+    one. Only a string can carry one into the deck, so no other value is
+    judged here. The refusal is one line -- it is a ``--list`` row -- and
+    names the manifest, ``measure`` and the entry.
+    """
+    for key, expr in measure.items():
+        problem = _measure_line_problem(expr) if isinstance(expr, str) else None
+        if problem is None:
+            continue
+        origin = (
+            f" (expanded from the {expanded_by[key]!r} block)" if key in expanded_by else ""
+        )
+        raise ValueError(
+            f"{manifest_path}: 'measure' entry {key!r}{origin} {problem}. "
+            f"{_MEASURE_LINE_RULE}"
+        )
+
+
 def validate_checks(tb: Testbench) -> None:
     """Refuse a ``checks`` entry holding a key nothing grades, or a limit
     that is not a number.
@@ -807,7 +918,9 @@ def has_line_break(text: str) -> bool:
     command: ngspice ends a command at a line feed and drops a carriage
     return, so either one changes what runs. A manifest's analysis entries
     (``validate_transient``) and the ``klt sim`` expression measurements
-    (``request_inputs``) are both held to it.
+    (``request_inputs``) are both held to it, and so is a manifest's
+    ``measure`` map but for a raw card's ``+`` continuation
+    (``_validate_measure_lines``).
     """
     return "\n" in text or "\r" in text
 

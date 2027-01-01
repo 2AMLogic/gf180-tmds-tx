@@ -547,6 +547,31 @@ eye-opening measurement needs and a `let` vector expression cannot express:
 }
 ```
 
+Each `measure` entry is one command. The deck carries the value verbatim
+after the analysis, so a line break inside it would start a command of its
+own there, and a second `tran` would replace the run that the record's
+transient settings describe (issue #2111). The loader accepts one form of
+line break, the continuation of a raw `TRIG` card: a line feed followed by
+`+`, which ngspice joins into the card. Spaces or tabs may precede the `+`.
+
+```json
+"measure": {
+  "tpulse": "TRIG v(out) VAL=0.5 RISE=1\n+ TARG v(out) VAL=0.5 FALL=1"
+}
+```
+
+Every line after the first must start with `+`: a command on any later line
+is refused, including one behind a valid continuation. An expression takes
+no line break at all, because ngspice joins `"vecmax(v(x))\n+1"` as a
+continuation and drops the `+`, so the sum is never taken. A carriage return
+is refused anywhere, alone or in a CRLF pair: ngspice drops it and joins the
+text on either side. The entries a `transitions` or `crossings` block
+expands to are held to the same rule. A refused entry is a load error on one
+line naming the manifest, `measure` and the entry: `--list` marks the bench
+`!!` and a run or a `--dry-run` preview exits 3 before any point runs.
+`--backend batch` stays stricter and takes no line break in any entry, a
+continued card included (`request_inputs.request_measurements`).
+
 ngspice's `v(a,b)` two-terminal differential-probe syntax parses inside
 `print`/`let` but was found **not** to parse inside a `meas` `TRIG`/`TARG`
 expression (confirmed against the installed ngspice-46 while developing

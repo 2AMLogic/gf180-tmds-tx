@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,6 +29,7 @@ from _harness_fixtures import (  # noqa: E402
     load_testbench,
     make_point,
     make_temp_dir,
+    metadata_pdk,
     per_rate_testbench,
 )
 from harness import report as report_mod  # noqa: E402
@@ -245,6 +248,258 @@ class TestbenchTransientValidationTests(unittest.TestCase):
         )
         self.assertEqual(tb.rates_mbps, ())
         self.assertEqual(tb.transient, {})
+
+
+class MeasureLineBreakTests(unittest.TestCase):
+    """Issue #2111: a ``measure`` entry is one deck command.
+
+    The deck carries each value verbatim after the analysis, so a line
+    break inside one started a command of its own: a second ``tran`` with a
+    finer maximum step than ``transient`` declares ran unchecked, the later
+    measurements read it, and a check the declared run failed was graded as
+    passed. The loader refuses every line break but a raw ``TRIG`` card's
+    ``+`` continuation, and a carriage return anywhere.
+    """
+
+    TRIG = "TRIG v(out) VAL=0.5 RISE=1"
+    TARG = "TARG v(out) VAL=0.5 FALL=1"
+    CONTINUED = f"{TRIG}\n+ {TARG}"
+    DECLARED = "tran 10e-12 20e-9 0 40e-12"
+    FINER = "tran 10e-12 20e-9 0 20e-12"
+    BREAKS = {"LF": "\n", "CR": "\r", "CRLF": "\r\n"}
+    #: A command that re-runs the analysis, and three that do not.
+    COMMANDS = (FINER, "reset", "alter c1 = 1p", "let m_first = 0")
+    RULE = (
+        "A measurement is one command: write an expression on one line, and "
+        "continue a raw 'TRIG' card only with a line feed followed by '+'"
+    )
+    EXPRESSION = (
+        "is an expression holding a line break, and ngspice would read the text "
+        "after it as a separate command or, behind a '+', as a continuation that "
+        "drops the '+'"
+    )
+    CARRIAGE_RETURN = (
+        "holds a carriage return, which ngspice drops, joining the text on either "
+        "side of it"
+    )
+    #: The issue's bench: a 40 ps maximum step is declared and recorded.
+    TRANSIENT = {
+        "rates_mbps": [742.5],
+        "transient": {"tstep_s": 10e-12, "tstop_s": 20e-9, "tmax_s": 40e-12},
+        "analyses": [DECLARED],
+    }
+
+    @staticmethod
+    def _card_line(number: int, line: str) -> str:
+        return (
+            f"is a raw 'TRIG' card whose line {number} {line!r} does not start with "
+            "'+' and so is not part of the card: ngspice would run a command there "
+            "separately"
+        )
+
+    def _load(self, measure: dict[str, str], **fields: object) -> tb_mod.Testbench:
+        return load_testbench(self, {"netlist": "frag.spice", "measure": measure, **fields})
+
+    def _refused(self, measure: dict[str, str], entry: str, problem: str, **fields: object):
+        """``measure`` is refused on ``entry`` -- its quoted name, with the
+        block it was expanded from when there is one -- for ``problem``, in
+        one line naming the manifest, ``measure`` and the entry."""
+        with self.assertRaises(ValueError) as caught:
+            self._load(measure, **fields)
+        message = str(caught.exception)
+        self.assertRegex(message, r"^/.*/exp/testbench/tb\.json: ")
+        self.assertEqual(
+            message.split("tb.json: ", 1)[1], f"'measure' entry {entry} {problem}. {self.RULE}"
+        )
+        # The refusal is a ``--list`` row and a one-line CLI error.
+        self.assertEqual(message.splitlines(), [message])
+
+    def test_an_expression_takes_no_line_break_on_any_bench(self):
+        """With or without a rate axis and a ``transient`` block: a hidden
+        ``tran`` (the issue's false pass), a break before ``+1``, and a
+        break at either end."""
+        for bench, fields in (("rateless", {}), ("transient", self.TRANSIENT)):
+            for label, brk in self.BREAKS.items():
+                problem = self.CARRIAGE_RETURN if label == "CR" else self.EXPRESSION
+                for first in (
+                    f"0{brk}  {self.FINER}{brk}  let m_first = 0",
+                    f"vecmax(v(x)){brk}+1",
+                    f"v(x){brk}*2",
+                    f"{brk}v(x)",
+                    f"v(x){brk}",
+                ):
+                    with self.subTest(bench=bench, line_break=label, first=first):
+                        self._refused(
+                            {"first": first, "npts": "length(time)"}, "'first'", problem, **fields
+                        )
+
+    def test_the_entry_named_is_the_one_holding_the_break(self):
+        self._refused(
+            {"a": "v(x)", "card": self.CONTINUED, "late": "m_a\n*2", "z": "v(z)"},
+            "'late'",
+            self.EXPRESSION,
+        )
+
+    def test_a_raw_card_continued_with_a_plus_loads_and_reaches_the_deck_whole(self):
+        """The continued card stays one ``meas`` command, in manifest order,
+        ahead of the next entry's own command."""
+        for label, card in (
+            ("the issue's card", self.CONTINUED),
+            ("lower case", "trig v(out) val=0.5 rise=1\n+ targ v(out) val=0.5 fall=1"),
+            ("indented", f"{self.TRIG}\n  + {self.TARG}"),
+            ("tab", f"{self.TRIG}\n\t+ {self.TARG}"),
+            ("three lines", f"{self.TRIG}\n+ TARG v(out)\n+ VAL=0.5 FALL=1"),
+            ("nothing behind the plus", f"{self.TRIG} {self.TARG}\n+"),
+        ):
+            with self.subTest(card=label):
+                measure = {"before": "v(x)", "first": card, "npts": "length(time)"}
+                tb = self._load(measure, **self.TRANSIENT)
+                self.assertEqual(list(tb.measure.items()), list(measure.items()))
+                deck = runner_mod.compose_deck(tb, fake_pdk(), make_point(rate_mbps=742.5))
+                control = deck[deck.index(".control\n") : deck.index(".endc\n")]
+                self.assertEqual(
+                    control.split(f"  {self.DECLARED}\n", 1)[1],
+                    "  let m_before = v(x)\n"
+                    f"  meas tran m_first {card}\n"
+                    "  let m_npts = length(time)\n"
+                    "  print m_before\n"
+                    "  print m_npts\n",
+                )
+
+    def test_single_line_entries_load_as_written(self):
+        measure = {
+            "npts": "length(time)",
+            "upper": f"{self.TRIG} {self.TARG}",
+            "lower": "trig v(out) val=0.5 rise=1 targ v(out) val=0.5 fall=1",
+            "padded": "  TrIg v(out) VAL=0.5 RISE=1 TARG v(out) VAL=0.5 FALL=1  ",
+            "ratio": "m_npts/2 + 1",
+        }
+        tb = self._load(measure, **self.TRANSIENT)
+        self.assertEqual(list(tb.measure.items()), list(measure.items()))
+        self.assertEqual(
+            [name for name, expr in tb.measure.items() if tb_mod.is_raw_measure(expr)],
+            ["upper", "lower", "padded"],
+        )
+
+    def test_a_command_on_any_line_after_a_raw_card_is_rejected(self):
+        """Directly behind the card's first line, behind a valid
+        continuation, and between two continuation lines -- whatever the
+        command and whichever line ending carries it."""
+        for command in self.COMMANDS:
+            for label, brk in self.BREAKS.items():
+                for where, card, line in (
+                    ("behind the first line", f"{self.TRIG} {self.TARG}{brk}  {command}", 2),
+                    ("behind a continuation", f"{self.CONTINUED}{brk}  {command}", 3),
+                    (
+                        "between continuations",
+                        f"{self.TRIG}{brk}  {command}\n+ {self.TARG}",
+                        2,
+                    ),
+                ):
+                    # A bare carriage return ends no line: ngspice joins the
+                    # command into the card, and the entry is refused for it.
+                    problem = (
+                        self.CARRIAGE_RETURN
+                        if label == "CR"
+                        else self._card_line(line, f"  {command}")
+                    )
+                    with self.subTest(command=command, line_break=label, where=where):
+                        self._refused(
+                            {"first": card, "npts": "length(time)"},
+                            "'first'",
+                            problem,
+                            **self.TRANSIENT,
+                        )
+
+    def test_a_raw_card_line_that_is_no_continuation_is_rejected(self):
+        for label, card, problem in (
+            ("a blank line", f"{self.TRIG}\n\n+ {self.TARG}", self._card_line(2, "")),
+            ("a comment", f"{self.TRIG}\n* note\n+ {self.TARG}", self._card_line(2, "* note")),
+            ("a trailing break", f"{self.CONTINUED}\n", self._card_line(3, "")),
+            (
+                "a leading break",
+                f"\n{self.TRIG} {self.TARG}",
+                self._card_line(2, f"{self.TRIG} {self.TARG}"),
+            ),
+            ("no plus", f"{self.TRIG}\n{self.TARG}", self._card_line(2, self.TARG)),
+            # A carriage return is no part of a continuation, alone or paired.
+            ("a CRLF continuation", f"{self.TRIG}\r\n+ {self.TARG}", self.CARRIAGE_RETURN),
+            ("a CR continuation", f"{self.TRIG}\r+ {self.TARG}", self.CARRIAGE_RETURN),
+            ("a CR inside a line", f"{self.TRIG} TARG v(o\rut) VAL=0.5 FALL=1", self.CARRIAGE_RETURN),
+        ):
+            with self.subTest(card=label):
+                self._refused({"first": card}, "'first'", problem)
+
+    def test_an_entry_a_block_expands_to_is_held_to_the_rule(self):
+        """A block's signal is spliced into the entries it expands to, so a
+        line break in one reaches the deck the same way. The refusal names
+        the expanded entry and the block it came from."""
+        hidden = f"v(vd)\n  {self.FINER}\n  let m_q = v(vd)"
+        self._refused(
+            {"x": "v(x)"},
+            "'xthr_a' (expanded from the 'crossings' block)",
+            self.EXPRESSION,
+            crossings={"gate": "v(g)", "ui": "v(tui)", "slots": 2, "signals": {"a": hidden}},
+        )
+        self._refused(
+            {"x": "v(x)"},
+            "'lv_b10_y' (expanded from the 'transitions' block)",
+            self.CARRIAGE_RETURN,
+            transitions={
+                "levels": {"b10": "v(glv10)", "b11": "v(glv11)"},
+                "edges": {"fall": {"window": "v(gfall)", "from": "b10", "to": "b11"}},
+                "signals": {"y": "v(y\r)"},
+            },
+        )
+
+    def test_every_shipped_bench_loads_with_one_line_measurements(self):
+        benches = [tb_mod.load(directory) for directory in tb_mod.discover(SIM_DIR)]
+        self.assertGreaterEqual(len(benches), 2, "expected several shipped benches")
+        for tb in benches:
+            for name, expr in tb.measure.items():
+                self.assertFalse(tb_mod.has_line_break(expr), f"{tb.name}: {name}")
+
+    @unittest.skipUnless(shutil.which("ngspice"), "ngspice is needed to run the decks")
+    def test_ngspice_runs_an_accepted_card_as_one_command(self):
+        """Every continuation the loader accepts is one ``meas`` to ngspice:
+        the declared transient runs once and the measurements are its own."""
+        point = make_point(rate_mbps=742.5)
+        pdk = metadata_pdk(self)
+        pdk.design_include.parent.mkdir(parents=True)
+        pdk.design_include.write_text("* empty design include\n")
+        pdk.model_lib.write_text(
+            "".join(f".lib {section}\n.endl {section}\n" for section in point.corner.sections)
+        )
+        fragment = "V1 in 0 PULSE(0 1 1n 100p 100p 5n 10n)\nR1 in out 1k\nC1 out 0 100f\n"
+        readings = []
+        for card in (
+            f"{self.TRIG} {self.TARG}",
+            self.CONTINUED,
+            f"{self.TRIG}\n  + {self.TARG}",
+            f"{self.TRIG}\n\t+ TARG v(out)\n+ VAL=0.5 FALL=1",
+        ):
+            with self.subTest(card=card):
+                tb = load_testbench(
+                    self,
+                    {
+                        "netlist": "frag.spice",
+                        "measure": {"first": card, "npts": "length(time)"},
+                        **self.TRANSIENT,
+                    },
+                    fragment,
+                )
+                run = subprocess.run(
+                    ["ngspice", "-n", "-b"],
+                    input=runner_mod.compose_deck(tb, pdk, point),
+                    text=True, capture_output=True, cwd=tb.directory, timeout=60,
+                )
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(run.stdout.count("No. of Data Rows"), 1, run.stdout)
+                measured = runner_mod.parse_measurements(run.stdout)
+                self.assertEqual(sorted(measured), ["first", "npts"], run.stdout)
+                readings.append((measured["first"], measured["npts"]))
+        # One run, so every spelling of the card reads the same waveform.
+        self.assertEqual(len(set(readings)), 1, readings)
 
 
 class FiniteNumberTests(unittest.TestCase):

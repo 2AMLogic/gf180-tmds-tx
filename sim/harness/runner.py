@@ -116,7 +116,7 @@ from typing import NamedTuple
 
 from .corners import Corner, PvtPoint
 from .pdk import Pdk, write_local_ngspice_init
-from .testbench import Testbench, validate_solver_method
+from .testbench import Testbench, is_raw_measure, validate_solver_method
 
 NGSPICE = "ngspice"
 DEFAULT_TIMEOUT_S = 300
@@ -709,9 +709,11 @@ def _is_raw_meas_expr(expr: str) -> bool:
     with ``TRIG``, case-insensitive) rather than a ``let`` vector expression?
 
     See ``sim/harness/testbench.py``'s module docstring and
-    ``sim/README.md``'s measurement-convention section.
+    ``sim/README.md``'s measurement-convention section. The rule is
+    ``testbench.is_raw_measure``, which the loader's line-break check reads
+    too (issue #2111): an entry is judged as the form it is emitted in here.
     """
-    return expr.strip().upper().startswith("TRIG ")
+    return is_raw_measure(expr)
 
 
 @dataclass
