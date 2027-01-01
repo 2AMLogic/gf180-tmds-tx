@@ -863,12 +863,12 @@ def _resumable(report: dict) -> bool:
     return _remote_receipt(report).get("resumable") is True
 
 
-def _diagnostic_corner_id(entry: object) -> str | None:
-    """Use a point name for diagnostics only when the echo identifies one."""
+def _diagnostic_point(entry: object) -> PvtPoint | None:
+    """The point a report corner names, or None when its echo identifies none."""
     if not isinstance(entry, dict):
         return None
     try:
-        return swept_point(entry).corner_id
+        return swept_point(entry)
     except BatchError:
         return None
 
@@ -880,7 +880,8 @@ def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
     per code."""
     by_code: dict[str, list[str]] = {}
     for corner, codes in unrun:
-        name = _diagnostic_corner_id(corner) or str(corner.get("corner_id"))
+        point = _diagnostic_point(corner)
+        name = point.corner_id if point else str(corner.get("corner_id"))
         for code in sorted(codes):
             by_code.setdefault(code, []).append(name)
     parts = []
@@ -1073,7 +1074,7 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
                 measurements=values,
                 missing=missing,
                 seconds=float(entry.get("runtime_s") or 0.0),
-                log=f"{point.corner_id}.log",
+                log=point.log_name,
                 message=message,
                 backend="batch",
                 job_id=own or all_jobs,
@@ -1113,8 +1114,8 @@ def _incomplete_log_names(report: dict, stem: str) -> Iterator[str]:
     """Keep unmappable entries under the request stem and their report
     position. A raw klt corner id can contain path separators."""
     for index, entry in enumerate(report["corners"], 1):
-        name = _diagnostic_corner_id(entry)
-        yield f"{name}.log" if name else f"{stem}.unmapped-{index}.log"
+        point = _diagnostic_point(entry)
+        yield point.log_name if point else f"{stem}.unmapped-{index}.log"
 
 
 def _write_swept_logs(

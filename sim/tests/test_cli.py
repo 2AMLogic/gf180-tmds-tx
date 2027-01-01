@@ -291,6 +291,79 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertIsNone(run["record"])
 
 
+class CliLogCollisionTests(unittest.TestCase):
+    """Issue #1959: every point writes ``<corner-id>.log``, and the id prints
+    each axis at a fixed precision. A grid whose points spell one log name
+    twice would have the later point's log overwrite the earlier one's, so
+    the CLI refuses it before a preview, a launch, a deck or a record -- on
+    both backends, and for a ``--no-write`` debug run too, whose scratch
+    decks collide the same way."""
+
+    LOG = "tt_27c_3.30v_270mbps.log"
+
+    #: ``--corners tt`` on one supply rail, so each axis collides on its own.
+    COLLISIONS = (
+        ("supply", ("--temps", "27", "--rates", "270", "--supply-tol", ".001")),
+        ("temperature", ("--supply-tol", "0", "--rates", "270", "--temps", "27", "27.00001")),
+        ("bit rate", ("--supply-tol", "0", "--temps", "27", "--rates", "270", "270.00001")),
+        ("exact repeat", ("--supply-tol", "0", "--temps", "27", "27", "--rates", "270")),
+    )
+
+    def _cli(self, tb: tb_mod.Testbench, *extra: str) -> dict:
+        """``run_stubbed_cli`` with the grid and the batch preview both
+        armed to fail if reached; reports whether either was."""
+        grid = mock.Mock(side_effect=AssertionError("the grid must not run"))
+        with mock.patch.object(
+            batch_mod, "dry_run_swept_text", side_effect=AssertionError("no preview")
+        ) as preview:
+            run = run_stubbed_cli([str(tb.directory), *extra], grid)
+        return {**run, "dispatched": grid.called, "previewed": preview.called}
+
+    def assert_refused_before_anything_ran(self, run: dict, log: str = LOG):
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+        self.assertIn(f"would write one log, {log}", run["err"])
+        self.assertFalse(run["dispatched"])
+        self.assertFalse(run["previewed"])
+        self.assertFalse(run["preflighted"])
+        self.assertFalse(run["stored"])
+        self.assertFalse(run["snapshotted"])
+        self.assertFalse(run["written"])
+        self.assertIsNone(run["record"])
+
+    def test_every_axis_collision_is_refused_before_the_grid_runs(self):
+        tb = transient_testbench(self)
+        for axis, args in self.COLLISIONS:
+            for backend, mode in (
+                ("local", ("--no-write",)),
+                ("batch", ("--no-write",)),
+                ("batch", ("--dry-run",)),
+            ):
+                with self.subTest(axis=axis, backend=backend, mode=mode):
+                    run = self._cli(tb, "--backend", backend, "--corners", "tt", *args, *mode)
+                    self.assert_refused_before_anything_ran(run)
+
+    def test_the_refusal_names_the_points_that_share_the_log(self):
+        """The values are shown as asked, so the user sees where they differ."""
+        tb = transient_testbench(self)
+        run = self._cli(
+            tb, "--corners", "tt", "--temps", "27", "--rates", "270", "--supply-tol", ".001", "--no-write"
+        )
+        self.assertIn(
+            "3 grid points would write one log, tt_27c_3.30v_270mbps.log: "
+            "tt 27.0c 3.2967v 270.0mbps, tt 27.0c 3.3v 270.0mbps, tt 27.0c 3.3033v 270.0mbps",
+            run["err"],
+        )
+
+    def test_a_full_matrix_with_a_near_duplicate_value_is_refused_before_it_runs(self):
+        """The mandated matrix plus 27.00001 C is still a full matrix, so
+        nothing else stops a recording run of it: 120 points would write 90
+        logs and the record would pass on them."""
+        tb = transient_testbench(self)
+        run = self._cli(tb, "--temps", "-40", "27", "27.00001", "125")
+        self.assert_refused_before_anything_ran(run, "tt_27c_2.97v_742p5mbps.log")
+        self.assertNotIn("subset of the PVT matrix", run["err"])
+
+
 class CliInputDriftTests(unittest.TestCase):
     """Issues #710 and #1940: a recording run refuses to publish when a SPICE
     input is no longer the one its grid ran.

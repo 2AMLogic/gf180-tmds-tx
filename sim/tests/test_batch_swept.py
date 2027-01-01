@@ -1011,6 +1011,26 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         self.assertEqual(run["out"], batch_mod.dry_run_swept_text(tb, fake_pdk(), points, max_concurrent_jobs=4)[0])
 
+    def test_a_grid_that_spells_one_log_twice_is_refused_before_any_submit(self):
+        """Issue #1959: the swept leg's results name ``<corner-id>.log`` per
+        point, so a grid holding one name twice would file two readings under
+        one log. Each axis collides on its own here; before the check the
+        stub took one submission per collision and the leg exited 2 after
+        it."""
+        for axis, extra, log in (
+            ("supply", ("--supply-tol", ".001"), "tt_27c_3.30v_742p5mbps.log"),
+            ("temperature", ("--supply-tol", "0", "--temps", "27", "27.00001"), "tt_27c_3.30v_742p5mbps.log"),
+            ("bit rate", ("--supply-tol", "0", "--rates", "270", "270.00001"), "tt_27c_3.30v_270mbps.log"),
+        ):
+            with self.subTest(axis=axis):
+                run = self.cli(*extra, "--no-write")
+                self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+                self.assertIn(f"would write one log, {log}", run["err"])
+                self.assertEqual(self.submits(), 0)
+                self.assertIsNone(run["record"])
+                self.assertFalse(run["stored"])
+                self.assertFalse(run["preflighted"])
+
     def test_startup_bodies_and_record_cite_one_pdk_sample(self):
         """Issue #1129: the install changes between two submissions of a leg."""
         pdk = metadata_pdk(self, NAMED_SOURCES)

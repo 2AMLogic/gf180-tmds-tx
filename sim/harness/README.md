@@ -126,6 +126,21 @@ the naming `sim/README.md` ratifies — and one raw `<corner-id>.log`, stored
 via the artifact broker for manifest-forward runs (see "Stored evidence"
 below) or committed under `corners/<record-id>/` for legacy records.
 
+**One log per point, checked before anything runs.** The corner id prints
+each axis at a fixed precision — `3.30v` for 3.2967, 3.3 and 3.3033 V alike,
+`27c` for 27.00001 °C — so a grid can hold two points that spell one
+`<corner-id>.log`: a tight `--supply-tol`, axis values that differ only past
+those digits, or an exact repeat. The later point's log would overwrite the
+earlier one's, and a record would pass on the one transcript left behind.
+Every grid runner (the local and batch CLI, `--dry-run` and `--no-write`
+included, and a Spot campaign's run and record) refuses such a grid before
+previewing, submitting, writing a deck or recording, naming the first
+repeated log and the points that share it:
+
+```
+error: 3 grid points would write one log, tt_27c_3.30v_270mbps.log: tt 27.0c 3.2967v 270.0mbps, tt 27.0c 3.3v 270.0mbps, tt 27.0c 3.3033v 270.0mbps. A corner id prints each axis at a fixed precision, so give these points values that spell distinct corner ids.
+```
+
 Override any axis from the command line:
 
 ```bash
