@@ -442,6 +442,27 @@ class LogNameTests(unittest.TestCase):
         )
         self.assertNotIn("tt_27c", message)
 
+    def test_interleaved_repeats_report_the_log_that_repeats_first(self):
+        """27, 125, 125, 27, 125: 27 C appears first but 125 C repeats first,
+        and the 125 C point after the 27 C repeat is still listed."""
+        tb = transient_testbench(self)
+        grid = corners_mod.resolve_grid(
+            tb,
+            corners=["tt"],
+            temperatures_c=[27.0, 125.0, 125.00001, 27.00001, 125.00002],
+            supply_tolerance=0.0,
+            rates_mbps=[270.0],
+        )
+        with self.assertRaises(corners_mod.LogNameCollision) as refused:
+            grid.points_with_distinct_logs()
+        message = str(refused.exception)
+        self.assertIn(
+            "3 grid points would write one log, tt_125c_3.30v_270mbps.log: "
+            "tt 125.0c 3.3v 270.0mbps, tt 125.00001c 3.3v 270.0mbps, tt 125.00002c 3.3v 270.0mbps",
+            message,
+        )
+        self.assertNotIn("tt_27c", message)
+
     def test_the_resolver_keeps_every_point_for_the_generators_that_write_no_logs(self):
         """The envelope and PEX generators resolve a grid and count its points;
         the refusal belongs to the conversion, not to ``resolve_grid``."""

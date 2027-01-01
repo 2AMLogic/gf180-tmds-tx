@@ -224,11 +224,12 @@ class PvtPoint:
         """``<corner-id>.log``: the one name of this point's raw log.
 
         Every writer of a point's log name calls this -- the local runner's
-        log path, the batch backend's result and the Spot campaign's
-        inventory -- so none can spell it differently from the others. The
-        name carries the corner id's precision, not the point's: two points
-        whose axes differ only where the id rounds (3.2967 V and 3.3 V both
-        print ``3.30v``) share a name, which is what
+        log path, the batch backend's results and transcripts, and the
+        evidence store's log inventory (which a Spot campaign shares) -- so
+        none can spell it differently from the others. The name carries the
+        corner id's precision, not the point's: two points whose axes differ
+        only where the id rounds (3.2967 V and 3.3 V both print ``3.30v``)
+        share a name, which is what
         :meth:`ResolvedGrid.points_with_distinct_logs` refuses.
         """
         return f"{self.corner_id}.log"
@@ -326,23 +327,27 @@ class ResolvedGrid:
         makes that reachable by a tight ``--supply-tol`` (3.2967, 3.3 and
         3.3033 V are all ``3.30v``) or by axis values that differ only past
         the id's digits; an exact repeat of an axis value does it too. Such
-        a grid is refused here, naming the first repeated log name and the
-        points that share it, before any point is simulated, previewed or
-        recorded -- a ``--no-write`` debug run's scratch decks collide the
-        same way. The resolver itself stays permissive: the envelope and PEX
-        generators resolve a grid and never write its logs.
+        a grid is refused here, naming the first log name to repeat in grid
+        order and every point that shares it, before any point is simulated,
+        previewed or recorded -- a ``--no-write`` debug run's scratch decks
+        collide the same way. The resolver itself stays permissive: the
+        envelope and PEX generators resolve a grid and never write its logs.
         """
         by_name: dict[str, list[PvtPoint]] = {}
+        repeated: str | None = None
         for point in self.points:
-            by_name.setdefault(point.log_name, []).append(point)
-        for name, sharing in by_name.items():
-            if len(sharing) > 1:
-                raise LogNameCollision(
-                    f"{len(sharing)} grid points would write one log, {name}: "
-                    + ", ".join(_describe_point(point) for point in sharing)
-                    + ". A corner id prints each axis at a fixed precision, so"
-                    " give these points values that spell distinct corner ids."
-                )
+            sharing = by_name.setdefault(point.log_name, [])
+            sharing.append(point)
+            if repeated is None and len(sharing) > 1:
+                repeated = point.log_name
+        if repeated is not None:
+            sharing = by_name[repeated]
+            raise LogNameCollision(
+                f"{len(sharing)} grid points would write one log, {repeated}: "
+                + ", ".join(_describe_point(point) for point in sharing)
+                + ". A corner id prints each axis at a fixed precision, so"
+                " give these points values that spell distinct corner ids."
+            )
         return list(self.points)
 
 

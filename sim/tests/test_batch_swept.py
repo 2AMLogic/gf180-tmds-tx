@@ -41,13 +41,17 @@ from _harness_fixtures import (  # noqa: E402
     NAMED_SOURCES,
     counted_byte_reads,
     counted_sources_reads,
+    dc_testbench,
     dut_testbench,
     fake_pdk,
+    frozen_clock,
     grid_of,
+    install_fake_klt,
     make_point,
     make_temp_dir,
     metadata_pdk,
     per_rate_testbench,
+    run_cli,
     transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
@@ -1065,6 +1069,57 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertEqual(run["out"].count("ok   "), 6)
         request = json.loads(next(self.tmp.glob("**/swept-1.request.json")).read_text())
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
+
+    def test_retry_rejects_leftover_logs_before_upload(self):
+        """A failed leg leaves no Markdown to reserve its record ID (#1982)."""
+        install_fake_klt(self, self.tmp / "bin")
+        for mode, leftover in (("drop", "ff_27c_3.30v.log"), ("jsonerr", "swept.no-report.log")):
+            tb = dc_testbench(self)
+            root = tb.experiment_dir.parent
+            args = [
+                str(tb.directory), "--backend", "batch", "--temps", "27",
+                "--supply-tol", "0", "--subset-reason", self.REASON, "--corners", "tt",
+            ]
+            err = io.StringIO()
+            with (
+                self.subTest(mode=mode),
+                frozen_clock(),
+                mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+                mock.patch.object(cli_mod, "REPO_ROOT", root),
+                mock.patch.object(cli_mod, "WORK_DIR", root / "work"),
+                mock.patch.object(batch_mod, "KLT", str(self.klt)),
+                mock.patch.object(evidence_store_mod, "STAGE_ROOT", root / "stage"),
+                mock.patch.object(evidence_store_mod, "preflight"),
+                mock.patch.object(evidence_store_mod, "subprocess", wraps=subprocess) as uploader,
+                contextlib.redirect_stderr(err),
+            ):
+                self.set_modes({"swept": mode})
+                code, _ = run_cli(cli_mod.main, [*args, "ff"])
+                self.assertEqual(code, cli_mod.EXIT_SIM_ERROR, err.getvalue())
+                [stale] = (root / "stage").rglob("*.log")
+                self.assertEqual(stale.name, leftover)
+                original = stale.read_bytes()
+
+                self.set_modes({})
+                code, out = run_cli(cli_mod.main, args)
+                self.assertIn("summary (1/1 points ok", out)
+                self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err.getvalue())
+                self.assertIn(str(stale.parent), err.getvalue())
+                uploader.run.assert_not_called()
+                self.assertEqual(stale.read_bytes(), original)
+                self.assertTrue((stale.parent / "tt_27c_3.30v.log").is_file())
+                self.assertFalse((root / "manifests").exists())
+                self.assertFalse((tb.experiment_dir / report_mod.SNAPSHOT_DIR).exists())
+                self.assertFalse((tb.experiment_dir / report_mod.RECORDS_DIR).exists())
+
+                # With the leftover set aside, the same point stores once.
+                stale.rename(root / leftover)
+                code, _ = run_cli(cli_mod.main, args)
+                self.assertEqual(code, cli_mod.EXIT_OK, err.getvalue())
+                uploader.run.assert_called_once()
+                [manifest] = (root / "manifests").rglob("*.manifest.json")
+                [entry] = json.loads(manifest.read_text())["entries"]
+                self.assertEqual(Path(entry["name"]).name, "tt_27c_3.30v.log")
 
     def test_an_incomplete_leg_exits_nonzero_and_writes_nothing(self):
         self._assert_incomplete_leg(("--subset-reason", self.REASON), "stage")

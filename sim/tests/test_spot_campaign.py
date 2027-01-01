@@ -148,7 +148,7 @@ class LogInventoryTests(unittest.TestCase):
         log = log_dir / f"{point.corner_id}.log"
         log.touch()
 
-        self.assertEqual(spot_campaign._log_inventory(log_dir, [point, point]), ([log], []))
+        self.assertEqual(evidence_store._log_inventory(log_dir, [point, point]), ([log], []))
 
 
 class CampaignCase(unittest.TestCase):

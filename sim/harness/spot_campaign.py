@@ -218,22 +218,6 @@ def _read_json(path: Path, what: str) -> dict:
     return doc
 
 
-def _log_inventory(
-    log_dir: Path, points: list[corners_mod.PvtPoint]
-) -> tuple[list[Path], list[str] | None]:
-    """Return sorted log paths and, on a mismatch, the missing names.
-
-    An exact match returns None for the missing names. Extra logs alone yield [].
-    """
-    logs = sorted(log_dir.glob("*.log"))
-    found = {log.name for log in logs}
-    expected = {point.log_name for point in points}
-    # Repeated corner IDs share a filename but still count as separate points.
-    if len(logs) == len(points) and found == expected:
-        return logs, None
-    return logs, sorted(expected - found)
-
-
 # ---- run: the job's entry point ---------------------------------------------
 
 
@@ -320,7 +304,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     except ValueError as exc:
         raise CampaignError(str(exc)) from exc
 
-    logs, missing = _log_inventory(log_dir, points)
+    logs, missing = evidence_store._log_inventory(log_dir, points)
     empty = [log.name for log in logs if log.stat().st_size == 0]
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -887,7 +871,9 @@ def _store_logs(
                 partial = staged.with_suffix(".partial")
                 partial.write_bytes(data)
                 partial.replace(staged)
-        return evidence_store.store_run(experiment, record_id, stage_dir, prepared)
+        return evidence_store.store_run(
+            experiment, record_id, stage_dir, prepared, points=[r.point for r in results]
+        )
 
 
 def _require_same_evidence(source: Path, destination: Path) -> None:
@@ -978,7 +964,7 @@ def record_on_worker(
     except ValueError as exc:
         raise CampaignError(f"results.json: started_utc: {exc}") from exc
 
-    logs, missing = _log_inventory(files / LOGS_DIRNAME, points)
+    logs, missing = evidence_store._log_inventory(files / LOGS_DIRNAME, points)
     if missing is not None:
         raise CampaignError(
             "the collected logs are not one per grid point under "

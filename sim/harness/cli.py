@@ -492,7 +492,7 @@ def run(args: argparse.Namespace) -> int:
     if not args.no_write:
         try:
             record["stored_evidence"] = evidence_store.store_run(
-                tb.experiment, record_id, log_dir, REPO_ROOT
+                tb.experiment, record_id, log_dir, REPO_ROOT, points=points
             )
         except evidence_store.EvidenceStoreError as exc:
             print(f"error: evidence not recorded: {exc}", file=sys.stderr)
