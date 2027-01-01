@@ -1354,6 +1354,16 @@ class SweptRequestTests(unittest.TestCase):
                 message = _assert_rejected_before_writing(self, tb, SystemExit)
                 self.assertIn("manifest 'params'", message)
 
+    def test_two_spellings_of_one_param_are_rejected_before_writing(self):
+        """Issue #1997: ngspice keeps the last assignment of a name, so a
+        second spelling set the body's value by its position in the manifest."""
+        for first, second in (("iload", "ILOAD"), (" ILOAD ", "iload")):
+            with self.subTest(keys=(first, second)):
+                tb = tb_mod.load(SIM_DIR / self.EYE)
+                tb.params.update({first: "10u", second: "20u"})
+                message = _assert_rejected_before_writing(self, tb, SystemExit)
+                self.assertIn(f"assigns 'iload' twice: {first!r} and {second!r}", message)
+
     def test_a_manifest_temperature_param_is_left_out_of_the_body(self):
         """Temperature is the request's axis, so a ``temp_c`` the manifest
         declares is omitted. A parameter with the same prefix still renders."""

@@ -462,6 +462,13 @@ leaving the corner label unchanged. The check ignores case and surrounding
 spaces or tabs, so `VDD_VAL` conflicts and `vdd_val_extra` is allowed. PEX
 takes temperature from the request and omits any `temp_c` entry from the body.
 
+The same comparison runs between entries. ngspice reads `cmetal_outp` and
+`CMETAL_OUTP` as one parameter and keeps the last assignment, so the order
+of two such keys in a manifest, including one written outside this repo,
+would decide the deck's value while the corner labels stayed the same. Keep
+one assignment per parameter under one spelling; the harness refuses a
+repeated name and reports both spellings.
+
 ### Measurements: `let` expressions and threshold-crossing (`TRIG`) measurements
 
 Each `measure` entry becomes, by default, `let m_<name> = <expr>` followed by

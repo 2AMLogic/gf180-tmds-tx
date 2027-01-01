@@ -589,6 +589,22 @@ class RunTests(CampaignCase):
         ngspice.assert_not_called()
         self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
 
+    def test_run_refuses_a_manifest_param_assigned_twice_without_a_receipt(self):
+        """Issue #1997: ngspice keeps the last assignment of a name, so a
+        second spelling set every deck's value by its position in ``params``."""
+        manifest = self.root / "sim" / EXPERIMENT / "testbench" / "tb.json"
+        manifest.write_text(json.dumps({**MANIFEST, "params": {"iload": "10u", " ILOAD ": "20u"}}))
+        simulated = CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+        with (
+            patch.object(runner, "run_grid", real_run_grid),
+            patch.object(runner.subprocess, "run", return_value=simulated) as ngspice,
+        ):
+            code, out = self.run_campaign(None, "-j", "1")
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("assigns 'iload' twice: 'iload' and ' ILOAD '", out)
+        ngspice.assert_not_called()
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
     def test_run_refuses_to_write_a_receipt_if_the_dut_changes(self):
         bench = self.root / "sim" / EXPERIMENT / "testbench"
         (bench / "tb.json").write_text(json.dumps({**MANIFEST, "dut": "dut.spice"}))
