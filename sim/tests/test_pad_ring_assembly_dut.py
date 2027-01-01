@@ -105,6 +105,79 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
         with self.assertRaises(gen.TranslationError):
             gen.translate(text, "synthetic", "0" * 64)
 
+    def _with_card(self, card: str) -> str:
+        """The committed extraction with `card` added as the cell's last card."""
+        ends = f".ENDS {gen.CORE_SUBCKT}"
+        text = EXTRACTED.read_text()
+        self.assertEqual(text.count(ends), 1)
+        return text.replace(ends, f"{card}\n{ends}")
+
+    def _assert_card_refused(self, card: str) -> None:
+        with self.subTest(card=card):
+            with self.assertRaises(gen.TranslationError) as caught:
+                gen.translate(self._with_card(card), "synthetic", "0" * 64)
+            # The refusal names the added card, so it is this card that was
+            # refused and not the insertion that broke the deck.
+            self.assertIn(repr(card), str(caught.exception))
+
+    def test_added_ideal_passive_and_global_cards_pass_through(self):
+        # The control for the refusal tests below: a card of a kind the
+        # extraction already carries, added the same way, is copied verbatim
+        # and changes nothing else.
+        source = EXTRACTED.read_text()
+        baseline = gen.translate(source, "synthetic", "0" * 64).splitlines()
+        for card in (
+            "R$900 OUTP VSS 12.5",
+            "C$900 OUTP VSS 3.30551e-16",
+            "Rextra_dctie vsubs 0 1e+12",
+            ".GLOBAL vsubs",
+        ):
+            with self.subTest(card=card):
+                out = gen.translate(self._with_card(card), "synthetic", "0" * 64)
+                self.assertEqual(
+                    out.splitlines(), baseline[:-1] + [card, baseline[-1]]
+                )
+
+    def test_unrecognised_device_card_is_an_error(self):
+        # Issue #2026: each of these was copied into the DUT unchanged. The
+        # first names a real PDK subcircuit (`.subckt pnp_10p00x10p00 c b e`).
+        for card in (
+            "X$900 OUTP VSS VDD pnp_10p00x10p00",
+            "M$900 OUTP INP VDD VDD pfet L=0.28U W=2U",
+            "Q$900 VSS VDD OUTP VSS pnp AE=100P",
+        ):
+            self._assert_card_refused(card)
+
+    def test_bare_deck_class_card_is_an_error(self):
+        # The klt extraction-deck class labels `nfet` and `diode`: on a
+        # deck-only MOS card (the form layout/gds/cml_driver_core.spice
+        # carries), and as the model or value of an X, D, R or C card.
+        for card in (
+            "M$900 TAIL IBIAS VSS vsubs nfet L=0.5U W=2U",
+            "X$900 TAIL IBIAS VSS vsubs nfet L=0.5U W=2U",
+            "D$900 VSS OUTP diode A=2P P=6U",
+            "R$900 OUTP VSS nfet",
+            "C$900 OUTP VSS diode",
+        ):
+            self._assert_card_refused(card)
+
+    def test_passive_card_naming_a_model_is_an_error(self):
+        # Only an ideal R/C passes through: two nets and one numeric value.
+        # With a model or parameters the card is a device.
+        for card in (
+            "R$900 OUTP VSS ppolyf_u_1k",
+            "R$900 OUTP VSS 350 ppolyf_u L=2U W=1U",
+            "C$900 OUTP VSS 1e-15 cap_mim_2f0fF",
+            "C$900 OUTP VSS 1e-15 M=2",
+        ):
+            self._assert_card_refused(card)
+
+    def test_x_card_naming_a_diode_model_is_an_error(self):
+        # The clamp diodes are D-cards; their models are not subcircuits an
+        # X-card can instantiate.
+        for model in gen.KNOWN_D_MODELS:
+            self._assert_card_refused(f"X$900 VSS OUTP VSS VSS {model}")
+
 
 class ModelBindingTests(unittest.TestCase):
     """Every extracted device reaches a real PDK model, unchanged."""

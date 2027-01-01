@@ -489,6 +489,14 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     return {"full": not missing, "missing": missing}
 
 
+def _testbench_source(tb: Testbench) -> str:
+    """Repository-relative fragment path for the snapshot and Markdown citations.
+
+    The Spot receipt keeps only the basename in its ``netlist`` field.
+    """
+    return str(tb.netlist.relative_to(tb.experiment_dir.parent.parent))
+
+
 def build_record(
     tb: Testbench,
     points: list[PvtPoint],
@@ -568,6 +576,7 @@ def build_record(
         "statistical_convention": statistical_convention,
         "subset_reason": subset_reason,
         "matrix": conformance,
+        "testbench_source": _testbench_source(tb),
         "testbench": testbench_provenance if testbench_provenance is not None else tb.provenance(),
         "environment": env,
         "grid": {
@@ -842,7 +851,7 @@ def write_netlist_snapshot(
     header = "\n".join(
         [
             f"* Frozen netlist snapshot for record {record_id}",
-            f"* source     : {tb.netlist.relative_to(tb.experiment_dir.parent.parent)}",
+            f"* source     : {_testbench_source(tb)}",
             f"* sha256     : {inputs.netlist.sha256}",
             "* This is a verbatim copy taken at record time. Do not edit.",
             "",
@@ -1089,8 +1098,8 @@ def render_record(record: dict, experiment: str) -> str:
     stored = record["stored_evidence"]
     git = env["git"]
     pdk = env["pdk"]
-    testbench_prefix = f"sim/{experiment}/{TESTBENCH_DIRNAME}"
-    netlist = f"{testbench_prefix}/{tb['netlist']}"
+    netlist = record["testbench_source"]
+    manifest = f"sim/{experiment}/{TESTBENCH_DIRNAME}/{MANIFEST_NAME}"
 
     if tb.get("dut"):
         provenance = (
@@ -1123,7 +1132,7 @@ def render_record(record: dict, experiment: str) -> str:
     lines += _result_lines(record)
     lines += [
         "- **Links**:",
-        f"  - Testbench: `{netlist}`, `{testbench_prefix}/{MANIFEST_NAME}`",
+        f"  - Testbench: `{netlist}`, `{manifest}`",
     ]
     if tb.get("dut"):
         lines.append(f"  - DUT netlist: `{tb['dut']}`")

@@ -121,7 +121,9 @@ DEFAULT_OUTPUT = REPO_ROOT / "layout" / "sim" / "gf180_tmds_pad_ring_assembly_du
 #: real gf180mcu PDK subcircuits rather than the klt extraction-deck's bare
 #: 'nfet' class. Anything else is an error: silently passing an unrecognized
 #: class through would produce a deck that either fails to parse or simulates the wrong device.
-KNOWN_X_MODELS = ("nfet_03v3", "diode_nd2ps_06v0", "diode_pd2nw_06v0")
+#: The clamp diodes are not listed: they arrive as two-net D-cards
+#: (KNOWN_D_MODELS), and `_X_RE` takes the token after four nets as the model.
+KNOWN_X_MODELS = ("nfet_03v3",)
 
 #: ESD clamp diode models the D-cards may name: the VSS-side n+/p-sub leg and
 #: DR-0011's symmetric VDD-side p+/Nwell leg (issue #210).
@@ -131,13 +133,20 @@ _X_RE = re.compile(r"^X\S+\s+(?:\S+\s+){4}(?P<model>\S+)\b")
 _D_RE = re.compile(
     r"^D(?P<name>\S+)\s+(?P<a>\S+)\s+(?P<c>\S+)\s+(?P<model>\S+)\s*(?P<params>.*)$"
 )
-_BARE_DECK_CLASS_RE = re.compile(r"\bnfet\b(?!_)|\bdiode\b(?!_)")
+#: The one R/C form `klt extract --parasitics` writes here: an ideal passive
+#: with a name, two nets and a plain numeric value. A value-less card naming a
+#: model (`R1 a b <model>`), or one with a model or a `key=value` parameter
+#: anywhere, is a device and does not match.
+_PASSIVE_RE = re.compile(
+    r"^[RC]\S*(?:\s+[^\s=]+){2}\s+[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$"
+)
+_GLOBAL_RE = re.compile(r"^\.GLOBAL\s", re.IGNORECASE)
 
 #: klt extraction-deck diode parameter names -> the names gf180mcu's own
 #: ngspice model (`sm141064.ngspice`'s `.model diode_nd2ps_06v0 d level=3`)
 #: actually recognizes. Confirmed against `sim/esd-diode-clamp-cv`'s working
 #: D-cards (`area=40p pj=120u`, ...). Any other D-card parameter is an error
-#: (see DIODE_KNOWN_PARAMS below) rather than silently passed through
+#: (raised in `translate()` below) rather than silently passed through
 #: unrenamed, which would produce a deck ngspice rejects outright -- exactly
 #: the failure this script exists to catch before a record is minted from it.
 DIODE_PARAM_RENAME = {"a": "area", "p": "pj"}
@@ -171,13 +180,6 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
         if ends is not None:
             body.append(ends)
             continue
-
-        if not stripped.startswith(("X", "x")) and _BARE_DECK_CLASS_RE.search(stripped):
-            raise TranslationError(
-                f"unexpected bare extraction-deck device class on card {stripped!r}; "
-                "this script expects an already-PDK-bound extraction "
-                "(klt extract --deck gf180mcu with real X-card model names)"
-            )
 
         x_match = _X_RE.match(stripped)
         if x_match:
@@ -228,11 +230,29 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
             )
             continue
 
-        # R/C/X/continuation ('+') cards, and anything else the extraction
-        # emits (parasitic resistors/capacitors), pass through unchanged --
-        # they already name real device models or are ideal passives,
-        # nothing to rebind.
-        body.append(line)
+        # Ideal parasitic R/C cards, `.GLOBAL` and `+` continuation lines
+        # pass through unchanged -- nothing to rebind. Continuation lines are
+        # copied without being inspected.
+        if (
+            stripped.startswith("+")
+            or _PASSIVE_RE.match(stripped)
+            or _GLOBAL_RE.match(stripped)
+        ):
+            body.append(line)
+            continue
+
+        # Everything else is a card this script was not written for: another
+        # device letter (M/Q/...), an X- or D-card too short to carry a model,
+        # an R/C card naming a model, a stray directive. Copying it through
+        # would put an unchecked device in the simulation netlist.
+        raise TranslationError(
+            f"unhandled card in extracted netlist: {stripped!r}; this script "
+            f"only passes X-cards naming {KNOWN_X_MODELS!r}, D-cards naming "
+            f"{KNOWN_D_MODELS!r}, ideal R/C cards (two nets and a numeric "
+            "value), .GLOBAL and '+' continuations -- if the assembly or the "
+            "extraction deck started emitting a new card, handle it "
+            "deliberately rather than silently passing it through"
+        )
 
     if core_pins is None:
         raise TranslationError(f"no .SUBCKT {CORE_SUBCKT} found in the input netlist")
