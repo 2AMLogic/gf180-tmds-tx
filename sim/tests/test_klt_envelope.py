@@ -1292,12 +1292,14 @@ class CitedEnvelopeTests(unittest.TestCase):
         self.assertEqual(sorted((r["id"] for r in self.rows), key=int), [str(i) for i in range(1, 12)])
 
     def _cited(self):
-        """Each citation as its bench, the report path it names, and itself."""
+        """Each citation as its bench, the report path it names, and itself.
+        The suffix is checked on the manifest's own string: ``Path`` drops a
+        trailing ``/``, which names no report."""
         for citation in self.citations:
+            self.assertTrue(citation["file"].endswith(".json"), citation["file"])
             path = Path(citation["file"])
             self.assertEqual(path.parts[0], "sim", path)
             self.assertEqual(path.parts[2], "envelopes", path)
-            self.assertEqual(path.suffix, ".json", path)
             yield path.parts[1], REPO / path, citation
 
     def test_cited_envelopes_regenerate_byte_for_byte(self):
@@ -1329,7 +1331,7 @@ class CitedEnvelopeTests(unittest.TestCase):
                 reports.append((run_envelope._slice_of(tb, path), json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
 
-    def test_cited_reports_keep_the_manifest_spelling_order_and_duplicates(self):
+    def test_cited_reports_keep_the_manifest_order_and_duplicates(self):
         files = [
             "sim/b/envelopes/2.json",
             "sim/a/envelopes/1.json",
@@ -1348,14 +1350,23 @@ class CitedEnvelopeTests(unittest.TestCase):
             run_envelope.cited_reports(manifest, "bb")
 
     def test_verify_refuses_a_mistyped_citation_instead_of_reading_its_neighbour(self):
-        """Issue #1904: each cited report in turn is renamed ``.jsno`` in
-        memory. ``verify`` used to drop the suffix, grade the ``.json``
-        beside the missing file and print PASS; it must name the citation and
+        """Issue #1904: each cited report in turn is misspelled in memory --
+        renamed ``.jsno``, or given a trailing ``/`` or ``/.`` that ``Path``
+        drops. ``verify`` used to grade the real ``.json`` report instead and
+        print PASS; it must name the citation as the manifest spells it and
         fail without reading that report."""
         manifest_path = REPO / "signoff" / "manifest.json"
         real_read_text = Path.read_text
-        for index, (slug, report_path, citation) in enumerate(self._cited()):
-            mistyped = Path(citation["file"]).with_suffix(".jsno").as_posix()
+        cases = [
+            (index, slug, report_path, citation["file"], mistyped)
+            for index, (slug, report_path, citation) in enumerate(self._cited())
+            for mistyped in (
+                citation["file"].removesuffix(".json") + ".jsno",
+                citation["file"] + "/",
+                citation["file"] + "/.",
+            )
+        ]
+        for index, slug, report_path, file, mistyped in cases:
             manifest = copy.deepcopy(self.manifest)
             manifest["evidence"]["5.analog"][index]["file"] = mistyped
             read = []
@@ -1368,7 +1379,7 @@ class CitedEnvelopeTests(unittest.TestCase):
 
             out, err = io.StringIO(), io.StringIO()
             with (
-                self.subTest(citation=citation["file"]),
+                self.subTest(citation=mistyped),
                 mock.patch.object(Path, "read_text", read_text),
                 contextlib.redirect_stdout(out),
                 contextlib.redirect_stderr(err),
@@ -1376,10 +1387,10 @@ class CitedEnvelopeTests(unittest.TestCase):
                 code = run_envelope.main(["verify", slug])
                 self.assertIn(manifest_path, read, "the doctored manifest was never read")
                 self.assertNotEqual(code, 0)
-                self.assertIn(mistyped, err.getvalue())
+                self.assertIn(f"citation {mistyped} is not", err.getvalue())
                 self.assertNotIn(report_path, read)
                 # ``verify`` prints each report it reads by its path.
-                self.assertNotIn(citation["file"], out.getvalue())
+                self.assertNotIn(file, out.getvalue())
                 self.assertNotIn("PASS", out.getvalue())
 
     def test_cited_envelopes_match_body_pins_and_spec_rows(self):

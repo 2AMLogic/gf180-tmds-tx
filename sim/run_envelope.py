@@ -209,20 +209,21 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
 
 
 def cited_reports(manifest: dict, slug: str) -> list[Path]:
-    """The bench's item-5 (analog) citations as the manifest spells them:
-    repo-relative report paths, in manifest order, duplicates kept. A citation
-    is read as the file it names, so one that is not a ``.json`` report is
-    refused here instead of being resolved to the report beside it."""
+    """The bench's item-5 (analog) citations: repo-relative report paths, in
+    manifest order, duplicates kept. A citation is read as the file it names,
+    so one that is not a ``.json`` report is refused here instead of being
+    resolved to a report nearby. The manifest's own string is checked, because
+    ``Path`` drops a trailing ``/`` or ``/.`` and would open the report that
+    ``<report>.json/`` does not name."""
     directory = Path("sim") / slug / ENVELOPES_DIRNAME
-    paths = (Path(c["file"]) for c in manifest["evidence"]["5.analog"])
-    cited = [path for path in paths if path.parent == directory]
-    for path in cited:
-        if path.suffix != REPORT_SUFFIX:
+    files = [c["file"] for c in manifest["evidence"]["5.analog"]]
+    cited = [file for file in files if Path(file).parent == directory]
+    for file in cited:
+        if not file.endswith(REPORT_SUFFIX):
             raise klt_envelope.EnvelopeError(
-                f"{MANIFEST.as_posix()}: item-5 citation {path.as_posix()} is not a"
-                f" {REPORT_SUFFIX} report"
+                f"{MANIFEST.as_posix()}: item-5 citation {file} is not a {REPORT_SUFFIX} report"
             )
-    return cited
+    return [Path(file) for file in cited]
 
 
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
