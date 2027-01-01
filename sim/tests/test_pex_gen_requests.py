@@ -1895,6 +1895,9 @@ class OutputLocationTests(unittest.TestCase):
     def test_default_output_is_the_ignored_scratch_area(self):
         self.assertEqual(gen.REQUESTS_DIR, SIM_DIR / ".work" / "pex")
 
+    def test_saved_runs_are_beside_the_generator(self):
+        self.assertEqual(gen.RUNS_DIR, SIM_DIR / "pex" / "runs")
+
     def test_outdir_takes_the_files_and_the_include_follows_it(self):
         out_dir = make_temp_dir(self) / "a" / "run"
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1918,6 +1921,216 @@ class OutputLocationTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(gen.main(["--check", "--outdir", str(out_dir)]), 0)
         self.assertFalse(out_dir.exists())
+
+
+def _tree(directory: Path) -> dict[str, str | None]:
+    """Everything under ``directory``: each file's text by relative path,
+    and ``None`` for a folder."""
+    return {
+        path.relative_to(directory).as_posix(): None if path.is_dir() else path.read_text()
+        for path in sorted(directory.rglob("*"))
+    }
+
+
+class SavedRunTests(unittest.TestCase):
+    """Issue #2052: a saved run folder -- a direct child of ``runs/`` -- is
+    written by exactly one generation. The run command selects the mask
+    requests with a glob, so a second generation into the same folder, after
+    a rate was removed, left that rate's request where the glob still found
+    it: 225 units per leg for the intended 180. The scratch default and any
+    other ``--outdir`` stay reusable."""
+
+    #: The request of a rate the mask bench no longer declares.
+    STALE = "cml-driver-eye-mask_300mbps.json"
+
+    def setUp(self):
+        # Not created here: the first claim has to make the parent too.
+        self.runs = make_temp_dir(self) / "pex" / "runs"
+        patcher = mock.patch.object(gen, "RUNS_DIR", self.runs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _main(self, *argv: str):
+        """``main``'s exit code, or the ``SystemExit`` it raised."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                return gen.main(list(argv))
+            except SystemExit as exc:
+                return exc
+
+    def _selected_units(self, run: Path) -> int:
+        """The units per leg of the documented run command: every request
+        its two arguments select in ``run``, the second one a glob."""
+        return sum(
+            len(_units(json.loads(path.read_text())))
+            for pattern in ("cml-driver-eye.json", "cml-driver-eye-mask_*.json")
+            for path in run.glob(pattern)
+        )
+
+    def test_a_saved_run_id_is_written_once(self):
+        """The second generation into one ID exits nonzero with the folder
+        untouched, so the documented ``&&`` chain stops before ``klt pex``
+        can select the earlier generation's extra rate."""
+        run = self.runs / "20270101T000000Z-abc1234"
+        self.assertEqual(self._main("--check", "--outdir", str(run)), 0)
+        self.assertFalse(self.runs.exists(), "--check claimed an ID")
+
+        self.assertEqual(self._main("--outdir", str(run)), 0)
+        written = _tree(run)
+        self.assertEqual(
+            written,
+            {
+                "bodies": None,
+                **{
+                    path.relative_to(run).as_posix(): text
+                    for path, text in gen.generate_all(run).items()
+                },
+            },
+        )
+        self.assertEqual(self._selected_units(run), 180)
+
+        # An earlier generation's removed rate, and a body a rewrite would
+        # put back.
+        (run / self.STALE).write_text((run / "cml-driver-eye-mask_270mbps.json").read_text())
+        (run / "bodies" / "cml-driver-eye.spice").write_text("* edited\n")
+        before = _tree(run)
+        self.assertEqual(self._selected_units(run), 225)
+
+        outcome = self._main("--outdir", str(run))
+        self.assertIsInstance(outcome, SystemExit)
+        self.assertIn(f"{run} already exists", str(outcome.code))
+        self.assertIn("sim/pex/runs/<record-id>/", str(outcome.code))
+        self.assertEqual(_tree(run), before)
+
+        # The structural check stays read-only and needs no free ID.
+        self.assertEqual(self._main("--check", "--outdir", str(run)), 0)
+        self.assertEqual(_tree(run), before)
+
+        # A fresh ID is the retry: the intended three requests and no more.
+        fresh = self.runs / "20270101T000001Z-abc1234"
+        self.assertEqual(self._main("--outdir", str(fresh)), 0)
+        self.assertEqual(_tree(fresh), written)
+        self.assertEqual(self._selected_units(fresh), 180)
+
+    def test_a_competing_writer_is_refused_at_the_claim(self):
+        """Two generations given one ID: the folder's creation is itself the
+        test, so the one that loses it writes nothing. The competitor here
+        takes the ID at the last moment -- after anything the generator
+        could have looked at first, immediately before its own creation."""
+        run = self.runs / "20270101T000000Z-abc1234"
+        real_mkdir = Path.mkdir
+        taken = []
+
+        def mkdir(path, *args, **kwargs):
+            if path.resolve() == run and not taken:
+                taken.append(path)
+                real_mkdir(run, parents=True)
+                (run / "theirs.json").write_text("theirs\n")
+            return real_mkdir(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "mkdir", autospec=True, side_effect=mkdir):
+            outcome = self._main("--outdir", str(run))
+        self.assertEqual(len(taken), 1)
+        self.assertIsInstance(outcome, SystemExit)
+        self.assertIn(f"{run} already exists", str(outcome.code))
+        self.assertEqual(_tree(run), {"theirs.json": "theirs\n"})
+
+    def test_a_partial_write_keeps_its_id_reserved(self):
+        """A write that fails part-way leaves the claim in place: a second
+        generation must not complete a folder it did not start."""
+        run = self.runs / "20270101T000000Z-abc1234"
+        real_write = Path.write_text
+        written = []
+
+        def write_text(path, *args, **kwargs):
+            if written:
+                raise OSError("disk full")
+            written.append(path)
+            return real_write(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", autospec=True, side_effect=write_text):
+            with self.assertRaises(OSError), contextlib.redirect_stdout(io.StringIO()):
+                gen.main(["--outdir", str(run)])
+        partial = _tree(run)
+        self.assertEqual(len(partial), 2, partial)
+        self.assertIsNone(partial["bodies"])
+
+        outcome = self._main("--outdir", str(run))
+        self.assertIsInstance(outcome, SystemExit)
+        self.assertEqual(_tree(run), partial)
+
+    def test_scratch_and_custom_folders_are_rewritten_in_place(self):
+        """Only a saved run is single-use. The scratch default and a custom
+        folder take a second generation: the files it names are rewritten
+        and anything else is left alone."""
+        root = make_temp_dir(self)
+        scratch = root / "work" / "pex"
+        custom = root / "custom"
+        custom.mkdir()
+        for out_dir, argv in (
+            (scratch, ()),
+            (custom, ("--outdir", str(custom))),
+        ):
+            with self.subTest(out_dir=out_dir), mock.patch.object(gen, "REQUESTS_DIR", scratch):
+                expected = {
+                    path.relative_to(out_dir).as_posix(): text
+                    for path, text in gen.generate_all(out_dir).items()
+                }
+                self.assertEqual(self._main(*argv), 0)
+                first = {name: text for name, text in _tree(out_dir).items() if name in expected}
+                self.assertEqual(first, expected)
+
+                (out_dir / "cml-driver-eye.json").write_text("{}\n")
+                (out_dir / "bodies" / "cml-driver-eye.spice").unlink()
+                (out_dir / "notes.txt").write_text("kept\n")
+                self.assertEqual(self._main(*argv), 0)
+                second = _tree(out_dir)
+                self.assertEqual(second.pop("notes.txt"), "kept\n")
+                self.assertEqual(
+                    {name: text for name, text in second.items() if name in expected}, expected
+                )
+
+    def test_only_a_direct_child_of_the_runs_folder_is_a_saved_run(self):
+        """However the folder is spelled. Nothing is created by asking."""
+        root = make_temp_dir(self)
+        self.runs.mkdir(parents=True)
+        run = self.runs / "id"
+        (root / "elsewhere").mkdir()
+        (self.runs / "linked").symlink_to(root / "elsewhere", target_is_directory=True)
+        (root / "alias").symlink_to(run, target_is_directory=True)
+        for out_dir, expected in (
+            (run, run),
+            (self.runs / "other" / ".." / "id", run),
+            (self.runs.parent / "runs" / "id", run),
+            # A symlink into the runs folder lands its files in a run.
+            (root / "alias", run),
+            # An entry of the runs folder is taken, wherever it points.
+            (self.runs / "linked", self.runs / "linked"),
+            (self.runs, None),
+            (self.runs / "..", None),
+            (run / "bodies", None),
+            (run / "..", None),
+            (self.runs.parent / "runs-old" / "id", None),
+            (root / "elsewhere", None),
+            (root / "work" / "pex", None),
+        ):
+            with self.subTest(out_dir=out_dir):
+                self.assertEqual(gen._saved_run(out_dir), expected)
+        self.assertEqual(
+            sorted(path.name for path in self.runs.iterdir()), ["linked"]
+        )
+
+    def test_a_relative_outdir_under_the_runs_folder_is_claimed(self):
+        """The documented command names the run relative to the repository
+        root; the claim and the refusal follow the folder, not its spelling."""
+        self.runs.mkdir(parents=True)
+        relative = Path(os.path.relpath(self.runs / "id", Path.cwd()))
+        self.assertFalse(relative.is_absolute())
+        self.assertEqual(self._main("--outdir", str(relative)), 0)
+        self.assertEqual(self._selected_units(self.runs / "id"), 180)
+        outcome = self._main("--outdir", str(relative))
+        self.assertIsInstance(outcome, SystemExit)
+        self.assertIn(f"{relative} already exists", str(outcome.code))
 
 
 if __name__ == "__main__":

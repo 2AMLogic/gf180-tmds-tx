@@ -27,7 +27,9 @@ multi-corner fleet run (issue #371, the same split #312 made for #222):
 
    A run whose report is committed generates into a fresh
    `sim/pex/runs/<record-id>/` and commits that folder beside the report (see
-   "What #230 runs").
+   "What #230 runs"). The generator creates that folder itself and refuses an
+   ID that already exists; the scratch default and any other `--outdir` are
+   reusable.
 
 Each request runs its bench's mandated PVT matrix *inside* the request, over
 one body: 5 process corners × 3 temperatures × a zipped (supply, rate)
@@ -232,6 +234,20 @@ klt pex layout/gds/gf180_tmds_pad_ring_assembly.gds \
   -o "$pex_dir/gf180_tmds_pad_ring_assembly.spice" \
   --pins IBIAS,INN,INP,OUTN,OUTP,VDD,VSS --wait-for-capacity 600
 ```
+
+The generator claims `runs/<record-id>/` with one exclusive directory
+creation, after its structural checks pass and before it writes a file. If the
+ID already exists it exits nonzero with the folder untouched, so the `&&` chain
+stops before `klt pex` (issue #2052). The run command selects the mask requests
+with a glob: a second generation into a reused folder overwrote the names it
+produced and left the rest in place, so a rate removed from the bench since
+the first one still reached the run — 225 units per leg for the intended 180.
+Of two generations given one ID, exactly one writes. A write that fails
+part-way leaves its ID reserved too: retry with a fresh `<record-id>`. `--check`
+writes nothing and claims nothing. Only a direct child of `runs/` is
+single-use; a generation into the scratch default or any other `--outdir`
+overwrites the files it names and leaves every other file there alone, so do
+not point the glob at a reused folder.
 
 Each request's own `--pins`-matching DUT include is the swap point; the
 extracted leg re-points only that one line. The extract-only structural

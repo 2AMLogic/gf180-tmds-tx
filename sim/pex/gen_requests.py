@@ -20,6 +20,13 @@ git-ignored ``sim/.work/pex/``:
 A run whose report is to be committed generates into a fresh
 ``sim/pex/runs/<record-id>/`` and commits that folder beside the report:
 ``klt pex`` records a request left in scratch as external, with no repo path.
+The generator claims that folder with one exclusive directory creation and
+exits nonzero, before writing anything, when the ID already exists (issue
+#2052): the run command selects its requests with a glob, so a rate file an
+earlier generation left in a reused folder would join the run beside the
+current set. A write that fails part-way leaves its ID reserved; retry with
+a fresh one. The scratch default and any other ``--outdir`` stay reusable --
+a generation there overwrites the files it names and leaves the rest alone.
 
 ``--check`` needs no PDK and no network (run by ``npm run lint`` via
 ``.github/scripts/lint.sh``): it generates everything in memory, asserts the
@@ -140,6 +147,12 @@ from pad_ring_wrapper import CORE_SUBCKT as DUT_SUBCKT, wrapper_cards  # noqa: E
 PEX_DIR = SIM_DIR / "pex"
 #: Default output folder, under the git-ignored simulation scratch root.
 REQUESTS_DIR = SIM_DIR / ".work" / "pex"
+#: The saved runs: a run whose report is committed generates into a fresh
+#: ``<record-id>/`` folder here. Each direct child is written by exactly one
+#: generation (``_create_output_dirs``, issue #2052).
+RUNS_DIR = PEX_DIR / "runs"
+#: The subfolder of an output folder that takes the bodies.
+BODIES_DIRNAME = "bodies"
 
 #: The schematic assembly DUT (issue #371 step 1). Its ``.SUBCKT`` header
 #: must declare exactly this pin list, in this order: it is the order
@@ -468,7 +481,7 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
 
     if requests_dir is None:
         requests_dir = REQUESTS_DIR
-    bodies_dir = requests_dir / "bodies"
+    bodies_dir = requests_dir / BODIES_DIRNAME
     dut_path = DUT_FILE.resolve()
     dut_rel = Path(os.path.relpath(dut_path, bodies_dir.resolve())).as_posix()
     wrapper_lines = tuple(_wrapper_block())
@@ -559,6 +572,60 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
         )
 
 
+def _saved_run(out_dir: Path) -> Path | None:
+    """The saved-run folder ``out_dir`` names -- a direct child of
+    ``RUNS_DIR`` -- or ``None`` for the scratch default and every other
+    folder.
+
+    Two spellings name one: the folder the files would land in, every
+    symlink followed, and the directory entry itself, its parent resolved
+    and its own name kept. The second catches an entry under ``RUNS_DIR``
+    that is a symlink to somewhere else: it already exists there, so its ID
+    is taken. Nothing is created here.
+    """
+    runs = RUNS_DIR.resolve()
+    candidates = [out_dir.resolve()]
+    if out_dir.name not in ("", ".."):
+        candidates.append(out_dir.parent.resolve() / out_dir.name)
+    for candidate in candidates:
+        if candidate.parent == runs:
+            return candidate
+    return None
+
+
+def _create_output_dirs(out_dir: Path) -> None:
+    """Create the output folder and its bodies subfolder, each once, before
+    any file is written.
+
+    A saved run (``_saved_run``) is claimed with one exclusive ``mkdir``,
+    the way ``sim/cml-driver-mismatch/run_yield.py`` claims a campaign: the
+    creation itself is the test, so of two generations given one ID exactly
+    one writes, and an ID that already exists is refused with nothing
+    written (issue #2052). Before that, a second generation into a run
+    folder overwrote the names it produced and left every other pair in
+    place, and the run command's ``cml-driver-eye-mask_*.json`` glob
+    selected a removed rate's request beside the current ones -- 225 units
+    per leg for 180. The claim is kept when a later write fails, so a partly
+    written ID is never completed by a second generation.
+
+    Every other folder is created if missing and reused if present.
+    """
+    run = _saved_run(out_dir)
+    if run is None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        run.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            run.mkdir()
+        except FileExistsError:
+            raise SystemExit(
+                f"{out_dir} already exists; a saved PEX run is written once --"
+                " generate into a fresh sim/pex/runs/<record-id>/ (an ID that"
+                " a failed write left behind stays reserved)"
+            ) from None
+    (out_dir / BODIES_DIRNAME).mkdir(exist_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -571,7 +638,8 @@ def main(argv: list[str] | None = None) -> int:
         "--outdir",
         type=Path,
         help="folder to write the requests into, bodies/ beneath it"
-        " (default: sim/.work/pex, which git ignores)",
+        " (default: sim/.work/pex, which git ignores); a"
+        " sim/pex/runs/<record-id> folder must not exist yet",
     )
     args = parser.parse_args(argv)
 
@@ -590,8 +658,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    _create_output_dirs(out_dir)
     for path, text in sorted(files.items()):
-        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     print(f"wrote {len(files)} files under {out_dir}/")
     return 0
