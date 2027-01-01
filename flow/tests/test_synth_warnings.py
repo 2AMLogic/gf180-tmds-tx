@@ -6,9 +6,11 @@ ties it to 0 and says so on an ``ABC: Warning:`` line when logic reads it,
 and Yosys's ``check`` reports it otherwise. The encoder driver used to skip
 the first and excuse the second, and the serializer driver refused nothing.
 
-``check`` can only tell a real missing driver from a flip-flop's output once
-it knows the cells' pin directions, so the recipe test here holds the
-``read_liberty -lib`` line to its place just before ``check``.
+A ``yowasp-yosys`` log can end before either line, so the recipe also has to
+make Yosys itself fail: the recipe tests here hold a ``check -assert`` on each
+side of mapping. The second can only tell a real missing driver from a
+flip-flop's output once it knows the cells' pin directions, so they also hold
+the ``read_liberty -lib`` line to its place just before it.
 
 Stdlib only; runs with no PDK, Yosys or git. Each driver's ``main()`` runs
 against a stubbed Yosys that writes a one-cell netlist and returns the log
@@ -125,8 +127,8 @@ class SynthesisWarningTest(unittest.TestCase):
                         self.assertEqual(text.count(f"  - `{warning}` -- {explanation}\n"), 1)
                     self.assertNotIn("no driver", text)
 
-    def test_recipe_reads_the_library_just_before_check(self) -> None:
-        script = synth.build_yosys_script(
+    def recipe(self) -> list[str]:
+        return synth.build_yosys_script(
             rtl_source=Path("top.v"),
             top="top",
             abc_target_ps=1,
@@ -134,11 +136,22 @@ class SynthesisWarningTest(unittest.TestCase):
             timing_liberty=Path("timing.lib"),
             nominal_liberty=Path("nominal.lib"),
             constr_path=Path("top.constr"),
-        )
-        lines = script.splitlines()
+        ).splitlines()
+
+    def test_recipe_fails_on_an_undriven_net_before_mapping_can_hide_it(self) -> None:
+        lines = self.recipe()
+        mapping = lines.index("dfflibmap -liberty timing.lib")
+        self.assertEqual(lines[mapping - 1], "check -assert")
+        self.assertLess(mapping, next(i for i, line in enumerate(lines) if line.startswith("abc ")))
+
+    def test_recipe_fails_on_an_undriven_net_in_the_mapped_netlist(self) -> None:
         self.assertEqual(
-            lines[lines.index("check -noinit") - 1 :],
-            ["read_liberty -lib timing.lib", "check -noinit", "write_verilog -noattr top.synth.v"],
+            self.recipe()[-3:],
+            [
+                "read_liberty -lib timing.lib",
+                "check -noinit -assert",
+                "write_verilog -noattr top.synth.v",
+            ],
         )
 
 

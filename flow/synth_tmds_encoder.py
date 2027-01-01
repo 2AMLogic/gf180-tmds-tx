@@ -321,12 +321,22 @@ def build_yosys_script(
     for the post-mapping `stat` area/cell report, for provenance continuity
     with prior records.
 
+    `check` runs twice, each time with `-assert`, so that a net with no driver
+    makes Yosys itself exit non-zero (issue #2047). The drivers also read the
+    log, but a `yowasp-yosys` log can end inside `abc`, before the lines that
+    would report the net:
+
+    - Before `dfflibmap`, for a driver missing from the RTL or lost ahead of
+      mapping. `abc` ties such a net to 0 if logic reads it, after which no
+      check can find it.
+    - On the mapped netlist, for a driver lost during mapping.
+
     `read_liberty -lib` loads the library's cells as blackboxes just before
-    `check`, which is what tells `check` the pin directions of the mapped
-    cells (issue #2047). Without them it reports every net whose only driver
-    is a flip-flop's `Q` as undriven, and cannot report a net that nothing
-    drives and only a cell input reads. `write_verilog` skips blackbox
-    modules, so the netlist written is the same with or without this line.
+    the second `check`, which is what tells it the pin directions of the mapped
+    cells. Without them it reports every net whose only driver is a flip-flop's
+    `Q` as undriven, and cannot report a net that nothing drives and only a
+    cell input reads. `write_verilog` skips blackbox modules, so the netlist
+    written is the same with or without this line.
 
     Everything design-specific -- the RTL read (`rtl_source`), the top
     module, the ABC delay target and the netlist written -- is a parameter,
@@ -344,6 +354,7 @@ memory
 opt
 techmap
 opt
+check -assert
 dfflibmap -liberty {timing_liberty}
 abc -liberty {timing_liberty} -constr {constr_path} -D {abc_target_ps}
 opt_clean -purge
@@ -352,7 +363,7 @@ setundef -zero
 stat -liberty {nominal_liberty}
 select -assert-none t:$_*
 read_liberty -lib {timing_liberty}
-check -noinit
+check -noinit -assert
 write_verilog -noattr {netlist_path}
 """
 
@@ -529,6 +540,8 @@ def render_record(
   Recipe: `proc; opt; fsm; opt; memory; opt; techmap; opt; dfflibmap -liberty <timing
   lib>; abc -liberty <timing lib> -constr <constr file> -D {ABC_TARGET_PS};
   opt_clean -purge; clean`. ABC runs Yosys's default recipe for that command line.
+  `check -assert` before `dfflibmap`, and `check -noinit -assert` on the mapped
+  netlist, make Yosys fail on any undriven net.
   Exact scripts: `flow/tmds_encoder/reports/{rid}.synth.ys` (Yosys) and the `-constr`
   file above; the full log below echoes the ABC commands that ran.
 - **Result**: PASS -- {total_cells} cell instances ({seq_cells} sequential, {comb_cells}

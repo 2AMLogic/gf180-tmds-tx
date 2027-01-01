@@ -133,12 +133,15 @@ module docstring's "no unmapped cells" section), or the Yosys log has a
 warning the driver has no explanation for. A clean run reports the
 total cell count and writes the evidence record described below.
 
-That last check is how a net with no driver stops a run, in this driver and
-in `synth_tmds_serializer.py` (issue #2047). ABC ties such a net to 0 and
-says so on an `ABC: Warning:` line when logic reads it; Yosys's `check`
-reports it otherwise. The recipe reads the cell library just before `check`
-so that `check` knows which cell pins are outputs. Do not add either
-warning to `_KNOWN_WARNINGS`: find the missing driver.
+A net with no driver makes Yosys fail, in this driver and in
+`synth_tmds_serializer.py` (issue #2047). The recipe runs `check -assert`
+twice: before mapping, because ABC ties such a net to 0 and hides it from any
+later check, and again on the mapped netlist. The cell library is read just
+before the second one so that it knows which cell pins are outputs. The saved
+log names the net, except that a `yowasp-yosys` log can end before the second
+check: if that build exits 1 with no error in the log, run native Yosys to see
+the net. The log check also refuses both tools' warnings about such a net. Do
+not add either one to `_KNOWN_WARNINGS`: find the missing driver.
 
 Place-and-route (requires OpenROAD on `PATH`, run via the pinned
 `openroad/orfs` Docker image, plus the `klayout` PyPI package for the GDS
