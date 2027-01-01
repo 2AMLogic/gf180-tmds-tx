@@ -1775,6 +1775,103 @@ class RecordTests(CampaignCase):
                 finally:
                     path.write_text(original)
 
+    def second_declared_output(self, collected: Path) -> str:
+        """Declare and collect a second output: a copy of the campaign's own
+        directory whose first reading, in the result and in its log, is 1.75.
+        The copy still records the staged run's ``out``."""
+        other = str(Path(OUT_REL).with_name("retry"))
+        files = collected / "files"
+        shutil.copytree(files / OUT_REL, files / other)
+        results_path = files / other / spot_campaign.RESULTS_NAME
+        payload = json.loads(results_path.read_text())
+        self.assertEqual(payload["out"], OUT_REL)
+        payload["results"][0]["measurements"]["vout"] = 1.75
+        results_path.write_text(json.dumps(payload))
+        log = files / other / spot_campaign.LOGS_DIRNAME / f"{GRID[0]}.log"
+        log.write_text(log.read_text().replace(f"{1.0:e}", f"{1.75:e}"))
+
+        run_path = collected / "run.json"
+        group_path = collected.parent / "group.json"
+        spec_path = self.stage / "inputs" / "spec.json"
+        run = json.loads(run_path.read_text())
+        group = json.loads(group_path.read_text())
+        spec = json.loads(spec_path.read_text())
+        for declared in (
+            run["outputs"]["found"], group["shards"][0]["found_outputs"], spec["outputs"]
+        ):
+            declared.append(other)
+        run_path.write_text(json.dumps(run))
+        group_path.write_text(json.dumps(group))
+        spec_path.write_text(json.dumps(spec))
+        return other
+
+    def test_record_reads_only_the_output_the_staged_command_selected(self):
+        """Issue #2034: the staged command and the declared outputs are checked
+        against one directory, the one the readings come from. Another output
+        the job also declared cannot supply the named run's readings."""
+        collected = self.finished()
+        other = self.second_declared_output(collected)
+        message = (
+            f"the recorded output {other!r} is not the output {OUT_REL!r} "
+            "that the staged command wrote"
+        )
+        with (
+            patch.object(
+                spot_campaign, "build_envelope", wraps=spot_campaign.build_envelope
+            ) as build,
+            patch.object(evidence_store, "preflight") as preflight,
+            patch.object(evidence_store, "store_run") as upload,
+        ):
+            code, out = self.record(collected, "--out", other)
+            preflight.assert_not_called()
+            upload.assert_not_called()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(message, out)
+        self.assert_nothing_written()
+
+        # A direct call is bound the same way, through the unchanged signature.
+        build.assert_called_once()
+        call = inspect.signature(spot_campaign.build_envelope).bind(
+            *build.call_args.args, **build.call_args.kwargs
+        )
+        self.assertEqual(call.arguments["out_rel"], other)
+        with self.assertRaisesRegex(spot_campaign.CampaignError, re.escape(message)):
+            spot_campaign.build_envelope(*call.args, **call.kwargs)
+
+        # The other output stays declared; the staged run's own directory records.
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        envelope = self.envelope(record_id)
+        self.assertEqual(envelope["outputs"]["found"], [OUT_REL, other])
+        self.assertIs(envelope["args_verified"], True)
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(f"| `{GRID[0]}` | 1 | PASS |", text)
+        self.assertNotIn("1.75", text)
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_record_compares_the_selected_and_staged_outputs_as_paths(self):
+        """A staged ``--out`` spelled with a leading ``./`` or a trailing slash
+        names the directory the stage declares, and still records."""
+        staged_out = f"./{OUT_REL}/"
+        code, out = self.run_campaign(None, "--out", staged_out)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        collected = self.collected()
+        results_path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        self.assertEqual(json.loads(results_path.read_text())["out"], staged_out)
+        spec_path = self.stage / "inputs" / "spec.json"
+        spec = json.loads(spec_path.read_text())
+        spec["args"] = ["run", EXPERIMENT, "--out", staged_out]
+        self.assertEqual(spec["outputs"], [OUT_REL])
+        spec_path.write_text(json.dumps(spec))
+
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        envelope = self.envelope(self.record_id())
+        self.assertEqual(envelope["args"], spec["args"])
+        self.assertEqual(envelope["outputs"]["found"], [OUT_REL])
+        self.assertEqual(self.lint_evidence(), [])
+
     def group_entry(self, collected: Path) -> dict:
         """The one entry the fixture's ``group.json`` lists for the job."""
         (entry,) = json.loads((collected.parent / "group.json").read_text())["shards"]
