@@ -30,10 +30,13 @@ a shell rewrites an unquoted ``[``, ``*``, ``$`` or space in one.
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. For a grid to pass, the saved request's ``measurements``
-must match the bench's current formulas, limits and row tags in order
-(``harness.klt_envelope.measurements_mismatch``). A failed envelope cannot
-be cited. Without an ``ID``, ``verify`` reads the bench's item-5 citations from
+binding corner. The report's ``environment.netlist_closure`` must record
+the current digests of the DUT and fragment the bench selects
+(``harness.klt_envelope.include_problems``, issue #2100). The saved request's
+``measurements`` must match the bench's current formulas, limits and row
+tags in order (``harness.klt_envelope.measurements_mismatch``, issue #2065).
+An envelope that fails ``verify`` is not cited. Without an
+``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
 that is not a ``.json`` report is an error, never a pointer to the report
 beside it. A rate slice is described by the analysis its saved request ran,
@@ -305,24 +308,28 @@ def cited_reports(manifest: dict, slug: str) -> list[Path]:
 
 
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
+    """Grade the bench's reports together, by record ID or by citation.
+    List input file problems alongside grid failures. If the grid passes,
+    report any stale measurements in the saved requests as well."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
     else:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
-    # Read once, so every report is held to the same row tags.
+    # Read the bench's row tags and input files once across all rate slices.
     spec_rows = spec_row_tags(tb)
-    reports, stale = [], []
+    includes = tb.direct_includes()
+    reports, problems, stale = [], [], []
     for path in paths:
         rate, report, mismatch = _read_report(tb, path, spec_rows)
         reports.append((rate, report))
+        problems.extend(klt_envelope.include_problems(path.stem, report, includes))
         if mismatch:
             stale.append(
                 f"{path.stem}: the saved request's measurements are not the bench's: {mismatch}"
             )
-    # Show stale measurements only if the grid would otherwise pass.
-    problems = klt_envelope.grid_problems(reports, tb) or stale
+    problems.extend(klt_envelope.grid_problems(reports, tb) or stale)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:
