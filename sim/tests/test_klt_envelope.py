@@ -1212,8 +1212,6 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         report["corners"][0]["diagnostics"] = [{"code": "lost_shard", "message": "shard never returned"}]
         report.update(passed=report["corner_count"] - 1, errored=1)
         report["environment"] = {"remote": {"fleet": fleet}}
-        for m in report["measurements"]:
-            m["worst_case"] = {"value": 1.0, "margin": 0.0, "corner_id": "surviving"}
         if mutate:
             mutate(report)
         directory = tb.experiment_dir / "envelopes"
@@ -1230,14 +1228,22 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         return code, out.getvalue()
 
     def test_surviving_receipts_are_summarised_before_the_grid_failure(self):
+        def set_margins(report):
+            by_name = {m["name"]: m for m in report["measurements"]}
+            by_name["swing_c0"]["worst_case"] = {"value": 0.5, "margin": None, "corner_id": "surviving"}
+            by_name["swing_c1"]["worst_case"] = {"value": 0.4, "margin": 0.0, "corner_id": "at-limit"}
+
         survivor = {"job_id": "job-a", "worker_environment": {"pdk": {"stamp_text": "stamp-a"}}}
-        code, out = self.verify([survivor, None])
+        code, out = self.verify([survivor, None], mutate=set_margins)
         self.assertEqual(code, 1)
         summary = out.splitlines()[0]
         self.assertIn("fleet jobs job-a,", summary)
         self.assertTrue(summary.endswith("worker PDK stamp-a"), summary)
+        self.assertRegex(out, r"\bswing_c0\b.*\s-\s+surviving\b")
+        self.assertRegex(out, r"\bswing_c1\b.*\s0\s+at-limit\b")
         self.assertIn("PROBLEM:", out)
         self.assertIn("(shard never returned)", out)
+        self.assertTrue(out.splitlines()[-1].startswith("FAIL:"), out)
 
     def test_no_surviving_receipt_shows_the_fallbacks(self):
         code, out = self.verify([None])

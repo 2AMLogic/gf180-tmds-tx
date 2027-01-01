@@ -170,9 +170,10 @@ def _print_rows(report: dict, tb) -> None:
         for m in rows[row]:
             worst = m.get("worst_case") or {}
             margin = worst.get("margin")
+            margin_text = "-" if margin is None else f"{margin:.4g}"
             print(
                 f"{row:>4}  {m.get('name'):16} {json.dumps(m.get('limits')):22}"
-                f" {worst.get('value')!s:>12}  {margin if margin is None else f'{margin:.4g}':>10}"
+                f" {worst.get('value')!s:>12}  {margin_text:>10}"
                 f"  {worst.get('corner_id')}"
             )
 
