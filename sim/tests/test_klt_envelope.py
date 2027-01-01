@@ -16,7 +16,8 @@ must still pass ``grid_problems``, so a bench edit or a failing report
 breaks the build until a fresh envelope is minted and cited. Each citation
 is read as the file the manifest names (issue #1904), and a rate slice's
 saved request must have run the analysis its bench resolves now (issue
-#2033).
+#2033). The tests pass the commands printed by ``write`` to real shells and
+check that the arguments still name the record just written (issue #2063).
 """
 
 from __future__ import annotations
@@ -44,7 +45,14 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, load_script, make_temp_dir  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    PASTE_SHELLS,
+    RecordIdAllocationMixin,
+    load_script,
+    make_temp_dir,
+    pasted_argv,
+    run_cli,
+)
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
@@ -209,6 +217,20 @@ class TagAndLimitTests(unittest.TestCase):
         self.assertEqual(klt.limits_of({"min_spread_pct": 50.0}), None)
         self.assertEqual(klt.limits_of({}), None)
 
+    def test_limits_of_projects_the_selection_the_loader_validated(self):
+        """Issue #2038: the projection takes the point limits from
+        ``configured_limits`` -- the values ``validate_checks`` held to the
+        number rule -- so zero is a bound and only ``null`` leaves one out."""
+        self.assertEqual(klt.limits_of({"min": 0, "max": None}), {"min": 0})
+        self.assertEqual(klt.limits_of({"min": None, "max": 0.0}), {"max": 0.0})
+        self.assertEqual(klt.limits_of({"min": None, "max": None, "max_spread_pct": 0}), None)
+        check = {"max": 0.15, "min_spread_pct": 50.0, "description": "x"}
+        with mock.patch.object(
+            request_inputs, "configured_limits", wraps=request_inputs.configured_limits
+        ) as selected:
+            self.assertEqual(klt.limits_of(check), {"max": 0.15})
+        selected.assert_called_once_with(check, request_inputs.POINT_CHECKS)
+
     def test_every_check_gets_its_limits_and_every_map_check_its_row(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         entries = klt.tag_measurements(klt.translate_measurements(tb), tb, run_envelope.spec_row_tags(tb))
@@ -264,6 +286,46 @@ class TagAndLimitTests(unittest.TestCase):
         self.assertEqual(projected.call_count, len(tb.checks))
 
 
+class ParameterSliceTests(unittest.TestCase):
+    def test_removed_singleton_sweep_cannot_pass_as_the_default_grid(self):
+        tb = _ALL_TB_BY_NAME["pad-cap-budget"]
+        swept = replace(tb, envelope_sweeps={"cmetal_outp": (1e-15,)})
+        report = _synthetic_report(swept)
+        for corner in report["corners"]:
+            corner["params"]["cmetal_outp"] = 1e-15
+        self.assertEqual(klt.grid_problems([(None, report)], swept), [])
+
+        first = report["corners"][0]["corner_id"]
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {first}: ['cmetal_outp']"],
+        )
+
+    def test_one_corner_cannot_override_ordinary_deck_defaults(self):
+        tb = _ALL_TB_BY_NAME["pad-cap-budget"]
+        report = _synthetic_report(tb)
+        corner = report["corners"][-1]
+        corner["params"].update(cmetal_outp=1e-15, cmetal_outn=2e-15)
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {corner['corner_id']}: ['cmetal_outn', 'cmetal_outp']"],
+        )
+
+    def test_malformed_corner_data_is_reported_before_grouping(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        for corners, problem in (
+            (42, "report corners must be an array"),
+            ([None], "report corner must be an object"),
+            (
+                [{"corner_id": "tt/unit-0", "params": ["duty_pct"]}],
+                "expected a params object at tt/unit-0",
+            ),
+        ):
+            with self.subTest(corners=corners):
+                report = {"status": "pass", "corners": corners}
+                self.assertEqual(klt.grid_problems([(None, report)], tb), [problem])
+
+
 class DutySweepTests(unittest.TestCase):
     def test_each_duty_has_every_supply_at_270_mbps(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
@@ -297,6 +359,15 @@ class DutySweepTests(unittest.TestCase):
         self.assertEqual(len(problems), 2, problems)
         self.assertRegex(problems[0], r"^duty_pct=45: .*3\.304")
         self.assertRegex(problems[1], r"^duty_pct=55: .*3\.296")
+
+    def test_one_duty_corner_cannot_add_an_undeclared_axis(self):
+        tb, report = self._single_point_per_duty()
+        corner = report["corners"][2]
+        corner["params"]["extra"] = 1
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {corner['corner_id']}: ['extra']"],
+        )
 
     def test_duplicate_duty_cannot_stand_in_for_a_missing_one(self):
         tb, report = self._single_point_per_duty()
@@ -1420,6 +1491,64 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         (self.directory / "[x].json").write_text("taken\n")
         self.assertTrue(run_envelope._envelope_occupied(self.directory, "[x]"))
 
+    def test_the_printed_sim_command_reaches_the_shell_as_the_id_written(self):
+        """Issue #2063: the printed ``klt sim`` command is pasted into a
+        shell, and ``[x]`` unquoted is a pattern there too. With the record
+        ``x`` beside it, the shell handed ``klt`` the 270 Mbps request and
+        aimed ``--report-out`` at that record's collected report, so
+        following the 742.5 Mbps command would have rerun the other rate
+        over a report already cited."""
+        tb = _bench_in(self.root, self.SLUG)
+        envelopes = f"sim/{self.SLUG}/envelopes"
+        with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+            code, _ = run_cli(run_envelope.main, ["write", self.SLUG, "--rate", "270", "--record-id", "x"])
+            self.assertEqual(code, 0)
+            # What a collected neighbour leaves behind for each pattern to find.
+            (self.directory / "x.json").write_text("the 270 Mbps report\n")
+            (run_envelope.WORK_DIR / "x").mkdir(parents=True)
+            code, out = run_cli(run_envelope.main, ["write", self.SLUG, "--rate", "742.5", "--record-id", "[x]"])
+            self.assertEqual(code, 0)
+        command = out.split("run from the repo root:\n")[1].rsplit("\n", 2)[0]
+        for shell in PASTE_SHELLS:
+            with self.subTest(shell=shell):
+                argv = pasted_argv(shell, command, self.root)
+                self.assertEqual(
+                    argv,
+                    [
+                        "klt", "sim", f"{envelopes}/[x].request.json", "--backend", "batch",
+                        "--wait-for-capacity", "600", "--format", "json",
+                        "--report-out", f"{envelopes}/[x].json", "-o", "sim/.work/envelopes/[x]",
+                    ],
+                )
+                request = json.loads((self.root / argv[2]).read_text())
+                self.assertEqual(set(request["corners"]["params"]["rate_val"]), {742.5})
+                self.assertFalse((self.root / argv[argv.index("--report-out") + 1]).exists())
+
+    def test_the_printed_verify_command_reaches_the_shell_as_the_id_written(self):
+        """Issue #2063: with ``TRIAL`` unset, a shell drops ``$TRIAL`` from
+        an unquoted id, and the printed ``verify`` graded the report of the
+        record beside the one just written. An id with nothing for a shell
+        to read prints as it always did."""
+        slug = "cml-driver-eye"
+        tb = _bench_in(self.root, slug)
+        directory = tb.experiment_dir / "envelopes"
+        for record_id, printed_id in (("base", "base"), ("base$TRIAL", "'base$TRIAL'")):
+            with self.subTest(record_id=record_id):
+                with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+                    code, out = run_cli(run_envelope.main, ["write", slug, "--record-id", record_id])
+                    self.assertEqual(code, 0)
+                    printed = out.splitlines()[-1]
+                    self.assertEqual(printed, f"then: python3 sim/run_envelope.py verify {slug} {printed_id}")
+                    for shell in PASTE_SHELLS:
+                        argv = pasted_argv(shell, printed[len("then: "):], self.root)
+                        self.assertEqual(argv, ["python3", "sim/run_envelope.py", "verify", slug, record_id], shell)
+                        # Nothing is collected under the id yet, so the
+                        # command finds no report: never a neighbour's.
+                        with self.assertRaises(FileNotFoundError) as missing:
+                            run_envelope.main(argv[2:])
+                        self.assertEqual(Path(missing.exception.filename), directory / f"{record_id}.json")
+                (directory / f"{record_id}.json").write_text("collected\n")
+
     def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
         # A per-rate bench writes one record per declared rate; the second
         # mint must see the first slice's files and advance a second.
@@ -1594,6 +1723,116 @@ class UnusableExpressionWriteTests(RecordIdAllocationMixin, unittest.TestCase):
         self.assertEqual(
             by_name["9par"], {"name": "9par", "spice": ".meas tran 9par PARAM='ui_ref*2'"}
         )
+
+
+class NonNumericLimitEnvelopeTests(unittest.TestCase):
+    """Issue #2038: both envelope commands load the bench through the shared
+    loader, so a check limit that is not a number stops them before a request
+    is written or a report graded, with the loader's own line instead of a
+    traceback. Written ``false``, the 50 % minimum spread on ``ui_ref`` --
+    the check that proves the rate axis reached the stimulus -- loaded, was
+    compared as zero, and a report whose 90 unit intervals are identical
+    verified as PASS."""
+
+    SLUG = "tmds-final-mux-eye"
+
+    def _commands(self, limit) -> dict:
+        """``verify r`` and ``write --record-id w`` on a copy of the
+        committed bench whose ``ui_ref`` minimum spread is ``limit``, with a
+        whole-grid report of one flat unit interval saved as record ``r``.
+        Each command's exit code, stdout and stderr, the point count of
+        every grade, the files ``write`` left and the manifest edited."""
+        root = make_temp_dir(self)
+        bench = root / "sim" / self.SLUG / "testbench"
+        shutil.copytree(SIM_DIR / self.SLUG / "testbench", bench)
+        manifest = bench / "tb.json"
+        data = json.loads(manifest.read_text())
+        self.assertEqual(data["checks"]["ui_ref"]["min_spread_pct"], 50.0)
+        data["checks"]["ui_ref"]["min_spread_pct"] = limit
+        manifest.write_text(json.dumps(data))
+        envelopes = bench.parent / "envelopes"
+        envelopes.mkdir()
+        flat = _synthetic_report(_TB_BY_NAME[self.SLUG], readings={"ui_ref": 1.3468e-9})
+        (envelopes / "r.json").write_text(json.dumps(flat))
+        (envelopes / "r.request.json").write_text("{}")
+        before = sorted(path.name for path in envelopes.iterdir())
+
+        outcome: dict = {"manifest": manifest, "corners": len(flat["corners"]), "graded": []}
+
+        def grade(tb, points):
+            outcome["graded"].append(len(points))
+            return evaluate_results(tb, points)
+
+        with (
+            mock.patch.object(run_envelope, "REPO_ROOT", root),
+            mock.patch.object(run_envelope, "SIM_DIR", root / "sim"),
+            mock.patch.object(run_envelope, "WORK_DIR", root / "sim" / ".work" / "envelopes"),
+            mock.patch.object(klt, "evaluate_results", side_effect=grade),
+        ):
+            for command, argv in (
+                ("verify", ["verify", self.SLUG, "r"]),
+                ("write", ["write", self.SLUG, "--record-id", "w"]),
+            ):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = run_envelope.main(argv)
+                outcome[command] = (code, out.getvalue(), err.getvalue())
+        outcome["written"] = sorted(
+            path.name for path in envelopes.iterdir() if path.name not in before
+        )
+        return outcome
+
+    def test_the_numeric_limit_fails_the_flat_unit_interval(self):
+        """The control: with the committed 50 %, and with the smallest
+        limit a manifest can write, the flat report is graded and fails."""
+        for limit in (50.0, 5e-324):
+            with self.subTest(limit=limit):
+                outcome = self._commands(limit)
+                code, out, err = outcome["verify"]
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(
+                    f"PROBLEM: check ui_ref min_spread_pct: observed 0.0 at grid (limit {limit!r})\n",
+                    out,
+                )
+                self.assertEqual(outcome["graded"], [outcome["corners"]])
+                self.assertEqual(outcome["graded"], [90])
+                self.assertEqual(outcome["write"][0::2], (0, ""))
+                self.assertEqual(outcome["written"], ["w.body.spice", "w.request.json"])
+
+    def test_an_unset_limit_grades_nothing_for_that_check(self):
+        outcome = self._commands(None)
+        code, out, err = outcome["verify"]
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.splitlines()[-1].startswith("PASS:"), out)
+        self.assertEqual(outcome["graded"], [90])
+
+    def test_a_limit_that_is_not_a_number_stops_both_commands_at_load(self):
+        for limit, read_as in (
+            (False, "the boolean false"),
+            (True, "the boolean true"),
+            ("50.0", "a string"),
+            (float("inf"), "inf"),
+            (10**400, "an integer too large for a float"),
+        ):
+            with self.subTest(limit=repr(limit)[:8]):
+                outcome = self._commands(limit)
+                refusal = (
+                    f"error: {outcome['manifest']}: check 'ui_ref' limit 'min_spread_pct' "
+                    f"must be a finite number, or null to leave it unset, not {read_as}\n"
+                )
+                for command in ("verify", "write"):
+                    self.assertEqual(outcome[command], (2, "", refusal), command)
+                self.assertEqual(outcome["graded"], [])
+                self.assertEqual(outcome["written"], [])
+
+    def test_the_commands_catch_the_refusal_alone(self):
+        """Any other ``ValueError`` is a defect, not a manifest to correct:
+        it keeps its traceback rather than being printed as one line."""
+        with (
+            mock.patch.object(run_envelope, "cmd_verify", side_effect=ValueError("a defect")),
+            self.assertRaisesRegex(ValueError, "^a defect$"),
+        ):
+            run_envelope.main(["verify", self.SLUG, "r"])
 
 
 class VerifyIncompleteFleetTests(unittest.TestCase):

@@ -13,7 +13,7 @@ import functools
 import re
 
 from .runner import _is_raw_meas_expr
-from .testbench import POINT_CHECKS, Testbench
+from .testbench import POINT_CHECKS, Testbench, configured_limits, has_line_break
 
 
 class BatchError(RuntimeError):
@@ -244,8 +244,7 @@ def limits_of(check: dict) -> dict | None:
     keys compare corners with each other and have no per-corner meaning, so
     ``klt sim`` cannot grade them (``grid_problems`` re-applies them to the
     collected report). ``None`` when the entry carries neither bound."""
-    limits = {key: check[key] for key in POINT_CHECKS if check.get(key) is not None}
-    return limits or None
+    return configured_limits(check, POINT_CHECKS) or None
 
 
 def tag_measurements(
@@ -311,7 +310,7 @@ def _check_shape(tb, name: str, expr: str) -> None:
         raise EnvelopeError(
             f"{tb.name}: measurement name {name!r} is not a valid klt sim name"
         )
-    if "\n" in expr or "\r" in expr:
+    if has_line_break(expr):
         raise EnvelopeError(f"{tb.name}: measurement {name!r}: expression must be one line")
 
 
