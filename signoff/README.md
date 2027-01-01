@@ -324,7 +324,11 @@ stimulus and that `klt sim` cannot grade per corner. For the eye mask,
 report per declared rate, and checks the 90-point union. Each citation is
 read as the path the manifest names — its request is the `.request.json`
 beside it — so a citation that is not a `.json` report is refused by name
-rather than resolved to a neighbouring file (#1904). The two cited
+rather than resolved to a neighbouring file (#1904). A rate slice's saved
+request must have run exactly the analysis the bench resolves for that rate
+now — its declared window, or the `TRANSIENT_WINDOWS` exception below — so
+a slice collected over another window is refused by ID with both analyses
+instead of passing under the current one (#2033). The two cited
 slices have 93.33% UI spread against the 50% minimum. The grader derives a
 citation's row coverage from the tags, so the manifest's `rows` cannot
 claim more than the envelope shows, and `sim/tests/test_klt_envelope.py`
