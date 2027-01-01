@@ -38,7 +38,7 @@ import platform
 import re
 import socket
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 from . import HARNESS_VERSION
@@ -74,6 +74,7 @@ from .testbench import (
     SpiceInput,
     SpiceInputs,
     Testbench,
+    configured_limits,
 )
 
 #: Subdirectories of ``sim/<experiment-slug>/`` defined by ``sim/README.md``.
@@ -256,56 +257,69 @@ def _summarize(samples_by_name: _SamplesByName, measure_names: Iterable[str]) ->
     return summary
 
 
+def _limit_failures(
+    name: str,
+    comparisons: dict[str, Callable[[float, float], bool]],
+    limits: dict,
+    observed: float | None,
+    at: str,
+) -> Iterator[dict]:
+    """One failure per limit of ``limits`` that ``observed`` violates, in
+    their order: the one place a check failure is built, for a point limit
+    and a spread limit alike. An undefined observation -- the spread of a
+    measurement with no readings, or with a zero mean -- fails each limit it
+    is held against."""
+    for kind, limit in limits.items():
+        if observed is None or comparisons[kind](observed, limit):
+            yield {
+                "measurement": name,
+                "kind": kind,
+                "limit": limit,
+                "value": observed,
+                "at": at,
+            }
+
+
 def _evaluate_checks(
     checks: dict[str, dict],
     samples_by_name: _SamplesByName,
     summary: dict,
 ) -> list[dict]:
-    """Return each measurement's point and spread failures in check order."""
+    """Return each measurement's point and spread failures in check order.
+
+    Both kinds take their limits from ``configured_limits``, the selection
+    the loader validated (``testbench.validate_checks``), so a limit is
+    compared only if it is a number the manifest set (issue #2038)."""
     failures: list[dict] = []
     for name, spec in checks.items():
-        # (kind, limit, strict comparison that violates it), minimum first.
-        # Only configured limits survive; with none, the samples are not read.
-        bounds = [
-            (kind, spec[kind], violates)
-            for kind, violates in POINT_CHECKS.items()
-            if spec.get(kind) is not None
-        ]
-        if bounds:
+        # Minimum first. Only configured limits survive; with none, the
+        # samples are not read.
+        point_limits = configured_limits(spec, POINT_CHECKS)
+        if point_limits:
             for result in samples_by_name[name]:
-                value = result.measurements[name]
-                for kind, limit, violates in bounds:
-                    if violates(value, limit):
-                        failures.append(
-                            {
-                                "measurement": name,
-                                "kind": kind,
-                                "limit": limit,
-                                "value": value,
-                                "at": result.point.corner_id,
-                            }
-                        )
+                failures.extend(
+                    _limit_failures(
+                        name,
+                        POINT_CHECKS,
+                        point_limits,
+                        result.measurements[name],
+                        result.point.corner_id,
+                    )
+                )
         # Grid-level spread checks. max_spread_pct is the usual "this must be
         # stable over PVT" assertion; min_spread_pct is its inverse and exists
         # to prove the harness is actually *moving* the corner -- a measurement
         # that is supposed to be strongly PVT-sensitive but comes back flat
         # means .temp / .lib never took effect.
-        for kind, violates in SPREAD_CHECKS.items():
-            limit = spec.get(kind)
-            if limit is None:
-                continue
-            observed = (summary.get(name) or {}).get("spread_pct")
-            # An undefined spread (no readings, or a zero mean) fails.
-            if observed is None or violates(observed, limit):
-                failures.append(
-                    {
-                        "measurement": name,
-                        "kind": kind,
-                        "limit": limit,
-                        "value": observed,
-                        "at": "grid",
-                    }
-                )
+        failures.extend(
+            _limit_failures(
+                name,
+                SPREAD_CHECKS,
+                configured_limits(spec, SPREAD_CHECKS),
+                (summary.get(name) or {}).get("spread_pct"),
+                "grid",
+            )
+        )
     return failures
 
 
@@ -490,6 +504,14 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     return {"full": not missing, "missing": missing}
 
 
+def _testbench_source(tb: Testbench) -> str:
+    """Repository-relative fragment path for the snapshot and Markdown citations.
+
+    The Spot receipt keeps only the basename in its ``netlist`` field.
+    """
+    return str(tb.netlist.relative_to(tb.experiment_dir.parent.parent))
+
+
 def build_record(
     tb: Testbench,
     points: list[PvtPoint],
@@ -569,6 +591,7 @@ def build_record(
         "statistical_convention": statistical_convention,
         "subset_reason": subset_reason,
         "matrix": conformance,
+        "testbench_source": _testbench_source(tb),
         "testbench": testbench_provenance if testbench_provenance is not None else tb.provenance(),
         "environment": env,
         "grid": {
@@ -843,7 +866,7 @@ def write_netlist_snapshot(
     header = "\n".join(
         [
             f"* Frozen netlist snapshot for record {record_id}",
-            f"* source     : {tb.netlist.relative_to(tb.experiment_dir.parent.parent)}",
+            f"* source     : {_testbench_source(tb)}",
             f"* sha256     : {inputs.netlist.sha256}",
             "* This is a verbatim copy taken at record time. Do not edit.",
             "",
@@ -1090,8 +1113,8 @@ def render_record(record: dict, experiment: str) -> str:
     stored = record["stored_evidence"]
     git = env["git"]
     pdk = env["pdk"]
-    testbench_prefix = f"sim/{experiment}/{TESTBENCH_DIRNAME}"
-    netlist = f"{testbench_prefix}/{tb['netlist']}"
+    netlist = record["testbench_source"]
+    manifest = f"sim/{experiment}/{TESTBENCH_DIRNAME}/{MANIFEST_NAME}"
 
     if tb.get("dut"):
         provenance = (
@@ -1124,7 +1147,7 @@ def render_record(record: dict, experiment: str) -> str:
     lines += _result_lines(record)
     lines += [
         "- **Links**:",
-        f"  - Testbench: `{netlist}`, `{testbench_prefix}/{MANIFEST_NAME}`",
+        f"  - Testbench: `{netlist}`, `{manifest}`",
     ]
     if tb.get("dut"):
         lines.append(f"  - DUT netlist: `{tb['dut']}`")

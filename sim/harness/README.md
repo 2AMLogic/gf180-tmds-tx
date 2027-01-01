@@ -624,6 +624,22 @@ nothing and the measurement would pass without it; the manifest is refused
 when it loads instead, naming the measurement and quoting the key. A key set
 to `null` is an unset limit.
 
+Every limit a check does set is a finite JSON number, kept as written — zero
+included, which is a limit like any other. A boolean, a quoted `"50.0"`, and a
+number too large to be finite (`1e999`) are load errors naming the manifest,
+the measurement and the limit: Python compares `false` as zero, so
+`"min_spread_pct": false` would pass a sweep that never moved. Write `null`,
+or leave the key out, for a limit that is not set. The loader, the grader and
+the `klt sim` request limits all take a check's limits from one selection
+(`harness.testbench.configured_limits`), so a value one of them compares or
+emits is one the loader accepted.
+
+A refused manifest is reported the same way everywhere a bench is loaded:
+`--list` marks the bench `!!` (CI fails on that marker), a run or a
+`--dry-run` preview exits 3 before any point runs, and
+`sim/run_envelope.py` and `sim/pex/gen_requests.py` print the loader's line
+and write nothing.
+
 `min_spread_pct` is a harness-integrity check: if `.temp` or a `.lib` section
 silently failed to apply, a strongly PVT-sensitive measurement would come back
 flat, and this catches that instead of reporting a suspiciously perfect result.

@@ -28,6 +28,7 @@ import io
 import itertools
 import json
 import os
+import shutil
 import sys
 import unittest
 from collections import Counter
@@ -212,6 +213,20 @@ class TagAndLimitTests(unittest.TestCase):
         self.assertEqual(klt.limits_of({"max": 0.15, "description": "x"}), {"max": 0.15})
         self.assertEqual(klt.limits_of({"min_spread_pct": 50.0}), None)
         self.assertEqual(klt.limits_of({}), None)
+
+    def test_limits_of_projects_the_selection_the_loader_validated(self):
+        """Issue #2038: the projection takes the point limits from
+        ``configured_limits`` -- the values ``validate_checks`` held to the
+        number rule -- so zero is a bound and only ``null`` leaves one out."""
+        self.assertEqual(klt.limits_of({"min": 0, "max": None}), {"min": 0})
+        self.assertEqual(klt.limits_of({"min": None, "max": 0.0}), {"max": 0.0})
+        self.assertEqual(klt.limits_of({"min": None, "max": None, "max_spread_pct": 0}), None)
+        check = {"max": 0.15, "min_spread_pct": 50.0, "description": "x"}
+        with mock.patch.object(
+            request_inputs, "configured_limits", wraps=request_inputs.configured_limits
+        ) as selected:
+            self.assertEqual(klt.limits_of(check), {"max": 0.15})
+        selected.assert_called_once_with(check, request_inputs.POINT_CHECKS)
 
     def test_every_check_gets_its_limits_and_every_map_check_its_row(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
@@ -1618,6 +1633,116 @@ class ManifestErrorTests(unittest.TestCase):
                 self.assertEqual(run_envelope.main([command, tb.experiment]), 2)
                 self.assertEqual(err.getvalue(), f"error: {ctx.exception}\n")
         self.assertFalse((tb.experiment_dir / "envelopes").exists())
+
+
+class NonNumericLimitEnvelopeTests(unittest.TestCase):
+    """Issue #2038: both envelope commands load the bench through the shared
+    loader, so a check limit that is not a number stops them before a request
+    is written or a report graded, with the loader's own line instead of a
+    traceback. Written ``false``, the 50 % minimum spread on ``ui_ref`` --
+    the check that proves the rate axis reached the stimulus -- loaded, was
+    compared as zero, and a report whose 90 unit intervals are identical
+    verified as PASS."""
+
+    SLUG = "tmds-final-mux-eye"
+
+    def _commands(self, limit) -> dict:
+        """``verify r`` and ``write --record-id w`` on a copy of the
+        committed bench whose ``ui_ref`` minimum spread is ``limit``, with a
+        whole-grid report of one flat unit interval saved as record ``r``.
+        Each command's exit code, stdout and stderr, the point count of
+        every grade, the files ``write`` left and the manifest edited."""
+        root = make_temp_dir(self)
+        bench = root / "sim" / self.SLUG / "testbench"
+        shutil.copytree(SIM_DIR / self.SLUG / "testbench", bench)
+        manifest = bench / "tb.json"
+        data = json.loads(manifest.read_text())
+        self.assertEqual(data["checks"]["ui_ref"]["min_spread_pct"], 50.0)
+        data["checks"]["ui_ref"]["min_spread_pct"] = limit
+        manifest.write_text(json.dumps(data))
+        envelopes = bench.parent / "envelopes"
+        envelopes.mkdir()
+        flat = _synthetic_report(_TB_BY_NAME[self.SLUG], readings={"ui_ref": 1.3468e-9})
+        (envelopes / "r.json").write_text(json.dumps(flat))
+        (envelopes / "r.request.json").write_text("{}")
+        before = sorted(path.name for path in envelopes.iterdir())
+
+        outcome: dict = {"manifest": manifest, "corners": len(flat["corners"]), "graded": []}
+
+        def grade(tb, points):
+            outcome["graded"].append(len(points))
+            return evaluate_results(tb, points)
+
+        with (
+            mock.patch.object(run_envelope, "REPO_ROOT", root),
+            mock.patch.object(run_envelope, "SIM_DIR", root / "sim"),
+            mock.patch.object(run_envelope, "WORK_DIR", root / "sim" / ".work" / "envelopes"),
+            mock.patch.object(klt, "evaluate_results", side_effect=grade),
+        ):
+            for command, argv in (
+                ("verify", ["verify", self.SLUG, "r"]),
+                ("write", ["write", self.SLUG, "--record-id", "w"]),
+            ):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = run_envelope.main(argv)
+                outcome[command] = (code, out.getvalue(), err.getvalue())
+        outcome["written"] = sorted(
+            path.name for path in envelopes.iterdir() if path.name not in before
+        )
+        return outcome
+
+    def test_the_numeric_limit_fails_the_flat_unit_interval(self):
+        """The control: with the committed 50 %, and with the smallest
+        limit a manifest can write, the flat report is graded and fails."""
+        for limit in (50.0, 5e-324):
+            with self.subTest(limit=limit):
+                outcome = self._commands(limit)
+                code, out, err = outcome["verify"]
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(
+                    f"PROBLEM: check ui_ref min_spread_pct: observed 0.0 at grid (limit {limit!r})\n",
+                    out,
+                )
+                self.assertEqual(outcome["graded"], [outcome["corners"]])
+                self.assertEqual(outcome["graded"], [90])
+                self.assertEqual(outcome["write"][0::2], (0, ""))
+                self.assertEqual(outcome["written"], ["w.body.spice", "w.request.json"])
+
+    def test_an_unset_limit_grades_nothing_for_that_check(self):
+        outcome = self._commands(None)
+        code, out, err = outcome["verify"]
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.splitlines()[-1].startswith("PASS:"), out)
+        self.assertEqual(outcome["graded"], [90])
+
+    def test_a_limit_that_is_not_a_number_stops_both_commands_at_load(self):
+        for limit, read_as in (
+            (False, "the boolean false"),
+            (True, "the boolean true"),
+            ("50.0", "a string"),
+            (float("inf"), "inf"),
+            (10**400, "an integer too large for a float"),
+        ):
+            with self.subTest(limit=repr(limit)[:8]):
+                outcome = self._commands(limit)
+                refusal = (
+                    f"error: {outcome['manifest']}: check 'ui_ref' limit 'min_spread_pct' "
+                    f"must be a finite number, or null to leave it unset, not {read_as}\n"
+                )
+                for command in ("verify", "write"):
+                    self.assertEqual(outcome[command], (2, "", refusal), command)
+                self.assertEqual(outcome["graded"], [])
+                self.assertEqual(outcome["written"], [])
+
+    def test_the_commands_catch_the_refusal_alone(self):
+        """Any other ``ValueError`` is a defect, not a manifest to correct:
+        it keeps its traceback rather than being printed as one line."""
+        with (
+            mock.patch.object(run_envelope, "cmd_verify", side_effect=ValueError("a defect")),
+            self.assertRaisesRegex(ValueError, "^a defect$"),
+        ):
+            run_envelope.main(["verify", self.SLUG, "r"])
 
 
 class VerifyIncompleteFleetTests(unittest.TestCase):
