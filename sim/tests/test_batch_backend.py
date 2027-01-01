@@ -55,6 +55,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import klt_envelope as envelope_mod  # noqa: E402
+from harness import request_inputs as request_inputs_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
@@ -383,7 +384,9 @@ class MeasurementTranslationTests(unittest.TestCase):
     ``tag_measurements`` -- so they take the three forms ``klt sim`` can
     evaluate (raw ``.meas`` cards, ``PARAM`` cards over raw-card results,
     dependency-ordered ``expr`` entries) and each carries the ``limits`` of
-    its ``checks`` entry.
+    its ``checks`` entry. ``batch._measurements`` is the builders' one
+    measurements step itself (``request_inputs.request_measurements``, issue
+    #1960), so the translator and tagger are observed in that module.
 
     ``batch._measurements`` used to emit every non-``TRIG`` entry as an
     ``expr``. A control-block expression cannot read a ``.meas`` card's
@@ -515,18 +518,23 @@ class MeasurementTranslationTests(unittest.TestCase):
             self.assertNotIn("spec_row", entry)
 
     def test_measurements_delegate_to_the_shared_translator_and_tagger(self):
+        self.assertIs(batch_mod._measurements, request_inputs_mod.request_measurements)
         expected = envelope_mod.translate_measurements(self.eye, kind="tran")
         with (
             mock.patch.object(
-                batch_mod, "translate_measurements", wraps=batch_mod.translate_measurements
+                request_inputs_mod,
+                "translate_measurements",
+                wraps=request_inputs_mod.translate_measurements,
             ) as translate,
             mock.patch.object(
-                batch_mod, "tag_measurements", wraps=batch_mod.tag_measurements
+                request_inputs_mod, "tag_measurements", wraps=request_inputs_mod.tag_measurements
             ) as tag,
         ):
             measurements = batch_mod._measurements(self.eye, "tran")
-        translate.assert_called_once_with(self.eye, kind="tran")
-        tag.assert_called_once_with(expected, self.eye)
+        # No node rewrites and no ``spec_row`` tags: those are the PEX
+        # generator's and the envelope's.
+        translate.assert_called_once_with(self.eye, node_rewrites=(), kind="tran")
+        tag.assert_called_once_with(expected, self.eye, None)
         self.assertEqual(measurements, envelope_mod.tag_measurements(expected, self.eye))
 
     def test_grid_prepares_the_translation_once_and_shares_it(self):
@@ -538,14 +546,19 @@ class MeasurementTranslationTests(unittest.TestCase):
         with (
             swept_submit() as submitted,
             mock.patch.object(
-                batch_mod, "translate_measurements", wraps=batch_mod.translate_measurements
+                request_inputs_mod,
+                "translate_measurements",
+                wraps=request_inputs_mod.translate_measurements,
             ) as translate,
         ):
             results = batch_mod.run_swept(self.eye, fake_pdk(), grid, workdir, jobs=2)
             text = batch_mod.dry_run_swept_text(self.eye, fake_pdk(), grid)[0]
         self.assertEqual([r.status for r in results], ["ok"] * len(grid))
         self.assertEqual(translate.call_count, 2)
-        self.assertEqual([c.kwargs for c in translate.call_args_list], [{"kind": "tran"}] * 2)
+        self.assertEqual(
+            [c.kwargs for c in translate.call_args_list],
+            [{"node_rewrites": (), "kind": "tran"}] * 2,
+        )
         standalone = self.measurements()
         self.assertEqual(len(standalone), len(self.eye.measure))
         for request in submitted:
@@ -612,22 +625,34 @@ class MeasurementTranslationTests(unittest.TestCase):
                 submit.assert_not_called()
 
     def test_batch_shape_guards_still_precede_translation(self):
-        """The batch-only shape checks -- a valid ``klt sim`` name, a
-        one-line expression, raw entries included -- run before the
-        translator is consulted."""
+        """The batch leg's shape checks -- a valid ``klt sim`` name, a
+        one-line expression (no line feed and no carriage return), raw
+        entries and ``PARAM`` formulas included -- run on every entry before
+        the translator is consulted, and name the bench."""
+        raw = "TRIG v(x) val=1 rise=1"
         for measure, message in (
-            ({"9bad": "v(x)"}, "not a valid klt sim name"),
-            ({"x": "TRIG v(x) val=1 rise=1\nTARG v(x) val=0"}, "must be one line"),
-            ({"x": "v(x)\n+v(y)"}, "must be one line"),
+            ({"9bad": "v(x)"}, "measurement name '9bad' is not a valid klt sim name"),
+            ({"9raw": raw}, "measurement name '9raw' is not a valid klt sim name"),
+            ({"x": raw, "9par": "m_x*2"}, "measurement name '9par' is not a valid klt sim name"),
+            # ``$`` would let a trailing line feed through; the whole name is matched.
+            ({"x\n": "v(x)"}, "is not a valid klt sim name"),
+            ({"x": "TRIG v(x) val=1 rise=1\nTARG v(x) val=0"}, "'x': expression must be one line"),
+            ({"x": "TRIG v(x) val=1 rise=1\rTARG v(x) val=0"}, "'x': expression must be one line"),
+            ({"x": raw, "y": "m_x\n*2"}, "'y': expression must be one line"),
+            ({"x": "v(x)\n+v(y)"}, "'x': expression must be one line"),
+            ({"x": "v(x)\r+v(y)"}, "'x': expression must be one line"),
+            ({"x": "v(x)\r\n+v(y)"}, "'x': expression must be one line"),
         ):
             with self.subTest(measure=measure):
                 tb = dataclasses.replace(per_rate_testbench(self), measure=measure)
                 with (
-                    mock.patch.object(batch_mod, "translate_measurements") as translate,
-                    self.assertRaisesRegex(batch_mod.BatchError, message),
+                    mock.patch.object(request_inputs_mod, "translate_measurements") as translate,
+                    self.assertRaises(batch_mod.BatchError) as refused,
                 ):
                     batch_mod._measurements(tb, "tran")
                 translate.assert_not_called()
+                self.assertTrue(str(refused.exception).startswith(f"{tb.name}: "))
+                self.assertIn(message, str(refused.exception))
 
     def test_both_modules_import_in_either_order(self):
         """``klt_envelope`` imports from ``batch``; whichever a caller
@@ -1430,7 +1455,9 @@ class BatchCliFlagTests(unittest.TestCase):
     def test_the_default_preview_is_the_swept_requests_and_stages_no_models(self):
         tb = per_rate_testbench(self)
         with mock.patch.object(
-                batch_mod, "translate_measurements", wraps=batch_mod.translate_measurements
+                request_inputs_mod,
+                "translate_measurements",
+                wraps=request_inputs_mod.translate_measurements,
             ) as translate:
             text, err = self._preview(tb)
         # Both documents and the summary's count come from one rendering.
@@ -1745,6 +1772,9 @@ class GridPreparationTests(unittest.TestCase):
         for case, measure, message in (
             ("invalid name", {"9bad": "v(x)"}, "not a valid klt sim name"),
             ("multiline expression", {"x": "v(x)\n+v(y)"}, "must be one line"),
+            ("carriage return", {"x": "v(x)\r+v(y)"}, "must be one line"),
+            ("continued raw card", {"x": "TRIG v(x) val=1 rise=1\n+ TARG v(x) val=0 fall=1"},
+             "must be one line"),
         ):
             with self.subTest(case=case):
                 tb = dataclasses.replace(per_rate_testbench(self), measure=measure)

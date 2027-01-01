@@ -1543,6 +1543,81 @@ class GradedLimitsTests(unittest.TestCase):
         self.assertIn("no_such_measure", message)
 
 
+class UnusableExpressionTests(unittest.TestCase):
+    """Issue #1960: the generator takes its measurements from the request
+    builders' one step (``harness.request_inputs.request_measurements``),
+    so an ``expr`` entry ``klt sim`` would refuse at submission -- a name
+    that is not a vector name, a line feed or a carriage return in the
+    expression -- fails generation by name before any file is written, and
+    fails CI's structural check.
+
+    The generator used to call the translator and the tagger itself and
+    skipped the batch builder's checks: ``--check`` passed and all six
+    files were written around an entry the pinned ``klt sim`` rejected.
+    """
+
+    EYE = "cml-driver-eye"
+
+    UNUSABLE = (
+        ({"9bad": "vecmax(v(outp_c0))"}, "measurement name '9bad' is not a valid klt sim name"),
+        ({"linebreak": "vecmax(v(outp_c0))\n+1"}, "measurement 'linebreak': expression must be one line"),
+        ({"cr": "vecmax(v(outp_c0))\r+1"}, "measurement 'cr': expression must be one line"),
+    )
+
+    def _eye_with(self, extra: dict[str, str]) -> tb_mod.Testbench:
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        tb.measure = {**tb.measure, **extra}
+        return tb
+
+    def test_an_unusable_expression_is_rejected_before_writing(self):
+        for extra, expected in self.UNUSABLE:
+            with self.subTest(extra=extra):
+                message = _assert_rejected_before_writing(self, self._eye_with(extra), SystemExit)
+                self.assertEqual(message, f"{self.EYE}: {expected}")
+
+    def test_check_mode_rejects_the_same_bench(self):
+        """``--check`` is what CI runs (``.github/scripts/lint.sh``)."""
+        for extra, expected in self.UNUSABLE:
+            with self.subTest(extra=extra):
+                with _patched_loader(self.EYE, self._eye_with(extra)), contextlib.redirect_stdout(
+                    io.StringIO()
+                ) as out, self.assertRaises(SystemExit) as ctx:
+                    gen.main(["--check"])
+                self.assertEqual(str(ctx.exception), f"{self.EYE}: {expected}")
+                self.assertEqual(out.getvalue(), "")
+
+    def test_the_expression_is_checked_after_the_wrapper_rewrite(self):
+        """The rules are read off the entry as emitted, so a line break this
+        generator's own node rewrites brought in is a ``SystemExit`` too."""
+        bench = _tb({"a": "vecmax(v(xvhi.tail))"})
+        self.assertEqual(
+            gen._graded_measurements(bench), [{"name": "a", "expr": "vecmax(v(xvhi.xcore.tail))"}]
+        )
+        with mock.patch.object(gen, "NODE_REWRITES", (("xvhi.tail", "xvhi.xcore\n.tail"),)):
+            with self.assertRaisesRegex(
+                SystemExit, "^unit-bench: measurement 'a': expression must be one line$"
+            ):
+                gen._graded_measurements(bench)
+
+    def test_cards_klt_sim_accepts_still_generate(self):
+        """A continued raw card and digit-leading raw and ``PARAM`` names
+        are accepted by ``klt sim``; every request of the bench carries
+        them as declared."""
+        continued = "TRIG v(inref) VAL=0 FALL=1\n+ TARG v(inref) VAL=0 RISE=1"
+        _files, pairs = _generate_for(
+            self.EYE, self._eye_with({"9raw": continued, "9par": "m_ui_ref*2"})
+        )
+        self.assertEqual(len(pairs), 1)
+        for _body, request in pairs:
+            by_name = {entry["name"]: entry for entry in request["measurements"]}
+            self.assertEqual(
+                by_name["9raw"], {"name": "9raw", "spice": f".meas tran 9raw {continued}"}
+            )
+            self.assertEqual(
+                by_name["9par"], {"name": "9par", "spice": ".meas tran 9par PARAM='ui_ref*2'"}
+            )
+
+
 class OutputLocationTests(unittest.TestCase):
     """Issue #979: the requests are generated when there is a run to make, not
     committed, so nothing on disk is compared against them."""
