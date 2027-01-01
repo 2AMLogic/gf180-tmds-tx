@@ -438,6 +438,13 @@ included file by path, so the harness compares that stamp with a fresh capture
 of the DUT. On a mismatch, the corner CLI refuses to write a record and a Spot
 campaign refuses to write `results.json` (issue #710).
 
+The testbench fragment is included by path as well. The same capture is held
+to the fragment text the loader validated, and both runners refuse a fragment
+that changed during the run the same way, naming the file and exiting 3
+(issue #1940). That comparison is of decoded text: an edit to line endings
+alone, or one restored before the capture, passes it. A `--no-write` run and a
+`--dry-run` preview publish nothing and make neither check.
+
 `subset_reason` (optional) pre-declares why this experiment's grid is a
 deliberate subset of the mandated matrix — for a testbench that sweeps an
 axis internally, say. `--subset-reason` still overrides it, and either way the

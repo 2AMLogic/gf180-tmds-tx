@@ -315,14 +315,10 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         raise CampaignError(str(exc)) from exc
     wall = time.monotonic() - wall_start
 
-    inputs = report.capture_inputs(tb)
-    drift = report.dut_digest_drift(results, inputs)
-    if drift:
-        raise CampaignError(
-            f"the DUT netlist {tb.dut_path} changed during the run. "
-            f"The digest cited by {len(drift)} of {len(results)} decks differs "
-            "from the captured DUT. Re-run against a stable DUT."
-        )
+    try:
+        inputs = report.capture_unchanged_inputs(tb, results)
+    except ValueError as exc:
+        raise CampaignError(str(exc)) from exc
 
     logs, missing = _log_inventory(log_dir, points)
     empty = [log.name for log in logs if log.stat().st_size == 0]

@@ -47,8 +47,9 @@ def run_stubbed_cli(argv: list[str], grid) -> dict:
     """The real CLI on ``argv`` with every backend stubbed: the PDK lookup,
     ngspice, both grid runners (``grid``) and the evidence preflight, store and
     writers. Returns the exit code and captured output, the record
-    ``build_record`` returned (``None`` when none was built), and whether the
-    evidence preflight, store, netlist snapshot and record write were called."""
+    ``build_record`` returned (``None`` when none was built), whether the
+    evidence preflight, store, netlist snapshot and record write were called,
+    and the input capture the snapshot writer was handed (``None`` uncalled)."""
     seen = {"record": None}
     build_record = report_mod.build_record
 
@@ -83,6 +84,7 @@ def run_stubbed_cli(argv: list[str], grid) -> dict:
         "preflighted": preflight.called,
         "stored": store.called,
         "snapshotted": snapshot.called,
+        "snapshot_inputs": snapshot.call_args.kwargs["inputs"] if snapshot.called else None,
         "written": write.called,
     }
 
@@ -361,28 +363,35 @@ class CliLogCollisionTests(unittest.TestCase):
         self.assertNotIn("subset of the PVT matrix", run["err"])
 
 
-class CliDutDriftTests(unittest.TestCase):
-    """Issue #710: a recording run refuses to publish when the DUT its
-    netlists cited no longer hashes to the file at publication.
+class CliInputDriftTests(unittest.TestCase):
+    """Issues #710 and #1940: a recording run refuses to publish when a SPICE
+    input is no longer the one its grid ran.
 
     Both grids compose every deck and body from one read of the DUT, but
     ngspice and ``klt sim`` open the included file by path to simulate, so
     an edit landing between that read and a point's run is simulated under
     bytes no deck names. The CLI compares the digest each result carries
     (``PointResult.dut_sha256``) with the capture its record and snapshot
-    are written from and stops before anything is stored. The real CLI runs
+    are written from and stops before anything is stored. The testbench
+    fragment is included by path too, and the same capture is held to the
+    text the loader validated (``Testbench.netlist_text``). The real CLI runs
     on the bench's directory with every backend stubbed
     (``run_stubbed_cli``). The stubbed grid stamps its results the way the real one does,
-    with the DUT's digest as the grid read it, and may edit the DUT
+    with the DUT's digest as the grid read it, and may edit either input
     afterwards, the way a mid-run edit would land.
     """
 
     REASON = "one point exercises the publication path; not a full-matrix claim"
     EDITED = ".subckt dut_under_test\n* edited while the grid ran\n.ends\n"
+    FRAGMENT = b"* fragment\nV1 out 0 DC 1e-13\n"
+    FRAGMENT_EDITED = b"* fragment\nV1 out 0 DC 2\n"
 
-    def _cli(self, tb, dut, *extra, edit_after_grid=None, cites=None) -> dict:
+    def _cli(
+        self, tb, dut, *extra, edit_after_grid=None, cites=None, netlist_after_grid=None
+    ) -> dict:
         """Run the CLI on ``tb``'s one-point grid. ``edit_after_grid``
-        rewrites the DUT once the stubbed grid returns; ``cites`` overrides
+        rewrites the DUT once the stubbed grid returns and
+        ``netlist_after_grid`` the fragment; ``cites`` overrides
         the digest the stubbed results carry (default: the DUT's digest as
         it stands when the grid runs). Returns ``run_stubbed_cli``'s result."""
 
@@ -396,6 +405,8 @@ class CliDutDriftTests(unittest.TestCase):
             ]
             if edit_after_grid is not None:
                 dut.write_text(edit_after_grid)
+            if netlist_after_grid is not None:
+                tb_.netlist.write_bytes(netlist_after_grid)
             return results
 
         return run_stubbed_cli(
@@ -464,6 +475,107 @@ class CliDutDriftTests(unittest.TestCase):
         self.assertIsNone(run["record"])
         self.assertFalse(run["preflighted"])
         self.assertFalse(run["stored"])
+
+    def _bench(self, fragment: bytes, *, with_dut: bool):
+        """A bench loaded with ``fragment`` as its testbench netlist, with or
+        without a DUT, and the DUT's path (``None`` without one)."""
+        tb, dut = dut_testbench(self) if with_dut else (options_testbench(self), None)
+        tb.netlist.write_bytes(fragment)
+        return tb_mod.load(tb.directory), dut
+
+    def test_a_fragment_edited_after_the_grid_stops_publication_on_both_backends(self):
+        """Issue #1940: the readings came from one stimulus and the capture
+        would cite and freeze another. An empty fragment is a loaded text
+        like any other, so an edit to or from one is refused too."""
+        cases = (
+            ("edited", self.FRAGMENT, self.FRAGMENT_EDITED),
+            ("filled", b"", self.FRAGMENT_EDITED),
+            ("emptied", self.FRAGMENT, b""),
+        )
+        for with_dut in (False, True):
+            for backend in ("local", "batch"):
+                for name, loaded, replacement in cases:
+                    with self.subTest(dut=with_dut, backend=backend, fragment=name):
+                        tb, dut = self._bench(loaded, with_dut=with_dut)
+                        extra = ("--backend", "batch") if backend == "batch" else ()
+                        run = self._cli(tb, dut, *extra, netlist_after_grid=replacement)
+                        self.assert_nothing_published(run)
+                        self.assertIn(
+                            f"the testbench netlist {tb.netlist} changed during the run",
+                            run["err"],
+                        )
+                        self.assertIn("nothing recorded", run["err"])
+                        self.assertNotIn("DUT netlist", run["err"])
+                        self.assertNotIn("record    :", run["out"])
+                        self.assertEqual(
+                            tb.netlist.read_bytes(), replacement, "the edit is left in place"
+                        )
+
+    def test_an_unchanged_fragment_is_recorded_with_its_digest(self):
+        for with_dut in (False, True):
+            for backend in ("local", "batch"):
+                for loaded in (self.FRAGMENT, b""):
+                    with self.subTest(dut=with_dut, backend=backend, fragment=loaded):
+                        tb, dut = self._bench(loaded, with_dut=with_dut)
+                        extra = ("--backend", "batch") if backend == "batch" else ()
+                        run = self._cli(tb, dut, *extra)
+                        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                        self.assertEqual(
+                            run["record"]["testbench"]["netlist_sha256"],
+                            hashlib.sha256(loaded).hexdigest(),
+                        )
+                        self.assertTrue(run["stored"])
+                        self.assertTrue(run["snapshotted"])
+                        self.assertTrue(run["written"])
+
+    def test_a_fragment_rewritten_with_other_line_endings_is_still_recorded(self):
+        """The comparison is of decoded text, as the loader kept it. The
+        record cites the digest of the bytes captured, CRLF included."""
+        tb, dut = self._bench(self.FRAGMENT, with_dut=False)
+        crlf = self.FRAGMENT.replace(b"\n", b"\r\n")
+        run = self._cli(tb, dut, netlist_after_grid=crlf)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(
+            run["record"]["testbench"]["netlist_sha256"], hashlib.sha256(crlf).hexdigest()
+        )
+
+    def test_a_dut_and_fragment_both_edited_are_refused_naming_the_dut(self):
+        tb, dut = self._bench(self.FRAGMENT, with_dut=True)
+        run = self._cli(
+            tb, dut, edit_after_grid=self.EDITED, netlist_after_grid=self.FRAGMENT_EDITED
+        )
+        self.assert_nothing_published(run)
+        self.assertIn(f"the DUT netlist {tb.dut_path} changed during the run", run["err"])
+
+    def test_a_no_write_run_summarizes_without_consulting_the_fragment(self):
+        tb, dut = self._bench(self.FRAGMENT, with_dut=True)
+        run = self._cli(tb, dut, "--no-write", netlist_after_grid=self.FRAGMENT_EDITED)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("summary (1/1 points ok", run["out"])
+        self.assertIn("evidence  : not recorded (--no-write)", run["out"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["stored"])
+
+    def test_one_capture_is_checked_cited_and_frozen(self):
+        """The writers get the capture the check passed, so each input is
+        read once between the grid and the record."""
+        tb, dut = self._bench(self.FRAGMENT, with_dut=True)
+        captures = []
+        capture_inputs = report_mod.capture_inputs
+
+        def capture(tb_):
+            captures.append(capture_inputs(tb_))
+            return captures[-1]
+
+        with mock.patch.object(report_mod, "capture_inputs", side_effect=capture):
+            run = self._cli(tb, dut)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        [captured] = captures
+        self.assertIs(run["snapshot_inputs"], captured)
+        self.assertEqual(captured.netlist.text, tb.netlist_text)
+        testbench = run["record"]["testbench"]
+        self.assertEqual(testbench["netlist_sha256"], captured.netlist.sha256)
+        self.assertEqual(testbench["dut_sha256"], captured.dut.sha256)
 
     def test_drift_reports_the_stale_results_in_grid_order_and_nothing_else(self):
         """``report.dut_digest_drift`` keeps grid order, passes the results
