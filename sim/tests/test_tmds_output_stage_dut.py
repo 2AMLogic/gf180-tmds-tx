@@ -55,7 +55,7 @@ class OutputStageTests(unittest.TestCase):
                 self.assertEqual(tb.dut, DUT)
                 self.assertEqual(tb.dut_provenance_class, "extracted")
                 instances = {}
-                for card in _logical_cards(tb.netlist):
+                for card in _logical_cards(tb.netlist_text):
                     if card.lower().startswith("x"):
                         instance, *nets, cell = card.lower().split()
                         self.assertIn(cell, cells, card)

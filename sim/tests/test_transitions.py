@@ -261,7 +261,7 @@ class Row5BenchTests(unittest.TestCase):
         for slug, tb in self.tbs.items():
             gates[slug] = [
                 line
-                for line in tb.netlist.read_text().splitlines()
+                for line in tb.netlist_text.splitlines()
                 if line.startswith((".param tlv_", "vglv", "vgfall ", "vgrise "))
             ]
         self.assertEqual(gates[ROW5_BENCHES[0]], gates[ROW5_BENCHES[1]])

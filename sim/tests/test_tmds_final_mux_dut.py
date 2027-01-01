@@ -391,7 +391,7 @@ class ModelBindingTests(unittest.TestCase):
         self.assertEqual(len(self.translated), len(self.extracted))
 
     def test_no_bare_deck_class_survives_on_a_card(self):
-        cards = _logical_cards(DUT)
+        cards = _logical_cards(DUT.read_text())
         for card in cards:
             self.assertNotRegex(
                 card,
@@ -607,7 +607,7 @@ class WrapperTests(unittest.TestCase):
     def test_the_dut_owns_no_deck_directives(self):
         # The harness sweeps the corner; a DUT that carried its own .lib or
         # .temp would pin it (sim/harness/testbench.py's DUT rule).
-        for card in _logical_cards(DUT):
+        for card in _logical_cards(self.text):
             self.assertNotIn(
                 card.split()[0].lower(),
                 (".lib", ".temp", ".include", ".end", ".control", ".endc"),
