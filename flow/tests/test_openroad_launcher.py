@@ -129,7 +129,7 @@ class StubLauncher:
     def __call__(self, script: str, log_path: Path) -> tuple[int, str]:
         self.calls.append((script, log_path))
         if "\nwrite_def " in script:
-            touch(tcl_path(script, "write_def"))
+            tcl_path(script, "write_def").write_text("new routed DEF")
         for command in self.artifacts:
             tcl_path(script, command).write_text(f"output from {command}")
         return self.reply(script, log_path)

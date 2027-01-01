@@ -743,13 +743,11 @@ def main() -> int:
     print(f"Place-and-routing {TOP} ...")
     try:
         returncode, log_text = run_openroad(script, log_path)
+        if openroad_failed(returncode, log_text, log_path, check_bracketed=False):
+            return 1
+        require_output(run_def, FINAL_DEF)
     except PnrError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    if openroad_failed(returncode, log_text, log_path, check_bracketed=False):
-        return 1
-    if not run_def.is_file():
-        print(f"ERROR: openroad reported success but {run_def} was not written", file=sys.stderr)
         return 1
     def_sha256 = synth.sha256(run_def)
     publish_def(run_def)

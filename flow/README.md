@@ -108,18 +108,20 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
 Each run writes its netlist, routed DEF or SDF/SPEF pair in a private
 directory. The driver checks the files there before replacing the shared
 outputs, so a previous or overlapping run cannot supply a missing file.
-A missing output leaves the previous copy in place, so check the driver's
-exit status before using it. If two runs try to create the same report
-script, only one launches the tool. To replay a saved synthesis or extraction
-script directly, recreate the temporary output directory named by
-`write_verilog` or by `write_sdf` and `write_spef`.
+Missing files, empty files and symlinks at the staged paths leave the
+previous outputs in place, so check the driver's exit status before
+using them. The DEF check also runs with `--skip-gds`.
 
-Synthesis, post-route netlist export and SDF extraction reject symlinks
-at the staged output paths. They check each destination before launch
-and again before replacement. At the destination they refuse
+If two runs try to create the same report script, only one launches the
+tool. To replay a saved synthesis or extraction script directly, recreate
+the temporary output directory named by `write_verilog` or by `write_sdf`
+and `write_spef`.
+
+Synthesis, post-route netlist export and SDF extraction check each
+destination before launch and again before replacement. They refuse
 read-only files and special files such as FIFOs, replace a symlink itself
 and limit a regular file's permissions to the bits allowed by both the old
-file and the tool's output. Netlist export also refuses an empty netlist.
+file and the tool's output.
 
 From a clean checkout, with the gf180mcu PDK installed (same PDK-pinning
 convention as `sim/` -- see `sim/README.md`'s "PDK variant" and
