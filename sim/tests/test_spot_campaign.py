@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import datetime as _dt
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -1947,6 +1948,57 @@ class RecordTests(CampaignCase):
         self.assertIn("- **Overall: FAIL**", text)
         self.assertIn("FAIL — vout max=2 (got 3)", text)
         self.assertEqual(self.envelope(record_id)["exit_code"], 1)
+
+    def assert_agreeing_receipts_cannot_overrule_the_measurements(
+        self, measured: int, claimed: int
+    ):
+        """The CLI and the envelope builder both reject a unanimous wrong exit code."""
+        code, out = self.run_campaign()
+        self.assertEqual(code, measured, out)
+        collected = self.collected(claimed)
+        message = (
+            f"run.json exit_code {claimed} disagrees with the measurement verdict "
+            f"(expected {measured})"
+        )
+        with patch.object(
+            spot_campaign, "build_envelope", wraps=spot_campaign.build_envelope
+        ) as build, patch.object(evidence_store, "store_run") as upload:
+            code, out = self.record(collected)
+            upload.assert_not_called()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(message, out)
+        self.assert_nothing_written()
+
+        build.assert_called_once()
+        signature = inspect.signature(spot_campaign.build_envelope)
+        self.assertNotIn("expected_exit", signature.parameters)
+        args, kwargs = build.call_args
+        with self.assertRaisesRegex(spot_campaign.CampaignError, re.escape(message)):
+            spot_campaign.build_envelope(*args, **kwargs)
+
+        # The CLI refuses incomplete grids earlier. A direct call still has
+        # to distinguish an error verdict from a pass or a failed check.
+        call = signature.bind(*args, **kwargs)
+        call.arguments["record"] = {**call.arguments["record"], "status": "error"}
+        with self.assertRaisesRegex(spot_campaign.CampaignError, r"expected 2\)"):
+            spot_campaign.build_envelope(*call.args, **call.kwargs)
+
+        # The same call builds the envelope once the receipts report the verdict.
+        shutil.rmtree(collected.parent)
+        self.collected(measured)
+        envelope, _ = spot_campaign.build_envelope(*args, **kwargs)
+        self.assertEqual(envelope["exit_code"], measured)
+
+    def test_receipts_all_claiming_exit_1_cannot_fail_an_in_spec_grid(self):
+        self.assert_agreeing_receipts_cannot_overrule_the_measurements(
+            spot_campaign.EXIT_OK, spot_campaign.EXIT_CHECK_FAILED
+        )
+
+    def test_receipts_all_claiming_exit_0_cannot_pass_an_out_of_spec_grid(self):
+        self.out_of_spec = {GRID[0]}
+        self.assert_agreeing_receipts_cannot_overrule_the_measurements(
+            spot_campaign.EXIT_CHECK_FAILED, spot_campaign.EXIT_OK
+        )
 
 
 class DefaultGridTests(unittest.TestCase):
