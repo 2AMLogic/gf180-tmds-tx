@@ -23,8 +23,9 @@ ordering, deduplication and unknown-name error reach the generated set
 unchanged. And the swept form (issue #838): one request over one body per
 bench, sweeping supply and rate with a zipped ``corners.params`` axis --
 one per rate for a bench with per-rate transient windows -- covering the
-harness's mandated grid exactly once, each request naming its own body and
-carrying its rates' analysis. And the option block (issue #694): prepared
+harness's mandated grid exactly once, each request naming its own body,
+carrying its rates' analysis and sending each named corner's own ordered
+model sections (issue #1938). And the option block (issue #694): prepared
 per bench -- the shared option builder's lines with the manifest's own
 ``reltol`` settings removed, and only those: a setting sharing a card with
 one keeps its place (issue #1939) -- and handed to every body's renderer,
@@ -74,7 +75,7 @@ if str(PEX_DIR) not in sys.path:
     sys.path.insert(0, str(PEX_DIR))
 
 import gen_requests as gen  # noqa: E402
-from _harness_fixtures import make_temp_dir  # noqa: E402
+from _harness_fixtures import grid_of, make_temp_dir  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import klt_envelope as envelope_mod  # noqa: E402
@@ -1130,28 +1131,36 @@ def _rates_analysis(tb: tb_mod.Testbench, rate: float) -> dict:
     return {"kind": kind, "args": args}
 
 
-def _units(request: dict) -> list[tuple[str, float, float, float]]:
-    """A request's units as ``(process, temperature, supply, rate)``, in
-    ``klt sim``'s documented expansion order: process, then temperature,
-    then the zipped ``corners.params`` row."""
+def _units(request: dict) -> list[corners_mod.PvtPoint]:
+    """A request's units as harness points, comparable with ``grid_of``'s,
+    in ``klt sim``'s documented expansion order: process, then temperature,
+    then the zipped ``corners.params`` row.
+
+    A point carries its process as the harness's named corner, so a process
+    entry stands for that corner only once its ``sections`` -- the ordered
+    model sections the request actually sends -- are checked to be that
+    corner's (issue #1938). Compared by name alone, a request sending
+    another corner's diode section under ``ss`` still equals the grid."""
     corners = request["corners"]
     params = corners["params"]
     if len(params["vdd_val"]) != len(params["rate_val"]):
         raise AssertionError("corners.params columns differ in length")
     rows = list(zip(params["vdd_val"], params["rate_val"]))
+    processes = []
+    for process in corners["process"]:
+        corner = corners_mod.CORNERS[process["name"]]
+        sections = process.get("sections")
+        if sections != list(corner.sections):
+            raise AssertionError(
+                f"request over {request['netlist']}: corner {corner.name!r} sends"
+                f" sections {sections!r}, not the harness's {list(corner.sections)!r}"
+            )
+        processes.append(corner)
     return [
-        (process["name"], temp, vdd, rate)
-        for process in corners["process"]
+        corners_mod.PvtPoint(corner=corner, temp_c=temp, vdd=vdd, rate_mbps=rate)
+        for corner in processes
         for temp in corners["temperature_c"]
         for vdd, rate in rows
-    ]
-
-
-def _harness_points(tb: tb_mod.Testbench) -> list[tuple[str, float, float, float]]:
-    """The bench's mandated grid as the same tuples, in harness order."""
-    return [
-        (point.corner.name, point.temp_c, point.vdd, point.rate_mbps)
-        for point in corners_mod.resolve_grid(tb).points
     ]
 
 
@@ -1246,38 +1255,69 @@ class SweptRequestTests(unittest.TestCase):
         once: 90 units per bench, 180 in all -- what the 12 per-point
         requests covered. A whole-grid request also expands in the harness's
         own order. Each request sends the one analysis the manifest selects
-        for every rate it sweeps (issue #530)."""
+        for every rate it sweeps (issue #530) and, under each process name,
+        that harness corner's model sections (issue #1938); its body's header
+        states the number of units it expands to."""
         files = gen.generate_all()
         total = 0
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
-            expected = _harness_points(tb)
-            requests = {
-                stem: json.loads(files[gen.REQUESTS_DIR / f"{stem}.json"])
-                for stem in self.STEMS[slug]
-            }
-            for stem, request in requests.items():
+            expected = grid_of(tb)
+            units = []
+            for stem in self.STEMS[slug]:
+                request = json.loads(files[gen.REQUESTS_DIR / f"{stem}.json"])
                 for rate in sorted(set(request["corners"]["params"]["rate_val"])):
                     with self.subTest(request=stem, rate=rate):
                         self.assertEqual(
                             request["analysis"], _rates_analysis(tb, rate)
                         )
-            per_request = [_units(request) for request in requests.values()]
-            units = [unit for request in per_request for unit in request]
+                expansion = _units(request)
+                with self.subTest(request=stem):
+                    body = files[(gen.REQUESTS_DIR / "bodies") / f"{stem}.spice"]
+                    self.assertIn(f"= {len(expansion)} units", body)
+                units += expansion
             with self.subTest(slug=slug):
                 self.assertEqual(len(units), 90)
                 self.assertEqual(len(set(units)), len(units))
                 self.assertCountEqual(units, expected)
-                if len(per_request) == 1:
+                if len(self.STEMS[slug]) == 1:
                     self.assertEqual(units, expected)
             total += len(units)
         self.assertEqual(total, 180)
+
+    def test_sections_of_another_corner_are_reported_by_request_and_corner(self):
+        """A process entry is more than its name: the typical diode section
+        under ``ss`` puts nine of a request's units on the wrong diode model
+        while every point still carries the grid's names. The expansion
+        refuses any ``sections`` but the named harness corner's, in order,
+        and says which request and which corner (issue #1938)."""
+        stem = "cml-driver-eye-mask_270mbps"
+        text = gen.generate_all()[gen.REQUESTS_DIR / f"{stem}.json"]
+        slow = list(corners_mod.CORNERS["ss"].sections)
+        cases = {
+            "typical diode": {
+                "sections": [s.replace("diode_ss", "diode_typical") for s in slow]
+            },
+            "all typical": {"sections": list(corners_mod.CORNERS["tt"].sections)},
+            "reversed": {"sections": slow[::-1]},
+            "omitted": {},
+        }
+        for label, sent in cases.items():
+            with self.subTest(sections=label):
+                request = json.loads(text)
+                processes = request["corners"]["process"]
+                index = [process["name"] for process in processes].index("ss")
+                processes[index] = {"name": "ss", **sent}
+                with self.assertRaises(AssertionError) as ctx:
+                    _units(request)
+                self.assertIn(f"bodies/{stem}.spice", str(ctx.exception))
+                self.assertIn("corner 'ss'", str(ctx.exception))
 
     def test_swept_parameters_are_the_bodys_top_level_defaults(self):
         """``klt sim`` refuses a ``corners.params`` name no top-level
         ``.param`` declares. Each body declares both exactly once, at the
         nominal supply and its request's first swept rate, and its header
-        states the grid its request sweeps."""
+        states the same two defaults."""
         files = gen.generate_all()
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
@@ -1301,7 +1341,6 @@ class SweptRequestTests(unittest.TestCase):
                     self.assertFalse(
                         [line for line in lines if line.startswith(".param temp_c=")]
                     )
-                    self.assertIn(f"= {len(_units(request))} units", body)
 
     def test_a_manifest_temperature_param_is_left_out_of_the_body(self):
         """Temperature is the request's axis, so a ``temp_c`` the manifest
@@ -1345,7 +1384,7 @@ class SweptRequestTests(unittest.TestCase):
                 self.assertEqual(_body_defaults(body), (tb.nominal_supply_v, rate))
         self.assertCountEqual(
             [unit for _body, request in pairs for unit in _units(request)],
-            _harness_points(tb),
+            grid_of(tb),
         )
 
     def test_bench_without_per_rate_windows_sweeps_its_rates_in_one_request(self):
@@ -1360,7 +1399,7 @@ class SweptRequestTests(unittest.TestCase):
         )
         ((_body, request),) = pairs
         self.assertEqual(request["analysis"], _rates_analysis(tb, tb.rates_mbps[0]))
-        self.assertEqual(_units(request), _harness_points(tb))
+        self.assertEqual(_units(request), grid_of(tb))
 
 
 class GradedLimitsTests(unittest.TestCase):
