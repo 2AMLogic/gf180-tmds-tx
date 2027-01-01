@@ -1560,6 +1560,33 @@ class RecordTests(CampaignCase):
         self.assertIn("manifest_sha256", out)
         self.assert_nothing_written()
 
+    def test_retry_cites_the_nested_fragment_and_keeps_the_receipt_basename(self):
+        experiment = self.root / "sim" / EXPERIMENT
+        fragment = experiment / "testbench" / "trial" / "frag.spice"
+        fragment.parent.mkdir()
+        fragment.write_text("* selected fragment\nV1 out 0 DC 1\n")
+        self._set_manifest({**MANIFEST, "netlist": "trial/frag.spice"})
+        collected = self.finished()
+        receipt = json.loads(
+            (collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME).read_text()
+        )["testbench"]
+        digest = hashlib.sha256(fragment.read_bytes()).hexdigest()
+        self.assertEqual(receipt["netlist"], "frag.spice")
+        self.assertEqual(receipt["netlist_sha256"], digest)
+
+        for _ in range(2):
+            code, out = self.record(collected)
+            self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        text = (experiment / "records" / f"{record_id}.md").read_text()
+        frozen = (experiment / "netlist-snapshots" / f"{record_id}.spice").read_text()
+        source = f"sim/{EXPERIMENT}/testbench/trial/frag.spice"
+        self.assertIn(f"* source     : {source}\n* sha256     : {digest}\n", frozen)
+        self.assertIn(fragment.read_text(), frozen)
+        self.assertIn(f"- **Netlist provenance**: schematic (`{source}`)", text)
+        self.assertIn(f"  - Testbench: `{source}`, `sim/{EXPERIMENT}/testbench/tb.json`", text)
+        self.assertIn(f"- Testbench netlist sha256: `{digest}`", text)
+
     def test_record_and_snapshot_cite_the_inputs_the_receipt_check_read(self):
         """Issue #654: the recorder captures the fragment and the DUT once, to
         check them against the receipt; the Markdown cites that capture's
@@ -1748,6 +1775,123 @@ class RecordTests(CampaignCase):
                 finally:
                     path.write_text(original)
 
+    def group_entry(self, collected: Path) -> dict:
+        """The one entry the fixture's ``group.json`` lists for the job."""
+        (entry,) = json.loads((collected.parent / "group.json").read_text())["shards"]
+        return entry
+
+    def list_group_shards(self, collected: Path, *shards: dict) -> None:
+        (collected.parent / "group.json").write_text(
+            json.dumps({"group": GROUP, "shards": list(shards)})
+        )
+
+    def assert_group_receipt_refused(self, collected: Path, message: str):
+        with (
+            patch.object(evidence_store, "preflight") as preflight,
+            patch.object(evidence_store, "store_run") as upload,
+        ):
+            code, out = self.record(collected)
+            preflight.assert_not_called()
+            upload.assert_not_called()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(message, out)
+        self.assert_nothing_written()
+
+    def assert_conflicting_group_receipt_refused(self, collected: Path, conflict: dict):
+        """One job, one output directory, two receipts: the one that disagrees
+        is refused wherever ``group.json`` lists it."""
+        agreeing = self.group_entry(collected)
+        conflicting = {**agreeing, **conflict}
+        for label, shards in (
+            ("agreeing first", (agreeing, conflicting)),
+            ("conflicting first", (conflicting, agreeing)),
+            ("conflicting between", (agreeing, conflicting, agreeing)),
+        ):
+            with self.subTest(label):
+                self.list_group_shards(collected, *shards)
+                self.assert_group_receipt_refused(
+                    collected, "group.json shard disagrees with the completed campaign"
+                )
+
+    def test_rejects_a_failed_group_receipt_for_the_job_in_either_order(self):
+        self.assert_conflicting_group_receipt_refused(
+            self.finished(),
+            {
+                "state": "failed",
+                "ok": False,
+                "exit_code": 2,
+                "failure_reason": "launch_attempts_exhausted",
+            },
+        )
+
+    def test_rejects_a_passing_group_receipt_for_a_measured_fail_in_either_order(self):
+        self.out_of_spec = {GRID[0]}
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_CHECK_FAILED, out)
+        self.assert_conflicting_group_receipt_refused(
+            self.collected(1), {"state": "done", "ok": True, "exit_code": 0}
+        )
+
+    def assert_agreeing_group_receipts_recorded(self, collected: Path, expected: int):
+        """Repeats that agree, and another job's failure on either side of
+        them, leave the record as one receipt would."""
+        agreeing = self.group_entry(collected)
+        other = {
+            **agreeing,
+            "job": f"{GROUP}-s01",
+            "state": "failed",
+            "ok": False,
+            "exit_code": 2,
+            "failure_reason": "launch_attempts_exhausted",
+            "found_outputs": [],
+            "missing_outputs": [OUT_REL],
+        }
+        self.list_group_shards(collected, other, agreeing, dict(agreeing), other)
+        with patch.object(
+            evidence_store, "store_run", wraps=evidence_store.store_run
+        ) as upload:
+            code, out = self.record(collected)
+        self.assertEqual(code, expected, out)
+        upload.assert_called_once()
+        envelope = self.envelope(self.record_id())
+        self.assertIs(envelope["shard_ok"], expected == spot_campaign.EXIT_OK)
+        self.assertIsNone(envelope["failure_reason"])
+        self.assertEqual(envelope["exit_code"], expected)
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_records_agreeing_group_receipts_beside_another_failed_job(self):
+        self.assert_agreeing_group_receipts_recorded(self.finished(), spot_campaign.EXIT_OK)
+
+    def test_records_a_measured_fail_with_agreeing_group_receipts(self):
+        self.out_of_spec = {GRID[0]}
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_CHECK_FAILED, out)
+        self.assert_agreeing_group_receipts_recorded(
+            self.collected(1), spot_campaign.EXIT_CHECK_FAILED
+        )
+
+    def test_rejects_a_group_receipt_that_does_not_list_the_job(self):
+        collected = self.finished()
+        other = {**self.group_entry(collected), "job": f"{GROUP}-s01"}
+        for label, shards in (("no shards", ()), ("another job only", (other,))):
+            with self.subTest(label):
+                self.list_group_shards(collected, *shards)
+                self.assert_group_receipt_refused(
+                    collected, f"group.json lists no shard {JOB!r}"
+                )
+
+    def test_records_without_a_group_receipt(self):
+        """``group.json`` is optional: without it the envelope still carries
+        both group fields, as nulls."""
+        collected = self.finished()
+        (collected.parent / "group.json").unlink()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        envelope = self.envelope(self.record_id())
+        self.assertIsNone(envelope["shard_ok"])
+        self.assertIsNone(envelope["failure_reason"])
+        self.assertEqual(self.lint_evidence(), [])
+
     def test_rejects_missing_or_invalid_required_measurements(self):
         collected = self.finished()
         path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
@@ -1918,6 +2062,42 @@ class RecordTests(CampaignCase):
             evidence_store.entry_name(EXPERIMENT, record_id, c + ".log") for c in GRID
         ])
         self.assertEqual(self.grid_calls, 1)
+
+    def test_malformed_put_success_publishes_nothing_and_the_retry_reuses_the_grid(self):
+        """Issue #2054: ``klt artifact put`` exits 0 and names every log, but
+        one entry is not one the committed-manifest check accepts. A
+        mismatched URI used to be recorded as a PASS; a missing size raised
+        an uncaught ``KeyError`` while the record was rendered."""
+        collected = self.finished()
+        for edit, problem in (
+            (
+                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                "entries[0]: uri key does not end in the entry's sha256",
+            ),
+            ({"size": None}, "entries[0]: missing size"),
+        ):
+            with self.subTest(problem=problem):
+                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn(problem, out)
+                self.assertFalse((self.root / "manifests").exists())
+                for kind in ("records", "netlist-snapshots", "corners"):
+                    self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
+                staged = evidence_store.STAGE_ROOT.glob(f"{EXPERIMENT}/*/*.log")
+                self.assertCountEqual([log.stem for log in staged], GRID)
+        fake_klt_fault(self.klt, "bad-entry", None)
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        manifests = list((self.root / "manifests" / "artifacts").glob("*.json"))
+        self.assertEqual([p.name for p in manifests], [f"{EXPERIMENT}-{record_id}.manifest.json"])
+        names = [entry["name"] for entry in json.loads(manifests[0].read_text())["entries"]]
+        self.assertCountEqual(names, [
+            evidence_store.entry_name(EXPERIMENT, record_id, c + ".log") for c in GRID
+        ])
+        self.assertEqual(self.grid_calls, 1)
+        self.assertEqual(self.lint_evidence(), [])
 
     def test_retry_refuses_staged_logs_that_differ_from_the_collection(self):
         collected = self.finished()

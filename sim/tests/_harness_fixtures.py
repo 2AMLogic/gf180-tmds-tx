@@ -528,6 +528,13 @@ FAKE_KLT = textwrap.dedent(
             "name": head + "/" + relative.replace(os.sep, "/"),
             "media_type": opts["--media-type"],
         })
+    edit = fault("bad-entry")
+    if edit is not None:
+        for field, value in json.loads(edit).items():
+            if value is None:
+                del entries[0][field]
+            else:
+                entries[0][field] = value
     manifest = opts["--manifest"]
     doc = {"schema_version": 1, "entries": []}
     if os.path.exists(manifest):
@@ -589,9 +596,11 @@ def fake_klt(path: Path) -> Path:
 
 #: The failures :data:`FAKE_KLT` simulates: ``no-put`` (no ``artifact put``),
 #: ``no-prefix`` (the help of a ``klt`` before 0.10.1, without the two naming
-#: options) and ``fail-on`` (the broker fails on the first file whose name
-#: contains the value).
-FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on")
+#: options), ``fail-on`` (the broker fails on the first file whose name
+#: contains the value) and ``bad-entry`` (the put exits 0, but the first entry
+#: it writes takes the fields of the JSON object in the value; a ``null``
+#: removes the field).
+FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on", "bad-entry")
 
 
 def fake_klt_fault(stub: Path, fault: str, value: str | None = "") -> None:

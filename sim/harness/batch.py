@@ -829,17 +829,22 @@ def job_ids_from_report(report: dict) -> list[str]:
 def _job_of_corner(entry: dict, known: Container[str]) -> str:
     """The fleet job that ran one report corner, read from where ``klt sim``
     kept its artifacts: a split run writes each job's units under
-    ``<outdir>/<job_id>/``, so the corner's ``artifacts.log`` or ``deck``
-    path names its job among the receipt's ``known`` ids. ``""`` when neither
-    path names one of them (an unsplit run keeps the flat layout; the
-    caller then uses the receipt's one job id or its roll-up)."""
+    ``<outdir>/<job_id>/<unit>/``, so the directory above the unit holding
+    the corner's ``artifacts.log`` or ``deck`` names its job among the
+    receipt's ``known`` ids. Only that one directory is read. Everything
+    above it is where the caller keeps its scratch tree, and a directory
+    there that spells a job id says nothing about which job ran the corner
+    (issue #2060). ``""`` when neither path names one of them there (an
+    unsplit run keeps the flat layout; the caller then uses the receipt's
+    one job id or its roll-up)."""
     artifacts = entry.get("artifacts")
     for key in ("log", "deck"):
         path = artifacts.get(key) if isinstance(artifacts, dict) else None
         if isinstance(path, str):
-            segment = next((part for part in re.split(r"[\\/]", path) if part in known), "")
-            if segment:
-                return segment
+            # <job id>/<unit>/<file>, under either separator.
+            parts = path.replace("\\", "/").rsplit("/", 3)
+            if len(parts) >= 3 and parts[-3] in known:
+                return parts[-3]
     return ""
 
 

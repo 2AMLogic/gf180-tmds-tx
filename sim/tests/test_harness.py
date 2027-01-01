@@ -74,7 +74,7 @@ class _Field:
 
 
 class OperatingPointCheckTests(unittest.TestCase):
-    def test_dc_record_skips_check_entirely(self):
+    def test_dc_record_needs_neither_field(self):
         problems = lint_mod._check_operating_point("path", {}, rate_tokens=set())
         self.assertEqual(problems, [])
 
