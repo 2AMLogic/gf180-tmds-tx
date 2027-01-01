@@ -160,6 +160,20 @@ def _spoil(corner: dict, name: str, how: str) -> str:
     return f"measurement {name} is {value!r}"
 
 
+#: The eight readings the tables take from every duty corner, in load order.
+#: Spelled out: names rebuilt the script's way could only agree with it.
+TABLE_READINGS = (
+    "dj_ui_c0",
+    "grid_dj_ui_c0",
+    "dj_ui_c1",
+    "grid_dj_ui_c1",
+    "dj_ui_c2",
+    "grid_dj_ui_c2",
+    "dj_ui_cmis",
+    "grid_dj_ui_cmis",
+)
+
+
 class ExpectedPointsTests(unittest.TestCase):
     def test_every_process_and_temperature_gets_every_combination(self):
         request = _request(
@@ -286,6 +300,37 @@ class CoverageTests(unittest.TestCase):
                 self.assertIn(f"corner {point}: measurement dj_ui_c0 is {bad!r}", self._problems())
         measurement["value"] = 0.0
         self.assertEqual(self._problems(), [])
+
+    def test_table_readings_the_request_omits_are_owed_after_its_own_in_load_order(self):
+        cases = {
+            (): TABLE_READINGS,
+            ("grid_dj_ui_c2", "ideal_ui", "dj_ui_c0"): (
+                "grid_dj_ui_c2",
+                "ideal_ui",
+                "dj_ui_c0",
+                "grid_dj_ui_c0",
+                "dj_ui_c1",
+                "grid_dj_ui_c1",
+                "dj_ui_c2",
+                "dj_ui_cmis",
+                "grid_dj_ui_cmis",
+            ),
+        }
+        for corner in self.corners:
+            corner["measurements"].append({"name": "ideal_ui", "value": 3.7e-9})
+        complete = self.corners[-1]
+        bare = dict(complete, measurements=[])
+        point = cmp_mod.point_of(bare)
+        for requested, owed in cases.items():
+            with self.subTest(requested=requested):
+                self.request["measurements"] = [{"name": name} for name in requested]
+                self.corners[-1] = complete
+                self.assertEqual(self._problems(), [])
+                self.corners[-1] = bare
+                self.assertEqual(
+                    self._problems(),
+                    [f"corner {point}: measurement {name} is None" for name in owed],
+                )
 
 
 class ControlComparisonTests(unittest.TestCase):
@@ -603,6 +648,55 @@ class CliTests(unittest.TestCase):
                 self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
                 self.assertNotIn("50 % controls", out)
                 self.assertNotIn("Per duty slice", out)
+
+    def test_table_reading_absent_from_request_and_report_is_a_problem_per_corner_not_a_crash(self):
+        corners, reference = self._two_controls()
+        requested = self.request["measurements"]
+        for name in TABLE_READINGS:
+            with self.subTest(omitted=name):
+                self.request["measurements"] = [m for m in requested if m["name"] != name]
+                trimmed = copy.deepcopy(corners)
+                for corner in trimmed:
+                    _spoil(corner, name, "missing")
+                self._collect(_report(trimmed), reference)
+                code, out, err = self._main(self.RECORD_ID)
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    [line for line in out.splitlines() if line.startswith("PROBLEM: ")],
+                    [
+                        f"PROBLEM: corner {cmp_mod.point_of(corner)}: measurement {name} is None"
+                        for corner in trimmed
+                    ],
+                )
+                self.assertIn("FAIL: 4 problem(s); the comparison is not valid", out)
+                self.assertNotIn("50 % controls", out)
+                self.assertNotIn("Per duty slice", out)
+
+    def test_table_reading_the_request_omits_is_compared_when_finite_and_a_problem_when_not(self):
+        corners, reference = self._two_controls()
+        requested = self.request["measurements"]
+        self._collect(_report(corners), reference)
+        named = self._main(self.RECORD_ID)
+        self.assertEqual((named[0], named[2]), (0, ""))
+        for name in TABLE_READINGS:
+            self.request["measurements"] = [m for m in requested if m["name"] != name]
+            with self.subTest(omitted=name, reading="finite"):
+                self._collect(_report(corners), reference)
+                self.assertEqual(self._main(self.RECORD_ID), named)
+            # A 50 % control, which both tables read, then a 45 % point.
+            for index in (0, 1):
+                for how in UNUSABLE_READINGS:
+                    with self.subTest(omitted=name, corner=index, reading=how):
+                        spoiled = copy.deepcopy(corners)
+                        problem = _spoil(spoiled[index], name, how)
+                        self._collect(_report(spoiled), reference)
+                        code, out, err = self._main(self.RECORD_ID)
+                        self.assertEqual((code, err), (1, ""))
+                        point = cmp_mod.point_of(spoiled[index])
+                        self.assertIn(f"PROBLEM: corner {point}: {problem}\n", out)
+                        self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
+                        self.assertNotIn("50 % controls", out)
+                        self.assertNotIn("Per duty slice", out)
 
     def test_usable_references_are_all_paired_and_the_worst_is_reported(self):
         corners, reference = self._two_controls()
