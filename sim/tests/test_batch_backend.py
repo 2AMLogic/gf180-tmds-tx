@@ -1400,7 +1400,7 @@ class ReceiptStagingTests(unittest.TestCase):
 
     def test_missing_or_unavailable_worker_metadata_stays_unknown(self):
         # Not-yet-nested path, null worker_environment, absent or null field,
-        # a non-boolean: all unknown.
+        # a non-boolean, a block that is not a mapping: all unknown.
         receipts = (
             {}, {"pdk": {"models_staged": True}}, {"worker_environment": None},
             {"worker_environment": {}}, {"worker_environment": {"pdk": {}}},
@@ -1408,10 +1408,42 @@ class ReceiptStagingTests(unittest.TestCase):
             {"worker_environment": {"pdk": {"models_staged": None}}},
             {"worker_environment": {"pdk": {"models_staged": "true"}}},
             {"worker_environment": {"pdk": {"models_staged": 1}}},
+            {"worker_environment": "unavailable"},
+            {"worker_environment": {"pdk": "unavailable"}},
+            {"worker_environment": [{"pdk": {"models_staged": True}}]},
+            {"worker_environment": {"pdk": [{"models_staged": True}]}},
         )
         for receipt in receipts:
             with self.subTest(receipt=receipt):
                 self.assertIsNone(batch_mod._models_staged_from_receipt(receipt))
+
+
+class WorkerPdkTests(unittest.TestCase):
+    """``worker_pdk``: the one walk to a receipt's ``worker_environment.pdk``
+    block, shared by the record's staging reader and ``verify``'s stamp
+    summary (issue #2147). A receipt without a mapping there reads as ``{}``,
+    so neither reader has to guard the path itself."""
+
+    def test_the_pdk_mapping_is_returned_as_the_receipt_holds_it(self):
+        pdk = {"stamp_text": "stamp-a", "models_staged": True, "variant": "gf180mcuD"}
+        receipt = {"job_id": "j", "worker_environment": {"pdk": pdk}}
+        self.assertIs(batch_mod.worker_pdk(receipt), pdk)
+        empty = {}
+        self.assertIs(batch_mod.worker_pdk({"worker_environment": {"pdk": empty}}), empty)
+
+    def test_a_receipt_without_a_pdk_mapping_reads_as_empty(self):
+        receipts = (
+            {}, {"pdk": {"stamp_text": "stamp-a"}}, {"worker_environment": None},
+            {"worker_environment": {}}, {"worker_environment": {"pdk": None}},
+            {"worker_environment": "unavailable"}, {"worker_environment": 0},
+            {"worker_environment": [{"pdk": {"stamp_text": "stamp-a"}}]},
+            {"worker_environment": {"pdk": "unavailable"}},
+            {"worker_environment": {"pdk": 7}},
+            {"worker_environment": {"pdk": [{"stamp_text": "stamp-a"}]}},
+        )
+        for receipt in receipts:
+            with self.subTest(receipt=receipt):
+                self.assertEqual(batch_mod.worker_pdk(receipt), {})
 
 
 class AssemblyTests(unittest.TestCase):
