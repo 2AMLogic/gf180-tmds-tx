@@ -22,11 +22,21 @@ the envelope's row coverage from the report itself.
 The ``klt sim`` run itself is not driven from here: a multi-corner grid goes
 to the batch fleet (``--wait-for-capacity`` per the host rule) and may
 outlive any one shell, so the report is collected with ``--report-out``
-straight into its committed path. ``verify`` then holds that report to the
+straight into its committed path. ``write`` prints that command, and the
+``verify`` after it, for the record it wrote, every argument quoted for a
+POSIX shell: paste them as printed, because an ID is a literal filename and
+a shell rewrites an unquoted ``[``, ``*``, ``$`` or space in one.
+``verify`` then holds that report to the
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. An envelope that fails ``verify`` is not cited. Without an
+binding corner. It also holds the report to the bench's own inputs
+(``harness.klt_envelope.include_problems``, issue #2100): the DUT and the
+fragment must each appear in the include closure the run recorded
+(``environment.netlist_closure``) with the digest of the bench's file now,
+so a grid run while either file was different is not graded as the bench's.
+The problem names the record and the input. Only the files the bench selects
+are read. An envelope that fails ``verify`` is not cited. Without an
 ``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
 that is not a ``.json`` report is an error, never a pointer to the report
@@ -40,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -48,9 +59,10 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness import klt_envelope  # noqa: E402
-from harness.batch import fleet_receipts, sim_command  # noqa: E402
+from harness.batch import fleet_receipts, printed_sim_command  # noqa: E402
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
-from harness.testbench import load as load_testbench  # noqa: E402
+from harness.testbench import ManifestRefused  # noqa: E402
+from harness.testbench import load_for_command as load_testbench  # noqa: E402
 
 ENVELOPES_DIRNAME = "envelopes"
 REPORT_SUFFIX = ".json"
@@ -135,12 +147,12 @@ def _write_one(tb, record_id: str, rate: float | None, *, spec_rows: dict[str, s
             raise SystemExit(str(exists)) from None
         print(f"wrote {path.relative_to(REPO_ROOT)}")
     report = directory / f"{record_id}.json"
-    command = " ".join(sim_command("klt", request_path.relative_to(REPO_ROOT)))
-    print(
-        "run from the repo root:\n"
-        f"  {command} \\\n"
-        f"      --report-out {report.relative_to(REPO_ROOT)} -o {WORK_DIR.relative_to(REPO_ROOT)}/{record_id}"
+    command, outputs = printed_sim_command(
+        request_path.relative_to(REPO_ROOT),
+        report.relative_to(REPO_ROOT),
+        WORK_DIR.relative_to(REPO_ROOT) / record_id,
     )
+    print(f"run from the repo root:\n  {command} \\\n      {outputs}")
 
 
 def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
@@ -173,7 +185,8 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     if sliced and len(rates) != len(tb.rates_mbps):
         print(f"verify {slug} with the record IDs for all declared rates")
     else:
-        print(f"then: python3 sim/run_envelope.py verify {slug} {' '.join(ids)}")
+        verify = shlex.join(["python3", "sim/run_envelope.py", "verify", slug, *ids])
+        print(f"then: {verify}")
     return 0
 
 
@@ -283,6 +296,11 @@ def cited_reports(manifest: dict, slug: str) -> list[Path]:
 
 
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
+    """Grade the bench's reports, by record ID or by citation. Each report
+    must show that its run read the bench's DUT and fragment
+    (``klt_envelope.include_problems``) and the set must pass the grid
+    check. Both kinds of problem are listed together, after the per-report
+    summaries, so an incomplete run keeps its receipts and diagnostics."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
@@ -290,7 +308,13 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
     reports = [_read_report(tb, path) for path in paths]
-    problems = klt_envelope.grid_problems(reports, tb)
+    # One read of each file the bench selects, whatever the number of reports.
+    includes = tb.direct_includes()
+    problems = [
+        problem
+        for path, (_rate, report) in zip(paths, reports)
+        for problem in klt_envelope.include_problems(path.stem, report, includes)
+    ] + klt_envelope.grid_problems(reports, tb)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:
@@ -329,7 +353,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "write":
             return cmd_write(args.experiment, args.record_id, args.rate)
         return cmd_verify(args.experiment, args.record_ids)
-    except klt_envelope.EnvelopeError as exc:
+    except (klt_envelope.EnvelopeError, ManifestRefused) as exc:
+        # A manifest the shared loader refuses -- a check limit that is not
+        # a number, say -- is reported by the loader's own text, before a
+        # request is written or a report graded (issue #2038).
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

@@ -122,7 +122,10 @@ sim/
 > (limits from `checks`, `spec_row` tags from `signoff/analog-spec.json`),
 > and `verify <experiment> <ID>` holds the collected report to the same
 > contract a record must meet (`klt sim`'s verdict, the full grid exactly
-> once, and the harness's grid-level checks). For a rate-sliced bench, pass
+> once, and the harness's grid-level checks). It also holds the report to the
+> bench's own files: the DUT and the fragment must each be in the include
+> closure the run recorded (`environment.netlist_closure`) with the digest
+> the bench's file has now (#2100). For a rate-sliced bench, pass
 > all record IDs together, or omit them to check the manifest citations.
 > A report that fails `verify`
 > stays committed as evidence and is not cited. The mismatch campaign's
@@ -261,11 +264,10 @@ sim/
 
 Each run produces one `records/<record-id>.md` file with the following
 fields. The first nine are unchanged from gf180-bandgap and are **always**
-required; **Operating point** and **Transient settings** are a
-conditionally-required tenth/eleventh field, present if and only if the
-run's per-corner logs carry a `<rate>` token (i.e. the testbench declared a
-`rates_mbps` axis) — a DC/op-point record never carries them, same as an
-un-adapted gf180-bandgap record.
+required. If any per-corner log name carries a `<rate>` token, the record
+also requires **Operating point** and **Transient settings**. A transient
+run without a rate axis can still record its solver method in **Transient
+settings**. A DC/op-point record needs neither field.
 
 - **Record ID** — the `<record-id>` for this run (matches the filename and
   the corresponding `netlist-snapshots/` / `corners/` subdirectory).
@@ -355,6 +357,15 @@ opens the deck — the same `set` inside the deck's `.control` block is too
 late for model binding — so a local run needs no `~/.spiceinit` on the host
 (measured on ngspice-47, issue #415).
 
+A run looks `ngspice` up on `PATH` once, from the directory it was invoked
+in, and launches that executable by absolute path for every point. The
+version a record or Spot receipt cites is the banner the same executable
+printed. Launching the bare name from the scratch directory would repeat the
+lookup there, where a relative `PATH` entry no longer names the same
+install (issue #2064). Code that calls `runner.run_grid` or `run_point`
+directly launches the bare name unless it passes `ngspice=`, the
+`executable` that `runner.find_ngspice()` returned.
+
 ## Batch backend (`--backend batch`)
 
 Dispatch workers must not hand-launch `ngspice -b` grids, so the harness can
@@ -432,10 +443,12 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   with the record. Worst case, a request the fleet keeps refusing adds 30
   minutes (3 × 600 s) to the 600 s its first submit waited. A request still
   refused after that stops the leg: `run_corners.py` exits 2 with a message
-  naming the refusal code and how many points were and were not measured. It
-  writes no record, netlist snapshot or artifact manifest, and the
-  transcripts stay in the scratch directory the message names. Run the leg
-  again when the fleet has capacity; a stopped leg does not resume.
+  naming the refusal code and how many points were and were not measured.
+  Each earlier report contributes only the distinct `ok` points its own
+  request asked for. The harness writes no record, netlist snapshot or
+  artifact manifest. The transcripts stay in the scratch directory the
+  message names. Run the leg again when the fleet has capacity. A stopped
+  leg does not resume.
 - **A lost or reclaimed shard gets one resume attempt** (issue #942). After
   klt's own capacity retry passes, a report whose corners never ran
   (`lost_shard`, `batch_job_interrupted`, ...) gets one `klt sim --resume` on
@@ -459,8 +472,7 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   ends the leg with klt's diagnosis (`batch.BatchError`, exit 2, nothing
   recorded). An errored corner, or one that answers fewer measurements than
   the bench declares, is an `error`/`failed` point, so the record's status
-  is `error` and never `pass`. A report that does not map onto the grid
-  exactly once is refused (`batch.assemble`).
+  is `error` and never `pass`.
 - **Receipt identity.** A corner is recorded under the point its receipt
   names: every corner of a swept report echoes its `process`,
   `temperature_c` and `params` (`vdd_val`, `rate_val`), so all four of a
@@ -469,12 +481,17 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   could confirm only process and temperature. The harness rejects an
   unknown process or a missing, non-numeric or non-finite coordinate.
   An absent or null rate identifies a point without a rate axis.
-  `batch.assemble` requires every point in the grid exactly once.
+  `batch.assemble` requires each report to cover its own request's points
+  exactly once. A corner returned for a different analysis window cannot
+  fill a gap. Once all reports pass this check, the harness restores the
+  original grid order before printing progress or recording results.
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
   reported (not this host's). A corner's `batch job` is the shard job that
-  ran it, read from the corner's artifacts path in the report (klt keeps each
-  job's units under `<outdir>/<job id>/`); a corner nothing attributes lists
+  ran it, read from the corner's artifacts path in the report: klt keeps each
+  job's units under `<outdir>/<job id>/<unit>/`, and only that job directory
+  is read, so where the scratch tree sits never changes the job a corner
+  cites. A corner nothing attributes lists
   every job the receipt names. One log per corner holds the submit
   transcripts, that corner's report entry and the fleet's job ids; the whole
   report stays in `report.json` under the scratch output directory.
@@ -550,12 +567,19 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   every point has all required measurements. The recorder parses each log
   and checks its measurements against the point in `results.json` before upload.
   The terminal receipts must confirm the declared output and agree with the
-  measurement verdict. A completed grid with a failed measurement check and
-  exit 1 records a FAIL.
+  measurement verdict. That holds for every entry the submitter's
+  `group.json` lists for the job, in whatever order it lists them. A
+  completed grid with a failed measurement check and exit 1 records a FAIL.
+  The results and logs are read from one directory, `--out`. It must be a
+  declared output, spelled exactly as declared, and the directory the staged
+  command wrote (compared as paths, so a leading `./` or a trailing slash in
+  the staged `--out` is the same directory): a job's other declared outputs
+  cannot supply the run's readings.
   The recorder stages the collected logs under `sim/.work/.stage/`, stores them with
   `klt artifact put` (`evidence_store.store_run`), and commits only the
   manifest, the record, the netlist snapshot and the job envelope. After a
-  broker failure or interrupted publication, retry the same `record` command
+  broker failure, a rejected manifest or interrupted publication, retry the
+  same `record` command
   with the collected shard. It verifies staged logs against the collected bytes,
   reuses byte-identical evidence files and publishes the Markdown record last.
 - **The record** is the ordinary summary record — it cites the manifest in
@@ -618,12 +642,10 @@ It fails on:
   In a checkout, the index must hold a nonempty regular file. An untracked
   file, a `git add -N` placeholder or a symlink supplies no logs. The checker
   reports the path without opening the manifest;
-- a rate-bearing record (any of its per-corner logs carry a `<rate>` token)
-  with a missing or empty **Operating point** or **Transient settings**
-  field, or whose **Operating point** field names a different set of rates
-  than its per-corner logs actually carry — this is the mechanical check
-  that makes claiming the 720p60 target row require actually having run
-  742.5 Mbps/lane points, not just having run *some* transient points;
+- a record with a `<rate>` token in any log name and a missing or empty
+  **Operating point** or **Transient settings** field.
+- a mismatch between the rates in **Operating point** and those in the log
+  names. Logs without rate tokens cannot support a numeric Mbps/lane claim.
 - a **Supersedes** value that names a `<record-id>` with no record in the
   same experiment directory (write `(none)` when a record supersedes
   nothing);
@@ -715,7 +737,10 @@ record's author, not the harness:
   record was wrong). `sim/compare_records.py <experiment> <baseline-id>
   <candidate-id>` computes the worst absolute and relative per-corner delta
   for every shared measurement, plus any verdict change, so the comparison
-  is machine-computed rather than transcribed by eye. A point that errored in
+  is machine-computed rather than transcribed by eye. It reads each record's
+  measurements from the per-corner table under its **Result** field and from
+  nowhere else: a table in a free-text note is not compared, even one that
+  repeats the `corner-id` heading to quote a few corners. A point that errored in
   both records is not a verdict change, whatever message each run left: the
   records keep their own diagnostics. Each row also carries
   a `pairs` count — shared corners with a finite number in both records, over all

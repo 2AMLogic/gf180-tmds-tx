@@ -76,14 +76,14 @@ def _corner(
     }
 
 
-def _request(
+def _grid(
     processes: tuple[str, ...] = ("tt", "ss"),
     temperatures: tuple[float, ...] = (27.0, -40.0),
     combinations: tuple[tuple[float, float, float], ...] = ((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
-) -> dict:
-    """A ``klt sim`` request for the eight DJ measurements over the grid."""
+) -> tuple[dict, list[cmp_mod.Point]]:
+    """Build the request and its points independently from the same combinations."""
     names = [f"{prefix}_{load}" for load in cmp_mod.LOADS for prefix in ("dj_ui", "grid_dj_ui")]
-    return {
+    request = {
         "corners": {
             "process": [{"name": name, "sections": [name]} for name in processes],
             "temperature_c": list(temperatures),
@@ -95,17 +95,13 @@ def _request(
         },
         "measurements": [{"name": name} for name in names],
     }
-
-
-def _points(request: dict):
-    """``(process, temperature, vdd, rate, duty)`` for every point a
-    request declares, by plain nested loops."""
-    corners = request["corners"]
-    params = corners["params"]
-    for process in corners["process"]:
-        for temperature in corners["temperature_c"]:
-            for vdd, rate, duty in zip(params["vdd_val"], params["rate_val"], params["duty_pct"]):
-                yield process["name"], temperature, vdd, rate, duty
+    points = [
+        (process, temperature, *combination)
+        for process in processes
+        for temperature in temperatures
+        for combination in combinations
+    ]
+    return request, points
 
 
 def _report(corners: list[dict], status: str = "pass") -> dict:
@@ -119,10 +115,10 @@ def _report(corners: list[dict], status: str = "pass") -> dict:
     }
 
 
-def _grid_corners(request: dict) -> list[dict]:
+def _grid_corners(points: list[cmp_mod.Point]) -> list[dict]:
     return [
         _corner(process, temperature, vdd, 1e-4, 1e-5, duty=duty, rate=rate)
-        for process, temperature, vdd, rate, duty in _points(request)
+        for process, temperature, vdd, rate, duty in points
     ]
 
 
@@ -176,13 +172,14 @@ TABLE_READINGS = (
 
 class ExpectedPointsTests(unittest.TestCase):
     def test_every_process_and_temperature_gets_every_combination(self):
-        request = _request(
+        request, points = _grid(
             processes=("tt", "ff", "ss"),
             temperatures=(-40.0, 27.0),
             combinations=((2.97, 270.0, 50.0), (3.3, 270.0, 45.0), (3.63, 270.0, 55.0)),
         )
-        self.assertEqual(len(cmp_mod.expected_points(request)), 18)
-        self.assertEqual(cmp_mod.expected_points(request), set(_points(request)))
+        expected = cmp_mod.expected_points(request)
+        self.assertEqual(len(expected), 18)
+        self.assertEqual(expected, set(points))
 
 
 class ValuesOfTests(unittest.TestCase):
@@ -226,8 +223,8 @@ class ValuesOfTests(unittest.TestCase):
 
 class CoverageTests(unittest.TestCase):
     def setUp(self):
-        self.request = _request()
-        self.corners = _grid_corners(self.request)
+        self.request, points = _grid()
+        self.corners = _grid_corners(points)
 
     def _problems(self) -> list[str]:
         expected = cmp_mod.expected_points(self.request)
@@ -382,17 +379,23 @@ class ControlComparisonTests(unittest.TestCase):
                     self.assertEqual(rows["c0"][column]["pvt"], first)
                     self.assertEqual(rows["c0"][column]["delta"], delta)
 
-    def test_clock_and_grid_columns_read_different_duty_measurements_against_one_realmux_row(self):
-        grid = {"c0": 4e-4, "c1": 1e-4, "c2": 1e-4, "cmis": 1e-4}
-        clock = {"c0": 1e-4, "c1": 3e-4, "c2": 1e-4, "cmis": 1e-4}
-        rows, _ = cmp_mod.compare_controls(
+    def test_clock_and_grid_use_the_same_realmux_clock_for_each_load(self):
+        grid = {"c0": 4e-4, "c1": 1e-4, "c2": 3e-4, "cmis": 2e-4}
+        clock = {"c0": 1e-4, "c1": 3e-4, "c2": 2e-4, "cmis": 4e-4}
+        references = {"c0": 1e-5, "c1": 2e-5, "c2": 3e-5, "cmis": 4e-5}
+        rows, problems = cmp_mod.compare_controls(
             _measured([_corner("tt", 27.0, 3.3, grid, clock, duty=50.0)]),
-            [_corner("tt", 27.0, 3.3, 0.0, 0.0)],
+            [_corner("tt", 27.0, 3.3, 0.0, references)],
         )
-        self.assertAlmostEqual(rows["c0"]["grid"]["delta"], 4e-4)
-        self.assertAlmostEqual(rows["c0"]["clock"]["delta"], 1e-4)
-        self.assertAlmostEqual(rows["c1"]["grid"]["delta"], 1e-4)
-        self.assertAlmostEqual(rows["c1"]["clock"]["delta"], 3e-4)
+        self.assertEqual(problems, [])
+        for load, reference in references.items():
+            with self.subTest(load=load):
+                row = rows[load]
+                self.assertEqual(row["pairs"], 1)
+                self.assertAlmostEqual(row["grid"]["delta"], grid[load] - reference)
+                self.assertAlmostEqual(row["clock"]["delta"], clock[load] - reference)
+                self.assertEqual(row["grid"]["realmux"], reference)
+                self.assertEqual(row["clock"]["realmux"], reference)
 
     def test_unmatched_controls_are_reported_in_order_and_excluded_from_pairs(self):
         control = [
@@ -408,6 +411,21 @@ class ControlComparisonTests(unittest.TestCase):
             ],
         )
         self.assertEqual(rows["cmis"]["pairs"], 1)
+
+    def test_duplicate_references_are_rejected_before_reading_either_corner(self):
+        control = [_corner("tt", 27.0, 3.3, 1e-4, 1e-5, duty=50.0)]
+        good = _corner("tt", 27.0, 3.3, 0.0, 1e-5)
+        bad = _corner("tt", 27.0, 3.3, 0.0, None, status="error")
+        measured = _measured(control)
+        with mock.patch.object(cmp_mod, "values_of", wraps=cmp_mod.values_of) as values_of:
+            rows, problems = cmp_mod.compare_controls(measured, [good, bad])
+        values_of.assert_not_called()
+        self.assertEqual(
+            problems,
+            ["control ('tt', 27.0, 3.3): 2 realmux corners at 270 Mbps, expected exactly 1"],
+        )
+        for load in cmp_mod.LOADS:
+            self.assertEqual(rows[load], {"pairs": 0, "clock": None, "grid": None})
 
     def test_unusable_reference_is_reported_in_control_order_and_forms_no_pair(self):
         control = [
@@ -451,7 +469,11 @@ class ControlComparisonTests(unittest.TestCase):
         other_rate = _corner("tt", 27.0, 3.3, 0.0, False, rate=742.5, status="error")
         other_pvt = _corner("ss", 27.0, 3.3, 0.0, None, status="inconclusive")
         matched = _corner("tt", 27.0, 3.3, None, 1e-5)
-        for reference in ([other_rate, matched, other_pvt], [matched, other_pvt, other_rate]):
+        for reference in (
+            [other_rate, matched, other_pvt],
+            [matched, other_pvt, other_rate],
+            [other_rate, other_pvt, matched, other_pvt, other_rate],
+        ):
             rows, problems = cmp_mod.compare_controls(_measured(control), reference)
             self.assertEqual(problems, [])
             self.assertEqual([rows[load]["pairs"] for load in cmp_mod.LOADS], [1, 1, 1, 1])
@@ -484,8 +506,8 @@ class DutyRowTests(unittest.TestCase):
         self.assertEqual(row["clock_max"], 3e-4)
 
     def test_tied_grid_maxima_keep_the_first_reported_corner_and_load(self):
-        request = _request(combinations=((3.3, 270.0, 45.0),))
-        corners = _grid_corners(request)
+        request, points = _grid(combinations=((3.3, 270.0, 45.0),))
+        corners = _grid_corners(points)
         expected = cmp_mod.expected_points(request)
         for ordered in (corners, corners[::-1]):
             point = cmp_mod.point_of(ordered[0])
@@ -530,11 +552,7 @@ class CliTests(unittest.TestCase):
             patcher = mock.patch.object(cmp_mod, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.request = _request(
-            processes=("tt",),
-            temperatures=(27.0,),
-            combinations=((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
-        )
+        self.request, self.points = _grid(processes=("tt",), temperatures=(27.0,))
 
     def _collect(self, report: dict, reference: list[dict] | None = None) -> None:
         """Archive a duty report, its request and the realmux ``reference``
@@ -548,13 +566,9 @@ class CliTests(unittest.TestCase):
     def _two_controls(self) -> tuple[list[dict], list[dict]]:
         """Duty corners with a ``tt`` and an ``ss`` control, and the realmux
         corners they match. ``tt`` would be the worst pair on every load."""
-        self.request = _request(
-            processes=("tt", "ss"),
-            temperatures=(27.0,),
-            combinations=((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
-        )
+        self.request, self.points = _grid(processes=("tt", "ss"), temperatures=(27.0,))
         reference = [_corner("tt", 27.0, 3.3, 0.0, 0.125), _corner("ss", 27.0, 3.3, 0.0, 1e-5)]
-        return _grid_corners(self.request), reference
+        return _grid_corners(self.points), reference
 
     @staticmethod
     def _control_table(out: str) -> dict[str, list[str]]:
@@ -574,7 +588,7 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"no such envelope: {self.duty / f'{self.RECORD_ID}.json'}", err)
 
     def test_complete_envelope_exits_zero_and_names_its_binding_corner(self):
-        corners = _grid_corners(self.request)
+        corners = _grid_corners(self.points)
         corners[1]["measurements"][-1]["value"] = 0.1
         self._collect(_report(corners))
         code, out, err = self._main(self.RECORD_ID)
@@ -585,13 +599,28 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("PROBLEM", out)
 
     def test_incomplete_envelope_prints_its_problems_and_exits_one(self):
-        corners = _grid_corners(self.request)
+        corners = _grid_corners(self.points)
         dropped = corners.pop()
         self._collect(_report(corners))
         code, out, _ = self._main(self.RECORD_ID)
         self.assertEqual(code, 1)
         self.assertIn(f"PROBLEM: missing point {cmp_mod.point_of(dropped)}", out)
         self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
+
+    def test_uneven_request_columns_exit_one_without_a_table(self):
+        # Supply exactly the observations a truncating zip would accept.
+        corners = _grid_corners(self.points)
+        params = self.request["corners"]["params"]
+        for name in ("vdd_val", "rate_val", "duty_pct"):
+            values = params[name]
+            cases = ((values[:-1], corners[:-1]), (values + [values[-1]], corners))
+            for column, observed in cases:
+                with self.subTest(name, size=len(column)), mock.patch.dict(params, {name: column}):
+                    self._collect(_report(observed))
+                    code, out, err = self._main(self.RECORD_ID)
+                    self.assertEqual((code, out), (1, ""))
+                    for key, entries in params.items():
+                        self.assertIn(f"{key}={len(entries)}", err)
 
     def test_error_envelope_reports_every_missing_point_without_a_table(self):
         self._collect({"status": "error", "error": {"code": "batch_no_capacity"}})
@@ -617,7 +646,7 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("Per duty slice", out)
 
     def test_corner_without_a_measurement_is_a_problem_not_a_crash(self):
-        corners = _grid_corners(self.request)
+        corners = _grid_corners(self.points)
         del corners[0]["measurements"][0]
         report = _report(corners)
         report["measurements"] = self.request["measurements"]
@@ -633,7 +662,7 @@ class CliTests(unittest.TestCase):
         self.request["measurements"].append({"name": "ideal_ui"})
         for missing in ("ideal_ui", "dj_ui_c0"):
             with self.subTest(missing=missing):
-                corners = _grid_corners(self.request)
+                corners = _grid_corners(self.points)
                 for corner in corners:
                     corner["measurements"].append({"name": "ideal_ui", "value": 3.7e-9})
                 report = _report(corners)
@@ -706,6 +735,30 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("PROBLEM", out)
         worst = ["2", "0.12499", "tt/27C/3.3V", "0.1249", "tt/27C/3.3V"]
         self.assertEqual(self._control_table(out), {load: worst for load in cmp_mod.LOADS})
+
+    def test_duplicate_references_leave_only_the_unique_pair_on_every_load(self):
+        corners, (tt, ss) = self._two_controls()
+        other = _corner("tt", 27.0, 3.3, 0.0, 0.0625)
+        remaining = ["1", "0", "ss/27C/3.3V", "9e-05", "ss/27C/3.3V"]
+        for case, duplicates in (
+            ("first", [other, tt]),
+            ("last", [tt, other]),
+            ("identical", [tt, tt]),
+            ("triple", [tt, other, tt]),
+        ):
+            with self.subTest(case=case):
+                self._collect(_report(corners), [*duplicates, ss])
+                code, out, err = self._main(self.RECORD_ID)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(
+                    f"PROBLEM: control ('tt', 27.0, 3.3): {len(duplicates)} realmux corners"
+                    " at 270 Mbps, expected exactly 1\n",
+                    out,
+                )
+                self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
+                self.assertEqual(
+                    self._control_table(out), {load: remaining for load in cmp_mod.LOADS}
+                )
 
     def test_unusable_reference_reading_is_a_problem_not_a_pair_or_a_crash(self):
         corners, reference = self._two_controls()

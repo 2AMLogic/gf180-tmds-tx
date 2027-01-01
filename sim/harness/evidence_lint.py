@@ -22,13 +22,10 @@ What is checked, per ``sim/<slug>/records/<record-id>.md``:
   the latter holding at least one log;
 - every ``corners/<record-id>/<corner-id>.log`` name parses under the
   corner-id grammar documented in ``sim/README.md``;
-- a record whose per-corner logs carry a bit-rate token (a transient/eye
-  measurement run against one of spec/tmds-tx.md §1's two operating points)
-  has non-empty **Operating point** and **Transient settings** fields, and
-  the rate(s) declared in **Operating point** match every log's rate token
-  exactly -- this is what makes a record covering only the 480p fallback
-  unable to pass while its **Operating point** field claims the 720p60
-  target row (see ``_check_operating_point``);
+- any bit-rate token in the per-corner log names requires non-empty
+  **Operating point** and **Transient settings** fields. The rates declared
+  in **Operating point** must match the set of rates in the log names,
+  even when that set is empty (see ``_check_operating_point``);
 - a **Supersedes** value that is not a "(none)" form names a record that
   exists in the same experiment directory;
 - a record that is the *current head* of its supersession chain (nothing
@@ -230,9 +227,9 @@ class RecordField:
     the next top-level line -- so multi-line fields (Corner matrix run,
     Result, Links) are read whole -- each line stripped and joined with
     newlines, the blank ones dropped. ``parse_fields`` assembles it once,
-    when the field's block closes, so the required-field checks and the
-    semantic checks (Record ID, Supersedes, Links) read stored text rather
-    than rebuilding the same value per access.
+    from the block ``field_blocks`` found, so the required-field checks and
+    the semantic checks (Record ID, Supersedes, Links) read stored text
+    rather than rebuilding the same value per access.
     """
 
     name: str
@@ -305,48 +302,64 @@ class CheckedRecord:
 # --- parsing ----------------------------------------------------------------
 
 
+def field_blocks(text: str) -> tuple[dict[str, tuple[int, list[str]]], list[str]]:
+    """Find the block of lines each top-level field of a record body owns.
+
+    Returns ``(blocks, duplicate_names)``. ``blocks`` maps a field's name to
+    ``(line, lines)``: the record line its ``- **Name**:`` header is on, and
+    the block's lines, each stripped -- the header's inline text first, then
+    every line up to the next top-level line. A blank line keeps its place as
+    ``""``, so a reader that needs the block's layout still has it (a
+    Markdown table ends at a blank line). A name that repeats keeps its first
+    occurrence -- the repeat's own lines never reach it, and belong to no
+    block -- and is reported in ``duplicate_names``.
+
+    This is the one definition of where a field starts and ends.
+    ``parse_fields`` builds the lint's values from it and
+    ``sim/compare_records.py`` reads a record's measurements from it, so
+    text outside a field -- a free-text note after the record, say -- is
+    outside that field for both readers.
+    """
+    blocks: dict[str, tuple[int, list[str]]] = {}
+    duplicates: list[str] = []
+    block: list[str] | None = None  # the open field's lines; None outside a field
+
+    for number, line in enumerate(text.splitlines(), start=1):
+        match = FIELD_RE.match(line)
+        if match:
+            name = match.group("name").strip()
+            if name in blocks:
+                duplicates.append(name)
+                block = None
+                continue
+            block = []
+            blocks[name] = (number, block)
+            line = match.group("value")
+        elif block is None:
+            continue
+        elif line and not line[0].isspace():
+            block = None  # a heading, rule, or paragraph ends the field block
+            continue
+        block.append(line.strip())
+    return blocks, duplicates
+
+
 def parse_fields(text: str) -> tuple[dict, list[str]]:
     """Split a record body into its top-level fields.
 
     Returns ``(fields, duplicate_names)``. A field's value is its inline text
     plus every indented line up to the next top-level line, so multi-line
     fields (Corner matrix run, Result, Links) are read whole; it is
-    assembled here, once, when the field's block closes. A name that repeats
-    keeps its first occurrence's value and line -- the repeat's own lines
-    never reach it -- and is reported in ``duplicate_names``.
+    assembled here, once, from the block ``field_blocks`` found for it. A
+    name that repeats keeps its first occurrence's value and line -- the
+    repeat's own lines never reach it -- and is reported in
+    ``duplicate_names``.
     """
-    fields: dict = {}
-    duplicates: list[str] = []
-    header: tuple[str, int] | None = None
-    parts: list[str] = []
-
-    def close_block() -> None:
-        nonlocal header
-        if header is not None:
-            name, number = header
-            fields[name] = RecordField(name, number, "\n".join(parts))
-            header = None
-            parts.clear()
-
-    for number, line in enumerate(text.splitlines(), start=1):
-        match = FIELD_RE.match(line)
-        if match:
-            close_block()
-            name = match.group("name").strip()
-            if name in fields:
-                duplicates.append(name)
-                continue
-            header = (name, number)
-            line = match.group("value")
-        elif header is None:
-            continue
-        elif line and not line[0].isspace():
-            close_block()  # a heading, rule, or paragraph ends the field block
-            continue
-        fragment = line.strip()
-        if fragment:
-            parts.append(fragment)
-    close_block()
+    blocks, duplicates = field_blocks(text)
+    fields = {
+        name: RecordField(name, number, "\n".join(filter(None, lines)))
+        for name, (number, lines) in blocks.items()
+    }
     return fields, duplicates
 
 
@@ -568,18 +581,18 @@ def _check_supersedes(
 def _check_operating_point(
     path: str, fields: dict, rate_tokens: set[str]
 ) -> list:
-    """**Operating point** / **Transient settings** for a rate-bearing record.
+    """Check declared rates against the rate tokens in valid corner log names.
 
-    ``rate_tokens`` is the set of trailing ``<rate>`` tokens actually found on
-    this record's ``corners/<record-id>/*.log`` names (empty for a DC/
-    op-point record, which skips this check entirely -- the two fields do not
-    exist in that case, same as the un-adapted source harness's records).
+    A run without rate tokens can still record a solver method in
+    **Transient settings**, but its logs support no numeric rate claim.
     """
-    if not rate_tokens:
-        return []
-    problems: list = []
     op_field = fields.get("Operating point")
-    if op_field is None or not op_field.value:
+    op_text = op_field.value if op_field is not None else ""
+    declared = {round(float(m), 6) for m in _OPERATING_POINT_RATE_RE.findall(op_text)}
+    observed = {round(decode_rate_token(t), 6) for t in rate_tokens}
+
+    problems: list = []
+    if observed and not op_text:
         problems.append(
             Problem(
                 path,
@@ -589,33 +602,26 @@ def _check_operating_point(
                 "spec/tmds-tx.md §1) this record substantiates",
             )
         )
-    else:
-        declared = {
-            round(float(m), 6) for m in _OPERATING_POINT_RATE_RE.findall(op_field.value)
-        }
-        if not declared:
-            problems.append(
-                Problem(
-                    path,
-                    f"**Operating point** value {op_field.value!r} names no numeric "
-                    "Mbps/lane rate",
-                )
+    elif observed and not declared:
+        problems.append(
+            Problem(
+                path,
+                f"**Operating point** value {op_text!r} names no numeric Mbps/lane rate",
             )
-        else:
-            observed = {round(decode_rate_token(t), 6) for t in rate_tokens}
-            if observed != declared:
-                problems.append(
-                    Problem(
-                        path,
-                        f"**Operating point** declares {sorted(declared)} Mbps/lane but "
-                        f"corner logs carry rate(s) {sorted(observed)} Mbps/lane -- a "
-                        "record covering only the fallback rate cannot claim the target "
-                        "row (or vice versa); every rate actually run must be declared "
-                        "and every declared rate must actually have been run",
-                    )
-                )
+        )
+    elif observed != declared:
+        problems.append(
+            Problem(
+                path,
+                f"**Operating point** declares {sorted(declared)} Mbps/lane but "
+                f"corner logs carry rate(s) {sorted(observed)} Mbps/lane -- a "
+                "record covering only the fallback rate cannot claim the target "
+                "row (or vice versa); every rate actually run must be declared "
+                "and every declared rate must actually have been run",
+            )
+        )
     ts_field = fields.get("Transient settings")
-    if ts_field is None or not ts_field.value:
+    if observed and (ts_field is None or not ts_field.value):
         problems.append(
             Problem(
                 path,

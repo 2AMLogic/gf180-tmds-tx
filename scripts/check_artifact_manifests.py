@@ -18,17 +18,18 @@ For every tracked ``manifests/artifacts/*.manifest.json``:
   entry's ``name`` path, and no tracked file has an entry's sha256;
 - the manifest text names no bucket or ARN (``s3://``, ``arn:aws:``).
 
-The entry shape mirrors ``klayout_tools.artifact_store`` (manifest
-``schema_version`` 1); it is restated here so CI needs no klt install.
+Every check that reads only the manifest is
+``sim/harness/artifact_manifest.py``'s ``read_manifest``, which the writer
+(``sim/harness/evidence_store.py``) applies to a manifest before publishing
+it. The checks against the Git index -- no stored object's bytes committed --
+are made here.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -39,60 +40,9 @@ from git_tracked import tracked_files
 # Resolved from this file, not --root or the working directory.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sim"))
 
+# ``entry_problems`` stays importable from this module.
+from harness.artifact_manifest import entry_problems, read_manifest  # noqa: E402, F401
 from harness.evidence_lint import MANIFEST_PATH_RE  # noqa: E402
-
-SCHEMA_VERSION = 1
-REQUIRED = ("sha256", "size", "kind", "producer", "uri")
-OPTIONAL = ("name", "media_type")
-KINDS = ("evidence", "transcript", "log", "pdk")
-PRODUCER_TEXT_FIELDS = ("tool", "version", "loom.repo")
-PRODUCER_FIELDS = (*PRODUCER_TEXT_FIELDS, "commit")
-ENTRY_FIELD_SET = frozenset((*REQUIRED, *OPTIONAL))
-PRODUCER_FIELD_SET = frozenset(PRODUCER_FIELDS)
-URI_PREFIX = "artifact:"
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-STORAGE_LOCATION_RE = re.compile(r"s3://|arn:aws:")
-
-
-def entry_problems(entry) -> list[str]:
-    """Every way ``entry`` departs from the manifest entry shape."""
-    if not isinstance(entry, dict):
-        return ["entry is not an object"]
-    problems = []
-    missing = [f for f in REQUIRED if f not in entry]
-    extra = sorted(entry.keys() - ENTRY_FIELD_SET)
-    if missing:
-        problems.append(f"missing {', '.join(missing)}")
-    if extra:
-        problems.append(f"unknown field(s) {', '.join(extra)}")
-    sha256 = entry.get("sha256")
-    if not isinstance(sha256, str) or not SHA256_RE.match(sha256):
-        problems.append("sha256 must be 64 lowercase hex digits")
-    size = entry.get("size")
-    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
-        problems.append("size must be a positive integer")
-    if entry.get("kind") not in KINDS:
-        problems.append(f"kind must be one of {', '.join(KINDS)}")
-    producer = entry.get("producer")
-    if not isinstance(producer, dict):
-        problems.append("producer is not an object")
-    else:
-        if producer.keys() != PRODUCER_FIELD_SET:
-            problems.append(f"producer must carry exactly {', '.join(PRODUCER_FIELDS)}")
-        for name in PRODUCER_TEXT_FIELDS:
-            if not isinstance(producer.get(name), str) or not producer.get(name):
-                problems.append(f"producer.{name} must be a non-empty string")
-        if producer.get("commit") is not None and not isinstance(producer.get("commit"), str):
-            problems.append("producer.commit must be a string or null")
-    uri = entry.get("uri")
-    if not isinstance(uri, str) or not uri.startswith(URI_PREFIX):
-        problems.append(f"uri must be a logical {URI_PREFIX}<key> (got {uri!r})")
-    elif uri[len(URI_PREFIX):].rsplit("/", 1)[-1] != sha256:
-        problems.append("uri key does not end in the entry's sha256")
-    for name in OPTIONAL:
-        if name in entry and not isinstance(entry[name], str):
-            problems.append(f"{name} must be a string")
-    return problems
 
 
 def sha256_of(path: Path) -> str:
@@ -129,27 +79,10 @@ def check(root: Path) -> CheckResult:
     by_content: dict[tuple[int, str], list[str]] = {}
 
     for rel in sorted(manifests):
-        try:
-            text = (root / rel).read_text(encoding="utf-8")
-            manifest = json.loads(text)
-        except (OSError, ValueError) as exc:
-            problems.append(f"{rel}: unreadable manifest: {exc}")
-            continue
-        if STORAGE_LOCATION_RE.search(text):
-            problems.append(f"{rel}: names a storage location (s3:// or arn:aws:)")
-        if (
-            not isinstance(manifest, dict)
-            or manifest.get("schema_version") != SCHEMA_VERSION
-            or not isinstance(manifest.get("entries"), list)
-            or not manifest["entries"]
-        ):
-            problems.append(
-                f"{rel}: not {{schema_version: {SCHEMA_VERSION}, entries: [<one or more>]}}"
-            )
-            continue
-        for index, entry in enumerate(manifest["entries"]):
+        read = read_manifest(root / rel)
+        problems += [f"{rel}: {message}" for message in read.file_problems]
+        for index, (entry, bad) in enumerate(read.entries):
             where = f"{rel}: entries[{index}]"
-            bad = entry_problems(entry)
             problems += [f"{where}: {message}" for message in bad]
             if bad:
                 continue

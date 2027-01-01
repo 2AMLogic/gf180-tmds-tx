@@ -90,6 +90,14 @@ every point, and a pre-/post-layout pair run with the same flag is a matched
 comparison.
 With no selection the options block is byte for byte what it was, so the
 cited schematic envelopes need no re-run. See ``_prepare_options``.
+
+A ninth adaptation, added for issue #2064: ``find_ngspice`` returns the
+absolute executable it read the version banner from, and ``run_grid`` and
+``run_point`` launch the ``ngspice`` executable they are handed. The probe
+used to return the banner alone and each point launched the bare name from
+the scratch directory, so a ``PATH`` entry relative to the invoking
+directory selected one install for the reported version and another for the
+decks.
 """
 
 from __future__ import annotations
@@ -104,10 +112,11 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 from .corners import Corner, PvtPoint
 from .pdk import Pdk, write_local_ngspice_init
-from .testbench import Testbench, validate_solver_method
+from .testbench import TRAN_TOLERANCES, Testbench, validate_solver_method
 
 NGSPICE = "ngspice"
 DEFAULT_TIMEOUT_S = 300
@@ -139,8 +148,28 @@ class NgspiceMissing(RuntimeError):
     pass
 
 
-def ngspice_version() -> str:
-    exe = shutil.which(NGSPICE)
+class Ngspice(NamedTuple):
+    """The simulator a run selected at startup (issue #2064).
+
+    ``executable`` is the absolute path every point of the run launches;
+    ``version`` is the banner that executable printed, and the only part a
+    record or receipt cites.
+    """
+
+    executable: str
+    version: str
+
+
+def find_ngspice() -> Ngspice:
+    """Look ngspice up on PATH once and ask that executable for its version.
+
+    A grid passes the ``executable`` to ``run_grid``, so the engine that
+    answered here is the engine that runs every deck. Launching the bare name
+    again would repeat the lookup from the scratch directory, where a relative
+    PATH entry names a different place -- or nothing, leaving the next install
+    on PATH to run under this one's banner.
+    """
+    exe = diagnostic_ngspice_path()
     if not exe:
         raise NgspiceMissing(
             "ngspice not found on PATH.\n"
@@ -152,16 +181,17 @@ def ngspice_version() -> str:
     ).stdout
     for line in out.splitlines():
         if "ngspice-" in line:
-            return line.strip().lstrip("* ").strip()
-    return out.strip().splitlines()[0] if out.strip() else "unknown"
+            return Ngspice(exe, line.strip().lstrip("* ").strip())
+    return Ngspice(exe, out.strip().splitlines()[0] if out.strip() else "unknown")
 
 
 def diagnostic_ngspice_path(explicit: str | None = None) -> str | None:
     """``explicit``, else ngspice from PATH, made absolute; ``None`` on a miss.
 
-    Diagnostics launch from their own work directory, so a relative path is
-    anchored to the caller's here. Symlinks and ``..`` are left for the system
-    to follow. An explicit path is not checked for existence.
+    Diagnostics and grid points launch from their own work directory, so a
+    relative path is anchored to the caller's here. Symlinks and ``..`` are
+    left for the system to follow. An explicit path is not checked for
+    existence.
     """
     path = explicit or shutil.which(NGSPICE)
     return str(Path(path).absolute()) if path else None
@@ -420,7 +450,7 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
         lines.append(f".options {option}")
         if NOINIT_OPTION in normalized:
             add_default_noinit = False
-    for key in ("reltol", "abstol", "vntol"):
+    for key in TRAN_TOLERANCES:
         if key in tb.transient:
             lines.append(f".options {key}={tb.transient[key]!r}")
     if add_default_noinit:
@@ -771,6 +801,7 @@ def run_point(
     pdk_version: str | None = None,
     options: PreparedOptions | None = None,
     dut: PreparedDut | None = None,
+    ngspice: str = NGSPICE,
 ) -> PointResult:
     """Simulate one PVT point. Never raises for simulation failure.
 
@@ -791,6 +822,11 @@ def run_point(
     preparation. A standalone point prepares its own. The result's
     ``dut_sha256`` is the digest the deck cited, whatever the point's
     outcome.
+
+    ``ngspice`` is the executable to launch. A run that reports an engine
+    version passes the absolute path ``find_ngspice`` returned with it. The
+    default is the bare name, which the launch looks up on PATH from
+    ``workdir``.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     log_dir = workdir if log_dir is None else log_dir
@@ -808,7 +844,7 @@ def run_point(
     started = time.monotonic()
     try:
         proc = subprocess.run(
-            [NGSPICE, "-b", str(deck_path)],
+            [ngspice, "-b", str(deck_path)],
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -875,6 +911,7 @@ def run_grid(
     on_result=None,
     log_dir: Path | None = None,
     pdk_version: str | None = None,
+    ngspice: str = NGSPICE,
 ) -> list[PointResult]:
     """Run every PVT point and return the results in grid order.
 
@@ -882,7 +919,9 @@ def run_grid(
     Otherwise prepare the shared deck inputs before launching workers. Each
     worker calls ``on_result``, if supplied, as soon as its point finishes.
     A caller that also publishes the PDK revision passes the ``pdk_version``
-    it captured; otherwise it is read here.
+    it captured; otherwise it is read here. One that publishes the engine
+    version passes the ``ngspice`` executable it read that version from, and
+    every point launches it (see ``run_point``).
     """
     # Once, before the pool: no concurrent child ever sees a truncated file.
     write_local_ngspice_init(workdir)
@@ -898,6 +937,7 @@ def run_grid(
         result = run_point(
             tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir,
             commands=commands, pdk_version=pdk_version, options=options, dut=dut,
+            ngspice=ngspice,
         )
         if on_result is not None:
             on_result(result)
