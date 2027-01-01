@@ -867,7 +867,7 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
                 for p in points_
             ]
 
-        def store_replacing(bench, record_id, stage, repo_root):
+        def store_replacing(bench, record_id, stage, repo_root, *, points):
             for path, data in sources.items():
                 path.write_bytes(data.replace(b"as captured", b"REPLACED"))
             return {"manifest": "manifests/artifacts/none.manifest.json", "entries": []}
