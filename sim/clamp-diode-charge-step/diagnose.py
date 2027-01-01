@@ -194,25 +194,6 @@ def compose_deck(pdk: Pdk, model: str, temp_c: float, out_name: str) -> str:
     return fill_template(TEMPLATE, fields)
 
 
-def find_ngspice(explicit: str | None) -> str:
-    """The engine to read, as an absolute path to an executable file.
-
-    `explicit` is a path, relative to the caller's working directory like
-    any other. Each case runs from its own work directory, so the path is
-    anchored here: left relative it would be looked up again from there,
-    and a bare name would be searched on PATH, either way naming a file
-    other than the one checked. Nothing else about it is rewritten. A `..`
-    or a symlink in it is left for the system to follow, as it would have
-    from the caller's directory.
-    """
-    path = diagnostic_ngspice_path(explicit)
-    if not path:
-        raise RuntimeError("ngspice not found (on PATH)")
-    if not os.path.isfile(path) or not os.access(path, os.X_OK):
-        raise RuntimeError(f"ngspice not found, or not an executable file ({path})")
-    return path
-
-
 def engine_banner(ngspice: str) -> str:
     """The engine's own version line, so a result names the engine it read."""
     proc = subprocess.run([ngspice, "-v"], capture_output=True, text=True, check=False)
@@ -252,7 +233,11 @@ def main() -> int:
 
     try:
         pdk = find_pdk()
-        ngspice = find_ngspice(args.ngspice)
+        ngspice = diagnostic_ngspice_path(args.ngspice)
+        if not ngspice:
+            raise RuntimeError("ngspice not found (on PATH)")
+        if not os.path.isfile(ngspice) or not os.access(ngspice, os.X_OK):
+            raise RuntimeError(f"ngspice not found, or not an executable file ({ngspice})")
     except (PdkConfigError, PdkNotFound, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
