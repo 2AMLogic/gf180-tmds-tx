@@ -1761,6 +1761,14 @@ class RecordTests(CampaignCase):
                 self.assertIn("staged arguments", out)
                 self.assert_nothing_written()
 
+    def test_an_omitted_or_zero_jobs_flag_is_recorded_as_zero(self):
+        for extra in ((), ("-j", "0")):
+            with self.subTest(extra=extra):
+                shutil.rmtree(self.root / OUT_REL, ignore_errors=True)
+                code, out = self.run_campaign(None, *extra)
+                self.assertEqual(code, spot_campaign.EXIT_OK, out)
+                self.assertEqual(self.results()["requested_jobs"], 0)
+
     def test_a_legacy_payload_cannot_hide_more_workers_than_the_default(self):
         collected = self.finished()
         results_path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
