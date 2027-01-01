@@ -7,7 +7,9 @@ seeds (the nominal draw numbered as the Markdown mismatch records number it,
 the control drawn from an independent offset), the deck's ``.param`` block,
 the probes (each with its row's limits), the requests' shape -- written
 offline against ``harness.pdk``'s pinned
-``Pdk``, whatever the host has installed (issue #804) -- and what
+``Pdk``, whatever the host has installed (issue #804) -- the ``derive``
+command ``write`` prints, which carries the writer's sample count (issue
+#1931), and what
 ``report_problems`` accepts as a report that would grade ``met`` for T1
 item 6 (synthetic reports shaped like ``klt yield``'s). The last class
 turns the committed evidence into a contract: every ``klt yield`` report
@@ -24,6 +26,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -36,7 +39,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, load_script  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin, load_script, run_cli  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness.provenance import digest_and_text  # noqa: E402
 
@@ -296,6 +299,62 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             f" -o sim/.work/yield/{record_id}/nominal\n",
             out.getvalue(),
         )
+
+    def _derive(self, argv: list[str], usable: int) -> tuple[int, str, mock.Mock]:
+        """``main(argv)`` over synthetic ``klt`` output: every corner's
+        ``klt yield`` report carries ``usable`` draws of each measurement and
+        would otherwise grade."""
+        report = json.dumps(_yield_report(**{m["name"]: {"n": usable} for m in run_yield.MEASUREMENTS}))
+        with mock.patch.object(
+            run_yield, "_run", side_effect=lambda klt, args: report if args[0] == "yield" else "{}\n"
+        ) as klt_run:
+            code, out = run_cli(run_yield.main, argv)
+        return code, out, klt_run
+
+    def test_the_printed_derive_command_checks_the_count_write_requested(self):
+        """Issue #1931: ``write`` prints ``derive`` with its own ``--n``, so
+        following the printed command holds every corner to the count the
+        requests ask for, never to ``derive``'s default."""
+        corners = len(run_yield.PROCESS_CORNERS)
+        for flags, written in (([], run_yield.DEFAULT_N), (["--n", "400"], 400)):
+            with self.subTest(written=written):
+                record_id = f"20990101-000000-{written:07d}"
+                code, out = run_cli(run_yield.main, ["write", "--record-id", record_id, *flags])
+                self.assertEqual(code, 0)
+                sampled = sorted((self.yield_root / record_id).glob("*_*.request.json"))
+                self.assertEqual(len(sampled), 2 * corners)
+                self.assertEqual({json.loads(p.read_text())["monte_carlo"]["n"] for p in sampled}, {written})
+                printed = out.splitlines()[-1]
+                self.assertEqual(
+                    printed, f"  python3 sim/cml-driver-mismatch/run_yield.py derive {record_id} --n {written}"
+                )
+                derive = shlex.split(printed)[2:]
+                code, out, _ = self._derive(derive, written)
+                self.assertEqual(code, 0, out)
+                # One draw short, and the other campaign size's full count.
+                for usable in (written - 1, 600 - written):
+                    code, out, _ = self._derive(derive, usable)
+                    self.assertEqual(code, 1, out)
+                    self.assertEqual(
+                        out.count(f"{usable} usable samples, expected {written}"),
+                        len(run_yield.MEASUREMENTS) * corners,
+                        out,
+                    )
+                    self.assertIn(f"FAIL: {corners} report(s) would not grade", out)
+                # The printed command takes the recipe's ``--klt`` unchanged.
+                code, out, klt_run = self._derive([*derive, "--klt", "pinned-klt"], written)
+                self.assertEqual(code, 0, out)
+                self.assertEqual({call.args[0] for call in klt_run.call_args_list}, {"pinned-klt"})
+
+    def test_a_hand_typed_derive_still_defaults_to_200_draws(self):
+        record_id = "20990101-000000-abcdef0"
+        self.assertEqual(run_cli(run_yield.main, ["write", "--record-id", record_id])[0], 0)
+        code, out, klt_run = self._derive(["derive", record_id], 200)
+        self.assertEqual(code, 0, out)
+        self.assertEqual({call.args[0] for call in klt_run.call_args_list}, {"klt"})
+        code, out, _ = self._derive(["derive", record_id], 400)
+        self.assertEqual(code, 1, out)
+        self.assertIn("400 usable samples, expected 200", out)
 
     def test_a_record_id_claimed_during_write_is_refused_and_left_alone(self):
         record_id = "20990101-000000-abcdef0"

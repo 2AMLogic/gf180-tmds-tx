@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """``klt yield`` evidence for T1 item 6 (analog) -- issue #229.
 
-    python3 sim/cml-driver-mismatch/run_yield.py write [--record-id ID] [--n 200]
+    python3 sim/cml-driver-mismatch/run_yield.py write [--record-id ID] [--n N]
     klt sim sim/cml-driver-mismatch/yield/<ID>/<request>.request.json --backend batch \\
         --wait-for-capacity 600 --format json \\
         --report-out sim/cml-driver-mismatch/yield/<ID>/<request>.json -o sim/.work/yield/<ID>/<request>
-    python3 sim/cml-driver-mismatch/run_yield.py derive <ID> [--klt <klt>]
+    python3 sim/cml-driver-mismatch/run_yield.py derive <ID> [--n N] [--klt <klt>]
 
 ``klt signoff`` grades "statistical claims carry Monte Carlo evidence" (item
 6) only from ``klt yield`` JSON reports, and refuses a report whose
@@ -28,6 +28,9 @@ retired (issue #865) and kept in git history (``signoff/README.md``, item 6).
 - **Sized.** ``n`` defaults to 200 per corner. With zero observed failures
   the 95 % Clopper-Pearson interval reaches the default +/-1 % half-width
   only at n >= 183, so 200 clears ``sample_size.verdict`` with margin.
+  ``derive`` requires exactly ``--n`` usable draws of every measurement, so
+  it takes the count ``write`` was given: ``write`` prints the ``derive``
+  command with its own ``--n``, and a manual run must pass the same one.
 - **A negative control that is itself a campaign.** ``klt yield-samples``
   derives the control from a second ``klt sim`` Monte Carlo report, never
   from a hand-edited one, so the control here is N samples of the seeded
@@ -232,7 +235,7 @@ def cmd_write(record_id: str | None, n: int) -> int:
             f"  {command} --report-out {rel}/{stem}.json"
             f" -o {os.path.relpath(WORK_DIR / record_id / stem, REPO_ROOT)}"
         )
-    print(f"  python3 sim/cml-driver-mismatch/run_yield.py derive {record_id}")
+    print(f"  python3 sim/cml-driver-mismatch/run_yield.py derive {record_id} --n {n}")
     return 0
 
 
@@ -340,13 +343,17 @@ def main(argv: list[str] | None = None) -> int:
         prog="run_yield.py",
         description="Write and derive the klt yield evidence T1 item 6 (analog) cites.",
     )
+    # One definition of the count both commands take: ``write`` requests it
+    # and ``derive`` requires exactly that many usable draws.
+    sized = argparse.ArgumentParser(add_help=False)
+    sized.add_argument(
+        "--n", type=int, default=DEFAULT_N, help="samples per corner (default %(default)s)"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
-    write = sub.add_parser("write", help="write the campaign's bodies and requests")
+    write = sub.add_parser("write", parents=[sized], help="write the campaign's bodies and requests")
     write.add_argument("--record-id", default=None)
-    write.add_argument("--n", type=int, default=DEFAULT_N, help="samples per corner (default 200)")
-    derive = sub.add_parser("derive", help="klt yield-samples + klt yield per corner")
+    derive = sub.add_parser("derive", parents=[sized], help="klt yield-samples + klt yield per corner")
     derive.add_argument("record_id")
-    derive.add_argument("--n", type=int, default=DEFAULT_N)
     derive.add_argument("--klt", default="klt", help="klt binary with the `yield` extra")
     args = parser.parse_args(argv)
     if args.command == "write":
