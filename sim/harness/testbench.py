@@ -52,8 +52,8 @@ sibling harness needs:
         "pattern": "worst-case-101010" -- named stimulus pattern (informative)
     }
 
-``rates_mbps`` is a list of distinct finite numbers, run in the order written
-(``_rates`` below); omitted or empty, the bench has no rate axis.
+``rates_mbps`` is a list of distinct finite numbers, run in the order written.
+An omitted or empty list means the bench has no rate axis.
 
 A testbench with a ``rates_mbps`` axis MUST declare ``transient`` (and vice
 versa) -- see ``validate_transient`` below. ``sim/README.md``: an
@@ -391,22 +391,23 @@ def is_finite_number(value: object) -> bool:
         return False
 
 
-def _sweep(values: object, name: str, path: Path) -> tuple:
-    """The manifest's ``name`` sweep as a tuple, in the order written: a
-    nonempty list of distinct finite numbers (:func:`is_finite_number`), each
-    kept as the ``int`` or ``float`` the manifest wrote.
+def _sweep(values: object, name: str, path: Path, *, allow_empty: bool = False) -> tuple:
+    """Validate a list of distinct finite numbers, preserving order and types.
 
-    The one shape rule for ``temperatures_c``, ``rates_mbps`` (:func:`_rates`)
-    and every ``envelope_sweeps`` entry, applied to the decoded JSON value
-    before any conversion: a string would otherwise iterate as its characters
-    (``"125"`` as 1, 2 and 5) and an empty list would leave a grid with no
-    points, which nothing can fail (issue #1993).
+    Check the decoded JSON before conversion so a string like ``"125"``
+    cannot become three points. An empty ``temperatures_c`` or
+    ``envelope_sweeps`` list would leave no points to grade (issue #1993).
+    Only ``rates_mbps`` allows an empty list to omit the axis.
     """
-    if not isinstance(values, list) or not values or not all(
-        is_finite_number(v) for v in values
-    ) or len(set(values)) != len(values):
+    if (
+        not isinstance(values, list)
+        or (not allow_empty and not values)
+        or not all(is_finite_number(v) for v in values)
+        or len(set(values)) != len(values)
+    ):
+        required = "a list" if allow_empty else "a nonempty list"
         raise ValueError(
-            f"{path}: {name!r} sweep needs a nonempty list of distinct finite numeric values"
+            f"{path}: {name!r} sweep needs {required} of distinct finite numeric values"
         )
     return tuple(values)
 
@@ -414,19 +415,12 @@ def _sweep(values: object, name: str, path: Path) -> tuple:
 def _rates(values: object, path: Path) -> tuple[float, ...]:
     """The manifest's ``rates_mbps`` axis as floats, in the order written.
 
-    The sweep rule (:func:`_sweep`) with the one exception a rate axis needs:
-    an empty list, like an omitted key, is a bench with no rate axis. The
-    grid crosses every PVT point with every entry, so a rate written twice --
-    ``742.5`` again, or ``270`` beside ``270.0`` -- would put that rate's
-    points in the grid twice, and an envelope graded against it would count
-    each of their readings twice in every mean and spread (issue #2042). The
-    rule is held again after the conversion, because two integers can differ
-    as written and still be one float.
+    A repeated rate would count its readings twice in envelope grading
+    (issue #2042). Check again after conversion because two distinct
+    integers can round to the same float.
     """
-    if values == []:
-        return ()
-    rates = [float(r) for r in _sweep(values, "rates_mbps", path)]
-    return _sweep(rates, "rates_mbps", path)
+    rates = _sweep(values, "rates_mbps", path, allow_empty=True)
+    return _sweep([float(r) for r in rates], "rates_mbps", path, allow_empty=True)
 
 
 def _rate_map(

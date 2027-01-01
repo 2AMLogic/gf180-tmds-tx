@@ -170,10 +170,7 @@ class RateAxisTests(unittest.TestCase):
         "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
         "analyses": [DEFAULT_TRAN_LINE],
     }
-    REFUSAL = (
-        r"tb\.json: 'rates_mbps' sweep needs a nonempty list of distinct finite "
-        "numeric values$"
-    )
+    REFUSAL = r"tb\.json: 'rates_mbps' sweep needs a list of distinct finite numeric values$"
 
     def test_rates_load_as_floats_in_the_order_written(self):
         for written in ([742.5, 270.0], [270, 742.5], [270.0, 1485, 742.5], [540]):
@@ -217,6 +214,10 @@ class RateAxisTests(unittest.TestCase):
             with self.subTest(rates_mbps=label):
                 with self.assertRaisesRegex(ValueError, self.REFUSAL):
                     load_testbench(self, {**self.TRANSIENT, "rates_mbps": rates})
+
+    def test_unique_per_rate_windows_still_require_distinct_rates(self):
+        with self.assertRaisesRegex(ValueError, self.REFUSAL):
+            per_rate_testbench(self, rates_mbps=[742.5, 270, 742.5])
 
     def test_anything_but_a_list_of_finite_numbers_is_refused(self):
         malformed = {

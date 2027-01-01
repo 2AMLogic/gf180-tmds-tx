@@ -1687,7 +1687,7 @@ class RepeatedRateEnvelopeTests(unittest.TestCase):
 
     def _commands(self, rates: list[float]) -> dict:
         """Both commands on a copy of the committed bench declaring
-        ``rates``, with the committed bench's own passing 90-point report
+        ``rates``, with a synthetic passing 90-point report for the original grid
         saved as record ``r``. Returns what each returned or raised, how
         many points ``verify`` graded and the files ``write`` left."""
         root = make_temp_dir(self)
@@ -1745,7 +1745,7 @@ class RepeatedRateEnvelopeTests(unittest.TestCase):
             with self.subTest(rates_mbps=rates):
                 outcome = self._commands(rates)
                 refusal = (
-                    f"{outcome['manifest']}: 'rates_mbps' sweep needs a nonempty list "
+                    f"{outcome['manifest']}: 'rates_mbps' sweep needs a list "
                     "of distinct finite numeric values"
                 )
                 for command in ("verify", "write"):

@@ -1242,8 +1242,7 @@ class CliMalformedRateTests(unittest.TestCase):
             },
         )
         return exp, (
-            f"{manifest}: 'rates_mbps' sweep needs a nonempty list of distinct "
-            "finite numeric values"
+            f"{manifest}: 'rates_mbps' sweep needs a list of distinct finite numeric values"
         )
 
     def test_a_run_and_a_batch_preview_exit_3_naming_the_manifest_and_field(self):
