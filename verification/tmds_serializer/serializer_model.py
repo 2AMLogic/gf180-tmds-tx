@@ -28,12 +28,6 @@ def char_to_bits(word: int) -> list[int]:
     return [(word >> i) & 1 for i in range(10)]
 
 
-def char_to_ser_words(word: int) -> list[tuple[int, int]]:
-    """One character as the five (ser[0], ser[1]) pairs the DUT must emit."""
-    bits = char_to_bits(word)
-    return [(bits[2 * k], bits[2 * k + 1]) for k in range(5)]
-
-
 def chars_to_bitstream(words: list[int]) -> list[int]:
     """Concatenate characters into the bit sequence that must appear on the wire."""
     stream: list[int] = []
