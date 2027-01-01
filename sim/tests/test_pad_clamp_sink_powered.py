@@ -82,6 +82,11 @@ CONTACT_ALLOWANCE_A = 0.0072
 #: ratified row of this spec (DR-0023 row 13 proposes it): the contract's
 #: evidence is read against it here, not graded by it.
 STANDBY_TOLERANCE_V = 0.010
+#: The three supply rails of the record's grid, in volts: the nominal
+#: 3.3 V and its +/- 10 % rails. A corner-id rounds its supply to two
+#: decimals, so the grid the manifest resolves to is held to these rather
+#: than the voltages being read back out of the ids (issue #1929).
+RECORD_SUPPLIES_V = (2.97, 3.30, 3.63)
 
 
 def _parse(text):
@@ -102,21 +107,14 @@ def _parse(text):
     return cards, params
 
 
-def _supply_v(corner_id):
-    """The block rail of one grid point, read from its corner-id."""
-    match = re.fullmatch(r"[a-z]+_-?\d+c_(\d+\.\d+)v", corner_id)
-    assert match, corner_id
-    return float(match.group(1))
-
-
-def _skew_v(corner_id, state):
+def _skew_v(supply, state):
     """Sink rail minus block rail, in volts, of one copy at one grid point.
 
-    A skewed standby copy holds the block rail at the grid's supply and the
-    sink at its fixed rail; a transition copy holds the sink at the grid's
-    supply and the block rail at a fraction of it. ``biasoff`` tracks.
+    ``supply`` is the grid point's resolved block rail. A skewed standby
+    copy holds the block rail at the grid's supply and the sink at its fixed
+    rail; a transition copy holds the sink at the grid's supply and the
+    block rail at a fraction of it. ``biasoff`` tracks.
     """
-    supply = _supply_v(corner_id)
     if state == "biasoff":
         return 0.0
     if state in SKEWED:
@@ -308,10 +306,13 @@ class PadClampSinkPoweredRecordTests(unittest.TestCase):
         cls.tb = load(EXPERIMENT)
         cls.record = load_record(EXPERIMENT / "records" / f"{CURRENT_RECORD}.md")
         cls.names, cls.rows, cls.verdicts = parse_results(cls.record)
+        cls.grid = resolve_grid(cls.tb)
 
     def test_record_reports_every_measurement_at_every_grid_point(self):
         self.assertEqual(self.names, list(self.tb.measure))
-        grid = [point.corner_id for point in resolve_grid(self.tb).points]
+        # The ids round the supply, so the rails are held on the grid.
+        self.assertEqual(self.grid.supplies, RECORD_SUPPLIES_V)
+        grid = [point.corner_id for point in self.grid.points]
         self.assertEqual(len(grid), 45)
         self.assertEqual(sorted(self.rows), sorted(grid))
         for corner in grid:
@@ -336,9 +337,11 @@ class PadClampSinkPoweredRecordTests(unittest.TestCase):
         """``biasoff_avcc330`` is ``biasoff`` with its sink at 3.30 V: the
         same operating point wherever the supply axis is 3.30 V."""
         checked = 0
-        for corner, row in self.rows.items():
-            if _supply_v(corner) != 3.30:
+        for point in self.grid.points:
+            if point.vdd != 3.30:
                 continue
+            corner = point.corner_id
+            row = self.rows[corner]
             checked += 1
             for leg in ("p", "n"):
                 self.assertAlmostEqual(
@@ -373,9 +376,11 @@ class PadClampSinkPoweredRecordTests(unittest.TestCase):
         allow. The states beyond the bound are the record's to report."""
         states = ["biasoff", *SKEWED, *TRANSITIONS]
         checked = 0
-        for corner, row in self.rows.items():
+        for point in self.grid.points:
+            corner = point.corner_id
+            row = self.rows[corner]
             for state in states:
-                skew = _skew_v(corner, state)
+                skew = _skew_v(point.vdd, state)
                 if skew > PERMITTED_SKEW_V + 1e-9:
                     continue
                 checked += 1
