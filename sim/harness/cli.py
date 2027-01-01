@@ -122,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         metavar="MBPS",
         help="bit rates in Mbps/lane (overrides the manifest's 'rates_mbps'; "
-        "only meaningful for a testbench that declares a rate axis)",
+        "refused for a testbench that declares no rate axis)",
     )
     parser.add_argument(
         "--backend",

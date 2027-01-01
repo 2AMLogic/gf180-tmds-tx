@@ -783,6 +783,78 @@ class SolverMethodCliTests(unittest.TestCase):
         self.assertNotIn("method=", run["out"])
 
 
+class RatelessBenchRateOverrideTests(unittest.TestCase):
+    """Issue #1984: ``--rates`` overrides a rate axis a manifest declares and
+    cannot add one. A bench with no ``rates_mbps`` runs the same analysis
+    whatever rate a point is labelled with -- the 45-point pad capacitance
+    sweep became 90 points of one 100 MHz AC analysis, recorded as both
+    operating points -- so the corner CLI refuses the flag there before it
+    previews, dispatches or records anything."""
+
+    #: The committed benches with no rate axis: three single-frequency AC
+    #: benches and one operating-point bench.
+    BENCHES = ("esd-clamp-cv", "esd-diode-clamp-cv", "pad-cap-budget", "pad-clamp-sink-powered")
+    MODES = {
+        "local": (),
+        "no-write": ("--no-write",),
+        "batch": ("--backend", "batch"),
+        "batch preview": ("--backend", "batch", "--dry-run"),
+    }
+
+    def _cli(self, bench: str, *extra: str) -> dict:
+        """``run_stubbed_cli`` on the committed ``bench`` with the batch
+        preview stubbed too. Adds the points either grid runner or the
+        preview was handed (``None`` when neither was reached)."""
+        seen = {"points": None}
+
+        def grid(tb_, pdk_, points_, workdir_, **kwargs):
+            seen["points"] = list(points_)
+            return [runner_mod.PointResult(point=p, status="ok") for p in points_]
+
+        def preview(tb_, pdk_, points_, *args, **kwargs):
+            seen["points"] = list(points_)
+            return "", 1
+
+        with mock.patch.object(batch_mod, "dry_run_swept_text", side_effect=preview):
+            run = run_stubbed_cli([str(SIM_DIR / bench), *extra], grid)
+        return {**run, **seen}
+
+    def test_a_rate_override_is_refused_before_any_preview_dispatch_or_record(self):
+        for bench in self.BENCHES:
+            for mode, flags in self.MODES.items():
+                with self.subTest(bench=bench, mode=mode):
+                    run = self._cli(bench, *flags, "--rates", "270", "742.5")
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+                    self.assertIn(f"error: {bench}: --rates", run["err"])
+                    self.assertIn("declares none", run["err"])
+                    # Not the startup report, not a preview: nothing at all.
+                    self.assertEqual(run["out"], "")
+                    self.assertIsNone(run["points"])
+                    self.assertIsNone(run["record"])
+                    for step in ("preflighted", "stored", "snapshotted", "written"):
+                        self.assertFalse(run[step], step)
+
+    def test_without_the_flag_each_bench_previews_one_point_per_pvt_corner(self):
+        for bench in self.BENCHES:
+            with self.subTest(bench=bench):
+                run = self._cli(bench, "--backend", "batch", "--dry-run")
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                points = run["points"]
+                self.assertTrue(points)
+                self.assertTrue(all(p.rate_mbps is None for p in points))
+                pvt = {(p.corner.name, p.temp_c, p.vdd) for p in points}
+                self.assertEqual(len(pvt), len(points))
+
+    def test_a_declared_rate_axis_still_takes_the_override(self):
+        run = self._cli(
+            "cml-driver-eye", "--backend", "batch", "--dry-run", "--rates", "270", "540"
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(
+            list(dict.fromkeys(p.rate_mbps for p in run["points"])), [270.0, 540.0]
+        )
+
+
 class CliManifestResolutionTests(unittest.TestCase):
     """The CLI picks its candidate through the shared locator (issue #549)."""
 

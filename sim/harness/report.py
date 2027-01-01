@@ -923,6 +923,12 @@ def _operating_point_lines(record: dict) -> list[str]:
     A transient without a rate axis still records its chosen method. A
     manifest setting carries its source because an included netlist can
     override a manifest option. The explicit run selection follows all includes.
+
+    Only a bench that declares rates has a rate-bearing grid
+    (``corners.resolve_grid``), and its provenance then carries the manifest's
+    ``transient`` block with the ``tstep_s``/``tstop_s`` the loader requires.
+    Those are read directly: a rate-bearing record with no solver settings
+    fails here instead of rendering ``tstep=n/as tstop=n/as`` (issue #1984).
     """
     rates = record["grid"]["rates_mbps"]
     method = record["testbench"].get("solver_method")
@@ -934,10 +940,10 @@ def _operating_point_lines(record: dict) -> list[str]:
         return [f"- **Transient settings**: {method_setting}"] if method_setting else []
     labels = ", ".join(f"{r:g} Mbps/lane ({_operating_point_label(r)})" for r in rates)
     lines = [f"- **Operating point**: {labels}"]
-    t = record["testbench"].get("transient", {})
+    t = record["testbench"]["transient"]
     settings = [
-        f"tstep={_fmt(t.get('tstep_s'))}s",
-        f"tstop={_fmt(t.get('tstop_s'))}s",
+        f"tstep={_fmt(t['tstep_s'])}s",
+        f"tstop={_fmt(t['tstop_s'])}s",
         f"tmax={_fmt(t.get('tmax_s'))}s",
         f"reltol={_fmt(t.get('reltol'))}",
         f"abstol={_fmt(t.get('abstol'))}",
