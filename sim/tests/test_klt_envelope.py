@@ -336,7 +336,7 @@ class TranslationFormTests(unittest.TestCase):
             self.assertEqual(tb.measure[f"tfall_ui_{copy}"], f"m_tfall_{copy}/m_ui_tr")
             self.assertIn("v(grise)", tb.measure[f"t10_rise_{copy}"])
             self.assertIn("v(gfall)", tb.measure[f"t90_fall_{copy}"])
-        netlist = tb.netlist.read_text()
+        netlist = tb.netlist_text
         self.assertRegex(netlist, r"(?m)^vwoff woff 0 PWL\(0 10 '\{ttr_a\}' 10 ")
         for copy in ("c0", "c1", "c2"):
             self.assertRegex(netlist, rf"(?m)^e\w+ vdtr_{copy} woff outn_{copy} outp_{copy} 1$")
