@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -217,6 +218,117 @@ class StoreRunTests(ManifestLintMixin, StoreCase):
         # receipt is well formed.
         fake_klt_fault(self.klt, "bad-entry", None)
         self.assertEqual(len(self.store()["entries"]), 2)
+
+    def test_a_receipt_cannot_swap_equal_size_logs(self):
+        """Issue #2118: both logs are 8 bytes, so with only the names checked
+        a receipt that cites each under the other's name published a PASS
+        record pointing at the wrong corner's bytes."""
+        def swap(doc):
+            a, b = doc["entries"]
+            a["name"], b["name"] = b["name"], a["name"]
+            return json.dumps(doc)
+
+        with self.manifest_rewritten(swap):
+            message = self.assert_refused_with_nothing_published(
+                r"ss_-40c_2\.97v\.log`? reports size 8 and sha256 "
+                + hashlib.sha256(b"log one\n").hexdigest()[:12]
+            )
+        self.assertIn(f"but the staged log {self.stage / 'ss_-40c_2.97v.log'} has size 8", message)
+
+    def test_an_entry_that_misreports_its_log_is_refused(self):
+        """The size and the digest are each compared with the staged log the
+        entry names; a well-formed entry (URI ends in its own sha256, #2054)
+        still has to be about that log."""
+        for edit in (
+            {"size": 1},
+            {"sha256": "0" * 64, "uri": "artifact:evidence/o__r/" + "0" * 64},
+        ):
+            with self.subTest(edit=edit):
+                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                with self.recorded_puts() as puts:
+                    self.assert_refused_with_nothing_published("but the staged log")
+                self.assertEqual(len(puts), 1, puts)
+        # The refusals left the stage as it was: the same logs store once the
+        # receipt describes them.
+        fake_klt_fault(self.klt, "bad-entry", None)
+        self.assertEqual(len(self.store()["entries"]), 2)
+
+    def test_intact_entries_may_be_reordered(self):
+        """Entries are paired with the staged logs by name, not by position
+        in the file klt wrote."""
+        def reverse(doc):
+            doc["entries"].reverse()
+            return json.dumps(doc)
+
+        with self.manifest_rewritten(reverse):
+            stored = self.store()
+        self.assertEqual(
+            [entry["name"] for entry in stored["entries"]],
+            [
+                f"sim/bench/corners/{RECORD_ID}/ss_-40c_2.97v.log",
+                f"sim/bench/corners/{RECORD_ID}/tt_27c_3.30v.log",
+            ],
+        )
+        self.assertEqual(
+            [entry["sha256"] for entry in stored["entries"]],
+            [hashlib.sha256(b"log two\n").hexdigest(), hashlib.sha256(b"log one\n").hexdigest()],
+        )
+
+    def test_duplicate_extra_and_missing_entries_are_refused(self):
+        prefix = f"sim/bench/corners/{RECORD_ID}/"
+
+        def duplicate(doc):
+            doc["entries"][1]["name"] = doc["entries"][0]["name"]
+            return json.dumps(doc)
+
+        def extra(doc):
+            stray = {**doc["entries"][0], "name": prefix + "zz_27c_3.30v.log"}
+            return json.dumps({**doc, "entries": [*doc["entries"], stray]})
+
+        def missing(doc):
+            return json.dumps({**doc, "entries": doc["entries"][:1]})
+
+        for label, rewrite, problem in (
+            ("duplicate", duplicate, "does not name each log as staged"),
+            ("extra", extra, "3 entries for 2 staged logs"),
+            ("missing", missing, "1 entry for 2 staged logs"),
+        ):
+            with self.subTest(label), self.manifest_rewritten(rewrite):
+                self.assert_refused_with_nothing_published(problem)
+
+    def test_an_unreadable_staged_log_is_refused(self):
+        with mock.patch.object(
+            evidence_store.artifact_manifest,
+            "sha256_of",
+            side_effect=OSError("staged log vanished"),
+        ):
+            self.assert_refused_with_nothing_published(
+                rf"cannot read staged log {re.escape(str(self.stage))}/.*: staged log vanished"
+            )
+
+    def test_each_staged_log_is_hashed_once(self):
+        """One local read per matching log is the whole cost of the check."""
+        hashed = evidence_store.artifact_manifest.sha256_of
+        with mock.patch.object(
+            evidence_store.artifact_manifest, "sha256_of", wraps=hashed
+        ) as reads:
+            self.store()
+        self.assertEqual(
+            [call.args[0].name for call in reads.call_args_list],
+            ["ss_-40c_2.97v.log", "tt_27c_3.30v.log"],
+        )
+
+    def test_two_logs_with_identical_bytes_store_under_their_own_names(self):
+        """Equal size and digest are not a swap when each entry names its own
+        staged log (klt 0.10.1 writes two entries for identical bytes)."""
+        for name in ("ss_-40c_2.97v.log", "tt_27c_3.30v.log"):
+            (self.stage / name).write_text("same log\n")
+        stored = self.store()
+        sha = hashlib.sha256(b"same log\n").hexdigest()
+        self.assertEqual(
+            [(entry["name"].rsplit("/", 1)[-1], entry["sha256"]) for entry in stored["entries"]],
+            [("ss_-40c_2.97v.log", sha), ("tt_27c_3.30v.log", sha)],
+        )
 
     def test_a_put_that_succeeds_with_a_malformed_manifest_publishes_nothing(self):
         """The file itself, not one entry: unreadable, the wrong schema, or

@@ -199,6 +199,8 @@ class CheckerTests(unittest.TestCase):
         from harness import artifact_manifest, evidence_store
 
         self.assertIs(checker.entry_problems, artifact_manifest.entry_problems)
+        self.assertIs(checker.read_manifest, artifact_manifest.read_manifest)
+        self.assertIs(checker.sha256_of, artifact_manifest.sha256_of)
         rel = "manifests/artifacts/x.manifest.json"
         reported = self.commit(
             {rel: self.manifest(entry(uri="artifact:evidence/o__r/" + "0" * 64))}

@@ -893,6 +893,12 @@ class CliStoredManifestTests(unittest.TestCase):
                 "entries[0]: uri key does not end in the entry's sha256",
             ),
             ({"size": None}, "entries[0]: missing size"),
+            # Issue #2118: a well-formed entry that is not about the staged log.
+            ({"size": 1}, "reports size 1 and sha256"),
+            (
+                {"sha256": "0" * 64, "uri": "artifact:evidence/o__r/" + "0" * 64},
+                "and sha256 000000000000... but the staged log",
+            ),
         ):
             with self.subTest(problem=problem):
                 fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))

@@ -12,7 +12,9 @@ stays hand-checkable without the store.
 The writer fails closed: no broker configured, a ``klt`` without ``artifact
 put`` or older than :data:`MIN_KLT_VERSION` (it cannot name a run's logs in
 one call), an unreachable broker, a stage directory git would track, or a put
-that exits 0 with a manifest the committed-manifest check would reject is an
+that exits 0 with a manifest the committed-manifest check would reject, or
+whose entries do not describe the staged logs (each named as staged, with
+the size and sha256 of that log's bytes), is an
 :class:`EvidenceStoreError`, and there is no option to commit the bytes
 instead. :func:`preflight` runs before the simulation so a misconfigured host
 does not burn a grid; a failure after the grid leaves the staged bytes in
@@ -23,6 +25,7 @@ Stdlib only. Layout and rules: ``manifests/artifacts/README.md``.
 
 from __future__ import annotations
 
+import itertools
 import os
 import shutil
 import subprocess
@@ -159,9 +162,9 @@ def store_run(
     Returns ``{"manifest": <repo-relative path>, "entries": [...]}``. One
     ``klt artifact put`` stores the whole run and writes a private manifest.
     Publish it exclusively, as written, once it passes the committed-manifest
-    checks (:func:`artifact_manifest.read_manifest`) and names exactly the
-    staged logs, each under its :func:`entry_name`. Even simultaneous writers
-    cannot replace a manifest.
+    checks (:func:`artifact_manifest.read_manifest`) and describes exactly the
+    staged logs: each under its :func:`entry_name`, with the size and sha256
+    of that log's bytes. Even simultaneous writers cannot replace a manifest.
     """
     logs, missing = _log_inventory(stage_dir, points)
     if missing is not None:
@@ -225,6 +228,11 @@ def store_run(
     return {"manifest": rel, "entries": entries}
 
 
+def _counted(singular: str, plural: str, items: list) -> str:
+    """``"<n> <noun>"`` for a refusal that says how many there were."""
+    return f"{len(items)} {singular if len(items) == 1 else plural}"
+
+
 def _validated_entries(
     pending: Path, prefix: str, stage_dir: Path, logs: list[Path],
 ) -> list[dict]:
@@ -232,7 +240,11 @@ def _validated_entries(
 
     A put that exits 0 has not thereby written a manifest CI will accept, so
     the checks CI runs on a committed manifest's own contents run here first;
-    any problem refuses the whole upload.
+    any problem refuses the whole upload. The entries must then describe the
+    staged logs: one per log, in sorted order, each named as the record and
+    the linter look it up and carrying the size and sha256 of that log's
+    bytes. Only the writer holds both the staged files and the private
+    manifest, so only it can tell that a receipt is about the log it names.
     """
     read = artifact_manifest.read_manifest(pending)
     problems = read.problems
@@ -246,17 +258,36 @@ def _validated_entries(
             + f"; nothing published, staged bytes kept in {stage_dir}"
         )
     entries = sorted((entry for entry, _ in read.entries), key=lambda e: e.get("name", ""))
-    names = [entry.get("name", "") for entry in entries]
-    expected = [prefix + log.name for log in logs]
-    if names != expected:
+    kept = f"; staged bytes kept in {stage_dir}"
+    for entry, log in itertools.zip_longest(entries, logs):
+        if entry is None or log is None:
+            raise EvidenceStoreError(
+                f"manifest has {_counted('entry', 'entries', entries)} for "
+                f"{_counted('staged log', 'staged logs', logs)}" + kept
+            )
         # klt chose the names: one entry per staged log is not enough, each
         # log must be named the way the record and the linter look it up.
-        stray = min(set(names) ^ set(expected), default=None)
-        raise EvidenceStoreError(
-            f"manifest has {len(entries)} entries for {len(logs)} staged logs"
-            + (f" and does not name each log as staged (see {stray!r})" if stray is not None else "")
-            + f"; staged bytes kept in {stage_dir}"
-        )
+        name = prefix + log.name
+        if entry.get("name") != name:
+            raise EvidenceStoreError(
+                f"manifest has {_counted('entry', 'entries', entries)} for "
+                f"{_counted('staged log', 'staged logs', logs)} "
+                f"and does not name each log as staged (entry {entry.get('name')!r} "
+                f"where {name!r} was staged)" + kept
+            )
+        # The record prints the size and sha256 unchecked and CI cannot read
+        # the store, so the entry is compared with the log it names: equal-size
+        # logs could otherwise be swapped under a PASS record (issue #2118).
+        try:
+            size, sha256 = log.stat().st_size, artifact_manifest.sha256_of(log)
+        except OSError as exc:
+            raise EvidenceStoreError(f"cannot read staged log {log}: {exc}" + kept) from exc
+        if (entry["size"], entry["sha256"]) != (size, sha256):
+            raise EvidenceStoreError(
+                f"manifest entry {name} reports size {entry['size']} and sha256 "
+                f"{entry['sha256'][:12]}... but the staged log {log} has size {size} "
+                f"and sha256 {sha256[:12]}..." + kept
+            )
     return entries
 
 

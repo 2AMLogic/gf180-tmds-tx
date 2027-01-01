@@ -770,7 +770,9 @@ size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
 or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
 before simulating; a broker failure after the grid exits 3 with the staged
 bytes kept and no manifest or record written. So does a put that exits 0 but
-leaves a manifest the committed-manifest lint would reject: the writer and
+leaves a manifest the committed-manifest lint would reject, or one whose
+entries do not describe the staged logs (each name, size and sha256 is
+compared with the staged log it must name): the writer and
 `scripts/check_artifact_manifests.py` read it with one function
 (`sim/harness/artifact_manifest.py`).
 
