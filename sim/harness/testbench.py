@@ -105,6 +105,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import REPO_ROOT
 from .corners import (
     DEFAULT_CORNER_SET,
     DEFAULT_NOMINAL_SUPPLY_V,
@@ -148,10 +149,6 @@ REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
 #: instead name the method in its manifest ``options`` -- the flag is for
 #: one that does not (``validate_solver_method``).
 SOLVER_METHODS = ("trap", "gear")
-
-#: Repository root -- ``sim/harness/testbench.py`` -> ``<repo>``. DUT paths in
-#: a manifest are written repo-relative so they read the same from anywhere.
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _file_sha256(path: Path) -> str:

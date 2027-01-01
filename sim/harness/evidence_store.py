@@ -28,7 +28,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import evidence_lint
+from . import SIM_DIR, evidence_lint
 from .evidence_lint import _git
 
 #: Environment variable naming the artifact broker (read by ``klt artifact``).
@@ -38,7 +38,7 @@ ENV_BROKER = "KLT_ARTIFACT_BROKER"
 STAGE_DIRNAME = ".stage"
 
 #: ``sim/.work/.stage`` -- ``sim/.work/`` is git-ignored.
-STAGE_ROOT = Path(__file__).resolve().parents[1] / ".work" / STAGE_DIRNAME
+STAGE_ROOT = SIM_DIR / ".work" / STAGE_DIRNAME
 
 LOG_MEDIA_TYPE = "text/plain"
 

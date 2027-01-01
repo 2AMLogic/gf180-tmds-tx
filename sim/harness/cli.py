@@ -19,6 +19,8 @@ from pathlib import Path
 
 from . import (
     HARNESS_VERSION,
+    REPO_ROOT,
+    SIM_DIR,
     corners as corners_mod,
     evidence_store,
     report,
@@ -29,8 +31,6 @@ from . import batch as batch_mod
 from .pdk import PdkConfigError, PdkNotFound, find_pdk
 from .runner import NgspiceMissing
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SIM_DIR = REPO_ROOT / "sim"
 WORK_DIR = SIM_DIR / ".work"
 
 EXIT_OK = 0

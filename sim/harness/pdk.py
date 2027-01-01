@@ -64,8 +64,7 @@ from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SIM_DIR = REPO_ROOT / "sim"
+from . import REPO_ROOT, SIM_DIR  # noqa: F401 -- REPO_ROOT stays a module attribute
 
 DEFAULT_VARIANT = "gf180mcuD"
 
