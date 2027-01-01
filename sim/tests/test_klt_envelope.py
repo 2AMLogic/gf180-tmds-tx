@@ -2376,7 +2376,9 @@ class VerifySavedProcessTests(unittest.TestCase):
                             out, summary + f"PROBLEM: {problem}\n" + self.FAIL.format(1)
                         )
                         cited += 1
-        self.assertEqual(cited, 2 * 5, "five cited records, in both modes")
+        # Not vacuous: a whole-grid record and both mask slices at least.
+        self.assertGreaterEqual(cited, 2 * 3)
+        self.assertEqual(cited, 2 * sum(len(paths) for paths in self.requests.values()))
 
     def test_each_section_edit_is_refused_for_the_slow_and_the_typical_corner(self):
         (path,) = self.requests[self.REALMUX]
