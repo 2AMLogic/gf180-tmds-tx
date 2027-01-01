@@ -219,6 +219,20 @@ class SharedClampArrayTest(unittest.TestCase):
         self.assertIs(gen._draw_diode_clamp_array, cells._draw_diode_clamp_array)
         self.assertIs(study._array_height, cells._array_height)
 
+    def test_pad_landing_is_centred_on_the_drawn_row_zero_bus(self):
+        for fingers, width in ((gen.N_FINGERS, gen.DEFAULT_BUS_WIDTH_UM), (222, 4.0)):
+            with self.subTest(fingers=fingers, bus_width=width):
+                cell = _StandInCell()
+                with mock.patch.object(layers, "db", _FakeDb):
+                    landing = cells._draw_production_pad(
+                        cell, lambda spec: spec, 100.0, gen.PAD_STRUCT_OY_UM, "OUTP", fingers, width
+                    )
+                # The gather buses start at the left of the pad, with row 0 lowest.
+                bus = min(cell.inserted[cells.METAL1], key=lambda b: (b.left, b.bottom))
+                cx, cy = _centre(bus)
+                self.assertAlmostEqual(landing["x"], cx)
+                self.assertAlmostEqual(landing["y"], cy)
+
     def test_array_height_is_the_bus_limited_row_stack(self):
         # Default bus (0.48 um) is finger-limited: one row is exactly
         # FINGER_DEPTH tall, each further row adds the 1.6 um row pitch.
