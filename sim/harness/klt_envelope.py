@@ -303,6 +303,17 @@ def envelope_measurements(
     return request_measurements(tb, kind, spec_rows=spec_rows, check_cards=False)
 
 
+def _same_json(a: object, b: object) -> bool:
+    """Whether two decoded JSON values are equal, with a boolean never equal
+    to a number. Python's ``==`` reads ``false`` as ``0.0`` and ``true`` as
+    ``1``, at any depth of a list or an object."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_json(a[key], b[key]) for key in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(_same_json, a, b))
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
+
+
 def measurements_mismatch(saved: object, definitions: list[dict]) -> str | None:
     """Where a saved request's ``measurements`` first differ from
     ``definitions`` -- :func:`envelope_measurements` for the bench as it is
@@ -313,14 +324,15 @@ def measurements_mismatch(saved: object, definitions: list[dict]) -> str | None:
     formula that changed under an unchanged name passes both while the
     report holds readings of something else (issue #2065), so the lists must
     agree entry for entry and in order: name, formula (``expr`` or ``spice``
-    card), ``limits`` and ``spec_row``. Nothing else in the request is read.
+    card), ``limits`` and ``spec_row``. A bound saved as ``false`` is not the
+    bench's ``0.0`` (:func:`_same_json`). Nothing else in the request is read.
     """
-    if saved == definitions:
+    if _same_json(saved, definitions):
         return None
     if not isinstance(saved, list):
         return "the request has no measurements list"
     for position, (old, new) in enumerate(zip(saved, definitions), start=1):
-        if old == new:
+        if _same_json(old, new):
             continue
         name = new["name"]
         if not isinstance(old, dict) or old.get("name") != name:
@@ -328,7 +340,7 @@ def measurements_mismatch(saved: object, definitions: list[dict]) -> str | None:
             return f"entry {position} is {found!r} where the bench has {name!r}"
         keys = [
             key for key in dict.fromkeys((*new, *old))
-            if key not in old or key not in new or old[key] != new[key]
+            if key not in old or key not in new or not _same_json(old[key], new[key])
         ]
         return f"measurement {name!r} differs in {', '.join(keys)}"
     return f"{len(saved)} measurements where the bench has {len(definitions)}"

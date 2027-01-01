@@ -1773,6 +1773,30 @@ class VerifySavedMeasurementsTests(unittest.TestCase):
             (1, self.refused("measurement 'swing_c0' differs in limits")),
         )
 
+    def test_a_boolean_bound_is_not_the_number_python_equates_it_with(self):
+        """``False == 0.0`` and ``True == 1`` in Python, so a plain comparison
+        took either for the bench's bound, on whichever side it was."""
+        name = "trise_ui_c0"
+
+        def saved_as(**bounds):
+            return lambda _record_id, request: self.entry(request, name)["limits"].update(bounds)
+
+        def bench_with(**bounds):
+            return lambda tb: replace(
+                tb, checks={**tb.checks, name: {**tb.checks[name], **bounds}}
+            )
+
+        refused = (1, self.refused(f"measurement {name!r} differs in limits"))
+        for case, kwargs, expected in (
+            ("saved false", {"saved": saved_as(min=False)}, refused),
+            ("bench false", {"bench": bench_with(min=False)}, refused),
+            ("saved true", {"saved": saved_as(max=True), "bench": bench_with(max=1)}, refused),
+            # One number in two spellings is still one bound.
+            ("saved 0", {"saved": saved_as(min=0)}, (0, [self.PASS])),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self.verify(**kwargs), expected)
+
     def test_a_changed_or_dropped_row_tag_is_refused(self):
         def retagged(_record_id, request):
             self.entry(request, "swing_c0")["spec_row"] = "2"
