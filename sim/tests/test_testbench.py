@@ -164,6 +164,49 @@ class FiniteNumberTests(unittest.TestCase):
                     load_with([50, bad])
 
 
+class CheckKeyTests(unittest.TestCase):
+    """``validate_checks``: a check holds the grading keys and its metadata,
+    nothing else (issue #1980). ``test_cli.py`` covers the misspelled keys
+    through ``--list``, the path CI gates on."""
+
+    def _load(self, check):
+        return load_testbench(
+            self,
+            {"netlist": "frag.spice", "measure": {"vout": "v(out)"}, "checks": {"vout": check}},
+        )
+
+    def test_every_grading_key_loads_and_a_null_limit_stays_unset(self):
+        check = {
+            "min": 0,
+            "max": None,
+            "max_spread_pct": 10.0,
+            "min_spread_pct": None,
+            "description": "output level",
+        }
+        self.assertEqual(
+            list(check), [*tb_mod.POINT_CHECKS, *tb_mod.SPREAD_CHECKS, *tb_mod.CHECK_METADATA_KEYS]
+        )
+        self.assertEqual(self._load(check).checks, {"vout": check})
+        self.assertEqual(self._load({}).checks, {"vout": {}})
+
+    def test_every_unknown_key_of_a_check_is_quoted(self):
+        with self.assertRaises(ValueError) as caught:
+            self._load({"min": 0, "Max": 2, "max": 3, "unit": "V"})
+        self.assertIn(
+            f"{tb_mod.MANIFEST_NAME}: check 'vout' has unknown key(s) 'Max', 'unit' -- "
+            "a check holds only min, max, max_spread_pct, min_spread_pct, description,",
+            str(caught.exception),
+        )
+
+    def test_a_check_that_is_not_a_map_is_refused_by_name(self):
+        for check, kind in ((2e-12, "float"), (["max", 2.0], "list"), ("max", "str"), (None, "NoneType")):
+            with self.subTest(check=check):
+                with self.assertRaisesRegex(
+                    ValueError, rf"check 'vout' must be a map of limits, not {kind}$"
+                ):
+                    self._load(check)
+
+
 class TestbenchNetlistTextTests(unittest.TestCase):
     """Issue #689: ``load`` keeps the fragment text it validated on the
     ``Testbench`` (``netlist_text``), so a caller that renders the fragment

@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
-import operator
 import os
 import platform
 import re
@@ -67,6 +66,8 @@ from .provenance import digest_and_text
 from .runner import PointResult
 from .testbench import (
     MANIFEST_NAME,
+    POINT_CHECKS,
+    SPREAD_CHECKS,
     TESTBENCH_DIRNAME,
     SpiceInput,
     SpiceInputs,
@@ -264,12 +265,9 @@ def _evaluate_checks(
         # (kind, limit, strict comparison that violates it), minimum first.
         # Only configured limits survive; with none, the samples are not read.
         bounds = [
-            bound
-            for bound in (
-                ("min", spec.get("min"), operator.lt),
-                ("max", spec.get("max"), operator.gt),
-            )
-            if bound[1] is not None
+            (kind, spec[kind], violates)
+            for kind, violates in POINT_CHECKS.items()
+            if spec.get(kind) is not None
         ]
         if bounds:
             for result in samples_by_name[name]:
@@ -290,19 +288,13 @@ def _evaluate_checks(
         # to prove the harness is actually *moving* the corner -- a measurement
         # that is supposed to be strongly PVT-sensitive but comes back flat
         # means .temp / .lib never took effect.
-        for kind, limit in (
-            ("max_spread_pct", spec.get("max_spread_pct")),
-            ("min_spread_pct", spec.get("min_spread_pct")),
-        ):
+        for kind, violates in SPREAD_CHECKS.items():
+            limit = spec.get(kind)
             if limit is None:
                 continue
             observed = (summary.get(name) or {}).get("spread_pct")
-            violated = (
-                observed is None
-                or (kind == "max_spread_pct" and observed > limit)
-                or (kind == "min_spread_pct" and observed < limit)
-            )
-            if violated:
+            # An undefined spread (no readings, or a zero mean) fails.
+            if observed is None or violates(observed, limit):
                 failures.append(
                     {
                         "measurement": name,
@@ -998,7 +990,7 @@ def _result_lines(record: dict) -> list[str]:
         spec = record["checks"]["spec"].get(name, {})
         limits = ", ".join(
             f"{key}={_fmt(spec[key])}"
-            for key in ("min", "max", "max_spread_pct", "min_spread_pct")
+            for key in (*POINT_CHECKS, *SPREAD_CHECKS)
             if key in spec
         ) or "—"
         if not stats.get("n"):

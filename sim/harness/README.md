@@ -575,6 +575,12 @@ an amplitude-scaled copy of a waveform reports the same times.
 | `max_spread_pct` | the grid | `(max−min)/\|mean\|` must stay under the limit |
 | `min_spread_pct` | the grid | must *exceed* it — asserts the sweep really moved |
 
+A check holds these keys and an optional `description`, nothing else. Limits
+are read by key, so a misspelled one (`"max "`, `"min_spread_pc"`) would grade
+nothing and the measurement would pass without it; the manifest is refused
+when it loads instead, naming the measurement and quoting the key. A key set
+to `null` is an unset limit.
+
 `min_spread_pct` is a harness-integrity check: if `.temp` or a `.lib` section
 silently failed to apply, a strongly PVT-sensitive measurement would come back
 flat, and this catches that instead of reporting a suspiciously perfect result.
