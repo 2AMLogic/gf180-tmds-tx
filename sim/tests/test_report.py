@@ -632,7 +632,7 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
             )
             for temp_c in (-40.0, 27.0, 125.0)
         ]
-        return report_mod.build_record(
+        record = report_mod.build_record(
             tb=tb,
             points=[r.point for r in results],
             results=results,
@@ -646,6 +646,8 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
             started_utc="2026-01-01T00:00:00Z",
             wall_seconds=1.0,
         )
+        record["stored_evidence"] = {"manifest": "m", "entries": []}
+        return record
 
     def _pvt_testbench(self, slug: str, body: str, dut: Path | None = None) -> tb_mod.Testbench:
         """An op-point testbench loaded from ``<tmp>/sim/<slug>/testbench`` --
@@ -930,6 +932,13 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         self.assertEqual(
             path.read_bytes(), self._text_bytes(report_mod.render_record(record, "exp"))
         )
+
+    def test_missing_stored_evidence_leaves_no_record(self):
+        record = self._record(self._pvt_testbench("exp", "* fragment\n"), 1.0)
+        del record["stored_evidence"]
+        with self.assertRaisesRegex(KeyError, "stored_evidence"):
+            report_mod.write_record(record, self.tmp / "exp")
+        self.assertFalse((self.tmp / "exp" / "records" / f"{self.RECORD_ID}.md").exists())
 
     def test_an_input_failure_claims_no_destination(self):
         """The inputs are read or rendered before the destination is claimed,
