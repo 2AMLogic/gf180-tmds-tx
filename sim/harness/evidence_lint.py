@@ -473,7 +473,9 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
 
     Tracked files only (``git ls-files``, same exclusions as ``collect()`` in
     ``.github/scripts/lint.sh``) so generated or ignored artefacts are never
-    linted. Falls back to a filesystem walk outside a git checkout.
+    linted. Falls back to a filesystem walk outside a git checkout, whose
+    paths come in traversal order: ``check_experiments`` and the CLI listing
+    order what they print, so the walk is not sorted here.
     """
     try:
         return tracked_files(root, "sim", ":!:.loom/**", ":!:.claude/**"), "tracked files"
@@ -483,7 +485,7 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
     sim_dir = root / "sim"
     paths = [
         str(p.relative_to(root)).replace(os.sep, "/")
-        for p in sorted(sim_dir.rglob("*"))
+        for p in sim_dir.rglob("*")
         if p.is_file()
     ]
     return paths, "filesystem walk (not a git checkout)"

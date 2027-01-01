@@ -1274,6 +1274,73 @@ class CliTests(unittest.TestCase):
         self.assertIn("**Result** is empty", out)
         self.assertIn("does not parse", out)
 
+    def test_the_filesystem_walk_is_unsorted_and_the_report_does_not_depend_on_it(self):
+        """Outside a git checkout the inventory is the directory walk's own:
+        files only, repo-relative, in the order the walk yields them. The
+        record listing and the diagnostics are ordered where they are
+        printed, so every walk order produces the same report."""
+        root = make_temp_dir(self)
+        newer_id = "20260801-120000-abc1234"
+        base = "sim/output-voltage-tc"
+        files = write_experiment(root, record_id=newer_id)
+        files += write_experiment(root, record_id=OLDER_ID, logs=("b.log", "a.log"))
+        files += write_experiment(root, slug="leakage", text=valid_record(Result=""))
+        unrecorded = [
+            f"{base}/corners/loose.log",
+            f"{base}/netlist-snapshots/20260101-000000-0000000.spice",
+            f"{base}/corners/20260102-000000-0000000/tt_27c_3.30v.log",
+        ]
+        for rel in unrecorded:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("* unrecorded\n")
+        files += unrecorded
+
+        real_rglob = Path.rglob
+        yielded: list = []
+
+        def walking(reorder):
+            def rglob(self, pattern, **kwargs):
+                yielded[:] = reorder(list(real_rglob(self, pattern, **kwargs)))
+                return iter(yielded)
+
+            return mock.patch.object(Path, "rglob", rglob)
+
+        rng = random.Random(0)
+        reorders = [sorted, lambda walk: sorted(walk, reverse=True)]
+        reorders += [lambda walk: rng.sample(walk, len(walk))] * 20
+        reports = []
+        for reorder in reorders:
+            with walking(reorder):
+                paths, source = evidence_lint.list_evidence_paths(root)
+                walked = [p.relative_to(root).as_posix() for p in yielded if p.is_file()]
+                reports.append(self.run_cli("--root", str(root)))
+            self.assertEqual(source, "filesystem walk (not a git checkout)")
+            self.assertIsInstance(paths, list)
+            self.assertEqual(paths, walked)
+            self.assertEqual(Counter(paths), Counter(files))
+
+        code, out = reports[0]
+        self.assertEqual(code, 1, out)
+        self.assertEqual(
+            out.splitlines()[:4],
+            [
+                "3 record(s) across 2 experiment(s) [filesystem walk (not a git checkout)]",
+                f"  sim/leakage/records/{RECORD_ID}.md",
+                f"  {base}/records/{OLDER_ID}.md",
+                f"  {base}/records/{newer_id}.md",
+            ],
+        )
+        for needle in (
+            "**Result** is empty",
+            f"{base}/corners/{OLDER_ID}/a.log: ",
+            f"{base}/corners/{OLDER_ID}/b.log: ",
+            f"{unrecorded[0]}: ",
+            f"{unrecorded[1]}: orphan",
+            f"{base}/corners/20260102-000000-0000000/: orphan",
+        ):
+            self.assertIn(needle, out)
+        self.assertEqual(reports[1:], reports[:1] * (len(reports) - 1))
+
     def test_a_newline_after_any_corner_token_reports_the_malformed_log(self):
         record = valid_record(**{
             "Operating point": "270 Mbps/lane",
