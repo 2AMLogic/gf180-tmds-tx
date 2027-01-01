@@ -254,9 +254,10 @@ def _pdk_include_line(pdk: Pdk) -> str:
     return f'.include "{pdk.design_include}"'
 
 
-def model_lib_lines(pdk: Pdk, corner: Corner) -> list[str]:
-    """Render local ngspice model cards in the corner's section order."""
-    return [f'.lib "{pdk.model_lib}" {section}' for section in corner.sections]
+def local_model_lines(pdk: Pdk, corner: Corner) -> list[str]:
+    """Define the PDK switches before the ordered model sections that use them."""
+    lib_prefix = f'.lib "{pdk.model_lib}"'
+    return [_pdk_include_line(pdk), *(f"{lib_prefix} {section}" for section in corner.sections)]
 
 
 #: A manifest ``options`` entry of this spelling (whitespace- and
@@ -591,8 +592,7 @@ def compose_deck(
         "",
         "* ---- gf180mcu models ------------------------------------------------",
     ]
-    lines.append(_pdk_include_line(pdk))
-    lines += model_lib_lines(pdk, point.corner)
+    lines += local_model_lines(pdk, point.corner)
 
     lines += [
         "",

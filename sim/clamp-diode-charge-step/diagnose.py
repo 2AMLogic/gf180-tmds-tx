@@ -64,7 +64,7 @@ from sim.harness.pdk import (  # noqa: E402
 from sim.harness.runner import (  # noqa: E402
     diagnostic_ngspice_path,
     fill_template,
-    model_lib_lines,
+    local_model_lines,
     run_wrdata_deck,
 )
 
@@ -180,8 +180,7 @@ def largest_excess(points: list[tuple[float, float, float]]) -> ChargeStep:
 def compose_deck(pdk: Pdk, model: str, temp_c: float, out_name: str) -> str:
     """The template with every field filled, for one (model, temperature)."""
     fields = {
-        "DESIGN_INCLUDE": pdk.design_include,
-        "LIB_LINES": "\n".join(model_lib_lines(pdk, CORNERS["tt"])),
+        "MODEL_LINES": "\n".join(local_model_lines(pdk, CORNERS["tt"])),
         "TEMP_C": f"{temp_c:g}",
         "MODEL": model,
         "AREA": AREA,

@@ -170,13 +170,18 @@ class ReadSweepTests(unittest.TestCase):
 
 class ComposeDeckTests(unittest.TestCase):
     def test_every_field_is_filled_for_each_clamp_model(self):
-        pdk = SimpleNamespace(design_include="/pdk/design.ngspice", model_lib="/pdk/models.ngspice")
+        pdk = SimpleNamespace(
+            design_include="/test pdk/design.ngspice", model_lib="/test pdk/models.ngspice"
+        )
         for model in diagnose.MODELS:
             deck = diagnose.compose_deck(pdk, model, -40.0, "qv.dat")
             self.assertNotIn("@@", deck)
             self.assertIn(f"d1 a 0 {model} area={diagnose.AREA} pj={diagnose.PJ}", deck)
             self.assertIn(".temp -40", deck)
-            self.assertIn('.lib "/pdk/models.ngspice" diode_typical', deck)
+            self.assertIn(
+                f'\n.include "{pdk.design_include}"\n.lib "{pdk.model_lib}" typical\n', deck
+            )
+            self.assertIn(f'.lib "{pdk.model_lib}" diode_typical', deck)
             self.assertIn("wrdata qv.dat @d1[vd] @d1[charge] @d1[cd]", deck)
 
     def test_the_sweep_reaches_the_eye_benchs_worst_forward_bias(self):
