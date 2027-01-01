@@ -21,10 +21,11 @@ and PR #895 entries, rechecked 2026-12-26, `main` @ `700ca93b`, the
 operator, and the PR #368 and PR #895 entries, rechecked 2026-12-28 on
 `main` @ `46f415d8`, the commit that merged PR #368, and the #816 entries,
 rechecked 2026-12-29 on `main` @ `e84b9043` after #816 was closed as
-deferred, and the #313 and #900 entries, rechecked 2027-01-01 on `main` @
-`4b8b6f12` after #313 closed and #900's hold moved to the fleet rollout
-receipt. This file orders the
-work. The graded verdict lives in
+deferred, and the #313 entry, rechecked 2027-01-01 on `main` @ `4b8b6f12`
+after #313 closed. The #900, #222, #230 and #998 entries reflect the
+2027-01-01 check against `main` @ `92d5b395` after the fleet rollout.
+
+This file orders the work. The graded verdict lives in
 [`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
 grade in [`signoff/README.md`](../signoff/README.md), and the per-row evidence
 in [`measurements/characterization.md`](../measurements/characterization.md);
@@ -133,27 +134,26 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 ## Now
 
-1. **Post-clamp eye records and the matched baseline (#222), blocked on
-   #900.** #222 is `loom:blocked` on #900, and #900 is `loom:blocked` on
-   the fleet engine correction requested in 2AMLogic/2am#10063 (open) and its
-   rollout receipt 2AMLogic/2am#10068 (open, `loom:operator`), so
-   #222 cannot start until the fleet engine carries it. #900's finding,
-   with its diagnostic in `sim/clamp-diode-charge-step/` (PR #905), is that
-   the abort on the post-#210 DUT comes from a defect in that engine's
-   diode model, which no integration method or tolerance cures: PR #837's
-   `--solver-method` flag, added when #796 closed, is not the remedy, and
-   on a corrected engine the command takes no solver flag. What is open is
-   #900's live verification on the fleet, and the integration method for
-   #222's two eye grids follows its result. Once it lands, compare the pre-
-   and post-clamp assemblies across the same 90-point, 5-corner `mos` eye
-   matrix with one matched method. A separate nominal pair isolates the
-   effect of `.GLOBAL vsubs`. The pd2nw C-V record that #222 also asked
-   for is on file (see Where it stands), and #222 needs the
-   `batch-runner-submit` profile. Take the matrix on the #851 re-signed-off
-   assembly (`layout/sim/gf180_tmds_pad_ring_assembly_dut.spice`
-   regenerated from it): its DRC-clean stream is the geometry every later
-   analog record is to describe.
-2. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
+1. **Verify the post-clamp eye on the batch fleet (#900).** The diode
+   model fix ([2am#10063](https://github.com/2AMLogic/2am/issues/10063))
+   reached Spot `sim` and all 12 crew hosts in ngspice 47p2. On
+   2027-01-01 the [rollout receipt](https://github.com/2AMLogic/2am/issues/10068#issuecomment-8287746701)
+   confirmed the diode charge check and the
+   [operator cleared the hold](https://github.com/2AMLogic/gf180-tmds-tx/issues/900#issuecomment-8287753865).
+   PR #905's
+   [four eye probes](../sim/clamp-diode-charge-step/README.md#the-remedy-and-the-command)
+   completed locally. Repeat them on the fleet with the intact #851
+   assembly and the bench's default trapezoidal integration (no solver
+   flag). For each point, record all 101 measurements, the job ID,
+   effective solver settings and SHA-256 digests of the engine binary,
+   staged DUT and testbench. #222 waits for that evidence.
+2. **Characterize the standard-cell drive into the final mux (#998).**
+   The [first record](../sim/final-mux-stdcell/records/20261225-210017-102dd54.md)
+   covers one operating point at 270 Mbps. Rank the corners across the
+   63-point grid in `sim/final-mux-stdcell/`. If the worst corner differs
+   from the one chosen for the skew sweep, repeat the sweep there. This
+   is separate from #846's extracted-mux comparison.
+3. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
    38-of-90 failure was the measure pairing crossings from different
    transitions. PR #817 corrected it on a windowed probe and re-ran the grid,
    leaving two corners over the bound between fixed ±0.4 V thresholds. #827
@@ -176,13 +176,11 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   per-corner deltas. It must also cite both job IDs for a converged pair
   on the post-clamp DUT at the nominal point, with and without
   `.GLOBAL vsubs`, and report how that declaration affects the eye
-  metrics. Which method that is waits on #900: gear is not established,
-  #900's remedy is an engine correction rather than a solver setting, and
-  #222's own acceptance criteria, which still name gear, follow its
-  outcome. #900 is itself `loom:blocked` on that correction, requested of
-  the fleet in 2AMLogic/2am#10063 (open), whose verified rollout on Spot sim and
-  a worker is 2AMLogic/2am#10068 (open). The pd2nw C-V record is on file
-  (see Where it stands). Item 5 row 10 does not wait on #222.
+  metrics. Use the #851 re-signed-off assembly for the post-clamp leg
+  and the `batch-runner-submit` profile for both grids. #222's criteria
+  still name Gear. Reconcile them with #900's fleet result before running
+  either grid. The pd2nw C-V record is on file (see Where it stands).
+  Item 5 row 10 does not wait on #222.
 - **An HBM-sized pad in the signed-off assembly (#859, item 5 row 10).**
   `sim/pad-cap-budget` grades each output pad of the signed-off assembly
   against the 2 pF budget, and the drawn pad passes at every PVT point
@@ -266,12 +264,9 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 ## Blocked and waiting
 
-- #222: blocked on #900, which is blocked on the fleet engine correction
-  requested in 2AMLogic/2am#10063 (open) and, since 2026-12-31, on that fix's
-  verified fleet rollout 2AMLogic/2am#10068 (open, `loom:operator`, an attended
-  step). #230: blocked on #222. So analog
-  item 7 waits on that engine fix. None of the three waits on the layout any
-  more: the #851 re-sign-off landed the corrected analog streams.
+- Analog item 7 (#230) is blocked on #222's matched eye records. #222
+  is blocked on #900's four fleet probes (see Now). The engine rollout
+  and the #851 layout re-sign-off are complete.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
   deferred, and
   [closed as not planned](https://github.com/2AMLogic/gf180-tmds-tx/issues/816#issuecomment-8173330182)
