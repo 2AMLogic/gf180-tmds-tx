@@ -27,7 +27,6 @@ import ast
 import contextlib
 import importlib
 import io
-import os
 import subprocess
 import sys
 import tempfile
@@ -55,8 +54,6 @@ DRIVERS = (
     ("synth_tmds_encoder", (), 3, ""),
     ("synth_tmds_serializer", (), 3, ""),
 )
-
-PDK_ENV = ("GF180_PDK_PATH", "PDK_ROOT", "PDK")
 
 #: Runs one driver the way ``python3 flow/<name>.py`` does -- its
 #: ``raise SystemExit(main())`` -- after redirecting the resolver's config
@@ -94,11 +91,6 @@ def find_pdk_callers() -> list[str]:
 
 class DriverPdkConfigRefusalTests(unittest.TestCase):
     def setUp(self):
-        environ = mock.patch.dict(os.environ)
-        environ.start()
-        self.addCleanup(environ.stop)
-        for name in PDK_ENV:
-            os.environ.pop(name, None)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.sim_dir = Path(tmp.name) / "sim"

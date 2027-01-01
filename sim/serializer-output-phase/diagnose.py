@@ -69,7 +69,7 @@ from sim.harness.pdk import (  # noqa: E402
 from sim.harness.runner import (  # noqa: E402
     diagnostic_ngspice_path,
     fill_template,
-    model_lib_lines,
+    local_model_lines,
     run_wrdata_deck,
 )
 
@@ -193,8 +193,7 @@ def run_case(
             if levels == "bench"
             else "rail-to-rail complementary data and clock"
         ),
-        "design_include": pdk.design_include,
-        "lib_lines": "\n".join(model_lib_lines(pdk, CORNERS[CORNER])),
+        "model_lines": "\n".join(local_model_lines(pdk, CORNERS[CORNER])),
         "vih_c": f"{lv['vih_c']:.6f}",
         "vil_c": f"{lv['vil_c']:.6f}",
         "dut": DUT,

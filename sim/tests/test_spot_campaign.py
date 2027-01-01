@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import datetime as _dt
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -1931,10 +1932,7 @@ class RecordTests(CampaignCase):
     def assert_agreeing_receipts_cannot_overrule_the_measurements(
         self, measured: int, claimed: int
     ):
-        """Receipts that agree with one another on ``claimed`` are refused when
-        the measurements decide ``measured``, by the CLI and by a direct
-        envelope build alike: the expected exit code is the record's verdict,
-        and no caller supplies it."""
+        """The CLI and the envelope builder both reject a unanimous wrong exit code."""
         code, out = self.run_campaign()
         self.assertEqual(code, measured, out)
         collected = self.collected(claimed)
@@ -1952,9 +1950,19 @@ class RecordTests(CampaignCase):
         self.assert_nothing_written()
 
         build.assert_called_once()
+        signature = inspect.signature(spot_campaign.build_envelope)
+        self.assertNotIn("expected_exit", signature.parameters)
         args, kwargs = build.call_args
         with self.assertRaisesRegex(spot_campaign.CampaignError, re.escape(message)):
             spot_campaign.build_envelope(*args, **kwargs)
+
+        # The CLI refuses incomplete grids earlier. A direct call still has
+        # to distinguish an error verdict from a pass or a failed check.
+        call = signature.bind(*args, **kwargs)
+        call.arguments["record"] = {**call.arguments["record"], "status": "error"}
+        with self.assertRaisesRegex(spot_campaign.CampaignError, r"expected 2\)"):
+            spot_campaign.build_envelope(*call.args, **call.kwargs)
+
         # The same call builds the envelope once the receipts report the verdict.
         shutil.rmtree(collected.parent)
         self.collected(measured)
@@ -2030,7 +2038,7 @@ class DefaultGridTests(unittest.TestCase):
         )
         point = make_point()
         ok = PointResult(point=point, status="ok", measurements={"vout": 1.0})
-        return report.build_record(
+        record = report.build_record(
             tb=tb,
             points=[point],
             results=[ok],
@@ -2044,6 +2052,8 @@ class DefaultGridTests(unittest.TestCase):
             started_utc="2026-07-31T11:27:54+00:00",
             wall_seconds=1.0,
         )
+        record["stored_evidence"] = {"manifest": "m", "entries": []}
+        return record
 
     def test_a_plain_record_renders_exactly_as_before(self):
         text = report.render_record(self._record(), "exp")
@@ -2225,6 +2235,14 @@ class ConsoleSummaryParityTests(CampaignCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 code = spot_campaign.main(["run", EXPERIMENT])
         return code, out.getvalue(), writes
+
+    def test_corner_and_spot_exit_codes(self):
+        for module in (cli_mod, spot_campaign):
+            with self.subTest(module=module.__name__):
+                self.assertEqual(module.EXIT_OK, 0)
+                self.assertEqual(module.EXIT_CHECK_FAILED, 1)
+                self.assertEqual(module.EXIT_SIM_ERROR, 2)
+                self.assertEqual(module.EXIT_ENVIRONMENT, 3)
 
     def test_passing_grid_matches_across_cli_quiet_spot_run_and_record(self):
         expected_rows = [f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]

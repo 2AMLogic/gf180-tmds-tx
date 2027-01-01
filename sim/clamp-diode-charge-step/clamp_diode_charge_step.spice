@@ -17,8 +17,7 @@
 * approximates the charge change between neighbouring points. A jump in
 * charge at the boundary can stall a transient there.
 
-.include "@@DESIGN_INCLUDE@@"
-@@LIB_LINES@@
+@@MODEL_LINES@@
 
 .temp @@TEMP_C@@
 .options noinit

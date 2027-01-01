@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
-import os
 import subprocess
 import sys
 import unittest
@@ -502,14 +501,7 @@ class PdkConfigRefusalTests(unittest.TestCase):
     healthy, so the config error alone must produce exit 3, name the file
     and the parser error, and nothing else."""
 
-    PDK_ENV = ("GF180_PDK_PATH", "PDK_ROOT", "PDK")
-
     def setUp(self):
-        environ = mock.patch.dict(os.environ)
-        environ.start()
-        self.addCleanup(environ.stop)
-        for name in self.PDK_ENV:
-            os.environ.pop(name, None)
         self.sim_dir = make_temp_dir(self) / "sim"
         self.sim_dir.mkdir()
         self.bad_config = self.sim_dir / pdk_mod.LOCAL_CONFIG

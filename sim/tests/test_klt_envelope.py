@@ -38,7 +38,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, init_git_repo, load_script  # noqa: E402
+from _harness_fixtures import RecordIdAllocationMixin, load_script, make_temp_dir  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
@@ -172,6 +172,15 @@ def _grid_variations(tb):
 
 _ALL_TB_BY_NAME = {slug: load_tb(SIM_DIR / slug) for slug in ALL_BENCHES}
 _TB_BY_NAME = {slug: _ALL_TB_BY_NAME[slug] for slug in BENCHES}
+
+
+def _bench_in(root: Path, slug: str):
+    """The bench ``slug`` with its ``experiment_dir`` under ``root``, so the
+    envelope commands write and read there; the manifest's absolute DUT /
+    netlist paths still resolve to the real checkout. A copy of the bench
+    loaded above, which it shares every other field with: read it, never
+    mutate it."""
+    return replace(_TB_BY_NAME[slug], directory=root / "sim" / slug / "testbench")
 
 
 class TagAndLimitTests(unittest.TestCase):
@@ -1037,12 +1046,6 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             patched.start()
             self.addCleanup(patched.stop)
 
-    def bench_in(self, root: Path):
-        """The per-rate bench with its ``experiment_dir`` under ``root``, so
-        ``cmd_write`` writes there; the manifest's absolute DUT / netlist
-        paths still resolve to the real checkout."""
-        return replace(_TB_BY_NAME[self.SLUG], directory=root / "sim" / self.SLUG / "testbench")
-
     def test_an_empty_directory_takes_the_clock_second_without_a_scan(self):
         with self.allocating() as git:
             record_id = run_envelope.allocate_record_id(
@@ -1076,7 +1079,7 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
         # A per-rate bench writes one record per declared rate; the second
         # mint must see the first slice's files and advance a second.
-        tb = self.bench_in(self.root)
+        tb = _bench_in(self.root, self.SLUG)
         self.assertEqual(len(tb.rates_mbps), 2)
         with (
             mock.patch.object(run_envelope, "load_testbench", return_value=tb),
@@ -1107,7 +1110,9 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     def test_an_explicit_record_id_is_used_verbatim_and_never_reused(self):
         record_id = "20990101-000000-abcdef0"
         with (
-            mock.patch.object(run_envelope, "load_testbench", return_value=self.bench_in(self.root)),
+            mock.patch.object(
+                run_envelope, "load_testbench", return_value=_bench_in(self.root, self.SLUG)
+            ),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             self.assertEqual(run_envelope.cmd_write(self.SLUG, record_id, 742.5), 0)
@@ -1136,7 +1141,7 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         replace the body before refusing the request, pairing a
         742.5 Mbps/lane body with a 270 Mbps/lane request."""
         record_id = "20990101-000000-abcdef0"
-        tb = self.bench_in(self.root)
+        tb = _bench_in(self.root, self.SLUG)
         first, second = tb.rates_mbps
         body = self.directory / f"{record_id}.body.spice"
         request = self.directory / f"{record_id}.request.json"
@@ -1186,8 +1191,8 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
     SLUG = "cml-driver-eye"
 
     def verify(self, fleet, mutate=None):
-        root, _git = init_git_repo(self)
-        tb = replace(load_tb(SIM_DIR / self.SLUG), directory=root / "sim" / self.SLUG / "testbench")
+        root = make_temp_dir(self)
+        tb = _bench_in(root, self.SLUG)
         report = _synthetic_report(tb, status="error")
         report["corners"][0]["status"] = "error"
         report["corners"][0]["measurements"] = []
@@ -1308,21 +1313,27 @@ class CitedEnvelopeTests(unittest.TestCase):
                 reports.append((rate, json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
 
-    def test_cited_envelopes_pin_their_body(self):
+    def test_cited_envelopes_match_body_pins_and_spec_rows(self):
         import hashlib
 
         for slug, record_id, citation in self._cited():
-            report = json.loads((SIM_DIR / slug / "envelopes" / f"{record_id}.json").read_text())
-            self.assertEqual(report["netlist"], {"path": f"sim/{slug}/envelopes/{record_id}.body.spice", "scope": "repo"})
-            body_hash = "sha256:" + hashlib.sha256((SIM_DIR / slug / "envelopes" / f"{record_id}.body.spice").read_bytes()).hexdigest()
-            self.assertEqual(report["provenance"]["input"]["content_hash"], body_hash, f"{slug}/{record_id}")
-            self.assertEqual(citation["content_hash"], body_hash, f"{slug}/{record_id}: manifest pin")
+            report_path = SIM_DIR / slug / "envelopes" / f"{record_id}.json"
+            report = json.loads(report_path.read_text())
 
-    def test_citation_rows_match_the_envelopes_tags(self):
-        for slug, record_id, citation in self._cited():
-            report = json.loads((SIM_DIR / slug / "envelopes" / f"{record_id}.json").read_text())
-            tagged = sorted({m["spec_row"] for m in report["measurements"] if m.get("spec_row") and m.get("limits")})
-            self.assertEqual(sorted(citation["rows"]), tagged, f"{slug}/{record_id}")
+            with self.subTest(bench=slug, record_id=record_id, check="body pin"):
+                body_path = report_path.with_suffix(".body.spice")
+                self.assertEqual(
+                    report["netlist"], {"path": body_path.relative_to(REPO).as_posix(), "scope": "repo"}
+                )
+                body_hash = "sha256:" + hashlib.sha256(body_path.read_bytes()).hexdigest()
+                self.assertEqual(report["provenance"]["input"]["content_hash"], body_hash)
+                self.assertEqual(citation["content_hash"], body_hash, "manifest pin")
+
+            with self.subTest(bench=slug, record_id=record_id, check="spec rows"):
+                tagged = {
+                    m["spec_row"] for m in report["measurements"] if m.get("spec_row") and m.get("limits")
+                }
+                self.assertEqual(sorted(citation["rows"]), sorted(tagged))
 
 
 if __name__ == "__main__":

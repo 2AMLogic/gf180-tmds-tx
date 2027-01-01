@@ -324,9 +324,9 @@ def evaluate_results(
     The Spot runner passes the size of the grid it requested. If the number
     of ``ok`` points differs from the expected count, the status is ``error``
     and any check failures are still returned. Otherwise a violated check
-    is ``fail`` and a clean grid is ``pass``. Each caller keeps its own exit
-    code and precedence -- the Spot runner's missing and empty log checks
-    stay in its wrapper.
+    is ``fail`` and a clean grid is ``pass``. The corner and Spot commands
+    share ``VERDICT_EXIT_CODES``. Missing, extra or empty logs take precedence
+    over the verdict in the Spot runner.
 
     Each ``ok`` point counts toward completion, even when it has no
     readings. Summaries and point limits share the available readings
@@ -1036,6 +1036,9 @@ def _batch_job_lines(record: dict) -> list[str]:
 def render_record(record: dict, experiment: str) -> str:
     """Render the ratified ``records/<record-id>.md`` summary.
 
+    After :func:`build_record`, the caller must attach the result of
+    :func:`evidence_store.store_run` as ``stored_evidence``.
+
     Field set and order follow ``sim/README.md``: Record ID, Claim, Netlist
     provenance, Corner matrix run, [Operating point, Transient settings --
     or method alone for a rateless transient], Statistical convention, Result, Links,
@@ -1047,6 +1050,7 @@ def render_record(record: dict, experiment: str) -> str:
     record_id = record["record_id"]
     env = record["environment"]
     tb = record["testbench"]
+    stored = record["stored_evidence"]
     git = env["git"]
     pdk = env["pdk"]
     testbench_prefix = f"sim/{experiment}/{TESTBENCH_DIRNAME}"
@@ -1087,15 +1091,9 @@ def render_record(record: dict, experiment: str) -> str:
     ]
     if tb.get("dut"):
         lines.append(f"  - DUT netlist: `{tb['dut']}`")
-    stored = record.get("stored_evidence")
-    raw_logs = (
-        f"  - Stored evidence manifest: `{stored['manifest']}`"
-        if stored
-        else f"  - Raw logs: `sim/{experiment}/{CORNERS_DIR}/{record_id}/`"
-    )
     lines += [
         f"  - Netlist snapshot: `sim/{experiment}/{SNAPSHOT_DIR}/{record_id}.spice`",
-        raw_logs,
+        f"  - Stored evidence manifest: `{stored['manifest']}`",
         f"- **Timestamp / author**: {record['started_utc']}, {env['user']}",
         f"- **Supersedes**: {record['supersedes'] or '(none)'}",
         "",
@@ -1130,9 +1128,8 @@ def render_record(record: dict, experiment: str) -> str:
     ]
     for corner in record["grid"]["corners"]:
         lines.append(f"- `{corner['name']}`: {' '.join(corner['sections'])}")
-    if stored:
-        lines.append("")
-        lines += evidence_store.stored_evidence_lines(stored)
+    lines.append("")
+    lines += evidence_store.stored_evidence_lines(stored)
     if record.get("campaign"):
         lines += campaign_lines(record["campaign"])
     lines += [

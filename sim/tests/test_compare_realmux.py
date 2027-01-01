@@ -244,6 +244,21 @@ class ControlComparisonTests(unittest.TestCase):
         self.assertAlmostEqual(rows["c0"]["grid"]["delta"], 8e-4 - 1.2e-5)
         self.assertEqual(rows["c0"]["grid"]["pvt"], ("ss", 125.0, 2.97))
 
+    def test_opposite_sign_ties_keep_the_first_control_in_both_columns(self):
+        control = [
+            _corner("tt", 27.0, 3.3, 0.125, 0.0, duty=50.0),
+            _corner("ss", 27.0, 3.3, 0.0, 0.125, duty=50.0),
+        ]
+        reference = [_corner(process, 27.0, 3.3, 0.0, 0.0625) for process in ("tt", "ss")]
+        for ordered, clock_delta in ((control, -0.0625), (control[::-1], 0.0625)):
+            first = cmp_mod.pvt_of(ordered[0])
+            with self.subTest(first=first):
+                rows, problems = cmp_mod.compare_controls(_measured(ordered), reference)
+                self.assertEqual(problems, [])
+                for column, delta in (("clock", clock_delta), ("grid", -clock_delta)):
+                    self.assertEqual(rows["c0"][column]["pvt"], first)
+                    self.assertEqual(rows["c0"][column]["delta"], delta)
+
     def test_clock_and_grid_columns_read_different_duty_measurements_against_one_realmux_row(self):
         grid = {"c0": 4e-4, "c1": 1e-4, "c2": 1e-4, "cmis": 1e-4}
         clock = {"c0": 1e-4, "c1": 3e-4, "c2": 1e-4, "cmis": 1e-4}
@@ -256,11 +271,19 @@ class ControlComparisonTests(unittest.TestCase):
         self.assertAlmostEqual(rows["c1"]["grid"]["delta"], 1e-4)
         self.assertAlmostEqual(rows["c1"]["clock"]["delta"], 3e-4)
 
-    def test_control_without_a_realmux_corner_is_a_problem_and_not_a_pair(self):
-        control = [_corner(process, 27.0, 3.3, 1e-4, 1e-5, duty=50.0) for process in ("tt", "sf")]
+    def test_unmatched_controls_are_reported_in_order_and_excluded_from_pairs(self):
+        control = [
+            _corner(process, 27.0, 3.3, 1e-4, 1e-5, duty=50.0) for process in ("sf", "tt", "ff")
+        ]
         reference = [_corner("tt", 27.0, 3.3, 0.0, 1e-5)]
         rows, problems = cmp_mod.compare_controls(_measured(control), reference)
-        self.assertEqual(problems, ["control ('sf', 27.0, 3.3): no 270 Mbps realmux corner to compare"])
+        self.assertEqual(
+            problems,
+            [
+                "control ('sf', 27.0, 3.3): no 270 Mbps realmux corner to compare",
+                "control ('ff', 27.0, 3.3): no 270 Mbps realmux corner to compare",
+            ],
+        )
         self.assertEqual(rows["cmis"]["pairs"], 1)
 
     def test_no_matched_point_leaves_the_extrema_unavailable(self):
