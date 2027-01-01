@@ -188,7 +188,7 @@ def _draw_vdd_clamp(
 
     _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
 
-    m = _draw_diode_clamp_array(top, L, ox, oy, PPLUS, n_fingers, bus_width)
+    m = _draw_diode_clamp_array(rect, PPLUS, n_fingers, bus_width)
     array_x1 = m["array_x1"]
     array_y1 = m["array_y1"]
     via_cx = m["via_cx"]
