@@ -132,7 +132,9 @@ _LOW_FRACTION, _HIGH_FRACTION = 0.1, 0.9
 _STEP_UP, _STEP_DOWN = "gt 0.5", "lt -0.5"
 _SLOPE_UP, _SLOPE_DOWN = "gt 0", "lt 0"
 #: One node's voltage: a two-node probe, an expression and a current are not.
-_NODE_VECTOR = re.compile(r"v\(([^\s(),]+)\)")
+#: Narrower than the ``crossings`` block's ``_NODE_VECTOR``, which takes any
+#: single group: this block compares nodes, so a probe has to name just one.
+_PAIR_NODE = re.compile(r"v\(([^\s(),]+)\)")
 
 
 def _step(sig: str, thr: str) -> str:
@@ -272,7 +274,7 @@ def expand_input_pairs(block: object, where: str) -> dict[str, str]:
     owner: dict[str, str] = {}
 
     def claim(role: str, probe: object) -> str:
-        match = _NODE_VECTOR.fullmatch(probe) if isinstance(probe, str) else None
+        match = _PAIR_NODE.fullmatch(probe) if isinstance(probe, str) else None
         if match is None:
             raise ValueError(
                 f"{where}: 'input_pairs.{role}' must be one node vector v(<node>), "

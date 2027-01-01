@@ -202,6 +202,23 @@ class CrossingsExpandTests(unittest.TestCase):
             "*(v(g)[1,length(time)-1] gt 0.5)))*(length(time)-1)",
         )
 
+    def test_the_input_pairs_rule_does_not_narrow_this_block(self):
+        # ``input_pairs`` takes one node's voltage only. This block takes any
+        # single group, and whether it should go on taking ``v(a,b)`` is open
+        # in issue #1957, so the two blocks' rules stay separate.
+        for probe in ("v(a,b)", "v(a b)", "v( a )"):
+            for block in (
+                {**BLOCK, "gate": probe},
+                {**BLOCK, "ui": probe},
+                {**BLOCK, "signals": {"a": probe}},
+            ):
+                with self.subTest(block=block):
+                    self.assertEqual(
+                        list(expand(block, "tb.json")), list(expand(BLOCK, "tb.json"))
+                    )
+            with self.subTest(input_pairs=probe), self.assertRaises(ValueError):
+                expand_input_pairs(_pairs(gate=probe), "tb.json")
+
 
 class InputPairsExpandTests(unittest.TestCase):
     def test_a_pair_expands_to_its_two_skews(self):
