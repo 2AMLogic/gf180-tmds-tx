@@ -221,7 +221,15 @@ minting a record:
 The `--backend batch` record leg (`batch._measurements`, issue #406) goes
 through the same translator and tagger: each request carries the three
 forms for the kind of its analysis and the `limits` of every `checks`
-entry, with no `spec_row` tags. A corner that violates a limit therefore
+entry, with no `spec_row` tags. All three builders reach them through one
+function, `request_inputs.request_measurements`, which refuses an `expr`
+entry `klt sim` would reject at submission: a name that is not a letter or
+underscore followed by letters, digits or underscores, or an expression
+holding a line feed or a carriage return. The batch leg holds every
+`measure` entry to both rules before translating it, raw `TRIG` entries
+included. The envelope and PEX writers check the `expr` entries only,
+because the pinned `klt sim` validates a request with a continued `.meas`
+card or a digit-leading `.meas` name. A corner that violates a limit therefore
 completes as a `fail` corner; `batch.swept_results` keeps that point as a
 graded result (the harness's `evaluate_results` turns it into a `fail`
 record), and an `error` or `inconclusive` corner is an error point.
@@ -627,8 +635,13 @@ whose **Links** cite the manifest and whose "Stored evidence" table lists name,
 size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
 or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
 before simulating; a broker failure after the grid exits 3 with the staged
-bytes kept and no manifest or record written. `--no-write` debugging runs
-touch neither the store nor the evidence tree. Layout and rules:
+bytes kept and no manifest or record written.
+
+Before upload, the harness requires exactly one `<corner-id>.log` per
+requested point and no other `*.log` files. If a retry finds extra logs
+from a failed run, it exits 3 and keeps the files in the stage directory
+for inspection. `--no-write` debugging runs touch neither the store nor
+the evidence tree. See the layout and rules in
 `manifests/artifacts/README.md`.
 
 ## Spot campaigns (`sim/run_spot_campaign.py`)
