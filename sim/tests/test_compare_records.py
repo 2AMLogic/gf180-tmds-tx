@@ -218,6 +218,54 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(list(values), ["ss_125c_2.97v", "tt_27c_3.30v"])
         self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
 
+    def test_second_row_for_a_corner_is_an_error_wherever_it_sits(self):
+        """A corner-id has one row. Whichever of two rows came last used to
+        supply the readings and the verdict, so a copy of another run's row
+        could replace a FAIL with a PASS; now neither order is read."""
+        header = ("| corner-id | swing | vcm | pass/fail |", "|---|---|---|---|")
+        other = "| `tt_27c_3.30v` | 0.5 | 3.05 | PASS |"
+        failing = "| `ss_125c_2.97v` | 0.38 | 3.06 | FAIL — swing min=0.4 (got 0.38) |"
+        passing = "| `ss_125c_2.97v` | 0.41 | 3.06 | PASS |"
+        tables = {
+            "passing copy first": (*header, passing, failing, other),
+            "passing copy last": (*header, failing, other, passing),
+            "identical copy": (*header, failing, failing),
+            "copy without a verdict cell": (*header, failing, "| `ss_125c_2.97v` | 0.41 | 3.06 |"),
+            "copy without the backquotes": (*header, failing, passing.replace("`", "")),
+            "copy under a second header": (
+                *header,
+                failing,
+                "",
+                "| corner-id | idd | pass/fail |",
+                "|---|---|---|",
+                "| `ss_125c_2.97v` | 0.01 | PASS |",
+            ),
+        }
+        for where, lines in tables.items():
+            with self.subTest(where=where):
+                record = _result_record(*lines)
+                with self.assertRaises(cmp_mod.RecordError) as caught:
+                    cmp_mod.parse_results(record)
+                self.assertEqual(
+                    str(caught.exception),
+                    "result.md: corner-id 'ss_125c_2.97v' has more than one row"
+                    " in the per-corner result table",
+                )
+
+    def test_short_row_repeating_a_corner_is_still_skipped(self):
+        """A row missing a measurement cell is not a point, so it is not a
+        second row for its corner either: before or after the full row it
+        is skipped, and the full row's readings and verdict stand."""
+        header = ("| corner-id | swing | vcm | pass/fail |", "|---|---|---|---|")
+        full = "| `ss_125c_2.97v` | 0.38 | 3.06 | FAIL |"
+        short = "| `ss_125c_2.97v` | 0.41 |"
+        for where, rows in (("before", (short, full)), ("after", (full, short))):
+            with self.subTest(short_row=where):
+                names, values, verdicts = cmp_mod.parse_results(_result_record(*header, *rows))
+                self.assertEqual(names, ["swing", "vcm"])
+                self.assertEqual(values, {"ss_125c_2.97v": {"swing": 0.38, "vcm": 3.06}})
+                self.assertEqual(verdicts, {"ss_125c_2.97v": "FAIL"})
+
     def test_header_on_the_result_line_itself_is_not_a_table_row(self):
         """A table row is a line of its own: text after ``- **Result**:`` is
         the field's inline value, so rows under it have no header."""
@@ -727,6 +775,32 @@ class MainTests(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertEqual(err, f"error: {self.b}: no per-corner result table found\n")
 
+    def test_repeated_corner_in_either_record_exits_one_without_a_report(self):
+        """A second row for a corner in the baseline or in the candidate is
+        reported against that file and prints no table, whichever side of
+        the row it repeats it sits on."""
+        expected = self._main("demo", self.A, self.B)
+        self.assertEqual((expected[0], expected[2]), (0, ""))
+        repeat = "  | `tt_27c_3.30v` | 0.490 | 3.05 | FAIL |\n"
+        for repeated in (self.a, self.b):
+            original = repeated.read_text()
+            row = next(
+                line for line in original.splitlines(True) if line.startswith("  | `tt_27c_3.30v` |")
+            )
+            for where, rows in (("before", repeat + row), ("after", row + repeat)):
+                repeated.write_text(original.replace(row, rows))
+                with self.subTest(repeated=repeated.name, copy=where):
+                    code, out, err = self._main("demo", self.A, self.B)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(out, "")
+                    self.assertEqual(
+                        err,
+                        f"error: {repeated}: corner-id 'tt_27c_3.30v' has more than one"
+                        " row in the per-corner result table\n",
+                    )
+            repeated.write_text(original)
+        self.assertEqual(self._main("demo", self.A, self.B), expected)
+
     def test_missing_baseline_table_is_reported_before_reading_candidate(self):
         self.a.write_text("# Record\n")
         self.b.write_bytes(b"\xff")
@@ -873,6 +947,77 @@ class NotedDriverEyeRecordTests(unittest.TestCase):
         with mock.patch.object(cmp_mod, "SIM_DIR", copies):
             code, noted = run_cli(cmp_mod.main, argv)
         self.assertEqual((code, noted), (0, committed))
+
+
+class RepeatedMuxCornerTests(unittest.TestCase):
+    """The extracted real-mux driver-eye record against the schematic one it
+    supersedes: the pair ``measurements/characterization.md`` cites for the
+    one graded verdict that changed, ``trise_ui_c2`` at the slow 2.97 V
+    point. The schematic record's row for that corner, copied into a copy of
+    the extracted record, used to decide by its position whether the change
+    was reported.
+
+    The archive is append-only and is only read here: the row is added to a
+    copy in a temporary directory.
+    """
+
+    EXPERIMENT = "cml-driver-eye-realmux"
+    BASELINE = "20261222-220307-f5b0f4f"
+    CANDIDATE = "20261222-220344-f5b0f4f"
+    CORNER = "ss_125c_2.97v_742p5mbps"
+
+    def _corner_row(self, record_id: str) -> tuple[str, str]:
+        """A committed record's text, and its one row for ``CORNER``."""
+        text = cmp_mod.record_path(self.EXPERIMENT, record_id).read_text()
+        rows = [line for line in text.splitlines(True) if line.startswith(f"  | `{self.CORNER}` |")]
+        self.assertEqual(len(rows), 1, record_id)
+        return text, rows[0]
+
+    def test_schematic_row_copied_into_the_extracted_record_is_refused(self):
+        argv = (self.EXPERIMENT, self.BASELINE, self.CANDIDATE)
+        code, committed = run_cli(cmp_mod.main, argv)
+        self.assertEqual(code, 0)
+        rows = [line for line in committed.splitlines() if line.startswith("| `")]
+        self.assertEqual(len(rows), 105)
+        for line in rows:
+            self.assertIn(" | 6/6 | ", line)
+        self.assertIn(
+            f"| `trise_ui_c2` | 6/6 | 0.197366 | 0.20341 | 0.006044 | 3.06233 | `{self.CORNER}` |",
+            committed,
+        )
+        self.assertIn(
+            f"Per-corner verdict changes: {self.CORNER}: PASS -> FAIL — "
+            "trise_ui_c2 max=0.2 (got 0.20341); tfall_ui_c2 max=0.2 (got 0.20341)\n",
+            committed,
+        )
+
+        baseline, schematic_row = self._corner_row(self.BASELINE)
+        candidate, extracted_row = self._corner_row(self.CANDIDATE)
+        self.assertTrue(schematic_row.endswith("| PASS |\n"))
+        copies = make_temp_dir(self)
+        records = copies / self.EXPERIMENT / "records"
+        records.mkdir(parents=True)
+        (records / f"{self.BASELINE}.md").write_text(baseline)
+        edited = records / f"{self.CANDIDATE}.md"
+        placements = {
+            "first": schematic_row + extracted_row,
+            "last": extracted_row + schematic_row,
+            "last, without its verdict": (
+                extracted_row + schematic_row.removesuffix(" PASS |\n") + "\n"
+            ),
+        }
+        for where, rows in placements.items():
+            edited.write_text(candidate.replace(extracted_row, rows))
+            err = io.StringIO()
+            with self.subTest(schematic_copy=where), mock.patch.object(
+                cmp_mod, "SIM_DIR", copies
+            ), contextlib.redirect_stderr(err):
+                self.assertEqual(run_cli(cmp_mod.main, argv), (1, ""))
+                self.assertEqual(
+                    err.getvalue(),
+                    f"error: {edited}: corner-id {self.CORNER!r} has more than one row"
+                    " in the per-corner result table\n",
+                )
 
 
 class RecordPathTests(unittest.TestCase):
