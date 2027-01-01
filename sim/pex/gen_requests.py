@@ -120,9 +120,10 @@ from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED
 from harness.request_inputs import request_measurements  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
 from harness.testbench import (  # noqa: E402
+    ManifestRefused,
     _option_tokens,
     directive_token,
-    load as load_testbench,
+    load_for_command as load_testbench,
     normalize_newlines,
 )
 
@@ -570,7 +571,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     out_dir = args.outdir or REQUESTS_DIR
-    files = generate_all(out_dir)
+    try:
+        files = generate_all(out_dir)
+    except ManifestRefused as exc:
+        # A bench manifest the shared loader refuses is a generation
+        # failure like the rest: its own text, and nothing written.
+        raise SystemExit(str(exc)) from None
 
     if args.check:
         print(
