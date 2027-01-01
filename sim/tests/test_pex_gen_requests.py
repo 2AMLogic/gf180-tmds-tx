@@ -569,6 +569,9 @@ class FragmentReadTests(unittest.TestCase):
         with mock.patch.multiple(gen, BENCHES=(self.EYE,), SIM_DIR=bench_dir.parent):
             with self.assertRaises(ValueError) as ctx:
                 gen.generate_all()
+            with self.assertRaises(SystemExit) as cli:
+                gen.main(["--check"])
+            self.assertEqual(str(cli.exception), str(ctx.exception))
         self.assertIn(str(fragment), str(ctx.exception))
         self.assertIn("netlist fragments must not contain", str(ctx.exception))
         self.assertIn(f"line {lineno}: .end", str(ctx.exception))

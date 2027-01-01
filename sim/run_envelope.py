@@ -299,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "write":
             return cmd_write(args.experiment, args.record_id, args.rate)
         return cmd_verify(args.experiment, args.record_ids)
-    except klt_envelope.EnvelopeError as exc:
+    except (klt_envelope.EnvelopeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

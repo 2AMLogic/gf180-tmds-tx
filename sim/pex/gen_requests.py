@@ -570,7 +570,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     out_dir = args.outdir or REQUESTS_DIR
-    files = generate_all(out_dir)
+    try:
+        files = generate_all(out_dir)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     if args.check:
         print(

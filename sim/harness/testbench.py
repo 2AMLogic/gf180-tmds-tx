@@ -135,6 +135,9 @@ FORBIDDEN_DIRECTIVES = (*FORBIDDEN_DUT_DIRECTIVES, ".include")
 #: ``tran tstep tstop [tstart [tmax]]``. The start time is not recorded.
 TRAN_TIME_TOKENS = {"tstep_s": 1, "tstop_s": 2, "tmax_s": 4}
 
+#: Optional transient tolerances in deck and record order.
+TRAN_TOLERANCES = ("reltol", "abstol", "vntol")
+
 #: The limits a ``checks`` entry can set, each mapped to the strict comparison
 #: ``violates(observed, limit)``, in the order a failure of each is reported.
 #: A point check is held against every reading of the measurement; a spread
@@ -832,6 +835,17 @@ def validate_transient(tb: Testbench) -> None:
             f"{tb.directory / MANIFEST_NAME}: 'transient' is missing required key(s) "
             f"{missing} (see sim/harness/testbench.py's module docstring)"
         )
+
+    # ngspice can ignore a boolean option and still exit successfully (#2040).
+    for key in TRAN_TOLERANCES:
+        if key not in tb.transient:
+            continue
+        value = tb.transient[key]
+        if not isinstance(value, str) and not is_finite_number(value):
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: 'transient.{key}' must be a finite "
+                f"number or SPICE string, got {value!r}"
+            )
 
     def declared_seconds(key: str, value: object) -> float:
         # Keep numeric strings and the original rate keys intact for provenance.

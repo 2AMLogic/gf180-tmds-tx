@@ -369,6 +369,11 @@ rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
 the start time as the third argument and the matching maximum step as the
 fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
+Each optional tolerance (`reltol`, `abstol`, `vntol`) accepts a finite JSON
+number or a SPICE string such as `"1u"`. The harness leaves strings for
+ngspice to interpret. To leave a tolerance unset, omit the key. A boolean
+or `null` fails at load time with the manifest path and the field name.
+
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
 On top of whatever a manifest declares, the harness always appends
