@@ -59,6 +59,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -261,7 +262,7 @@ def _candidates(variant: str, config: dict) -> list[tuple[Path, str]]:
     return candidates
 
 
-def _shadowed(chosen: Pdk, later: list[tuple[Path, str]]) -> list[Pdk]:
+def _shadowed(chosen: Pdk, later: Iterable[tuple[Path, str]]) -> list[Pdk]:
     """The installs of ``chosen``'s variant among ``later`` that are not
     ``chosen`` itself, each once, in order.
 
@@ -296,7 +297,7 @@ def _describe(pdk: Pdk) -> str:
     return f"{pdk.path} (open_pdks {revision}, via {pdk.source})"
 
 
-def _warn_shadowed(chosen: Pdk, later: list[tuple[Path, str]]) -> None:
+def _warn_shadowed(chosen: Pdk, later: Iterable[tuple[Path, str]]) -> None:
     """Say on stderr which installs of ``chosen``'s variant ``later`` -- the
     rest of the resolution order -- would have reached. Silent when there
     are none."""
@@ -330,10 +331,11 @@ def _resolve(variant: str, config: dict) -> Pdk:
         return pdk
 
     candidates = _candidates(variant, config)
-    for index, (path, source) in enumerate(candidates):
+    remaining = iter(candidates)
+    for path, source in remaining:
         if _is_valid_variant_dir(path):
             pdk = Pdk(path=path, variant=variant, source=source)
-            _warn_shadowed(pdk, candidates[index + 1 :])
+            _warn_shadowed(pdk, remaining)
             return pdk
 
     raise PdkNotFound(
