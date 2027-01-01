@@ -27,10 +27,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO / "sim"
-if str(SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(SIM_DIR))
+for _dir in (SIM_DIR, SIM_DIR / "tests"):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
-from compare_records import load_record, parse_results  # noqa: E402
+from _harness_fixtures import clamp_cv_readings  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness.testbench import load  # noqa: E402
 
@@ -46,13 +47,6 @@ BIASES = ("padopv", "padnom")
 #: Clamp leg -> (extracted device class, terminal on the pad net).
 LEGS = {"nd2ps": ("diode_nd2ps_06v0", "c"), "pd2nw": ("diode_pd2nw_06v0", "a")}
 BINDING = "ss_125c_2.97v"
-
-#: The clamp C-V records that together hold all 45 points (issue #850).
-CV_RECORDS = (
-    "20261221-183056-1363542",
-    "20261221-194457-1363542",
-    "20261221-195609-d1d3a61",
-)
 
 
 def layout_problems(params: dict, report: dict, gds_sha256: str) -> list[str]:
@@ -231,13 +225,7 @@ class EnvelopeTests(unittest.TestCase):
                         )
 
     def test_junctions_match_the_clamp_cv_records(self):
-        records: dict[str, dict[str, float]] = {}
-        for record_id in CV_RECORDS:
-            path = SIM_DIR / "esd-diode-clamp-cv" / "records" / f"{record_id}.md"
-            _, rows, statuses = parse_results(load_record(path))
-            for corner, row in rows.items():
-                if not statuses[corner].startswith("ERROR"):
-                    records.setdefault(corner, row)
+        records, _ = clamp_cv_readings()
         self.assertEqual(set(records), set(self.readings))
         for corner, row in self.readings.items():
             process_temp = corner.rsplit("_", 1)[0]

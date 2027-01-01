@@ -6,7 +6,8 @@ made for the extracted-DUT suites. ``unittest discover``'s ``test*.py``
 pattern ignores this module, so it is never collected as a test of its own.
 
 Per-caller state stays isolated by construction: the temporary-directory
-helpers register cleanup on the calling case's own ``addCleanup``.
+helpers register cleanup on the calling case's own ``addCleanup``, and the
+committed-record readers parse their records afresh on every call.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 if str(SIM_DIR) not in sys.path:
     sys.path.insert(0, str(SIM_DIR))
 
+from compare_records import Results, load_record, parse_results  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
@@ -256,6 +258,38 @@ def make_point(
     return corners_mod.PvtPoint(
         corner=corners_mod.CORNERS[corner], temp_c=temp_c, vdd=vdd, rate_mbps=rate_mbps
     )
+
+
+#: Records of the extended clamp C-V bench (issue #850), oldest first: the
+#: 45-point grid run, then the subset re-runs of the points the batch fleet
+#: refused for capacity during it. Together they measure every point of the
+#: grid, and three of its points twice.
+CLAMP_CV_RECORDS = (
+    "20261221-183056-1363542",
+    "20261221-194457-1363542",
+    "20261221-195609-d1d3a61",
+)
+
+
+def clamp_cv_readings() -> tuple[dict[str, dict[str, float]], dict[str, Results]]:
+    """The clamp C-V readings, and the record tables they were selected from.
+
+    Returns ``({corner-id: {probe: value}}, {record-id: parse_results(...)})``.
+    A corner's reading is its row in the oldest of :data:`CLAMP_CV_RECORDS`
+    that completed it -- an ``ERROR`` row never supplies one -- so a later
+    record's row at the same corner is left for the caller to compare. The
+    records are parsed on every call: what one suite does to its readings
+    never reaches another's.
+    """
+    readings: dict[str, dict[str, float]] = {}
+    tables: dict[str, Results] = {}
+    for record_id in CLAMP_CV_RECORDS:
+        path = SIM_DIR / "esd-diode-clamp-cv" / "records" / f"{record_id}.md"
+        tables[record_id] = _, rows, statuses = parse_results(load_record(path))
+        for corner, row in rows.items():
+            if not statuses[corner].startswith("ERROR"):
+                readings.setdefault(corner, row)
+    return readings, tables
 
 
 def init_git_repo(
