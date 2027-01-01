@@ -1316,14 +1316,17 @@ class GradedLimitsTests(unittest.TestCase):
     #: the mask bench one per rate.
     REQUESTS = {EYE: 1, MASK: 2}
 
-    def test_every_bench_bound_is_a_limit_in_every_request(self):
-        """Each bench's generated requests: every declared measurement is
-        present exactly once under its own name (issue #382), every
-        ``checks`` entry with a ``min`` or a ``max`` is its measurement's
-        ``limits`` exactly, and nothing else carries one."""
+    def test_every_request_preserves_translation_and_adds_only_limits(self):
+        """Each request carries every declared measurement exactly once,
+        in the translator's order and with the PEX wrapper node rewrites.
+        Only per-point bounds appear as ``limits``. The ``spec_row`` tags
+        belong to item 5 envelopes alone."""
         files = gen.generate_all()
         for slug in gen.BENCHES:
             tb = tb_mod.load(SIM_DIR / slug)
+            translated = envelope_mod.translate_measurements(
+                tb, node_rewrites=gen.NODE_REWRITES
+            )
             bounded = {
                 name: envelope_mod.limits_of(check)
                 for name, check in tb.checks.items()
@@ -1337,48 +1340,33 @@ class GradedLimitsTests(unittest.TestCase):
             ]
             self.assertEqual(len(requests), self.REQUESTS[slug], slug)
             for path, text in requests:
-                measurements = json.loads(text)["measurements"]
-                self.assertCountEqual(
-                    [m["name"] for m in measurements], tb.measure, path.name
-                )
-                self.assertEqual(
-                    {m["name"]: m["limits"] for m in measurements if "limits" in m},
-                    bounded,
-                    path.name,
-                )
-
-    def test_limits_are_added_to_the_translation_and_nothing_else(self):
-        """The graded entries are the node-rewritten translation with
-        ``limits`` added and nothing else: the same names in the same order
-        and the same ``spice``/``expr`` form, the wrapper rewrite still
-        holding on a bounded row-8 probe, and no ``spec_row`` (those grade an
-        item 5 envelope, not a pex leg). The ungraded side is the shared
-        translator called directly with the generator's own rewrites: since
-        issue #871 the generator offers no ungraded helper, so this is also
-        the one place pinning that its combined helper passes exactly
-        ``NODE_REWRITES`` through."""
-        for slug in gen.BENCHES:
-            tb = tb_mod.load(SIM_DIR / slug)
-            with self.subTest(slug=slug):
-                plain = envelope_mod.translate_measurements(
-                    tb, node_rewrites=gen.NODE_REWRITES
-                )
-                graded = gen._graded_measurements(tb)
-                self.assertEqual(
-                    [entry["name"] for entry in graded],
-                    [entry["name"] for entry in plain],
-                )
-                for plain_entry, graded_entry in zip(plain, graded):
+                with self.subTest(request=path.name):
+                    measurements = json.loads(text)["measurements"]
+                    self.assertCountEqual(
+                        [m["name"] for m in measurements], tb.measure
+                    )
                     self.assertEqual(
                         {
-                            key: value
-                            for key, value in graded_entry.items()
-                            if key != "limits"
+                            m["name"]: m["limits"]
+                            for m in measurements
+                            if "limits" in m
                         },
-                        plain_entry,
-                        graded_entry["name"],
+                        bounded,
                     )
-                    self.assertNotIn("spec_row", graded_entry, graded_entry["name"])
+                    for m in measurements:
+                        self.assertNotIn("spec_row", m, m["name"])
+                    self.assertEqual(
+                        [
+                            {k: v for k, v in m.items() if k != "limits"}
+                            for m in measurements
+                        ],
+                        translated,
+                    )
+
+    def test_graded_probes_and_ungraded_diagnostics(self):
+        """Pin the graded eye expressions, wrapper probe and PARAM card.
+        Diagnostic measures and ``ui_ref``'s cross-corner ``min_spread_pct``
+        have no per-unit limits."""
         eye = {
             entry["name"]: entry
             for entry in gen._graded_measurements(tb_mod.load(SIM_DIR / self.EYE))
@@ -1401,16 +1389,6 @@ class GradedLimitsTests(unittest.TestCase):
             "-min(min(spa_c0-spa_in,spb_c0-spb_in),0))/ui_ref'",
         )
         self.assertEqual(eye["dj_ui_c0"]["limits"], {"max": 0.15})
-
-    def test_diagnostic_and_grid_level_checks_stay_ungraded(self):
-        """``ui_ref``'s ``min_spread_pct`` compares corners with each other
-        and has no per-unit meaning; the diagnostic measures declare no check
-        at all. Neither takes a limit: both are reported only, their meaning
-        on the pex legs unchanged."""
-        eye = {
-            entry["name"]: entry
-            for entry in gen._graded_measurements(tb_mod.load(SIM_DIR / self.EYE))
-        }
         for name in (
             "ui_ref",
             "spa_in",
