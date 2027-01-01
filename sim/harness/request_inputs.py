@@ -135,11 +135,13 @@ def translate_measurements(
     rewrites.
 
     ``kind`` is the analysis kind every ``.meas`` card is emitted for.
-    Omitted, it is the bench's own analysis (:func:`analysis_of`), as the
-    envelope and PEX callers want. The batch record leg
-    (``batch._measurements``) has already selected the kind its request
-    runs -- a per-rate override may differ from the default -- and passes
-    that, so the cards and the request's ``analysis`` cannot disagree.
+    Omitted, it is the bench's own default analysis (:func:`analysis_of`),
+    as the PEX caller wants. The batch record leg
+    (``batch._measurements``) and the signoff envelope
+    (``klt_envelope.build_request``, issue #1720) have already selected
+    the kind their request runs -- a per-rate override may differ from the
+    default -- and pass that, so the cards and the request's ``analysis``
+    cannot disagree.
     """
     if kind is None:
         kind, _args = analysis_of(tb)

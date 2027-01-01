@@ -301,13 +301,19 @@ def build_request(
     rather than a parallel one kept in step by hand (issues #771, #775).
     The envelope adds its swept axes and temperature binding, then applies
     the schematic signoff settings shared with the yield writer.
+
+    The ``.meas`` cards are emitted for ``analysis``'s own kind (issue
+    #1720), so a slice whose kind differs from the bench default cannot
+    carry cards for an analysis the request does not run.
     """
     _refuse_swept_params(tb, EnvelopeError)
     request = build_mc_request(
         PINNED_PDK,
         grid.corners,
         body_name,
-        measurements=tag_measurements(translate_measurements(tb), tb, spec_rows),
+        measurements=tag_measurements(
+            translate_measurements(tb, kind=analysis[0]), tb, spec_rows
+        ),
         temperatures_c=grid.temperatures_c,
         analysis=analysis,
         ngspice_init=NGSPICE_INIT,
