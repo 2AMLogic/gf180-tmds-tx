@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import datetime
+import fcntl
+import multiprocessing
 import os
 import re
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -17,6 +21,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RID = "20990101-000000-0a1b2c3"
 SHA = "0a1b2c3d"
 WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
+#: Root can open a read-only file for writing, so no driver refuses one.
+not_root = unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
 PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
 
 
@@ -50,6 +56,55 @@ def tcl_path(script: str, command: str) -> Path:
     """The file the one ``command`` line of an OpenROAD script names."""
     (path,) = re.findall(rf"(?m)^{command} (\S+)$", script)
     return Path(path)
+
+
+def overlap_replacement(first, second, destination: Path) -> tuple[list[str], int | None]:
+    """Run ``second`` while ``first`` is about to rename a file to ``destination``.
+
+    ``first`` runs here under umask 022 and ``second`` in a child process under
+    umask 077. The rename goes ahead once the child has either finished or found
+    a lock held, so no timing is involved. Returns which of those happened and
+    the child's exit code.
+    """
+    context = multiprocessing.get_context("fork")
+    start = context.Event()
+    receiver, sender = context.Pipe(duplex=False)
+    flock, replace = fcntl.flock, Path.replace
+    seen: list[str] = []
+
+    def observed_flock(fd, operation):
+        try:
+            flock(fd, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sender.send("blocked")
+            flock(fd, operation)
+
+    def child():
+        start.wait()
+        os.umask(0o077)
+        with mock.patch.object(fcntl, "flock", observed_flock):
+            second()
+        sender.send("finished")
+
+    def paused_replace(source, target):
+        if target == destination and not seen:
+            start.set()
+            seen.append(receiver.recv())
+        return replace(source, target)
+
+    # Forked before ``first`` takes its lock, which the child would inherit.
+    process = context.Process(target=child)
+    process.start()
+    sender.close()
+    umask = os.umask(0o022)
+    try:
+        with mock.patch.object(Path, "replace", paused_replace):
+            first()
+    finally:
+        os.umask(umask)
+        start.set()
+        process.join()
+    return seen, process.exitcode
 
 
 def touch(path: Path) -> Path:

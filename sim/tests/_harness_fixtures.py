@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import hashlib
 import importlib.util
 import io
 import json
@@ -37,6 +38,7 @@ if str(SIM_DIR) not in sys.path:
 from compare_records import Results, is_error, load_record, parse_results  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
+from harness import klt_envelope as klt_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -74,28 +76,36 @@ def make_temp_dir(case: unittest.TestCase) -> Path:
     return Path(tmp.name).resolve()
 
 
-def _write_manifest(bench: Path, manifest: dict, netlist_body: str = "* fragment\n") -> Path:
+def _write_manifest(
+    bench: Path, manifest: dict | str, netlist_body: str = "* fragment\n"
+) -> Path:
     """Write ``manifest`` and its netlist fragment into ``bench``; return the
     manifest path. The caller creates the directory.
 
     Every fixture's ``frag.spice`` and ``tb.json`` are written here, so the
-    file layout and the manifest's serialization change in one place. The
+    file layout and the manifest's serialization change in one place. A
+    ``str`` is the manifest's JSON text itself, for a file ``json.dumps``
+    cannot write -- one repeating a key within an object (issue #2031). The
     fragment is always ``frag.spice``, whatever ``netlist`` the manifest
     names: a manifest naming a file that is not there is how the
     missing-netlist cases are built.
     """
     (bench / "frag.spice").write_text(netlist_body)
     manifest_path = bench / tb_mod.MANIFEST_NAME
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(manifest if isinstance(manifest, str) else json.dumps(manifest))
     return manifest_path
 
 
 def load_testbench(
-    case: unittest.TestCase, manifest: dict, netlist_body: str = "* fragment\n"
+    case: unittest.TestCase, manifest: dict | str, netlist_body: str = "* fragment\n"
 ) -> tb_mod.Testbench:
     """Write ``manifest`` and its netlist fragment into a fresh temporary
     directory, register that directory's removal with the calling test's
     ``addCleanup``, and load a Testbench with the real loader (issue #394).
+
+    A ``str`` is the manifest's JSON text as written, for a file
+    ``json.dumps`` cannot produce -- one repeating a key within an object
+    (issue #2031).
 
     The directory outlives the call: unlike a Testbench returned from inside
     a ``TemporaryDirectory`` context manager -- whose files are deleted
@@ -301,6 +311,69 @@ def clamp_cv_readings() -> tuple[dict[str, dict[str, float]], dict[str, Results]
             if not is_error(statuses[corner]):
                 readings.setdefault(corner, row)
     return readings, tables
+
+
+def assert_envelope_regenerates(
+    case: unittest.TestCase,
+    tb: tb_mod.Testbench,
+    report_path: Path,
+    *,
+    spec_rows: dict[str, str] | None = None,
+    slice_of: Callable[[dict], float | None] | None = None,
+) -> bytes:
+    """Fail ``case`` unless the envelope filed beside ``report_path`` is the
+    one ``tb`` writes now, byte for byte: its ``.body.spice`` and its
+    ``.request.json``, the siblings ``Path.with_suffix`` names. Returns the
+    body bytes that were compared.
+
+    The one assertion behind every "this committed envelope is of this
+    bench" test (issue #2100): the body cites the digests of the bench's DUT
+    and fragment, so either file changing fails it until the grid is re-run.
+    Each saved file is read once. ``slice_of`` selects a sliced bench's rate
+    from the decoded request, so the bytes compared are also the bytes that
+    chose the slice, and a caller pinning the body's digest hashes the bytes
+    returned instead of reading the file again.
+    """
+    body_path = report_path.with_suffix(".body.spice")
+    request_path = report_path.with_suffix(".request.json")
+    saved_body, saved_request = body_path.read_bytes(), request_path.read_bytes()
+    rate = None if slice_of is None else slice_of(json.loads(saved_request))
+    body, request = klt_mod.render_envelope(tb, body_path, rate=rate, spec_rows=spec_rows)
+    bench = tb.experiment
+    case.assertEqual(
+        body.encode(), saved_body, f"{bench}/{body_path.name} is stale against its bench"
+    )
+    case.assertEqual(
+        (json.dumps(request, indent=2) + "\n").encode(),
+        saved_request,
+        f"{bench}/{request_path.name} is stale against its bench",
+    )
+    return saved_body
+
+
+def recorded_closure(*files: Path) -> list[dict]:
+    """The ``environment.netlist_closure`` entries ``klt sim`` records for
+    ``files``, in the order given, each digest being of the file's bytes
+    now: a file of this checkout is ``{"path": <from the root>, "scope":
+    "repo", "sha256"}`` and any other file ``{"path": None, "scope":
+    "external", "sha256"}``.
+
+    For a synthetic report that ``sim/run_envelope.py verify`` must take as
+    a run of its bench's own DUT and fragment (issue #2100). It is written
+    from the report format and shares nothing with the harness's reader of
+    it: ``test_klt_envelope`` holds it to the closure of every archived
+    report whose inputs are unchanged.
+    """
+    root = SIM_DIR.parent
+    entries = []
+    for file in files:
+        resolved = Path(file).resolve()
+        if resolved.is_relative_to(root):
+            placed = {"path": resolved.relative_to(root).as_posix(), "scope": "repo"}
+        else:
+            placed = {"path": None, "scope": "external"}
+        entries.append({**placed, "sha256": hashlib.sha256(resolved.read_bytes()).hexdigest()})
+    return entries
 
 
 def init_git_repo(

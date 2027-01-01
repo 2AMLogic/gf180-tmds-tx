@@ -113,13 +113,18 @@ a native one.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
+import fcntl
 import hashlib
+import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -238,6 +243,83 @@ def working_tree_status(dirty: bool) -> str:
         f"DIRTY (uncommitted changes outside {ignored} at run time "
         "-- re-run against a clean checkout before trusting this record)"
     )
+
+
+def output_problem(staged: Path) -> str | None:
+    """Why ``staged`` is not a file the tool just wrote, or ``None`` if it may be.
+
+    A link of either kind can name an earlier run's output. Moving a symlink
+    would publish only the link, and a hard link shares its mode with the other
+    name, so ``restrict_output`` would change that file too.
+    """
+    try:
+        info = staged.lstat()
+    except FileNotFoundError:
+        return "was not written"
+    if stat.S_ISLNK(info.st_mode):
+        return "was staged as a symlink"
+    if not stat.S_ISREG(info.st_mode):
+        return "was not written as a regular file"
+    if info.st_nlink > 1:
+        return "was staged as a hard link to another file"
+    if info.st_size == 0:
+        return "is empty"
+    return None
+
+
+def output_permissions(path: Path) -> int:
+    """The permission bits a replacement for ``path`` may have.
+
+    Renaming a staged file over ``path`` needs only a writable directory, so
+    this refuses what opening ``path`` for writing would: a file the caller
+    cannot write, or a special file. A symlink is replaced, not followed.
+    """
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return 0o777
+    if stat.S_ISLNK(mode):
+        return 0o777
+    if not stat.S_ISREG(mode):
+        raise OSError(f"{path} exists and is not a regular file")
+    if not os.access(path, os.W_OK):
+        raise PermissionError(f"{path} is not writable -- refusing to replace it")
+    return stat.S_IMODE(mode) & 0o777
+
+
+def restrict_output(staged: Path, destination: Path, allowed: int) -> None:
+    """Prepare ``staged`` to replace ``destination`` without widening its access.
+
+    ``allowed`` is ``output_permissions(destination)`` from before the tool
+    ran. The destination may have changed since, so it is checked again here.
+    """
+    allowed &= output_permissions(destination)
+    staged.chmod(stat.S_IMODE(staged.stat().st_mode) & allowed)
+
+
+@contextlib.contextmanager
+def output_lock(directory: Path) -> Iterator[None]:
+    """Keep other drivers from replacing outputs in ``directory``.
+
+    Locking the directory itself leaves no lock file beside the outputs.
+    """
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def publish_output(staged: Path, destination: Path, allowed: int) -> None:
+    """Replace ``destination`` with ``staged``, as ``restrict_output`` allows.
+
+    The lock spans the check and the rename. Otherwise another run could
+    publish a private file between them and have its access widened.
+    """
+    with output_lock(destination.parent):
+        restrict_output(staged, destination, allowed)
+        staged.replace(destination)
 
 
 def publish_record(path: Path, payload: str, refusal: str | None = None) -> int:
@@ -382,6 +464,51 @@ def assert_fully_mapped(counts: dict[str, int]) -> None:
         )
     if not counts:
         raise SynthError("netlist contains no cell instances at all -- synthesis produced nothing")
+
+
+def synthesize(
+    script_path: Path,
+    *,
+    inline: bool,
+    rtl_source: Path,
+    top: str,
+    abc_target_ps: int,
+    netlist_path: Path,
+    timing_liberty: Path,
+    nominal_liberty: Path,
+) -> tuple[dict[str, int], str]:
+    """Run the mapping recipe and check the netlist in the caller's private directory."""
+    constr_path = script_path.with_suffix(".constr")
+    log_path = script_path.with_suffix(".log")
+    script = build_yosys_script(
+        rtl_source=rtl_source,
+        top=top,
+        abc_target_ps=abc_target_ps,
+        netlist_path=netlist_path,
+        timing_liberty=timing_liberty,
+        nominal_liberty=nominal_liberty,
+        constr_path=constr_path,
+    )
+    # Creating the script claims all three report names. Otherwise a second
+    # writer could redirect a pending yosys -s to its own private netlist.
+    try:
+        with script_path.open("x") as handle:
+            handle.write(script)
+    except FileExistsError:
+        raise SynthError(
+            f"Yosys script {script_path} already exists -- refusing to overwrite"
+        ) from None
+    constr_path.write_text(build_constr_file())
+    args = ["-p", script] if inline else ["-s", str(script_path)]
+    returncode, log = run_yosys(args, log_path)
+    if returncode != 0:
+        raise SynthError(f"yosys exited {returncode} -- see {log_path}")
+    problem = output_problem(netlist_path)
+    if problem:
+        raise SynthError(f"yosys reported success but {netlist_path} {problem}")
+    counts = cell_counts(netlist_path)
+    assert_fully_mapped(counts)
+    return counts, log
 
 
 #: Known-benign Yosys/ABC warnings, matched by regex, with the explanation
@@ -557,52 +684,42 @@ def main() -> int:
     when, rid = new_record_id()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     NETLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ys_path = REPORTS_DIR / f"{rid}.synth.ys"
-    log_path = REPORTS_DIR / f"{rid}.synth.log"
-    constr_path = REPORTS_DIR / f"{rid}.synth.constr"
-    constr_path.write_text(build_constr_file())
-
-    script = build_yosys_script(
-        rtl_source=RTL_SOURCE,
-        top=TOP,
-        abc_target_ps=ABC_TARGET_PS,
-        netlist_path=NETLIST_PATH,
-        timing_liberty=timing_liberty,
-        nominal_liberty=liberty,
-        constr_path=constr_path,
-    )
-    ys_path.write_text(script)
-
     print(
         f"Synthesizing {TOP} against {timing_liberty} "
         f"(timing-driven, -D {ABC_TARGET_PS}ps target) ..."
     )
-    returncode, log_text = run_yosys(["-p", script], log_path)
-    if returncode != 0:
-        print(f"ERROR: yosys exited {returncode} -- see {log_path}", file=sys.stderr)
-        return 1
-
-    if not NETLIST_PATH.is_file():
-        print(f"ERROR: yosys reported success but {NETLIST_PATH} was not written", file=sys.stderr)
-        return 1
-
     try:
-        counts = cell_counts(NETLIST_PATH)
-        assert_fully_mapped(counts)
-    except SynthError as exc:
+        allowed = output_permissions(NETLIST_PATH)
+        with tempfile.TemporaryDirectory(dir=NETLIST_PATH.parent) as tmp:
+            netlist = Path(tmp) / NETLIST_PATH.name
+            counts, log_text = synthesize(
+                REPORTS_DIR / f"{rid}.synth.ys",
+                inline=True,
+                rtl_source=RTL_SOURCE,
+                top=TOP,
+                abc_target_ps=ABC_TARGET_PS,
+                netlist_path=netlist,
+                timing_liberty=timing_liberty,
+                nominal_liberty=liberty,
+            )
+            warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
+            unexplained = [w for w, explanation in warnings.items() if explanation is None]
+            if unexplained:
+                raise SynthError(
+                    "\n  ".join(
+                        [
+                            "unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS",
+                            *unexplained,
+                        ]
+                    )
+                )
+            publish_output(netlist, NETLIST_PATH, allowed)
+    except (SynthError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
     total = sum(counts.values())
     print(f"OK: {total} cell instances, 0 unmapped -- netlist written to {NETLIST_PATH}")
-
-    warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
-    unexplained = [w for w, explanation in warnings.items() if explanation is None]
-    if unexplained:
-        print("ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS", file=sys.stderr)
-        for w in unexplained:
-            print(f"  {w}", file=sys.stderr)
-        return 1
     for w in warnings:
         print(f"WARNING: {w}")
 
