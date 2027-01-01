@@ -454,6 +454,9 @@ def synthesize(
     returncode, log = run_yosys(args, log_path)
     if returncode != 0:
         raise SynthError(f"yosys exited {returncode} -- see {log_path}")
+    # Counting follows a symlink, but publication would move only the link.
+    if netlist_path.is_symlink():
+        raise SynthError(f"refusing symlink at Yosys output {netlist_path}")
     if not netlist_path.is_file():
         raise SynthError(f"yosys reported success but {netlist_path} was not written")
     counts = cell_counts(netlist_path)

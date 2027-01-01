@@ -141,6 +141,53 @@ class NetlistRecipeTest(unittest.TestCase):
                 self.assertEqual(netlist.read_bytes(), saved)
                 self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
 
+    def test_synthesis_refuses_a_symlink_at_the_staged_netlist(self) -> None:
+        def yosys(args, log_path):
+            output = yosys_output(args)
+            # The link resolves during validation but breaks if moved out of staging.
+            generated = output.with_name("generated.v")
+            generated.write_bytes(b"// fresh synthesis\n" + saved)
+            output.symlink_to(generated.name)
+            return 0, log
+
+        for driver in (synth, serializer):
+            with (
+                self.subTest(top=driver.TOP),
+                self.synthesis(driver) as (saved, log),
+                mock.patch.object(synth, "run_yosys", yosys),
+            ):
+                netlist = driver.NETLIST_PATH
+                netlist.parent.mkdir()
+                netlist.write_bytes(saved)
+                status, err = self.run_driver(driver, [f"synth_{driver.TOP}.py"])
+                self.assertEqual(status, 1)
+                self.assertIn("symlink", err)
+                self.assertFalse(netlist.is_symlink())
+                self.assertEqual(netlist.read_bytes(), saved)
+                self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
+
+    def test_synthesis_replaces_a_destination_symlink_and_keeps_its_target(self) -> None:
+        def yosys(args, log_path):
+            yosys_output(args).write_bytes(saved)
+            return 0, log
+
+        for driver in (synth, serializer):
+            with (
+                self.subTest(top=driver.TOP),
+                self.synthesis(driver) as (saved, log),
+                mock.patch.object(synth, "run_yosys", yosys),
+            ):
+                netlist = driver.NETLIST_PATH
+                netlist.parent.mkdir()
+                target = netlist.with_name("old.v")
+                target.write_bytes(b"old netlist")
+                netlist.symlink_to(target.name)
+                result = self.run_driver(driver, [f"synth_{driver.TOP}.py", "--no-record"])
+                self.assertEqual(result, (0, ""))
+                self.assertFalse(netlist.is_symlink())
+                self.assertEqual(netlist.read_bytes(), saved)
+                self.assertEqual(target.read_bytes(), b"old netlist")
+
     def test_synthesis_keeps_the_previous_netlist_if_log_checks_fail(self) -> None:
         def yosys(args, log_path):
             yosys_output(args).write_text(f"  {synth.CELL_PREFIX}inv_1 u1 (\n  );\n")

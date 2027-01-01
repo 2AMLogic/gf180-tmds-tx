@@ -114,8 +114,9 @@ script, only one launches the tool. To replay a saved synthesis or extraction
 script directly, recreate the temporary output directory named by
 `write_verilog` or by `write_sdf` and `write_spef`.
 
-Synthesis, post-route netlist export and SDF extraction check each
-destination before launch and again before replacement. They refuse
+Synthesis, post-route netlist export and SDF extraction reject symlinks
+at the staged output paths. They check each destination before launch
+and again before replacement. At the destination they refuse
 read-only files and special files such as FIFOs, replace a symlink itself
 and limit a regular file's permissions to the bits allowed by both the old
 file and the tool's output. Netlist export also refuses an empty netlist.
