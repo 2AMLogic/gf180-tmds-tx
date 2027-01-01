@@ -726,6 +726,12 @@ class SharedCompositionTests(unittest.TestCase):
     both; adding one to a single composer instead fails here. The DUT
     provenance comment is compared separately by ``_provenance_lines`` --
     the directive comparison strips comments, so it cannot see that line.
+
+    The sweep over every bench prepares what a grid shares once per bench,
+    as ``runner.run_grid`` and ``batch.run_swept`` do: the measurement
+    commands for the local deck, and the DUT once for each side. The two
+    sides never share one DUT preparation -- the provenance comparison would
+    then compare a line with itself.
     """
 
     def _benches(self):
@@ -738,9 +744,17 @@ class SharedCompositionTests(unittest.TestCase):
         self.assertGreaterEqual(len(benches), 2, "expected several benches to check")
         checked = 0
         for tb in benches:
+            # Each side reads and hashes the DUT through its own module's
+            # reference, so a composer that came to prepare it differently
+            # still fails the provenance comparison below.
+            commands = runner_mod._control_commands(tb)
+            deck_dut = runner_mod._prepare_dut(tb)
+            body_dut = batch_mod._prepare_dut(tb)
             for point in grid_of(tb):
-                deck = runner_mod.compose_deck(tb, pdk, point)
-                body = batch_mod.compose_swept_body(tb, pdk, [point])
+                deck = runner_mod.compose_deck(
+                    tb, pdk, point, commands=commands, dut=deck_dut
+                )
+                body = batch_mod.compose_swept_body(tb, pdk, [point], dut=body_dut)
                 self.assertEqual(
                     _deck_shared_lines(deck),
                     _body_shared_lines(body),
