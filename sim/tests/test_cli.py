@@ -1103,6 +1103,85 @@ class CliListCheckKeyTests(unittest.TestCase):
         self.assertEqual(rows["valid"], f"  {'valid':<20} the valid bench")
         self.assertEqual(out.count("!!"), 2)
 
+    def test_a_limit_that_is_not_a_number_is_listed_as_a_load_failure(self):
+        """Issue #2038: the key is spelled correctly and the manifest is
+        well-formed JSON, so nothing but the loader's number rule stands
+        between ``"min_spread_pct": false`` and a flat sweep that passes.
+        Each bench holds a valid minimum beside the limit under test."""
+        root = make_temp_dir(self)
+        second_bound = {
+            "boolean-point": ("max", True, "the boolean true"),
+            "boolean-spread": ("min_spread_pct", False, "the boolean false"),
+            "quoted-number": ("max_spread_pct", "50.0", "a string"),
+            "out-of-range": ("max", float("inf"), "inf"),
+            "zero": ("min_spread_pct", 0, None),
+            "unset": ("max", None, None),
+            "valid": ("max", 2, None),
+        }
+        for slug, (key, value, _) in second_bound.items():
+            bench = root / slug / tb_mod.TESTBENCH_DIRNAME
+            bench.mkdir(parents=True)
+            _write_manifest(
+                bench,
+                {
+                    "netlist": "frag.spice",
+                    "description": f"the {slug} bench",
+                    "measure": {"vout": "v(out)"},
+                    "checks": {"vout": {"min": 0, key: value, "description": "output level"}},
+                },
+            )
+        with mock.patch.object(cli_mod, "SIM_DIR", root):
+            code, out = run_cli(cli_mod.main, ["--list"])
+
+        self.assertEqual(code, cli_mod.EXIT_OK)
+        refused = 0
+        for slug, (key, _, read_as) in second_bound.items():
+            row = next(line for line in out.splitlines() if line.startswith(f"  {slug} "))
+            if read_as is None:
+                self.assertEqual(row, f"  {slug:<20} the {slug} bench")
+                continue
+            refused += 1
+            manifest = root / slug / tb_mod.TESTBENCH_DIRNAME / tb_mod.MANIFEST_NAME
+            self.assertEqual(
+                row,
+                f"  {slug:<20} !! {manifest}: check 'vout' limit {key!r} must be a "
+                f"finite number, or null to leave it unset, not {read_as}",
+            )
+        self.assertEqual(refused, 4)
+        self.assertEqual(out.count("!!"), refused)
+        # The listing is not cut short by a refused bench.
+        self.assertIn("\nCorner sets:\n", out)
+
+    def test_a_run_and_a_batch_preview_exit_3_before_any_point_runs(self):
+        """A run would otherwise simulate the whole grid and grade it
+        against the boolean; a preview would publish it as a request limit."""
+        commands = (["--no-write", "-j", "2"], ["--backend", "batch", "--dry-run"])
+        for key, value, read_as in (
+            ("min_spread_pct", False, "the boolean false"),
+            ("max", True, "the boolean true"),
+        ):
+            exp, bench, _ = _experiment(self, name="bad-limit")
+            manifest = _write_manifest(
+                bench,
+                {
+                    "netlist": "frag.spice",
+                    "measure": {"vout": "v(out)"},
+                    "checks": {"vout": {"min": 0, key: value}},
+                },
+            )
+            for extra in commands:
+                with self.subTest(key=key, command=" ".join(extra)):
+                    grid = mock.Mock()
+                    run = run_stubbed_cli([str(exp), *extra], grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertEqual(
+                        run["err"],
+                        f"error: {manifest}: check 'vout' limit {key!r} must be a finite "
+                        f"number, or null to leave it unset, not {read_as}\n",
+                    )
+                    self.assertEqual(run["out"], "")
+                    grid.assert_not_called()
+
 
 class CliMalformedTemperatureTests(unittest.TestCase):
     """Issue #1993: a manifest whose ``temperatures_c`` is not a nonempty list

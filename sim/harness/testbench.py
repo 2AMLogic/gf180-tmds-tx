@@ -156,6 +156,24 @@ SPREAD_CHECKS: dict[str, Callable[[float, float], bool]] = {
 #: Keys a ``checks`` entry may carry that grade nothing.
 CHECK_METADATA_KEYS = ("description",)
 
+
+def configured_limits(spec: dict, kinds: Iterable[str]) -> dict[str, object]:
+    """The limits of ``kinds`` that one ``checks`` entry sets, by key and in
+    the order ``kinds`` gives them. A key the entry maps to ``null`` is an
+    unset limit, like a key it leaves out.
+
+    The one selection of a check's limits (issue #2038): ``validate_checks``
+    holds every value it returns to :func:`is_finite_number`, and the grader
+    and the ``klt sim`` limits projection take theirs from it too, so a
+    value they compare or emit is one the loader vouched for. The grader's
+    point limits, its spread limits and the projection each used to filter
+    ``is not None`` for themselves, with no check on what remained: a limit
+    written ``false`` passed all three, and Python compares it as zero, so
+    a 50 % minimum spread held against a flat 0 % sweep read as met.
+    """
+    return {kind: spec[kind] for kind in kinds if spec.get(kind) is not None}
+
+
 #: The ngspice transient integration methods ``--solver-method`` may select,
 #: each rendered as one ``.options method=<m>`` line: the trapezoidal rule
 #: (ngspice's built-in default) and Gear's method. Added for issue #796,
@@ -669,8 +687,32 @@ def load(
     return tb
 
 
+class ManifestRefused(ValueError):
+    """A testbench :func:`load` refused, as :func:`load_for_command` raises
+    it. The text is the loader's own, which names the manifest."""
+
+
+def load_for_command(
+    directory: str | Path, dut: str | Path | None = None, solver_method: str | None = None
+) -> Testbench:
+    """:func:`load` for a command that reports a refused manifest as one
+    line instead of a traceback (``sim/run_envelope.py``,
+    ``sim/pex/gen_requests.py``).
+
+    The loader's ``ValueError`` is re-raised as :class:`ManifestRefused`
+    with the same text, so the command's boundary can catch the refusal
+    alone: any other ``ValueError`` it meets is a defect and keeps its
+    traceback. It is still a ``ValueError`` to a caller below the boundary.
+    """
+    try:
+        return load(directory, dut=dut, solver_method=solver_method)
+    except ValueError as exc:
+        raise ManifestRefused(str(exc)) from exc
+
+
 def validate_checks(tb: Testbench) -> None:
-    """Refuse a ``checks`` entry holding a key nothing grades.
+    """Refuse a ``checks`` entry holding a key nothing grades, or a limit
+    that is not a number.
 
     Every reader takes a check's limits by key (``POINT_CHECKS``,
     ``SPREAD_CHECKS``), so a misspelled one -- ``"max "``,
@@ -679,21 +721,54 @@ def validate_checks(tb: Testbench) -> None:
     request alike, and a reading beyond it would pass (issue #1980). Prose
     goes in a ``CHECK_METADATA_KEYS`` field. A key mapped to ``null`` stays
     an unset limit.
+
+    Every limit a check does set (:func:`configured_limits`) is a finite
+    number (:func:`is_finite_number`), zero and the smallest subnormal
+    included, and stays the ``int`` or ``float`` the manifest wrote. A
+    boolean would be compared as 0 or 1 -- ``"min_spread_pct": false`` let a
+    flat sweep pass, and ``"max": true`` is a ceiling of 1 -- a quoted
+    number would raise inside the grader after the grid had run, and an
+    out-of-range literal would reach a ``klt sim`` request as ``Infinity``
+    (issue #2038).
     """
-    allowed = (*POINT_CHECKS, *SPREAD_CHECKS, *CHECK_METADATA_KEYS)
+    manifest_path = tb.directory / MANIFEST_NAME
+    limit_keys = (*POINT_CHECKS, *SPREAD_CHECKS)
+    allowed = (*limit_keys, *CHECK_METADATA_KEYS)
     for name, spec in tb.checks.items():
         if not isinstance(spec, dict):
             raise ValueError(
-                f"{tb.directory / MANIFEST_NAME}: check {name!r} must be a map of "
+                f"{manifest_path}: check {name!r} must be a map of "
                 f"limits, not {type(spec).__name__}"
             )
         unknown = [key for key in spec if key not in allowed]
         if unknown:
             raise ValueError(
-                f"{tb.directory / MANIFEST_NAME}: check {name!r} has unknown key(s) "
+                f"{manifest_path}: check {name!r} has unknown key(s) "
                 f"{', '.join(map(repr, unknown))} -- a check holds only "
                 f"{', '.join(allowed)}, and a misspelled limit would grade nothing"
             )
+        for key, limit in configured_limits(spec, limit_keys).items():
+            if not is_finite_number(limit):
+                raise ValueError(
+                    f"{manifest_path}: check {name!r} limit {key!r} must be a finite "
+                    f"number, or null to leave it unset, not {_read_as(limit)}"
+                )
+
+
+def _read_as(value: object) -> str:
+    """What a decoded manifest value that is not a finite number was read
+    as, for a refusal. ``json`` decodes an out-of-range literal such as
+    ``1e999`` to an infinity, so that is what the author is shown; an
+    integer too large for a float is named rather than quoted, because its
+    literal runs to hundreds of digits."""
+    if isinstance(value, bool):
+        return f"the boolean {json.dumps(value)}"
+    if isinstance(value, float):
+        return repr(value)  # inf, -inf or nan
+    if isinstance(value, int):
+        return "an integer too large for a float"
+    kinds = {str: "a string", list: "an array", dict: "an object"}
+    return kinds.get(type(value), type(value).__name__)
 
 
 def normalize_newlines(text: str, source: str | Path) -> str:

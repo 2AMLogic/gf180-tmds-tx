@@ -50,7 +50,8 @@ sys.path.insert(0, str(SIM_DIR))
 from harness import klt_envelope  # noqa: E402
 from harness.batch import fleet_receipts, sim_command  # noqa: E402
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
-from harness.testbench import load as load_testbench  # noqa: E402
+from harness.testbench import ManifestRefused  # noqa: E402
+from harness.testbench import load_for_command as load_testbench  # noqa: E402
 
 ENVELOPES_DIRNAME = "envelopes"
 REPORT_SUFFIX = ".json"
@@ -329,7 +330,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "write":
             return cmd_write(args.experiment, args.record_id, args.rate)
         return cmd_verify(args.experiment, args.record_ids)
-    except klt_envelope.EnvelopeError as exc:
+    except (klt_envelope.EnvelopeError, ManifestRefused) as exc:
+        # A manifest the shared loader refuses -- a check limit that is not
+        # a number, say -- is reported by the loader's own text, before a
+        # request is written or a report graded (issue #2038).
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
