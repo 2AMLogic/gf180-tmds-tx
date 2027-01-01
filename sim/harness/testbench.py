@@ -633,7 +633,9 @@ def directive_token(line: str) -> str | None:
     ngspice reads any token starting with ``.inc`` as an include. Other
     directives match whole tokens so ``.ends`` stays distinct from ``.end``.
     """
-    line = line.lstrip()
+    # A fragment's UTF-8 BOM can land mid-body when PEX inlines it.
+    # Ignore it only for recognition, leaving the original card intact.
+    line = line.lstrip().removeprefix("\ufeff").lstrip()
     if not line.startswith("."):
         return None
     token = line.split(maxsplit=1)[0].lower()

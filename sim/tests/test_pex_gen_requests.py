@@ -1029,14 +1029,11 @@ class FixedPathResolutionTests(unittest.TestCase):
             tb, grid, _dut_rel, *rest = args
             return real_compose(tb, grid, "elsewhere.spice", *rest)
 
-        def extra_include(*args):
-            return real_compose(*args) + '.include "elsewhere.spice"\n'
+        def extra_include(token):
+            return lambda *args: real_compose(*args) + f'  {token} "pad-load.spice"\n'
 
-        def extra_abbreviated_include(*args):
-            return real_compose(*args) + '  .InCl "pad-load.spice"\n'
-
-        def unsupported_swap_point(*args):
-            return real_compose(*args).replace("\n.include ", "\n.incl ", 1)
+        def swap_point(token):
+            return lambda *args: real_compose(*args).replace("\n.include ", f"\n{token} ", 1)
 
         faults = (
             ("missing", without_include, "0 .include/.inc lines"),
@@ -1046,9 +1043,11 @@ class FixedPathResolutionTests(unittest.TestCase):
                 "include target elsewhere.spice does not resolve to"
                 " gf180_tmds_pad_ring_assembly.spice",
             ),
-            ("extra", extra_include, "2 .include/.inc lines"),
-            ("abbreviated extra", extra_abbreviated_include, "2 .include/.inc lines"),
-            ("unsupported swap point", unsupported_swap_point, "expected .include or .inc"),
+            ("extra", extra_include(".include"), "2 .include/.inc lines"),
+            ("abbreviated extra", extra_include(".InCl"), "2 .include/.inc lines"),
+            ("BOM-prefixed extra", extra_include("\ufeff.incl"), "2 .include/.inc lines"),
+            ("unsupported swap point", swap_point(".incl"), "expected .include or .inc"),
+            ("BOM-prefixed swap point", swap_point("\ufeff.include"), "expected .include or .inc"),
         )
         for fault, compose, message in faults:
             with self.subTest(fault=fault), mock.patch.object(

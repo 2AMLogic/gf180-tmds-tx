@@ -170,10 +170,11 @@ class TestbenchNetlistTextTests(unittest.TestCase):
     uses what was checked instead of reading the file again."""
 
     def test_loaded_testbench_carries_the_text_that_was_validated(self):
+        fragment = '\ufeff* .incl "example.spice"\nV1 in 0 DC 1\n'
         tb = load_testbench(
-            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, "V1 in 0 DC 1\n"
+            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, fragment
         )
-        self.assertEqual(tb.netlist_text, "V1 in 0 DC 1\n")
+        self.assertEqual(tb.netlist_text, fragment)
 
     def test_forbidden_directive_is_rejected_with_its_line(self):
         with self.assertRaises(ValueError) as ctx:
@@ -186,6 +187,14 @@ class TestbenchNetlistTextTests(unittest.TestCase):
         self.assertIn("netlist fragments must not contain", message)
         self.assertIn("line 2: .temp 27", message)
         self.assertIn("line 3: .END", message)
+
+    def test_bom_prefixed_include_is_rejected_with_the_original_card(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for card in ('\ufeff.InCl "pad-load.spice"', '\ufeff  .inc "pad-load.spice"'):
+            with self.subTest(card=card):
+                with self.assertRaises(ValueError) as ctx:
+                    load_testbench(self, manifest, card + "\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 1: {card}"])
 
     def test_ngspice_includes_are_forbidden_in_stimuli_but_allowed_in_duts(self):
         manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
