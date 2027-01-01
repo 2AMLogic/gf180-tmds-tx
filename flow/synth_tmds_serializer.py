@@ -97,9 +97,10 @@ def main() -> int:
     when, rid = enc.new_record_id(git and git["short"])
     for directory in (REPORTS_DIR, RECORDS_DIR, NETLIST_PATH.parent):
         directory.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=NETLIST_PATH.parent) as tmp:
-        netlist = Path(tmp) / NETLIST_PATH.name
-        try:
+    try:
+        allowed = enc.output_permissions(NETLIST_PATH)
+        with tempfile.TemporaryDirectory(dir=NETLIST_PATH.parent) as tmp:
+            netlist = Path(tmp) / NETLIST_PATH.name
             counts, log = enc.synthesize(
                 REPORTS_DIR / f"{rid}.synth.ys",
                 inline=False,
@@ -110,20 +111,18 @@ def main() -> int:
                 timing_liberty=timing,
                 nominal_liberty=nominal,
             )
-        except enc.SynthError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 1
-        flops, latches = sequential_counts(counts)
-        if latches:
-            print(f"ERROR: latches in the netlist: {latches}", file=sys.stderr)
-            return 1
-        areas = re.findall(r"Chip area for module '\\" + TOP + r"': ([0-9.]+)", log)
-        if not areas:
-            print("ERROR: no chip area in the Yosys log", file=sys.stderr)
-            return 1
-        if not args.no_record:
+            flops, latches = sequential_counts(counts)
+            if latches:
+                raise enc.SynthError(f"latches in the netlist: {latches}")
+            areas = re.findall(r"Chip area for module '\\" + TOP + r"': ([0-9.]+)", log)
+            if not areas:
+                raise enc.SynthError("no chip area in the Yosys log")
             netlist_sha256 = enc.sha256(netlist)
-        netlist.replace(NETLIST_PATH)
+            enc.restrict_output(netlist, NETLIST_PATH, allowed)
+            netlist.replace(NETLIST_PATH)
+    except (enc.SynthError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
     total = sum(counts.values())
     print(f"OK: {total} cells, {sum(flops.values())} flip-flops, 0 latches, area {areas[-1]} um^2")

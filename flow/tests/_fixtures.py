@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RID = "20990101-000000-0a1b2c3"
 SHA = "0a1b2c3d"
 WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
+#: Root can open a read-only file for writing, so no driver refuses one.
+not_root = unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
 PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
 
 

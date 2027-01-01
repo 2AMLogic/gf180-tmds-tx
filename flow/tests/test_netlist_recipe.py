@@ -24,6 +24,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -37,7 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import RID, WHEN, tcl_path  # noqa: E402
+from _fixtures import RID, WHEN, not_root, tcl_path  # noqa: E402
 from flow import gen_pnr_netlist as gen_pnr  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
 from flow import synth_tmds_serializer as serializer  # noqa: E402
@@ -158,6 +159,50 @@ class NetlistRecipeTest(unittest.TestCase):
                 self.assertIn(reason, err)
                 self.assertEqual(driver.NETLIST_PATH.read_bytes(), saved)
                 self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
+
+    def test_synthesis_does_not_widen_netlist_permissions(self) -> None:
+        def yosys(args, log_path):
+            yosys_output(args).write_bytes(saved)
+            yosys_output(args).chmod(tool_mode)
+            return 0, log
+
+        for driver in (synth, serializer):
+            with self.synthesis(driver) as (saved, log), mock.patch.object(synth, "run_yosys", yosys):
+                netlist = driver.NETLIST_PATH
+                netlist.parent.mkdir()
+                for old_mode, tool_mode in ((0o600, 0o644), (0o644, 0o600)):
+                    with self.subTest(top=driver.TOP, old=oct(old_mode), tool=oct(tool_mode)):
+                        netlist.write_text("old netlist")
+                        netlist.chmod(old_mode)
+                        shutil.rmtree(driver.REPORTS_DIR, ignore_errors=True)
+                        result = self.run_driver(driver, [f"synth_{driver.TOP}.py", "--no-record"])
+                        self.assertEqual(result, (0, ""))
+                        self.assertEqual(stat.S_IMODE(netlist.stat().st_mode), 0o600)
+                        self.assertEqual(netlist.read_bytes(), saved)
+
+    @not_root
+    def test_synthesis_keeps_a_read_only_netlist(self) -> None:
+        def yosys(args, log_path):
+            launches.append(args)
+            yosys_output(args).write_bytes(saved)
+            netlist.chmod(0o444)
+            return 0, log
+
+        for driver in (synth, serializer):
+            with self.synthesis(driver) as (saved, log), mock.patch.object(synth, "run_yosys", yosys):
+                netlist = driver.NETLIST_PATH
+                netlist.parent.mkdir()
+                netlist.write_text("old netlist")
+                # Writable until Yosys runs, then already read-only at the start.
+                for launched in (1, 0):
+                    with self.subTest(top=driver.TOP, launched=launched):
+                        launches = []
+                        status, err = self.run_driver(driver, [f"synth_{driver.TOP}.py"])
+                        self.assertEqual((status, len(launches)), (1, launched))
+                        self.assertIn(f"{netlist} is not writable", err)
+                        self.assertEqual(netlist.read_text(), "old netlist")
+                        self.assertEqual(stat.S_IMODE(netlist.stat().st_mode), 0o444)
+                        self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
 
     def test_encoder_cannot_use_a_concurrent_netlist(self) -> None:
         self.assert_concurrent_netlist_refused(synth)
@@ -303,6 +348,51 @@ class NetlistRecipeTest(unittest.TestCase):
                 self.assertEqual((status, err), (0, ""))
                 self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
                 self.assertEqual(out.read_text(), "new netlist")
+
+    @not_root
+    def test_post_route_keeps_a_read_only_output(self) -> None:
+        out = self.tmp / "read_only.v"
+        out.write_text("old netlist")
+
+        def write_netlist(script):
+            tcl_path(script.read_text(), "write_verilog").write_text("new netlist")
+            out.chmod(0o444)
+            return subprocess.CompletedProcess([], 0)
+
+        # Writable until OpenROAD runs, then already read-only at the start.
+        for launched in (1, 0):
+            with (
+                self.subTest(launched=launched),
+                mock.patch.object(
+                    gen_pnr.pnr, "run_openroad_script", side_effect=write_netlist
+                ) as launch,
+            ):
+                status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
+                self.assertEqual((status, launch.call_count), (1, launched))
+                self.assertIn(f"{out} is not writable", err)
+                self.assertEqual(out.read_text(), "old netlist")
+                self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o444)
+
+    def test_post_route_refuses_an_empty_netlist(self) -> None:
+        out = self.tmp / "custom.v"
+        out.write_text("old netlist")
+
+        def write_empty(script):
+            tcl_path(script.read_text(), "write_verilog").touch()
+            return subprocess.CompletedProcess([], 0)
+
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(gen_pnr.pnr, "run_openroad_script", write_empty),
+            mock.patch.object(gen_pnr, "find_pdk", return_value=self.pdk),
+            mock.patch.object(sys, "argv", ["gen_pnr_netlist.py", "-o", str(out)]),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            status = gen_pnr.main()
+        self.assertEqual((status, stdout.getvalue()), (1, ""))
+        self.assertIn(f"{out} is empty", stderr.getvalue())
+        self.assertEqual(out.read_text(), "old netlist")
 
     def test_post_route_refuses_a_fifo_created_during_export(self) -> None:
         out = self.tmp / "late.v"

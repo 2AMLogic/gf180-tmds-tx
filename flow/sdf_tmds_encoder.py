@@ -155,16 +155,17 @@ def parse_net_counts(log_text: str) -> str | None:
     return f"{nets} nets, {rsegs} rsegs, {caps} caps, {ccs} coupling caps"
 
 
-def publish_extraction(run_sdf: Path, run_spef: Path) -> None:
+def publish_extraction(
+    run_sdf: Path, run_spef: Path, sdf_allowed: int, spef_allowed: int
+) -> None:
     """Check both outputs before publishing either and serialize competing writers."""
-    for output in (run_sdf, run_spef):
-        if output.is_symlink() or not output.is_file():
-            raise pnr.PnrError(f"openroad reported success but {output} was not written")
-        if output.stat().st_size == 0:
-            raise pnr.PnrError(f"openroad reported success but {output} is empty")
+    pnr.require_output(run_sdf, SDF_PATH)
+    pnr.require_output(run_spef, SPEF_PATH)
 
     with (pnr.BUILD_DIR / "sdf.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        synth.restrict_output(run_sdf, SDF_PATH, sdf_allowed)
+        synth.restrict_output(run_spef, SPEF_PATH, spef_allowed)
         # Only the first rename needs a rollback if the second one fails.
         previous = run_sdf.with_suffix(".previous")
         try:
@@ -212,6 +213,11 @@ def main() -> int:
     log_path = REPORTS_DIR / f"{rid}.sta.log"
 
     STA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        allowed = [synth.output_permissions(path) for path in (SDF_PATH, SPEF_PATH)]
+    except OSError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     # A P&R run in this checkout can replace FINAL_DEF at any time, so hash and
     # extract a copy in a directory no other run writes to.
     pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
@@ -230,7 +236,7 @@ def main() -> int:
             returncode, log_text = pnr.run_openroad(script, log_path)
             if pnr.openroad_failed(returncode, log_text, log_path):
                 return 1
-            publish_extraction(run_sdf, run_spef)
+            publish_extraction(run_sdf, run_spef, *allowed)
         except (pnr.PnrError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1

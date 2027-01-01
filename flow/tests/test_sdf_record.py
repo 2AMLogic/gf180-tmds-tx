@@ -33,6 +33,7 @@ import hashlib
 import io
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, RID, prose, slice_between, tcl_path, touch  # noqa: E402
+from _fixtures import PDK, RID, not_root, prose, slice_between, tcl_path, touch  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
 from flow import sdf_tmds_encoder as sdf  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
@@ -311,6 +312,49 @@ class ExtractionPublicationTest(DriverHarness):
                 self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
                 self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
                 self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+
+    def test_extraction_does_not_widen_either_output(self):
+        def extract(script, log_path):
+            reply = self.extract(script, log_path)
+            tcl_path(script, "write_sdf").chmod(0o644)
+            tcl_path(script, "write_spef").chmod(0o600)
+            return reply
+
+        sdf.STA_DIR.mkdir()
+        sdf.SDF_PATH.write_text("old SDF")
+        sdf.SDF_PATH.chmod(0o600)
+        sdf.SPEF_PATH.write_text("old SPEF")
+        sdf.SPEF_PATH.chmod(0o644)
+        self.record(sdf, extract)
+        for path, contents in ((sdf.SDF_PATH, "new SDF"), (sdf.SPEF_PATH, "new SPEF")):
+            self.assertEqual(path.read_text(), contents)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    @not_root
+    def test_read_only_output_keeps_the_previous_pair(self):
+        sdf.STA_DIR.mkdir()
+        for protected in (sdf.SDF_PATH, sdf.SPEF_PATH):
+            sdf.SDF_PATH.write_text("old SDF")
+            sdf.SPEF_PATH.write_text("old SPEF")
+
+            def extract(script, log_path):
+                protected.chmod(0o444)
+                return self.extract(script, log_path)
+
+            # Writable until OpenROAD runs, then already read-only at the start.
+            for launched in (1, 0):
+                with (
+                    self.subTest(protected=protected.name, launched=launched),
+                    mock.patch.object(pnr, "run_openroad", side_effect=extract) as launch,
+                ):
+                    code, err = self.run_driver(sdf)
+                    self.assertEqual((code, launch.call_count), (1, launched))
+                    self.assertIn(f"{protected} is not writable", err)
+                    self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+                    self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+                    self.assertEqual(stat.S_IMODE(protected.stat().st_mode), 0o444)
+                    self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+            protected.chmod(0o644)
 
     def test_failed_spef_replacement_undoes_the_sdf_replacement(self):
         replace = Path.replace

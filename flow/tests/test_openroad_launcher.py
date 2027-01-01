@@ -354,28 +354,26 @@ class DriverTest(unittest.TestCase):
         )
         self.assertEqual(len(launcher.calls), 1)
         self.assertEqual(code, 1)
-        path = tcl_path(launcher.calls[0][0], missing)
-        self.assertIn(f"{path} was not written", err)
+        self.assertIn(f"{missing} was not written", err)
         self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
         self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
         self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
 
     def test_sdf_driver_refuses_old_outputs_when_openroad_writes_nothing(self):
-        self.assert_sdf_output_missing("write_sdf")
+        self.assert_sdf_output_missing(sdf.SDF_PATH)
 
     def test_sdf_driver_refuses_old_spef_when_only_sdf_is_written(self):
-        self.assert_sdf_output_missing("write_spef", artifacts=["write_sdf"])
+        self.assert_sdf_output_missing(sdf.SPEF_PATH, artifacts=["write_sdf"])
 
     def test_sdf_driver_refuses_when_the_spef_was_not_written(self):
         sdf.SPEF_PATH.unlink()
-        code, _out, err, launcher = self.drive(
+        code, _out, err, _launcher = self.drive(
             "sdf",
             lambda script, log_path: (0, SDF_LOG.read_text()),
             artifacts=["write_sdf"],
         )
         self.assertEqual(code, 1)
-        spef = tcl_path(launcher.calls[0][0], "write_spef")
-        self.assertIn(f"{spef} was not written", err)
+        self.assertIn(f"{sdf.SPEF_PATH} was not written", err)
 
     def test_sta_driver_parses_the_returned_text_at_every_corner_and_target(self):
         with (

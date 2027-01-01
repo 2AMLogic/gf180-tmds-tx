@@ -521,6 +521,14 @@ def publish_def(run_def: Path) -> None:
         staged.unlink(missing_ok=True)
 
 
+def require_output(output: Path, destination: Path) -> None:
+    """Refuse OpenROAD's success unless it wrote ``output``, staged for ``destination``."""
+    if output.is_symlink() or not output.is_file():
+        raise PnrError(f"openroad reported success but {destination} was not written")
+    if output.stat().st_size == 0:
+        raise PnrError(f"openroad reported success but {destination} is empty")
+
+
 def openroad_failed(
     returncode: int, log_text: str, log_path: Path, *, check_bracketed: bool = True
 ) -> bool:

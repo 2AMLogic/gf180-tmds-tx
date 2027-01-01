@@ -115,7 +115,9 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import hashlib
+import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -239,6 +241,36 @@ def working_tree_status(dirty: bool) -> str:
         f"DIRTY (uncommitted changes outside {ignored} at run time "
         "-- re-run against a clean checkout before trusting this record)"
     )
+
+
+def output_permissions(path: Path) -> int:
+    """The permission bits a replacement for ``path`` may have.
+
+    Renaming a staged file over ``path`` needs only a writable directory, so
+    this refuses what opening ``path`` for writing would: a file the caller
+    cannot write, or a special file. A symlink is replaced, not followed.
+    """
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return 0o777
+    if stat.S_ISLNK(mode):
+        return 0o777
+    if not stat.S_ISREG(mode):
+        raise OSError(f"{path} exists and is not a regular file")
+    if not os.access(path, os.W_OK):
+        raise PermissionError(f"{path} is not writable -- refusing to replace it")
+    return stat.S_IMODE(mode) & 0o777
+
+
+def restrict_output(staged: Path, destination: Path, allowed: int) -> None:
+    """Prepare ``staged`` to replace ``destination`` without widening its access.
+
+    ``allowed`` is ``output_permissions(destination)`` from before the tool
+    ran. The destination may have changed since, so it is checked again here.
+    """
+    allowed &= output_permissions(destination)
+    staged.chmod(stat.S_IMODE(staged.stat().st_mode) & allowed)
 
 
 def publish_record(path: Path, payload: str, refusal: str | None = None) -> int:
@@ -606,9 +638,10 @@ def main() -> int:
         f"Synthesizing {TOP} against {timing_liberty} "
         f"(timing-driven, -D {ABC_TARGET_PS}ps target) ..."
     )
-    with tempfile.TemporaryDirectory(dir=NETLIST_PATH.parent) as tmp:
-        netlist = Path(tmp) / NETLIST_PATH.name
-        try:
+    try:
+        allowed = output_permissions(NETLIST_PATH)
+        with tempfile.TemporaryDirectory(dir=NETLIST_PATH.parent) as tmp:
+            netlist = Path(tmp) / NETLIST_PATH.name
             counts, log_text = synthesize(
                 REPORTS_DIR / f"{rid}.synth.ys",
                 inline=True,
@@ -619,21 +652,22 @@ def main() -> int:
                 timing_liberty=timing_liberty,
                 nominal_liberty=liberty,
             )
-        except SynthError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 1
-
-        warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
-        unexplained = [w for w, explanation in warnings.items() if explanation is None]
-        if unexplained:
-            print(
-                "ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS",
-                file=sys.stderr,
-            )
-            for w in unexplained:
-                print(f"  {w}", file=sys.stderr)
-            return 1
-        netlist.replace(NETLIST_PATH)
+            warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
+            unexplained = [w for w, explanation in warnings.items() if explanation is None]
+            if unexplained:
+                raise SynthError(
+                    "\n  ".join(
+                        [
+                            "unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS",
+                            *unexplained,
+                        ]
+                    )
+                )
+            restrict_output(netlist, NETLIST_PATH, allowed)
+            netlist.replace(NETLIST_PATH)
+    except (SynthError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
     total = sum(counts.values())
     print(f"OK: {total} cell instances, 0 unmapped -- netlist written to {NETLIST_PATH}")

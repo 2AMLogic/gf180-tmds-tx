@@ -46,7 +46,6 @@ section for which question each LVS run actually settles.
 from __future__ import annotations
 
 import argparse
-import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -57,6 +56,7 @@ if not __package__:  # launched by file path
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
+from flow import synth_tmds_encoder as synth  # noqa: E402
 
 TOP = "tmds_encoder"
 DEFAULT_OUT = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / f"{TOP}.pnr.v"
@@ -72,23 +72,10 @@ def build_tcl(tech_lef: Path, sc_lef: Path, def_path: Path, out: Path) -> str:
     )
 
 
-def output_permissions(path: Path) -> int:
-    """Limit replacements to the existing file's permissions, without following links."""
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return 0o777
-    if stat.S_ISLNK(mode):
-        return 0o777
-    if not stat.S_ISREG(mode):
-        raise pnr.PnrError(f"{path} exists and is not a regular file")
-    return mode & 0o777
-
-
 def export_netlist(pdk: Pdk, destination: Path) -> int:
     tech_lef, sc_lef = pnr.lef_paths(pdk)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    allowed = output_permissions(destination)
+    allowed = synth.output_permissions(destination)
 
     # OpenROAD resolves the script path itself; keep it beside the output so a
     # sandboxed run does not depend on a writable shared temp directory.
@@ -102,14 +89,9 @@ def export_netlist(pdk: Pdk, destination: Path) -> int:
             sys.stderr.write(proc.stderr)
             print(f"ERROR: openroad exited {proc.returncode}", file=sys.stderr)
             return proc.returncode
-        if output.is_symlink() or not output.is_file():
-            raise pnr.PnrError(f"openroad reported success but {destination} was not written")
-
+        pnr.require_output(output, destination)
         instances = len(pnr.netlist_instances(output.read_text()))
-        # The destination may have changed while OpenROAD ran. Apply the
-        # strictest permissions while the new file is still private.
-        allowed &= output_permissions(destination)
-        output.chmod(output.stat().st_mode & allowed)
+        synth.restrict_output(output, destination, allowed)
         output.replace(destination)
     print(
         f"OK: PDK {pdk.variant} ({pdk.version}); read {pnr.FINAL_DEF.name}; "
