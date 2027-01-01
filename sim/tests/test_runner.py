@@ -1803,7 +1803,7 @@ class LocalGridDutPreparationTests(unittest.TestCase):
     Because ngspice opens the included file by path, each result carries the
     digest its deck cited (``PointResult.dut_sha256``) whatever the point's
     outcome, and a publication refuses to record when the DUT no longer
-    hashes to it (``CliDutDriftTests``).
+    hashes to it (``CliInputDriftTests``).
 
     No PDK, no ngspice: the DUT is a file in a temporary directory, the
     subprocess is a stub answering every point with a transcript, and each
