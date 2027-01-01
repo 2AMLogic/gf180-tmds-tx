@@ -737,7 +737,13 @@ record's author, not the harness:
   is machine-computed rather than transcribed by eye. It reads each record's
   measurements from the per-corner table under its **Result** field and from
   nowhere else: a table in a free-text note is not compared, even one that
-  repeats the `corner-id` heading to quote a few corners. A point that errored in
+  repeats the `corner-id` heading to quote a few corners. A `corner-id` has
+  one row in that table: a record giving one a second row — an identical
+  copy included — is not compared at all (exit 1, naming the file and the
+  id), because either row's position would otherwise decide which readings
+  and which verdict are reported. The harness writes one row per point, so
+  only a hand-written record can need its ids told apart first. A point
+  that errored in
   both records is not a verdict change, whatever message each run left: the
   records keep their own diagnostics. Each row also carries
   a `pairs` count — shared corners with a finite number in both records, over all
