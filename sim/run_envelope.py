@@ -40,10 +40,9 @@ are read. An envelope that fails ``verify`` is not cited. Without an
 ``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
 that is not a ``.json`` report is an error, never a pointer to the report
-beside it. A rate slice is described by the analysis its saved request ran,
-which must be the one the bench resolves for that rate now; a slice
-collected over any other window is an error naming both, not a PASS under
-the current bench's window.
+beside it. Before a whole grid can pass, its saved request must specify
+the analysis the bench resolves now. For a sliced bench, ``verify`` checks
+and displays the analysis for each rate. A mismatch names both analyses.
 """
 
 from __future__ import annotations
@@ -209,27 +208,21 @@ def _slice_of(tb, request: dict, record_id: str) -> float | None:
     return rates.pop()
 
 
-def _saved_analysis(tb, rate: float, request: dict, record_id: str) -> tuple[str, str]:
-    """The ``(kind, args)`` a rate slice's saved request ran, which must be
-    what the bench resolves for that rate now (``klt_envelope.analysis_for``:
-    the declared line, or its documented ``TRANSIENT_WINDOWS`` exception).
-
-    ``verify`` reports this as the window the slice's readings were
-    collected over, so it is read from the request that was submitted. A
-    request saved before the bench's window changed, or one carrying no
-    analysis, is refused by ID with both values instead of being described
-    by the current bench (issue #2033). The comparison is exact, as the
-    byte-for-byte regeneration the citation tests hold a request to is: an
-    equivalent spelling (``5.6e-7`` for ``560e-9``) is a different request.
+def _saved_analysis(tb, rate: float | None, request: dict, record_id: str) -> tuple[str, str]:
+    """Check the saved ``(kind, args)`` against the bench's effective analysis
+    for the whole grid (``rate=None``) or one rate slice, including any
+    documented ``TRANSIENT_WINDOWS`` exception. The comparison is exact so
+    even an equivalent spelling (``5.6e-7`` for ``560e-9``) counts as a
+    different request, as it does in the citation regeneration tests.
     """
     kind, args = klt_envelope.analysis_for(tb, rate)
     saved = request.get("analysis")
     found = (saved.get("kind"), saved.get("args")) if isinstance(saved, dict) else None
     if found != (kind, args):
+        suffix = f" at {rate:g} Mbps/lane" if rate is not None else ""
         raise klt_envelope.EnvelopeError(
             f"{record_id}: the saved request's analysis is {json.dumps(saved)}, but"
-            f" {tb.name} resolves {json.dumps({'kind': kind, 'args': args})}"
-            f" at {rate:g} Mbps/lane"
+            f" {tb.name} resolves {json.dumps({'kind': kind, 'args': args})}{suffix}"
         )
     return kind, args
 
@@ -282,9 +275,12 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
         f" {engine} {location},"
         f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
-    if tb.analyses_by_rate:
+    # A failed whole-grid run still needs its grid diagnostics, even if
+    # the request lacks an analysis. Every slice displays its saved window.
+    if rate is not None or report.get("status") == "pass":
         analysis = _saved_analysis(tb, rate, request, path.stem)
-        print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
+        if rate is not None:
+            print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
     _print_rows(report, tb)
     return rate, report
 
