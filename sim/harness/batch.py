@@ -878,6 +878,16 @@ def _resumable(report: dict) -> bool:
     return _remote_receipt(report).get("resumable") is True
 
 
+def _diagnostic_corner_id(entry: object) -> str | None:
+    """Use a point name for diagnostics only when the echo identifies one."""
+    if not isinstance(entry, dict):
+        return None
+    try:
+        return swept_point(entry).corner_id
+    except BatchError:
+        return None
+
+
 def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
     """``code: n corner(s) (a, b, c, ...)`` per diagnostic code, a corner
     counted under each of its unrun codes and named by its harness corner
@@ -885,10 +895,7 @@ def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
     per code."""
     by_code: dict[str, list[str]] = {}
     for corner, codes in unrun:
-        try:
-            name = swept_point(corner).corner_id
-        except BatchError:
-            name = str(corner.get("corner_id"))
+        name = _diagnostic_corner_id(corner) or str(corner.get("corner_id"))
         for code in sorted(codes):
             by_code.setdefault(code, []).append(name)
     parts = []
@@ -1117,8 +1124,16 @@ def _attempt_transcript(
     return text
 
 
+def _incomplete_log_names(report: dict, stem: str) -> Iterator[str]:
+    """Keep unmappable entries under the request stem and their report
+    position. A raw klt corner id can contain path separators."""
+    for index, entry in enumerate(report["corners"], 1):
+        name = _diagnostic_corner_id(entry)
+        yield f"{name}.log" if name else f"{stem}.unmapped-{index}.log"
+
+
 def _write_swept_logs(
-    results: list[PointResult],
+    log_names: Iterable[str],
     attempts: list[tuple[str, subprocess.CompletedProcess]],
     report: dict,
     log_dir: Path,
@@ -1130,10 +1145,10 @@ def _write_swept_logs(
     the request was submitted again -- and then, from the final report, the
     corner's own entry and the receipt's job ids. The request's full stdout
     report holds every corner; it stays in ``report.json`` under the output
-    directory rather than being copied into each corner's log. ``results`` is
-    :func:`swept_results` of this same ``report``, so each result's entry is
-    the one at its own position. Entries that name one point twice share a
-    filename, and the last one's log is what remains.
+    directory rather than being copied into each corner's log. ``log_names``
+    follows report order, from :func:`swept_results` or, for a leg that
+    never finished, :func:`_incomplete_log_names`. Entries that name one
+    point twice share a filename, and the last one's log is what remains.
     """
     remote = _remote_receipt(report)
     fleet = {
@@ -1144,8 +1159,8 @@ def _write_swept_logs(
     head = _attempt_transcript(attempts)
     foot = f"--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
     log_dir.mkdir(parents=True, exist_ok=True)
-    for result, entry in zip(results, report.get("corners") or []):
-        (log_dir / result.log).write_text(f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n{foot}")
+    for filename, entry in zip(log_names, report.get("corners") or []):
+        (log_dir / filename).write_text(f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n{foot}")
 
 
 def _write_no_report_log(
@@ -1186,10 +1201,10 @@ def run_swept(
     each group's axes are validated once (:func:`swept_axes`), its body is
     composed once and its request submitted once
     (:func:`_submit_swept`), ``jobs`` bounding the shard jobs klt keeps in
-    flight. Every returned corner becomes a result under the record path's
-    rules (:func:`swept_results`) and gets its log written; then
-    :func:`assemble` holds the whole grid to exactly once and ``on_result``
-    fires per point, in grid order, once the leg is complete.
+    flight. Each corner of a completed request becomes a result under the
+    record path's rules (:func:`swept_results`) and gets its log written.
+    Then :func:`assemble` holds the whole grid to exactly once and
+    ``on_result`` fires per point, in grid order, once the leg is complete.
 
     Nothing is recorded from a leg that did not measure every point: a
     request still refused for capacity raises :class:`CapacityRefused`, one
@@ -1229,12 +1244,15 @@ def run_swept(
             ) from exc
         report = submission.report
         if report is not None:
-            group_results = swept_results(report, tb, dut_sha256=dut.sha256)
-            _write_swept_logs(group_results, submission.attempts, report, log_dir)
-            results += group_results
             unrun = submission.unrun
             if not unrun:
+                group_results = swept_results(report, tb, dut_sha256=dut.sha256)
+                _write_swept_logs((r.log for r in group_results), submission.attempts, report, log_dir)
+                results += group_results
                 continue
+            # An incomplete request can never yield results. A bad echo must
+            # not prevent logging the other corners or reporting the lost shard.
+            _write_swept_logs(_incomplete_log_names(report, stem), submission.attempts, report, log_dir)
             raise LegIncomplete(
                 f"batch leg incomplete: {len(unrun)} of this request's {len(group)} unit(s) "
                 f"never ran on the fleet ({_unrun_summary(unrun)}), so nothing may be "

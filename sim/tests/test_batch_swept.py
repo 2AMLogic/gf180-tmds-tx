@@ -108,12 +108,16 @@ def entry(name, temp, p, status="pass", drop=(), diagnostics=()):
             "measurements": [{"name": n, "value": 1.0e-13, "status": status} for n in names if n not in drop]}
 
 entries = [entry(*unit) for unit in units]
-lost_now = mode in ("lost", "lostforever", "interrupted") and not (resume and mode in ("lost", "interrupted"))
+lost_now = mode in ("lostforever", "lost-unmapped") or (mode in ("lost", "interrupted") and not resume)
 if lost_now:
     code = "batch_job_interrupted" if mode == "interrupted" else "lost_shard"
     for i in range(len(entries) - per_job, len(entries)):
         entries[i] = entry(*units[i], status="error", drop=names,
                            diagnostics=[{"code": code, "message": "shard never returned"}])
+if mode == "lost-unmapped":
+    entries[-per_job].update(corner_id="tt/unit-0", temperature_c=1e999)
+    entries[-1]["corner_id"] = "../unit-2"
+    entries[-1]["params"]["vdd_val"] = 10**400
 if mode == "fail":
     entries[0] = entry(*units[0], status="fail", diagnostics=[{"code": "limit_failed", "message": "vswing below min"}])
 if mode == "error":
@@ -1048,20 +1052,37 @@ class SweptCliTests(StubKlt, unittest.TestCase):
     def test_an_incomplete_no_write_leg_names_the_work_directory(self):
         self._assert_incomplete_leg(("--no-write",), "work")
 
-    def _assert_incomplete_leg(self, argv, scratch_dir):
-        self.set_modes({"swept-2": LOST_FOREVER})
+    def _assert_incomplete_leg(self, argv, scratch_dir, mode=LOST_FOREVER):
+        self.set_modes({"swept-2": mode})
         run = self.cli(*argv)
         self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+        self.assertEqual(self.submits("swept-2"), 2)
         self.assertIsNone(run["record"])
         self.assertFalse(run["snapshotted"])
         self.assertFalse(run["stored"])
         self.assertIn("error: batch leg incomplete: 3 of this request's 3 unit(s) never ran on the fleet (lost_shard: 3 corner(s)", run["err"])
         self.assertIn("nothing recorded", run["err"])
         self.assertNotIn("summary (", run["out"])
-        [log_dir] = [p.parent for p in self.tmp.glob(f"**/{scratch_dir}/**/tt_27c_2.97v_270mbps.log")]
+        [log_dir] = [p.parent for p in self.tmp.glob(f"**/{scratch_dir}/**/tt_27c_3.30v_270mbps.log")]
         self.assertIn(f"the klt transcripts are in {log_dir}\n", run["err"])
         self.assertEqual(len(list(log_dir.glob("*.log"))), 6)
-        self.assertIn('"code": "lost_shard"', (log_dir / "tt_27c_2.97v_270mbps.log").read_text())
+        self.assertIn('"code": "lost_shard"', (log_dir / "tt_27c_3.30v_270mbps.log").read_text())
+        return run["err"], log_dir
+
+    def test_failed_resume_keeps_transcripts_when_coordinates_are_invalid(self):
+        err, log_dir = self._assert_incomplete_leg(("--subset-reason", self.REASON), "stage", "lost-unmapped")
+        self.assertIn("lost_shard: 3 corner(s) (tt/unit-0, tt_27c_3.30v_270mbps, ../unit-2)", err)
+        [shard_map] = self.tmp.glob("scratch/work/**/swept-2.out/batch-shards.json")
+        self.assertIn(f"resumed the request once and kept its shard map under {shard_map.parent}", err)
+        # Only the middle corner still names a point. The other two report
+        # IDs belong in the diagnostic and transcript, never in a path.
+        for index, report_id in ((1, "tt/unit-0"), (3, "../unit-2")):
+            log = (log_dir / f"swept-2.unmapped-{index}.log").read_text()
+            self.assertEqual(log.count(f"$ {self.klt} sim "), 2)
+            self.assertIn(" --resume\nexit=4\n", log)
+            self.assertIn(f'"corner_id": "{report_id}"', log)
+            self.assertIn('"code": "lost_shard"', log)
+            self.assertIn(f'"shard_map": "{shard_map}"', log)
 
     def test_a_refused_leg_exits_nonzero_and_writes_nothing(self):
         self.set_modes({"swept-1": [REFUSED] * 4})
@@ -1239,7 +1260,7 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
                 results = batch_mod.swept_results(report, self.tb)
                 log_dir = make_temp_dir(self) / name
                 with mock.patch.object(batch_mod, "swept_point", side_effect=AssertionError("decoded twice")):
-                    batch_mod._write_swept_logs(results, attempts, report, log_dir)
+                    batch_mod._write_swept_logs((r.log for r in results), attempts, report, log_dir)
                 self.assertEqual(len(results), len(corners))
                 # A later entry under the same identity overwrites the earlier one.
                 expected = {
