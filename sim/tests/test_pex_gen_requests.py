@@ -1050,7 +1050,9 @@ def _units(request: dict) -> list[tuple[str, float, float, float]]:
     then the zipped ``corners.params`` row."""
     corners = request["corners"]
     params = corners["params"]
-    rows = list(zip(params["vdd_val"], params["rate_val"], strict=True))
+    if len(params["vdd_val"]) != len(params["rate_val"]):
+        raise AssertionError("corners.params columns differ in length")
+    rows = list(zip(params["vdd_val"], params["rate_val"]))
     return [
         (process["name"], temp, vdd, rate)
         for process in corners["process"]
@@ -1246,7 +1248,8 @@ class SweptRequestTests(unittest.TestCase):
             ],
         )
         supplies = corners_mod.supply_points(tb.nominal_supply_v, tb.supply_tolerance)
-        for rate, (body, request) in zip(tb.rates_mbps, pairs, strict=True):
+        self.assertEqual(len(pairs), len(tb.rates_mbps))
+        for rate, (body, request) in zip(tb.rates_mbps, pairs):
             with self.subTest(rate=rate):
                 self.assertEqual(request["analysis"], _rates_analysis(tb, rate))
                 self.assertEqual(
