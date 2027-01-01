@@ -130,10 +130,16 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
     def test_wrapped_mos_card_is_copied_verbatim(self):
         card = (
             "X$900 OUTP INP TAIL VSS nfet_03v3 L=0.28U W=2U\n"
-            "+ AS=1P AD=0.58P\n+ PS=5U PD=2.58U"
+            "+ AS=1P M=1 AD=0.58P\n+ PS=5U PD=2.58U"
         )
         out = gen.translate(self._with_card(card), "synthetic", "0" * 64)
         self.assertEqual(out.splitlines()[-4:-1], card.splitlines())
+
+    def test_mos_parameter_cannot_hide_geometry(self):
+        # ngspice stops reading at the semicolon, losing AD, PS and PD.
+        first = "X$900 OUTP INP TAIL VSS nfet_03v3 L=0.28U W=2U AS=1P"
+        for token in ("M=1;", ";M=1", "$M=1", "M=1//", "M=1,AS=0", "M=1=2"):
+            self._assert_card_refused(first + f"\n+ {token} AD=0.58P PS=5U PD=2.58U")
 
     def test_missing_or_nonpositive_mos_geometry_is_an_error(self):
         # A lost continuation drops AD, PS and PD. The PDK would silently
@@ -152,6 +158,16 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
         self._assert_card_refused(diode + "\n+ P=6U")
         self._assert_card_refused(diode + " A=2P P=6U\n+ M=2")
         self._assert_card_refused(diode + " A=2P P=6U\n+ p=1U")
+
+    def test_diode_parameters_must_be_single_scalars(self):
+        diode = "D$900 VSS OUTP diode_nd2ps_06v0"
+        for params in (
+            "A=2P\n+ P=6U,M=1000",
+            "A=2P\n+ P=6U,PJ=0",
+            "A=unknown\n+ P=6U",
+            "A=2P\n+ P=6Z",
+        ):
+            self._assert_card_refused(f"{diode} {params}")
 
     def test_wrapped_diode_parameters_are_renamed(self):
         diode = "D$900 VSS OUTP diode_nd2ps_06v0"

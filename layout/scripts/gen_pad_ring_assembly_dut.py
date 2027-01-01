@@ -218,7 +218,8 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
                     "for the gf180mcu model's AREA and PJ"
                 )
             renamed_parts = [
-                f"{DIODE_PARAM_RENAME[key]}={value}" for key, value in params.items()
+                f"{DIODE_PARAM_RENAME[key]}={scalar.text}"
+                for key, scalar in params.items()
             ]
             body.append(
                 f"D{d_match.group('name')} {d_match.group('a')} {d_match.group('c')} "

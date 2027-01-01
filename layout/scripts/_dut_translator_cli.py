@@ -14,6 +14,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
@@ -31,8 +32,10 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+_PARAM_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SCALAR_RE = re.compile(
-    r"^(?P<number>[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?P<suffix>[a-zA-Z]*)$"
+    r"(?P<number>[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?P<suffix>[a-zA-Z]*)",
+    re.ASCII,
 )
 #: SPICE scale suffixes by first letter. `meg` is 1e6 where bare `m` is 1e-3.
 _SCALE = {
@@ -53,7 +56,7 @@ def spice_value(text: str) -> float:
     A number this parser cannot read is a `TranslationError`: the checks
     below must not pass on a parameter they skipped.
     """
-    match = _SCALAR_RE.match(text.strip())
+    match = _SCALAR_RE.fullmatch(text.strip())
     if match is None:
         raise TranslationError(f"cannot read SPICE scalar {text!r}")
     value = float(match.group("number"))
@@ -68,19 +71,33 @@ def spice_value(text: str) -> float:
     return value
 
 
-def parse_params(tokens: list[str], card: str) -> dict[str, str]:
-    """Parse key=value tokens, rejecting repeated names even across lines."""
-    out: dict[str, str] = {}
+class SpiceScalar(NamedTuple):
+    """Keep the extraction's spelling for output and the value for geometry checks."""
+
+    text: str
+    value: float
+
+
+def parse_params(tokens: list[str], card: str) -> dict[str, SpiceScalar]:
+    """Require one name and one scalar per assignment, including optional ones.
+
+    Otherwise an inline comment can hide later geometry from ngspice, or a
+    comma can introduce a second assignment inside a single whitespace token.
+    """
+    out: dict[str, SpiceScalar] = {}
     for token in tokens:
         key, sep, value = token.partition("=")
-        if not sep or not key or not value:
+        if not sep or not _PARAM_NAME_RE.fullmatch(key) or not value:
             raise TranslationError(
                 f"cannot read parameter token {token!r} on card {card!r}"
             )
         key = key.lower()
         if key in out:
             raise TranslationError(f"duplicate parameter {key!r} on card {card!r}")
-        out[key] = value
+        try:
+            out[key] = SpiceScalar(value, spice_value(value))
+        except TranslationError as exc:
+            raise TranslationError(f"{exc} on card {card!r}") from exc
     return out
 
 
@@ -94,10 +111,10 @@ def validate_fet_geometry(param_tokens: list[str], stripped: str) -> None:
                 "dropped the junction geometry this cell's post-layout loading "
                 "rests on (klayout-tools#695); nfet_03v3 would default it to 0"
             )
-        if spice_value(params[key]) <= 0.0:
+        if params[key].value <= 0.0:
             raise TranslationError(
                 f"MOS card {stripped!r} states non-positive "
-                f"{key.upper()}={params[key]}"
+                f"{key.upper()}={params[key].text}"
             )
 
 

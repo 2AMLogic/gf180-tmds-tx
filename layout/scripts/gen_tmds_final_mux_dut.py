@@ -157,7 +157,6 @@ from _dut_translator_cli import (
     parse_params,
     require_wrapper_pins,
     run_cli,
-    spice_value,
     subckt_header,
     validate_fet_geometry,
 )
@@ -266,10 +265,10 @@ def _validate_resistor(nets: list[str], param_tokens: list[str], stripped: str) 
             f"does not know; it only passes {list(RESISTOR_PARAMS)}"
         )
     for key in RESISTOR_PARAMS:
-        if spice_value(params[key]) <= 0.0:
+        if params[key].value <= 0.0:
             raise TranslationError(
                 f"resistor card {stripped!r} states non-positive "
-                f"{key.upper()}={params[key]}"
+                f"{key.upper()}={params[key].text}"
             )
 
 
