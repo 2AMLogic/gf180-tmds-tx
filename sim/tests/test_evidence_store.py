@@ -644,6 +644,17 @@ class ManifestBackedLintTests(ManifestLintMixin, unittest.TestCase):
         problems = [str(p) for p in self.lint(text)]
         self.assertTrue(any("Operating point" in p and "742.5" in p for p in problems), problems)
 
+    def test_untagged_manifest_entry_cannot_support_a_declared_rate(self):
+        rel = self.write_manifest(("res_ff_125c_3.63v.log",))
+        text = self.record_citing(
+            rel, **{"Operating point": "742.5 Mbps/lane", "Transient settings": "tstep 1p"}
+        )
+        problems = self.lint(text)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            "declares [742.5] Mbps/lane but corner logs carry rate(s) []", problems[0].message
+        )
+
     def test_a_malformed_rate_bearing_manifest_name_lends_no_rate(self):
         """The committed-log rule holds for manifest entry names: a name that
         fails the grammar is reported once, under the manifest, for that
