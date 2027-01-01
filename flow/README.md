@@ -22,15 +22,13 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   `tmds_serializer/records/20261225-140706-96055957.md`. Needs `openroad` and the PDK:
   `python3 flow/synth_tmds_serializer.py`, commit, then
   `python3 flow/sta_tmds_serializer.py`.
-- `synth_assign_check.py` strips dead ties for `pnr_tmds_encoder.py`'s
-  OpenROAD input. It rejects unrecognized top-level assignments and any
-  assignment whose target bits are read in the remaining netlist (issue #384).
-  Stdlib only.
 - `pnr_tmds_encoder.py` -- OpenROAD place-and-route driver for the netlist
-  `synth_tmds_encoder.py` produced (issue #84). Floorplan, tap/endcap, power
-  distribution network, placement, and routing via OpenROAD, then an
-  in-process (never a `klayout` subprocess) DEF->GDS merge via the
-  `klayout` PyPI package. Writes the routed DEF, the merged block-level GDS
+  `synth_tmds_encoder.py` produced (issue #84). Before writing the OpenROAD
+  input, it checks that every top-level assignment is a recognized bit-select
+  and that its target bits are unused, then strips the dead ties (issue #384).
+  OpenROAD handles floorplanning, tap/endcap insertion, power distribution,
+  placement, and routing. The driver then merges DEF into GDS in-process
+  with the `klayout` PyPI package. Writes the routed DEF, the merged block-level GDS
   (`layout/gds/tmds_encoder.gds`), and its own evidence record. The recipe
   is that module's `build_tcl`, saved with each run as
   `tmds_encoder/reports/<record-id>.pnr.tcl`. See the module's own docstring

@@ -18,8 +18,7 @@ signoff runs remain the committed ``layout/lvs_reports/`` pair that
 The generator's pre-P&R (synthesized-netlist) input mode, and the
 ``SynthModeTest`` cases that exercised it, were removed by issue #976: a
 reference built from that netlist cannot match the routed layout. The
-dead-tie validator that mode ran (``flow/synth_assign_check.py``) keeps
-its own coverage in ``flow/tests/test_synth_assign_check.py``.
+P&R driver's dead-tie validation is covered by ``flow/tests/test_pnr_preprocess.py``.
 """
 
 from __future__ import annotations

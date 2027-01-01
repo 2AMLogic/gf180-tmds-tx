@@ -77,10 +77,9 @@ type-only annotation OpenROAD's simplified Verilog reader rejects), and the
 dead top-level `assign` ties dropped rather than translated to unconnected
 reference nets -- since neither ever reaches P&R, neither appears in the
 *reference* either; representing physically-absent logic would be the
-actual netlist deviation. The zero-fanout precondition is not re-derived
-here: the P&R preprocessing runs the dead-tie validator
-(`flow/synth_assign_check.py`), which rejects any netlist whose cells
-actually read an assign-driven bit, before it drops the ties.
+actual netlist deviation. Before dropping the ties,
+`preprocess_netlist_for_openroad` in `flow/pnr_tmds_encoder.py` rejects
+any netlist whose cells read an assign-driven bit.
 
 Usage (signoff path):
 

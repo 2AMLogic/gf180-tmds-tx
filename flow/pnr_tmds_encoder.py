@@ -162,6 +162,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -169,7 +170,6 @@ if not __package__:  # launched by file path
     sys.path.insert(0, str(REPO_ROOT))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
-from flow import synth_assign_check  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, TIMING_CORNER, TARGET_PERIOD_NS)
 
 TOP = "tmds_encoder"
@@ -307,6 +307,13 @@ def lef_paths(pdk: Pdk) -> tuple[Path, Path]:
     return tech_lef, sc_lef
 
 
+#: A top-level continuous assignment in the written netlist, e.g.
+#: `  assign cnt[0] = 1'h0;` or `  assign word_keep_s3[9:8] = { 1'h0, qm8_s3 };`.
+_ASSIGN_RE = re.compile(
+    r"^  assign (?P<net>\w+)\[(?P<msb>\d+)(?::(?P<lsb>\d+))?\] = [^;]+;\n",
+    re.MULTILINE,
+)
+
 #: `wire signed [...] foo;` -- the signedness annotation OpenROAD's reader
 #: rejects. Matched generically (any net), not by name: DR-0009's four-stage
 #: encoder synthesizes several signed nets (`cnt`, both candidate accumulator
@@ -314,15 +321,49 @@ def lef_paths(pdk: Pdk) -> tuple[Path, Path]:
 _SIGNED_WIRE_RE = re.compile(r"^(?P<lead>\s*wire )signed (?P<rest>\[)", re.MULTILINE)
 
 
+def _strip_dead_tie_assigns(text: str) -> str:
+    """Strip top-level bit-select assignments or raise if any are unrecognized or live."""
+    all_assigns = re.findall(r"^  assign .*$", text, re.MULTILINE)
+    removed: list[re.Match[str]] = []
+
+    def remove_assign(match: re.Match[str]) -> str:
+        removed.append(match)
+        return ""
+
+    without_assigns, recognized = _ASSIGN_RE.subn(remove_assign, text)
+    if len(all_assigns) != recognized:
+        raise PnrError(
+            f"netlist has {len(all_assigns)} top-level continuous assignment(s) but only "
+            f"{recognized} match the bit-select dead-tie form -- an unrecognized "
+            "assignment cannot be dropped; investigate the netlist before using it; "
+            "investigate before place-and-route"
+        )
+
+    # Check individual bits even for a range LHS such as word_keep_s3[9:8].
+    # A literal search also catches cell pins such as .A(cnt[0]).
+    live = [target for target in _assign_target_bits(removed) if target in without_assigns]
+    if live:
+        raise PnrError(
+            "netlist contains top-level continuous assignment(s) whose target bits "
+            f"are actually read: {', '.join(live)} -- dropping the assignment would "
+            "lose its driver; investigate the netlist before using it; investigate before place-and-route"
+        )
+    return without_assigns
+
+
+def _assign_target_bits(removed: list[re.Match[str]]) -> Iterator[str]:
+    """Yield every ``<net>[<bit>]`` the removed assignments drive."""
+    for m in removed:
+        msb = int(m.group("msb"))
+        lsb = int(m.group("lsb")) if m.group("lsb") is not None else msb
+        lo, hi = min(msb, lsb), max(msb, lsb)
+        for bit in range(lo, hi + 1):
+            yield f"{m.group('net')}[{bit}]"
+
+
 def preprocess_netlist_for_openroad(src: Path, dst: Path) -> None:
     """Strip validated dead ties and wire signedness from the OpenROAD input copy."""
-    text = src.read_text()
-
-    try:
-        text = synth_assign_check.strip_dead_tie_assigns(text)
-    except synth_assign_check.SynthAssignError as exc:
-        raise PnrError(f"{exc}; investigate before place-and-route") from None
-
+    text = _strip_dead_tie_assigns(src.read_text())
     text = _SIGNED_WIRE_RE.sub(lambda m: m.group("lead") + m.group("rest"), text)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text)
