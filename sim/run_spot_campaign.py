@@ -12,12 +12,15 @@ runs after it collects the shard. Stdlib only, no virtualenv required. See
 sim/README.md ("Spot campaigns").
 """
 
-import sys
-from pathlib import Path
+if __package__:  # imported as sim.run_spot_campaign, or launched with -m
+    from .harness.spot_campaign import main
+else:  # launched by file path
+    import sys
+    from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness.spot_campaign import main  # noqa: E402
+    from harness.spot_campaign import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

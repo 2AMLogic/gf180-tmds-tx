@@ -8,12 +8,15 @@
 Stdlib only, no virtualenv required. See sim/README.md.
 """
 
-import sys
-from pathlib import Path
+if __package__:  # imported as sim.run_corners, or launched with -m
+    from .harness.cli import main
+else:  # launched by file path
+    import sys
+    from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness.cli import main  # noqa: E402
+    from harness.cli import main
 
 if __name__ == "__main__":
     raise SystemExit(main())
