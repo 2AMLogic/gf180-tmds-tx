@@ -555,8 +555,26 @@ class AnalysisSelectionTests(unittest.TestCase):
             request_inputs, "analysis_of", select
         ):
             _render(tb, 742.5)
-        # The body and request share the slice. Measurements use the bench default.
-        self.assertEqual(select.call_args_list, [mock.call(tb, 742.5), mock.call(tb)])
+        # The body, the request and its measurement cards share the one
+        # selection (issue #1720); the bench default is not looked up again.
+        self.assertEqual(select.call_args_list, [mock.call(tb, 742.5)])
+
+    def test_measurement_cards_follow_the_slice_analysis_kind(self):
+        """Issue #1720: a slice whose analysis kind differs from the bench
+        default gets its ``.meas`` cards for the kind its request runs, not
+        for the default's."""
+        mixed = replace(
+            _TB_BY_NAME["cml-driver-eye"],
+            analyses=("op",),
+            analyses_by_rate={742.5: "tran 10e-12 65e-9 0 20e-12"},
+        )
+        for rate, kind in ((742.5, "tran"), (270.0, "op")):
+            with self.subTest(rate=rate):
+                _, request = _render(mixed, rate)
+                self.assertEqual(request["analysis"]["kind"], kind)
+                cards = [m["spice"] for m in request["measurements"] if "spice" in m]
+                self.assertEqual(len(cards), 21)
+                self.assertEqual({card.split()[1] for card in cards}, {kind})
 
     def test_rateless_fallback_supplies_a_bare_tran(self):
         raw = "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1"
