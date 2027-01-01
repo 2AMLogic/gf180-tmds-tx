@@ -488,11 +488,14 @@ def run_openroad(script: str, log_path: Path) -> tuple[int, str]:
     return result.returncode, log_text
 
 
-def openroad_failed(returncode: int, log_text: str, log_path: Path) -> bool:
-    """Failure rule shared by the encoder SDF and STA drivers: report and return
-    True on a nonzero exit, or on OpenROAD error text even at exit zero. P&R
-    applies its own narrower rule."""
-    if returncode != 0 or "Error:" in log_text or "[ERROR" in log_text:
+def openroad_failed(
+    returncode: int, log_text: str, log_path: Path, *, check_bracketed: bool = True
+) -> bool:
+    """Report a nonzero exit or ``Error:`` in the OpenROAD log.
+
+    SDF and STA also reject ``[ERROR`` anywhere in the log. P&R skips that check.
+    """
+    if returncode != 0 or "Error:" in log_text or (check_bracketed and "[ERROR" in log_text):
         print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
         return True
     return False
@@ -693,8 +696,7 @@ def main() -> int:
     script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input)
     print(f"Place-and-routing {TOP} ...")
     returncode, log_text = run_openroad(script, log_path)
-    if returncode != 0 or "Error:" in log_text:
-        print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
+    if openroad_failed(returncode, log_text, log_path, check_bracketed=False):
         return 1
     if not FINAL_DEF.is_file():
         print(f"ERROR: openroad reported success but {FINAL_DEF} was not written", file=sys.stderr)

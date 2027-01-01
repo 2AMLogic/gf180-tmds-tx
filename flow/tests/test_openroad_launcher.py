@@ -302,6 +302,11 @@ class DriverTest(unittest.TestCase):
             f"OK: routed DEF written to {pnr.FINAL_DEF} ({pnr.parse_utilization(text)})", out
         )
 
+    def test_pnr_driver_ignores_bracketed_error_at_exit_zero(self):
+        text = PNR_LOG.read_text() + STDERR
+        code, _out, err, _launcher = self.drive("pnr", lambda script, log_path: (0, text))
+        self.assertEqual((code, err), (0, ""))
+
     def test_sdf_driver_parses_the_returned_text(self):
         text = SDF_LOG.read_text()
         code, out, err, launcher = self.drive(
