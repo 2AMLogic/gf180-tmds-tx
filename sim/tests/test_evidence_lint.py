@@ -1012,6 +1012,25 @@ class AppendOnlyTests(_SeededRepo):
         problems = self.check()
         self.assertTrue(any("deleted since" in p for p in problems), problems)
 
+    def test_replacing_a_corner_log_with_a_symlink_is_rejected(self):
+        """A committed log swapped for a symlink to a sibling is a type change
+        (git's ``T``), neither an ``M`` nor a ``D``: the log's path then reads
+        back another log's contents. The new sibling itself is an addition."""
+        corners = self.root / "sim/output-voltage-tc/corners" / RECORD_ID
+        log = corners / "tt_27c_3.30v.log"
+        sibling = corners / "ss_27c_3.30v.log"
+        sibling.write_text("* another corner's log\n")
+        self.git("add", "-A")
+        log.unlink()
+        log.symlink_to(sibling.name)
+        self.assertEqual(log.read_text(), "* another corner's log\n")
+        problems, skipped = evidence_lint.check_append_only(self.root, self.base)
+        self.assertIsNone(skipped)
+        self.assertEqual(
+            [(p.path, p.message.split(" since ", 1)[0]) for p in problems],
+            [(f"sim/output-voltage-tc/corners/{RECORD_ID}/tt_27c_3.30v.log", "modified")],
+        )
+
     def test_append_only_reports_literal_git_paths(self):
         record = f"sim/café/records/{RECORD_ID}.md"
         manifest = f"manifests/artifacts/café-{RECORD_ID}.manifest.json"
@@ -1020,7 +1039,7 @@ class AppendOnlyTests(_SeededRepo):
         spaced = f"{corners}/notes "
         # Not evidence, and committed with it: edited after the base it is an
         # M entry the path filter must drop. Added after the base it would be
-        # an A entry, which --diff-filter=MD drops before the filter sees it.
+        # an A entry, which --diff-filter=a drops before the filter sees it.
         harness = "sim/harness/report.py"
         for path in (record, manifest, tabbed, spaced, harness):
             file = self.root / path
@@ -1073,7 +1092,7 @@ class AppendOnlyTests(_SeededRepo):
                     "--name-status",
                     "-z",
                     "--no-renames",
-                    "--diff-filter=MD",
+                    "--diff-filter=a",
                     self.base,
                     "--",
                     "sim",
