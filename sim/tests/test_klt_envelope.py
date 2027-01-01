@@ -16,7 +16,8 @@ must still pass ``grid_problems``, so a bench edit or a failing report
 breaks the build until a fresh envelope is minted and cited. Each citation
 is read as the file the manifest names (issue #1904), and a rate slice's
 saved request must have run the analysis its bench resolves now (issue
-#2033).
+#2033). The tests pass the commands printed by ``write`` to real shells and
+check that the arguments still name the record just written (issue #2063).
 """
 
 from __future__ import annotations
@@ -44,7 +45,14 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, load_script, make_temp_dir  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    PASTE_SHELLS,
+    RecordIdAllocationMixin,
+    load_script,
+    make_temp_dir,
+    pasted_argv,
+    run_cli,
+)
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
@@ -1433,6 +1441,64 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             self.assertFalse(run_envelope._envelope_occupied(self.directory, record_id), record_id)
         (self.directory / "[x].json").write_text("taken\n")
         self.assertTrue(run_envelope._envelope_occupied(self.directory, "[x]"))
+
+    def test_the_printed_sim_command_reaches_the_shell_as_the_id_written(self):
+        """Issue #2063: the printed ``klt sim`` command is pasted into a
+        shell, and ``[x]`` unquoted is a pattern there too. With the record
+        ``x`` beside it, the shell handed ``klt`` the 270 Mbps request and
+        aimed ``--report-out`` at that record's collected report, so
+        following the 742.5 Mbps command would have rerun the other rate
+        over a report already cited."""
+        tb = _bench_in(self.root, self.SLUG)
+        envelopes = f"sim/{self.SLUG}/envelopes"
+        with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+            code, _ = run_cli(run_envelope.main, ["write", self.SLUG, "--rate", "270", "--record-id", "x"])
+            self.assertEqual(code, 0)
+            # What a collected neighbour leaves behind for each pattern to find.
+            (self.directory / "x.json").write_text("the 270 Mbps report\n")
+            (run_envelope.WORK_DIR / "x").mkdir(parents=True)
+            code, out = run_cli(run_envelope.main, ["write", self.SLUG, "--rate", "742.5", "--record-id", "[x]"])
+            self.assertEqual(code, 0)
+        command = out.split("run from the repo root:\n")[1].rsplit("\n", 2)[0]
+        for shell in PASTE_SHELLS:
+            with self.subTest(shell=shell):
+                argv = pasted_argv(shell, command, self.root)
+                self.assertEqual(
+                    argv,
+                    [
+                        "klt", "sim", f"{envelopes}/[x].request.json", "--backend", "batch",
+                        "--wait-for-capacity", "600", "--format", "json",
+                        "--report-out", f"{envelopes}/[x].json", "-o", "sim/.work/envelopes/[x]",
+                    ],
+                )
+                request = json.loads((self.root / argv[2]).read_text())
+                self.assertEqual(set(request["corners"]["params"]["rate_val"]), {742.5})
+                self.assertFalse((self.root / argv[argv.index("--report-out") + 1]).exists())
+
+    def test_the_printed_verify_command_reaches_the_shell_as_the_id_written(self):
+        """Issue #2063: with ``TRIAL`` unset, a shell drops ``$TRIAL`` from
+        an unquoted id, and the printed ``verify`` graded the report of the
+        record beside the one just written. An id with nothing for a shell
+        to read prints as it always did."""
+        slug = "cml-driver-eye"
+        tb = _bench_in(self.root, slug)
+        directory = tb.experiment_dir / "envelopes"
+        for record_id, printed_id in (("base", "base"), ("base$TRIAL", "'base$TRIAL'")):
+            with self.subTest(record_id=record_id):
+                with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+                    code, out = run_cli(run_envelope.main, ["write", slug, "--record-id", record_id])
+                    self.assertEqual(code, 0)
+                    printed = out.splitlines()[-1]
+                    self.assertEqual(printed, f"then: python3 sim/run_envelope.py verify {slug} {printed_id}")
+                    for shell in PASTE_SHELLS:
+                        argv = pasted_argv(shell, printed[len("then: "):], self.root)
+                        self.assertEqual(argv, ["python3", "sim/run_envelope.py", "verify", slug, record_id], shell)
+                        # Nothing is collected under the id yet, so the
+                        # command finds no report: never a neighbour's.
+                        with self.assertRaises(FileNotFoundError) as missing:
+                            run_envelope.main(argv[2:])
+                        self.assertEqual(Path(missing.exception.filename), directory / f"{record_id}.json")
+                (directory / f"{record_id}.json").write_text("collected\n")
 
     def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
         # A per-rate bench writes one record per declared rate; the second
