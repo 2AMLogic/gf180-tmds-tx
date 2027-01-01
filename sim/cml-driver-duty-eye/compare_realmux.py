@@ -149,45 +149,33 @@ def check_coverage(report: dict, expected: set[Point]) -> tuple[list[MeasuredCor
     return measured, problems
 
 
-#: A matched control: its ``Pvt``, then the duty and realmux ``values_of`` maps.
-Pair = tuple[Pvt, dict[str, object], dict[str, object]]
-
-
-def _worst_delta(pairs: list[Pair], ours: str, theirs: str) -> dict | None:
-    """The matched pair whose ``|duty - realmux|`` is largest for one
-    measurement of one load; ``None`` with no matched pair."""
-    worst = None
-    for pvt, duty, realmux in pairs:
-        a = duty[ours]
-        b = realmux[theirs]
-        if worst is None or abs(a - b) > abs(worst["delta"]):
-            worst = {"delta": a - b, "duty": a, "realmux": b, "pvt": pvt}
-    return worst
-
-
 def compare_controls(
     control: list[MeasuredCorner], reference: list[dict]
 ) -> tuple[dict[str, dict], list[str]]:
     """Per load, over the PVT points the 50 % slice and the realmux report
     share, the largest ``|duty - realmux|`` for the clock-referenced
     ``dj_ui_*`` (the same definition in both benches) and for the ideal-grid
-    ``grid_dj_ui_*``. A control point with no realmux match is a problem."""
+    ``grid_dj_ui_*``. The first match wins ties. A control point with no
+    realmux match is a problem."""
     by_pvt = {pvt_of(c): c for c in reference}
+    rows = {load: {"pairs": 0, "clock": None, "grid": None} for load in LOADS}
     problems = []
-    pairs: list[Pair] = []
     for point, values in control:
         pvt = point[:3]
-        if pvt not in by_pvt:
+        match = by_pvt.get(pvt)
+        if match is None:
             problems.append(f"control {pvt}: no {RATE_MBPS:g} Mbps realmux corner to compare")
             continue
-        pairs.append((pvt, values, values_of(by_pvt[pvt])))
-    rows = {}
-    for load in LOADS:
-        rows[load] = {
-            "pairs": len(pairs),
-            "clock": _worst_delta(pairs, f"dj_ui_{load}", f"dj_ui_{load}"),
-            "grid": _worst_delta(pairs, f"grid_dj_ui_{load}", f"dj_ui_{load}"),
-        }
+        reference_values = values_of(match)
+        for load, row in rows.items():
+            row["pairs"] += 1
+            realmux = reference_values[f"dj_ui_{load}"]
+            for column, prefix in (("clock", "dj_ui"), ("grid", "grid_dj_ui")):
+                duty = values[f"{prefix}_{load}"]
+                delta = duty - realmux
+                worst = row[column]
+                if worst is None or abs(delta) > abs(worst["delta"]):
+                    row[column] = {"delta": delta, "duty": duty, "realmux": realmux, "pvt": pvt}
     return rows, problems
 
 
