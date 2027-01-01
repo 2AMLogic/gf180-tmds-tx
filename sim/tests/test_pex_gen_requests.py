@@ -569,6 +569,9 @@ class FragmentReadTests(unittest.TestCase):
         with mock.patch.multiple(gen, BENCHES=(self.EYE,), SIM_DIR=bench_dir.parent):
             with self.assertRaises(ValueError) as ctx:
                 gen.generate_all()
+            with self.assertRaises(SystemExit) as cli:
+                gen.main(["--check"])
+            self.assertEqual(str(cli.exception), str(ctx.exception))
         self.assertIn(str(fragment), str(ctx.exception))
         self.assertIn("netlist fragments must not contain", str(ctx.exception))
         self.assertIn(f"line {lineno}: .end", str(ctx.exception))
@@ -865,6 +868,24 @@ class OptionPreparationTests(unittest.TestCase):
         self.assertEqual(
             _emitted_options(body), [*given, f".options reltol={gen.PEX_RELTOL}"]
         )
+
+    def test_pex_override_does_not_mask_an_invalid_manifest_reltol(self):
+        sim_dir = make_temp_dir(self)
+        bench = sim_dir / self.EYE / "testbench"
+        shutil.copytree(SIM_DIR / self.EYE / "testbench", bench)
+        manifest = bench / tb_mod.MANIFEST_NAME
+        data = json.loads(manifest.read_text())
+        data["transient"]["reltol"] = True
+        manifest.write_text(json.dumps(data))
+
+        out_dir = sim_dir / "requests"
+        with mock.patch.multiple(gen, BENCHES=(self.EYE,), SIM_DIR=sim_dir):
+            for flags in ((), ("--check",)):
+                with self.subTest(flags=flags):
+                    with self.assertRaises(SystemExit) as ctx:
+                        gen.main([*flags, "--outdir", str(out_dir)])
+                    self.assertIn(f"{manifest}: 'transient.reltol'", str(ctx.exception))
+                    self.assertFalse(out_dir.exists())
 
     def test_explicit_options_and_manifest_reltol_flow_through_to_every_body(self):
         """A bench declaring manifest options and its own ``reltol``: every
