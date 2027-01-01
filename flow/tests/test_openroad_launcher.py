@@ -89,7 +89,7 @@ def stub_pdk(root: Path) -> SimpleNamespace:
         *(f"lib/{lib}__{corner}.lib" for corner in sta.CORNERS),
     ):
         touch(base / rel)
-    return SimpleNamespace(path=root, variant="stubvariant", source="the stub PDK")
+    return SimpleNamespace(path=root, variant="stubvariant", version="test", source="the stub PDK")
 
 
 def archived_sta_log(log_path: Path) -> str:
@@ -114,7 +114,7 @@ def sta_verdict_line(
 class StubLauncher:
     """Stands in for ``run_openroad``: records every ``(script, log path)``
     it is given, creates the artifacts a successful run leaves behind (the
-    DEF a P&R script writes, and ``artifacts``), and answers with
+    DEF and the files named by the Tcl commands in ``artifacts``), and answers with
     ``reply(script, log_path)``. It writes no log."""
 
     def __init__(self, reply, artifacts=()):
@@ -129,9 +129,9 @@ class StubLauncher:
     def __call__(self, script: str, log_path: Path) -> tuple[int, str]:
         self.calls.append((script, log_path))
         if "\nwrite_def " in script:
-            touch(tcl_path(script, "write_def"))
-        for artifact in self.artifacts:
-            touch(artifact)
+            tcl_path(script, "write_def").write_text("new routed DEF")
+        for command in self.artifacts:
+            tcl_path(script, command).write_text(f"output from {command}")
         return self.reply(script, log_path)
 
 
@@ -271,7 +271,9 @@ class DriverTest(unittest.TestCase):
             find_pdk=lambda: pdk,
             assert_def_matches_netlist=mock.Mock(return_value=(7, 3, 2, [])),
         )
-        self.replace(synth, NETLIST_PATH=self.netlist, record_id=lambda when: RID)
+        self.replace(
+            synth, NETLIST_PATH=self.netlist, RECORDS_DIR=root / "records", record_id=lambda when: RID
+        )
 
     def replace(self, module, **attrs):
         for name, value in attrs.items():
@@ -279,8 +281,8 @@ class DriverTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def drive(self, driver, reply, artifacts=()):
-        """One ``--no-record`` run of ``driver``, every launch answered by
+    def drive(self, driver, reply, artifacts=(), *, record=False):
+        """One run of ``driver`` (default ``--no-record``), every launch answered by
         ``reply``. Returns ``(exit code, stdout, stderr, launcher)``."""
         launcher = StubLauncher(reply, artifacts)
         self.replace(pnr, run_openroad=launcher)
@@ -295,7 +297,7 @@ class DriverTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.object(Path, "read_text", refuse_reread),
-            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(sys, "argv", argv[:1] if record else argv),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
@@ -327,7 +329,7 @@ class DriverTest(unittest.TestCase):
     def test_sdf_driver_parses_the_returned_text(self):
         text = SDF_LOG.read_text()
         code, out, err, launcher = self.drive(
-            "sdf", lambda script, log_path: (0, text), artifacts=[sdf.SDF_PATH, sdf.SPEF_PATH]
+            "sdf", lambda script, log_path: (0, text), artifacts=["write_sdf", "write_spef"]
         )
         log_path = self.reports / f"{RID}.sta.log"
         self.assertEqual((code, err), (0, ""))
@@ -343,12 +345,32 @@ class DriverTest(unittest.TestCase):
             out,
         )
 
+    def assert_sdf_output_missing(self, missing, artifacts=()):
+        sdf.STA_DIR.mkdir()
+        sdf.SDF_PATH.write_text("old SDF")
+        sdf.SPEF_PATH.write_text("old SPEF")
+        code, _out, err, launcher = self.drive(
+            "sdf", lambda script, log_path: (0, SDF_LOG.read_text()), artifacts, record=True
+        )
+        self.assertEqual(len(launcher.calls), 1)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{missing} was not written", err)
+        self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+        self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+        self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+
+    def test_sdf_driver_refuses_old_outputs_when_openroad_writes_nothing(self):
+        self.assert_sdf_output_missing(sdf.SDF_PATH)
+
+    def test_sdf_driver_refuses_old_spef_when_only_sdf_is_written(self):
+        self.assert_sdf_output_missing(sdf.SPEF_PATH, artifacts=["write_sdf"])
+
     def test_sdf_driver_refuses_when_the_spef_was_not_written(self):
         sdf.SPEF_PATH.unlink()
         code, _out, err, _launcher = self.drive(
             "sdf",
             lambda script, log_path: (0, SDF_LOG.read_text()),
-            artifacts=[sdf.SDF_PATH],
+            artifacts=["write_sdf"],
         )
         self.assertEqual(code, 1)
         self.assertIn(f"{sdf.SPEF_PATH} was not written", err)
