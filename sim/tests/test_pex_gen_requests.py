@@ -623,12 +623,13 @@ def _of_bench(path: Path, slug: str) -> bool:
 
 
 def _generate_for(slug: str, tb: tb_mod.Testbench):
-    """``generate_all`` with ``tb`` standing in for the ``slug`` bench: that
-    bench's generated files in generation order, and each of its requests
-    as a ``(body text, parsed request)`` pair."""
-    with _patched_loader(slug, tb):
+    """``generate_all`` for the ``slug`` bench alone, ``tb`` standing in for
+    it: every file that generation produces, in generation order, and each
+    request as a ``(body text, parsed request)`` pair. Nothing is filtered
+    out afterwards, so a file the bench should not produce reaches the
+    caller's assertions."""
+    with _patched_loader(slug, tb), mock.patch.object(gen, "BENCHES", (slug,)):
         files = gen.generate_all()
-    files = {path: text for path, text in files.items() if _of_bench(path, slug)}
     pairs = []
     for path, text in files.items():
         if path.suffix == ".json":
