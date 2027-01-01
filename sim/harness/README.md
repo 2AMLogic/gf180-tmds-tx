@@ -449,6 +449,10 @@ these directives in the **testbench fragment**. Like ngspice, it treats any
 directive starting with `.inc` (case-insensitive) as an include. Place the
 stimulus cards directly in the fragment so the snapshot captures them.
 
+Fragments and DUTs may use LF or CRLF line endings. The loader rejects any
+other carriage return because ngspice drops it, which would turn `.in<CR>c`
+into an include.
+
 The harness supplies these parameters to the fragment.
 
 | Parameter | Value |

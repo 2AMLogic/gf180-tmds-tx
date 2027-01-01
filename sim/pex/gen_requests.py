@@ -119,7 +119,12 @@ from harness.klt_envelope import (  # noqa: E402
 from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED_PDK  # noqa: E402
 from harness.request_inputs import request_measurements  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
-from harness.testbench import _option_tokens, directive_token, load as load_testbench  # noqa: E402
+from harness.testbench import (  # noqa: E402
+    _option_tokens,
+    directive_token,
+    load as load_testbench,
+    normalize_newlines,
+)
 
 # The pad-ring wrapper's four cards are rendered beside the extracted-DUT
 # translators, which close the standalone DUT around the same adapter.
@@ -490,6 +495,10 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
     includes = []
     has_x = False
     found = 0
+    try:
+        text = normalize_newlines(text, path.name)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     for lineno, line in enumerate(text.splitlines(), start=1):
         if directive_token(line) == ".include":
             includes.append((lineno, line))

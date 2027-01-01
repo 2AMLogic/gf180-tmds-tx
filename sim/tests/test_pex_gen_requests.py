@@ -523,17 +523,26 @@ class FragmentReadTests(unittest.TestCase):
         and no generated file may carry it."""
         fragments = {tb_mod.load(SIM_DIR / slug).netlist for slug in gen.BENCHES}
         validated_reads: list[Path] = []
-        real_read_text = Path.read_text
+        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+
+        def edited_after_first_read(path, data, edit):
+            if path in fragments:
+                if path in validated_reads:
+                    return data + edit
+                validated_reads.append(path)
+            return data
 
         def read_text(self, *args, **kwargs):
             text = real_read_text(self, *args, **kwargs)
-            if self in fragments:
-                if self in validated_reads:
-                    return text + "\n.end\n"
-                validated_reads.append(self)
-            return text
+            return edited_after_first_read(self, text, "\n.end\n")
 
-        with mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text):
+        def read_bytes(self):
+            return edited_after_first_read(self, real_read_bytes(self), b"\n.end\n")
+
+        with (
+            mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
+        ):
             files = gen.generate_all()
         self.assertCountEqual(validated_reads, fragments)
         self.assertEqual(len([path for path in files if path.suffix == ".spice"]), 3)
@@ -1046,6 +1055,7 @@ class FixedPathResolutionTests(unittest.TestCase):
             ("extra", extra_include(".include"), "2 .include/.inc lines"),
             ("abbreviated extra", extra_include(".InCl"), "2 .include/.inc lines"),
             ("BOM-prefixed extra", extra_include("\ufeff.incl"), "2 .include/.inc lines"),
+            ("split extra", extra_include(".in\rc"), "carriage return outside a CRLF"),
             ("unsupported swap point", swap_point(".incl"), "expected .include or .inc"),
             ("BOM-prefixed swap point", swap_point("\ufeff.include"), "expected .include or .inc"),
         )

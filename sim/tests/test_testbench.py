@@ -239,6 +239,30 @@ class TestbenchNetlistTextTests(unittest.TestCase):
                     load_testbench(self, manifest, card + "\n")
                 self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 1: {card}"])
 
+    def test_bare_carriage_return_is_rejected_with_its_line(self):
+        """ngspice drops a carriage return, so it reads each of these as one card."""
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for card in ('.in\rc "pad-load.spice"', '.\rinc "pad-load.spice"'):
+            with self.subTest(card=card):
+                with self.assertRaisesRegex(ValueError, "frag.spice: carriage return") as ctx:
+                    load_testbench(self, manifest, f"* stimulus\r\n{card}\nR1 x 0 1\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 2: {card!r}"])
+        with self.assertRaisesRegex(ValueError, "carriage return") as ctx:
+            dut_testbench(self, dut_body=".te\rmp 27\n.subckt cell x\n.ends cell\n")
+        self.assertEqual(str(ctx.exception).splitlines()[1:], ["  line 1: '.te\\rmp 27'"])
+
+    def test_crlf_fragment_loads_and_matches_its_capture(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        tb = load_testbench(self, manifest, "* stimulus\r\nV1 in 0 DC 1\r\n")
+        self.assertIn(b"\r\n", tb.netlist.read_bytes())
+        self.assertEqual(tb.netlist_text, "* stimulus\nV1 in 0 DC 1\n")
+        self.assertEqual(report_mod.capture_unchanged_inputs(tb, []).netlist.text, tb.netlist_text)
+        with self.assertRaises(ValueError) as ctx:
+            load_testbench(self, manifest, 'V1 in 0 DC 1\r\n.incl "pad-load.spice"\r\n')
+        self.assertEqual(
+            str(ctx.exception).splitlines()[1:], ['  line 2: .incl "pad-load.spice"']
+        )
+
     def test_ngspice_includes_are_forbidden_in_stimuli_but_allowed_in_duts(self):
         manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
         for token in (".include", ".inc", ".InC", ".incl", ".inclu", ".includ", ".inc_extra"):

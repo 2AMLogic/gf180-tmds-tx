@@ -98,6 +98,7 @@ captured solver settings keep describing the deck that actually ran.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import operator
@@ -677,6 +678,34 @@ def validate_checks(tb: Testbench) -> None:
             )
 
 
+def normalize_newlines(text: str, source: str | Path) -> str:
+    """Return ``text`` with CRLF as LF, refusing any other carriage return.
+
+    ngspice drops every carriage return, so it reads ``.in<CR>c`` as ``.inc``.
+    Python ends a line there, which would hide that include from a line scan
+    and freeze different text from what ran. ``text`` must be read without
+    newline translation, or the carriage returns are gone before this check.
+    """
+    text = text.replace("\r\n", "\n")
+    bare = [
+        f"  line {lineno}: {line!r}"
+        for lineno, line in enumerate(text.split("\n"), start=1)
+        if "\r" in line
+    ]
+    if bare:
+        raise ValueError(
+            f"{source}: carriage return outside a CRLF line ending -- ngspice "
+            "drops it and joins the text on either side:\n" + "\n".join(bare)
+        )
+    return text
+
+
+def _read_netlist(path: Path) -> str:
+    """Read ``path`` once, as the lines ngspice will see."""
+    with io.TextIOWrapper(io.BytesIO(path.read_bytes()), newline="") as stream:
+        return normalize_newlines(stream.read(), path)
+
+
 def directive_token(line: str) -> str | None:
     """Return the leading SPICE directive, if any, in lowercase.
 
@@ -711,7 +740,7 @@ def validate_dut(tb: Testbench) -> None:
     """
     if tb.dut is None:
         return
-    problems = _offending_directives(tb.dut.read_text(), FORBIDDEN_DUT_DIRECTIVES)
+    problems = _offending_directives(_read_netlist(tb.dut), FORBIDDEN_DUT_DIRECTIVES)
     if problems:
         raise ValueError(
             f"{tb.dut}: a DUT netlist must hold subcircuit definitions only, no "
@@ -732,7 +761,7 @@ def validate_netlist(tb: Testbench) -> str:
     so an edit landing between the two reads cannot hand the renderer a
     directive this check never saw (issue #689).
     """
-    text = tb.netlist.read_text()
+    text = _read_netlist(tb.netlist)
     problems = _offending_directives(text, FORBIDDEN_DIRECTIVES)
     if problems:
         raise ValueError(
