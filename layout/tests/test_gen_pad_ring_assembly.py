@@ -284,6 +284,26 @@ class SubstrateTapLandingTest(unittest.TestCase):
         self.assertEqual(landed_cut, tap_cut)
 
 
+class DefaultLayerLookupTest(unittest.TestCase):
+    """Issue #1787: without an `L`, `make_drawers` resolves each
+    (layer, datatype) pair through the layout itself. `Layout.layer` finds
+    the layer or creates it, so the drawers keep no table of their own."""
+
+    def test_shapes_land_on_the_index_the_layout_returns(self):
+        cell = _StandInCell()
+        known: dict[tuple[int, int], int] = {}
+        cell.layout().layer = lambda layer, datatype: known.setdefault((layer, datatype), len(known))
+        with mock.patch.object(layers, "db", _FakeDb):
+            L, rect, label = layers.make_drawers(cell)
+            rect(layers.METAL1, 0.0, 0.0, 1.0, 1.0)
+            rect(layers.METAL2, 0.0, 0.0, 1.0, 1.0)
+            rect(layers.METAL1, 2.0, 0.0, 3.0, 1.0)
+            label(layers.METAL1_LABEL, "VSS", 0.5, 0.5)
+        self.assertEqual(known, {layers.METAL1: 0, layers.METAL2: 1, layers.METAL1_LABEL: 2})
+        self.assertEqual({index: len(shapes) for index, shapes in cell.inserted.items()}, {0: 2, 1: 1, 2: 1})
+        self.assertEqual(L(layers.METAL2), 1)
+
+
 class HardErrorGuardTest(unittest.TestCase):
     """Scope item 4: raise a hard error rather than silently overrunning the
     slot if a requested clamp size cannot be folded to fit -- DR-0011 is

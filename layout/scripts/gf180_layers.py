@@ -40,18 +40,6 @@ DBU = 0.001  # 1 nm, matches the installed PDK's own GDS files
 CONTACT_SIZE = 0.22  # klt's contact.width.1 floor (min-only; max not checked)
 
 
-def layer_cache(layout):
-    """Return `L(spec)`: layer index for a (layer, datatype) pair, created once."""
-    layers: dict[tuple[int, int], int] = {}
-
-    def L(spec):
-        if spec not in layers:
-            layers[spec] = layout.layer(*spec)
-        return layers[spec]
-
-    return L
-
-
 def _box(layout, x0, y0, x1, y1):
     return db.Box(
         db.DPoint(x0, y0).to_itype(layout.dbu),
@@ -62,12 +50,15 @@ def _box(layout, x0, y0, x1, y1):
 def make_drawers(top, *, origin=(0.0, 0.0), L=None):
     """Return (L, rect, label) for coordinates relative to origin (in µm).
 
-    Supply an existing layer lookup L to share it across drawers.
+    L maps a (layer, datatype) pair to its layer index. The default asks the
+    layout, which finds the layer or creates it; supply L to use another lookup.
     """
     layout = top.layout()
     ox, oy = origin
     if L is None:
-        L = layer_cache(layout)
+
+        def L(spec):
+            return layout.layer(*spec)
 
     def rect(spec, x0, y0, x1, y1):
         top.shapes(L(spec)).insert(_box(layout, ox + x0, oy + y0, ox + x1, oy + y1))
