@@ -2725,6 +2725,18 @@ class ProcessProblemTests(unittest.TestCase):
             with self.subTest(bench=tb.name, rate=rate):
                 self.assertEqual(klt.process_problems(request, tb, "r"), [])
 
+    def test_only_null_leaves_the_declared_process_axis_in_effect(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        _body, request = _render(tb)
+        self.assertEqual(klt.process_problems({**request, "_explicit_points": None}, tb, "r"), [])
+        for points in ([], {}, False, 0, ""):
+            with self.subTest(points=points):
+                saved = {**request, "_explicit_points": points}
+                self.assertEqual(
+                    klt.process_problems(saved, tb, "r"),
+                    ["r: the saved request overrides corners.process with _explicit_points"],
+                )
+
     def test_reordered_processes_are_the_same_axis(self):
         """The grid check places each reported point by its own coordinates,
         so the order a request lists its corners in is not evidence."""
@@ -2925,6 +2937,32 @@ class VerifySavedProcessTests(unittest.TestCase):
         self.assertGreaterEqual(cited, 2 * 3)
         self.assertEqual(cited, 2 * sum(len(paths) for paths in self.requests.values()))
 
+    def test_explicit_points_override_a_valid_process_axis_in_both_modes(self):
+        """Keep the declared ss sections intact. Only the worker point
+        selects typical sections, in a whole grid or one of two slices."""
+        for slug in (self.REALMUX, self.MASK):
+            path = self.requests[slug][-1]
+            request = json.loads(path.read_text())
+            rate = request["corners"]["params"]["rate_val"][0]
+            request["_explicit_points"] = [{
+                "process": "ss",
+                "temperature_c": 125,
+                "params": {"temp_c": 125, "vdd_val": 2.97, "rate_val": rate},
+                "process_sections": list(CORNERS["tt"].sections),
+            }]
+            for mode, record_ids in self.modes(slug):
+                with self.subTest(bench=slug, mode=mode):
+                    summary = self.passing(slug, record_ids)
+                    code, out, err = self.verify(slug, record_ids, {path: request})
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertEqual(
+                        out,
+                        summary
+                        + f"PROBLEM: {self.record_id(path)}: the saved request overrides"
+                        " corners.process with _explicit_points\n"
+                        + self.FAIL.format(1),
+                    )
+
     def test_each_section_edit_is_refused_for_the_slow_and_the_typical_corner(self):
         (path,) = self.requests[self.REALMUX]
         record_id = self.record_id(path)
@@ -3058,7 +3096,11 @@ class VerifySavedProcessTests(unittest.TestCase):
             ["PROBLEM: klt sim status 'fail', not 'pass'", self.FAIL.format(1).rstrip("\n")],
         )
         typical = _resent(request, "ss", {"sections": list(CORNERS["tt"].sections)})
-        for label, saved in (("typical sections as ss", typical), ("empty request", {})):
+        for label, saved in (
+            ("typical sections as ss", typical),
+            ("explicit points", {**request, "_explicit_points": []}),
+            ("empty request", {}),
+        ):
             with self.subTest(saved=label):
                 self.assertEqual(self.synthetic(saved, status="fail"), as_saved)
 

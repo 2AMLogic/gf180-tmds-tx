@@ -561,6 +561,11 @@ def process_problems(request: object, tb: Testbench, record_id: str) -> list[str
     repeats, omits or adds is named too. Order is not compared: the grid
     check places each point by its own coordinates.
     """
+    # klt sim replaces the expanded grid with worker points carrying their
+    # own process_sections whenever this field is non-null. Envelope writers
+    # never use it, so the declared process axis must stand on its own.
+    if isinstance(request, dict) and request.get("_explicit_points") is not None:
+        return [f"{record_id}: the saved request overrides corners.process with _explicit_points"]
     block = request.get("corners") if isinstance(request, dict) else None
     processes = block.get("process") if isinstance(block, dict) else None
     try:
