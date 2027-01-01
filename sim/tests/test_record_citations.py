@@ -182,7 +182,7 @@ class ExitCodeTests(unittest.TestCase):
     def test_list_names_every_tracked_record(self) -> None:
         code, out = self._run(["--list"])
         self.assertEqual(code, 0, out)
-        for record in crc.tracked_records(REPO_ROOT):
+        for record in crc.tracked_files(REPO_ROOT, crc.RECORD_GLOB):
             self.assertIn(record, out)
 
 

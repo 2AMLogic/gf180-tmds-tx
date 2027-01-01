@@ -88,7 +88,8 @@ REPORT = Path("measurements/characterization.md")
 # ``sim/<bench>/notes/records/<note>.md`` -- a tracked reference note, not a
 # record. CITATION_RE below accepts only the flat shape, so such a file
 # could never be cited and the check could never pass; the format lint's
-# inventory (``EVIDENCE_PATH_RE``) is flat too.
+# inventory (``EVIDENCE_PATH_RE``) is flat too. Use the Git index so an
+# untracked record from a local experiment does not gate the build.
 RECORD_GLOB = ":(glob)sim/*/records/*.md"
 
 # The same shape, as it appears inside the report: as a Markdown link target
@@ -99,19 +100,6 @@ RECORD_GLOB = ":(glob)sim/*/records/*.md"
 # *.md``, which this file's own docstring and the report both do -- is not
 # mistaken for a citation of a literal file named ``*.md``.
 CITATION_RE = re.compile(r"sim/[^/\s`'\"()\[\]*]+/records/[^/\s`'\"()\[\]*]+\.md")
-
-
-def tracked_records(repo_root: Path) -> list[str]:
-    """Tracked evidence-record paths, repo-relative, sorted.
-
-    Tracked-only, exactly like ``collect()`` in ``.github/scripts/lint.sh``:
-    an experiment run in a dirty tree mints a record on disk, and that
-    record should not gate the build until it is deliberately committed.
-
-    Already sorted: Git lists index entries in path-byte order, which for
-    UTF-8 paths is the order ``sorted()`` would give.
-    """
-    return tracked_files(repo_root, RECORD_GLOB)
 
 
 def cited_records(report_text: str) -> set[str]:
@@ -131,7 +119,7 @@ def check(repo_root: Path) -> tuple[list[str], list[str], list[str]]:
         raise FileNotFoundError(f"{REPORT} not found under {repo_root}")
     report_text = report_path.read_text(encoding="utf-8")
 
-    records = tracked_records(repo_root)
+    records = tracked_files(repo_root, RECORD_GLOB)
     cited = cited_records(report_text)
 
     uncited = [r for r in records if r not in cited]
