@@ -1308,21 +1308,27 @@ class CitedEnvelopeTests(unittest.TestCase):
                 reports.append((rate, json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
 
-    def test_cited_envelopes_pin_their_body(self):
+    def test_cited_envelopes_match_body_pins_and_spec_rows(self):
         import hashlib
 
         for slug, record_id, citation in self._cited():
-            report = json.loads((SIM_DIR / slug / "envelopes" / f"{record_id}.json").read_text())
-            self.assertEqual(report["netlist"], {"path": f"sim/{slug}/envelopes/{record_id}.body.spice", "scope": "repo"})
-            body_hash = "sha256:" + hashlib.sha256((SIM_DIR / slug / "envelopes" / f"{record_id}.body.spice").read_bytes()).hexdigest()
-            self.assertEqual(report["provenance"]["input"]["content_hash"], body_hash, f"{slug}/{record_id}")
-            self.assertEqual(citation["content_hash"], body_hash, f"{slug}/{record_id}: manifest pin")
+            report_path = SIM_DIR / slug / "envelopes" / f"{record_id}.json"
+            report = json.loads(report_path.read_text())
 
-    def test_citation_rows_match_the_envelopes_tags(self):
-        for slug, record_id, citation in self._cited():
-            report = json.loads((SIM_DIR / slug / "envelopes" / f"{record_id}.json").read_text())
-            tagged = sorted({m["spec_row"] for m in report["measurements"] if m.get("spec_row") and m.get("limits")})
-            self.assertEqual(sorted(citation["rows"]), tagged, f"{slug}/{record_id}")
+            with self.subTest(bench=slug, record_id=record_id, check="body pin"):
+                body_path = report_path.with_suffix(".body.spice")
+                self.assertEqual(
+                    report["netlist"], {"path": body_path.relative_to(REPO).as_posix(), "scope": "repo"}
+                )
+                body_hash = "sha256:" + hashlib.sha256(body_path.read_bytes()).hexdigest()
+                self.assertEqual(report["provenance"]["input"]["content_hash"], body_hash)
+                self.assertEqual(citation["content_hash"], body_hash, "manifest pin")
+
+            with self.subTest(bench=slug, record_id=record_id, check="spec rows"):
+                tagged = {
+                    m["spec_row"] for m in report["measurements"] if m.get("spec_row") and m.get("limits")
+                }
+                self.assertEqual(sorted(citation["rows"]), sorted(tagged))
 
 
 if __name__ == "__main__":
