@@ -468,9 +468,11 @@ the justification to live.
 
 The harness supplies `.include`, `.lib`, `.temp`, `.control`, `.endc` and
 `.end` so one netlist can sweep the whole grid unedited. The loader rejects
-these directives in the **testbench fragment**. Like ngspice, it treats any
-directive starting with `.inc` (case-insensitive) as an include. Place the
-stimulus cards directly in the fragment so the snapshot captures them.
+these directives in the **testbench fragment**. Like ngspice, it recognizes
+`.inc` and `.lib` prefixes regardless of case. The loader rejects library
+cards such as `.libx "pad-load.spice" tt` in both the fragment and the DUT.
+A DUT may include sub-netlists. Place stimulus cards directly in the
+fragment so the snapshot captures them.
 
 Fragments and DUTs may use LF or CRLF line endings. The loader rejects any
 other carriage return because ngspice drops it, which would turn `.in<CR>c`

@@ -727,8 +727,9 @@ def _read_netlist(path: Path) -> str:
 def directive_token(line: str) -> str | None:
     """Return the leading SPICE directive, if any, in lowercase.
 
-    ngspice reads any token starting with ``.inc`` as an include. Other
-    directives match whole tokens so ``.ends`` stays distinct from ``.end``.
+    ngspice recognizes includes and libraries by their ``.inc`` and ``.lib``
+    prefixes. Other directives match whole tokens so ``.ends`` stays distinct
+    from ``.end``.
     """
     # A fragment's UTF-8 BOM can land mid-body when PEX inlines it.
     # Ignore it only for recognition, leaving the original card intact.
@@ -736,7 +737,11 @@ def directive_token(line: str) -> str | None:
     if not line.startswith("."):
         return None
     token = line.split(maxsplit=1)[0].lower()
-    return ".include" if token.startswith(".inc") else token
+    if token.startswith(".inc"):
+        return ".include"
+    if token.startswith(".lib"):
+        return ".lib"
+    return token
 
 
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
