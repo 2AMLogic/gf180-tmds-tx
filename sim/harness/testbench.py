@@ -850,6 +850,28 @@ def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     return problems
 
 
+def read_checked_netlist(path: Path, *, dut: bool) -> str:
+    """Read and validate one netlist, returning the text that passed the scan.
+
+    Only a DUT may include subordinate netlists. Both kinds must use LF or
+    CRLF so the scan sees the same cards as ngspice.
+    """
+    text = _read_netlist(path)
+    if dut:
+        forbidden = FORBIDDEN_DUT_DIRECTIVES
+        rule = "a DUT netlist must hold subcircuit definitions only, no"
+    else:
+        forbidden = FORBIDDEN_DIRECTIVES
+        rule = "netlist fragments must not contain"
+    problems = _offending_directives(text, forbidden)
+    if problems:
+        raise ValueError(
+            f"{path}: {rule} {', '.join(forbidden)} -- the harness supplies the "
+            "models, corner libs, temperature and control block:\n" + "\n".join(problems)
+        )
+    return text
+
+
 def validate_dut(tb: Testbench) -> None:
     """Reject a DUT netlist that would take the deck over.
 
@@ -859,15 +881,8 @@ def validate_dut(tb: Testbench) -> None:
     packaging mistake it is. ``.include`` *is* allowed here -- an extracted
     netlist legitimately pulls in sub-netlists.
     """
-    if tb.dut is None:
-        return
-    problems = _offending_directives(_read_netlist(tb.dut), FORBIDDEN_DUT_DIRECTIVES)
-    if problems:
-        raise ValueError(
-            f"{tb.dut}: a DUT netlist must hold subcircuit definitions only, no "
-            f"{', '.join(FORBIDDEN_DUT_DIRECTIVES)} -- the harness supplies the "
-            "models, corner libs, temperature and control block:\n" + "\n".join(problems)
-        )
+    if tb.dut is not None:
+        read_checked_netlist(tb.dut, dut=True)
 
 
 def validate_netlist(tb: Testbench) -> str:
@@ -882,15 +897,7 @@ def validate_netlist(tb: Testbench) -> str:
     so an edit landing between the two reads cannot hand the renderer a
     directive this check never saw (issue #689).
     """
-    text = _read_netlist(tb.netlist)
-    problems = _offending_directives(text, FORBIDDEN_DIRECTIVES)
-    if problems:
-        raise ValueError(
-            f"{tb.netlist}: netlist fragments must not contain "
-            f"{', '.join(FORBIDDEN_DIRECTIVES)} -- the harness supplies the models, "
-            "corner libs, temperature and control block:\n" + "\n".join(problems)
-        )
-    return text
+    return read_checked_netlist(tb.netlist, dut=False)
 
 
 def validate_transient(tb: Testbench) -> None:

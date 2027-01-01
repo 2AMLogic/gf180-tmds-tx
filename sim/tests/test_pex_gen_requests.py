@@ -924,6 +924,50 @@ class OptionPreparationTests(unittest.TestCase):
         self.assertEqual(bodies, 3 * len(self.SHARED_CARDS))
 
 
+class AssemblyReadTests(unittest.TestCase):
+    """The PEX assembly is a separate DUT from the one the eye manifests name."""
+
+    HEADER = f".subckt {gen.DUT_SUBCKT} {' '.join(gen.EXPECTED_PINS)}"
+    CLAMP = "D3 OUTP VDD diode_pd2nw_06v0 area=40p pj=120u"
+
+    def setUp(self):
+        root = make_temp_dir(self)
+        self.dut = root / "assembly.spice"
+        self.out = root / "requests"
+
+    def _generate(self, *args):
+        with mock.patch.object(gen, "DUT_FILE", self.dut), contextlib.redirect_stdout(io.StringIO()):
+            return gen.main(["--outdir", str(self.out), *args])
+
+    def test_bad_assembly_is_rejected_with_its_line_before_writing(self):
+        # ngspice drops a lone CR, making D3 part of the comment.
+        hidden = f"* VDD-side clamp\r{self.CLAMP}"
+        library = '.LiBx "models.spice" tt'
+        for card, problem in (
+            (hidden, f"line 2: {hidden!r}"),
+            (library, f"line 2: {library}"),
+        ):
+            self.dut.write_bytes(f"{self.HEADER}\n{card}\n.ends\n".encode())
+            for args in (("--check",), ()):
+                with self.subTest(card=card, args=args):
+                    with self.assertRaises(SystemExit) as ctx:
+                        self._generate(*args)
+                    self.assertIn(str(self.dut), str(ctx.exception))
+                    self.assertIn(problem, str(ctx.exception))
+                    self.assertFalse(self.out.exists())
+
+    def test_crlf_assembly_with_subordinate_include_is_allowed(self):
+        text = f'.include "sub.spice"\n{self.HEADER}\n* VDD-side clamp\n{self.CLAMP}\n.ends\n'
+        self.dut.write_bytes(text.replace("\n", "\r\n").encode())
+        with mock.patch.object(gen, "_dut_pins", wraps=gen._dut_pins) as pins:
+            self.assertEqual(self._generate("--check"), 0)
+            pins.assert_called_once_with(text)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self._generate(), 0)
+        self.assertEqual(len(list(self.out.glob("*.json"))), 3)
+        self.assertEqual(len(list((self.out / "bodies").glob("*.spice"))), 3)
+
+
 class WrapperPreparationTests(unittest.TestCase):
     """Issue #739: the shared DUT adapter block is prepared after the DUT
     header's pin order is validated, and that one tuple is handed to every
