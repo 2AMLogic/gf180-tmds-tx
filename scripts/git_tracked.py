@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -18,7 +19,8 @@ def tracked_files(root: Path, *pathspecs: str) -> list[str]:
     command = ["git", "ls-files", "-z"]
     if pathspecs:
         command += ["--", *pathspecs]
-    out = subprocess.run(
-        command, cwd=root, check=True, capture_output=True, text=True
-    ).stdout
-    return [p for p in out.split("\0") if p]
+    # Text mode would translate CR and CRLF inside filenames to LF.
+    out = subprocess.check_output(command, cwd=root, stderr=subprocess.PIPE)
+    paths = os.fsdecode(out).split("\0")
+    paths.pop()  # The final field is empty even when Git lists no paths.
+    return paths
