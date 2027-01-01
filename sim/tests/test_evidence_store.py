@@ -44,9 +44,14 @@ from test_evidence_lint import (  # noqa: E402
 
 
 class StoreCase(unittest.TestCase):
+    needs_git = False
+
     def setUp(self):
-        self.root, self.git = init_git_repo(self)
-        (self.root / ".gitignore").write_text("sim/.work/\n")
+        if self.needs_git:
+            self.root, self.git = init_git_repo(self)
+            (self.root / ".gitignore").write_text("sim/.work/\n")
+        else:
+            self.root = make_temp_dir(self)
         self.klt = fake_klt(self.root / "fake-klt")
         self.stage = self.root / "sim" / ".work" / ".stage" / "bench" / RECORD_ID
         self.stage.mkdir(parents=True)
@@ -75,15 +80,6 @@ class StoreCase(unittest.TestCase):
 
         with mock.patch.object(evidence_store.subprocess, "run", run):
             yield puts
-
-    def lint_experiment(self, slug: str) -> list:
-        """Stage the tree and lint ``sim/<slug>/`` through the manifest-backed form."""
-        self.git("add", "-A")
-        paths, _ = evidence_lint.list_evidence_paths(self.root)
-        experiments = evidence_lint.collect_experiments(
-            [p for p in paths if p.startswith(f"sim/{slug}/")]
-        )
-        return evidence_lint.check_experiments(self.root, experiments)
 
 
 class StoreRunTests(StoreCase):
@@ -234,6 +230,8 @@ class SharedPathContractTests(StoreCase):
 class PreflightTests(StoreCase):
     """One call covers the artifact prerequisites and the ignored stage root."""
 
+    needs_git = True
+
     def setUp(self):
         super().setUp()
         patcher = mock.patch.object(
@@ -284,31 +282,37 @@ class PreflightTests(StoreCase):
 class ManifestBackedLintTests(StoreCase):
     """A record citing a manifest lints without committed logs."""
 
+    def lint_experiment(self, paths: list[str]) -> list:
+        """Use the fixture's paths so Git excludes cannot hide corner logs."""
+        experiments = evidence_lint.collect_experiments(paths)
+        return evidence_lint.check_experiments(self.root, experiments)
+
     def lint(self, text=None, logs=()):
-        write_experiment(self.root, slug="bench", text=text, logs=logs)
-        return self.lint_experiment("bench")
+        paths = write_experiment(self.root, slug="bench", text=text, logs=logs)
+        return self.lint_experiment(paths)
 
     def record_citing(self, rel: str, **overrides) -> str:
         return valid_record(Links=f"Stored evidence manifest: `{rel}`", **overrides)
 
-    def successor_chain(self, head_logs: tuple, predecessor_logs: tuple = ()) -> None:
-        """A manifest-cited ``RECORD_ID`` and a head ``OLDER_ID`` superseding it.
+    def successor_chain(self, head_logs: tuple, predecessor_logs: tuple = ()) -> list[str]:
+        """Return paths for a manifest-cited ``RECORD_ID`` and its head ``OLDER_ID``.
 
         ``RECORD_ID`` cites the stored manifest (and optionally carries
         ``predecessor_logs`` committed alongside it, itself an error);
         ``OLDER_ID`` commits ``head_logs`` and supersedes it.
         """
         rel = self.store()["manifest"]
-        write_experiment(
+        paths = write_experiment(
             self.root, slug="bench", text=self.record_citing(rel), logs=predecessor_logs
         )
-        write_experiment(
+        paths += write_experiment(
             self.root,
             slug="bench",
             record_id=OLDER_ID,
             text=valid_record(OLDER_ID, Supersedes=RECORD_ID),
             logs=head_logs,
         )
+        return paths
 
     def test_manifest_backed_record_passes_without_logs(self):
         rel = self.store()["manifest"]
@@ -319,13 +323,13 @@ class ManifestBackedLintTests(StoreCase):
         with fewer committed logs than the manifest its **Supersedes**
         predecessor cites fails, and each file of the predecessor's that the
         pass needs -- its Markdown and its manifest -- is read once."""
-        self.successor_chain(head_logs=("tt_27c_3.30v.log",))
+        paths = self.successor_chain(head_logs=("tt_27c_3.30v.log",))
         manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
         with (
             count_record_reads(self.root) as reads,
             count_manifest_reads(self.root) as manifest_reads,
         ):
-            problems = [str(p) for p in self.lint_experiment("bench")]
+            problems = [str(p) for p in self.lint_experiment(paths)]
         self.assertTrue(
             any("holds 1 log(s), fewer than its Supersedes predecessor" in p for p in problems),
             problems,
@@ -338,25 +342,25 @@ class ManifestBackedLintTests(StoreCase):
         manifest result the predecessor's own check has not reported yet:
         that result's diagnostics still surface exactly once, under the
         record citing the manifest, and the head is held against no logs."""
-        self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
+        paths = self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
         manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
         (self.root / manifest).write_text("{}")
         with count_manifest_reads(self.root) as manifest_reads:
-            problems = self.lint_experiment("bench")
+            problems = self.lint_experiment(paths)
         self.assertEqual(manifest_reads, {manifest: 1})
         self.assertEqual([p.path for p in problems], [manifest], [str(p) for p in problems])
         self.assertIn("unreadable stored-evidence manifest", str(problems[0]))
 
     def test_a_successor_with_as_many_logs_as_a_manifest_backed_predecessor_passes(self):
-        self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
-        self.assertEqual(self.lint_experiment("bench"), [])
+        paths = self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
+        self.assertEqual(self.lint_experiment(paths), [])
 
     def test_committed_predecessor_logs_outrank_its_manifest_in_the_head_count(self):
         """A predecessor with committed logs *and* a manifest is reported
         itself, but its head is held against the committed logs."""
         committed = ("ff_125c_3.63v.log", "ss_-40c_2.97v.log", "tt_27c_3.30v.log")
-        self.successor_chain(head_logs=committed[:2], predecessor_logs=committed)
-        problems = [str(p) for p in self.lint_experiment("bench")]
+        paths = self.successor_chain(head_logs=committed[:2], predecessor_logs=committed)
+        problems = [str(p) for p in self.lint_experiment(paths)]
         self.assertTrue(any("must not be committed" in p for p in problems), problems)
         self.assertTrue(
             any("holds 2 log(s), fewer than its Supersedes predecessor" in p for p in problems),
@@ -377,17 +381,17 @@ class ManifestBackedLintTests(StoreCase):
         rel = evidence_store.store_run(
             "bench", OLDER_ID, stage, self.root, klt=str(self.klt)
         )["manifest"]
-        write_experiment(
+        paths = write_experiment(
             self.root, slug="bench", logs=("ff_125c_3.63v.log", "ss_-40c_2.97v.log")
         )
-        write_experiment(
+        paths += write_experiment(
             self.root,
             slug="bench",
             record_id=OLDER_ID,
             text=self.record_citing(rel, record_id=OLDER_ID, Supersedes=RECORD_ID),
             logs=("ff_125c_3.63v.log", "ss_-40c_2.97v.log", "tt_27c_3.30v.log"),
         )
-        problems = [str(p) for p in self.lint_experiment("bench")]
+        problems = [str(p) for p in self.lint_experiment(paths)]
         self.assertEqual(len(problems), 2, problems)
         self.assertIn("must not be committed", problems[0])
         self.assertIn(
@@ -449,6 +453,8 @@ class ManifestBackedLintTests(StoreCase):
 
 
 class AppendOnlyManifestTests(StoreCase):
+    needs_git = True
+
     def test_manifest_edit_is_flagged(self):
         rel = self.store()["manifest"]
         self.git("add", "-A")
