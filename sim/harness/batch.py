@@ -347,6 +347,11 @@ def engine_version_from_report(report: dict) -> str:
     return str((report.get("environment") or {}).get("engine_version") or "")
 
 
+def format_engine_version(version: str) -> str:
+    """Prefix a bare version number and preserve any other reported text."""
+    return f"ngspice-{version}" if version.isdigit() else version
+
+
 def sim_command(klt: str, request_path: str | os.PathLike[str]) -> list[str]:
     """The common prefix of every batch ``klt sim`` command for one request:
     the one place the fleet flags live, shared by the automated submit
@@ -1381,4 +1386,4 @@ def engine_summary(results: list[PointResult]) -> str:
     versions = sorted({r.engine_version for r in results if r.engine_version})
     if not versions:
         return "unreported (batch)"
-    return ", ".join(f"ngspice-{v}" if v.isdigit() else v for v in versions)
+    return ", ".join(format_engine_version(v) for v in versions)
