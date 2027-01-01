@@ -286,6 +286,31 @@ class ManifestGridResolverTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             corners_mod.resolve_grid(tb, rates_mbps=[])
 
+    def test_resolve_grid_refuses_a_rates_override_without_a_rate_axis(self):
+        # Issue #1984: an override cannot add the axis a manifest did not
+        # declare -- every rate would label the same rate-independent analysis.
+        tb = dc_testbench(self)
+        for rates in ([270.0, 742.5], [742.5], []):
+            with self.subTest(rates=rates):
+                with self.assertRaises(ValueError) as caught:
+                    corners_mod.resolve_grid(tb, rates_mbps=rates)
+                self.assertIn(f"{tb.name}: --rates", str(caught.exception))
+
+    def test_resolve_grid_keeps_custom_override_rates_on_a_rate_bench(self):
+        grid = corners_mod.resolve_grid(
+            transient_testbench(self),
+            corners=["tt"],
+            temperatures_c=[27.0],
+            supply_tolerance=0.0,
+            rates_mbps=[540, 270],
+        )
+        self.assertEqual(grid.rates_mbps, (540.0, 270.0))
+        self.assertTrue(all(type(rate) is float for rate in grid.rates_mbps))
+        self.assertEqual(
+            [p.corner_id for p in grid.points],
+            ["tt_27c_3.30v_540mbps", "tt_27c_3.30v_270mbps"],
+        )
+
     def test_cli_explicit_overrides_and_corner_precedence_in_dry_run(self):
         captured: dict[str, list[corners_mod.PvtPoint]] = {}
 

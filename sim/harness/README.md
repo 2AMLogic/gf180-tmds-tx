@@ -295,7 +295,10 @@ in its PVT grid is then cross-produced with every declared rate
 (`sim/harness/corners.py`'s `build_grid`), and `<corner-id>` carries a
 trailing `<rate>` field (`742p5mbps`, `270mbps`). A testbench with no
 `rates_mbps` behaves identically to the un-adapted gf180-bandgap harness —
-this axis never applies unless a testbench asks for it.
+this axis never applies unless a testbench asks for it. `--rates` therefore
+overrides a declared axis and cannot add one: on a testbench with no
+`rates_mbps` it is refused (exit 3) before any preview, dispatch or record,
+because every rate would repeat the same analysis under another label.
 
 A `rates_mbps` axis requires a paired `transient` block declaring the
 solver settings actually used (`tstep_s`, `tstop_s`, and optionally

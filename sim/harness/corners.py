@@ -366,6 +366,13 @@ def resolve_grid(
     Shared by ``cli.run`` and ``spot_campaign.default_grid`` so both runners
     interpret manifest defaults identically and build the same stable Cartesian
     grid via :func:`build_grid`.
+
+    ``rates_mbps`` overrides a rate axis the manifest declares; it cannot add
+    one. A bench with no ``rates_mbps`` runs the same analysis whatever rate a
+    point is labelled with, so an override there would repeat one measurement
+    under each label and is refused (issue #1984) -- the opt-in the loader
+    enforces on the manifest (``testbench.validate_transient``), held here on
+    the grid as well.
     """
     corner_names = (
         list(corners)
@@ -385,11 +392,16 @@ def resolve_grid(
         tb.supply_tolerance if supply_tolerance is None else supply_tolerance
     )
     supplies = supply_points(nominal, tolerance)
-    resolved_rates: list[float] | None
+    resolved_rates: tuple[float, ...] | None = tb.rates_mbps or None
     if rates_mbps is not None:
-        resolved_rates = [float(r) for r in rates_mbps]
-    else:
-        resolved_rates = [float(r) for r in tb.rates_mbps] or None
+        if resolved_rates is None:
+            raise ValueError(
+                f"{tb.name}: --rates overrides a 'rates_mbps' axis, and this "
+                "testbench's manifest declares none -- its analyses do not depend "
+                "on a bit rate, so each rate would repeat the same measurement "
+                "under another label; drop --rates"
+            )
+        resolved_rates = tuple(float(r) for r in rates_mbps)
     points = build_grid(resolved_corners, resolved_temps, supplies, resolved_rates)
     return ResolvedGrid(
         corners=tuple(resolved_corners),
@@ -397,6 +409,6 @@ def resolve_grid(
         nominal_supply_v=nominal,
         supply_tolerance=tolerance,
         supplies=tuple(supplies),
-        rates_mbps=(None if resolved_rates is None else tuple(resolved_rates)),
+        rates_mbps=resolved_rates,
         points=tuple(points),
     )
