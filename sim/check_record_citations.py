@@ -46,10 +46,14 @@ What is checked
    ``collect()`` in ``.github/scripts/lint.sh``, so an untracked scratch
    record never gates the build.
 2. **No dangling citations.** Every ``sim/<slug>/records/<record-id>.md``
-   path the report cites resolves to a file that actually exists. A record
-   is append-only (``sim/README.md``) so it should never vanish, but a typo
-   in a hand-written citation is silent otherwise -- the link renders, and
-   only a reader who clicks it finds out.
+   path the report cites resolves to a record in that same tracked
+   inventory whose file is also on disk. A record is append-only
+   (``sim/README.md``) so it should never vanish, but a typo in a
+   hand-written citation is silent otherwise -- the link renders, and only
+   a reader who clicks it finds out. A file on disk that Git does not track
+   is just as silent and does not survive a checkout: a report committed
+   while the record it cites was never staged passes on the author's
+   machine alone (issue #1983).
 
 What is deliberately NOT checked
 --------------------------------
@@ -123,8 +127,11 @@ def check(repo_root: Path) -> tuple[list[str], list[str], list[str]]:
     cited = cited_records(report_text)
 
     uncited = [r for r in records if r not in cited]
-    dangling = sorted(c for c in cited if not (repo_root / c).is_file())
-    return records, uncited, dangling
+    # Resolve citations against the inventory coverage uses, not the working
+    # tree: an untracked file satisfies a link only on this machine. Disk is
+    # still consulted because a locally deleted record stays in the index.
+    present = (r for r in records if (repo_root / r).is_file())
+    return records, uncited, sorted(cited.difference(present))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -143,11 +150,7 @@ def main(argv: list[str] | None = None) -> int:
 
     records, uncited, dangling = check(REPO_ROOT)
 
-    if not records:
-        print("no tracked evidence records under sim/*/records/")
-        return 0
-
-    if args.list:
+    if args.list and records:
         width = max(len(r) for r in records)
         missing = set(uncited)
         for record in records:
@@ -159,7 +162,10 @@ def main(argv: list[str] | None = None) -> int:
         for record in uncited:
             print(f"  not cited by {REPORT}: {record}")
         for path in dangling:
-            print(f"  {REPORT} cites a record that does not exist: {path}")
+            print(
+                f"  {REPORT} cites a record that is untracked or missing "
+                f"on disk: {path}"
+            )
         print(
             f"FAIL: {len(uncited)} uncited record(s), {len(dangling)} dangling "
             f"citation(s) across {len(records)} tracked record(s)"
@@ -170,6 +176,10 @@ def main(argv: list[str] | None = None) -> int:
             "evidence for any spec row, say so there explicitly)."
         )
         return 1
+
+    if not records:
+        print("no tracked evidence records under sim/*/records/")
+        return 0
 
     print(
         f"PASS: {REPORT} cites all {len(records)} tracked evidence record(s)"
