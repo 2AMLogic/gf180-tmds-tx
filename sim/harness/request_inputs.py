@@ -169,14 +169,15 @@ def translate_measurements(
             expr = pattern.sub(new, expr)
         return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
 
-    raw: dict[str, str] = {}
+    entries: list[dict] = []
+    raw_names: set[str] = set()
     exprs: dict[str, str] = {}
     for name, expr in tb.measure.items():
-        (raw if _is_raw_meas_expr(expr) else exprs)[name] = expr
-
-    entries: list[dict] = [
-        {"name": name, "spice": f".meas {kind} {name} {raw[name]}"} for name in raw
-    ]
+        if _is_raw_meas_expr(expr):
+            entries.append({"name": name, "spice": f".meas {kind} {name} {expr}"})
+            raw_names.add(name)
+        else:
+            exprs[name] = expr
 
     # Each non-raw measurement's m_ references, parsed once: PARAM
     # selection, the unreadable-result check and the topological pass all
@@ -192,7 +193,7 @@ def translate_measurements(
                 f"{tb.name}: measurement {name!r} references unknown "
                 f"measurement(s) {sorted(unknown)}"
             )
-        if deps and deps <= raw.keys():
+        if deps and deps <= raw_names:
             rewritten = rewrite(exprs.pop(name))
             entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
 
