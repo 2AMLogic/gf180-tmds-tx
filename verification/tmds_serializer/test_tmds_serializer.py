@@ -719,12 +719,14 @@ async def test_source_select_scoreboard(dut):
             post = expected[start_post : start_post + n_post]
             want_bits = model.chars_to_bitstream(post[2:])
             got_bits = model.ser_words_to_bitstream(pairs)
-            offset = model.find_alignment(got_bits, want_bits)
-            assert offset >= 0, f"{label} SEL_MODE={SEL_MODE}: post-reset words not on ser"
-            end = offset + len(want_bits)
-            assert end <= len(got_bits)
-            assert got_bits[offset:end] == want_bits, (
-                f"{label} SEL_MODE={SEL_MODE}: ser stream mismatch after reset"
+            _assert_stream_matches(
+                got_bits,
+                want_bits,
+                label=f"{label} SEL_MODE={SEL_MODE}",
+                never_appears="post-reset words not on ser",
+                position="offset",
+                units="bits",
+                mismatch="ser stream mismatch after reset at bit",
             )
             dut._log.info("%s SEL_MODE=%d: scoreboard OK over %d cycles", label, SEL_MODE, total)
         finally:
