@@ -647,7 +647,6 @@ def main() -> int:
         return 1
 
     when, rid = synth.new_record_id()
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = REPORTS_DIR / f"{rid}.pnr.log"
 
     script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input)
