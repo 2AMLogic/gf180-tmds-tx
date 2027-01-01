@@ -92,6 +92,8 @@ _REF_OR_PROBE_RE = re.compile(
 
 def measurement_refs(expr: str) -> set[str]:
     """Harness measurement names an expression references via ``m_<name>``."""
+    if "m_" not in expr:
+        return set()
     return {m["name"] for m in _REF_OR_PROBE_RE.finditer(expr) if m["name"]}
 
 
@@ -169,6 +171,8 @@ def translate_measurements(
         remain literal node or source names."""
         for pattern, _old, new in patterns:
             expr = pattern.sub(new, expr)
+        if "m_" not in expr:
+            return expr
         return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
 
     entries: list[dict] = []

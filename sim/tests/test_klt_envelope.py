@@ -341,6 +341,24 @@ class TranslationFormTests(unittest.TestCase):
         for copy in ("c0", "c1", "c2"):
             self.assertRegex(netlist, rf"(?m)^e\w+ vdtr_{copy} woff outn_{copy} outp_{copy} 1$")
 
+    def test_no_reference_scans_without_lowercase_prefix(self):
+        tb = SimpleNamespace(name="b", measure={"reading": "M_gain + v(tail)"})
+        with mock.patch.object(
+            request_inputs, "_REF_OR_PROBE_RE", wraps=request_inputs._REF_OR_PROBE_RE
+        ) as matcher:
+            entries = klt.translate_measurements(tb, node_rewrites=(("tail", "out"),))
+        self.assertEqual(entries[0]["expr"], "M_gain + v(out)")
+        matcher.finditer.assert_not_called()
+        matcher.sub.assert_not_called()
+
+    def test_node_rewrite_can_introduce_measurement_prefix(self):
+        tb = SimpleNamespace(name="b", measure={"scaled": "tail+1", "probe": "v(tail)"})
+        entries = klt.translate_measurements(tb, node_rewrites=(("tail", "m_gain"),))
+        self.assertEqual(entries, [
+            {"name": "scaled", "expr": "gain+1"},
+            {"name": "probe", "expr": "v(m_gain)"},
+        ])
+
     def test_node_rewrites_are_opt_in(self):
         tb = SimpleNamespace(name="b", measure={"ui_ref": "TRIG v(in) VAL=0 FALL=1 TARG v(in) VAL=0 RISE=1", "m": "m_ui_ref*v(x.tail)"})
         self.assertEqual(klt.translate_measurements(tb)[1]["spice"], ".meas tran m PARAM='ui_ref*v(x.tail)'")
