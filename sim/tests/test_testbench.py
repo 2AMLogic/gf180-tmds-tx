@@ -350,6 +350,31 @@ class TestbenchNetlistTextTests(unittest.TestCase):
                 self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 3: {card}"])
                 dut_testbench(self, dut_body=f"  {card}\n.subckt cell x\n.ends cell\n")
 
+    def test_library_cards_and_end_are_rejected_in_fragments_and_duts(self):
+        for card in (
+            '.lib "pad-load.spice" tt',
+            '.libx "pad-load.spice" tt',
+            '  .LiBx "pad-load.spice" tt',
+            '.LIB_extra "pad-load.spice" tt',
+            ".end",
+        ):
+            for source in ("fragment", "dut"):
+                with self.subTest(source=source, card=card):
+                    tb, dut = dut_testbench(self)
+                    path = tb.netlist if source == "fragment" else dut
+                    path.write_text(f"* example\n{card}\n")
+                    with self.assertRaises(ValueError) as ctx:
+                        tb_mod.load(tb.directory)
+                    header, *problems = str(ctx.exception).splitlines()
+                    self.assertIn(str(path), header)
+                    self.assertEqual(problems, [f"  line 2: {card.strip()}"])
+
+    def test_library_mentions_and_ends_load_in_fragments_and_duts(self):
+        cards = '* .libx "pad-load.spice" tt\nR1 x 0 1 ; .LIB_extra "pad-load.spice" tt\n'
+        tb, _ = dut_testbench(self, dut_body=f".subckt cell x\n{cards}.ends cell\n")
+        tb.netlist.write_text(cards)
+        self.assertEqual(tb_mod.load(tb.directory).netlist_text, cards)
+
     def test_only_the_leading_token_is_matched_exactly_and_case_blind(self):
         problems = tb_mod._offending_directives(
             "  \t.TeMp 27  \n.ends cell\n* .end\nR1 a b 1 ; .end\n.param x=.END\n\t.End\n",
