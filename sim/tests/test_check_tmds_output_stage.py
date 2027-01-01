@@ -74,6 +74,18 @@ class SplitCellsTest(unittest.TestCase):
         text = _deck(_MUX_CARDS, _DRIVER_CARDS, before="* header\n\n", between="\n* gap\n")
         self.assertEqual([_MUX_CARDS, _DRIVER_CARDS], ctos.split_cells(text, CELL_NAMES))
 
+    def test_skips_indented_comments_and_whitespace_only_lines(self) -> None:
+        text = _deck(
+            _MUX_CARDS,
+            _DRIVER_CARDS,
+            before=" \t\n  * indented header\n",
+            between="\t* indented gap\n   \n",
+            after="  * indented trailer\n \n",
+        )
+        # ... and inside each cell, between a card and its continuation.
+        text = text.replace("+ sd=0 m=1\n", "\t\n  * inside a cell\n+ sd=0 m=1\n")
+        self.assertEqual([_MUX_CARDS, _DRIVER_CARDS], ctos.split_cells(text, CELL_NAMES))
+
     def test_committed_composite_splits_into_its_two_cells(self) -> None:
         text = (REPO_ROOT / ctos.COMPOSITE).read_text()
         mux, driver = ctos.split_cells(text, CELL_NAMES)
@@ -82,8 +94,11 @@ class SplitCellsTest(unittest.TestCase):
         self.assertEqual(_DRIVER_CARDS[0], driver[0])
         self.assertEqual(".ends", driver[-1])
         # Every non-comment line of the file is accounted for by the two blocks.
-        self.assertEqual(28, len(mux) + len(driver))
-        self.assertEqual(ctos.noncomment_lines(text), mux + driver)
+        cards = [
+            line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("*")
+        ]
+        self.assertEqual(28, len(cards))
+        self.assertEqual(cards, mux + driver)
 
     def test_rejects_a_stray_card_before_the_first_cell(self) -> None:
         text = _deck(_MUX_CARDS, _DRIVER_CARDS, before="VDD VDD 0 3.3\n")
@@ -134,26 +149,6 @@ class SplitCellsTest(unittest.TestCase):
             ctos.split_cells(_deck(renamed, _DRIVER_CARDS), CELL_NAMES)
 
 
-class CheckArgvTest(unittest.TestCase):
-    def test_is_the_block_check_of_one_schematic_against_one_candidate(self) -> None:
-        argv = ctos.check_argv("design/cml_driver.sch", Path("/tmp/x/cml_driver.spice"))
-        self.assertEqual(
-            [
-                "klt",
-                "netlist",
-                "design/cml_driver.sch",
-                "-o",
-                "/tmp/x/cml_driver.spice",
-                "--rcfile",
-                "design/xschemrc",
-                "--block",
-                "--check",
-                "--ignore-comments",
-            ],
-            argv,
-        )
-
-
 class _Recorder:
     """A `subprocess.run` stand-in: records each call and answers from a table."""
 
@@ -181,11 +176,27 @@ class CheckTest(unittest.TestCase):
     def test_passes_and_checks_each_cell_against_its_own_schematic(self) -> None:
         run = _Recorder()
         self.assertEqual(0, self._check(_GOOD, run))
-        self.assertEqual([s for s, _ in CELLS], [argv[2] for argv, _ in run.calls])
-        for argv, cwd in run.calls:
+        self.assertEqual(len(CELLS), len(run.calls))
+        for (schematic, name), (argv, cwd) in zip(CELLS, run.calls):
+            # One block check of the cell's own schematic against its own candidate.
+            candidate = argv[4]
+            self.assertEqual(f"{name}.spice", Path(candidate).name)
+            self.assertEqual(
+                [
+                    "klt",
+                    "netlist",
+                    schematic,
+                    "-o",
+                    candidate,
+                    "--rcfile",
+                    "design/xschemrc",
+                    "--block",
+                    "--check",
+                    "--ignore-comments",
+                ],
+                argv,
+            )
             self.assertEqual(ctos.REPO_ROOT, cwd)
-            self.assertEqual("design/xschemrc", argv[argv.index("--rcfile") + 1])
-            self.assertEqual(["--block", "--check", "--ignore-comments"], argv[-3:])
 
     def test_the_candidate_holds_only_its_cells_noncomment_lines(self) -> None:
         run = _Recorder()

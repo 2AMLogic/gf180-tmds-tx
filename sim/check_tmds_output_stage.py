@@ -74,23 +74,20 @@ _SUBCKT = re.compile(r"^\.subckt\s+(\S+)", re.IGNORECASE)
 _ENDS = re.compile(r"^\.ends\b", re.IGNORECASE)
 
 
-def noncomment_lines(text: str) -> list[str]:
-    """The lines `klt netlist --check --ignore-comments` compares: not blank, not `*`-initial."""
-    return [
-        line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("*")
-    ]
-
-
 def split_cells(text: str, names: Sequence[str]) -> list[list[str]]:
     """The non-comment lines of each cell's `.subckt <name> ... .ends` block, in `names` order.
 
-    Raises ValueError unless the deck's non-comment content is exactly those
-    blocks, back to back and in order.
+    A non-comment line is one `klt netlist --check --ignore-comments`
+    compares: not whitespace-only, and not a comment (`*` first, after any
+    indent). Each is returned as written. Raises ValueError unless the deck's
+    non-comment content is exactly those blocks, back to back and in order.
     """
     blocks: list[list[str]] = []
     block: list[str] | None = None
     name = ""
-    for line in noncomment_lines(text):
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("*"):
+            continue
         match = _SUBCKT.match(line)
         if block is None:
             if match is None:
@@ -117,22 +114,6 @@ def split_cells(text: str, names: Sequence[str]) -> list[list[str]]:
     return blocks
 
 
-def check_argv(schematic: str, candidate: Path) -> list[str]:
-    """The `klt netlist` invocation that judges one cell's block against its schematic."""
-    return [
-        "klt",
-        "netlist",
-        schematic,
-        "-o",
-        str(candidate),
-        "--rcfile",
-        RCFILE,
-        "--block",
-        "--check",
-        "--ignore-comments",
-    ]
-
-
 def check(
     composite: Path | None = None,
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
@@ -149,7 +130,19 @@ def check(
         for (schematic, name), block in zip(CELLS, blocks):
             candidate = Path(scratch) / f"{name}.spice"
             candidate.write_text("\n".join(block) + "\n")
-            argv = check_argv(schematic, candidate)
+            # The `klt netlist` invocation that judges this block against its schematic.
+            argv = [
+                "klt",
+                "netlist",
+                schematic,
+                "-o",
+                str(candidate),
+                "--rcfile",
+                RCFILE,
+                "--block",
+                "--check",
+                "--ignore-comments",
+            ]
             try:
                 result = run(argv, cwd=REPO_ROOT, check=False)
             except FileNotFoundError:
