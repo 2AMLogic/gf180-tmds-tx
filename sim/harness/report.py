@@ -222,7 +222,9 @@ def allocate_record_id(
         when += _dt.timedelta(seconds=1)
 
 
-_SamplesByName = dict[str, list[tuple[float, PvtPoint]]]
+# Measurement name -> the ``ok`` results that report it, in result order. A
+# result is its own sample: it already holds the reading and the point.
+_SamplesByName = dict[str, list[PointResult]]
 
 
 def _summarize(samples_by_name: _SamplesByName, measure_names: Iterable[str]) -> dict:
@@ -233,16 +235,18 @@ def _summarize(samples_by_name: _SamplesByName, measure_names: Iterable[str]) ->
         if not samples:
             summary[name] = {"n": 0}
             continue
-        lo_value, lo_point = min(samples, key=lambda s: s[0])
-        hi_value, hi_point = max(samples, key=lambda s: s[0])
-        mean = sum(v for v, _ in samples) / len(samples)
+        lo = min(samples, key=lambda r: r.measurements[name])
+        hi = max(samples, key=lambda r: r.measurements[name])
+        lo_value = lo.measurements[name]
+        hi_value = hi.measurements[name]
+        mean = sum(r.measurements[name] for r in samples) / len(samples)
         spread_pct = (hi_value - lo_value) / abs(mean) * 100.0 if mean else None
         summary[name] = {
             "n": len(samples),
             "min": lo_value,
-            "min_at": lo_point.corner_id,
+            "min_at": lo.point.corner_id,
             "max": hi_value,
-            "max_at": hi_point.corner_id,
+            "max_at": hi.point.corner_id,
             "mean": mean,
             "spread_pct": spread_pct,
         }
@@ -268,7 +272,8 @@ def _evaluate_checks(
             if bound[1] is not None
         ]
         if bounds:
-            for value, point in samples_by_name[name]:
+            for result in samples_by_name[name]:
+                value = result.measurements[name]
                 for kind, limit, violates in bounds:
                     if violates(value, limit):
                         failures.append(
@@ -277,7 +282,7 @@ def _evaluate_checks(
                                 "kind": kind,
                                 "limit": limit,
                                 "value": value,
-                                "at": point.corner_id,
+                                "at": result.point.corner_id,
                             }
                         )
         # Grid-level spread checks. max_spread_pct is the usual "this must be
@@ -340,9 +345,9 @@ def evaluate_results(
         if result.status != "ok":
             continue
         n_ok += 1
-        for name, value in result.measurements.items():
+        for name in result.measurements:
             if name in samples_by_name:
-                samples_by_name[name].append((value, result.point))
+                samples_by_name[name].append(result)
 
     summary = _summarize(samples_by_name, tb.measure)
     failures = _evaluate_checks(tb.checks, samples_by_name, summary)
