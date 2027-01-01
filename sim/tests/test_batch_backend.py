@@ -1314,6 +1314,12 @@ class AssemblyTests(unittest.TestCase):
         for got, want in zip(out, ok):
             self.assertIs(got, want)
 
+    def test_distinct_points_sharing_a_log_name_still_count_as_duplicates(self):
+        points = [make_point(vdd=v) for v in (2.97, 2.974)]
+        self.assertEqual(points[0].corner_id, points[1].corner_id)
+        with self.assertRaisesRegex(batch_mod.BatchError, "duplicate point"):
+            batch_mod.assemble(points, [_result(p) for p in points])
+
     def test_assemble_reports_all_problems_in_diagnostic_order(self):
         a, b, c = (p.corner_id for p in self.points)
         _, rb, rc = (_result(p) for p in self.points)
@@ -1344,12 +1350,12 @@ class AssemblyTests(unittest.TestCase):
         rx = _result(make_point(corner="ff"))
         x = rx.point.corner_id
 
-        whole = batch_mod.grid_coverage([a, b, c], [rc, ra, rb])
+        whole = batch_mod.grid_coverage(self.points, [rc, ra, rb])
         self.assertEqual((whole.mismatches, whole.unexpected), ((), ()))
         self.assertEqual([r.point.corner_id for r in whole.ordered], [a, b, c])
         self.assertIs(whole.ordered[1], rb)
 
-        part = batch_mod.grid_coverage([a, b, c], [rb, rx, rc, rb, rx])
+        part = batch_mod.grid_coverage(self.points, [rb, rx, rc, rb, rx])
         self.assertEqual(part.mismatches, ((a, 0), (b, 2)))
         self.assertEqual(part.unexpected, (x, x))
         self.assertEqual(part.ordered, ())
