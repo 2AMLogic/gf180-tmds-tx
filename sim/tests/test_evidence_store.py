@@ -86,8 +86,14 @@ class ManifestLintMixin:
     """Lint the ``bench`` evidence a case wrote under ``self.root``."""
 
     def lint_experiment(self, paths: list[str]) -> list:
-        """Use the fixture's paths so Git excludes cannot hide corner logs."""
-        experiments = evidence_lint.collect_experiments(paths)
+        """Use the fixture's paths so Git excludes cannot hide corner logs.
+
+        The manifests on disk are listed with them, as the linter's own
+        listing would: it opens a manifest only when the inventory names it.
+        """
+        manifests = self.root.glob(evidence_lint.MANIFEST_GLOB)
+        listed = paths + [path.relative_to(self.root).as_posix() for path in manifests]
+        experiments = evidence_lint.collect_experiments(listed)
         return evidence_lint.check_experiments(self.root, experiments)
 
     def lint(self, text=None, logs=()):
@@ -239,10 +245,12 @@ class SharedPathContractTests(StoreCase):
             stored = self.store()
             self.assertEqual(stored["manifest"], expected_manifest)
             self.assertFalse(pending.exists())
+            # The patched layout is outside what ``collect_experiments``
+            # matches, so the inventory naming the manifest is given here.
+            experiment = evidence_lint.Experiment("bench", manifests={stored["manifest"]})
             parsed = evidence_lint._read_manifest(
-                self.root, "bench", RECORD_ID, stored["manifest"]
+                self.root, experiment, RECORD_ID, stored["manifest"]
             )
-            self.assertEqual(parsed.cited, expected_manifest)
             self.assertEqual(parsed.problems, [])
             self.assertEqual(parsed.logs, ["ss_-40c_2.97v.log", "tt_27c_3.30v.log"])
 
@@ -509,6 +517,43 @@ class ManifestBackedLintTests(ManifestLintMixin, unittest.TestCase):
         wrong_path, read_error = self.lint(self.record_citing(cited))
         self.assertIn("must cite", str(wrong_path))
         self.assertIn("unreadable stored-evidence manifest", str(read_error))
+
+    def test_a_manifest_the_inventory_does_not_list_is_never_opened(self):
+        """A manifest on disk that the inventory does not name -- an
+        untracked file, in a checkout -- is reported under its own path and
+        left unopened, so it lends the record no logs: the head citing it is
+        held to none against its predecessor's two. Listed, the same file
+        passes, wherever in the inventory its path falls."""
+        rel = self.write_manifest()
+        record = f"sim/bench/records/{RECORD_ID}.md"
+        paths = write_experiment(
+            self.root,
+            slug="bench",
+            record_id=OLDER_ID,
+            logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"),
+        )
+        paths += write_experiment(
+            self.root,
+            slug="bench",
+            text=self.record_citing(rel, Supersedes=OLDER_ID),
+            logs=(),
+        )
+
+        def check(inventory: list[str]) -> tuple[list, dict]:
+            experiments = evidence_lint.collect_experiments(inventory)
+            with count_manifest_reads(self.root) as reads:
+                return evidence_lint.check_experiments(self.root, experiments), reads
+
+        problems, reads = check(paths)
+        self.assertEqual(reads, {})
+        self.assertEqual([p.path for p in problems], [rel, record])
+        self.assertIn("not a listed evidence file (untracked, or missing)", problems[0].message)
+        self.assertIn(
+            f"holds 0 log(s), fewer than its Supersedes predecessor {OLDER_ID} (2 log(s))",
+            problems[1].message,
+        )
+        for inventory in ([rel] + paths, paths + [rel]):
+            self.assertEqual(check(inventory), ([], {rel: 1}))
 
     def test_legacy_record_without_logs_still_fails(self):
         problems = [str(p) for p in self.lint(None)]

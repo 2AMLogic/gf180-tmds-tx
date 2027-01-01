@@ -611,6 +611,9 @@ execute it on every PR. It reads tracked files only, needs nothing but
   manifest-backed record, the log names are the manifest's entry names
   `sim/<slug>/corners/<record-id>/<corner-id>.log`; committed files under
   `corners/<record-id>/` alongside a cited manifest are an error);
+- a manifest-backed record whose cited manifest is not tracked — a manifest
+  left on disk but out of the index is reported and never opened, so it
+  contributes no logs to the record or to the log count below;
 - a rate-bearing record (any of its per-corner logs carry a `<rate>` token)
   with a missing or empty **Operating point** or **Transient settings**
   field, or whose **Operating point** field names a different set of rates

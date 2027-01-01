@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import os
 import random
 import shutil
@@ -1283,6 +1284,96 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("**Result** is empty", out)
         self.assertIn("does not parse", out)
+
+    def write_manifest_backed_head(self, root: Path) -> tuple:
+        """A ``bench`` head citing a two-log manifest, superseding a record
+        that commits two logs. Returns ``(manifest path, deficit message)``:
+        the manifest is written but is no part of what the caller tracks,
+        and the message is the head's when its manifest lends it no logs."""
+        logs = ("ss_-40c_2.97v.log", "tt_27c_3.30v.log")
+        manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
+        prefix = evidence_lint.stored_log_prefix("bench", RECORD_ID)
+        write_experiment(root, slug="bench", record_id=OLDER_ID, logs=logs)
+        write_experiment(
+            root,
+            slug="bench",
+            text=valid_record(
+                Links=f"Stored evidence manifest: `{manifest}`", Supersedes=OLDER_ID
+            ),
+            logs=(),
+        )
+        (root / manifest).parent.mkdir(parents=True)
+        (root / manifest).write_text(
+            json.dumps({"entries": [{"name": prefix + log} for log in logs]})
+        )
+        deficit = (
+            f"holds 0 log(s), fewer than its Supersedes predecessor {OLDER_ID} (2 log(s))"
+        )
+        return manifest, deficit
+
+    def lint_counting_manifest_reads(self, root: Path) -> tuple:
+        with count_manifest_reads(root) as reads:
+            code, out = self.run_cli("--root", str(root), "--quiet")
+        return code, out, reads
+
+    @unittest.skipUnless(shutil.which("git"), "git is not installed")
+    def test_an_untracked_manifest_cannot_stand_behind_a_record(self):
+        """Issue #1990: a cited manifest is evidence once git lists it, not
+        before. On disk but left out of the index, it is reported without
+        being opened, and the head citing it is held to no logs against its
+        predecessor's two. Staged, the same tree passes on one read. A
+        manifest the index names but the checkout has lost fails again, this
+        time at the read."""
+        root, git = init_git_repo(self)
+        manifest, deficit = self.write_manifest_backed_head(root)
+        git("add", "--", "sim")
+
+        code, out, reads = self.lint_counting_manifest_reads(root)
+        self.assertEqual((code, reads), (1, {}), out)
+        self.assertIn("[tracked files]", out)
+        self.assertIn(
+            f"{manifest}: unreadable stored-evidence manifest: not a listed evidence file",
+            out,
+        )
+        self.assertIn(deficit, out)
+
+        git("add", "--", manifest)
+        code, out, reads = self.lint_counting_manifest_reads(root)
+        self.assertEqual((code, reads), (0, {manifest: 1}), out)
+
+        (root / manifest).unlink()
+        code, out, reads = self.lint_counting_manifest_reads(root)
+        self.assertEqual((code, reads), (1, {manifest: 1}), out)
+        self.assertIn(f"{manifest}: unreadable stored-evidence manifest: ", out)
+        self.assertNotIn("not a listed evidence file", out)
+        self.assertIn(deficit, out)
+
+    def test_the_filesystem_walk_lists_the_manifests_on_disk(self):
+        """Outside a git checkout there is no index to ask, so the walk
+        lists the flat ``manifests/artifacts/`` files beside ``sim/`` and a
+        manifest-backed head passes on one read of its manifest. Only that
+        flat directory counts: moved one level down, the file is not a
+        manifest and is not opened."""
+        root = make_temp_dir(self)
+        manifest, deficit = self.write_manifest_backed_head(root)
+
+        def lint() -> tuple:
+            with mock.patch.object(
+                subprocess, "Popen", side_effect=FileNotFoundError("git")
+            ):
+                return self.lint_counting_manifest_reads(root)
+
+        code, out, reads = lint()
+        self.assertEqual((code, reads), (0, {manifest: 1}), out)
+        self.assertIn("[filesystem walk (not a git checkout)]", out)
+
+        nested = root / evidence_lint.MANIFEST_DIR / "nested" / Path(manifest).name
+        nested.parent.mkdir()
+        (root / manifest).rename(nested)
+        code, out, reads = lint()
+        self.assertEqual((code, reads), (1, {}), out)
+        self.assertIn(f"{manifest}: unreadable stored-evidence manifest: not a listed", out)
+        self.assertIn(deficit, out)
 
     def test_the_filesystem_walk_is_unsorted_and_the_report_does_not_depend_on_it(self):
         """Outside a git checkout the inventory is the directory walk's own:
