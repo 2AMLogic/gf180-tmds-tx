@@ -639,6 +639,29 @@ class SweptParameterTests(unittest.TestCase):
                 {"iload": value}, "entry 'iload' must contain one assignment on one line"
             )
 
+    def test_two_spellings_of_one_name_are_rejected_in_either_order(self):
+        # Issue #1997: ngspice ignores case and surrounding whitespace and
+        # keeps the last assignment, so a key's position in the manifest
+        # decided the deck's value while every corner label stayed the same.
+        for first, second in (
+            ("cmetal_outp", "CMETAL_OUTP"),
+            ("CMETAL_OUTP", "cmetal_outp"),
+            ("cmetal_outp", " Cmetal_OutP\t"),
+        ):
+            self._assert_rejected(
+                {first: 5.6892834e-14, second: 2e-12},
+                f"assigns 'cmetal_outp' twice: {first!r} and {second!r} "
+                "(SPICE ignores case and surrounding whitespace)",
+            )
+
+    def test_a_repeated_swept_name_is_reported_as_swept(self):
+        # The swept-parameter message is the one that names the fix.
+        for first, second in (("vdd_val", " VDD_VAL "), ("TEMP_C", "temp_c")):
+            name = first.strip().lower()
+            self._assert_rejected(
+                {first: 3.3, second: 3.6}, f"already defines the swept parameter {name!r}"
+            )
+
     def test_unrelated_params_keep_their_spelling_values_and_order(self):
         params = {
             " VDD_VAL_extra ": "10u", "Temp_C_Extra": 85, "my_rate_val": "{2*rate_val}",

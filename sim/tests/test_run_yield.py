@@ -419,6 +419,37 @@ class ReportProblemTests(unittest.TestCase):
             ["vcm_dc: 196 usable samples, expected 200", "vcm_dc: 3 errored, 1 inconclusive draws"],
         )
 
+    def test_equal_extremes_and_exact_limits_are_valid(self):
+        report = _yield_report(
+            swing_dc={"distribution": {"min": 0.4, "max": 0.6}},
+            vcm_dc={"distribution": {"min": 3, "max": 3}},
+        )
+        self.assertEqual(run_yield.report_problems(report, 200), [])
+
+    def test_each_reversed_span_is_one_problem(self):
+        report = _yield_report(
+            swing_dc={"distribution": {"min": 0.67, "max": 0.474224}},
+            vcm_dc={"distribution": {"min": 3.1, "max": 3.0}},
+        )
+        self.assertEqual(
+            run_yield.report_problems(report, 200),
+            ["swing_dc: invalid range min 0.67, max 0.474224", "vcm_dc: invalid range min 3.1, max 3.0"],
+        )
+
+    def test_missing_or_malformed_extremes_are_reported_as_a_pair(self):
+        for dist in (
+            {"max": 0.5}, {"min": 0.5}, {"min": None, "max": None},
+            {"min": False, "max": 0.5}, {"min": 0.5, "max": True},
+            {"min": "0.4", "max": 0.5}, {"min": 0.5, "max": []},
+            {"min": float("nan"), "max": 0.5}, {"min": 0.5, "max": float("inf")},
+        ):
+            with self.subTest(distribution=dist):
+                report = _yield_report(swing_dc={"distribution": dist})
+                self.assertEqual(
+                    run_yield.report_problems(report, 200),
+                    [f"swing_dc: invalid range min {dist.get('min')!r}, max {dist.get('max')!r}"],
+                )
+
     def test_observed_span_outside_the_row_limits_is_a_problem(self):
         report = _yield_report(
             swing_dc={"distribution": {"min": -0.39, "max": 1.61, "mean": 0.5, "stddev": 0.01}}

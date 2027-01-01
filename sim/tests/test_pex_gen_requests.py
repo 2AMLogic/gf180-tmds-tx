@@ -623,7 +623,7 @@ def _assert_rejected_before_writing(
 
 def _of_bench(path: Path, slug: str) -> bool:
     """Whether a generated file belongs to the ``slug`` bench: its stem is
-    the bench's name, or that name and a ``_<rate>mbps`` slice suffix. A
+    the bench's slug, or that slug and a ``_<rate>mbps`` slice suffix. A
     plain prefix test would hand ``cml-driver-eye`` the mask bench's files."""
     return path.stem == slug or path.stem.startswith(f"{slug}_")
 
@@ -1209,6 +1209,92 @@ class SweptRequestTests(unittest.TestCase):
                 ]
         self.assertEqual(list(files), expected)
 
+    def test_a_manifest_display_name_names_no_file(self):
+        """Issue #1987: a pair's stem is its bench's experiment slug, never
+        the manifest's optional ``name``.
+
+        Keyed by the name, an eye bench named like the mask bench's 270 Mbps
+        slice lost its whole request: the mask pair generated after it took
+        its place in the returned dictionary, both having passed their
+        checks, so generation succeeded with 90 of the 180 units gone. A
+        name nothing else used kept all six files, but under names #230's
+        command does not pass, each body citing a source directory that
+        does not exist. Both benches are enabled in both cases: a collision
+        takes two.
+
+        The name is still the label on a body's fragment marker, and that
+        is all it is: every request is the shipped set's byte for byte, and
+        a body differs from its shipped copy in that one line alone."""
+        shipped = gen.generate_all()
+        pairs = [
+            (
+                slug,
+                stem,
+                gen.REQUESTS_DIR / f"{stem}.json",
+                (gen.REQUESTS_DIR / "bodies") / f"{stem}.spice",
+            )
+            for slug in gen.BENCHES
+            for stem in self.STEMS[slug]
+        ]
+        expected_paths = [path for *_, request, body in pairs for path in (request, body)]
+        source = "* source bench : sim/{}/testbench (manifest + netlist fragment)"
+        inlined = " netlist fragment, inlined verbatim --------------"
+        marker = "* ---- {}" + inlined
+        cases = (
+            ("named like a mask slice", self.EYE, "cml-driver-eye-mask_270mbps"),
+            ("renamed mask", self.MASK, "eye-mask"),
+        )
+        for label, renamed, name in cases:
+            with self.subTest(case=label):
+                tb = tb_mod.load(SIM_DIR / renamed)
+                self.assertEqual((tb.name, tb.experiment), (renamed, renamed))
+                tb.name = name
+                with _patched_loader(renamed, tb):
+                    files = gen.generate_all()
+                self.assertEqual(list(files), expected_paths)
+                units = 0
+                for slug, stem, request_path, body_path in pairs:
+                    shown = name if slug == renamed else slug
+                    self.assertEqual(files[request_path], shipped[request_path], stem)
+                    request = json.loads(files[request_path])
+                    self.assertEqual(request["netlist"], f"bodies/{stem}.spice")
+                    self.assertEqual(request["corners"]["params"], self.PARAMS[stem])
+                    units += len(_units(request))
+                    body = files[body_path]
+                    lines = body.splitlines()
+                    self.assertTrue(lines[0].startswith(f"* {stem} -- "), lines[0])
+                    self.assertEqual(
+                        [line for line in lines if line.startswith("* source bench")],
+                        [source.format(slug)],
+                    )
+                    self.assertEqual(
+                        [line for line in lines if line.endswith(inlined)],
+                        [marker.format(shown)],
+                    )
+                    self.assertEqual(
+                        body,
+                        shipped[body_path].replace(
+                            marker.format(slug), marker.format(shown)
+                        ),
+                        stem,
+                    )
+                self.assertEqual(units, 180)
+
+    def test_colliding_rate_suffixes_are_rejected_before_writing(self):
+        """Both 270 and 270.0001 format as 270 in a per-rate filename."""
+        tb = tb_mod.load(SIM_DIR / self.MASK)
+        tb.rates_mbps += (270.0001,)
+        with _patched_loader(self.MASK, tb):
+            for flags in ([], ["--check"]):
+                with self.subTest(flags=flags):
+                    out_dir = make_temp_dir(self)
+                    with self.assertRaises(SystemExit) as ctx:
+                        gen.main(["--outdir", str(out_dir), *flags])
+                    message = str(ctx.exception)
+                    self.assertIn("cml-driver-eye-mask_270mbps.json", message)
+                    self.assertIn("270.0001", message)
+                    self.assertEqual(list(out_dir.iterdir()), [])
+
     def test_each_request_sweeps_supply_and_rate_over_its_own_body(self):
         """Every request names the body generated beside it and carries the
         zipped (supply, rate) axis after the process and temperature axes.
@@ -1353,6 +1439,16 @@ class SweptRequestTests(unittest.TestCase):
                 tb.params.update(params)
                 message = _assert_rejected_before_writing(self, tb, SystemExit)
                 self.assertIn("manifest 'params'", message)
+
+    def test_two_spellings_of_one_param_are_rejected_before_writing(self):
+        """Issue #1997: ngspice keeps the last assignment of a name, so a
+        second spelling set the body's value by its position in the manifest."""
+        for first, second in (("iload", "ILOAD"), (" ILOAD ", "iload")):
+            with self.subTest(keys=(first, second)):
+                tb = tb_mod.load(SIM_DIR / self.EYE)
+                tb.params.update({first: "10u", second: "20u"})
+                message = _assert_rejected_before_writing(self, tb, SystemExit)
+                self.assertIn(f"assigns 'iload' twice: {first!r} and {second!r}", message)
 
     def test_a_manifest_temperature_param_is_left_out_of_the_body(self):
         """Temperature is the request's axis, so a ``temp_c`` the manifest
