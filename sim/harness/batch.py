@@ -63,8 +63,11 @@ from .pdk import GF180_NGSPICE_INIT, Pdk
 from .request_inputs import (
     BatchError,
     _parse_analysis,
-    tag_measurements,
-    translate_measurements,
+    # The record leg's measurements (issue #406) are the request builders'
+    # one step as it stands: every ``measure`` entry held to the name and
+    # one-line rules before translation, no node rewrites, no ``spec_row``
+    # tags. Called as ``_measurements(tb, kind)``.
+    request_measurements as _measurements,
 )
 from .runner import (
     DEFAULT_TIMEOUT_S,
@@ -126,8 +129,6 @@ UNRUN_CODES = frozenset({
 #: several (a bench with per-rate windows) take ``swept-1``, ``swept-2`` ...
 SWEPT_STEM = "swept"
 
-_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
 
 class CapacityRefused(BatchError):
     """The leg stopped on a fleet capacity refusal: a request was still
@@ -152,38 +153,6 @@ class GridPreflight:
 
     measurements: tuple[dict, ...]
     analyses: Mapping[float | None, tuple[str, str]]
-
-
-def _measurements(tb: Testbench, kind: str) -> list[dict]:
-    """``tb``'s ``measure`` map as the ``klt sim`` measurements of a request
-    whose analysis is of ``kind`` (issue #406).
-
-    The bench's measurements in the three forms ``klt sim`` can evaluate,
-    from the translator the whole-grid envelopes and the PEX generator share
-    (:func:`request_inputs.translate_measurements`): raw ``.meas`` cards, then
-    ``.meas ... PARAM='...'`` cards over raw-card results -- the
-    UI-normalised ``trise_ui_*``/``tfall_ui_*``/``dj_ui_*`` formulas, which
-    a control-block ``expr`` cannot read a ``.meas`` result to evaluate --
-    then dependency-ordered ``expr`` entries. Each entry then takes the
-    ``limits`` of its ``checks`` entry (:func:`request_inputs.tag_measurements`,
-    no ``spec_row`` tags: those grade an envelope), so ``klt sim`` reports a
-    completed limit failure as a ``fail`` corner that :func:`swept_results`
-    keeps as a graded point. The grid-level spread checks are not per-corner
-    limits and stay with the harness.
-
-    The batch-only shape guards run first -- a ``klt sim`` measurement
-    name, a one-line expression -- then the translator's own refusals
-    (unknown, cyclic or unreadable dependencies) fail request generation as
-    the ``BatchError`` its ``EnvelopeError`` is. ``kind`` is the one the
-    caller selected for this request, so the cards and the request's
-    ``analysis`` agree.
-    """
-    for name, expr in tb.measure.items():
-        if not _NAME_RE.match(name):
-            raise BatchError(f"measurement name {name!r} is not a valid klt sim name")
-        if "\n" in expr:
-            raise BatchError(f"measurement {name!r}: expression must be one line")
-    return tag_measurements(translate_measurements(tb, kind=kind), tb)
 
 
 def _preflight(tb: Testbench, points: list[PvtPoint]) -> GridPreflight:
