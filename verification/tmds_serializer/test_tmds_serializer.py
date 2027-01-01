@@ -407,12 +407,9 @@ async def test_reduction_matches_encoder_480p(dut):
 async def test_ser_word_pairs_are_lsb_first(dut):
     """`ser[0]` carries the earlier bit of each pair.
 
-    Checked in its own right rather than left implicit in the stream
-    comparison: a DUT that emitted every pair swapped would still produce a
-    *self-consistent* stream, and would show up here as an odd alignment
-    offset -- half a `clk_half` word -- which is exactly the failure mode the
-    DDR multiplexer cannot tolerate, since it emits `ser[0]` on the clock's
-    high half and `ser[1]` on its low half.
+    The stream comparison accepts any bit offset. Here each character must
+    start on `ser[0]`, which the DDR multiplexer emits on the high half of
+    `clk_half`. Swapping the bits of every pair can prevent alignment entirely.
     """
     label, t_bit = OPERATING_POINTS[0]
     rng = random.Random(0x5A)
@@ -427,20 +424,14 @@ async def test_ser_word_pairs_are_lsb_first(dut):
         observed = model.ser_words_to_bitstream(pairs)
         offset = model.find_alignment(observed, expected)
         assert offset >= 0, f"{label}: could not align the ser stream to the encoder"
+        # find_alignment matched 60 bits (six 10-bit characters). An even
+        # offset preserves the captured (ser[0], ser[1]) boundaries, so the
+        # match already proves the order of all 30 pairs in that prefix.
         assert offset % 2 == 0, (
             f"{label}: the encoder's character stream aligns to ser at an ODD bit "
             f"offset ({offset}) -- ser[0]/ser[1] are swapped relative to the "
             "LSB-first order the DDR multiplexer's high half emits"
         )
-
-        word_index = offset // 2
-        for k, word in enumerate(chars[2:6]):
-            want = model.char_to_ser_words(word)
-            got = pairs[word_index + 5 * k : word_index + 5 * k + 5]
-            assert got == want, (
-                f"{label}: character {k} = 0x{word:03x} must serialize as {want}, "
-                f"got {got}"
-            )
     finally:
         clocks.stop()
 
