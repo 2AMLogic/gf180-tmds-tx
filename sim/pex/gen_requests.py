@@ -101,7 +101,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -120,7 +119,12 @@ from harness.klt_envelope import (  # noqa: E402
 from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED_PDK  # noqa: E402
 from harness.request_inputs import request_measurements  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
-from harness.testbench import _option_tokens, load as load_testbench  # noqa: E402
+from harness.testbench import (  # noqa: E402
+    _option_tokens,
+    directive_token,
+    load as load_testbench,
+    normalize_newlines,
+)
 
 # The pad-ring wrapper's four cards are rendered beside the extracted-DUT
 # translators, which close the standalone DUT around the same adapter.
@@ -181,8 +185,6 @@ MAX_UNITS_PER_JOB = 11
 #: plain ``TAIL`` star-hub node (``RTAIL_t<n> TAIL__t<n> TAIL``), so
 #: ``xvhi.xcore.tail`` exists on BOTH legs and the row 8 probes survive.
 NODE_REWRITES = (("xvhi.tail", "xvhi.xcore.tail"),)
-
-_INCLUDE_RE = re.compile(r"^\s*\.inc(lude)?\b", re.IGNORECASE)
 
 
 def _dut_pins(dut_text: str) -> list[str]:
@@ -507,9 +509,13 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
     includes = []
     has_x = False
     found = 0
-    for line in text.splitlines():
-        if _INCLUDE_RE.match(line):
-            includes.append(line)
+    try:
+        text = normalize_newlines(text, path.name)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if directive_token(line) == ".include":
+            includes.append((lineno, line))
         card = line.strip().lower()
         has_x = has_x or card == expected_x
         found += card == expected_vdd
@@ -517,13 +523,22 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
         raise SystemExit(
             f"{path.name}: {len(includes)} .include/.inc lines (klt pex "
             "requires exactly one -- the DUT swap point)"
+            + "".join(f"\n  line {n}: {line.strip()}" for n, line in includes)
         )
-    target = includes[0].split(None, 1)[1].strip().strip('"')
+    # Count every include ngspice reads, but klt pex can only swap these two spellings.
+    lineno, line = includes[0]
+    fields = line.split(maxsplit=1)
+    if len(fields) != 2 or fields[0].lower() not in (".include", ".inc"):
+        raise SystemExit(
+            f"{path.name}: expected .include or .inc followed by the DUT path"
+            f"\n  line {lineno}: {line.strip()}"
+        )
+    target = fields[1].strip().strip('"')
     resolved = (path.parent / target).resolve()
     if resolved != dut_path:
         raise SystemExit(
             f"{path.name}: include target {target} does not resolve to "
-            f"{DUT_FILE.name}"
+            f"{DUT_FILE.name}\n  line {lineno}: {line.strip()}"
         )
     if not has_x:
         raise SystemExit(

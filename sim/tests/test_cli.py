@@ -896,6 +896,15 @@ class CliManifestResolutionTests(unittest.TestCase):
     def test_cli_has_no_private_manifest_predicate(self):
         self.assertFalse(hasattr(cli_mod, "_has_manifest"))
 
+    def test_list_marks_a_stimulus_include_for_ci(self):
+        exp, bench, _ = _experiment(self)
+        (bench / "frag.spice").write_text('* stimulus\n.incl "pad-load.spice"\n')
+        out = io.StringIO()
+        with mock.patch.object(cli_mod, "SIM_DIR", exp.parent), contextlib.redirect_stdout(out):
+            self.assertEqual(cli_mod.main(["--list"]), cli_mod.EXIT_OK)
+        self.assertIn("!!", out.getvalue())
+        self.assertIn('line 2: .incl "pad-load.spice"', out.getvalue())
+
     def _dry_run(self, argument: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with (

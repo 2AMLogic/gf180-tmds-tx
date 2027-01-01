@@ -7,10 +7,10 @@ that experiment's ``testbench/`` subdirectory:
     sim/<experiment-slug>/testbench/tb.json            the manifest (this module)
     sim/<experiment-slug>/testbench/<something>.spice  a *netlist fragment*
 
-The fragment must NOT contain ``.include`` of models, ``.lib``, ``.temp``,
-``.control`` or ``.end``: the harness owns all of those so that one netlist
-can be swept across the whole PVT grid without editing. The harness hands
-the fragment these parameters:
+The harness owns ``.include`` (including short forms), ``.lib``, ``.temp``,
+``.control``, ``.endc`` and ``.end``. Keeping them out of the fragment lets
+the harness sweep one netlist across the whole PVT grid without editing.
+The harness supplies these parameters to the fragment.
 
     vdd_val   the supply for this PVT point (nominal, +tol or -tol)
     vdd_nom   the nominal supply, for ratio-style measurements
@@ -98,6 +98,7 @@ captured solver settings keep describing the deck that actually ran.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import operator
@@ -677,13 +678,53 @@ def validate_checks(tb: Testbench) -> None:
             )
 
 
+def normalize_newlines(text: str, source: str | Path) -> str:
+    """Return ``text`` with CRLF as LF, refusing any other carriage return.
+
+    ngspice drops every carriage return, so it reads ``.in<CR>c`` as ``.inc``.
+    Python ends a line there, which would hide that include from a line scan
+    and freeze different text from what ran. ``text`` must be read without
+    newline translation, or the carriage returns are gone before this check.
+    """
+    text = text.replace("\r\n", "\n")
+    bare = [
+        f"  line {lineno}: {line!r}"
+        for lineno, line in enumerate(text.split("\n"), start=1)
+        if "\r" in line
+    ]
+    if bare:
+        raise ValueError(
+            f"{source}: carriage return outside a CRLF line ending -- ngspice "
+            "drops it and joins the text on either side:\n" + "\n".join(bare)
+        )
+    return text
+
+
+def _read_netlist(path: Path) -> str:
+    """Read ``path`` once, as the lines ngspice will see."""
+    with io.TextIOWrapper(io.BytesIO(path.read_bytes()), newline="") as stream:
+        return normalize_newlines(stream.read(), path)
+
+
+def directive_token(line: str) -> str | None:
+    """Return the leading SPICE directive, if any, in lowercase.
+
+    ngspice reads any token starting with ``.inc`` as an include. Other
+    directives match whole tokens so ``.ends`` stays distinct from ``.end``.
+    """
+    # A fragment's UTF-8 BOM can land mid-body when PEX inlines it.
+    # Ignore it only for recognition, leaving the original card intact.
+    line = line.lstrip().removeprefix("\ufeff").lstrip()
+    if not line.startswith("."):
+        return None
+    token = line.split(maxsplit=1)[0].lower()
+    return ".include" if token.startswith(".inc") else token
+
+
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     problems: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = raw.lstrip()
-        if not line.startswith("."):
-            continue
-        if line.split(maxsplit=1)[0].lower() in forbidden:
+        if directive_token(raw) in forbidden:
             problems.append(f"  line {lineno}: {raw.strip()}")
     return problems
 
@@ -699,7 +740,7 @@ def validate_dut(tb: Testbench) -> None:
     """
     if tb.dut is None:
         return
-    problems = _offending_directives(tb.dut.read_text(), FORBIDDEN_DUT_DIRECTIVES)
+    problems = _offending_directives(_read_netlist(tb.dut), FORBIDDEN_DUT_DIRECTIVES)
     if problems:
         raise ValueError(
             f"{tb.dut}: a DUT netlist must hold subcircuit definitions only, no "
@@ -720,7 +761,7 @@ def validate_netlist(tb: Testbench) -> str:
     so an edit landing between the two reads cannot hand the renderer a
     directive this check never saw (issue #689).
     """
-    text = tb.netlist.read_text()
+    text = _read_netlist(tb.netlist)
     problems = _offending_directives(text, FORBIDDEN_DIRECTIVES)
     if problems:
         raise ValueError(

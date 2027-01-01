@@ -241,10 +241,11 @@ class TestbenchNetlistTextTests(unittest.TestCase):
     uses what was checked instead of reading the file again."""
 
     def test_loaded_testbench_carries_the_text_that_was_validated(self):
+        fragment = '\ufeff* .incl "example.spice"\nV1 in 0 DC 1\n'
         tb = load_testbench(
-            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, "V1 in 0 DC 1\n"
+            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}}, fragment
         )
-        self.assertEqual(tb.netlist_text, "V1 in 0 DC 1\n")
+        self.assertEqual(tb.netlist_text, fragment)
 
     def test_forbidden_directive_is_rejected_with_its_line(self):
         with self.assertRaises(ValueError) as ctx:
@@ -257,6 +258,48 @@ class TestbenchNetlistTextTests(unittest.TestCase):
         self.assertIn("netlist fragments must not contain", message)
         self.assertIn("line 2: .temp 27", message)
         self.assertIn("line 3: .END", message)
+
+    def test_bom_prefixed_include_is_rejected_with_the_original_card(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for card in ('\ufeff.InCl "pad-load.spice"', '\ufeff  .inc "pad-load.spice"'):
+            with self.subTest(card=card):
+                with self.assertRaises(ValueError) as ctx:
+                    load_testbench(self, manifest, card + "\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 1: {card}"])
+
+    def test_bare_carriage_return_is_rejected_with_its_line(self):
+        """ngspice drops a carriage return, so it reads each of these as one card."""
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for card in ('.in\rc "pad-load.spice"', '.\rinc "pad-load.spice"'):
+            with self.subTest(card=card):
+                with self.assertRaisesRegex(ValueError, "frag.spice: carriage return") as ctx:
+                    load_testbench(self, manifest, f"* stimulus\r\n{card}\nR1 x 0 1\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 2: {card!r}"])
+        with self.assertRaisesRegex(ValueError, "carriage return") as ctx:
+            dut_testbench(self, dut_body=".te\rmp 27\n.subckt cell x\n.ends cell\n")
+        self.assertEqual(str(ctx.exception).splitlines()[1:], ["  line 1: '.te\\rmp 27'"])
+
+    def test_crlf_fragment_loads_and_matches_its_capture(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        tb = load_testbench(self, manifest, "* stimulus\r\nV1 in 0 DC 1\r\n")
+        self.assertIn(b"\r\n", tb.netlist.read_bytes())
+        self.assertEqual(tb.netlist_text, "* stimulus\nV1 in 0 DC 1\n")
+        self.assertEqual(report_mod.capture_unchanged_inputs(tb, []).netlist.text, tb.netlist_text)
+        with self.assertRaises(ValueError) as ctx:
+            load_testbench(self, manifest, 'V1 in 0 DC 1\r\n.incl "pad-load.spice"\r\n')
+        self.assertEqual(
+            str(ctx.exception).splitlines()[1:], ['  line 2: .incl "pad-load.spice"']
+        )
+
+    def test_ngspice_includes_are_forbidden_in_stimuli_but_allowed_in_duts(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        for token in (".include", ".inc", ".InC", ".incl", ".inclu", ".includ", ".inc_extra"):
+            with self.subTest(token=token):
+                card = f'{token}\t"pad-load.spice"'
+                with self.assertRaises(ValueError) as ctx:
+                    load_testbench(self, manifest, f"* {card}\nR1 x 0 1 ; {card}\n  {card}\n")
+                self.assertEqual(str(ctx.exception).splitlines()[1:], [f"  line 3: {card}"])
+                dut_testbench(self, dut_body=f"  {card}\n.subckt cell x\n.ends cell\n")
 
     def test_only_the_leading_token_is_matched_exactly_and_case_blind(self):
         problems = tb_mod._offending_directives(
