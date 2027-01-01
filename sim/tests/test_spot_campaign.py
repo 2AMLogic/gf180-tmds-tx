@@ -177,6 +177,9 @@ class CampaignCase(unittest.TestCase):
         self.grid_calls = 0
         self.fail_points: set[str] = set()
         self.out_of_spec: set[str] = set()
+        self.measurements_for = None
+        self.skip_logs: set[str] = set()
+        self.empty_logs: set[str] = set()
         self.pinned_calls: list = []
         self._swap(
             spot_campaign,
@@ -226,10 +229,15 @@ class CampaignCase(unittest.TestCase):
         results = []
         for point in points:
             log = (log_dir or workdir) / f"{point.corner_id}.log"
-            log.parent.mkdir(parents=True, exist_ok=True)
             deck = f"{point.corner_id}.spice"
             if point.corner_id in self.fail_points:
-                log.write_text(f"* {tb.name} @ {point.corner_id}\nError: fixture failure\n")
+                if point.corner_id not in self.skip_logs:
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    log.write_text(
+                        ""
+                        if point.corner_id in self.empty_logs
+                        else f"* {tb.name} @ {point.corner_id}\nError: fixture failure\n"
+                    )
                 result = PointResult(
                     point=point,
                     status="failed",
@@ -240,12 +248,24 @@ class CampaignCase(unittest.TestCase):
                     dut_sha256=dut_sha256,
                 )
             else:
-                value = 3.0 if point.corner_id in self.out_of_spec else 1.0
-                log.write_text(f"* {tb.name} @ {point.corner_id}\nm_vout = {value:e}\n")
+                if self.measurements_for is not None:
+                    measurements = dict(self.measurements_for(point.corner_id, tb))
+                else:
+                    value = 3.0 if point.corner_id in self.out_of_spec else 1.0
+                    measurements = {name: value for name in tb.measure}
+                if point.corner_id not in self.skip_logs:
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    if point.corner_id in self.empty_logs:
+                        log.write_text("")
+                    else:
+                        lines = [f"* {tb.name} @ {point.corner_id}"] + [
+                            f"m_{name} = {val:e}" for name, val in measurements.items()
+                        ]
+                        log.write_text("\n".join(lines) + "\n")
                 result = PointResult(
                     point=point,
                     status="ok",
-                    measurements={name: value for name in tb.measure},
+                    measurements=measurements,
                     seconds=0.01,
                     deck=deck,
                     log=log.name,
@@ -2044,9 +2064,6 @@ class ConsoleSummaryParityTests(CampaignCase):
 
     def setUp(self):
         super().setUp()
-        self.measurements_for = None
-        self.skip_logs: set[str] = set()
-        self.empty_logs: set[str] = set()
         self._swap(
             cli_mod,
             REPO_ROOT=self.root,
@@ -2054,59 +2071,6 @@ class ConsoleSummaryParityTests(CampaignCase):
             WORK_DIR=self.root / "sim" / ".work",
             find_pdk=self._fake_find_pdk,
         )
-
-    def _fake_run_grid(
-        self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None,
-        pdk_version=None,
-    ):
-        self.grid_calls += 1
-        results = []
-        for point in points:
-            log = (log_dir or workdir) / f"{point.corner_id}.log"
-            deck = f"{point.corner_id}.spice"
-            if point.corner_id in self.fail_points:
-                if point.corner_id not in self.skip_logs:
-                    log.parent.mkdir(parents=True, exist_ok=True)
-                    log.write_text(
-                        ""
-                        if point.corner_id in self.empty_logs
-                        else f"* {tb.name} @ {point.corner_id}\nError: fixture failure\n"
-                    )
-                result = PointResult(
-                    point=point,
-                    status="failed",
-                    missing=list(tb.measure),
-                    deck=deck,
-                    log=log.name,
-                    message="Error: fixture failure",
-                )
-            else:
-                if self.measurements_for is not None:
-                    measurements = dict(self.measurements_for(point.corner_id, tb))
-                else:
-                    value = 3.0 if point.corner_id in self.out_of_spec else 1.0
-                    measurements = {name: value for name in tb.measure}
-                if point.corner_id not in self.skip_logs:
-                    log.parent.mkdir(parents=True, exist_ok=True)
-                    if point.corner_id in self.empty_logs:
-                        log.write_text("")
-                    else:
-                        lines = [f"* {tb.name} @ {point.corner_id}"] + [
-                            f"m_{name} = {val:e}" for name, val in measurements.items()
-                        ]
-                        log.write_text("\n".join(lines) + "\n")
-                result = PointResult(
-                    point=point,
-                    status="ok",
-                    measurements=measurements,
-                    seconds=0.01,
-                    deck=deck,
-                    log=log.name,
-                )
-            results.append(result)
-            if on_result is not None:
-                on_result(result)
-        return results
 
     def _fake_short_grid(self, *args, **kwargs):
         return self._fake_run_grid(*args, **kwargs)[:-1]
