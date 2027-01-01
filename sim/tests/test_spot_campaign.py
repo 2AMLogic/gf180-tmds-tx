@@ -145,14 +145,27 @@ class LogInventoryTests(unittest.TestCase):
 
 
 class CampaignCase(unittest.TestCase):
-    """A throwaway repo with one three-corner bench, a stub grid and a fake klt."""
+    """A stubbed Spot run with a recording checkout and fake klt by default."""
 
     def setUp(self):
+        root, self.git = init_git_repo(self)
+        self._set_up_runner(root)
+        (self.root / ".gitignore").write_text("*.log\nsim/.work/\n")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "seed")
+        self.head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.branch = self.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        self.stage = self.write_stage()
+
+        self._swap(evidence_store, STAGE_ROOT=self.root / "sim" / ".work" / ".stage")
+        install_fake_klt(self, self.root / "bin")
+        os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
+
+    def _set_up_runner(self, root: Path) -> None:
         environ = patch.dict(os.environ)
         environ.start()
         self.addCleanup(environ.stop)
-        self.root, self.git = init_git_repo(self)
-        (self.root / ".gitignore").write_text("*.log\nsim/.work/\n")
+        self.root = root
         (self.root / "sim").mkdir()
         (self.root / "sim" / "pdk.json").write_text(
             json.dumps({"variant": "gf180mcuD", "search_roots": []})
@@ -169,11 +182,6 @@ class CampaignCase(unittest.TestCase):
                 }
             )
         )
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "seed")
-        self.head = self.git("rev-parse", "HEAD").stdout.strip()
-        self.branch = self.git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        self.stage = self.write_stage()
 
         self.grid_calls = 0
         self.fail_points: set[str] = set()
@@ -194,10 +202,6 @@ class CampaignCase(unittest.TestCase):
             ngspice_version=lambda: "ngspice-47-test",
             run_grid=self._fake_run_grid,
         )
-        self._swap(evidence_store, STAGE_ROOT=self.root / "sim" / ".work" / ".stage")
-
-        install_fake_klt(self, self.root / "bin")
-        os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
 
     def _swap(self, obj, **attrs):
         saved = {name: getattr(obj, name) for name in attrs}
@@ -488,6 +492,12 @@ class CampaignCase(unittest.TestCase):
 
 
 class RunTests(CampaignCase):
+    def setUp(self):
+        # The job's HEAD is synthetic. Only the runner can supply the source commit.
+        self._set_up_runner(make_temp_dir(self))
+        self.head = "ef56" * 10
+        os.environ.pop(evidence_store.ENV_BROKER, None)
+
     def test_run_refuses_outside_a_repo_script_job(self):
         code, _ = self.run_campaign({spot_campaign.ENV_RUNNER_MARKER: ""})
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
