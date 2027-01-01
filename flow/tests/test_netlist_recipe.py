@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -131,6 +133,42 @@ class NetlistRecipeTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn(f"{out} was not written", err)
         self.assertFalse(out.exists())
+
+    def test_post_route_refuses_a_special_file_before_launch(self) -> None:
+        fifo = self.tmp / "pipe.v"
+        os.mkfifo(fifo)
+        directory = self.tmp / "dir.v"
+        directory.mkdir()
+        for out, is_type in ((fifo, stat.S_ISFIFO), (directory, stat.S_ISDIR)):
+            with self.subTest(out=out.name):
+                before = out.lstat()
+                with mock.patch.object(gen_pnr.pnr, "run_openroad_script") as launch:
+                    status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
+                launch.assert_not_called()
+                self.assertEqual(
+                    (status, err), (1, f"ERROR: {out} exists and is not a regular file\n")
+                )
+                after = out.lstat()
+                self.assertTrue(is_type(after.st_mode))
+                self.assertEqual(after.st_ino, before.st_ino)
+
+    def test_post_route_replaces_an_output_symlink_and_keeps_its_target(self) -> None:
+        target = self.tmp / "target.v"
+        target.write_text("old netlist")
+        out = self.tmp / "link.v"
+        out.symlink_to(target)
+
+        def write_netlist(script: Path) -> subprocess.CompletedProcess:
+            self.assertIn(f"write_verilog {out}\n", script.read_text())
+            self.assertFalse(out.is_symlink())
+            out.write_text("module tmds_encoder;\nendmodule\n")
+            return subprocess.CompletedProcess([], returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(gen_pnr.pnr, "run_openroad_script", side_effect=write_netlist):
+            status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
+        self.assertEqual((status, err), (0, ""))
+        self.assertFalse(out.is_symlink())
+        self.assertEqual(target.read_text(), "old netlist")
 
     def test_synthesis_recipe_matches_saved_scripts(self) -> None:
         fake_pdk(self.pdk.path, SYNTH_CORNERS)

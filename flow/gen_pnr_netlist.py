@@ -46,6 +46,7 @@ section for which question each LVS run actually settles.
 from __future__ import annotations
 
 import argparse
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -89,6 +90,15 @@ def main() -> int:
 
     tech_lef, sc_lef = pnr.lef_paths(pdk)
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    # The output is unlinked before the launch: never do that to a FIFO or device.
+    try:
+        mode = args.output.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            print(f"ERROR: {args.output} exists and is not a regular file", file=sys.stderr)
+            return 1
 
     # OpenROAD resolves the script path itself; keep it beside the output so a
     # sandboxed run does not depend on a writable shared temp directory.
