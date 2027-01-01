@@ -1167,7 +1167,7 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
 
     SLUG = "cml-driver-eye"
 
-    def verify(self, fleet):
+    def verify(self, fleet, mutate=None):
         root, _git = init_git_repo(self)
         tb = replace(load_tb(SIM_DIR / self.SLUG), directory=root / "sim" / self.SLUG / "testbench")
         report = _synthetic_report(tb, status="error")
@@ -1178,6 +1178,8 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         report["environment"] = {"remote": {"fleet": fleet}}
         for m in report["measurements"]:
             m["worst_case"] = {"value": 1.0, "margin": 0.0, "corner_id": "surviving"}
+        if mutate:
+            mutate(report)
         directory = tb.experiment_dir / "envelopes"
         directory.mkdir(parents=True)
         (directory / "r.json").write_text(json.dumps(report))
@@ -1207,6 +1209,28 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         summary = out.splitlines()[0]
         self.assertIn("fleet jobs none,", summary)
         self.assertTrue(summary.endswith("worker PDK unreported"), summary)
+
+    def test_measurement_without_a_summary_is_left_out_of_the_table(self):
+        """A report saved before the bench gained a measurement (issue #1771)."""
+        dropped = "xbrk_c0"
+
+        def drop_one(report):
+            report["measurements"] = [m for m in report["measurements"] if m["name"] != dropped]
+            for corner in report["corners"]:
+                corner["measurements"] = [m for m in corner["measurements"] if m["name"] != dropped]
+
+        def table(out):
+            lines = out.splitlines()
+            header = next(i for i, line in enumerate(lines) if line.split()[:2] == ["row", "measurement"])
+            end = next(i for i, line in enumerate(lines) if line.startswith("PROBLEM:"))
+            return [line.split()[1] for line in lines[header + 1 : end]]
+
+        _code, full = self.verify([None])
+        code, out = self.verify([None], mutate=drop_one)
+        self.assertEqual(code, 1)
+        self.assertIn(dropped, table(full))
+        self.assertEqual(table(out), [name for name in table(full) if name != dropped])
+        self.assertTrue(out.splitlines()[-1].startswith("FAIL:"), out)
 
 
 class CitedEnvelopeTests(unittest.TestCase):

@@ -156,13 +156,14 @@ def _slice_of(tb, record_id: str) -> float | None:
 
 def _print_rows(report: dict, tb) -> None:
     """Per measurement the envelope grades: limits, worst case and its
-    binding corner, and the DR-0013 row it grades."""
+    binding corner, and the DR-0013 row it grades. A report saved before the
+    bench gained a measurement has no summary for it, so it gets no row."""
     rollup = {m["name"]: m for m in report.get("measurements") or []}
     rows: dict[str, list[dict]] = {}
     for name, check in tb.checks.items():
-        if klt_envelope.limits_of(check) is None:
+        if klt_envelope.limits_of(check) is None or name not in rollup:
             continue
-        m = rollup.get(name) or {}
+        m = rollup[name]
         rows.setdefault(str(m.get("spec_row") or "-"), []).append(m)
     print(f"{'row':>4}  {'measurement':16} {'limits':22} {'worst':>12}  {'margin':>10}  binding corner")
     for row in sorted(rows, key=lambda r: (r == "-", int(r) if r != "-" else 0)):
