@@ -65,6 +65,7 @@ from sim.harness.runner import (  # noqa: E402
     diagnostic_ngspice_path,
     fill_template,
     local_model_lines,
+    read_wrdata_rows,
     run_wrdata_deck,
 )
 
@@ -126,18 +127,7 @@ def read_sweep(wrdata: Path) -> list[tuple[float, float, float]]:
     for a bias range it never reached. So is a value that is not finite,
     which `float` reads without complaint: it is not a measurement.
     """
-    points: list[tuple[float, float, float]] = []
-    for number, line in enumerate(wrdata.read_text().splitlines(), start=1):
-        if not line.strip():
-            continue
-        fields = line.split()
-        if len(fields) != 6:
-            raise RuntimeError(f"{wrdata}:{number}: expected 6 columns, found {len(fields)}")
-        values = [float(field) for field in fields]
-        if not all(math.isfinite(value) for value in values):
-            raise RuntimeError(f"{wrdata}:{number}: a value is not finite: {line.strip()}")
-        _, vd, _, q, _, c = values
-        points.append((vd, q, c))
+    points = [(vd, q, c) for _, vd, _, q, _, c in read_wrdata_rows(wrdata, 6, exact=True)]
     expected = round((V_STOP - V_START) / V_STEP) + 1
     if len(points) != expected:
         raise RuntimeError(f"{wrdata}: {len(points)} sweep points, expected {expected}")
