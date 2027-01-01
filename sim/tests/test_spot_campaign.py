@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness_fixtures import (  # noqa: E402
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    _write_manifest,
     counted_sources_reads,
     metadata_pdk,
     fake_klt_fault,
@@ -100,8 +101,7 @@ def run_quietly(main_fn, argv, env=None) -> tuple[int, str]:
 def write_testbench(root: Path, slug: str, manifest: dict) -> None:
     directory = root / "sim" / slug / "testbench"
     directory.mkdir(parents=True)
-    (directory / "frag.spice").write_text("* fragment\nV1 in 0 DC 1\n")
-    (directory / "tb.json").write_text(json.dumps(manifest))
+    _write_manifest(directory, manifest, "* fragment\nV1 in 0 DC 1\n")
 
 
 def write_pdk_tree(root: Path, *variants: str) -> Path:
