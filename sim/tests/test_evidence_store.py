@@ -3,6 +3,8 @@
 
 No PDK, ngspice, klt or broker required: a fake ``klt`` stands in for
 ``klt artifact put`` and appends manifest entries the way the real one does.
+The manifest-backed lint cases write their manifests themselves and launch
+nothing, so they also run where the temp directory cannot execute the stub.
 
     python3 -m unittest discover -s sim/tests -v
 """
@@ -80,7 +82,23 @@ class StoreCase(unittest.TestCase):
             yield puts
 
 
-class StoreRunTests(StoreCase):
+class ManifestLintMixin:
+    """Lint the ``bench`` evidence a case wrote under ``self.root``."""
+
+    def lint_experiment(self, paths: list[str]) -> list:
+        """Use the fixture's paths so Git excludes cannot hide corner logs."""
+        experiments = evidence_lint.collect_experiments(paths)
+        return evidence_lint.check_experiments(self.root, experiments)
+
+    def lint(self, text=None, logs=()):
+        paths = write_experiment(self.root, slug="bench", text=text, logs=logs)
+        return self.lint_experiment(paths)
+
+    def record_citing(self, rel: str, **overrides) -> str:
+        return valid_record(Links=f"Stored evidence manifest: `{rel}`", **overrides)
+
+
+class StoreRunTests(ManifestLintMixin, StoreCase):
     def test_stores_each_log_and_writes_manifest(self):
         stored = self.store()
         self.assertEqual(
@@ -102,6 +120,10 @@ class StoreRunTests(StoreCase):
         self.assertEqual(
             manifest["entries"][1]["sha256"], hashlib.sha256(b"log one\n").hexdigest()
         )
+        # The linter takes the manifest as the writer left it: a record citing
+        # it passes with no committed logs. ``ManifestBackedLintTests`` holds
+        # the rules themselves, over manifests it writes without ``klt``.
+        self.assertEqual(self.lint(self.record_citing(stored["manifest"])), [])
 
     def test_one_artifact_put_stores_every_staged_log(self):
         """The whole run goes to ``klt`` in one process (issue #908): a launch
@@ -277,20 +299,36 @@ class PreflightTests(StoreCase):
                 evidence_store.preflight(self.root, str(self.klt), env={})
 
 
-class ManifestBackedLintTests(StoreCase):
-    """A record citing a manifest lints without committed logs."""
+class ManifestBackedLintTests(ManifestLintMixin, unittest.TestCase):
+    """A record citing a manifest lints without committed logs.
 
-    def lint_experiment(self, paths: list[str]) -> list:
-        """Use the fixture's paths so Git excludes cannot hide corner logs."""
-        experiments = evidence_lint.collect_experiments(paths)
-        return evidence_lint.check_experiments(self.root, experiments)
+    No case here stores anything: each writes the manifest its record cites
+    (``write_manifest``) and the linter reads it from disk, so the class
+    needs no ``klt`` stub and runs on a ``noexec`` temp directory (issue
+    #1915). ``StoreRunTests`` lints a manifest ``store_run`` itself wrote.
+    """
 
-    def lint(self, text=None, logs=()):
-        paths = write_experiment(self.root, slug="bench", text=text, logs=logs)
-        return self.lint_experiment(paths)
+    def setUp(self):
+        self.root = make_temp_dir(self)
 
-    def record_citing(self, rel: str, **overrides) -> str:
-        return valid_record(Links=f"Stored evidence manifest: `{rel}`", **overrides)
+    def write_manifest(
+        self,
+        logs: tuple = ("ss_-40c_2.97v.log", "tt_27c_3.30v.log"),
+        record_id: str = RECORD_ID,
+    ) -> str:
+        """Write the manifest ``bench``'s ``record_id`` cites; return its repo path.
+
+        It carries what the linter reads of a manifest and no more: one
+        ``entries[].name`` per log, in the order given, under the prefix the
+        writer stores logs with. The default is the pair ``StoreCase``
+        stages, named and ordered as ``store_run`` leaves them.
+        """
+        rel = evidence_lint.manifest_rel_path("bench", record_id)
+        prefix = evidence_lint.stored_log_prefix("bench", record_id)
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"entries": [{"name": prefix + log} for log in logs]}))
+        return rel
 
     def successor_chain(self, head_logs: tuple, predecessor_logs: tuple = ()) -> list[str]:
         """Return paths for a manifest-cited ``RECORD_ID`` and its head ``OLDER_ID``.
@@ -299,7 +337,7 @@ class ManifestBackedLintTests(StoreCase):
         ``predecessor_logs`` committed alongside it, itself an error);
         ``OLDER_ID`` commits ``head_logs`` and supersedes it.
         """
-        rel = self.store()["manifest"]
+        rel = self.write_manifest()
         paths = write_experiment(
             self.root, slug="bench", text=self.record_citing(rel), logs=predecessor_logs
         )
@@ -313,7 +351,7 @@ class ManifestBackedLintTests(StoreCase):
         return paths
 
     def test_manifest_backed_record_passes_without_logs(self):
-        rel = self.store()["manifest"]
+        rel = self.write_manifest()
         self.assertEqual(self.lint(self.record_citing(rel)), [])
 
     def test_an_undersized_successor_of_a_manifest_backed_predecessor_is_rejected(self):
@@ -373,12 +411,7 @@ class ManifestBackedLintTests(StoreCase):
         committed logs. So the head reports the mixed storage, then a
         one-versus-two deficit, although it commits more logs than the
         predecessor has."""
-        stage = self.root / "sim" / ".work" / ".stage" / "bench" / OLDER_ID
-        stage.mkdir(parents=True)
-        (stage / "tt_27c_3.30v.log").write_text("head log\n")
-        rel = evidence_store.store_run(
-            "bench", OLDER_ID, stage, self.root, klt=str(self.klt)
-        )["manifest"]
+        rel = self.write_manifest(("tt_27c_3.30v.log",), record_id=OLDER_ID)
         paths = write_experiment(
             self.root, slug="bench", logs=("ff_125c_3.63v.log", "ss_-40c_2.97v.log")
         )
@@ -399,19 +432,12 @@ class ManifestBackedLintTests(StoreCase):
         )
 
     def test_bad_corner_id_in_manifest_names_is_rejected(self):
-        rel = self.store()["manifest"]
-        path = self.root / rel
-        doc = json.loads(path.read_text())
-        doc["entries"][0]["name"] = f"sim/bench/corners/{RECORD_ID}/bogus.log"
-        path.write_text(json.dumps(doc))
+        rel = self.write_manifest(("bogus.log", "tt_27c_3.30v.log"))
         problems = [str(p) for p in self.lint(self.record_citing(rel))]
         self.assertTrue(any("bogus" in p for p in problems), problems)
 
     def test_operating_point_cross_check_runs_over_manifest_names(self):
-        (self.stage / "tt_27c_3.30v.log").unlink()
-        (self.stage / "ss_-40c_2.97v.log").unlink()
-        (self.stage / "tt_27c_3.30v_742p5mbps.log").write_text("eye\n")
-        rel = self.store()["manifest"]
+        rel = self.write_manifest(("tt_27c_3.30v_742p5mbps.log",))
         text = self.record_citing(
             rel, **{"Operating point": "270 Mbps/lane", "Transient settings": "tstep 1p"}
         )
@@ -423,17 +449,14 @@ class ManifestBackedLintTests(StoreCase):
         fails the grammar is reported once, under the manifest, for that
         alone -- its trailing rate is not collected, so the record is not
         also held to declare an Operating point."""
-        (self.stage / "tt_27c_3.30v.log").unlink()
-        (self.stage / "ss_-40c_2.97v.log").unlink()
-        (self.stage / "tt_27c_nominal_742p5mbps.log").write_text("eye\n")
-        rel = self.store()["manifest"]
+        rel = self.write_manifest(("tt_27c_nominal_742p5mbps.log",))
         problems = self.lint(self.record_citing(rel))
         self.assertEqual(len(problems), 1, [str(p) for p in problems])
         self.assertEqual(problems[0].path, rel)
         self.assertIn("supply field 'nominal'", str(problems[0]))
 
     def test_committed_logs_alongside_manifest_are_rejected(self):
-        rel = self.store()["manifest"]
+        rel = self.write_manifest()
         problems = [
             str(p) for p in self.lint(self.record_citing(rel), logs=("tt_27c_3.30v.log",))
         ]
