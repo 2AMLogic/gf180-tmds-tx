@@ -85,6 +85,7 @@ from .request_inputs import (
 from .runner import (
     RATE_PARAM,
     SUPPLY_PARAM,
+    SWEPT_PARAMS,
     TEMP_PARAM,
     PointResult,
     _checked_manifest_params,
@@ -404,19 +405,29 @@ def _report_grid(
 
 def _parameter_slices(corners: list[dict], tb: Testbench):
     """Verify each combination against its own full PVT grid, even if absent."""
-    if not tb.envelope_sweeps:
-        yield "", corners
-        return
+    if not isinstance(corners, list):
+        raise EnvelopeError("report corners must be an array")
+    allowed = {*SWEPT_PARAMS, *tb.envelope_sweeps}
+    # With no extra axes, product() gives one unlabeled group. Check its
+    # rows too, so a report from a removed sweep cannot pass as the default.
     groups = {key: [] for key in itertools.product(*tb.envelope_sweeps.values())}
     for entry in corners:
-        params = entry.get("params") or {}
+        if not isinstance(entry, dict):
+            raise EnvelopeError("report corner must be an object")
+        corner_id = entry.get("corner_id")
+        params = entry.get("params")
+        if not isinstance(params, dict):
+            raise EnvelopeError(f"expected a params object at {corner_id}")
+        extra = params.keys() - allowed
+        if extra:
+            raise EnvelopeError(f"undeclared swept parameters at {corner_id}: {sorted(extra)}")
         key = tuple(params.get(name) for name in tb.envelope_sweeps)
         if not all(is_finite_number(v) for v in key) or key not in groups:
-            raise EnvelopeError(f"unexpected swept parameters at {entry.get('corner_id')}: {key}")
+            raise EnvelopeError(f"unexpected swept parameters at {corner_id}: {key}")
         groups[key].append(entry)
     for key, entries in groups.items():
         label = ", ".join(f"{name}={v}" for name, v in zip(tb.envelope_sweeps, key))
-        yield f"{label}: ", entries
+        yield (f"{label}: " if label else ""), entries
 
 
 def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> list[str]:
