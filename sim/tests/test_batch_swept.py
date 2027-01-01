@@ -19,7 +19,6 @@ by request stem.
 from __future__ import annotations
 
 import contextlib
-import copy
 import dataclasses
 import io
 import itertools
@@ -57,7 +56,6 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
-from harness import klt_envelope as envelope_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -1103,34 +1101,61 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
     the shape every swept request returns -- replayed through
     ``swept_results``, ``assemble`` and ``evaluate_results``. Nothing is
     submitted and the envelope is only read. The grid and the measurement
-    contract come from that envelope and its committed request, not from the
-    live bench: the bench gains measurements and checks over time, and a
-    recorded receipt does not.
+    contract come from that envelope's committed request, not from the live
+    bench: the bench gains measurements and checks over time, and a recorded
+    receipt does not. Nor do they come from the report, whose corners are
+    held to the points the request asked for (issue #1840).
 
     A corner's identity is its echo (issue #819 carried into the swept form):
     the point a result is recorded under is the one the receipt names, so a
     report that names the grid back exactly once is the whole check -- and a
     corner whose echo cannot name a point is refused outright, never
     recorded under a guess.
+
+    The pair is read once for the class and every test shares what was read.
+    No test edits it: one that needs a different report builds its own
+    (``with_own_first_corner``).
     """
 
     ENVELOPE = SIM_DIR / "cml-driver-eye" / "envelopes" / "20261124-052134-d358846.json"
     REQUEST = ENVELOPE.with_name(f"{ENVELOPE.stem}.request.json")
 
-    def setUp(self):
-        self.report = json.loads(self.ENVELOPE.read_text())
-        self.keys = [
-            (
-                entry["process"], float(entry["temperature_c"]),
-                float(entry["params"][envelope_mod.SUPPLY_PARAM]), float(entry["params"][envelope_mod.RATE_PARAM]),
-            )
-            for entry in self.report["corners"]
+    @classmethod
+    def setUpClass(cls):
+        cls.report = json.loads(cls.ENVELOPE.read_text())
+        # Released with the class rather than held for the rest of the run.
+        cls.addClassCleanup(delattr, cls, "report")
+        request = json.loads(cls.REQUEST.read_text())
+        # The expected grid, decoded here from the request's own axes and not
+        # by the reader under test: every process at every temperature at
+        # every paired (supply, rate) row, in the order ``klt sim`` expands
+        # them.
+        axes = request["corners"]
+        pairs = zip(axes["params"]["vdd_val"], axes["params"]["rate_val"], strict=True)
+        cls.keys = [
+            (process["name"], temp_c, vdd, rate)
+            for process, temp_c, (vdd, rate) in itertools.product(axes["process"], axes["temperature_c"], pairs)
         ]
-        self.points = [make_point(*key) for key in self.keys]
-        names = [m["name"] for m in json.loads(self.REQUEST.read_text())["measurements"]]
-        self.tb = dataclasses.replace(
-            per_rate_testbench(self), measure={name: name for name in names}, checks={}
+        cls.points = [make_point(*key) for key in cls.keys]
+        # The readers replayed here take a bench's measurement names and its
+        # checks and nothing else, so this one is built directly over the
+        # archived body: the request's measurements, and no checks.
+        cls.tb = tb_mod.Testbench(
+            directory=cls.ENVELOPE.parent,
+            name=cls.ENVELOPE.stem,
+            netlist=cls.ENVELOPE.with_name(request["netlist"]),
+            measure={m["name"]: m["name"] for m in request["measurements"]},
         )
+
+    def with_own_first_corner(self) -> dict:
+        """The archived report with a first corner the caller may edit.
+
+        The report, its corner list and that corner are copies. Every value
+        inside them is still the shared archive's, so an edit sets or removes
+        the first corner's own fields and reaches no deeper.
+        """
+        first, *rest = self.report["corners"]
+        return {**self.report, "corners": [dict(first), *rest]}
 
     def test_the_envelope_is_a_whole_grid_of_distinct_points(self):
         self.assertEqual(len(self.keys), 90)
@@ -1165,7 +1190,7 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
             (("temperature_c",), "names no temperature_c"),
         ):
             with self.subTest(absent=absent):
-                report = copy.deepcopy(self.report)
+                report = self.with_own_first_corner()
                 for key in absent:
                     report["corners"][0].pop(key)
                 with self.assertRaisesRegex(batch_mod.BatchError, message):
@@ -1220,7 +1245,7 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
         """One corner returned under another's identity: the report names one
         point twice and another not at all, so the grid is not accounted for
         exactly once and no record may be built from it."""
-        report = copy.deepcopy(self.report)
+        report = self.with_own_first_corner()
         report["corners"][0].update(process="ss", temperature_c=125.0)
         results = batch_mod.swept_results(report, self.tb)
         self.assertEqual(len(results), 90)
