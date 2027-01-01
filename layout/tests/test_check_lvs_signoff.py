@@ -32,10 +32,10 @@ REGRESSED = FIXTURES / "klayout_tools_1196"
 COMMITTED_REPORTS = REPO_ROOT / "layout" / "lvs_reports"
 
 
-def run_checker(reports_dir: Path) -> tuple[int, str]:
+def run_checker(reports_dir: Path, *flags: str) -> tuple[int, str]:
     buffer = io.StringIO()
     with redirect_stdout(buffer):
-        code = check_lvs_signoff.main(["--reports-dir", str(reports_dir)])
+        code = check_lvs_signoff.main(["--reports-dir", str(reports_dir), *flags])
     return code, buffer.getvalue()
 
 
@@ -113,16 +113,75 @@ class SyntheticCaseTest(unittest.TestCase):
         return reports_dir / f"{cell}.lvs.json"
 
     def test_warning_only_mismatch_is_not_a_negative_control(self):
-        """`mismatch` reached without a single error-severity finding."""
+        """`mismatch` reached without a single error-severity finding.
+
+        The verdict has to come from the findings, whatever the report's own
+        ``error_count`` says (issue #1985). Zeroing the total along with the
+        severities passes even for a checker that never reads a finding, so
+        the total the real run left behind -- stale, still positive, and the
+        case that used to exit 0 -- is exercised beside it.
+        """
+        for total in ("zeroed", "stale"):
+            with self.subTest(total=total):
+                path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
+                report = json.loads(path.read_text(encoding="utf-8"))
+                # Sanity-check the starting point: a full report whose total
+                # is positive, so leaving it alone really is the stale case.
+                self.assertIsNot(report.get("mismatches_omitted"), True)
+                self.assertGreaterEqual(report["error_count"], 1)
+                if total == "zeroed":
+                    report["error_count"] = 0
+                for finding in report["mismatches"]:
+                    finding["severity"] = "warning"
+                path.write_text(json.dumps(report), encoding="utf-8")
+                code, output = run_checker(path.parent, "--list")
+                self.assertEqual(code, 1, output)
+                self.assertIn("0 error-severity findings", output)
+                # `--list` reports what the findings say, not the total.
+                self.assertRegex(output, r"(?<!\d)0 error\(s\)")
+
+    def test_zero_total_over_error_findings_fails(self):
+        """The contradiction the other way round still fails the build.
+
+        Counting from the findings alone would let this one through: the
+        errors are all there, only the total denies them.
+        """
         path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
         report = json.loads(path.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(check_lvs_signoff._error_count(report), 1)
         report["error_count"] = 0
-        for finding in report["mismatches"]:
-            finding["severity"] = "warning"
         path.write_text(json.dumps(report), encoding="utf-8")
         code, output = run_checker(path.parent)
         self.assertEqual(code, 1, output)
-        self.assertIn("0 error-severity findings", output)
+        self.assertIn("error_count 0 contradicts", output)
+
+    def test_report_without_a_total_is_counted_from_its_findings(self):
+        """Reports committed before ``error_count`` existed keep passing."""
+        path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
+        report = json.loads(path.read_text(encoding="utf-8"))
+        del report["error_count"]
+        path.write_text(json.dumps(report), encoding="utf-8")
+        code, output = run_checker(path.parent)
+        self.assertEqual(code, 0, output)
+
+    def test_total_stands_in_only_for_explicitly_omitted_findings(self):
+        """``klt lvs --omit-mismatches``: the total is all such a report has.
+
+        That run empties ``mismatches`` beside ``mismatches_omitted: true``
+        and keeps the totals, so there the total is the count. The same
+        emptied list without the declaration is a full report listing no
+        errors, and its positive total is as stale as any other.
+        """
+        for omitted, expected in ((True, 0), (False, 1)):
+            with self.subTest(mismatches_omitted=omitted):
+                path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
+                report = json.loads(path.read_text(encoding="utf-8"))
+                self.assertGreaterEqual(report["error_count"], 1)
+                report["mismatches"] = []
+                report["mismatches_omitted"] = omitted
+                path.write_text(json.dumps(report), encoding="utf-8")
+                code, output = run_checker(path.parent)
+                self.assertEqual(code, expected, output)
 
     def test_txt_json_disagreement_fails(self):
         """The klayout-tools#1185 hazard: two runs, two different verdicts."""

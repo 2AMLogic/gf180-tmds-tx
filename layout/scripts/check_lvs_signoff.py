@@ -48,7 +48,10 @@ What is checked, per ``layout/lvs_reports/<cell>.lvs.json``
    mismatch`` **and** carries at least one ``severity: error`` finding. The
    error-severity half matters: ``klt lvs`` also emits ``severity: warning``
    topology notes on a perfectly clean cell, so "mismatch" alone could in
-   principle be reached without any real, disqualifying finding.
+   principle be reached without any real, disqualifying finding. The errors
+   are counted from the findings themselves, and a report's own
+   ``error_count`` total must agree with that count (issue #1985): a total
+   left over from an earlier run is not evidence that this one found anything.
 3. Every other (intact) cell reports ``status: match``, unless it is listed
    in ``DOCUMENTED_MISMATCHES`` below -- an explicit, rationale-carrying
    allowlist, so an accepted mismatch is a deliberate, reviewed entry in this
@@ -105,16 +108,31 @@ NEGATIVE_CONTROL_SUFFIXES = ("_shorted", "_negctl")
 _TXT_FIELD = re.compile(r"^(?P<key>status|mismatches):\s*(?P<value>.+?)\s*$")
 
 
+def _findings_omitted(report: dict) -> bool:
+    """True for a ``klt lvs --omit-mismatches`` report.
+
+    Such a run empties ``mismatches`` and says so with ``mismatches_omitted:
+    true``, keeping the totals. Only that explicit ``true`` counts: a report
+    whose findings are merely absent has not declared them omitted.
+    """
+    return report.get("mismatches_omitted") is True
+
+
 def _error_count(report: dict) -> int:
     """Number of error-severity findings in a ``klt lvs`` JSON report.
 
-    ``error_count`` is a newer top-level field; reports committed before it
-    existed carry the same information per-finding, so fall back to counting
-    ``mismatches[].severity`` rather than treating an older report as having
-    zero errors (which would silently pass rule 2).
+    Counted from ``mismatches[].severity``. The findings are the evidence and
+    the top-level ``error_count`` only summarises them, so a full report is
+    never taken at its total's word (issue #1985) -- `check_report` fails one
+    whose total disagrees. This is also what keeps reports committed before
+    ``error_count`` existed working: they carry the findings and no total.
+
+    The total is the count only where there is nothing else to count: a
+    report that declares its findings omitted (`_findings_omitted`).
     """
-    if isinstance(report.get("error_count"), int):
-        return report["error_count"]
+    if _findings_omitted(report):
+        total = report.get("error_count")
+        return total if isinstance(total, int) else 0
     return sum(
         1
         for finding in report.get("mismatches", [])
@@ -208,6 +226,24 @@ def check_report(path: Path) -> tuple[list[str], dict]:
                 f"{txt_path}: mismatches {txt_count} contradicts {path.name}'s "
                 f"{count}"
             )
+
+    # A full report's own total must agree with the findings it summarises.
+    # `errors` is already the findings' count, so a stale total cannot carry
+    # rule 2 below; a total that disagrees in either direction (a stale 4 over
+    # no errors, a zero over four) still marks a report no single run wrote.
+    declared = report.get("error_count")
+    if (
+        not _findings_omitted(report)
+        and isinstance(declared, int)
+        and declared != errors
+    ):
+        failures.append(
+            f"{path}: error_count {declared} contradicts the {errors} "
+            f"error-severity finding(s) in its own mismatches -- `klt lvs` "
+            f"tallies that total from the findings it lists, so this report "
+            f"was edited or assembled from more than one run; regenerate the "
+            f"pair from one run (layout/README.md)"
+        )
 
     # 2. a negative control must actually fail, on a real (error) finding.
     if negative_control:
