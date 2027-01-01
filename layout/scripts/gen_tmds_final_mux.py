@@ -426,8 +426,6 @@ def metal2_connectivity(
     mt_g = p("mt", "U0_G")
     mb_g = p("mb", "U0_G")
     mb_d = p("mb", "U0_D")
-    rlp_a = p("rlp", "R0_A")
-    mb_s = p("mb", "U0_S")
 
     nets: list[dict[str, Any]] = [
         {
@@ -471,6 +469,8 @@ def metal2_connectivity(
         # in the west corridor (module docstring) -- a Metal1 jumper between
         # them would be a route-vs-route collision klt gen-compose rejects, so
         # the defect could not be drawn at all on that layer.
+        rlp_a = p("rlp", "R0_A")
+        mb_s = p("mb", "U0_S")
         nets.append(
             {
                 "net": "VSS",
