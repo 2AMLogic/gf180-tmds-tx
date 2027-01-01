@@ -82,7 +82,7 @@ from .runner import (
     _prepare_options,
     _rate_note,
 )
-from .testbench import Testbench
+from .testbench import Testbench, is_finite_number
 
 KLT = os.environ.get("KLT_BIN", "klt")
 #: Seconds `klt sim` waits for fleet capacity per submit (host rule: every
@@ -456,10 +456,6 @@ def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] |
     return f"klt sim exit {proc.returncode}, no JSON report: {reason}"
 
 
-def _is_json_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 @dataclass(frozen=True)
 class GridCoverage:
     """What :func:`grid_coverage` found in one returned grid. Each caller
@@ -524,8 +520,11 @@ def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, fl
     readers -- batch PVT (:func:`swept_results`) and the item 5 envelope
     verifier (``klt_envelope.report_points``) -- so the two cannot disagree
     on which of the bench's measurements a corner left out (issue #782).
-    This is the one numeric decoder: a measurement whose ``value`` is null,
-    a boolean, nonnumeric or absent is not a value. ``values`` holds every
+    This is the one numeric decoder, over the manifest loader's number rule
+    (``testbench.is_finite_number``, issue #1937): a measurement whose
+    ``value`` is null, a boolean, nonnumeric, absent, ``NaN``, infinite or
+    an integer too large for a float is not a value, so a reading no check
+    can compare is missing rather than present. ``values`` holds every
     numeric measurement as a float, expected or not, the last one winning a
     repeated name; ``missing`` lists the expected names not among them, in
     the caller's order.
@@ -535,7 +534,7 @@ def corner_coverage(corner: dict, expected: Iterable[str]) -> tuple[dict[str, fl
     values: dict[str, float] = {}
     for m in corner.get("measurements") or []:
         value = m.get("value")
-        if _is_json_number(value):
+        if is_finite_number(value):
             values[m.get("name")] = float(value)
     missing = [name for name in expected if name not in values]
     return values, missing
@@ -893,6 +892,16 @@ def _resumable(report: dict) -> bool:
     return _remote_receipt(report).get("resumable") is True
 
 
+def _diagnostic_corner_id(entry: object) -> str | None:
+    """Use a point name for diagnostics only when the echo identifies one."""
+    if not isinstance(entry, dict):
+        return None
+    try:
+        return swept_point(entry).corner_id
+    except BatchError:
+        return None
+
+
 def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
     """``code: n corner(s) (a, b, c, ...)`` per diagnostic code, a corner
     counted under each of its unrun codes and named by its harness corner
@@ -900,10 +909,7 @@ def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
     per code."""
     by_code: dict[str, list[str]] = {}
     for corner, codes in unrun:
-        try:
-            name = swept_point(corner).corner_id
-        except BatchError:
-            name = str(corner.get("corner_id"))
+        name = _diagnostic_corner_id(corner) or str(corner.get("corner_id"))
         for code in sorted(codes):
             by_code.setdefault(code, []).append(name)
     parts = []
@@ -991,10 +997,12 @@ def swept_point(entry: dict) -> PvtPoint:
     ``process`` name, ``temperature_c``, and ``params``' supply and (when
     the grid has a rate axis) rate. The one decoder of that identity, shared
     by :func:`swept_results` and the envelope verifier
-    (``klt_envelope.report_points``). Coordinates must be JSON numbers: a
-    string or boolean is not coerced. Refuses a corner whose echo cannot name
-    a point -- an unknown process, a missing or non-numeric temperature or
-    supply, or a non-numeric rate -- as :class:`BatchError`: a measurement
+    (``klt_envelope.report_points``). Coordinates must be finite JSON
+    numbers, by the rule measurements are read with
+    (``testbench.is_finite_number``): a string or boolean is not coerced.
+    Refuses a corner whose echo cannot name a point -- an unknown process, a
+    missing, non-numeric or non-finite temperature or supply, or a
+    non-numeric or non-finite rate -- as :class:`BatchError`: a measurement
     tied to no condition is never recorded or graded under any point."""
     name = str(entry.get("process") or "")
     params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
@@ -1009,10 +1017,10 @@ def swept_point(entry: dict) -> PvtPoint:
             ("temperature_c", entry.get("temperature_c")),
             (SUPPLY_PARAM, params.get(SUPPLY_PARAM)),
         )
-        if not _is_json_number(value)
+        if not is_finite_number(value)
     ]
     rate = params.get(RATE_PARAM)
-    if rate is not None and not _is_json_number(rate):
+    if rate is not None and not is_finite_number(rate):
         unnamed.append(RATE_PARAM)
     if unnamed:
         raise BatchError(
@@ -1130,8 +1138,16 @@ def _attempt_transcript(
     return text
 
 
+def _incomplete_log_names(report: dict, stem: str) -> Iterator[str]:
+    """Keep unmappable entries under the request stem and their report
+    position. A raw klt corner id can contain path separators."""
+    for index, entry in enumerate(report["corners"], 1):
+        name = _diagnostic_corner_id(entry)
+        yield f"{name}.log" if name else f"{stem}.unmapped-{index}.log"
+
+
 def _write_swept_logs(
-    results: list[PointResult],
+    log_names: Iterable[str],
     attempts: list[tuple[str, subprocess.CompletedProcess]],
     report: dict,
     log_dir: Path,
@@ -1143,10 +1159,10 @@ def _write_swept_logs(
     the request was submitted again -- and then, from the final report, the
     corner's own entry and the receipt's job ids. The request's full stdout
     report holds every corner; it stays in ``report.json`` under the output
-    directory rather than being copied into each corner's log. ``results`` is
-    :func:`swept_results` of this same ``report``, so each result's entry is
-    the one at its own position. Entries that name one point twice share a
-    filename, and the last one's log is what remains.
+    directory rather than being copied into each corner's log. ``log_names``
+    follows report order, from :func:`swept_results` or, for a leg that
+    never finished, :func:`_incomplete_log_names`. Entries that name one
+    point twice share a filename, and the last one's log is what remains.
     """
     remote = _remote_receipt(report)
     fleet = {
@@ -1157,8 +1173,8 @@ def _write_swept_logs(
     head = _attempt_transcript(attempts)
     foot = f"--- fleet ---\n{json.dumps(fleet, indent=2)}\n"
     log_dir.mkdir(parents=True, exist_ok=True)
-    for result, entry in zip(results, report.get("corners") or []):
-        (log_dir / result.log).write_text(f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n{foot}")
+    for filename, entry in zip(log_names, report.get("corners") or []):
+        (log_dir / filename).write_text(f"{head}--- report corner ---\n{json.dumps(entry, indent=2)}\n{foot}")
 
 
 def _write_no_report_log(
@@ -1199,10 +1215,10 @@ def run_swept(
     each group's axes are validated once (:func:`swept_axes`), its body is
     composed once and its request submitted once
     (:func:`_submit_swept`), ``jobs`` bounding the shard jobs klt keeps in
-    flight. Every returned corner becomes a result under the record path's
-    rules (:func:`swept_results`) and gets its log written; then
-    :func:`assemble` holds the whole grid to exactly once and ``on_result``
-    fires per point, in grid order, once the leg is complete.
+    flight. Each corner of a completed request becomes a result under the
+    record path's rules (:func:`swept_results`) and gets its log written.
+    Then :func:`assemble` holds the whole grid to exactly once and
+    ``on_result`` fires per point, in grid order, once the leg is complete.
 
     Nothing is recorded from a leg that did not measure every point: a
     request still refused for capacity raises :class:`CapacityRefused`, one
@@ -1242,12 +1258,15 @@ def run_swept(
             ) from exc
         report = submission.report
         if report is not None:
-            group_results = swept_results(report, tb, dut_sha256=dut.sha256)
-            _write_swept_logs(group_results, submission.attempts, report, log_dir)
-            results += group_results
             unrun = submission.unrun
             if not unrun:
+                group_results = swept_results(report, tb, dut_sha256=dut.sha256)
+                _write_swept_logs((r.log for r in group_results), submission.attempts, report, log_dir)
+                results += group_results
                 continue
+            # An incomplete request can never yield results. A bad echo must
+            # not prevent logging the other corners or reporting the lost shard.
+            _write_swept_logs(_incomplete_log_names(report, stem), submission.attempts, report, log_dir)
             raise LegIncomplete(
                 f"batch leg incomplete: {len(unrun)} of this request's {len(group)} unit(s) "
                 f"never ran on the fleet ({_unrun_summary(unrun)}), so nothing may be "

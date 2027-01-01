@@ -441,12 +441,15 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   (`lost_shard`, `batch_job_interrupted`, ...) gets one `klt sim --resume` on
   the same request and output directory, when klt kept state to resume from
   (`environment.remote.resumable`): klt collects the shards that finished
-  and submits only the rest. klt kept no such state, the leg is not
-  resubmitted. The harness resumes once because a later fleet relaunch of
+  and submits only the rest. Without that state the harness skips the
+  resume. The harness resumes once because a later fleet relaunch of
   the old job could incur a second charge. Corners still unrun after that
   resume stop the leg with `batch.LegIncomplete`: `run_corners.py` exits 2,
-  writes no record, and klt's shard map stays in the scratch directory the
-  message names; submit the leg again when the fleet has capacity. The
+  writes no record, and names the scratch directories holding klt's shard
+  map and the transcripts. If a corner's coordinates cannot identify a
+  point, the summary uses klt's corner ID and the transcript goes in
+  `<request>.unmapped-<n>.log`, where `n` counts entries in the final
+  report starting at 1. Submit the leg again when the fleet has capacity. The
   receipt lookup is the `--resume` contract klt documents in
   `docs/cli/sim.md` as of `0.10.11.dev396+gade847473ac6`, the client that
   produced the #942 evidence. The harness does not check the client's
@@ -463,11 +466,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   `temperature_c` and `params` (`vdd_val`, `rate_val`), so all four of a
   point's conditions are confirmed -- the per-point form, whose supply and
   rate travelled in the circuit body where `klt sim` could not echo them,
-  could confirm only process and temperature. A corner whose echo names no
-  known point (an unknown process, a missing or non-numeric condition) is
-  refused outright, and a report that names the grid back anything but
-  exactly once is refused by `batch.assemble`: nothing is recorded under a
-  guess.
+  could confirm only process and temperature. The harness rejects an
+  unknown process or a missing, non-numeric or non-finite coordinate.
+  An absent or null rate identifies a point without a rate axis.
+  `batch.assemble` requires every point in the grid exactly once.
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
   reported (not this host's). A corner's `batch job` is the shard job that

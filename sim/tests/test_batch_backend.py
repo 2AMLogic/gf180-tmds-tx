@@ -965,6 +965,23 @@ class McRequestTests(unittest.TestCase):
         for empty in ({}, {"measurements": None}, {"measurements": []}):
             self.assertEqual(batch_mod.corner_coverage(empty, ["a"]), ({}, ["a"]))
 
+    def test_corner_coverage_skips_a_number_that_is_not_finite(self):
+        """The manifest loader's number rule (issue #1937): NaN, an infinity
+        and an integer too large for a float are skipped like a null -- the
+        last finite reading under a name stands, and the names left without
+        one come back in the caller's order."""
+        inf, nan = float("inf"), float("nan")
+        corner = {"measurements": [
+            {"name": "a", "value": 1}, {"name": "a", "value": 4}, {"name": "a", "value": inf},
+            {"name": "b", "value": inf}, {"name": "c", "value": -inf}, {"name": "d", "value": nan},
+            {"name": "e", "value": 10**400}, {"name": "f", "value": 1.5e308},
+            {"name": "g", "value": 2**1023}, {"name": "h", "value": 2**1024},
+        ]}
+        values, missing = batch_mod.corner_coverage(corner, ["h", "e", "g", "c", "a", "d", "f", "b"])
+        self.assertEqual(values, {"a": 4.0, "f": 1.5e308, "g": float(2**1023)})
+        self.assertEqual([type(v) for v in values.values()], [float, float, float])
+        self.assertEqual(missing, ["h", "e", "c", "d", "b"])
+
     def test_diagnostic_summary_keeps_three_and_prefers_the_message(self):
         """The shared formatter (issue #782): at most three diagnostics, each
         its message or, when that is empty or absent, its code."""

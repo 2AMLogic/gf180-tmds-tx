@@ -44,6 +44,7 @@ from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
+from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
 BENCHES = (
@@ -68,6 +69,11 @@ run_envelope = load_script(SIM_DIR / "run_envelope.py", "run_envelope_under_test
 #: Measured unit intervals: each carries a ``min_spread_pct`` check that only
 #: a rate axis that reached the deck can satisfy.
 UI_MEASURES = ("ui_ref", "ui_tr")
+
+#: JSON number literals that ``json`` decodes to a value no limit can be
+#: compared with: both infinities (an out-of-range literal), NaN, and an
+#: integer too large for a float.
+UNUSABLE_NUMBERS = ("1e999", "-1e999", "NaN", "1" + "0" * 400)
 
 
 def _default_reading(limits: dict | None) -> float:
@@ -936,13 +942,71 @@ class ReportPointTests(unittest.TestCase):
         self.assertEqual({r.message for r in results}, {""})
         self.assertTrue(all(not r.missing for r in results))
 
+    def test_a_reading_that_is_not_a_finite_number_is_missing_for_both_readers(self):
+        # Issue #1937: ``1e999`` decodes to infinity, and one infinite
+        # ``ui_ref`` turned the grid's spread into NaN, which compares as
+        # neither below nor above the 50 % minimum -- so both readers passed
+        # a grid whose rate-axis check had compared nothing.
+        tb = _TB_BY_NAME["cml-driver-eye"]
+
+        def report_with_first_ui_ref(value=None):
+            report = _synthetic_report(tb)
+            # Without a job id the batch reader errors every corner anyway.
+            report["environment"] = {"remote": {"job_id": "job-a"}}
+            if value is not None:
+                first = report["corners"][0]["measurements"]
+                next(m for m in first if m["name"] == "ui_ref")["value"] = value
+            return report
+
+        report = report_with_first_ui_ref()
+        results = batch_mod.swept_results(report, tb)
+        self.assertEqual({r.status for r in results}, {"ok"})
+        self.assertEqual(evaluate_results(tb, results)["status"], "pass")
+        self.assertEqual(klt.grid_problems([(None, report)], tb), [])
+        first_id = results[0].point.corner_id
+
+        for literal in UNUSABLE_NUMBERS:
+            with self.subTest(literal=literal[:8]):
+                report = report_with_first_ui_ref(json.loads(literal))
+                values, missing = batch_mod.corner_coverage(report["corners"][0], tb.measure)
+                self.assertNotIn("ui_ref", values)
+                self.assertEqual(missing, ["ui_ref"])
+
+                results = batch_mod.swept_results(report, tb)
+                self.assertEqual([r.status for r in results], ["failed"] + ["ok"] * 89)
+                self.assertEqual(results[0].missing, ["ui_ref"])
+                self.assertEqual(results[0].job_id, "job-a")
+                self.assertEqual(evaluate_results(tb, results)["status"], "error")
+
+                point = klt.report_points(report["corners"], tb)[0]
+                self.assertEqual((point.status, point.missing), ("error", ["ui_ref"]))
+                self.assertEqual(
+                    klt.grid_problems([(None, report)], tb),
+                    [f"corner {first_id}: klt sim status not 'pass'"],
+                )
+
+    def test_a_swept_parameter_that_is_not_a_finite_number_names_no_slice(self):
+        # The extra sweep axes take the same number rule as the PVT
+        # coordinates; a slice is only ever one of the manifest's own values.
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        (name,) = tb.envelope_sweeps
+        for literal in UNUSABLE_NUMBERS:
+            with self.subTest(literal=literal[:8]):
+                entry = {"corner_id": "tt/unit-0", "params": {name: json.loads(literal)}}
+                with self.assertRaisesRegex(
+                    klt.EnvelopeError, "unexpected swept parameters at tt/unit-0"
+                ):
+                    list(klt._parameter_slices([entry], tb))
+
     def test_non_numeric_corner_coordinates_are_refused_by_both_readers(self):
         # One decoder (issue #1044): a string or boolean echo names no point
         # for the verifier, just as for the swept runner -- never float()ed.
+        # Nor does a number that is not finite (issue #1937): an oversized
+        # integer is refused like the rest rather than overflowing float().
         tb = _TB_BY_NAME["cml-driver-eye"]
         for field in ("temperature_c", klt.SUPPLY_PARAM, klt.RATE_PARAM):
-            for bad in ("27", True):
-                with self.subTest(field=field, bad=bad):
+            for bad in ("27", True, *map(json.loads, UNUSABLE_NUMBERS)):
+                with self.subTest(field=field, bad=repr(bad)[:8]):
                     report = _synthetic_report(tb)
                     entry = report["corners"][0]
                     (entry if field == "temperature_c" else entry["params"])[field] = bad
