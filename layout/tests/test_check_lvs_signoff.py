@@ -183,6 +183,60 @@ class SyntheticCaseTest(unittest.TestCase):
                 code, output = run_checker(path.parent)
                 self.assertEqual(code, expected, output)
 
+    def test_omission_flag_over_listed_findings_fails(self):
+        """``mismatches_omitted: true`` cannot overrule findings that are there.
+
+        `klt lvs` only sets the flag beside an empty list. Trusting it alone
+        let a stale total stand in for findings that were all warnings. The
+        flag is rejected over real errors too, where the total is right.
+        """
+        for severity, expected in (("warning", 0), (None, 6)):
+            with self.subTest(severity=severity or "unchanged"):
+                path = self._copy_report_pair("gf180_tmds_pad_ring_assembly_shorted")
+                report = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(report["error_count"], 6)
+                report["mismatches_omitted"] = True
+                if severity:
+                    for finding in report["mismatches"]:
+                        finding["severity"] = severity
+                path.write_text(json.dumps(report), encoding="utf-8")
+                code, output = run_checker(path.parent, "--list")
+                self.assertEqual(code, 1, output)
+                self.assertIn("mismatches_omitted true contradicts the 8", output)
+                self.assertRegex(output, rf"(?<!\d){expected} error\(s\)")
+
+    def test_supplied_total_must_be_a_count(self):
+        """A malformed ``error_count`` fails; it is not treated as absent.
+
+        Checked with the findings listed and omitted. ``0.0`` is the integer
+        ``0`` contradiction respelled, and ``true`` is an ``int`` to Python.
+        """
+        for omitted in (False, True):
+            for total in (0.0, 4.0, True, False, None, "4", -1):
+                with self.subTest(omitted=omitted, total=total):
+                    path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
+                    report = json.loads(path.read_text(encoding="utf-8"))
+                    report["error_count"] = total
+                    if omitted:
+                        report["mismatches"] = []
+                        report["mismatches_omitted"] = True
+                    path.write_text(json.dumps(report), encoding="utf-8")
+                    code, output = run_checker(path.parent)
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(
+                        f"error_count is {json.dumps(total)}, expected", output
+                    )
+
+    def test_findings_that_are_not_a_list_fail_readably(self):
+        """``mismatches: null`` is a diagnostic, not a traceback."""
+        path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
+        report = json.loads(path.read_text(encoding="utf-8"))
+        report["mismatches"] = None
+        path.write_text(json.dumps(report), encoding="utf-8")
+        code, output = run_checker(path.parent)
+        self.assertEqual(code, 1, output)
+        self.assertIn("mismatches is NoneType, expected a list", output)
+
     def test_txt_json_disagreement_fails(self):
         """The klayout-tools#1185 hazard: two runs, two different verdicts."""
         path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
