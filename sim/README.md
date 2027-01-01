@@ -473,8 +473,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
   reported (not this host's). A corner's `batch job` is the shard job that
-  ran it, read from the corner's artifacts path in the report (klt keeps each
-  job's units under `<outdir>/<job id>/`); a corner nothing attributes lists
+  ran it, read from the corner's artifacts path in the report: klt keeps each
+  job's units under `<outdir>/<job id>/<unit>/`, and only that job directory
+  is read, so where the scratch tree sits never changes the job a corner
+  cites. A corner nothing attributes lists
   every job the receipt names. One log per corner holds the submit
   transcripts, that corner's report entry and the fleet's job ids; the whole
   report stays in `report.json` under the scratch output directory.
