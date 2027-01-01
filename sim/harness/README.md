@@ -583,8 +583,16 @@ graded edges, and `harness/transitions.py` expands the block into ordinary
 `levels` and each edge's `window` name **gate** vectors — 0 outside a time
 window, 1 inside — driven by PWL sources in the netlist fragment, where the
 rate-dependent `.param`s a window bound is written in are visible (a control
-block cannot read them). For each signal tag `X` the block yields, all as
-reported measurements of the same run:
+block cannot read them).
+
+A gate, a signal and the `reference` are each a one-line vector expression,
+and each enters every formula as one operand. A whole `v(...)` probe is used
+exactly as written; anything else (`v(clkp)-v(clkn)`, `0.37*v(y)+0.2`) is
+parenthesised first, so writing a differential as a difference reads what a
+node carrying that difference reads. Unbalanced parentheses are a load error.
+
+For each signal tag `X` the block yields, all as reported measurements of the
+same run:
 
 | Name | What it is |
 |---|---|
@@ -613,7 +621,8 @@ Every expression is valid both in the harness's control block and as a
 `klt sim` `expr`, so the two backends evaluate the same arithmetic.
 `sim/tests/test_transitions.py` runs it on a synthetic edge (no PDK) against
 crossings interpolated independently from the same samples, and checks that
-an amplitude-scaled copy of a waveform reports the same times.
+an amplitude-scaled copy of a waveform reports the same times and that a
+signal or reference written as arithmetic reads what its node reads.
 
 `checks` are evaluated after the sweep:
 
