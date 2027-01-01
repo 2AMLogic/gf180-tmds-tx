@@ -715,7 +715,10 @@ record's author, not the harness:
   record was wrong). `sim/compare_records.py <experiment> <baseline-id>
   <candidate-id>` computes the worst absolute and relative per-corner delta
   for every shared measurement, plus any verdict change, so the comparison
-  is machine-computed rather than transcribed by eye. A point that errored in
+  is machine-computed rather than transcribed by eye. It reads each record's
+  measurements from the per-corner table under its **Result** field and from
+  nowhere else: a table in a free-text note is not compared, even one that
+  repeats the `corner-id` heading to quote a few corners. A point that errored in
   both records is not a verdict change, whatever message each run left: the
   records keep their own diagnostics. Each row also carries
   a `pairs` count — shared corners with a finite number in both records, over all

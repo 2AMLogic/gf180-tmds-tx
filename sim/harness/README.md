@@ -376,6 +376,11 @@ marks the bench `!!` and a run or a `--dry-run` preview exits 3 before any
 point runs. To run several commands, give each its own `analyses` entry; an
 `analyses_by_rate` value takes one command.
 
+Each numeric rate may appear only once in `analyses_by_rate` and once in
+`transient.tstop_s_by_rate`. You can use `"270"` in one map and `"270.0"`
+in the other. If both keys appear in the same map, keep only the entry
+for the intended window.
+
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
 On top of whatever a manifest declares, the harness always appends
