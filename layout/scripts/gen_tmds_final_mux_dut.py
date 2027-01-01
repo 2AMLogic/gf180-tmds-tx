@@ -153,9 +153,13 @@ from _dut_translator_cli import (
     REPO_ROOT,
     TranslationError,
     ends_card,
+    fold_continuations,
+    parse_params,
     require_wrapper_pins,
     run_cli,
+    spice_value,
     subckt_header,
+    validate_fet_geometry,
 )
 
 DEFAULT_INPUT = REPO_ROOT / "layout" / "gds" / "tmds_final_mux_pdk.spice"
@@ -168,9 +172,7 @@ DEFAULT_OUTPUT = REPO_ROOT / "layout" / "sim" / "tmds_final_mux_dut.spice"
 FET_PDK_SUBCKT = "nfet_03v3"
 RESISTOR_PDK_SUBCKT = "ppolyf_u"
 
-#: The junction geometry every MOS card must state (header, 1), and the
-#: drawn geometry every resistor card must state and nothing more (2).
-FET_REQUIRED_PARAMS = ("l", "w", "as", "ad", "ps", "pd")
+#: The drawn geometry every resistor card must state and nothing more (header, 2).
 RESISTOR_PARAMS = ("r_length", "r_width")
 
 #: The klt extraction-deck class labels the deck-only extraction carries:
@@ -213,89 +215,6 @@ _X_RE = re.compile(r"^X(?P<name>\S+)\s+(?P<rest>.*)$", re.IGNORECASE)
 #: Nets before the model token, per PDK subcircuit: `d g s b` and `a b w`.
 _ARITY = {FET_PDK_SUBCKT.lower(): 4, RESISTOR_PDK_SUBCKT.lower(): 3}
 
-_SCALAR_RE = re.compile(
-    r"^(?P<number>[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?P<suffix>[a-zA-Z]*)$"
-)
-#: SPICE scale suffixes by first letter. `meg` is 1e6 where bare `m` is 1e-3.
-_SCALE = {
-    "t": 1e12,
-    "g": 1e9,
-    "k": 1e3,
-    "m": 1e-3,
-    "u": 1e-6,
-    "n": 1e-9,
-    "p": 1e-12,
-    "f": 1e-15,
-}
-
-
-def _value(text: str) -> float:
-    """SPICE scalar -> float ('5.9U' -> 5.9e-6, '1P' -> 1e-12).
-
-    A number this parser cannot read is a `TranslationError`: the checks
-    below must not pass on a parameter they skipped.
-    """
-    match = _SCALAR_RE.match(text.strip())
-    if match is None:
-        raise TranslationError(f"cannot read SPICE scalar {text!r}")
-    value = float(match.group("number"))
-    suffix = match.group("suffix").lower()
-    if suffix.startswith("meg"):
-        return value * 1e6
-    if suffix:
-        scale = _SCALE.get(suffix[0])
-        if scale is None:
-            raise TranslationError(f"unknown scale suffix in SPICE scalar {text!r}")
-        value *= scale
-    return value
-
-
-def _params(tokens: list[str]) -> dict[str, str]:
-    """Parse key=value tokens into a dictionary with lowercase keys."""
-    out: dict[str, str] = {}
-    for token in tokens:
-        key, sep, value = token.partition("=")
-        if not sep or not key or not value:
-            raise TranslationError(f"cannot read parameter token {token!r}")
-        out[key.lower()] = value
-    return out
-
-
-def _fold_continuations(text: str) -> list[str]:
-    """Join SPICE `+` continuation lines onto the card they continue.
-
-    The PDK-bound extraction wraps both the 16-pin `.SUBCKT` line (`+ VDD
-    VSS vsubs`) and every MOS card that runs past the writer's line length
-    (`+ PD=2.58U`). Folding here keeps the main loop working in whole
-    logical cards and gives the DUT one line per card. Comments are passed
-    through untouched; a `+` with no card to continue is an error rather
-    than a silent drop.
-    """
-    folded: list[str] = []
-    last_card: int | None = None
-
-    for raw in text.splitlines():
-        line = raw.rstrip()
-        stripped = line.strip()
-
-        if not stripped:
-            continue
-        if stripped.startswith("*"):
-            folded.append(line)
-            continue
-        if stripped.startswith("+"):
-            if last_card is None:
-                raise TranslationError(
-                    f"continuation line with no card to continue: {stripped!r}"
-                )
-            folded[last_card] = f"{folded[last_card]} {stripped[1:].strip()}".rstrip()
-            continue
-
-        folded.append(line)
-        last_card = len(folded) - 1
-
-    return folded
-
 
 def _deck_only_input(card: str, cls: str, what: str) -> TranslationError:
     """The error for a deck-only card: `card` is the whole card, `cls` the
@@ -322,19 +241,7 @@ def _validate_fet(nets: list[str], param_tokens: list[str], stripped: str) -> No
     body = nets[3]
     if body.upper() != BODY_NET.upper():
         raise _body_error("MOS", stripped, body)
-    params = _params(param_tokens)
-    for key in FET_REQUIRED_PARAMS:
-        if key not in params:
-            raise TranslationError(
-                f"MOS card {stripped!r} states no {key.upper()}: the PDK binding "
-                "dropped the junction geometry this cell's post-layout loading "
-                "rests on (klayout-tools#695); nfet_03v3 would default it to 0"
-            )
-        if _value(params[key]) <= 0.0:
-            raise TranslationError(
-                f"MOS card {stripped!r} states non-positive "
-                f"{key.upper()}={params[key]}"
-            )
+    validate_fet_geometry(param_tokens, stripped)
 
 
 def _validate_resistor(nets: list[str], param_tokens: list[str], stripped: str) -> None:
@@ -342,7 +249,7 @@ def _validate_resistor(nets: list[str], param_tokens: list[str], stripped: str) 
     body = nets[2]
     if body.upper() != BODY_NET.upper():
         raise _body_error("resistor", stripped, body)
-    params = _params(param_tokens)
+    params = parse_params(param_tokens, stripped)
     missing = [key for key in RESISTOR_PARAMS if key not in params]
     if missing:
         raise TranslationError(
@@ -359,7 +266,7 @@ def _validate_resistor(nets: list[str], param_tokens: list[str], stripped: str) 
             f"does not know; it only passes {list(RESISTOR_PARAMS)}"
         )
     for key in RESISTOR_PARAMS:
-        if _value(params[key]) <= 0.0:
+        if spice_value(params[key]) <= 0.0:
             raise TranslationError(
                 f"resistor card {stripped!r} states non-positive "
                 f"{key.upper()}={params[key]}"
@@ -373,7 +280,7 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
     devices = 0
     resistors = 0
 
-    for line in _fold_continuations(text):
+    for line, _ in fold_continuations(text):
         stripped = line.strip()
 
         if stripped.startswith("*"):

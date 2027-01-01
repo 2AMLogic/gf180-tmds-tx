@@ -51,6 +51,11 @@ apply here:
    inlines into its `klt pex` bodies too (issue #695), so the two cannot
    drift; this script's own comments around them stay its.
 
+Both this translator and the final mux translator check complete cards,
+including any `+` continuations. Each MOS card must give positive values
+for L, W, AS, AD, PS and PD. The assembly DUT preserves the original MOS
+lines so the digest cited by simulation records stays stable.
+
 What this DOES add relative to the two existing `sim/cml-driver-eye` records
 (state this in the record, per the coverage-honesty requirement):
 
@@ -102,9 +107,12 @@ from _dut_translator_cli import (
     REPO_ROOT,
     TranslationError,
     ends_card,
+    fold_continuations,
+    parse_params,
     require_wrapper_pins,
     run_cli,
     subckt_header,
+    validate_fet_geometry,
 )
 from pad_ring_wrapper import (
     CORE_SUBCKT,
@@ -129,7 +137,7 @@ KNOWN_X_MODELS = ("nfet_03v3",)
 #: DR-0011's symmetric VDD-side p+/Nwell leg (issue #210).
 KNOWN_D_MODELS = ("diode_nd2ps_06v0", "diode_pd2nw_06v0")
 
-_X_RE = re.compile(r"^X\S+\s+(?:\S+\s+){4}(?P<model>\S+)\b")
+_X_RE = re.compile(r"^X\S+\s+(?:\S+\s+){4}(?P<model>\S+)\s*(?P<params>.*)$")
 _D_RE = re.compile(
     r"^D(?P<name>\S+)\s+(?P<a>\S+)\s+(?P<c>\S+)\s+(?P<model>\S+)\s*(?P<params>.*)$"
 )
@@ -160,12 +168,9 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
     body: list[str] = []
     x_devices = 0
 
-    for raw in text.splitlines():
-        line = raw.rstrip()
+    for line, original_lines in fold_continuations(text):
         stripped = line.strip()
 
-        if not stripped:
-            continue
         if stripped.startswith("*"):
             body.append(line)
             continue
@@ -191,8 +196,9 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
                     "device family was added to the assembly, extend this list "
                     "deliberately rather than silently passing it through"
                 )
+            validate_fet_geometry(x_match.group("params").split(), stripped)
             x_devices += 1
-            body.append(line)
+            body.extend(original_lines)
             continue
 
         d_match = _D_RE.match(stripped)
@@ -205,40 +211,24 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
                     "clamp topology was added to the assembly, extend this "
                     "deliberately rather than silently passing it through"
                 )
-            params = d_match.group("params").strip()
-            renamed_parts = []
-            for token in params.split():
-                if "=" not in token:
-                    raise TranslationError(
-                        f"unexpected non key=value token {token!r} on D-card "
-                        f"{stripped!r}"
-                    )
-                key, _, value = token.partition("=")
-                new_key = DIODE_PARAM_RENAME.get(key.lower())
-                if new_key is None:
-                    raise TranslationError(
-                        f"unrecognized diode parameter {key!r} on card {stripped!r}; "
-                        f"this script only knows how to rename {sorted(DIODE_PARAM_RENAME)!r} "
-                        "(klt's deck-native A/P) to the gf180mcu model's own "
-                        "AREA/PJ names -- extend DIODE_PARAM_RENAME deliberately "
-                        "if the extraction started emitting a new one"
-                    )
-                renamed_parts.append(f"{new_key}={value}")
+            params = parse_params(d_match.group("params").split(), stripped)
+            if params.keys() != DIODE_PARAM_RENAME.keys():
+                raise TranslationError(
+                    f"D-card {stripped!r} must state exactly A and P "
+                    "for the gf180mcu model's AREA and PJ"
+                )
+            renamed_parts = [
+                f"{DIODE_PARAM_RENAME[key]}={value}" for key, value in params.items()
+            ]
             body.append(
                 f"D{d_match.group('name')} {d_match.group('a')} {d_match.group('c')} "
                 f"{model} {' '.join(renamed_parts)}"
             )
             continue
 
-        # Ideal parasitic R/C cards, `.GLOBAL` and `+` continuation lines
-        # pass through unchanged -- nothing to rebind. Continuation lines are
-        # copied without being inspected.
-        if (
-            stripped.startswith("+")
-            or _PASSIVE_RE.match(stripped)
-            or _GLOBAL_RE.match(stripped)
-        ):
-            body.append(line)
+        # Ideal parasitic R/C cards and `.GLOBAL` need no rebinding.
+        if _PASSIVE_RE.match(stripped) or _GLOBAL_RE.match(stripped):
+            body.extend(original_lines)
             continue
 
         # Everything else is a card this script was not written for: another
@@ -249,7 +239,7 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
             f"unhandled card in extracted netlist: {stripped!r}; this script "
             f"only passes X-cards naming {KNOWN_X_MODELS!r}, D-cards naming "
             f"{KNOWN_D_MODELS!r}, ideal R/C cards (two nets and a numeric "
-            "value), .GLOBAL and '+' continuations -- if the assembly or the "
+            "value) and .GLOBAL -- if the assembly or the "
             "extraction deck started emitting a new card, handle it "
             "deliberately rather than silently passing it through"
         )

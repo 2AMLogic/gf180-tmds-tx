@@ -1,11 +1,9 @@
 """CLI/IO and SPICE-card scaffolding shared by the extracted-netlist -> DUT
 translators.
 
-`gen_pad_ring_assembly_dut.py` and `gen_tmds_final_mux_dut.py` differ only in their `translate()`; the argument
-parsing, source-label derivation, the one source read every fragment's text
-and provenance digest come from, the stale-output check, write path, and the
-`.SUBCKT` / `.ENDS` handling every `translate()` starts from and the
-required-wrapper-pin check live here so a fix lands once.
+`gen_pad_ring_assembly_dut.py` and `gen_tmds_final_mux_dut.py` share the CLI,
+source provenance and freshness checks, logical card reader, MOS geometry
+validation, and subcircuit and wrapper pin checks.
 """
 
 from __future__ import annotations
@@ -31,6 +29,107 @@ class TranslationError(RuntimeError):
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+_SCALAR_RE = re.compile(
+    r"^(?P<number>[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?P<suffix>[a-zA-Z]*)$"
+)
+#: SPICE scale suffixes by first letter. `meg` is 1e6 where bare `m` is 1e-3.
+_SCALE = {
+    "t": 1e12,
+    "g": 1e9,
+    "k": 1e3,
+    "m": 1e-3,
+    "u": 1e-6,
+    "n": 1e-9,
+    "p": 1e-12,
+    "f": 1e-15,
+}
+
+
+def spice_value(text: str) -> float:
+    """SPICE scalar -> float ('5.9U' -> 5.9e-6, '1P' -> 1e-12).
+
+    A number this parser cannot read is a `TranslationError`: the checks
+    below must not pass on a parameter they skipped.
+    """
+    match = _SCALAR_RE.match(text.strip())
+    if match is None:
+        raise TranslationError(f"cannot read SPICE scalar {text!r}")
+    value = float(match.group("number"))
+    suffix = match.group("suffix").lower()
+    if suffix.startswith("meg"):
+        return value * 1e6
+    if suffix:
+        scale = _SCALE.get(suffix[0])
+        if scale is None:
+            raise TranslationError(f"unknown scale suffix in SPICE scalar {text!r}")
+        value *= scale
+    return value
+
+
+def parse_params(tokens: list[str], card: str) -> dict[str, str]:
+    """Parse key=value tokens, rejecting repeated names even across lines."""
+    out: dict[str, str] = {}
+    for token in tokens:
+        key, sep, value = token.partition("=")
+        if not sep or not key or not value:
+            raise TranslationError(
+                f"cannot read parameter token {token!r} on card {card!r}"
+            )
+        key = key.lower()
+        if key in out:
+            raise TranslationError(f"duplicate parameter {key!r} on card {card!r}")
+        out[key] = value
+    return out
+
+
+def validate_fet_geometry(param_tokens: list[str], stripped: str) -> None:
+    """Require positive dimensions and junction geometry on a PDK-bound MOS card."""
+    params = parse_params(param_tokens, stripped)
+    for key in ("l", "w", "as", "ad", "ps", "pd"):
+        if key not in params:
+            raise TranslationError(
+                f"MOS card {stripped!r} states no {key.upper()}: the PDK binding "
+                "dropped the junction geometry this cell's post-layout loading "
+                "rests on (klayout-tools#695); nfet_03v3 would default it to 0"
+            )
+        if spice_value(params[key]) <= 0.0:
+            raise TranslationError(
+                f"MOS card {stripped!r} states non-positive "
+                f"{key.upper()}={params[key]}"
+            )
+
+
+def fold_continuations(text: str) -> list[tuple[str, list[str]]]:
+    """Pair each logical SPICE card with its original lines.
+
+    Both translators check the whole card. The mux emits it folded, while the
+    pad ring keeps the extraction's line breaks for cards it copies verbatim.
+    Comments stand alone and do not interrupt a continuation.
+    """
+    folded: list[tuple[str, list[str]]] = []
+    last_card: int | None = None
+
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("+"):
+            if last_card is None:
+                raise TranslationError(
+                    f"continuation line with no card to continue: {stripped!r}"
+                )
+            card, lines = folded[last_card]
+            lines.append(raw)
+            folded[last_card] = (f"{card} {stripped[1:].strip()}".rstrip(), lines)
+            continue
+
+        if not stripped.startswith("*"):
+            last_card = len(folded)
+        folded.append((raw.rstrip(), [raw]))
+
+    return folded
 
 
 _SUBCKT_RE = re.compile(r"^\.SUBCKT\s+(?P<name>\S+)\s+(?P<pins>.*)$", re.IGNORECASE)

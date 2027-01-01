@@ -97,13 +97,15 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
         # that vsubs is *not* a pin -- if that ever changed (e.g. a future
         # redraw removes the real substrate tap), the generator must refuse
         # rather than silently wrap a floating body net.
-        text = EXTRACTED.read_text().replace(
-            ".SUBCKT gf180_tmds_pad_ring_assembly IBIAS INN INP OUTN OUTP TAIL VDD VSS",
-            ".SUBCKT gf180_tmds_pad_ring_assembly IBIAS INN INP OUTN OUTP TAIL VDD VSS vsubs",
-            1,
-        )
-        with self.assertRaises(gen.TranslationError):
-            gen.translate(text, "synthetic", "0" * 64)
+        header = f".SUBCKT {gen.CORE_SUBCKT} IBIAS INN INP OUTN OUTP TAIL VDD VSS"
+        source = EXTRACTED.read_text()
+        self.assertIn(header, source)
+        for suffix in (" vsubs", "\n+ vsubs"):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(
+                gen.TranslationError, "exposes a 'vsubs' pin"
+            ):
+                text = source.replace(header, header + suffix, 1)
+                gen.translate(text, "synthetic", "0" * 64)
 
     def _with_card(self, card: str) -> str:
         """The committed extraction with `card` added as the cell's last card."""
@@ -118,7 +120,44 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
                 gen.translate(self._with_card(card), "synthetic", "0" * 64)
             # The refusal names the added card, so it is this card that was
             # refused and not the insertion that broke the deck.
-            self.assertIn(repr(card), str(caught.exception))
+            self.assertIn(repr(card.replace("\n+ ", " ")), str(caught.exception))
+
+    def test_orphan_continuation_is_an_error(self):
+        text = "* no preceding card\n+ AD=1P\n" + EXTRACTED.read_text()
+        with self.assertRaisesRegex(gen.TranslationError, "no card to continue"):
+            gen.translate(text, "synthetic", "0" * 64)
+
+    def test_wrapped_mos_card_is_copied_verbatim(self):
+        card = (
+            "X$900 OUTP INP TAIL VSS nfet_03v3 L=0.28U W=2U\n"
+            "+ AS=1P AD=0.58P\n+ PS=5U PD=2.58U"
+        )
+        out = gen.translate(self._with_card(card), "synthetic", "0" * 64)
+        self.assertEqual(out.splitlines()[-4:-1], card.splitlines())
+
+    def test_missing_or_nonpositive_mos_geometry_is_an_error(self):
+        # A lost continuation drops AD, PS and PD. The PDK would silently
+        # default them to zero and the eye simulation could still converge.
+        first = "X$900 OUTP INP TAIL VSS nfet_03v3 L=0.28U W=2U AS=1P"
+        self._assert_card_refused(first)
+        self._assert_card_refused(first + " AD=0.58P PS=5U")
+        self._assert_card_refused(first + "\n+ AD=0 PS=5U PD=2.58U")
+        self._assert_card_refused(first + "\n+ AD=0.58P PS=-5U PD=2.58U")
+        self._assert_card_refused(first + " AD=0.58P PS=5U PD=0")
+        self._assert_card_refused(first + " AD=0 PS=5U PD=2.58U\n+ ad=1P")
+
+    def test_diode_requires_exactly_area_and_perimeter(self):
+        diode = "D$900 VSS OUTP diode_nd2ps_06v0"
+        self._assert_card_refused(diode + " A=2P")
+        self._assert_card_refused(diode + "\n+ P=6U")
+        self._assert_card_refused(diode + " A=2P P=6U\n+ M=2")
+        self._assert_card_refused(diode + " A=2P P=6U\n+ p=1U")
+
+    def test_wrapped_diode_parameters_are_renamed(self):
+        diode = "D$900 VSS OUTP diode_nd2ps_06v0"
+        text = self._with_card(diode + " A=2P\n+ P=6U")
+        out = gen.translate(text, "synthetic", "0" * 64)
+        self.assertEqual(out.splitlines()[-2], f"{diode} area=2P pj=6U")
 
     def test_added_ideal_passive_and_global_cards_pass_through(self):
         # The control for the refusal tests below: a card of a kind the
@@ -129,13 +168,14 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
         for card in (
             "R$900 OUTP VSS 12.5",
             "C$900 OUTP VSS 3.30551e-16",
+            "C$900 OUTP VSS\n+ 3.30551e-16",
             "Rextra_dctie vsubs 0 1e+12",
             ".GLOBAL vsubs",
         ):
             with self.subTest(card=card):
                 out = gen.translate(self._with_card(card), "synthetic", "0" * 64)
                 self.assertEqual(
-                    out.splitlines(), baseline[:-1] + [card, baseline[-1]]
+                    out.splitlines(), baseline[:-1] + card.splitlines() + [baseline[-1]]
                 )
 
     def test_unrecognised_device_card_is_an_error(self):
@@ -167,8 +207,10 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
         for card in (
             "R$900 OUTP VSS ppolyf_u_1k",
             "R$900 OUTP VSS 350 ppolyf_u L=2U W=1U",
+            "R$900 OUTP VSS 350\n+ ppolyf_u L=2U W=1U",
             "C$900 OUTP VSS 1e-15 cap_mim_2f0fF",
             "C$900 OUTP VSS 1e-15 M=2",
+            "C$900 OUTP VSS 1e-15\n+ M=2",
         ):
             self._assert_card_refused(card)
 
