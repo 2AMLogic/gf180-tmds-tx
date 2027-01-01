@@ -1280,6 +1280,21 @@ class SweptRequestTests(unittest.TestCase):
                     )
                 self.assertEqual(units, 180)
 
+    def test_colliding_rate_suffixes_are_rejected_before_writing(self):
+        """Both 270 and 270.0001 format as 270 in a per-rate filename."""
+        tb = tb_mod.load(SIM_DIR / self.MASK)
+        tb.rates_mbps += (270.0001,)
+        with _patched_loader(self.MASK, tb):
+            for flags in ([], ["--check"]):
+                with self.subTest(flags=flags):
+                    out_dir = make_temp_dir(self)
+                    with self.assertRaises(SystemExit) as ctx:
+                        gen.main(["--outdir", str(out_dir), *flags])
+                    message = str(ctx.exception)
+                    self.assertIn("cml-driver-eye-mask_270mbps.json", message)
+                    self.assertIn("270.0001", message)
+                    self.assertEqual(list(out_dir.iterdir()), [])
+
     def test_each_request_sweeps_supply_and_rate_over_its_own_body(self):
         """Every request names the body generated beside it and carries the
         zipped (supply, rate) axis after the process and temperature axes.

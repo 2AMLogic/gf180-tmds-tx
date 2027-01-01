@@ -444,12 +444,10 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
     resolved once and handed to both its renderers. Each request must name
     its paired body, and both are checked before serialization.
 
-    A pair's file stem is its bench's ``BENCHES`` slug -- the experiment
-    directory it was loaded from -- plus the rate suffix of a per-rate
-    slice: nothing a manifest states reaches a path. The manifest's
-    optional ``name`` is a display label, free to repeat another bench's
-    stem; keyed by it, a later pair replaced an earlier one in the
-    returned dictionary after both had passed their checks (issue #1987).
+    Each pair shares a file stem built from the ``BENCHES`` slug and,
+    for per-rate slices, the formatted manifest rate. The optional
+    manifest ``name`` is only a display label (issue #1987). Reject
+    duplicate stems so rates that format alike cannot overwrite a pair.
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -479,11 +477,16 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
         # matrix behind that.
         option_lines = _without_reltol(_prepare_options(tb).lines)
         for rate in request_rates(tb):
-            grid = resolve_envelope_grid(tb, rate)
             stem = slug if rate is None else f"{slug}_{rate:g}mbps"
             request_path = requests_dir / f"{stem}.json"
+            if request_path in files:
+                raise SystemExit(
+                    f"{request_path.name}: duplicate PEX output path for "
+                    f"{slug} with rates_mbps={tb.rates_mbps!r}"
+                )
             body_path = bodies_dir / f"{stem}.spice"
             body_rel = body_path.relative_to(request_path.parent).as_posix()
+            grid = resolve_envelope_grid(tb, rate)
             request = _build_request(tb, grid, body_rel, measurements)
             netlist = request.get("netlist")
             if netlist != body_rel:
