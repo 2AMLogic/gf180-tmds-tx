@@ -147,6 +147,8 @@ class LauncherTest(unittest.TestCase):
         )
 
     def launch(self, process: subprocess.CompletedProcess | None = None):
+        """One launch as a new run: an earlier one's script would refuse it."""
+        self.log_path.with_suffix(".tcl").unlink(missing_ok=True)
         with mock.patch("subprocess.run", return_value=process or self.process) as run:
             return pnr.run_openroad("exit\n", self.log_path), run
 
@@ -169,6 +171,18 @@ class LauncherTest(unittest.TestCase):
             text=True,
             check=False,
         )
+
+    def test_refuses_another_runs_script_and_keeps_its_files(self):
+        self.launch()
+        script_path = self.log_path.with_suffix(".tcl")
+        with (
+            mock.patch("subprocess.run") as run,
+            self.assertRaisesRegex(pnr.PnrError, f"{script_path} already exists"),
+        ):
+            pnr.run_openroad("puts other\n", self.log_path)
+        run.assert_not_called()
+        self.assertEqual(script_path.read_text(), "exit\n")
+        self.assertEqual(self.log_path.read_text(), STDOUT + STDERR)
 
     def test_creates_the_log_directory(self):
         self.launch()
@@ -387,6 +401,14 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"required input not found at {sdf.SPEF_PATH}", err)
         self.assertEqual(launcher.calls, [])
+
+    def test_another_runs_script_stops_each_driver(self):
+        for driver in DRIVERS:
+            with self.subTest(driver=driver):
+                refuse = mock.Mock(side_effect=pnr.PnrError("script already exists"))
+                code, _out, err, launcher = self.drive(driver, refuse)
+                self.assertEqual((code, err), (1, "ERROR: script already exists\n"))
+                self.assertEqual(len(launcher.calls), 1)
 
     def test_nonzero_exit_stops_each_driver(self):
         for driver in DRIVERS:

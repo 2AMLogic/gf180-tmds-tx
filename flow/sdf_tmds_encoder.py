@@ -190,7 +190,11 @@ def main() -> int:
     def_sha256 = synth.sha256(run_def)
     script = build_tcl(tech_lef, sc_lef, liberty, run_def)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
-    returncode, log_text = pnr.run_openroad(script, log_path)
+    try:
+        returncode, log_text = pnr.run_openroad(script, log_path)
+    except pnr.PnrError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if pnr.openroad_failed(returncode, log_text, log_path):
         return 1
     if not SDF_PATH.is_file():
