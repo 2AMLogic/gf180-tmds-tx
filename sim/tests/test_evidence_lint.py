@@ -291,14 +291,6 @@ class CornerIdGrammarTests(unittest.TestCase):
             with self.subTest(corner_id=corner_id):
                 self.assertIsNone(evidence_lint._parse_corner_id(corner_id)[0])
 
-    def test_the_real_corner_log_names_on_disk_parse(self):
-        """Guards against the grammar drifting away from the actual evidence."""
-        logs = sorted((REPO_ROOT / "sim").glob("*/corners/*/*.log"))
-        self.assertGreater(len(logs), 0, "no committed corner logs found")
-        for log in logs:
-            with self.subTest(log=log.name):
-                self.assertIsNone(evidence_lint._parse_corner_id(log.stem)[0])
-
     def test_missing_fields_are_rejected(self):
         self.assertIsNotNone(evidence_lint._parse_corner_id("tt_27c")[0])
         self.assertIsNotNone(evidence_lint._parse_corner_id("tt")[0])
@@ -1276,6 +1268,9 @@ class CliTests(unittest.TestCase):
 
     def test_the_committed_corpus_passes_end_to_end(self):
         """The acceptance bar from issue #8: zero failures on the real tree."""
+        self.assertTrue(
+            any(SIM_DIR.glob("*/corners/*/*.log")), "no corner logs found on disk"
+        )
         code, out = self.run_cli("--root", str(REPO_ROOT))
         self.assertEqual(code, 0, out)
         self.assertIn("sim/smoke-cml-pair/records/", out)
