@@ -937,12 +937,33 @@ class SolverMethodOptionTests(unittest.TestCase):
         self.assertEqual(self._bench(options=["Method = Gear "]).effective_solver_method, "gear")
         self.assertEqual(self._bench().effective_solver_method, "")
 
+    def test_manifest_options_require_one_card_per_entry(self):
+        with self.assertRaisesRegex(ValueError, r"tb\.json: 'options' must be a list"):
+            self._bench(options="method=gear")
+        for brk in ("\n", "\r", "\r\n"):
+            entry = f"method=gear{brk}.options method=trap"
+            with self.subTest(entry=entry):
+                with self.assertRaises(ValueError) as caught:
+                    self._bench(options=[entry])
+                message = str(caught.exception)
+                self.assertIn(f"tb.json: 'options[0]' entry {entry!r} holds a line break", message)
+                self.assertFalse(tb_mod.has_line_break(message))
+
+    def test_directly_built_bench_cannot_emit_a_hidden_option_card(self):
+        tb = dataclasses.replace(
+            self._bench(), options=("noinit", "method=gear\n.options method=trap")
+        )
+        with self.assertRaisesRegex(ValueError, r"options\[1\]"):
+            runner_mod._prepare_options(tb)
+
     def test_manifest_method_follows_ngspice_option_precedence(self):
         for options, expected in (
             (["reltol=1e-5 method=gear"], "gear"),
             (["method=gear reltol=1e-5"], "gear"),
             (["method=trap", "method=gear"], "gear"),
             (["method=gear method=trap"], "gear"),
+            (["method=gear\tmethod=trap"], "gear"),
+            (["method=gear", "method=trap"], "trap"),
             (['reltol=1e-5, Method = "GEAR"'], "gear"),
             (["reltol=1e-5 ; method=gear", "xmethod=trap"], ""),
         ):
