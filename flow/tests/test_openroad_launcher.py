@@ -38,7 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import RID, touch  # noqa: E402
+from _fixtures import RID, tcl_path, touch  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
 from flow import sdf_tmds_encoder as sdf  # noqa: E402
 from flow import sta_tmds_encoder as sta  # noqa: E402
@@ -113,8 +113,9 @@ def sta_verdict_line(
 
 class StubLauncher:
     """Stands in for ``run_openroad``: records every ``(script, log path)``
-    it is given, creates the artifacts a successful run leaves behind, and
-    answers with ``reply(script, log_path)``. It writes no log."""
+    it is given, creates the artifacts a successful run leaves behind (the
+    DEF a P&R script writes, and ``artifacts``), and answers with
+    ``reply(script, log_path)``. It writes no log."""
 
     def __init__(self, reply, artifacts=()):
         self.reply = reply
@@ -127,6 +128,8 @@ class StubLauncher:
 
     def __call__(self, script: str, log_path: Path) -> tuple[int, str]:
         self.calls.append((script, log_path))
+        if "\nwrite_def " in script:
+            touch(tcl_path(script, "write_def"))
         for artifact in self.artifacts:
             touch(artifact)
         return self.reply(script, log_path)
@@ -144,6 +147,8 @@ class LauncherTest(unittest.TestCase):
         )
 
     def launch(self, process: subprocess.CompletedProcess | None = None):
+        """One launch as a new run: an earlier one's script would refuse it."""
+        self.log_path.with_suffix(".tcl").unlink(missing_ok=True)
         with mock.patch("subprocess.run", return_value=process or self.process) as run:
             return pnr.run_openroad("exit\n", self.log_path), run
 
@@ -166,6 +171,18 @@ class LauncherTest(unittest.TestCase):
             text=True,
             check=False,
         )
+
+    def test_refuses_another_runs_script_and_keeps_its_files(self):
+        self.launch()
+        script_path = self.log_path.with_suffix(".tcl")
+        with (
+            mock.patch("subprocess.run") as run,
+            self.assertRaisesRegex(pnr.PnrError, f"{script_path} already exists"),
+        ):
+            pnr.run_openroad("puts other\n", self.log_path)
+        run.assert_not_called()
+        self.assertEqual(script_path.read_text(), "exit\n")
+        self.assertEqual(self.log_path.read_text(), STDOUT + STDERR)
 
     def test_creates_the_log_directory(self):
         self.launch()
@@ -315,7 +332,9 @@ class DriverTest(unittest.TestCase):
         log_path = self.reports / f"{RID}.sta.log"
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path])
-        self.assertIn(f"read_def {pnr.FINAL_DEF}", launcher.calls[0][0].splitlines())
+        run_def = tcl_path(launcher.calls[0][0], "read_def")
+        self.assertNotEqual(run_def, pnr.FINAL_DEF)
+        self.assertEqual(run_def.read_bytes(), pnr.FINAL_DEF.read_bytes())
         self.assertFalse(log_path.exists())
         self.assertIn(
             f"OK: SDF written to {sdf.SDF_PATH}, SPEF written to {sdf.SPEF_PATH} "
@@ -382,6 +401,14 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"required input not found at {sdf.SPEF_PATH}", err)
         self.assertEqual(launcher.calls, [])
+
+    def test_another_runs_script_stops_each_driver(self):
+        for driver in DRIVERS:
+            with self.subTest(driver=driver):
+                refuse = mock.Mock(side_effect=pnr.PnrError("script already exists"))
+                code, _out, err, launcher = self.drive(driver, refuse)
+                self.assertEqual((code, err), (1, "ERROR: script already exists\n"))
+                self.assertEqual(len(launcher.calls), 1)
 
     def test_nonzero_exit_stops_each_driver(self):
         for driver in DRIVERS:

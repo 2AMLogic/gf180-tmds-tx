@@ -495,9 +495,13 @@ def main() -> int:
             stem = f"{rid}.sta_{corner}_{target}"
             log_path = REPORTS_DIR / f"{stem}.log"
             print(f"STA: corner {corner}, target {target} ({freq_mhz:g} MHz) ...")
-            returncode, log_text = pnr.run_openroad(
-                build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path
-            )
+            try:
+                returncode, log_text = pnr.run_openroad(
+                    build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path
+                )
+            except pnr.PnrError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                return 1
             if pnr.openroad_failed(returncode, log_text, log_path):
                 return 1
             if "=== END ===" not in log_text:

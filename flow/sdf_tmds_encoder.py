@@ -80,7 +80,9 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -96,8 +98,6 @@ TOP = "tmds_encoder"
 OUT_DIR = REPO_ROOT / "flow" / "tmds_encoder"
 STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
-
-PNR_RECORD_ID = "20260817-105608-049c240"  # issue #115's four-stage (DR-0009) P&R record, cited below
 
 SDF_PATH = STA_DIR / "tmds_encoder.sdf"
 SPEF_PATH = STA_DIR / "tmds_encoder.spef"
@@ -182,9 +182,19 @@ def main() -> int:
     log_path = REPORTS_DIR / f"{rid}.sta.log"
 
     STA_DIR.mkdir(parents=True, exist_ok=True)
-    script = build_tcl(tech_lef, sc_lef, liberty, pnr.FINAL_DEF)
+    # A P&R run in this checkout can replace FINAL_DEF at any time, so hash and
+    # extract a copy in a directory no other run writes to.
+    pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    run_def = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR)) / pnr.FINAL_DEF.name
+    shutil.copyfile(pnr.FINAL_DEF, run_def)
+    def_sha256 = synth.sha256(run_def)
+    script = build_tcl(tech_lef, sc_lef, liberty, run_def)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
-    returncode, log_text = pnr.run_openroad(script, log_path)
+    try:
+        returncode, log_text = pnr.run_openroad(script, log_path)
+    except pnr.PnrError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if pnr.openroad_failed(returncode, log_text, log_path):
         return 1
     if not SDF_PATH.is_file():
@@ -205,7 +215,15 @@ def main() -> int:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(
-                rid, when, pdk, worst_delay, net_counts, pnr.openroad_version(log_text), dirty, sha
+                rid,
+                when,
+                pdk,
+                worst_delay,
+                net_counts,
+                pnr.openroad_version(log_text),
+                dirty,
+                sha,
+                def_sha256,
             ),
         )
         if status:
@@ -214,7 +232,9 @@ def main() -> int:
     return 0
 
 
-def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha) -> str:
+def render_record(
+    rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha, def_sha256
+) -> str:
     routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
     return f"""\
 # Record {rid}
@@ -222,10 +242,8 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
 - **Record ID**: {rid}
 - **Claim**: A back-annotated SDF (real per-cell and per-net delays) and its
   underlying extracted-parasitics SPEF exist for the post-route digital
-  layout issue #115 produced (routed DEF `{routed_def}`,
-  record `{PNR_RECORD_ID}`, git commit `{sha}`) -- the four-stage (DR-0009)
-  netlist, place-and-routed through the timing-driven-synthesis + CTS +
-  timing-repair machinery issue #100 built and issue #115 extended -- built against the gf180mcu
+  layout in the routed DEF `{routed_def}` (identified by hash under "P&R
+  revision cited"), built against the gf180mcu
   `{pnr.STD_CELL_LIB}` standard-cell library at the `{pnr.STD_CELL_CORNER}` corner
   (spec/tmds-tx.md DR-0003's synthesized-domain corner, same as #82/#84/#100).
   Addresses #65 item 7 (post-layout verification) on the digital partition.
@@ -235,9 +253,11 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
   -unconstrained` is used only to log the worst-case combinational delay
   found, not to render a setup/hold pass/fail verdict -- that is issue #83's
   (STA) job, not this one's.
-- **P&R revision cited**: issue #115's evidence record `{PNR_RECORD_ID}`
-  (`flow/tmds_encoder/records/{PNR_RECORD_ID}.md`), routed DEF
-  `{routed_def}`, git commit `{sha}`.
+- **P&R revision cited**: routed DEF `{routed_def}` -- SHA-256
+  `{def_sha256}`.
+  The OpenSTA script reads this run's own copy of it, under `flow/build/`.
+  Match the hash against the SHA-256 in a P&R record's "Routed DEF" link to find
+  the run that wrote this DEF.
 - **Tool versions**:
   - OpenROAD/OpenSTA: `{or_version}` (run via the `openroad/orfs:latest`
     Docker image -- see `flow/README.md`'s "Pinned toolchain")
