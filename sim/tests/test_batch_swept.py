@@ -452,7 +452,7 @@ class SweptLegTests(unittest.TestCase):
         return batch_mod.run_swept(tb or self.tb, fake_pdk(), points, self.tmp / "work", **kw)
 
     def record(self, results, tb=None, points=None):
-        return report_mod.build_record(
+        record = report_mod.build_record(
             tb=tb or self.tb, points=points or self.points, results=results,
             env=report_mod.environment(
                 mock.MagicMock(provenance=lambda: {}), batch_mod.engine_summary(results),
@@ -460,6 +460,8 @@ class SweptLegTests(unittest.TestCase):
             ),
             record_id="r", started_utc="t", wall_seconds=1.0, backend="batch",
         )
+        record["stored_evidence"] = {"manifest": "m", "entries": []}
+        return record
 
     def test_every_point_comes_back_ok_in_grid_order_with_its_shards_job(self):
         self.set_modes({"swept": "staged:true"})

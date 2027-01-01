@@ -1986,7 +1986,7 @@ class DefaultGridTests(unittest.TestCase):
         )
         point = make_point()
         ok = PointResult(point=point, status="ok", measurements={"vout": 1.0})
-        return report.build_record(
+        record = report.build_record(
             tb=tb,
             points=[point],
             results=[ok],
@@ -2000,6 +2000,8 @@ class DefaultGridTests(unittest.TestCase):
             started_utc="2026-07-31T11:27:54+00:00",
             wall_seconds=1.0,
         )
+        record["stored_evidence"] = {"manifest": "m", "entries": []}
+        return record
 
     def test_a_plain_record_renders_exactly_as_before(self):
         text = report.render_record(self._record(), "exp")
