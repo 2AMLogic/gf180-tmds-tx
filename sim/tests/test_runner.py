@@ -1418,6 +1418,51 @@ def standalone_decks(tb, pdk, points) -> dict[str, str]:
     return {p.corner_id: runner_mod.compose_deck(tb, pdk, p) for p in points}
 
 
+@contextlib.contextmanager
+def stubbed_ngspice(case, workdir, points, transcript, outcome=None):
+    """Replace ngspice with a stub that opens the deck each launch names.
+
+    The stub reads the deck at launch -- the command's last argument, taken
+    relative to the launch's working directory as ngspice takes it -- and
+    only then answers: with ``transcript``, except for the corner ids
+    ``outcome`` maps to ``"failed"`` (no measurements) or ``"timeout"``. A
+    deck that is not there is recorded as ``None`` rather than raised:
+    ``run_point`` reads a ``FileNotFoundError`` from the launch as ngspice
+    itself missing.
+
+    Leaving the block checks the launches against ``points`` (issue #1917):
+    one launch per point, each naming ``workdir/<corner-id>.spice``, in
+    whatever order the workers got there, and each having read the text its
+    saved deck still holds. Yields ``{corner-id: deck text at launch}``,
+    filled by that check, for the caller to compare with
+    ``standalone_decks``.
+    """
+    outcome = outcome or {}
+    launched = []
+
+    def fake_run(cmd, **kwargs):
+        deck = Path(kwargs["cwd"]) / cmd[-1]
+        launched.append((deck, deck.read_text() if deck.is_file() else None))
+        if outcome.get(deck.stem) == "timeout":
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        stdout = "" if outcome.get(deck.stem) == "failed" else transcript
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    decks = {}
+    with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+        yield decks
+    # Named from ``workdir``, so a mismatch is short enough to be printed.
+    case.assertCountEqual(
+        [os.path.relpath(deck, workdir) for deck, _ in launched],
+        [f"{p.corner_id}.spice" for p in points],
+    )
+    for deck, launched_text in launched:
+        case.assertEqual(
+            launched_text, deck.read_text(), f"{deck.name} changed after ngspice was launched on it"
+        )
+        decks[deck.stem] = launched_text
+
+
 class LocalGridCommandPreparationTests(unittest.TestCase):
     """Issue #656: the local ``run_grid`` prepares the ``.control`` commands
     that depend on the testbench alone -- the ``save`` line naming the
@@ -1436,6 +1481,12 @@ class LocalGridCommandPreparationTests(unittest.TestCase):
     """
 
     RAW_TRISE = "TRIG v(vdiff) VAL=-0.4 RISE=1 TARG v(vdiff) VAL=0.4 RISE=1"
+    #: A complete transcript for the ``setUp`` bench.
+    TRANSCRIPT = (
+        "m_trise  = 8.00000e-10 targ=1.00000e-09 trig=2.00000e-10\n"
+        "m_swing = 6.9043645202e-01\n"
+        "m_icc = -1.2345678901e-03\n"
+    )
 
     def setUp(self):
         # Raw and vector entries interleaved, so the shared section carries
@@ -1455,26 +1506,6 @@ class LocalGridCommandPreparationTests(unittest.TestCase):
             make_point(rate_mbps=270.0, temp_c=125.0),
         ]
 
-    @contextlib.contextmanager
-    def stubbed_ngspice(self):
-        """Replace ngspice with a stub answering every point with a complete
-        transcript for the ``setUp`` bench."""
-
-        def fake_run(cmd, **kwargs):
-            return subprocess.CompletedProcess(
-                cmd,
-                0,
-                stdout=(
-                    "m_trise  = 8.00000e-10 targ=1.00000e-09 trig=2.00000e-10\n"
-                    "m_swing = 6.9043645202e-01\n"
-                    "m_icc = -1.2345678901e-03\n"
-                ),
-                stderr="",
-            )
-
-        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
-            yield
-
     def test_grid_prepares_once_and_each_deck_matches_standalone_composition(self):
         expected = standalone_decks(self.tb, fake_pdk(), self.points)
         fast, slow = (p.corner_id for p in self.points)
@@ -1483,27 +1514,26 @@ class LocalGridCommandPreparationTests(unittest.TestCase):
         for jobs in (1, 2):
             with self.subTest(jobs=jobs):
                 workdir = make_temp_dir(self)
-                with self.stubbed_ngspice(), counted_preparations() as prepared:
+                with (
+                    stubbed_ngspice(self, workdir, self.points, self.TRANSCRIPT) as decks,
+                    counted_preparations() as prepared,
+                ):
                     results = runner_mod.run_grid(
                         self.tb, fake_pdk(), self.points, workdir, jobs=jobs
                     )
                 self.assertEqual(prepared.call_count, 1)
                 self.assertEqual([r.status for r in results], ["ok", "ok"])
-                self.assertEqual(
-                    {
-                        p.corner_id: (workdir / f"{p.corner_id}.spice").read_text()
-                        for p in self.points
-                    },
-                    expected,
-                )
+                self.assertEqual(decks, expected)
 
     def test_grid_classifies_each_expression_once_across_all_its_points(self):
-        with self.stubbed_ngspice(), mock.patch.object(
-            runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
-        ) as classify:
-            runner_mod.run_grid(
-                self.tb, fake_pdk(), self.points, make_temp_dir(self), jobs=2
-            )
+        workdir = make_temp_dir(self)
+        with (
+            stubbed_ngspice(self, workdir, self.points, self.TRANSCRIPT),
+            mock.patch.object(
+                runner_mod, "_is_raw_meas_expr", wraps=runner_mod._is_raw_meas_expr
+            ) as classify,
+        ):
+            runner_mod.run_grid(self.tb, fake_pdk(), self.points, workdir, jobs=2)
         self.assertEqual(
             classify.call_args_list,
             [mock.call(expr) for expr in self.tb.measure.values()],
@@ -1512,11 +1542,14 @@ class LocalGridCommandPreparationTests(unittest.TestCase):
     def test_standalone_point_and_composer_prepare_their_own_commands(self):
         point = self.points[0]
         workdir = make_temp_dir(self)
-        with self.stubbed_ngspice(), counted_preparations() as prepared:
+        with (
+            stubbed_ngspice(self, workdir, [point], self.TRANSCRIPT) as decks,
+            counted_preparations() as prepared,
+        ):
             runner_mod.run_point(self.tb, fake_pdk(), point, workdir)
             deck = runner_mod.compose_deck(self.tb, fake_pdk(), point)
         self.assertEqual(prepared.call_count, 2)
-        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+        self.assertEqual(decks, {point.corner_id: deck})
 
     def test_prepared_commands_are_immutable_and_reproduce_the_standalone_decks(self):
         prepared = runner_mod._control_commands(self.tb)
@@ -1544,7 +1577,7 @@ class LocalGridPdkVersionTests(unittest.TestCase):
 
     No PDK, no ngspice: ``SOURCES`` is a file in a temporary directory and
     the subprocess is a stub answering every point with a complete
-    transcript; each deck the grid wrote is compared with what standalone
+    transcript; each deck the grid launched is compared with what standalone
     ``compose_deck`` renders for the same point and ``Pdk``.
     """
 
@@ -1563,32 +1596,24 @@ class LocalGridPdkVersionTests(unittest.TestCase):
             make_point(temp_c=27.0, rate_mbps=270.0),
             make_point(temp_c=125.0),
         ]
-
-    @contextlib.contextmanager
-    def stubbed_ngspice(self):
-        """Replace ngspice with a stub answering every point with a complete
-        transcript for the ``setUp`` bench."""
-        stdout = "".join(f"m_{name} = 1.0\n" for name in self.tb.measure)
-
-        def fake_run(cmd, **kwargs):
-            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
-
-        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
-            yield
+        # A complete transcript for that bench.
+        self.transcript = "".join(f"m_{name} = 1.0\n" for name in self.tb.measure)
 
     def counted_grid_run(self, pdk, jobs: int) -> tuple[list, dict[str, str], list]:
         """Run the ``setUp`` grid over ``pdk``; returns the results, the
-        decks written and the ``SOURCES`` reads made."""
+        decks launched and the ``SOURCES`` reads made."""
         workdir = make_temp_dir(self)
-        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+        with (
+            stubbed_ngspice(self, workdir, self.points, self.transcript) as decks,
+            counted_sources_reads() as reads,
+        ):
             results = runner_mod.run_grid(self.tb, pdk, self.points, workdir, jobs=jobs)
-        decks = {p.corner_id: (workdir / f"{p.corner_id}.spice").read_text() for p in self.points}
         return results, decks, reads
 
     def assert_grid_output(self, pdk, version: str, *, reads: int):
         """Serial and parallel workers alike: the grid makes ``reads``
-        ``SOURCES`` reads, and every deck it wrote is byte-identical to its
-        standalone rendering and carries ``version``."""
+        ``SOURCES`` reads, and every deck it launched is byte-identical to
+        its standalone rendering and carries ``version``."""
         expected = standalone_decks(self.tb, pdk, self.points)
         for jobs in (1, 2):
             with self.subTest(jobs=jobs):
@@ -1608,18 +1633,24 @@ class LocalGridPdkVersionTests(unittest.TestCase):
         pdk = metadata_pdk(self, NAMED_SOURCES)
         point = self.points[0]
         workdir = make_temp_dir(self)
-        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+        with (
+            stubbed_ngspice(self, workdir, [point], self.transcript) as decks,
+            counted_sources_reads() as reads,
+        ):
             result = runner_mod.run_point(self.tb, pdk, point, workdir)
             deck = runner_mod.compose_deck(self.tb, pdk, point)
         self.assertEqual(result.status, "ok")
         self.assertEqual(len(reads), 2)
-        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+        self.assertEqual(decks, {point.corner_id: deck})
         self.assertIn("  pdk=gf180mcuD@9a8b7c6d", deck)
 
     def test_empty_grid_reads_no_metadata(self):
         pdk = metadata_pdk(self, NAMED_SOURCES)
         workdir = make_temp_dir(self)
-        with self.stubbed_ngspice(), counted_sources_reads() as reads:
+        with (
+            stubbed_ngspice(self, workdir, [], self.transcript),
+            counted_sources_reads() as reads,
+        ):
             results = runner_mod.run_grid(self.tb, pdk, [], workdir, jobs=2)
         self.assertEqual(results, [])
         self.assertEqual(reads, [])
@@ -1662,9 +1693,12 @@ class LocalGridDutPreparationTests(unittest.TestCase):
 
     No PDK, no ngspice: the DUT is a file in a temporary directory, the
     subprocess is a stub answering every point with a transcript, and each
-    deck the grid wrote is compared with what standalone ``compose_deck``
+    deck the grid launched is compared with what standalone ``compose_deck``
     renders for the same point.
     """
+
+    #: A complete transcript for the ``setUp`` bench.
+    TRANSCRIPT = "m_vout = 1.0\n"
 
     def setUp(self):
         self.tb, self.dut = dut_testbench(self)
@@ -1674,32 +1708,19 @@ class LocalGridDutPreparationTests(unittest.TestCase):
             make_point(temp_c=125.0),
         ]
 
-    @contextlib.contextmanager
-    def stubbed_ngspice(self, outcome=None):
-        """Replace ngspice with a stub answering every point with a complete
-        transcript, except the corner ids ``outcome`` maps to ``"failed"``
-        (no measurements) or ``"timeout"``."""
-        outcome = outcome or {}
-
-        def fake_run(cmd, **kwargs):
-            corner_id = Path(cmd[-1]).stem
-            if outcome.get(corner_id) == "timeout":
-                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
-            stdout = "" if outcome.get(corner_id) == "failed" else "m_vout = 1.0\n"
-            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
-
-        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
-            yield
-
     def counted_grid_run(self, jobs: int, outcome=None) -> tuple[list, dict[str, str], list]:
-        """Run the ``setUp`` grid; returns the results, the decks written and
-        the DUT reads made."""
+        """Run the ``setUp`` grid, every point answered with a complete
+        transcript except the corner ids ``outcome`` maps to ``"failed"``
+        (no measurements) or ``"timeout"``; returns the results, the decks
+        launched and the DUT reads made."""
         workdir = make_temp_dir(self)
-        with self.stubbed_ngspice(outcome), counted_byte_reads(self.dut) as reads:
+        with (
+            stubbed_ngspice(self, workdir, self.points, self.TRANSCRIPT, outcome) as decks,
+            counted_byte_reads(self.dut) as reads,
+        ):
             results = runner_mod.run_grid(
                 self.tb, fake_pdk(), self.points, workdir, jobs=jobs, timeout_s=5
             )
-        decks = {p.corner_id: (workdir / f"{p.corner_id}.spice").read_text() for p in self.points}
         return results, decks, reads
 
     def test_grid_reads_the_dut_once_and_each_deck_matches_standalone_composition(self):
@@ -1724,10 +1745,12 @@ class LocalGridDutPreparationTests(unittest.TestCase):
             handed.append(dut)
             return run_point(tb, pdk, point, workdir, *args, dut=dut, **kwargs)
 
-        with self.stubbed_ngspice(), mock.patch.object(runner_mod, "run_point", side_effect=spy):
-            results = runner_mod.run_grid(
-                self.tb, fake_pdk(), self.points, make_temp_dir(self), jobs=2
-            )
+        workdir = make_temp_dir(self)
+        with (
+            stubbed_ngspice(self, workdir, self.points, self.TRANSCRIPT),
+            mock.patch.object(runner_mod, "run_point", side_effect=spy),
+        ):
+            results = runner_mod.run_grid(self.tb, fake_pdk(), self.points, workdir, jobs=2)
         self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
         self.assertEqual(len(handed), len(self.points))
         for dut in handed[1:]:
@@ -1760,13 +1783,16 @@ class LocalGridDutPreparationTests(unittest.TestCase):
     def test_standalone_point_and_composer_read_the_current_dut_themselves(self):
         point = self.points[0]
         workdir = make_temp_dir(self)
-        with self.stubbed_ngspice(), counted_byte_reads(self.dut) as reads:
+        with (
+            stubbed_ngspice(self, workdir, [point], self.TRANSCRIPT) as decks,
+            counted_byte_reads(self.dut) as reads,
+        ):
             result = runner_mod.run_point(self.tb, fake_pdk(), point, workdir)
             deck = runner_mod.compose_deck(self.tb, fake_pdk(), point)
         self.assertEqual(result.status, "ok")
         self.assertEqual(len(reads), 2)
         self.assertEqual(result.dut_sha256, hashlib.sha256(self.dut.read_bytes()).hexdigest())
-        self.assertEqual((workdir / f"{point.corner_id}.spice").read_text(), deck)
+        self.assertEqual(decks, {point.corner_id: deck})
 
     def test_a_testbench_without_a_dut_reads_nothing_and_cites_nothing(self):
         self.tb = options_testbench(self)
@@ -1780,10 +1806,12 @@ class LocalGridDutPreparationTests(unittest.TestCase):
             self.assertNotIn("device under test", deck)
 
     def test_empty_grid_reads_no_dut(self):
-        with self.stubbed_ngspice(), counted_byte_reads(self.dut) as reads:
-            results = runner_mod.run_grid(
-                self.tb, fake_pdk(), [], make_temp_dir(self), jobs=2
-            )
+        workdir = make_temp_dir(self)
+        with (
+            stubbed_ngspice(self, workdir, [], self.TRANSCRIPT),
+            counted_byte_reads(self.dut) as reads,
+        ):
+            results = runner_mod.run_grid(self.tb, fake_pdk(), [], workdir, jobs=2)
         self.assertEqual(results, [])
         self.assertEqual(reads, [])
 
