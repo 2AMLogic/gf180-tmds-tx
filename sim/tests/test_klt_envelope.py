@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import io
 import itertools
 import json
@@ -481,6 +482,131 @@ class TranslationFormTests(unittest.TestCase):
         self.assertTrue(all(e["spice"].startswith(".meas op ") for e in op if "spice" in e))
         self.assertEqual([e["name"] for e in op], [e["name"] for e in default])
         self.assertEqual([e for e in op if "expr" in e], [e for e in default if "expr" in e])
+
+
+class SharedMeasurementCheckTests(unittest.TestCase):
+    """Issue #1960: every request builder takes its measurements from one
+    step, ``request_inputs.request_measurements``, which holds each ``expr``
+    entry to the two rules ``klt sim`` applies to that form -- a vector
+    name, one line -- so a request it would refuse at submission is refused
+    here. The envelope writer and the PEX generator used to call the
+    translator and tagger themselves and emitted such an entry.
+
+    The batch record leg also holds every ``measure`` entry to both rules
+    before translating it (``MeasurementTranslationTests`` in the batch
+    tests). The two writers do not: ``klt sim`` accepts a continued raw
+    card and a digit-leading ``.meas`` name, and those stay writable.
+    """
+
+    RAW = "TRIG v(x) val=1 rise=1 TARG v(x) val=0 fall=1"
+    CONTINUED = "TRIG v(x) val=1 rise=1\n+ TARG v(x) val=0 fall=1"
+
+    @staticmethod
+    def bench(measure: dict[str, str]) -> SimpleNamespace:
+        return SimpleNamespace(name="unit-bench", measure=measure, checks={})
+
+    def test_an_expr_entry_klt_sim_would_refuse_is_refused_whoever_asks(self):
+        for measure, message in (
+            ({"9bad": "vecmax(v(x))"}, "measurement name '9bad' is not a valid klt sim name"),
+            ({"a.b": "vecmax(v(x))"}, "measurement name 'a.b' is not a valid klt sim name"),
+            ({"h": "vecmax(v(x))\n+1"}, "measurement 'h': expression must be one line"),
+            ({"h": "vecmax(v(x))\r+1"}, "measurement 'h': expression must be one line"),
+            ({"h": "vecmax(v(x))\r\n+1"}, "measurement 'h': expression must be one line"),
+            # Behind a valid entry, and reading one: still the entry named.
+            (
+                {"a": "vecmax(v(x))", "9bad": "m_a*2"},
+                "measurement name '9bad' is not a valid klt sim name",
+            ),
+        ):
+            for check_cards in (True, False):
+                with self.subTest(measure=measure, check_cards=check_cards):
+                    with (
+                        mock.patch.object(request_inputs, "tag_measurements") as tag,
+                        self.assertRaises(klt.EnvelopeError) as refused,
+                    ):
+                        request_inputs.request_measurements(
+                            self.bench(measure), check_cards=check_cards
+                        )
+                    self.assertEqual(str(refused.exception), f"unit-bench: {message}")
+                    tag.assert_not_called()
+
+    def test_the_writers_keep_the_cards_klt_sim_accepts(self):
+        """A continued raw card and digit-leading raw and ``PARAM`` names
+        reach the request verbatim for the two writers; the batch leg's
+        every-entry check refuses each."""
+        measure = {
+            "9raw": self.CONTINUED,
+            "x": self.RAW,
+            "9par": "m_x*2",
+            "h": "vecmax(v(x))",
+        }
+        self.assertEqual(
+            request_inputs.request_measurements(self.bench(measure), check_cards=False),
+            [
+                {"name": "9raw", "spice": f".meas tran 9raw {self.CONTINUED}"},
+                {"name": "x", "spice": f".meas tran x {self.RAW}"},
+                {"name": "9par", "spice": ".meas tran 9par PARAM='x*2'"},
+                {"name": "h", "expr": "vecmax(v(x))"},
+            ],
+        )
+        for only, message in (
+            ({"9raw": self.RAW}, "measurement name '9raw' is not a valid klt sim name"),
+            ({"x": self.RAW, "9par": "m_x*2"}, "measurement name '9par' is not a valid klt sim name"),
+            ({"x": self.CONTINUED}, "measurement 'x': expression must be one line"),
+        ):
+            with self.subTest(only=only):
+                with self.assertRaisesRegex(klt.EnvelopeError, message):
+                    request_inputs.request_measurements(self.bench(only))
+
+    def test_the_expression_is_checked_as_it_is_emitted(self):
+        """The rules are read off the translated entry, so a line break a
+        node rewrite brings in is refused too, under either setting."""
+        for check_cards in (True, False):
+            with self.subTest(check_cards=check_cards):
+                with self.assertRaisesRegex(klt.EnvelopeError, "'h': expression must be one line"):
+                    request_inputs.request_measurements(
+                        self.bench({"h": "vecmax(v(tail))"}),
+                        node_rewrites=(("tail", "a\nb"),),
+                        check_cards=check_cards,
+                    )
+
+    def test_a_usable_bench_is_the_translation_then_the_tagging(self):
+        """Nothing else is added: kind, node rewrites and row tags pass
+        through, and the result is the tagger's over the translator's."""
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        spec_rows = run_envelope.spec_row_tags(tb)
+        rewrites = (("xdut.tail", "xdut.xcore.tail"),)
+        for check_cards in (True, False):
+            with self.subTest(check_cards=check_cards):
+                self.assertEqual(
+                    request_inputs.request_measurements(
+                        tb, "tran", node_rewrites=rewrites, spec_rows=spec_rows,
+                        check_cards=check_cards,
+                    ),
+                    klt.tag_measurements(
+                        klt.translate_measurements(tb, node_rewrites=rewrites, kind="tran"),
+                        tb,
+                        spec_rows,
+                    ),
+                )
+
+    def test_the_envelope_request_takes_the_shared_step(self):
+        """With the kind its analysis selected and its row tags, and
+        without the batch leg's every-entry check."""
+        tb = _TB_BY_NAME["cml-driver-eye-mask"]
+        spec_rows = run_envelope.spec_row_tags(tb)
+        body = SIM_DIR / tb.name / "envelopes" / "unit.body.spice"
+        with mock.patch.object(
+            klt, "request_measurements", wraps=request_inputs.request_measurements
+        ) as shared:
+            _body, request = klt.render_envelope(
+                tb, body, rate=tb.rates_mbps[0], spec_rows=spec_rows
+            )
+        shared.assert_called_once_with(tb, "tran", spec_rows=spec_rows, check_cards=False)
+        self.assertEqual(
+            request["measurements"],
+            klt.tag_measurements(klt.translate_measurements(tb, kind="tran"), tb, spec_rows),
+        )
 
 
 class RequestTests(unittest.TestCase):
@@ -1184,16 +1310,112 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             )
         self.assertEqual(record_id, self.id_at(0))
 
+    def _bench_with_lone_file(self, suffix, case=""):
+        # Isolate each subtest so one failed write cannot affect the next.
+        tb = _bench_in(self.root / suffix / case, self.SLUG)
+        directory = tb.experiment_dir / "envelopes"
+        directory.mkdir(parents=True)
+        taken = directory / f"{self.id_at(0)}.{suffix}"
+        taken.write_bytes(b"taken\n")
+        return tb, directory, taken
+
     def test_any_envelope_file_under_the_id_occupies_it(self):
+        """One lone file takes the id for both ways of choosing it: the
+        allocator skips it, and ``--record-id`` is refused before anything
+        is written (issue #1992). The writer used to find out file by file,
+        so a lone request gained a body it was not rendered with, and a lone
+        report a whole pair plus the ``klt sim`` command aimed at it."""
         for suffix in ("body.spice", "request.json", "json"):
             with self.subTest(file=suffix):
-                (self.directory / f"{self.id_at(0)}.{suffix}").write_text("taken\n")
+                tb, directory, taken = self._bench_with_lone_file(suffix)
                 with self.allocating():
                     record_id = run_envelope.allocate_record_id(
-                        run_envelope.REPO_ROOT, self.directory, occupied=run_envelope._envelope_occupied
+                        run_envelope.REPO_ROOT, directory, occupied=run_envelope._envelope_occupied
                     )
                 self.assertEqual(record_id, self.id_at(1))
-                (self.directory / f"{self.id_at(0)}.{suffix}").unlink()
+                refusal = f"{taken.relative_to(self.root)} already exists; envelopes are append-only"
+                with (
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    self.assertRaises(SystemExit) as refused,
+                ):
+                    run_envelope.cmd_write(self.SLUG, self.id_at(0), tb.rates_mbps[0])
+                self.assertEqual(refused.exception.code, refusal)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    {path.name: path.read_bytes() for path in directory.iterdir()},
+                    {taken.name: b"taken\n"},
+                )
+
+    def test_a_missing_directory_cannot_hide_an_existing_envelope(self):
+        # Listing new/.. fails until mkdir creates new. The write would then
+        # land beside the existing report or request in envelopes/ (#1992).
+        for suffix in ("json", "request.json"):
+            with self.subTest(file=suffix):
+                tb, directory, taken = self._bench_with_lone_file(suffix)
+                record_id = f"new/../{self.id_at(0)}"
+                with (
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = run_envelope.main(["write", self.SLUG, "--rate", "742.5", "--record-id", record_id])
+                self.assertEqual(code, 2)
+                self.assertIn("--record-id", err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(list(directory.iterdir()), [taken])
+                self.assertEqual(taken.read_bytes(), b"taken\n")
+
+    def test_explicit_id_must_be_a_single_filename_even_when_free(self):
+        tb = _bench_in(self.root, self.SLUG)
+        with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+            for record_id in ("", ".", "..", "./id", "id/", "sub/id", "../id", str(self.root / "id")):
+                with self.subTest(record_id=record_id), self.assertRaisesRegex(klt.EnvelopeError, "--record-id"):
+                    run_envelope.cmd_write(self.SLUG, record_id, 742.5)
+
+    def test_a_directory_that_cannot_be_listed_is_never_read_as_free(self):
+        """Write and search permission without read still lets files be
+        created, so a denied listing stops both ways of choosing an id
+        before anything is written. ``Path.glob`` skipped the directory
+        instead, and a lone report gained a pair it does not describe."""
+
+        def deny(real, denied):
+            # Denied by path, not by mode bits, which root ignores.
+            def listing(path="."):
+                if Path(path) == denied:
+                    raise PermissionError(errno.EACCES, "Permission denied", str(path))
+                return real(path)
+            return listing
+
+        explicit = ["--record-id", self.id_at(0)]
+        for suffix, chosen in itertools.product(("body.spice", "request.json", "json"), (explicit, [])):
+            with self.subTest(file=suffix, chosen=chosen):
+                tb, directory, taken = self._bench_with_lone_file(suffix, "explicit" if chosen else "minted")
+                with (
+                    self.allocating(),
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    mock.patch.object(os, "listdir", deny(os.listdir, directory)),
+                    mock.patch.object(os, "scandir", deny(os.scandir, directory)),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = run_envelope.main(["write", self.SLUG, "--rate", "742.5", *chosen])
+                self.assertEqual(code, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("Permission denied", err.getvalue())
+                self.assertEqual(
+                    {path.name: path.read_bytes() for path in directory.iterdir()},
+                    {taken.name: b"taken\n"},
+                )
+
+    def test_an_id_is_matched_as_written_not_as_a_pattern(self):
+        # ``[x]`` read as a pattern takes ``x.json`` for its own file and
+        # misses ``[x].json``.
+        (self.directory / "x.json").write_text("another id\n")
+        for record_id in ("[x]", "?", "*"):
+            self.assertFalse(run_envelope._envelope_occupied(self.directory, record_id), record_id)
+        (self.directory / "[x].json").write_text("taken\n")
+        self.assertTrue(run_envelope._envelope_occupied(self.directory, "[x]"))
 
     def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
         # A per-rate bench writes one record per declared rate; the second
@@ -1299,6 +1521,75 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         self.assertEqual(
             second_out.getvalue().splitlines()[:2],
             [f"wrote {relative}.body.spice", f"wrote {relative}.request.json"],
+        )
+
+
+class UnusableExpressionWriteTests(RecordIdAllocationMixin, unittest.TestCase):
+    """Issue #1960: ``run_envelope.py write`` refuses an ``expr`` entry
+    ``klt sim`` would reject -- exit 2, naming the bench and the entry --
+    before it saves a body or a request. An envelope is append-only, so a
+    saved request that cannot be submitted could not be corrected in place.
+    """
+
+    RAW = "TRIG v(inref) VAL=0 FALL=1\n+ TARG v(inref) VAL=0 RISE=1"
+
+    def setUp(self):
+        super().setUp()
+        for patched in (
+            mock.patch.object(run_envelope, "REPO_ROOT", self.root),
+            mock.patch.object(run_envelope, "WORK_DIR", self.root / "sim" / ".work" / "envelopes"),
+        ):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def write(self, slug: str, extra: dict[str, str]) -> tuple[int, str, str, list[Path]]:
+        """``write <slug>`` for the committed bench plus ``extra`` measure
+        entries: exit code, stdout, stderr and the files it left."""
+        tb = _bench_in(self.root, slug)
+        tb = replace(tb, measure={**tb.measure, **extra})
+        directory = self.root / "sim" / slug / "envelopes"
+        with (
+            mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+            self.allocating(),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = run_envelope.main(["write", slug])
+        written = sorted(directory.iterdir()) if directory.is_dir() else []
+        return code, out.getvalue(), err.getvalue(), written
+
+    def test_an_unusable_expression_is_refused_before_anything_is_written(self):
+        for slug in ("cml-driver-eye", "cml-driver-eye-mask"):
+            for extra, message in (
+                ({"9bad": "vecmax(v(outp_c0))"}, "measurement name '9bad' is not a valid klt sim name"),
+                ({"linebreak": "vecmax(v(outp_c0))\n+1"}, "measurement 'linebreak': expression must be one line"),
+                ({"cr": "vecmax(v(outp_c0))\r+1"}, "measurement 'cr': expression must be one line"),
+            ):
+                with self.subTest(slug=slug, extra=extra):
+                    code, out, err, written = self.write(slug, extra)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(err, f"error: {slug}: {message}\n")
+                    self.assertEqual(out, "")
+                    self.assertEqual(written, [])
+
+    def test_cards_klt_sim_accepts_are_still_written(self):
+        """A continued raw card and digit-leading raw and ``PARAM`` names
+        are not the writer's to refuse: both files are written and the
+        request carries the cards as declared."""
+        slug = "cml-driver-eye"
+        extra = {"9raw": self.RAW, "9par": "m_ui_ref*2"}
+        code, out, err, written = self.write(slug, extra)
+        self.assertEqual((code, err), (0, ""))
+        record_id = self.id_at(0)
+        self.assertEqual(
+            [path.name for path in written],
+            [f"{record_id}.body.spice", f"{record_id}.request.json"],
+        )
+        request = json.loads(written[1].read_text())
+        by_name = {entry["name"]: entry for entry in request["measurements"]}
+        self.assertEqual(by_name["9raw"], {"name": "9raw", "spice": f".meas tran 9raw {self.RAW}"})
+        self.assertEqual(
+            by_name["9par"], {"name": "9par", "spice": ".meas tran 9par PARAM='ui_ref*2'"}
         )
 
 

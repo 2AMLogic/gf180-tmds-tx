@@ -523,17 +523,26 @@ class FragmentReadTests(unittest.TestCase):
         and no generated file may carry it."""
         fragments = {tb_mod.load(SIM_DIR / slug).netlist for slug in gen.BENCHES}
         validated_reads: list[Path] = []
-        real_read_text = Path.read_text
+        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+
+        def edited_after_first_read(path, data, edit):
+            if path in fragments:
+                if path in validated_reads:
+                    return data + edit
+                validated_reads.append(path)
+            return data
 
         def read_text(self, *args, **kwargs):
             text = real_read_text(self, *args, **kwargs)
-            if self in fragments:
-                if self in validated_reads:
-                    return text + "\n.end\n"
-                validated_reads.append(self)
-            return text
+            return edited_after_first_read(self, text, "\n.end\n")
 
-        with mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text):
+        def read_bytes(self):
+            return edited_after_first_read(self, real_read_bytes(self), b"\n.end\n")
+
+        with (
+            mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
+        ):
             files = gen.generate_all()
         self.assertCountEqual(validated_reads, fragments)
         self.assertEqual(len([path for path in files if path.suffix == ".spice"]), 3)
@@ -623,7 +632,7 @@ def _assert_rejected_before_writing(
 
 def _of_bench(path: Path, slug: str) -> bool:
     """Whether a generated file belongs to the ``slug`` bench: its stem is
-    the bench's name, or that name and a ``_<rate>mbps`` slice suffix. A
+    the bench's slug, or that slug and a ``_<rate>mbps`` slice suffix. A
     plain prefix test would hand ``cml-driver-eye`` the mask bench's files."""
     return path.stem == slug or path.stem.startswith(f"{slug}_")
 
@@ -1021,7 +1030,7 @@ class FixedPathResolutionTests(unittest.TestCase):
         def without_include(*args):
             body = real_compose(*args)
             kept = [
-                line for line in body.splitlines() if not gen._INCLUDE_RE.match(line)
+                line for line in body.splitlines() if not line.startswith(".include ")
             ]
             return "\n".join(kept) + "\n"
 
@@ -1029,8 +1038,11 @@ class FixedPathResolutionTests(unittest.TestCase):
             tb, grid, _dut_rel, *rest = args
             return real_compose(tb, grid, "elsewhere.spice", *rest)
 
-        def extra_include(*args):
-            return real_compose(*args) + '.include "elsewhere.spice"\n'
+        def extra_include(token):
+            return lambda *args: real_compose(*args) + f'  {token} "pad-load.spice"\n'
+
+        def swap_point(token):
+            return lambda *args: real_compose(*args).replace("\n.include ", f"\n{token} ", 1)
 
         faults = (
             ("missing", without_include, "0 .include/.inc lines"),
@@ -1040,14 +1052,29 @@ class FixedPathResolutionTests(unittest.TestCase):
                 "include target elsewhere.spice does not resolve to"
                 " gf180_tmds_pad_ring_assembly.spice",
             ),
-            ("extra", extra_include, "2 .include/.inc lines"),
+            ("extra", extra_include(".include"), "2 .include/.inc lines"),
+            ("abbreviated extra", extra_include(".InCl"), "2 .include/.inc lines"),
+            ("BOM-prefixed extra", extra_include("\ufeff.incl"), "2 .include/.inc lines"),
+            ("split extra", extra_include(".in\rc"), "carriage return outside a CRLF"),
+            ("unsupported swap point", swap_point(".incl"), "expected .include or .inc"),
+            ("BOM-prefixed swap point", swap_point("\ufeff.include"), "expected .include or .inc"),
         )
         for fault, compose, message in faults:
             with self.subTest(fault=fault), mock.patch.object(
                 gen, "_compose_body", side_effect=compose
-            ), self.assertRaises(SystemExit) as ctx:
+            ), self.assertRaisesRegex(SystemExit, re.escape(message)):
                 gen.generate_all()
-            self.assertIn(message, str(ctx.exception))
+
+    def test_short_dut_include_and_commented_example_are_allowed(self):
+        real_compose = gen._compose_body
+
+        def short_include(*args):
+            return real_compose(*args).replace(
+                "\n.include ", '\n* .incl "example.spice"\n  .InC\t', 1
+            )
+
+        with mock.patch.object(gen, "_compose_body", side_effect=short_include):
+            gen.generate_all()
 
 
 class VddRailSourceTests(unittest.TestCase):
@@ -1209,6 +1236,92 @@ class SweptRequestTests(unittest.TestCase):
                 ]
         self.assertEqual(list(files), expected)
 
+    def test_a_manifest_display_name_names_no_file(self):
+        """Issue #1987: a pair's stem is its bench's experiment slug, never
+        the manifest's optional ``name``.
+
+        Keyed by the name, an eye bench named like the mask bench's 270 Mbps
+        slice lost its whole request: the mask pair generated after it took
+        its place in the returned dictionary, both having passed their
+        checks, so generation succeeded with 90 of the 180 units gone. A
+        name nothing else used kept all six files, but under names #230's
+        command does not pass, each body citing a source directory that
+        does not exist. Both benches are enabled in both cases: a collision
+        takes two.
+
+        The name is still the label on a body's fragment marker, and that
+        is all it is: every request is the shipped set's byte for byte, and
+        a body differs from its shipped copy in that one line alone."""
+        shipped = gen.generate_all()
+        pairs = [
+            (
+                slug,
+                stem,
+                gen.REQUESTS_DIR / f"{stem}.json",
+                (gen.REQUESTS_DIR / "bodies") / f"{stem}.spice",
+            )
+            for slug in gen.BENCHES
+            for stem in self.STEMS[slug]
+        ]
+        expected_paths = [path for *_, request, body in pairs for path in (request, body)]
+        source = "* source bench : sim/{}/testbench (manifest + netlist fragment)"
+        inlined = " netlist fragment, inlined verbatim --------------"
+        marker = "* ---- {}" + inlined
+        cases = (
+            ("named like a mask slice", self.EYE, "cml-driver-eye-mask_270mbps"),
+            ("renamed mask", self.MASK, "eye-mask"),
+        )
+        for label, renamed, name in cases:
+            with self.subTest(case=label):
+                tb = tb_mod.load(SIM_DIR / renamed)
+                self.assertEqual((tb.name, tb.experiment), (renamed, renamed))
+                tb.name = name
+                with _patched_loader(renamed, tb):
+                    files = gen.generate_all()
+                self.assertEqual(list(files), expected_paths)
+                units = 0
+                for slug, stem, request_path, body_path in pairs:
+                    shown = name if slug == renamed else slug
+                    self.assertEqual(files[request_path], shipped[request_path], stem)
+                    request = json.loads(files[request_path])
+                    self.assertEqual(request["netlist"], f"bodies/{stem}.spice")
+                    self.assertEqual(request["corners"]["params"], self.PARAMS[stem])
+                    units += len(_units(request))
+                    body = files[body_path]
+                    lines = body.splitlines()
+                    self.assertTrue(lines[0].startswith(f"* {stem} -- "), lines[0])
+                    self.assertEqual(
+                        [line for line in lines if line.startswith("* source bench")],
+                        [source.format(slug)],
+                    )
+                    self.assertEqual(
+                        [line for line in lines if line.endswith(inlined)],
+                        [marker.format(shown)],
+                    )
+                    self.assertEqual(
+                        body,
+                        shipped[body_path].replace(
+                            marker.format(slug), marker.format(shown)
+                        ),
+                        stem,
+                    )
+                self.assertEqual(units, 180)
+
+    def test_colliding_rate_suffixes_are_rejected_before_writing(self):
+        """Both 270 and 270.0001 format as 270 in a per-rate filename."""
+        tb = tb_mod.load(SIM_DIR / self.MASK)
+        tb.rates_mbps += (270.0001,)
+        with _patched_loader(self.MASK, tb):
+            for flags in ([], ["--check"]):
+                with self.subTest(flags=flags):
+                    out_dir = make_temp_dir(self)
+                    with self.assertRaises(SystemExit) as ctx:
+                        gen.main(["--outdir", str(out_dir), *flags])
+                    message = str(ctx.exception)
+                    self.assertIn("cml-driver-eye-mask_270mbps.json", message)
+                    self.assertIn("270.0001", message)
+                    self.assertEqual(list(out_dir.iterdir()), [])
+
     def test_each_request_sweeps_supply_and_rate_over_its_own_body(self):
         """Every request names the body generated beside it and carries the
         zipped (supply, rate) axis after the process and temperature axes.
@@ -1353,6 +1466,16 @@ class SweptRequestTests(unittest.TestCase):
                 tb.params.update(params)
                 message = _assert_rejected_before_writing(self, tb, SystemExit)
                 self.assertIn("manifest 'params'", message)
+
+    def test_two_spellings_of_one_param_are_rejected_before_writing(self):
+        """Issue #1997: ngspice keeps the last assignment of a name, so a
+        second spelling set the body's value by its position in the manifest."""
+        for first, second in (("iload", "ILOAD"), (" ILOAD ", "iload")):
+            with self.subTest(keys=(first, second)):
+                tb = tb_mod.load(SIM_DIR / self.EYE)
+                tb.params.update({first: "10u", second: "20u"})
+                message = _assert_rejected_before_writing(self, tb, SystemExit)
+                self.assertIn(f"assigns 'iload' twice: {first!r} and {second!r}", message)
 
     def test_a_manifest_temperature_param_is_left_out_of_the_body(self):
         """Temperature is the request's axis, so a ``temp_c`` the manifest
@@ -1543,6 +1666,81 @@ class GradedLimitsTests(unittest.TestCase):
         self.assertIn("no_such_measure", message)
 
 
+class UnusableExpressionTests(unittest.TestCase):
+    """Issue #1960: the generator takes its measurements from the request
+    builders' one step (``harness.request_inputs.request_measurements``),
+    so an ``expr`` entry ``klt sim`` would refuse at submission -- a name
+    that is not a vector name, a line feed or a carriage return in the
+    expression -- fails generation by name before any file is written, and
+    fails CI's structural check.
+
+    The generator used to call the translator and the tagger itself and
+    skipped the batch builder's checks: ``--check`` passed and all six
+    files were written around an entry the pinned ``klt sim`` rejected.
+    """
+
+    EYE = "cml-driver-eye"
+
+    UNUSABLE = (
+        ({"9bad": "vecmax(v(outp_c0))"}, "measurement name '9bad' is not a valid klt sim name"),
+        ({"linebreak": "vecmax(v(outp_c0))\n+1"}, "measurement 'linebreak': expression must be one line"),
+        ({"cr": "vecmax(v(outp_c0))\r+1"}, "measurement 'cr': expression must be one line"),
+    )
+
+    def _eye_with(self, extra: dict[str, str]) -> tb_mod.Testbench:
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        tb.measure = {**tb.measure, **extra}
+        return tb
+
+    def test_an_unusable_expression_is_rejected_before_writing(self):
+        for extra, expected in self.UNUSABLE:
+            with self.subTest(extra=extra):
+                message = _assert_rejected_before_writing(self, self._eye_with(extra), SystemExit)
+                self.assertEqual(message, f"{self.EYE}: {expected}")
+
+    def test_check_mode_rejects_the_same_bench(self):
+        """``--check`` is what CI runs (``.github/scripts/lint.sh``)."""
+        for extra, expected in self.UNUSABLE:
+            with self.subTest(extra=extra):
+                with _patched_loader(self.EYE, self._eye_with(extra)), contextlib.redirect_stdout(
+                    io.StringIO()
+                ) as out, self.assertRaises(SystemExit) as ctx:
+                    gen.main(["--check"])
+                self.assertEqual(str(ctx.exception), f"{self.EYE}: {expected}")
+                self.assertEqual(out.getvalue(), "")
+
+    def test_the_expression_is_checked_after_the_wrapper_rewrite(self):
+        """The rules are read off the entry as emitted, so a line break this
+        generator's own node rewrites brought in is a ``SystemExit`` too."""
+        bench = _tb({"a": "vecmax(v(xvhi.tail))"})
+        self.assertEqual(
+            gen._graded_measurements(bench), [{"name": "a", "expr": "vecmax(v(xvhi.xcore.tail))"}]
+        )
+        with mock.patch.object(gen, "NODE_REWRITES", (("xvhi.tail", "xvhi.xcore\n.tail"),)):
+            with self.assertRaisesRegex(
+                SystemExit, "^unit-bench: measurement 'a': expression must be one line$"
+            ):
+                gen._graded_measurements(bench)
+
+    def test_cards_klt_sim_accepts_still_generate(self):
+        """A continued raw card and digit-leading raw and ``PARAM`` names
+        are accepted by ``klt sim``; every request of the bench carries
+        them as declared."""
+        continued = "TRIG v(inref) VAL=0 FALL=1\n+ TARG v(inref) VAL=0 RISE=1"
+        _files, pairs = _generate_for(
+            self.EYE, self._eye_with({"9raw": continued, "9par": "m_ui_ref*2"})
+        )
+        self.assertEqual(len(pairs), 1)
+        for _body, request in pairs:
+            by_name = {entry["name"]: entry for entry in request["measurements"]}
+            self.assertEqual(
+                by_name["9raw"], {"name": "9raw", "spice": f".meas tran 9raw {continued}"}
+            )
+            self.assertEqual(
+                by_name["9par"], {"name": "9par", "spice": ".meas tran 9par PARAM='ui_ref*2'"}
+            )
+
+
 class OutputLocationTests(unittest.TestCase):
     """Issue #979: the requests are generated when there is a run to make, not
     committed, so nothing on disk is compared against them."""
@@ -1561,7 +1759,7 @@ class OutputLocationTests(unittest.TestCase):
             (include,) = [
                 line
                 for line in body.read_text().splitlines()
-                if gen._INCLUDE_RE.match(line)
+                if line.startswith(".include ")
             ]
             target = include.split(None, 1)[1].strip('"')
             self.assertEqual(

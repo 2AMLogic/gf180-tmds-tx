@@ -131,7 +131,7 @@ def _log_inventory(
     if points is None:
         return logs, None
     found = {log.name for log in logs}
-    expected = {f"{point.corner_id}.log" for point in points}
+    expected = {point.log_name for point in points}
     # Repeated corner IDs share a filename but still count as separate points.
     if len(logs) == len(points) and found == expected:
         return logs, None

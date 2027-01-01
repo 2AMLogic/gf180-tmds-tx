@@ -7,10 +7,10 @@ that experiment's ``testbench/`` subdirectory:
     sim/<experiment-slug>/testbench/tb.json            the manifest (this module)
     sim/<experiment-slug>/testbench/<something>.spice  a *netlist fragment*
 
-The fragment must NOT contain ``.include`` of models, ``.lib``, ``.temp``,
-``.control`` or ``.end``: the harness owns all of those so that one netlist
-can be swept across the whole PVT grid without editing. The harness hands
-the fragment these parameters:
+The harness owns ``.include`` (including short forms), ``.lib``, ``.temp``,
+``.control``, ``.endc`` and ``.end``. Keeping them out of the fragment lets
+the harness sweep one netlist across the whole PVT grid without editing.
+The harness supplies these parameters to the fragment.
 
     vdd_val   the supply for this PVT point (nominal, +tol or -tol)
     vdd_nom   the nominal supply, for ratio-style measurements
@@ -98,10 +98,12 @@ captured solver settings keep describing the deck that actually ran.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
+import operator
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -129,12 +131,30 @@ TESTBENCH_DIRNAME = "testbench"
 FORBIDDEN_DUT_DIRECTIVES = (".control", ".endc", ".end", ".lib", ".temp")
 FORBIDDEN_DIRECTIVES = (*FORBIDDEN_DUT_DIRECTIVES, ".include")
 
-#: Required keys in a manifest's ``transient`` map -- see the module
-#: docstring. ``tmax_s``/``reltol``/``abstol``/``vntol``/``pattern`` are
-#: optional refinements; ``tstep_s``/``tstop_s`` are load-bearing (they must
-#: match the testbench's own ``.tran`` analysis line -- see
-#: ``validate_transient``).
-REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
+#: Recorded times in report order and their token positions in
+#: ``tran tstep tstop [tstart [tmax]]``. The start time is not recorded.
+TRAN_TIME_TOKENS = {"tstep_s": 1, "tstop_s": 2, "tmax_s": 4}
+
+#: The limits a ``checks`` entry can set, each mapped to the strict comparison
+#: ``violates(observed, limit)``, in the order a failure of each is reported.
+#: A point check is held against every reading of the measurement; a spread
+#: check against its ``(max - min) / |mean|`` across the grid, in percent.
+#: These two maps are the grading keys' one definition: ``validate_checks``
+#: refuses a check carrying any other key, and the grader
+#: (``report._evaluate_checks``), the record's limits column and the
+#: ``klt sim`` limits projection (``request_inputs.limits_of``) iterate them,
+#: so no reader can skip a key the loader accepted as a limit (issue #1980).
+POINT_CHECKS: dict[str, Callable[[float, float], bool]] = {
+    "min": operator.lt,
+    "max": operator.gt,
+}
+SPREAD_CHECKS: dict[str, Callable[[float, float], bool]] = {
+    "max_spread_pct": operator.gt,
+    "min_spread_pct": operator.lt,
+}
+
+#: Keys a ``checks`` entry may carry that grade nothing.
+CHECK_METADATA_KEYS = ("description",)
 
 #: The ngspice transient integration methods ``--solver-method`` may select,
 #: each rendered as one ``.options method=<m>`` line: the trapezoidal rule
@@ -368,6 +388,26 @@ def is_finite_number(value: object) -> bool:
         return False
 
 
+def _sweep(values: object, name: str, path: Path) -> tuple:
+    """The manifest's ``name`` sweep as a tuple, in the order written: a
+    nonempty list of distinct finite numbers (:func:`is_finite_number`), each
+    kept as the ``int`` or ``float`` the manifest wrote.
+
+    The one shape rule for ``temperatures_c`` and every ``envelope_sweeps``
+    entry, applied to the decoded JSON value before any conversion: a string
+    would otherwise iterate as its characters (``"125"`` as 1, 2 and 5) and an
+    empty list would leave a grid with no points, which nothing can fail
+    (issue #1993).
+    """
+    if not isinstance(values, list) or not values or not all(
+        is_finite_number(v) for v in values
+    ) or len(set(values)) != len(values):
+        raise ValueError(
+            f"{path}: {name!r} sweep needs a nonempty list of distinct finite numeric values"
+        )
+    return tuple(values)
+
+
 def _require(manifest: dict, key: str, path: Path):
     if key not in manifest:
         raise ValueError(f"{path}: missing required key {key!r}")
@@ -463,16 +503,19 @@ def _manifest_method(options: Iterable[str]) -> tuple[str | None, str]:
     return entry, method
 
 
+def _tran_lines(analyses: Iterable[str]) -> Iterator[tuple[str, list[str]]]:
+    """Yield each transient command with its tokens, keeping the line for diagnostics."""
+    for line in analyses:
+        tokens = line.split()
+        if tokens and tokens[0].lower() == "tran":
+            yield line, tokens
+
+
 def _runs_tran(tb: Testbench) -> bool:
     """Does any analysis line this testbench declares run ``tran`` -- the
     default list or a per-rate window? Only a transient deck has an
     integration method for ``--solver-method`` to select."""
-    lines = (*tb.analyses, *tb.analyses_by_rate.values())
-    for line in lines:
-        words = line.split(None, 1)
-        if words and words[0].lower() == "tran":
-            return True
-    return False
+    return any(_tran_lines((*tb.analyses, *tb.analyses_by_rate.values())))
 
 
 def validate_solver_method(tb: Testbench) -> None:
@@ -594,9 +637,6 @@ def load(
         subset_reason=manifest.get("subset_reason", ""),
         nominal_supply_v=float(manifest.get("nominal_supply_v", DEFAULT_NOMINAL_SUPPLY_V)),
         supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
-        temperatures_c=tuple(
-            float(t) for t in manifest.get("temperatures_c", DEFAULT_TEMPERATURES_C)
-        ),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
         analyses=tuple(manifest.get("analyses", ("op",))),
         analyses_by_rate={
@@ -612,14 +652,16 @@ def load(
         transient=dict(manifest.get("transient", {})),
         manifest_digest=manifest_digest,
     )
+    # An omitted 'temperatures_c' keeps the dataclass default.
+    if "temperatures_c" in manifest:
+        tb.temperatures_c = tuple(
+            float(t) for t in _sweep(manifest["temperatures_c"], "temperatures_c", manifest_path)
+        )
     for name, values in manifest.get("envelope_sweeps", {}).items():
         if name not in tb.params:
             raise ValueError(f"{manifest_path}: swept parameter {name!r} needs a default in params")
-        if not isinstance(values, list) or not values or not all(
-            is_finite_number(v) for v in values
-        ) or len(set(values)) != len(values):
-            raise ValueError(f"{manifest_path}: {name!r} sweep needs distinct finite numeric values")
-        tb.envelope_sweeps[name] = tuple(values)
+        tb.envelope_sweeps[name] = _sweep(values, name, manifest_path)
+    validate_checks(tb)
     tb.netlist_text = validate_netlist(tb)
     validate_dut(tb)
     validate_transient(tb)
@@ -627,13 +669,80 @@ def load(
     return tb
 
 
+def validate_checks(tb: Testbench) -> None:
+    """Refuse a ``checks`` entry holding a key nothing grades.
+
+    Every reader takes a check's limits by key (``POINT_CHECKS``,
+    ``SPREAD_CHECKS``), so a misspelled one -- ``"max "``,
+    ``"min_spread_pc"`` -- would load as a field nothing reads: that limit
+    would be missing from the verdict, the record and the ``klt sim``
+    request alike, and a reading beyond it would pass (issue #1980). Prose
+    goes in a ``CHECK_METADATA_KEYS`` field. A key mapped to ``null`` stays
+    an unset limit.
+    """
+    allowed = (*POINT_CHECKS, *SPREAD_CHECKS, *CHECK_METADATA_KEYS)
+    for name, spec in tb.checks.items():
+        if not isinstance(spec, dict):
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: check {name!r} must be a map of "
+                f"limits, not {type(spec).__name__}"
+            )
+        unknown = [key for key in spec if key not in allowed]
+        if unknown:
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: check {name!r} has unknown key(s) "
+                f"{', '.join(map(repr, unknown))} -- a check holds only "
+                f"{', '.join(allowed)}, and a misspelled limit would grade nothing"
+            )
+
+
+def normalize_newlines(text: str, source: str | Path) -> str:
+    """Return ``text`` with CRLF as LF, refusing any other carriage return.
+
+    ngspice drops every carriage return, so it reads ``.in<CR>c`` as ``.inc``.
+    Python ends a line there, which would hide that include from a line scan
+    and freeze different text from what ran. ``text`` must be read without
+    newline translation, or the carriage returns are gone before this check.
+    """
+    text = text.replace("\r\n", "\n")
+    bare = [
+        f"  line {lineno}: {line!r}"
+        for lineno, line in enumerate(text.split("\n"), start=1)
+        if "\r" in line
+    ]
+    if bare:
+        raise ValueError(
+            f"{source}: carriage return outside a CRLF line ending -- ngspice "
+            "drops it and joins the text on either side:\n" + "\n".join(bare)
+        )
+    return text
+
+
+def _read_netlist(path: Path) -> str:
+    """Read ``path`` once, as the lines ngspice will see."""
+    with io.TextIOWrapper(io.BytesIO(path.read_bytes()), newline="") as stream:
+        return normalize_newlines(stream.read(), path)
+
+
+def directive_token(line: str) -> str | None:
+    """Return the leading SPICE directive, if any, in lowercase.
+
+    ngspice reads any token starting with ``.inc`` as an include. Other
+    directives match whole tokens so ``.ends`` stays distinct from ``.end``.
+    """
+    # A fragment's UTF-8 BOM can land mid-body when PEX inlines it.
+    # Ignore it only for recognition, leaving the original card intact.
+    line = line.lstrip().removeprefix("\ufeff").lstrip()
+    if not line.startswith("."):
+        return None
+    token = line.split(maxsplit=1)[0].lower()
+    return ".include" if token.startswith(".inc") else token
+
+
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     problems: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = raw.lstrip()
-        if not line.startswith("."):
-            continue
-        if line.split(maxsplit=1)[0].lower() in forbidden:
+        if directive_token(raw) in forbidden:
             problems.append(f"  line {lineno}: {raw.strip()}")
     return problems
 
@@ -649,7 +758,7 @@ def validate_dut(tb: Testbench) -> None:
     """
     if tb.dut is None:
         return
-    problems = _offending_directives(tb.dut.read_text(), FORBIDDEN_DUT_DIRECTIVES)
+    problems = _offending_directives(_read_netlist(tb.dut), FORBIDDEN_DUT_DIRECTIVES)
     if problems:
         raise ValueError(
             f"{tb.dut}: a DUT netlist must hold subcircuit definitions only, no "
@@ -670,7 +779,7 @@ def validate_netlist(tb: Testbench) -> str:
     so an edit landing between the two reads cannot hand the renderer a
     directive this check never saw (issue #689).
     """
-    text = tb.netlist.read_text()
+    text = _read_netlist(tb.netlist)
     problems = _offending_directives(text, FORBIDDEN_DIRECTIVES)
     if problems:
         raise ValueError(
@@ -688,10 +797,8 @@ def validate_transient(tb: Testbench) -> None:
     record slip through with no timestep/tolerance provenance (exactly what
     ``sim/README.md`` requires be captured); a ``transient`` block with no
     rate axis is a manifest that forgot to say *which* spec operating point
-    (742.5 or 270 Mbps/lane) it measures. Also cross-checks that the
-    testbench's own ``analyses`` actually runs a ``.tran`` consistent with
-    the declared ``tstep_s``/``tstop_s`` -- a declared-but-unused solver
-    setting is exactly the kind of drift this validation exists to catch.
+    (742.5 or 270 Mbps/lane) it measures. Every ``tran`` in ``analyses``
+    must match ``tstep_s``, ``tstop_s`` and, when declared, ``tmax_s``.
     Per-rate lines (``analyses_by_rate``, issue #405) get the same
     cross-check against that rate's ``transient.tstop_s_by_rate`` entry
     (falling back to ``tstop_s``), and every mapped rate must be one the
@@ -714,14 +821,29 @@ def validate_transient(tb: Testbench) -> None:
         )
     if not tb.transient:
         return
-    missing = [key for key in REQUIRED_TRANSIENT_KEYS if key not in tb.transient]
+    missing = [key for key in TRAN_TIME_TOKENS if key != "tmax_s" and key not in tb.transient]
     if missing:
         raise ValueError(
             f"{tb.directory / MANIFEST_NAME}: 'transient' is missing required key(s) "
             f"{missing} (see sim/harness/testbench.py's module docstring)"
         )
-    default_tstop_s = float(tb.transient["tstop_s"])
-    _validate_tran_line(tb, tb.analyses, "analyses", default_tstop_s)
+
+    def declared_seconds(key: str, value: object) -> float:
+        # Keep numeric strings and the original rate keys intact for provenance.
+        if isinstance(value, str):
+            value = float(value)
+        if not is_finite_number(value):
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: 'transient.{key}' must be finite seconds, "
+                f"got {value!r}"
+            )
+        return value
+
+    times = {
+        key: declared_seconds(key, tb.transient[key])
+        for key in TRAN_TIME_TOKENS if key in tb.transient
+    }
+    _validate_tran_lines(tb, tb.analyses, "analyses", times)
     tstop_by_rate_raw = tb.transient.get("tstop_s_by_rate", {})
     if not isinstance(tstop_by_rate_raw, dict):
         raise ValueError(
@@ -729,7 +851,10 @@ def validate_transient(tb: Testbench) -> None:
             "map of rate -> tstop (seconds), not "
             f"{type(tstop_by_rate_raw).__name__}"
         )
-    tstop_by_rate = {float(rate): float(v) for rate, v in tstop_by_rate_raw.items()}
+    tstop_by_rate = {
+        float(rate): declared_seconds(f"tstop_s_by_rate[{rate}]", value)
+        for rate, value in tstop_by_rate_raw.items()
+    }
     for rate in sorted(tb.analyses_by_rate.keys() | tstop_by_rate.keys()):
         _validate_rate_declared(tb, rate)
         line = tb.analyses_by_rate.get(rate)
@@ -740,11 +865,11 @@ def validate_transient(tb: Testbench) -> None:
                 "declared per-rate tstop nothing runs is exactly the drift this "
                 "cross-check exists to catch"
             )
-        _validate_tran_line(
+        _validate_tran_lines(
             tb,
             (line,),
             f"analyses_by_rate[{rate:g}]",
-            tstop_by_rate.get(rate, default_tstop_s),
+            dict(times, tstop_s=tstop_by_rate.get(rate, times["tstop_s"])),
         )
 
 
@@ -757,40 +882,54 @@ def _validate_rate_declared(tb: Testbench, rate: float) -> None:
         )
 
 
-def _validate_tran_line(
-    tb: Testbench, analyses: tuple[str, ...], where: str, tstop_s: float
+_SPICE_SCALES = {
+    "": 1, "t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "mil": 25.4e-6,
+    "u": 1e-6, "µ": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18,
+}
+
+
+def _tran_seconds(token: str) -> float:
+    """Read a literal time on a ``tran`` line, e.g. 20e-12, 20p or 20ps."""
+    match = re.fullmatch(
+        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)"
+        r"([a-zµ]*?)(?:s|sec|seconds?)?",
+        token.lower(), re.ASCII,
+    )
+    if not match or match[2] not in _SPICE_SCALES:
+        raise ValueError(f"invalid SPICE time {token!r}")
+    seconds = float(match[1]) * _SPICE_SCALES[match[2]]
+    if not math.isfinite(seconds):
+        raise ValueError(f"non-finite SPICE time {token!r}")
+    return seconds
+
+
+def _validate_tran_lines(
+    tb: Testbench, analyses: tuple[str, ...], where: str, times: dict[str, float]
 ) -> None:
-    """Cross-check one analyses list against ``transient`` (see
-    ``validate_transient``): it must run a ``.tran`` whose ``tstep``/``tstop``
-    equal the declared ``tstep_s`` and the given expected ``tstop_s``.
-    """
+    """Require a transient analysis and check every one against this window."""
     manifest_path = tb.directory / MANIFEST_NAME
-    tran_lines = [a for a in analyses if a.strip().lower().startswith("tran ")]
+    tran_lines = list(_tran_lines(analyses))
     if not tran_lines:
         raise ValueError(
             f"{manifest_path}: declares 'transient' settings but {where!r} contains "
             "no 'tran ...' line to apply them to"
         )
-    tstep_s = float(tb.transient["tstep_s"])
-    tokens = tran_lines[0].split()
-    try:
-        declared_tstep, declared_tstop = float(tokens[1]), float(tokens[2])
-    except (IndexError, ValueError) as exc:
-        raise ValueError(
-            f"{manifest_path}: analyses line {tran_lines[0]!r} does not "
-            "parse as 'tran <tstep> <tstop> ...'"
-        ) from exc
-    for label, declared, expected in (
-        ("tstep_s", declared_tstep, tstep_s),
-        ("tstop_s", declared_tstop, tstop_s),
-    ):
-        if abs(declared - expected) > 1e-15 + 1e-9 * abs(expected):
-            raise ValueError(
-                f"{manifest_path}: 'transient.{label}'={expected!r} "
-                f"does not match the 'tran' line's value {declared!r} in "
-                f"{tran_lines[0]!r} -- these must agree so the record's captured solver "
-                "settings actually describe the deck that ran"
-            )
+    for line, tokens in tran_lines:
+        for key, expected in times.items():
+            index = TRAN_TIME_TOKENS[key]
+            try:
+                # Earlier arguments must be times too: ngspice ignores all after a ';'.
+                actual = [_tran_seconds(tokens[i]) for i in range(1, index + 1)][-1]
+            except (IndexError, ValueError) as exc:
+                raise ValueError(
+                    f"{manifest_path}: 'transient.{key}' requires finite times through "
+                    f"argument {index} of {where} line {line!r}"
+                ) from exc
+            if abs(actual - expected) > 1e-15 + 1e-9 * abs(expected):
+                raise ValueError(
+                    f"{manifest_path}: 'transient.{key}'={expected!r} does not match "
+                    f"the 'tran' line's value {actual!r} in {where} line {line!r}"
+                )
 
 
 def discover(root: str | Path) -> list[Path]:

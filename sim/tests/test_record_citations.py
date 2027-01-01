@@ -20,6 +20,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SIM_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SIM_DIR.parent
@@ -120,9 +121,67 @@ class CoverageCheckTests(unittest.TestCase):
         scratch = root / MISMATCH_RECORD
         scratch.parent.mkdir(parents=True, exist_ok=True)
         scratch.write_text("# uncommitted scratch record\n", encoding="utf-8")
-        records, uncited, _ = crc.check(root)
+        records, uncited, dangling = crc.check(root)
         self.assertEqual(records, [EYE_RECORD])
         self.assertEqual(uncited, [])
+        self.assertEqual(dangling, [])
+
+    def test_cited_untracked_file_is_a_dangling_citation(self) -> None:
+        """The regression issue #1983 exists for.
+
+        A record on disk that Git does not track satisfies the link on this
+        machine only: the commit carries the report and not the record. The
+        link has to resolve in the inventory coverage is computed from.
+        """
+        body = f"cites [one](../{EYE_RECORD}) and [two](../{MISMATCH_RECORD}).\n"
+        root = self._seed_repo([EYE_RECORD], body)
+        scratch = root / MISMATCH_RECORD
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text("# cited, never staged\n", encoding="utf-8")
+        records, uncited, dangling = crc.check(root)
+        self.assertEqual(records, [EYE_RECORD])
+        self.assertEqual(uncited, [])
+        self.assertEqual(dangling, [MISMATCH_RECORD])
+
+    def test_cited_record_deleted_from_disk_is_a_dangling_citation(self) -> None:
+        """Tracked is not enough either: a locally deleted file stays indexed."""
+        body = f"cites [one](../{EYE_RECORD}) and [two](../{MISMATCH_RECORD}).\n"
+        root = self._seed_repo([EYE_RECORD, MISMATCH_RECORD], body)
+        (root / MISMATCH_RECORD).unlink()
+        records, uncited, dangling = crc.check(root)
+        self.assertEqual(records, [EYE_RECORD, MISMATCH_RECORD])
+        self.assertEqual(uncited, [])
+        self.assertEqual(dangling, [MISMATCH_RECORD])
+
+    def test_empty_inventory_does_not_hide_dangling_citations(self) -> None:
+        """Zero tracked records is a pass only when nothing is cited.
+
+        With no records every citation dangles, and the CLI used to return
+        success before it looked. The cited file is on disk here, so nothing
+        but the inventory can reject it.
+        """
+        empty = "no tracked evidence records under sim/*/records/\n"
+        cases = (
+            ("nothing cited", "cites nothing.\n", 0),
+            ("a cited scratch file", f"cites [one](../{EYE_RECORD}).\n", 1),
+        )
+        for label, body, expected in cases:
+            root = self._seed_repo([], body)
+            scratch = root / EYE_RECORD
+            scratch.parent.mkdir(parents=True, exist_ok=True)
+            scratch.write_text("# never staged\n", encoding="utf-8")
+            for argv in ([], ["--list"]):
+                with self.subTest(label, argv=argv), mock.patch.object(
+                    crc, "REPO_ROOT", root
+                ):
+                    code, out = run_cli(crc.main, argv)
+                    self.assertEqual(code, expected, out)
+                    if expected == 0:
+                        self.assertEqual(out, empty)
+                        continue
+                    self.assertIn(f"untracked or missing on disk: {EYE_RECORD}", out)
+                    self.assertIn("1 dangling citation(s) across 0 tracked", out)
+                    self.assertNotIn(empty, out)
 
     def test_note_in_a_deeper_records_dir_is_not_a_record(self) -> None:
         """The regression issue #879 exists for.

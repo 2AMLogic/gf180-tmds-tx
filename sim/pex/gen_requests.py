@@ -101,7 +101,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -116,12 +115,16 @@ from harness.klt_envelope import (  # noqa: E402
     request_rates,
     resolve_envelope_grid,
     swept_params,
-    tag_measurements,
-    translate_measurements as _translate,
 )
 from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, GF180_NGSPICE_INIT, PINNED_PDK  # noqa: E402
+from harness.request_inputs import request_measurements  # noqa: E402
 from harness.runner import _param_lines, _prepare_options  # noqa: E402
-from harness.testbench import _option_tokens, load as load_testbench  # noqa: E402
+from harness.testbench import (  # noqa: E402
+    _option_tokens,
+    directive_token,
+    load as load_testbench,
+    normalize_newlines,
+)
 
 # The pad-ring wrapper's four cards are rendered beside the extracted-DUT
 # translators, which close the standalone DUT around the same adapter.
@@ -183,8 +186,6 @@ MAX_UNITS_PER_JOB = 11
 #: ``xvhi.xcore.tail`` exists on BOTH legs and the row 8 probes survive.
 NODE_REWRITES = (("xvhi.tail", "xvhi.xcore.tail"),)
 
-_INCLUDE_RE = re.compile(r"^\s*\.inc(lude)?\b", re.IGNORECASE)
-
 
 def _dut_pins(dut_text: str) -> list[str]:
     """Parse the DUT's ``.SUBCKT <name> <pins...>`` header pin list."""
@@ -227,15 +228,15 @@ def _wrapper_block() -> list[str]:
 
 
 def _graded_measurements(tb) -> list[dict]:
-    """The bench's measurements for a request: the shared translator's
-    ``klt sim`` measurement entries
-    (``harness.request_inputs.translate_measurements``: raw ``.meas`` cards,
-    then ``PARAM`` cards over raw-card results, then dependency-ordered
-    ``expr`` entries) with this generator's wrapper node rewrites
-    (``NODE_REWRITES``), each entry then carrying the ``limits`` of its
-    ``checks`` entry (issue #847): ``harness.request_inputs.tag_measurements``,
-    the same per-corner ``min``/``max`` the item 5 envelopes and the batch
-    record leg attach, so ``klt sim`` grades a completed
+    """The bench's measurements for a request, from the request builders'
+    one measurements step (``harness.request_inputs.request_measurements``,
+    issue #1960): the shared translator's ``klt sim`` measurement entries
+    (``translate_measurements``: raw ``.meas`` cards, then ``PARAM`` cards
+    over raw-card results, then dependency-ordered ``expr`` entries) with
+    this generator's wrapper node rewrites (``NODE_REWRITES``), each entry
+    then carrying the ``limits`` of its ``checks`` entry (issue #847):
+    ``tag_measurements``, the same per-corner ``min``/``max`` the item 5
+    envelopes and the batch record leg attach, so ``klt sim`` grades a completed
     measurement outside its window as a failed limit on every unit of each
     pex leg instead of reporting it as a pass. A 65 ohm termination drove
     ``swing_c0`` to 658 mV, above DR-0002's 600 mV ceiling, and the ungraded
@@ -247,11 +248,12 @@ def _graded_measurements(tb) -> list[dict]:
     construction. Before #847 the translation-only wrapper was an entry
     point too, and that negative control passed. Callers and tests that
     need the translation alone use the shared translator with
-    ``NODE_REWRITES``. Either step's ``EnvelopeError`` -- an un-rewritten
-    node, an unknown reference, a dependency cycle, a check naming no
-    translated measurement (which would silently drop a bound from every
-    request) -- is a ``SystemExit``, like every other generation failure
-    here.
+    ``NODE_REWRITES``. Any step's ``EnvelopeError`` -- an un-rewritten
+    node, an unknown reference, a dependency cycle, an ``expr`` entry whose
+    name or line break ``klt sim`` would refuse at submission, a check
+    naming no translated measurement (which would silently drop a bound
+    from every request) -- is a ``SystemExit``, like every other generation
+    failure here.
 
     Only ``min``/``max`` are carried: a grid-level ``*_spread_pct`` check
     and a diagnostic measurement (no check) take no ``limits`` and keep
@@ -259,7 +261,7 @@ def _graded_measurements(tb) -> list[dict]:
     5 envelope.
     """
     try:
-        return tag_measurements(_translate(tb, node_rewrites=NODE_REWRITES), tb)
+        return request_measurements(tb, node_rewrites=NODE_REWRITES, check_cards=False)
     except EnvelopeError as exc:
         raise SystemExit(str(exc)) from exc
 
@@ -306,8 +308,12 @@ def _compose_body(
     the ``.param`` block declares the two parameters the request's
     ``corners.params`` axis overrides per unit, at their defaults: the
     nominal supply and the grid's first rate. ``dut_rel`` is the include
-    spelling the caller derived once per generation. Each body inlines the
-    stimulus the shared loader validated and stored in ``tb.netlist_text``.
+    spelling the caller derived once per generation. The header's source
+    directory is the bench's experiment directory (``tb.experiment``), the
+    one the loader read; the manifest's optional ``name`` is a display
+    label and appears only on the fragment marker (issue #1987). Each body
+    inlines the stimulus the shared loader validated and stored in
+    ``tb.netlist_text``.
     ``option_lines`` is the bench's option block as the caller
     prepared it once per bench -- the shared option builder's rendering of
     the manifest options and transient tolerances with the manifest's own
@@ -324,7 +330,7 @@ def _compose_body(
     )
     lines = [
         f"* {stem} -- GENERATED by sim/pex/gen_requests.py, do not edit",
-        f"* source bench : sim/{tb.name}/testbench (manifest + netlist fragment)",
+        f"* source bench : sim/{tb.experiment}/testbench (manifest + netlist fragment)",
         f"* swept grid   : {grid.pvt_dimensions}"
         f"{rate_span} = {len(grid.points)} units, in the request JSON"
         " (corners.process / temperature_c / params) over this one body",
@@ -439,6 +445,11 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
     one request and body per rate (issue #838). Each request's grid is
     resolved once and handed to both its renderers. Each request must name
     its paired body, and both are checked before serialization.
+
+    Each pair shares a file stem built from the ``BENCHES`` slug and,
+    for per-rate slices, the formatted manifest rate. The optional
+    manifest ``name`` is only a display label (issue #1987). Reject
+    duplicate stems so rates that format alike cannot overwrite a pair.
     """
     dut_text = DUT_FILE.read_text()
     pins = _dut_pins(dut_text)
@@ -468,11 +479,16 @@ def generate_all(requests_dir: Path | None = None) -> dict[Path, str]:
         # matrix behind that.
         option_lines = _without_reltol(_prepare_options(tb).lines)
         for rate in request_rates(tb):
-            grid = resolve_envelope_grid(tb, rate)
-            stem = tb.name if rate is None else f"{tb.name}_{rate:g}mbps"
+            stem = slug if rate is None else f"{slug}_{rate:g}mbps"
             request_path = requests_dir / f"{stem}.json"
+            if request_path in files:
+                raise SystemExit(
+                    f"{request_path.name}: duplicate PEX output path for "
+                    f"{slug} with rates_mbps={tb.rates_mbps!r}"
+                )
             body_path = bodies_dir / f"{stem}.spice"
             body_rel = body_path.relative_to(request_path.parent).as_posix()
+            grid = resolve_envelope_grid(tb, rate)
             request = _build_request(tb, grid, body_rel, measurements)
             netlist = request.get("netlist")
             if netlist != body_rel:
@@ -493,9 +509,13 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
     includes = []
     has_x = False
     found = 0
-    for line in text.splitlines():
-        if _INCLUDE_RE.match(line):
-            includes.append(line)
+    try:
+        text = normalize_newlines(text, path.name)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if directive_token(line) == ".include":
+            includes.append((lineno, line))
         card = line.strip().lower()
         has_x = has_x or card == expected_x
         found += card == expected_vdd
@@ -503,13 +523,22 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
         raise SystemExit(
             f"{path.name}: {len(includes)} .include/.inc lines (klt pex "
             "requires exactly one -- the DUT swap point)"
+            + "".join(f"\n  line {n}: {line.strip()}" for n, line in includes)
         )
-    target = includes[0].split(None, 1)[1].strip().strip('"')
+    # Count every include ngspice reads, but klt pex can only swap these two spellings.
+    lineno, line = includes[0]
+    fields = line.split(maxsplit=1)
+    if len(fields) != 2 or fields[0].lower() not in (".include", ".inc"):
+        raise SystemExit(
+            f"{path.name}: expected .include or .inc followed by the DUT path"
+            f"\n  line {lineno}: {line.strip()}"
+        )
+    target = fields[1].strip().strip('"')
     resolved = (path.parent / target).resolve()
     if resolved != dut_path:
         raise SystemExit(
             f"{path.name}: include target {target} does not resolve to "
-            f"{DUT_FILE.name}"
+            f"{DUT_FILE.name}\n  line {lineno}: {line.strip()}"
         )
     if not has_x:
         raise SystemExit(

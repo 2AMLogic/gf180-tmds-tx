@@ -19,6 +19,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 from _harness_fixtures import (  # noqa: E402
     dc_testbench,
     fake_pdk,
+    load_testbench,
     make_point,
     transient_testbench,
 )
@@ -26,6 +27,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
 
 
 class CornerIdRateAxisTests(unittest.TestCase):
@@ -207,6 +209,32 @@ class ManifestGridResolverTests(unittest.TestCase):
         self.assertEqual(grid.points[0].corner_id, "tt_-40c_2.97v")
         self.assertEqual(grid.points[-1].corner_id, "sf_125c_3.63v")
 
+    def test_resolve_grid_keeps_manifest_temperatures_and_converts_an_override(self):
+        """Issue #1993: the grid carries the loader's float tuple as loaded,
+        and an explicit override -- ``--temps`` -- is the only conversion."""
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)"},
+                "corners": ["tt"],
+                "supply_tolerance": 0,
+                "temperatures_c": [125, -40, 4.5],
+            },
+        )
+        grid = corners_mod.resolve_grid(tb)
+        self.assertIs(grid.temperatures_c, tb.temperatures_c)
+        self.assertEqual(grid.temperatures_c, (125.0, -40.0, 4.5))
+        self.assertEqual(
+            [p.corner_id for p in grid.points],
+            ["tt_125c_3.30v", "tt_-40c_3.30v", "tt_4.5c_3.30v"],
+        )
+
+        overridden = corners_mod.resolve_grid(tb, temperatures_c=[27, -40])
+        self.assertEqual(overridden.temperatures_c, (27.0, -40.0))
+        self.assertEqual([type(t) for t in overridden.temperatures_c], [float, float])
+        self.assertEqual([p.temp_c for p in overridden.points], [27.0, -40.0])
+
     def test_resolve_grid_corner_precedence(self):
         tb = dc_testbench(self)
         from_corners = corners_mod.resolve_grid(
@@ -354,6 +382,135 @@ class ManifestGridResolverTests(unittest.TestCase):
         self.assertIn("supply (V): 3.2 (nominal 3.2 +/-0%)", text)
         self.assertIn("rate (Mbps/lane): 270, 742.5", text)
         self.assertIn("points    : 8", text)
+
+
+class LogNameTests(unittest.TestCase):
+    """Issue #1959: one rule names a point's raw log, and a grid that spells
+    one name twice is refused before any point runs."""
+
+    def test_log_name_is_the_corner_id_with_a_log_suffix(self):
+        self.assertEqual(make_point("ss", -40.0, 2.97).log_name, "ss_-40c_2.97v.log")
+        self.assertEqual(
+            make_point("tt", 27.0, 3.3, rate_mbps=742.5).log_name,
+            "tt_27c_3.30v_742p5mbps.log",
+        )
+
+    def test_a_grid_without_a_repeated_log_name_yields_its_points_in_order(self):
+        grid = corners_mod.resolve_grid(transient_testbench(self))
+        points = grid.points_with_distinct_logs()
+        self.assertEqual(points, list(grid.points))
+        self.assertTrue(all(a is b for a, b in zip(points, grid.points)))
+
+    def test_a_tight_supply_tolerance_spells_one_log_for_three_points(self):
+        """``--supply-tol .001``: 3.2967, 3.3 and 3.3033 V are all ``3.30v``."""
+        tb = transient_testbench(self)
+        grid = corners_mod.resolve_grid(
+            tb, corners=["tt"], temperatures_c=[27.0], supply_tolerance=0.001, rates_mbps=[270.0]
+        )
+        self.assertEqual(len(grid.points), 3)
+        with self.assertRaises(corners_mod.LogNameCollision) as refused:
+            grid.points_with_distinct_logs()
+        message = str(refused.exception)
+        self.assertIn("3 grid points would write one log, tt_27c_3.30v_270mbps.log", message)
+        self.assertIn(
+            "tt 27.0c 3.2967v 270.0mbps, tt 27.0c 3.3v 270.0mbps, tt 27.0c 3.3033v 270.0mbps",
+            message,
+        )
+        self.assertIsInstance(refused.exception, ValueError)
+
+    def test_axes_that_differ_only_past_the_ids_digits_share_a_log(self):
+        """27 and 27.00001 C both print ``27c``; 270 and 270.00001 Mbps both
+        print ``270mbps``."""
+        tb = transient_testbench(self)
+        for overrides, name in (
+            ({"temperatures_c": [27.0, 27.00001]}, "tt_27c_3.30v_742p5mbps.log"),
+            ({"temperatures_c": [27.0], "rates_mbps": [270.0, 270.00001]}, "tt_27c_3.30v_270mbps.log"),
+        ):
+            with self.subTest(name=name):
+                grid = corners_mod.resolve_grid(
+                    tb, corners=["tt"], supply_tolerance=0.0, **overrides
+                )
+                with self.assertRaises(corners_mod.LogNameCollision) as refused:
+                    grid.points_with_distinct_logs()
+                self.assertIn(f"2 grid points would write one log, {name}", str(refused.exception))
+
+    def test_an_exact_repeat_of_an_axis_value_is_refused(self):
+        tb = dc_testbench(self)
+        grid = corners_mod.resolve_grid(
+            tb, corners=["tt"], temperatures_c=[27.0, 27.0], supply_tolerance=0.0
+        )
+        self.assertEqual(len(grid.points), 2)
+        with self.assertRaisesRegex(
+            corners_mod.LogNameCollision, "tt_27c_3.30v.log: tt 27.0c 3.3v, tt 27.0c 3.3v"
+        ):
+            grid.points_with_distinct_logs()
+
+    def test_the_first_repeated_log_name_in_grid_order_is_the_one_reported(self):
+        """Two collisions: ``ff`` at index 0 repeats before ``tt`` does, and
+        every point sharing the reported name is listed, later ones too."""
+        tb = transient_testbench(self)
+        grid = corners_mod.resolve_grid(
+            tb,
+            corners=["ff", "tt"],
+            temperatures_c=[27.0, 27.00001],
+            supply_tolerance=0.0,
+            rates_mbps=[742.5],
+        )
+        self.assertEqual(
+            [p.corner_id for p in grid.points],
+            ["ff_27c_3.30v_742p5mbps"] * 2 + ["tt_27c_3.30v_742p5mbps"] * 2,
+        )
+        with self.assertRaises(corners_mod.LogNameCollision) as refused:
+            grid.points_with_distinct_logs()
+        message = str(refused.exception)
+        self.assertIn(
+            "ff_27c_3.30v_742p5mbps.log: ff 27.0c 3.3v 742.5mbps, ff 27.00001c 3.3v 742.5mbps",
+            message,
+        )
+        self.assertNotIn("tt_27c", message)
+
+    def test_interleaved_repeats_report_the_log_that_repeats_first(self):
+        """27, 125, 125, 27, 125: 27 C appears first but 125 C repeats first,
+        and the 125 C point after the 27 C repeat is still listed."""
+        tb = transient_testbench(self)
+        grid = corners_mod.resolve_grid(
+            tb,
+            corners=["tt"],
+            temperatures_c=[27.0, 125.0, 125.00001, 27.00001, 125.00002],
+            supply_tolerance=0.0,
+            rates_mbps=[270.0],
+        )
+        with self.assertRaises(corners_mod.LogNameCollision) as refused:
+            grid.points_with_distinct_logs()
+        message = str(refused.exception)
+        self.assertIn(
+            "3 grid points would write one log, tt_125c_3.30v_270mbps.log: "
+            "tt 125.0c 3.3v 270.0mbps, tt 125.00001c 3.3v 270.0mbps, tt 125.00002c 3.3v 270.0mbps",
+            message,
+        )
+        self.assertNotIn("tt_27c", message)
+
+    def test_the_resolver_keeps_every_point_for_the_generators_that_write_no_logs(self):
+        """The envelope and PEX generators resolve a grid and count its points;
+        the refusal belongs to the conversion, not to ``resolve_grid``."""
+        tb = transient_testbench(self)
+        grid = corners_mod.resolve_grid(
+            tb, corners=["tt"], temperatures_c=[27.0], supply_tolerance=0.001, rates_mbps=[270.0]
+        )
+        self.assertEqual(len(grid.points), 3)
+        self.assertEqual(grid.supplies, (3.2967, 3.3, 3.3033))
+
+    def test_every_shipped_benchs_default_grid_spells_distinct_log_names(self):
+        """No shipped manifest collides at its own axes, so the refusal is a
+        no-op on every default grid."""
+        benches = sorted(SIM_DIR.glob("*/testbench/tb.json"))
+        self.assertTrue(benches)
+        total = 0
+        for manifest in benches:
+            with self.subTest(bench=manifest.parent.parent.name):
+                grid = corners_mod.resolve_grid(tb_mod.load(manifest.parent))
+                total += len(grid.points_with_distinct_logs())
+        self.assertEqual(total, 765)
 
 
 if __name__ == "__main__":

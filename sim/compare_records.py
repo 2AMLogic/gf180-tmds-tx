@@ -109,6 +109,16 @@ def parse_results(record: Record) -> Results:
     return names, values, verdicts
 
 
+def is_error(verdict: str | None) -> bool:
+    """Whether a ``pass/fail`` cell says the point produced no result.
+
+    ``sim/harness/report.py`` writes such a point as ``ERROR — <message>``; a
+    bare ``ERROR`` is the same outcome without the diagnostic. A row with no
+    verdict cell (``None``) is not an error.
+    """
+    return verdict is not None and verdict.partition(" ")[0] == "ERROR"
+
+
 def record_path(experiment: str, record_id: str) -> Path:
     if not _RECORD_ID_RE.match(record_id):
         raise RecordError(f"{record_id!r} is not a <YYYYMMDD>-<HHMMSS>-<sha> record id")
@@ -181,11 +191,19 @@ def compare(
     only_a = sorted(corners_a - corners_b)
     only_b = sorted(corners_b - corners_a)
 
-    verdict_diffs = [
-        f"{corner}: {verdicts_a.get(corner, '?')} -> {verdicts_b.get(corner, '?')}"
-        for corner in common_corners
-        if verdicts_a.get(corner) != verdicts_b.get(corner)
-    ]
+    verdict_diffs = []
+    for corner in common_corners:
+        a = verdicts_a.get(corner)
+        b = verdicts_b.get(corner)
+        # A point that errored in both records kept its outcome: only the
+        # diagnostic differs, and each record still carries its own. Any other
+        # difference is listed in full -- the text after ``FAIL`` names the
+        # limits that failed, so two FAILs can disagree.
+        if a == b or (is_error(a) and is_error(b)):
+            continue
+        verdict_diffs.append(
+            f"{corner}: {'?' if a is None else a} -> {'?' if b is None else b}"
+        )
     return rows, only_a + only_b, verdict_diffs
 
 

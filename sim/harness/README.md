@@ -126,6 +126,21 @@ the naming `sim/README.md` ratifies — and one raw `<corner-id>.log`, stored
 via the artifact broker for manifest-forward runs (see "Stored evidence"
 below) or committed under `corners/<record-id>/` for legacy records.
 
+**One log per point, checked before anything runs.** The corner id prints
+each axis at a fixed precision — `3.30v` for 3.2967, 3.3 and 3.3033 V alike,
+`27c` for 27.00001 °C — so a grid can hold two points that spell one
+`<corner-id>.log`: a tight `--supply-tol`, axis values that differ only past
+those digits, or an exact repeat. The later point's log would overwrite the
+earlier one's, and a record would pass on the one transcript left behind.
+Every grid runner (the local and batch CLI, `--dry-run` and `--no-write`
+included, and a Spot campaign's run and record) refuses such a grid before
+previewing, submitting, writing a deck or recording, naming the first
+repeated log and the points that share it:
+
+```
+error: 3 grid points would write one log, tt_27c_3.30v_270mbps.log: tt 27.0c 3.2967v 270.0mbps, tt 27.0c 3.3v 270.0mbps, tt 27.0c 3.3033v 270.0mbps. A corner id prints each axis at a fixed precision, so give these points values that spell distinct corner ids.
+```
+
 Override any axis from the command line:
 
 ```bash
@@ -221,7 +236,15 @@ minting a record:
 The `--backend batch` record leg (`batch._measurements`, issue #406) goes
 through the same translator and tagger: each request carries the three
 forms for the kind of its analysis and the `limits` of every `checks`
-entry, with no `spec_row` tags. A corner that violates a limit therefore
+entry, with no `spec_row` tags. All three builders reach them through one
+function, `request_inputs.request_measurements`, which refuses an `expr`
+entry `klt sim` would reject at submission: a name that is not a letter or
+underscore followed by letters, digits or underscores, or an expression
+holding a line feed or a carriage return. The batch leg holds every
+`measure` entry to both rules before translating it, raw `TRIG` entries
+included. The envelope and PEX writers check the `expr` entries only,
+because the pinned `klt sim` validates a request with a continued `.meas`
+card or a digit-leading `.meas` name. A corner that violates a limit therefore
 completes as a `fail` corner; `batch.swept_results` keeps that point as a
 graded result (the harness's `evaluate_results` turns it into a `fail`
 record), and an `error` or `inconclusive` corner is an error point.
@@ -307,6 +330,14 @@ distinct claim under test, kebab-case.
 }
 ```
 
+`temperatures_c` (optional; −40, 27 and 125 °C when omitted) is a nonempty
+JSON array of distinct finite numbers, run in the order written. Anything
+else — an empty array, a quoted `"125"`, a boolean, a repeat, `null` — is a
+load error naming the manifest and the field, the same check each
+`envelope_sweeps` entry meets: `--list` marks the bench `!!` and a run or a
+`--dry-run` preview exits 3 before any point runs. `--temps` overrides the
+manifest for one run and is not held to the manifest rule.
+
 A **transient testbench with a bit-rate axis** additionally declares
 `rates_mbps` and `transient` (see `sim/smoke-cml-pair/testbench/tb.json` for
 a complete worked example):
@@ -327,13 +358,13 @@ a complete worked example):
 }
 ```
 
-`rates_mbps` and `transient` must be declared together — a rate axis with no
-solver-settings provenance, or solver settings with no declared operating
-point, are both load errors at manifest-load time
-(`sim/harness/testbench.py`'s `validate_transient`), which also
-cross-checks that `transient.tstep_s`/`tstop_s` actually match the `tran`
-line in `analyses` (a drifted-apart pair is exactly the kind of mistake that
-silently invalidates a "the eye is open" claim).
+`rates_mbps` and `transient` must be declared together. At load time,
+`validate_transient` checks every `tran` command in `analyses` and
+`analyses_by_rate` against the times the record will show. The first two
+arguments must match `tstep_s` and `tstop_s`. A per-rate command uses that
+rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
+the start time as the third argument and the matching maximum step as the
+fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
@@ -410,10 +441,9 @@ stays cited while a post-layout run opts in.
 `claim` is the default for the record's **Claim** field — the ratified spec
 line this experiment substantiates. `--claim` overrides it per run.
 
-`dut` (optional) names a **device under test**: a second fragment holding
-nothing but subcircuit definitions, `.include`d ahead of the testbench —
-useful once a schematic-level or post-layout-extracted netlist exists to
-swap in via `--dut`. No testbench in this repo uses it yet.
+The optional `dut` names a **device under test**. The harness includes its
+subcircuit definitions ahead of the testbench. A DUT may include subordinate
+netlists. Use `--dut` to swap in a schematic or extracted netlist.
 
 Every generated deck and batch body carries a `* provenance:` comment naming
 the DUT's class and sha256 above the include. A local or batch grid reads and
@@ -436,11 +466,17 @@ axis internally, say. `--subset-reason` still overrides it, and either way the
 text is copied verbatim onto the record, which is where `sim/README.md` wants
 the justification to live.
 
-The netlist is a **fragment**, not a complete deck. It must not contain
-`.include`, `.lib`, `.temp`, `.control`, `.endc` or `.end` — the harness owns
-all of those, which is what lets one netlist sweep the whole grid unedited.
-The loader rejects fragments that break this rule instead of silently pinning
-every corner to 27 °C. The harness hands the fragment:
+The harness supplies `.include`, `.lib`, `.temp`, `.control`, `.endc` and
+`.end` so one netlist can sweep the whole grid unedited. The loader rejects
+these directives in the **testbench fragment**. Like ngspice, it treats any
+directive starting with `.inc` (case-insensitive) as an include. Place the
+stimulus cards directly in the fragment so the snapshot captures them.
+
+Fragments and DUTs may use LF or CRLF line endings. The loader rejects any
+other carriage return because ngspice drops it, which would turn `.in<CR>c`
+into an include.
+
+The harness supplies these parameters to the fragment.
 
 | Parameter | Value |
 |---|---|
@@ -461,6 +497,13 @@ without a rate axis. A second declaration can change the stimulus while
 leaving the corner label unchanged. The check ignores case and surrounding
 spaces or tabs, so `VDD_VAL` conflicts and `vdd_val_extra` is allowed. PEX
 takes temperature from the request and omits any `temp_c` entry from the body.
+
+The same comparison runs between entries. ngspice reads `cmetal_outp` and
+`CMETAL_OUTP` as one parameter and keeps the last assignment, so the order
+of two such keys in a manifest, including one written outside this repo,
+would decide the deck's value while the corner labels stayed the same. Keep
+one assignment per parameter under one spelling; the harness refuses a
+repeated name and reports both spellings.
 
 ### Measurements: `let` expressions and threshold-crossing (`TRIG`) measurements
 
@@ -559,6 +602,12 @@ an amplitude-scaled copy of a waveform reports the same times.
 | `min` / `max` | every point | hard limit; failure names the offending corner-id |
 | `max_spread_pct` | the grid | `(max−min)/\|mean\|` must stay under the limit |
 | `min_spread_pct` | the grid | must *exceed* it — asserts the sweep really moved |
+
+A check holds these keys and an optional `description`, nothing else. Limits
+are read by key, so a misspelled one (`"max "`, `"min_spread_pc"`) would grade
+nothing and the measurement would pass without it; the manifest is refused
+when it loads instead, naming the measurement and quoting the key. A key set
+to `null` is an unset limit.
 
 `min_spread_pct` is a harness-integrity check: if `.temp` or a `.lib` section
 silently failed to apply, a strongly PVT-sensitive measurement would come back

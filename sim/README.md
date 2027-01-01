@@ -599,7 +599,10 @@ This convention is checked, not merely documented. `sim/check_records.py`
 (implementation: `sim/harness/evidence_lint.py`) runs as step 5 of
 `.github/scripts/lint.sh`, so `npm run lint` and the CI `lint` job both
 execute it on every PR. It reads tracked files only, needs nothing but
-`python3` and `git`, and fails on:
+`python3` and `git`, and stops with an error if git cannot list a checkout's
+files. For an export with neither a `.git` entry at or above the root nor an
+explicit `GIT_DIR`, it lists files on disk instead.
+It fails on:
 
 - a missing or empty one of the nine always-required fields above;
 - a filename that is not a well-formed `<record-id>`, or a **Record ID**
@@ -611,6 +614,10 @@ execute it on every PR. It reads tracked files only, needs nothing but
   manifest-backed record, the log names are the manifest's entry names
   `sim/<slug>/corners/<record-id>/<corner-id>.log`; committed files under
   `corners/<record-id>/` alongside a cited manifest are an error);
+- a cited manifest missing from the listing or reached through a symlink.
+  In a checkout, the index must hold a nonempty regular file. An untracked
+  file, a `git add -N` placeholder or a symlink supplies no logs. The checker
+  reports the path without opening the manifest;
 - a rate-bearing record (any of its per-corner logs carry a `<rate>` token)
   with a missing or empty **Operating point** or **Transient settings**
   field, or whose **Operating point** field names a different set of rates
@@ -645,7 +652,9 @@ can find from the rollup does not substantiate anything. So a **second**
 check, `sim/check_record_citations.py` (step 7 of `.github/scripts/lint.sh`),
 enforces the other direction — **every tracked `sim/<slug>/records/*.md`
 must be cited by `measurements/characterization.md`**, and every record path
-that document cites must resolve to a file that exists.
+that document cites must resolve to one of those tracked records with its
+file on disk. A cited record that was never staged fails the check: the link
+would not survive a checkout (issue #1983).
 
 This exists because the failure is real, not hypothetical (issue #142).
 `sim/cml-driver-mismatch/records/20260815-044555-9e8a33a.md` — the Monte
@@ -706,7 +715,9 @@ record's author, not the harness:
   record was wrong). `sim/compare_records.py <experiment> <baseline-id>
   <candidate-id>` computes the worst absolute and relative per-corner delta
   for every shared measurement, plus any verdict change, so the comparison
-  is machine-computed rather than transcribed by eye. Each row also carries
+  is machine-computed rather than transcribed by eye. A point that errored in
+  both records is not a verdict change, whatever message each run left: the
+  records keep their own diagnostics. Each row also carries
   a `pairs` count — shared corners with a finite number in both records, over all
   shared corners (`25/45`) — and a measurement with no such pair stays in
   the table as `0/N` with its delta `n/a`: a worst delta speaks only for the
