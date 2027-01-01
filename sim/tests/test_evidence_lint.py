@@ -196,14 +196,14 @@ def count_record_id_scans():
 def count_rate_suffix_inspections():
     """Tally how often the lint weighs a corner id's last field as a ``<rate>``.
 
-    Wraps ``evidence_lint._RATE_RE.match`` for the duration of the ``with``
-    block and yields the wrapped ``match``: its ``call_count`` is complete
+    Wraps ``evidence_lint._RATE_RE.fullmatch`` for the duration of the ``with``
+    block and yields the wrapped ``fullmatch``: its ``call_count`` is complete
     once the block exits.
     """
     with mock.patch.object(
         evidence_lint, "_RATE_RE", wraps=evidence_lint._RATE_RE
     ) as rate_re:
-        yield rate_re.match
+        yield rate_re.fullmatch
 
 
 @contextlib.contextmanager
@@ -1273,6 +1273,24 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("**Result** is empty", out)
         self.assertIn("does not parse", out)
+
+    def test_a_newline_after_any_corner_token_reports_the_malformed_log(self):
+        record = valid_record(**{
+            "Operating point": "270 Mbps/lane",
+            "Transient settings": "tstep=2e-12s tstop=2e-08s",
+        })
+        for corner_id in (
+            "tt\n_27c_3.30v",
+            "tt_27c\n_3.30v",
+            "tt_27c_3.30v\n",
+            "tt_27c_3.30v_270mbps\n",
+        ):
+            with self.subTest(corner_id=corner_id):
+                root = make_temp_dir(self)
+                write_experiment(root, text=record, logs=(f"{corner_id}.log",))
+                code, out = self.run_cli("--root", str(root), "--quiet")
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"{corner_id!r}:", out)
 
     def test_require_append_only_turns_a_skip_into_a_failure(self):
         root = make_temp_dir(self)
