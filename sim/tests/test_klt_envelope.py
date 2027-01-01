@@ -836,7 +836,7 @@ class ReportPointTests(unittest.TestCase):
         boolean["value"] = True
         with mock.patch.object(klt, "corner_coverage", wraps=klt.corner_coverage) as cover, \
                 mock.patch.object(klt, "diagnostic_summary", wraps=klt.diagnostic_summary) as summarize:
-            results = klt.report_points(report, tb)
+            results = klt.report_points(report["corners"], tb)
         self.assertEqual([c.args for c in cover.call_args_list], [(c, tb.measure) for c in report["corners"]])
         self.assertEqual([c.args[0] for c in summarize.call_args_list], report["corners"])
         self.assertIs(klt.corner_coverage, batch_mod.corner_coverage)
@@ -854,7 +854,7 @@ class ReportPointTests(unittest.TestCase):
         failed["status"] = "fail"
         for corner in report["corners"]:
             corner["diagnostics"] = self.DIAGNOSTICS
-        results = klt.report_points(report, tb)
+        results = klt.report_points(report["corners"], tb)
         self.assertEqual([r.status for r in results], ["ok"] * 3 + ["error"] + ["ok"] * 86)
         self.assertEqual({r.message for r in results}, {self.SUMMARY})
         failed_id = failed["corner_id"].split("/", 1)[1]
@@ -866,7 +866,7 @@ class ReportPointTests(unittest.TestCase):
     def test_a_passed_corner_with_every_measurement_is_ok_without_diagnostics(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(tb)
-        results = klt.report_points(report, tb)
+        results = klt.report_points(report["corners"], tb)
         self.assertEqual({r.status for r in results}, {"ok"})
         self.assertEqual({r.message for r in results}, {""})
         self.assertTrue(all(not r.missing for r in results))
@@ -882,7 +882,7 @@ class ReportPointTests(unittest.TestCase):
                     entry = report["corners"][0]
                     (entry if field == "temperature_c" else entry["params"])[field] = bad
                     with self.assertRaisesRegex(klt.EnvelopeError, f"names no {field}"):
-                        klt.report_points(report, tb)
+                        klt.report_points(report["corners"], tb)
                     with self.assertRaisesRegex(batch_mod.BatchError, f"names no {field}"):
                         batch_mod.swept_results(report, tb)
                     problems = klt.grid_problems([(None, report)], tb)
@@ -928,7 +928,7 @@ class GridProblemTests(unittest.TestCase):
         report = _synthetic_report(tb)
         expected = [p.corner_id for p in klt.resolve_envelope_grid(tb, None).points]
         with mock.patch.object(klt, "grid_coverage", wraps=klt.grid_coverage) as coverage:
-            problems, ordered = klt._report_grid(report, tb, expected)
+            problems, ordered = klt._report_grid(report["status"], report["corners"], tb, expected)
         self.assertEqual(problems, [])
         self.assertEqual(len(ordered), len(report["corners"]))
         coverage.assert_called_once()

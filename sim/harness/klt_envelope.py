@@ -321,8 +321,8 @@ def build_request(
     return request
 
 
-def report_points(report: dict, tb: Testbench) -> list[PointResult]:
-    """``report``'s corner entries as harness results, in report order.
+def report_points(corners: list[dict], tb: Testbench) -> list[PointResult]:
+    """A report's corner rows as harness results, in row order.
 
     Each corner's process, temperature and ``params`` echo map back onto the
     bench's :class:`PvtPoint` through the batch module's
@@ -339,7 +339,7 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
     to quote.
     """
     results = []
-    for entry in report.get("corners") or []:
+    for entry in corners:
         try:
             point = swept_point(entry)
         except BatchError as exc:
@@ -360,13 +360,18 @@ def report_points(report: dict, tb: Testbench) -> list[PointResult]:
     return results
 
 
-def _report_grid(report: dict, tb: Testbench, expected: list[str]) -> tuple[list[str], list[PointResult]]:
-    """Map one report onto exactly the grid its request declared."""
+def _report_grid(
+    status: str | None, corners: list[dict], tb: Testbench, expected: list[str]
+) -> tuple[list[str], list[PointResult]]:
+    """Map corner rows onto exactly the grid their request declared.
+
+    ``status`` is the status of the whole report the rows came from.
+    """
     problems: list[str] = []
-    if report.get("status") != "pass":
-        problems.append(f"klt sim status {report.get('status')!r}, not 'pass'")
+    if status != "pass":
+        problems.append(f"klt sim status {status!r}, not 'pass'")
     try:
-        results = report_points(report, tb)
+        results = report_points(corners, tb)
     except (EnvelopeError, KeyError, TypeError, ValueError) as exc:
         return problems + [f"a corner entry does not map onto the bench grid: {exc}"], []
     coverage = grid_coverage(expected, results)
@@ -385,13 +390,13 @@ def _report_grid(report: dict, tb: Testbench, expected: list[str]) -> tuple[list
     return problems, ordered
 
 
-def _parameter_slices(report: dict, tb: Testbench):
+def _parameter_slices(corners: list[dict], tb: Testbench):
     """Verify each combination against its own full PVT grid, even if absent."""
     if not tb.envelope_sweeps:
-        yield "", report
+        yield "", corners
         return
     groups = {key: [] for key in itertools.product(*tb.envelope_sweeps.values())}
-    for entry in report.get("corners") or []:
+    for entry in corners:
         params = entry.get("params") or {}
         key = tuple(params.get(name) for name in tb.envelope_sweeps)
         if not all(type(v) in (float, int) for v in key) or key not in groups:
@@ -399,7 +404,7 @@ def _parameter_slices(report: dict, tb: Testbench):
         groups[key].append(entry)
     for key, entries in groups.items():
         label = ", ".join(f"{name}={v}" for name, v in zip(tb.envelope_sweeps, key))
-        yield f"{label}: ", {**report, "corners": entries}
+        yield f"{label}: ", entries
 
 
 def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> list[str]:
@@ -422,8 +427,9 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
             continue
         try:
             expected_ids = [p.corner_id for p in resolve_envelope_grid(tb, rate).points]
-            for label, subset in _parameter_slices(report, tb):
-                errors, ordered = _report_grid(subset, tb, expected_ids)
+            status = report.get("status")
+            for label, rows in _parameter_slices(report.get("corners") or [], tb):
+                errors, ordered = _report_grid(status, rows, tb, expected_ids)
                 problems.extend(label + error for error in errors)
                 points.extend(ordered)
         except EnvelopeError as exc:
