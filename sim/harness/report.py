@@ -70,6 +70,7 @@ from .testbench import (
     SPREAD_CHECKS,
     TESTBENCH_DIRNAME,
     TRAN_TIME_TOKENS,
+    TRAN_TOLERANCES,
     SpiceInput,
     SpiceInputs,
     Testbench,
@@ -958,7 +959,7 @@ def _operating_point_lines(record: dict) -> list[str]:
     for key in TRAN_TIME_TOKENS:
         value = t.get(key) if key == "tmax_s" else t[key]
         settings.append(f"{key.removesuffix('_s')}={_fmt(value)}s")
-    settings.extend(f"{key}={_fmt(t.get(key))}" for key in ("reltol", "abstol", "vntol"))
+    settings.extend(f"{key}={_fmt(t.get(key))}" for key in TRAN_TOLERANCES)
     if method_setting:
         settings.append(method_setting)
     # Per-rate windows (issue #405): when a rate maps to its own tstop, the

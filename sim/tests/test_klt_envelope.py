@@ -52,6 +52,7 @@ from _harness_fixtures import (  # noqa: E402
     make_temp_dir,
     pasted_argv,
     run_cli,
+    transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
@@ -1723,6 +1724,26 @@ class UnusableExpressionWriteTests(RecordIdAllocationMixin, unittest.TestCase):
         self.assertEqual(
             by_name["9par"], {"name": "9par", "spice": ".meas tran 9par PARAM='ui_ref*2'"}
         )
+
+
+class ManifestErrorTests(unittest.TestCase):
+    def test_both_commands_report_the_loader_diagnostic(self):
+        tb = transient_testbench(self)
+        path = tb.directory / "tb.json"
+        manifest = json.loads(path.read_text())
+        manifest["transient"]["reltol"] = True
+        path.write_text(json.dumps(manifest))
+        with self.assertRaises(ValueError) as ctx:
+            load_tb(path)
+        for command in ("write", "verify"):
+            with (
+                self.subTest(command=command),
+                mock.patch.object(run_envelope, "SIM_DIR", tb.experiment_dir.parent),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(run_envelope.main([command, tb.experiment]), 2)
+                self.assertEqual(err.getvalue(), f"error: {ctx.exception}\n")
+        self.assertFalse((tb.experiment_dir / "envelopes").exists())
 
 
 class NonNumericLimitEnvelopeTests(unittest.TestCase):

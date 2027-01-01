@@ -842,6 +842,25 @@ class PerRateTransientWindowTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 self._with_tmax(**{key: value})
 
+    def test_invalid_tolerances_are_rejected_at_load(self):
+        invalid = (True, False, None, [], {}, float("nan"), float("inf"), float("-inf"), 10**400)
+        for key in tb_mod.TRAN_TOLERANCES:
+            for value in invalid:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(
+                    ValueError, rf"tb\.json: 'transient\.{key}'"
+                ):
+                    self._with_tmax(**{key: value})
+
+    def test_optional_tolerances_keep_spice_strings_and_option_order(self):
+        tb = self._with_tmax(vntol=1e-6, reltol="1u")
+        options = [line for line in self._deck(tb, 742.5) if line.startswith(".options ")]
+        self.assertEqual(
+            options, [".options reltol='1u'", ".options vntol=1e-06", ".options noinit"]
+        )
+        record = {"grid": {"rates_mbps": tb.rates_mbps}, "testbench": tb.provenance()}
+        settings = report_mod._operating_point_lines(record)[-1]
+        self.assertIn("reltol=1u abstol=n/a vntol=1.000000e-06", settings)
+
     def test_orphan_rate_key_is_rejected(self):
         with self.assertRaises(ValueError):
             self._tb(
