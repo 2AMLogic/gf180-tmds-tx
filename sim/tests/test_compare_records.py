@@ -57,6 +57,33 @@ def _record(rid: str, provenance: str, rows: list[tuple]) -> cmp_mod.Record:
     )
 
 
+def _result_record(*lines: str) -> cmp_mod.Record:
+    """A record whose **Result** field holds ``lines``, indented under it the
+    way the harness writes them; an empty string is a blank line."""
+    body = "\n".join(f"  {line}" if line else "" for line in lines)
+    return cmp_mod.Record(
+        path=Path("result.md"), text=f"# Record\n\n- **Result**:\n\n{body}\n- **Links**: none\n"
+    )
+
+
+def _note_table(indent: str = "") -> str:
+    """A table under the per-corner table's own heading, with one of
+    ``RECORD_TEMPLATE``'s two measurements: a corner the records built here
+    measure, at a reading and a verdict none of them holds, and a corner
+    none of them measures."""
+    rows = (
+        "| corner-id | swing | pass/fail |",
+        "|---|---|---|",
+        "| `tt_27c_3.30v` | 0.9 | FAIL — quoted from the run before |",
+        "| `sf_27c_3.30v` | 0.7 | PASS |",
+    )
+    return "\n" + "\n".join(indent + row for row in rows) + "\n"
+
+
+#: A free-text note after a record (``sim/README.md`` allows one).
+NOTE = "\n## Comparison to the previous run\n" + _note_table()
+
+
 def _write_record(path: Path, rid: str, provenance: str, rows: list[tuple]) -> Path:
     path.write_text(_record(rid, provenance, rows).text)
     return path
@@ -112,6 +139,97 @@ class ParseTests(unittest.TestCase):
         _, values, _ = cmp_mod.parse_results(record)
         self.assertEqual(list(values), ["tt_27c_3.30v"])
 
+    def test_table_outside_the_result_field_is_not_mistaken_for_results(self):
+        """Only the **Result** field states a record's measurements. A table
+        anywhere else reuses the ``corner-id`` heading and names a corner the
+        record measured without replacing a reading, a column or a verdict,
+        and without adding the corner the record did not measure."""
+        record = _record(
+            "20260101-000000-abcdef1",
+            "schematic",
+            [("tt_27c_3.30v", "0.5", "3.05", "PASS"), ("ss_125c_2.97v", "0.48", "3.06", "FAIL")],
+        )
+        expected = cmp_mod.parse_results(record)
+        self.assertEqual(expected[0], ["swing", "vcm"])
+        self.assertEqual(expected[1]["tt_27c_3.30v"], {"swing": 0.5, "vcm": 3.05})
+        self.assertEqual(expected[2]["tt_27c_3.30v"], "PASS")
+
+        title, _, fields = record.text.partition("\n")
+        placements = {
+            "in a note after the record": record.text + NOTE,
+            "in a note before the fields": title + "\n" + NOTE + fields,
+            "unindented, straight after the field": record.text + _note_table().lstrip("\n"),
+            "under another field": record.text + "- **Links**:\n" + _note_table("  "),
+            "in a repeated Result field": record.text + "- **Result**:\n" + _note_table("  "),
+        }
+        for where, text in placements.items():
+            with self.subTest(where=where):
+                self.assertIn("| corner-id | swing | pass/fail |", text)
+                noted = cmp_mod.Record(path=record.path, text=text)
+                self.assertEqual(cmp_mod.parse_results(noted), expected)
+
+    def test_blank_line_ends_the_per_corner_table(self):
+        """A blank line alone can separate the per-corner table from the
+        table after it, so the field's blank lines are read, not dropped."""
+        record = _result_record(
+            "| corner-id | swing | pass/fail |",
+            "|---|---|---|",
+            "| `tt_27c_3.30v` | 0.5 | PASS |",
+            "",
+            "| `swing` | 0.5 (`tt_27c_3.30v`) | 0.5 |",
+        )
+        names, values, verdicts = cmp_mod.parse_results(record)
+        self.assertEqual(names, ["swing"])
+        self.assertEqual(values, {"tt_27c_3.30v": {"swing": 0.5}})
+        self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
+
+    def test_repeated_header_within_the_result_field_starts_another_table(self):
+        """A second ``corner-id`` header inside **Result** is read too: its
+        rows take its own column names, the rows above keep theirs, and the
+        names returned are the last header's."""
+        record = _result_record(
+            "| corner-id | swing | vcm | pass/fail |",
+            "|---|---|---|---|",
+            "| `tt_27c_3.30v` | 0.5 | 3.05 | PASS |",
+            "",
+            "| corner-id | idd | pass/fail |",
+            "|---|---|---|",
+            "| `ss_125c_2.97v` | 0.01 | FAIL |",
+        )
+        names, values, verdicts = cmp_mod.parse_results(record)
+        self.assertEqual(names, ["idd"])
+        self.assertEqual(
+            values,
+            {"tt_27c_3.30v": {"swing": 0.5, "vcm": 3.05}, "ss_125c_2.97v": {"idd": 0.01}},
+        )
+        self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS", "ss_125c_2.97v": "FAIL"})
+
+    def test_row_shorter_than_the_header_is_skipped(self):
+        """A row missing a measurement cell is not a point; one with every
+        measurement and no verdict cell is, without a verdict."""
+        record = _result_record(
+            "| corner-id | swing | vcm | pass/fail |",
+            "|---|---|---|---|",
+            "| `ff_-40c_3.63v` | 0.52 |",
+            "| `ss_125c_2.97v` | 0.48 | 3.06 |",
+            "| `tt_27c_3.30v` | 0.5 | 3.05 | PASS |",
+        )
+        _, values, verdicts = cmp_mod.parse_results(record)
+        self.assertEqual(list(values), ["ss_125c_2.97v", "tt_27c_3.30v"])
+        self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
+
+    def test_header_on_the_result_line_itself_is_not_a_table_row(self):
+        """A table row is a line of its own: text after ``- **Result**:`` is
+        the field's inline value, so rows under it have no header."""
+        record = cmp_mod.Record(
+            path=Path("inline.md"),
+            text="- **Result**: | corner-id | swing | pass/fail |\n"
+            "  |---|---|---|\n"
+            "  | `tt_27c_3.30v` | 0.5 | PASS |\n",
+        )
+        with self.assertRaises(cmp_mod.RecordError):
+            cmp_mod.parse_results(record)
+
     def test_record_without_a_result_table_is_an_error(self):
         record = cmp_mod.Record(path=Path("records/empty.md"), text="# Record\n\nno tables here\n")
         with self.assertRaises(cmp_mod.RecordError) as caught:
@@ -131,6 +249,20 @@ class ParseTests(unittest.TestCase):
             path=Path("a.md"), text="# Record\n\n- **Record ID**: 20260101-000000-abcdef1\n"
         )
         self.assertEqual(cmp_mod.provenance(record), "(unstated)")
+
+    def test_provenance_is_the_first_line_of_its_field(self):
+        """The label is what the field states on its own line: a detail
+        wrapped onto the next line is left out like one after the dash, and
+        a field stating nothing on that line is unstated."""
+        wrapped = cmp_mod.Record(
+            path=Path("wrapped.md"),
+            text="- **Netlist provenance**: extracted\n  — DUT `layout/sim/x.spice`\n",
+        )
+        self.assertEqual(cmp_mod.provenance(wrapped), "extracted")
+        bare = cmp_mod.Record(
+            path=Path("bare.md"), text="- **Netlist provenance**:\n  extracted\n"
+        )
+        self.assertEqual(cmp_mod.provenance(bare), "(unstated)")
 
 
 class CompareTests(unittest.TestCase):
@@ -556,6 +688,45 @@ class MainTests(unittest.TestCase):
         self.assertIn(f"- baseline  `{self.A}` — netlist provenance: schematic", out)
         self.assertIn(f"- candidate `{self.B}` — netlist provenance: extracted", out)
 
+    def test_each_record_is_scanned_for_fields_once_per_comparison(self):
+        """The result table and the provenance label come out of one scan of
+        a record's text."""
+        with mock.patch.object(cmp_mod, "field_blocks", wraps=cmp_mod.field_blocks) as scan:
+            code, _, _ = self._main("demo", self.A, self.B)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            scan.call_args_list, [mock.call(self.a.read_text()), mock.call(self.b.read_text())]
+        )
+
+    def test_note_quoting_a_corner_leaves_the_report_unchanged(self):
+        """A note appended to either record file, quoting a corner under the
+        per-corner table's own heading, changes nothing the comparison
+        prints: both measurements stay, with the deltas the **Result**
+        fields give, and no verdict moves."""
+        expected = self._main("demo", self.A, self.B)
+        self.assertEqual((expected[0], expected[2]), (0, ""))
+        self.assertIn("| `swing` | 1/1 | 0.5 | 0.51 |", expected[1])
+        self.assertIn("| `vcm` | 1/1 | 3.05 | 3.05 |", expected[1])
+        self.assertIn("Per-corner verdict changes: none", expected[1])
+        for noted in (self.a, self.b):
+            original = noted.read_text()
+            noted.write_text(original + NOTE)
+            with self.subTest(noted=noted.name):
+                self.assertEqual(self._main("demo", self.A, self.B), expected)
+            noted.write_text(original)
+
+    def test_table_found_only_in_a_note_is_still_a_missing_table(self):
+        """A record whose **Result** field holds no per-corner table has
+        none, whatever a note under it tabulates."""
+        self.b.write_text(
+            f"# Record {self.B}\n\n- **Record ID**: {self.B}\n"
+            "- **Result**: see the note below\n" + NOTE
+        )
+        code, out, err = self._main("demo", self.A, self.B)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, f"error: {self.b}: no per-corner result table found\n")
+
     def test_missing_baseline_table_is_reported_before_reading_candidate(self):
         self.a.write_text("# Record\n")
         self.b.write_bytes(b"\xff")
@@ -658,6 +829,50 @@ class CommittedRecordTests(unittest.TestCase):
                 self.assertEqual(before[corner], "ERROR — klt sim exit 1, no JSON report: }")
                 self.assertTrue(cmp_mod.is_error(after[corner]))
                 self.assertIn("[batch_no_capacity]", after[corner])
+
+
+class NotedDriverEyeRecordTests(unittest.TestCase):
+    """The extracted driver-eye record against the schematic one it re-runs,
+    the pair ``measurements/characterization.md`` cites for its
+    46-measurement delta table, with a note on a copy of the extracted one.
+
+    The archive is append-only and is only read here: the note is appended
+    to a copy in a temporary directory.
+    """
+
+    EXPERIMENT = "cml-driver-eye"
+    BASELINE = "20260810-041436-a2c358b"
+    CANDIDATE = "20260815-072956-34e5253"
+    #: One corner and one measurement, quoting the *baseline's* reading: read
+    #: as the candidate's, it zeroes the worst ``swing_c0`` delta.
+    NOTE = (
+        "\n## Comparison to the previous run\n\n"
+        "| corner-id | swing_c0 | pass/fail |\n"
+        "|---|---|---|\n"
+        "| `ss_-40c_3.63v_742p5mbps` | 0.507237 | PASS |\n"
+    )
+
+    def test_note_on_a_copy_of_the_extracted_record_keeps_all_46_measurements(self):
+        argv = (self.EXPERIMENT, self.BASELINE, self.CANDIDATE)
+        code, committed = run_cli(cmp_mod.main, argv)
+        self.assertEqual(code, 0)
+        self.assertEqual(len([line for line in committed.splitlines() if line.startswith("| `")]), 46)
+        self.assertIn(
+            "| `swing_c0` | 90/90 | 0.507237 | 0.507287 | 5.000000e-05 | 0.00985733 | "
+            "`ss_-40c_3.63v_742p5mbps` | 0.00985733 @ `ss_-40c_3.63v_742p5mbps` |",
+            committed,
+        )
+
+        copies = make_temp_dir(self)
+        records = copies / self.EXPERIMENT / "records"
+        records.mkdir(parents=True)
+        for record_id in (self.BASELINE, self.CANDIDATE):
+            source = cmp_mod.record_path(self.EXPERIMENT, record_id)
+            note = self.NOTE if record_id == self.CANDIDATE else ""
+            (records / source.name).write_text(source.read_text() + note)
+        with mock.patch.object(cmp_mod, "SIM_DIR", copies):
+            code, noted = run_cli(cmp_mod.main, argv)
+        self.assertEqual((code, noted), (0, committed))
 
 
 class RecordPathTests(unittest.TestCase):
