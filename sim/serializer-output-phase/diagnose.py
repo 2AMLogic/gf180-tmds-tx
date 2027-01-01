@@ -45,6 +45,16 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from itertools import pairwise
+except ImportError:  # Python 3.9
+    from itertools import tee
+
+    def pairwise(iterable):
+        a, b = tee(iterable)
+        next(b, None)
+        return zip(a, b)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
@@ -219,38 +229,39 @@ class PadResult:
 
 def analyse_pad(wrdata: Path) -> PadResult:
     """Zero crossings, edge displacement and shortest pulse at the pad."""
-    times: list[float] = []
-    vd: list[float] = []
+    samples: list[tuple[float, float]] = []
     with wrdata.open() as handle:
         for line in handle:
             parts = line.split()
             if len(parts) < 2:
                 continue
-            times.append(float(parts[0]))
-            vd.append(float(parts[1]))
+            samples.append((float(parts[0]), float(parts[1])))
 
     t_a = SKIP_BITS * TBIT_S
     t_b = len(PATTERN) * TBIT_S
     # An interrupted transient still exits 0 and writes what it reached.
-    if not times or times[0] > t_a or times[-1] < t_b:
-        span = f"{times[0] * 1e9:.3f} to {times[-1] * 1e9:.3f} ns" if times else "empty"
+    if not samples or samples[0][0] > t_a or samples[-1][0] < t_b:
+        span = (
+            f"{samples[0][0] * 1e9:.3f} to {samples[-1][0] * 1e9:.3f} ns"
+            if samples else "empty"
+        )
         raise RuntimeError(
             f"incomplete trace {wrdata}: {span}, need {t_a * 1e9:.3f} to {t_b * 1e9:.3f} ns"
         )
-    lo = min(v for v, t in zip(vd, times) if t_a <= t < t_b)
-    hi = max(v for v, t in zip(vd, times) if t_a <= t < t_b)
+    lo = min(v for t, v in samples if t_a <= t < t_b)
+    hi = max(v for t, v in samples if t_a <= t < t_b)
     threshold = 0.5 * (lo + hi)
 
     crossings: list[float] = []
-    for i in range(1, len(times)):
-        if times[i] < t_a or times[i - 1] >= t_b:
+    for (t0, v0), (t1, v1) in pairwise(samples):
+        if t1 < t_a or t0 >= t_b:
             continue
-        a, b = vd[i - 1] - threshold, vd[i] - threshold
+        a, b = v0 - threshold, v1 - threshold
         if a == 0.0:
             continue
         if (a < 0.0) != (b < 0.0):
             frac = -a / (b - a)
-            crossings.append(times[i - 1] + frac * (times[i] - times[i - 1]))
+            crossings.append(t0 + frac * (t1 - t0))
 
     ideal = [
         k * TBIT_S
@@ -264,12 +275,13 @@ def analyse_pad(wrdata: Path) -> PadResult:
         if abs(d) < 0.5:
             displacements.append(d)
     disp_pp = (max(displacements) - min(displacements)) if displacements else 0.0
-    pulses = [(b - a) / TBIT_S for a, b in zip(crossings, crossings[1:])]
     return PadResult(
         crossings=len(crossings),
         ideal_crossings=len(ideal),
         displacement_ui=disp_pp,
-        shortest_pulse_ui=min(pulses) if pulses else float("nan"),
+        shortest_pulse_ui=min(
+            ((b - a) / TBIT_S for a, b in pairwise(crossings)), default=float("nan")
+        ),
     )
 
 

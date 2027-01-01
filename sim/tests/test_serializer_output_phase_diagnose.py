@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import math
 import subprocess
 import sys
 import tempfile
@@ -39,21 +40,39 @@ def _square_trace(n_bits: float) -> str:
     return "".join(lines)
 
 
-def _analyse(n_bits: float) -> "diagnose.PadResult":
+def _analyse(trace: str) -> "diagnose.PadResult":
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "pad.dat"
-        path.write_text(_square_trace(n_bits))
+        path.write_text(trace)
         return diagnose.analyse_pad(path)
 
 
-class IncompleteTraceTests(unittest.TestCase):
+class PadAnalysisTests(unittest.TestCase):
     def test_full_trace_is_analysed(self):
-        result = _analyse(len(diagnose.PATTERN) + 1)
+        result = _analyse(_square_trace(len(diagnose.PATTERN) + 1))
         self.assertEqual(result.crossings, result.ideal_crossings)
 
     def test_interrupted_trace_is_refused(self):
         with self.assertRaisesRegex(RuntimeError, "incomplete trace"):
-            _analyse(len(diagnose.PATTERN) - 1)
+            _analyse(_square_trace(len(diagnose.PATTERN) - 1))
+
+    def test_crossings_use_the_intervals_straddling_the_level_window(self):
+        # Only [5, 32) sets the midpoint (2 V). The trace touches it at
+        # 6.5 UI, so the following interval must not count a second crossing.
+        samples = [
+            (4, 5), (5, 1), (6.5, 2), (7, 1), (9, 3), (31, 3), (32, -1), (33, 3)
+        ]
+        result = _analyse("".join(f"{t * diagnose.TBIT_S} {v}\n" for t, v in samples))
+        self.assertEqual(result.crossings, 4)  # 4.75, 6.5, 8 and 31.25 UI
+        self.assertAlmostEqual(result.shortest_pulse_ui, 1.5)
+        self.assertAlmostEqual(result.displacement_ui, 0.25)
+
+    def test_fewer_than_two_crossings_have_no_pulse_width(self):
+        for level, crossings in ((-1, 0), (1, 1)):
+            with self.subTest(crossings=crossings):
+                result = _analyse(f"0 -1\n2e-8 -1\n3e-8 {level}\n2e-7 {level}\n")
+                self.assertEqual(result.crossings, crossings)
+                self.assertTrue(math.isnan(result.shortest_pulse_ui))
 
 
 class CommandLineTests(unittest.TestCase):
