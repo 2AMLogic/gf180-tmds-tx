@@ -82,6 +82,12 @@ MANIFEST = {
     "measure": {"vout": "v(out)"},
     "checks": {"vout": {"min": 0, "max": 2}},
 }
+TRANSIENT_MANIFEST = {
+    **MANIFEST,
+    "rates_mbps": [742.5, 270.0],
+    "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
+    "analyses": ["tran 2e-12 20e-9"],
+}
 GRID = [
     f"{corner}_{temp:g}c_{vdd:.2f}v"
     for corner in MANIFEST["corners"]
@@ -209,6 +215,15 @@ class CampaignCase(unittest.TestCase):
         self.addCleanup(lambda: [setattr(obj, k, v) for k, v in saved.items()])
         for name, value in attrs.items():
             setattr(obj, name, value)
+
+    def _set_manifest(self, manifest: dict) -> None:
+        (self.root / "sim" / EXPERIMENT / "testbench" / "tb.json").write_text(
+            json.dumps(manifest)
+        )
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "update bench manifest")
+        self.head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.stage = self.write_stage()
 
     def _fake_pinned_pdk(self, sim_dir=None):
         """The Spot pin, as the fixture repo's ``pdk.json`` states it."""
@@ -1477,6 +1492,76 @@ class RecordTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assert_nothing_written()
 
+    def assert_grid_refused(self, collected, payload, array, *details):
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        path.write_text(json.dumps(payload))
+        with (
+            patch.object(evidence_store, "preflight") as preflight,
+            patch.object(evidence_store, "store_run") as upload,
+        ):
+            code, out = self.record(collected)
+            preflight.assert_not_called()
+            upload.assert_not_called()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(f"results.json: {array} ", out)
+        for detail in details:
+            self.assertIn(detail, out)
+        self.assert_nothing_written()
+
+    def test_record_requires_one_row_per_point_in_both_arrays(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        payload = json.loads(path.read_text())
+        for name in ("points", "results"):
+            rows = payload[name]
+            for invalid in (None, rows[:-1], rows + rows[:1], [None, *rows[1:]]):
+                with self.subTest(array=name, count=len(invalid or [])):
+                    self.assert_grid_refused(collected, {**payload, name: invalid}, name)
+
+    def assert_point_fields_checked(self):
+        collected = self.finished()
+        path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        original = path.read_text()
+        points = json.loads(original)["points"]
+        corner = points[0]["corner_id"]
+        # The last point differs on every axis. Copy just one field, sometimes
+        # into both rows so they agree with each other but disagree with the grid.
+        changes = points[-1]
+        changes.setdefault("rate_mbps", 270.0)
+        for field, value in changes.items():
+            for arrays in (("points",), ("results",), ("points", "results")):
+                with self.subTest(arrays=arrays, field=field):
+                    payload = json.loads(original)
+                    for name in arrays:
+                        payload[name][0][field] = value
+                    self.assert_grid_refused(collected, payload, arrays[0], corner, field)
+
+        for name in ("points", "results"):
+            payload = json.loads(original)
+            del payload[name][0]["corner_sections"]
+            self.assert_grid_refused(collected, payload, name, corner, "corner_sections")
+
+            payload = json.loads(original)
+            if "rate_mbps" in points[0]:
+                del payload[name][0]["rate_mbps"]
+            else:
+                payload[name][0]["rate_mbps"] = None
+            self.assert_grid_refused(collected, payload, name, corner, "rate_mbps")
+
+        payload = json.loads(original)
+        payload["points"][0]["extra"] = 1
+        payload["results"][0]["extra"] = 2
+        path.write_text(json.dumps(payload))
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+    def test_record_checks_point_fields_without_a_rate_axis(self):
+        self.assert_point_fields_checked()
+
+    def test_record_checks_point_fields_with_a_rate_axis(self):
+        self._set_manifest(TRANSIENT_MANIFEST)
+        self.assert_point_fields_checked()
+
     def test_record_refuses_missing_unexpected_and_empty_logs_before_storage(self):
         collected = self.finished()
         logs = collected / "files" / OUT_REL / "logs"
@@ -2148,15 +2233,6 @@ class ConsoleSummaryParityTests(CampaignCase):
     def _fake_short_grid(self, *args, **kwargs):
         return self._fake_run_grid(*args, **kwargs)[:-1]
 
-    def _set_manifest(self, manifest: dict) -> None:
-        (self.root / "sim" / EXPERIMENT / "testbench" / "tb.json").write_text(
-            json.dumps(manifest)
-        )
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "update bench manifest")
-        self.head = self.git("rev-parse", "HEAD").stdout.strip()
-        self.stage = self.write_stage()
-
     def _capture(self, main_fn, argv, env=None) -> tuple[int, str, str]:
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
@@ -2792,12 +2868,9 @@ class ConsoleSummaryParityTests(CampaignCase):
     def test_startup_grid_block_keeps_each_commands_corner_order_and_the_rate_row(self):
         self._set_manifest(
             {
-                **MANIFEST,
+                **TRANSIENT_MANIFEST,
                 "corners": ["ss", "sf", "tt", "fs", "ff"],
                 "temperatures_c": [27, -40, 125],
-                "rates_mbps": [742.5, 270.0],
-                "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9},
-                "analyses": ["tran 2e-12 20e-9"],
             }
         )
         cli_code, cli_out, cli_err = self._run_corner_cli("-j", "2")
