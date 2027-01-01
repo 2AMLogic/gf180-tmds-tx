@@ -397,6 +397,11 @@ Each numeric rate may appear only once in `analyses_by_rate` and once in
 in the other. If both keys appear in the same map, keep only the entry
 for the intended window.
 
+Each optional tolerance (`reltol`, `abstol`, `vntol`) accepts a finite JSON
+number or a SPICE string such as `"1u"`. The harness leaves strings for
+ngspice to interpret. To leave a tolerance unset, omit the key. A boolean
+or `null` fails at load time with the manifest path and the field name.
+
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
 On top of whatever a manifest declares, the harness always appends
