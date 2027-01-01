@@ -369,6 +369,13 @@ rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
 the start time as the third argument and the matching maximum step as the
 fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
+Each `analyses` entry and each `analyses_by_rate` value is one command line,
+on a bench with or without `transient`. An entry holding a line feed or a
+carriage return is a load error naming the manifest and the entry: `--list`
+marks the bench `!!` and a run or a `--dry-run` preview exits 3 before any
+point runs. To run several commands, give each its own `analyses` entry; an
+`analyses_by_rate` value takes one command.
+
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
 On top of whatever a manifest declares, the harness always appends

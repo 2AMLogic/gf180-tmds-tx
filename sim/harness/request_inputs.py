@@ -13,7 +13,7 @@ import functools
 import re
 
 from .runner import _is_raw_meas_expr
-from .testbench import POINT_CHECKS, Testbench
+from .testbench import POINT_CHECKS, Testbench, has_line_break
 
 
 class BatchError(RuntimeError):
@@ -311,7 +311,7 @@ def _check_shape(tb, name: str, expr: str) -> None:
         raise EnvelopeError(
             f"{tb.name}: measurement name {name!r} is not a valid klt sim name"
         )
-    if "\n" in expr or "\r" in expr:
+    if has_line_break(expr):
         raise EnvelopeError(f"{tb.name}: measurement {name!r}: expression must be one line")
 
 
