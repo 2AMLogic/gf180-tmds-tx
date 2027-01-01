@@ -310,10 +310,11 @@ def resolve_grid(
         else ([corner_set] if corner_set else list(tb.corners))
     )
     resolved_corners = resolve_corners(corner_names)
-    resolved_temps = [
-        float(t)
-        for t in (tb.temperatures_c if temperatures_c is None else temperatures_c)
-    ]
+    resolved_temps = (
+        tb.temperatures_c
+        if temperatures_c is None
+        else tuple(float(t) for t in temperatures_c)
+    )
     nominal = float(
         tb.nominal_supply_v if nominal_supply_v is None else nominal_supply_v
     )
@@ -329,7 +330,7 @@ def resolve_grid(
     points = build_grid(resolved_corners, resolved_temps, supplies, resolved_rates)
     return ResolvedGrid(
         corners=tuple(resolved_corners),
-        temperatures_c=tuple(resolved_temps),
+        temperatures_c=resolved_temps,
         nominal_supply_v=nominal,
         supply_tolerance=tolerance,
         supplies=tuple(supplies),

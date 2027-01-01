@@ -307,6 +307,14 @@ distinct claim under test, kebab-case.
 }
 ```
 
+`temperatures_c` (optional; −40, 27 and 125 °C when omitted) is a nonempty
+JSON array of distinct finite numbers, run in the order written. Anything
+else — an empty array, a quoted `"125"`, a boolean, a repeat, `null` — is a
+load error naming the manifest and the field, the same check each
+`envelope_sweeps` entry meets: `--list` marks the bench `!!` and a run or a
+`--dry-run` preview exits 3 before any point runs. `--temps` overrides the
+manifest for one run and is not held to the manifest rule.
+
 A **transient testbench with a bit-rate axis** additionally declares
 `rates_mbps` and `transient` (see `sim/smoke-cml-pair/testbench/tb.json` for
 a complete worked example):
