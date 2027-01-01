@@ -686,7 +686,6 @@ def build_envelope(
     ledger: dict | None,
     record: dict,
     out_rel: str,
-    expected_exit: int,
     start_record: dict | None = None,
     price_per_hour: float | None = None,
 ) -> tuple[dict, str]:
@@ -736,6 +735,9 @@ def build_envelope(
     if group_json_path.exists():
         group_json = _read_json(group_json_path, "the submitter's group.json")
         shard_entry = _shard_entry(group_json, job_id)
+    # The record's verdict, rebuilt from the measurements, decides the exit
+    # code every receipt must report; the envelope then copies the runner's.
+    expected_exit = EXIT_CHECK_FAILED if record["status"] == "fail" else EXIT_OK
     _check_shard_receipts(run, status, shard_entry, spec, out_rel, expected_exit)
     envelope = {
         "schema_version": ENVELOPE_SCHEMA_VERSION,
@@ -1005,7 +1007,6 @@ def record_on_worker(
         subset_reason="",
         testbench_provenance=local,
     )
-    expected_exit = EXIT_CHECK_FAILED if record["status"] == "fail" else EXIT_OK
     envelope, envelope_text = build_envelope(
         payload,
         collected,
@@ -1014,7 +1015,6 @@ def record_on_worker(
         ledger,
         record,
         out_rel,
-        expected_exit,
         start_record=launch,
         price_per_hour=price_per_hour,
     )
@@ -1071,7 +1071,7 @@ def record_on_worker(
         if spend.get("scope"):
             print(f"            scope: {spend['scope']}")
     print(f"status    : {record['status'].upper()}")
-    return expected_exit
+    return envelope["exit_code"]
 
 
 # ---- CLI --------------------------------------------------------------------
