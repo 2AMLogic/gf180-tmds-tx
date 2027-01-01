@@ -104,60 +104,53 @@ class RegressedFixtureTest(unittest.TestCase):
 class SyntheticCaseTest(unittest.TestCase):
     """Cases with no captured artifact, built by mutating a real report."""
 
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp)
+    def _copy_report_pair(self, cell: str) -> Path:
+        """Isolate one cell so only its reports can trigger a diagnostic."""
+        reports_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, reports_dir)
         for suffix in (".json", ".txt"):
-            shutil.copy(
-                COMMITTED_REPORTS / f"gf180_tmds_pad_v2_shorted.lvs{suffix}",
-                self.tmp / f"gf180_tmds_pad_v2_shorted.lvs{suffix}",
-            )
-
-    def _report_path(self) -> Path:
-        return self.tmp / "gf180_tmds_pad_v2_shorted.lvs.json"
+            shutil.copy(COMMITTED_REPORTS / f"{cell}.lvs{suffix}", reports_dir)
+        return reports_dir / f"{cell}.lvs.json"
 
     def test_warning_only_mismatch_is_not_a_negative_control(self):
         """`mismatch` reached without a single error-severity finding."""
-        path = self._report_path()
+        path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
         report = json.loads(path.read_text(encoding="utf-8"))
         report["error_count"] = 0
         for finding in report["mismatches"]:
             finding["severity"] = "warning"
         path.write_text(json.dumps(report), encoding="utf-8")
-        code, output = run_checker(self.tmp)
+        code, output = run_checker(path.parent)
         self.assertEqual(code, 1, output)
         self.assertIn("0 error-severity findings", output)
 
     def test_txt_json_disagreement_fails(self):
         """The klayout-tools#1185 hazard: two runs, two different verdicts."""
-        txt = self.tmp / "gf180_tmds_pad_v2_shorted.lvs.txt"
+        path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
+        txt = path.with_suffix(".txt")
         txt.write_text(
             txt.read_text(encoding="utf-8").replace(
                 "status: mismatch", "status: match", 1
             ),
             encoding="utf-8",
         )
-        code, output = run_checker(self.tmp)
+        code, output = run_checker(path.parent)
         self.assertEqual(code, 1, output)
         self.assertIn("contradicts", output)
 
     def test_missing_txt_fails(self):
-        (self.tmp / "gf180_tmds_pad_v2_shorted.lvs.txt").unlink()
-        code, output = run_checker(self.tmp)
+        path = self._copy_report_pair("gf180_tmds_pad_v2_shorted")
+        path.with_suffix(".txt").unlink()
+        code, output = run_checker(path.parent)
         self.assertEqual(code, 1, output)
         self.assertIn("missing text report", output)
 
     def test_undocumented_intact_mismatch_fails(self):
-        for suffix in (".json", ".txt"):
-            shutil.copy(
-                COMMITTED_REPORTS / f"gf180_tmds_pad_v2.lvs{suffix}",
-                self.tmp / f"gf180_tmds_pad_v2.lvs{suffix}",
-            )
-        path = self.tmp / "gf180_tmds_pad_v2.lvs.json"
+        path = self._copy_report_pair("gf180_tmds_pad_v2")
         report = json.loads(path.read_text(encoding="utf-8"))
         report["status"] = "mismatch"
         path.write_text(json.dumps(report), encoding="utf-8")
-        code, output = run_checker(self.tmp)
+        code, output = run_checker(path.parent)
         self.assertEqual(code, 1, output)
         self.assertIn("DOCUMENTED_MISMATCHES", output)
 
@@ -172,16 +165,11 @@ class SyntheticCaseTest(unittest.TestCase):
         allowlisted turns "we fixed the mismatch" into a test failure -- which
         is backwards.
         """
-        for suffix in (".json", ".txt"):
-            shutil.copy(
-                COMMITTED_REPORTS / f"gf180_tmds_pad_v2.lvs{suffix}",
-                self.tmp / f"gf180_tmds_pad_v2.lvs{suffix}",
-            )
-        path = self.tmp / "gf180_tmds_pad_v2.lvs.json"
+        path = self._copy_report_pair("gf180_tmds_pad_v2")
         report = json.loads(path.read_text(encoding="utf-8"))
         report["status"] = "mismatch"
         path.write_text(json.dumps(report), encoding="utf-8")
-        txt = self.tmp / "gf180_tmds_pad_v2.lvs.txt"
+        txt = path.with_suffix(".txt")
         txt.write_text(
             txt.read_text(encoding="utf-8").replace("status: match", "status: mismatch"),
             encoding="utf-8",
@@ -190,7 +178,7 @@ class SyntheticCaseTest(unittest.TestCase):
         original = dict(check_lvs_signoff.DOCUMENTED_MISMATCHES)
         check_lvs_signoff.DOCUMENTED_MISMATCHES["gf180_tmds_pad_v2"] = "synthetic test entry"
         try:
-            code, output = run_checker(self.tmp)
+            code, output = run_checker(path.parent)
         finally:
             check_lvs_signoff.DOCUMENTED_MISMATCHES.clear()
             check_lvs_signoff.DOCUMENTED_MISMATCHES.update(original)
@@ -249,21 +237,16 @@ class SyntheticCaseTest(unittest.TestCase):
 
     def test_reference_side_control_that_passes_fails_the_build(self):
         """The #129 invariant, applied to the reference-side control kind."""
-        for suffix in (".json", ".txt"):
-            shutil.copy(
-                COMMITTED_REPORTS / f"tmds_encoder_negctl.lvs{suffix}",
-                self.tmp / f"tmds_encoder_negctl.lvs{suffix}",
-            )
-        path = self.tmp / "tmds_encoder_negctl.lvs.json"
+        path = self._copy_report_pair("tmds_encoder_negctl")
         report = json.loads(path.read_text(encoding="utf-8"))
         report["status"] = "match"
         path.write_text(json.dumps(report), encoding="utf-8")
-        txt = self.tmp / "tmds_encoder_negctl.lvs.txt"
+        txt = path.with_suffix(".txt")
         txt.write_text(
             txt.read_text(encoding="utf-8").replace("status: mismatch", "status: match"),
             encoding="utf-8",
         )
-        code, output = run_checker(self.tmp)
+        code, output = run_checker(path.parent)
         self.assertEqual(code, 1, output)
         self.assertIn("DEFEATED", output)
 
