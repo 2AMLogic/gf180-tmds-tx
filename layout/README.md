@@ -307,9 +307,9 @@ list for this cell is `PAD`/`VSS`, both real pins, no anonymous `vsubs`.
 scripts/gen_pad_v2.py                   generator (klayout.db, no PDK-PCell dependency)
 gds/gf180_tmds_pad_v2.gds               the redesigned pad cell
 gds/gf180_tmds_pad_v2_shorted.gds       LVS negative control (PAD shorted to VSS)
-gds/gf180_tmds_pad_v2.spice             klt extract's schematic-equivalent netlist
+gds/gf180_tmds_pad_v2.spice             klt extract --parasitics netlist
 drc_reports/gf180_tmds_pad_v2{,_shorted}.drc.{json,txt}   klt drc reports
-drc_reports/gf180_tmds_pad_v2.extract.json                klt extract report
+drc_reports/gf180_tmds_pad_v2.extract.json                klt extract report of an earlier deck-only run (not rewritten below)
 drc_reports/gf180_tmds_pad_v2.parasitics.json              klt extract --parasitics report
 lvs_reports/gf180_tmds_pad_v2{,_shorted}.lvs.{json,txt}    klt lvs reports
 lvs/gf180_tmds_pad_v2.ref.spice             hand-written reference netlist for LVS
@@ -329,14 +329,20 @@ on both cells, as before; the previous JSON came from a `0.9.3.dev5396`
 build on an unreleased deck (`sha256:778e9a4e…`), and its `.txt` twin was a
 copy of the JSON rather than a text report.
 
+The one `klt extract` line is a `--parasitics` run: `-o` takes the
+committed `gds/gf180_tmds_pad_v2.spice` and stdout is its report,
+`drc_reports/gf180_tmds_pad_v2.parasitics.json`.
+`drc_reports/gf180_tmds_pad_v2.extract.json` is the report of an earlier
+deck-only extraction, whose netlist (`sha256:157316cf…`) is not the
+committed one; no line below rewrites it.
+
 ```bash
 cd layout
 python3 scripts/gen_pad_v2.py -o gds/gf180_tmds_pad_v2.gds
 python3 scripts/gen_pad_v2.py -o gds/gf180_tmds_pad_v2_shorted.gds --shorted
 klt drc --deck gf180mcu gds/gf180_tmds_pad_v2.gds -o drc_reports/gf180_tmds_pad_v2.drc.json > drc_reports/gf180_tmds_pad_v2.drc.txt
 klt drc --deck gf180mcu gds/gf180_tmds_pad_v2_shorted.gds -o drc_reports/gf180_tmds_pad_v2_shorted.drc.json > drc_reports/gf180_tmds_pad_v2_shorted.drc.txt
-klt extract --deck gf180mcu gds/gf180_tmds_pad_v2.gds -o gds/gf180_tmds_pad_v2.spice
-klt extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_v2.gds --format json
+klt extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_v2.gds -o gds/gf180_tmds_pad_v2.spice --format json > drc_reports/gf180_tmds_pad_v2.parasitics.json
 klt lvs lvs/gf180_tmds_pad_v2.lvs_request.json -o lvs_reports/gf180_tmds_pad_v2.lvs.json > lvs_reports/gf180_tmds_pad_v2.lvs.txt
 # expect status: mismatch (negative control):
 klt lvs lvs/gf180_tmds_pad_v2.lvs_request_shorted.json -o lvs_reports/gf180_tmds_pad_v2_shorted.lvs.json > lvs_reports/gf180_tmds_pad_v2_shorted.lvs.txt
@@ -985,8 +991,8 @@ against the *landed* GDS.
 scripts/gen_pad_ring_assembly.py                     generator (klayout.db; imports gds/cml_driver_core.gds)
 gds/gf180_tmds_pad_ring_assembly.gds                  the assembled block
 gds/gf180_tmds_pad_ring_assembly_shorted.gds          LVS negative control (OUTP shorted to VSS)
-gds/gf180_tmds_pad_ring_assembly.spice                klt extract's schematic-equivalent netlist
-gds/gf180_tmds_pad_ring_assembly_shorted.spice        klt extract's schematic-equivalent netlist (shorted variant)
+gds/gf180_tmds_pad_ring_assembly.spice                klt extract --parasitics netlist
+gds/gf180_tmds_pad_ring_assembly_shorted.spice        klt extract --parasitics netlist (shorted variant)
 drc_reports/gf180_tmds_pad_ring_assembly*.{drc,extract}.json(.txt)  klt drc/extract reports, both cells
 drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json            klt extract --parasitics report (pad-node capacitance)
 lvs_reports/gf180_tmds_pad_ring_assembly*.lvs.{json,txt}            klt lvs reports, both cells
@@ -1005,18 +1011,20 @@ PY=<pinned venv>/bin/python; K=<pinned venv>/bin/klt
 $PY scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly.gds --driver-gds gds/cml_driver_core.gds
 $PY scripts/gen_pad_ring_assembly.py -o gds/gf180_tmds_pad_ring_assembly_shorted.gds --driver-gds gds/cml_driver_core.gds --shorted
 $K drc --deck gf180mcu gds/gf180_tmds_pad_ring_assembly.gds -o drc_reports/gf180_tmds_pad_ring_assembly.drc.json > drc_reports/gf180_tmds_pad_ring_assembly.drc.txt
-# the committed .spice is the parasitics extraction the DUT fragment is derived from
+# the committed .spice is the parasitics extraction the DUT fragment is derived from;
+# this one run's report is kept under both names, copied only if the extraction succeeded
 $K extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_ring_assembly.gds \
-    --top gf180_tmds_pad_ring_assembly -o gds/gf180_tmds_pad_ring_assembly.spice --format json > drc_reports/gf180_tmds_pad_ring_assembly.extract.json
+    --top gf180_tmds_pad_ring_assembly -o gds/gf180_tmds_pad_ring_assembly.spice --format json > drc_reports/gf180_tmds_pad_ring_assembly.extract.json \
+    && cp drc_reports/gf180_tmds_pad_ring_assembly.extract.json drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json
 $K lvs lvs/gf180_tmds_pad_ring_assembly.lvs_request.json -o lvs_reports/gf180_tmds_pad_ring_assembly.lvs.json > lvs_reports/gf180_tmds_pad_ring_assembly.lvs.txt   # expect status: match
 $K lvs lvs/gf180_tmds_pad_ring_assembly_shorted.lvs_request.json -o lvs_reports/gf180_tmds_pad_ring_assembly_shorted.lvs.json > lvs_reports/gf180_tmds_pad_ring_assembly_shorted.lvs.txt   # expect status: mismatch (negative control)
-$K extract --deck gf180mcu --parasitics --pdk gf180mcuD gds/gf180_tmds_pad_ring_assembly.gds \
-    --top gf180_tmds_pad_ring_assembly --format json > drc_reports/gf180_tmds_pad_ring_assembly.parasitics.json
 $PY scripts/gen_pad_ring_assembly_dut.py
 ```
 
-The shorted twin's DRC, extraction and parasitics reports are produced the
-same way with `_shorted` and `--top gf180_tmds_pad_ring_assembly_shorted`.
+The shorted twin's DRC and extraction reports are produced the same way with
+`_shorted` and `--top gf180_tmds_pad_ring_assembly_shorted`, without the
+`cp`: its `.extract.json` already carries the `parasitics` block, and no
+separate `_shorted.parasitics.json` is tracked.
 
 **Current signoff status** (re-signed off under the pinned release for issue
 #851): **DRC-clean** — 0 violations on both the clean assembly and its
