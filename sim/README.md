@@ -499,6 +499,13 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   every job the receipt names. One log per corner holds the submit
   transcripts, that corner's report entry and the fleet's job ids; the whole
   report stays in `report.json` under the scratch output directory.
+  Each submit's `$ ` line in a transcript is the launched argument list
+  quoted for a POSIX shell (`shlex.join`), so a line copied into Bash or
+  Dash -- the `--resume` line included -- names the same request and output
+  directory, whatever the scratch path holds: unquoted, a work directory
+  named `eye[1]` is a pattern that selects the leg in `eye1` beside it, and
+  a space splits the path (issue #2101). A path with nothing for a shell
+  to read prints as before, and logs already stored are not rewritten.
   Otherwise the record format is unchanged, so `check_records.py` and
   `check_record_citations.py` apply as before.
 - **`--stage-models`** sets `options.stage_model_inputs: true` on every

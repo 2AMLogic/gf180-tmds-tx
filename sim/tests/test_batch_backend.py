@@ -40,15 +40,19 @@ from _harness_fixtures import (  # noqa: E402
     DEFAULT_TRAN_LINE,
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    PASTE_DIRECTORIES,
+    PASTE_SHELLS,
     SHORT_TRAN_LINE,
     counted_byte_reads,
     counted_sources_reads,
     dut_testbench,
     fake_pdk,
     grid_of,
+    logged_commands,
     make_point,
     make_temp_dir,
     metadata_pdk,
+    pasted_argv,
     per_rate_testbench,
     transient_testbench,
 )
@@ -1076,9 +1080,71 @@ class KltSubmitTests(unittest.TestCase):
         run.assert_called_once_with(self.cmd, capture_output=True, text=True, check=False)
         self.assertEqual(
             transcript,
-            f"$ {' '.join(self.cmd)}\nexit=0\n--- stdout ---\n{json.dumps(self.REPORT)}\n"
+            f"$ {shlex.join(self.cmd)}\nexit=0\n--- stdout ---\n{json.dumps(self.REPORT)}\n"
             "--- stderr ---\nwarn\n",
         )
+
+    def test_the_returned_command_line_reaches_a_shell_as_the_arguments_launched(self):
+        """Issue #2101: the ``$ `` line of a transcript is copied into a
+        shell, so it is the launched argument list quoted. Joined with bare
+        spaces, a directory named ``eye[1]`` was a pattern that took the
+        request and the output directory of the leg in ``eye1`` beside it,
+        and a space in a path made one argument two."""
+        base = make_temp_dir(self)
+        for name, neighbour in PASTE_DIRECTORIES:
+            directory = base / name
+            directory.mkdir()
+            klt = str(directory / "klt-stub")
+            request_path, out_dir = directory / "swept.request.json", directory / "swept.out"
+            if neighbour:
+                # What the leg beside this one leaves for the pattern to find.
+                (base / neighbour / out_dir.name).mkdir(parents=True)
+                for taken in (klt, request_path):
+                    (base / neighbour / Path(taken).name).write_text("the neighbour's\n")
+            for resume in (False, True):
+                with self.subTest(directory=name, resume=resume):
+                    with mock.patch(
+                        "subprocess.run",
+                        side_effect=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "{}", ""),
+                    ) as run:
+                        proc, transcript = batch_mod._exec_klt(request_path, out_dir, klt=klt, resume=resume)
+                    [launched] = [call.args[0] for call in run.call_args_list]
+                    self.assertEqual(
+                        launched,
+                        [klt, "sim", str(request_path), "--backend", "batch", "--wait-for-capacity", "600",
+                         "--format", "json", "-o", str(out_dir)] + (["--resume"] if resume else []),
+                    )
+                    line, rest = transcript.split("\n", 1)
+                    self.assertEqual(rest, "exit=0\n--- stdout ---\n{}\n--- stderr ---\n\n")
+                    [command] = logged_commands(transcript)
+                    self.assertEqual(line, f"$ {command}")
+                    for shell in PASTE_SHELLS:
+                        self.assertEqual(pasted_argv(shell, command, base), launched, shell)
+                    # The text both log writers keep for the same submit.
+                    self.assertEqual(batch_mod._attempt_transcript([("", proc)], include_stdout=True), transcript)
+                    self.assertEqual(
+                        batch_mod._attempt_transcript([("", proc)]), f"{line}\nexit=0\n--- stderr ---\n\n"
+                    )
+
+    def test_a_command_given_as_text_or_not_at_all_is_logged_as_it_was(self):
+        """Only an argument list is quoted. A process launched from one
+        string ran shell text already, and one that names no command logs
+        an empty line; arguments that are not strings are quoted as their
+        text."""
+        for args, line in (
+            (["klt", "sim", Path("a b/r.json"), 600], "klt sim 'a b/r.json' 600"),
+            (("klt", "sim", "eye[1]"), "klt sim 'eye[1]'"),
+            (["klt", "sim", "plain/r.json", "--resume"], "klt sim plain/r.json --resume"),
+            ("klt sim 'a b' $HOME", "klt sim 'a b' $HOME"),
+            ([], ""), ((), ""), ("", ""), (None, ""),
+        ):
+            with self.subTest(args=args):
+                proc = subprocess.CompletedProcess(args, 2, "out", "err")
+                self.assertEqual(batch_mod._command_line(proc), line)
+                self.assertEqual(
+                    batch_mod._attempt_transcript([("=== again ===\n", proc)], include_stdout=True),
+                    f"=== again ===\n$ {line}\nexit=2\n--- stdout ---\nout\n--- stderr ---\nerr\n",
+                )
 
     def test_a_coded_capacity_envelope_with_no_report_is_a_refusal(self):
         """The exit-1 error envelope klt prints when the fleet refused the
