@@ -23,6 +23,7 @@ import hashlib
 import io
 import json
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -1037,6 +1038,22 @@ class KltSubmitTests(unittest.TestCase):
         self.out_dir = tmp / "tt_27c_3.30v.out"
         self.cmd = [self.klt, "sim", str(self.request_path), "--backend", "batch",
                     "--wait-for-capacity", "600", "--format", "json", "-o", str(self.out_dir)]
+
+    def test_the_printed_command_is_the_submitted_one_quoted_for_a_shell(self):
+        """Issue #2063: the command a signoff writer prints is pasted into a
+        shell, so every argument of it is quoted -- the flags are still
+        ``sim_command``'s, and a path with nothing to quote prints bare."""
+        request, report, out_dir = "env/[7] a.request.json", Path("env/$b.json"), Path("work/it's")
+        command, outputs = batch_mod.printed_sim_command(request, report, out_dir)
+        self.assertEqual(shlex.split(command), batch_mod.sim_command("klt", request))
+        self.assertEqual(shlex.split(outputs), ["--report-out", "env/$b.json", "-o", "work/it's"])
+        self.assertEqual(
+            batch_mod.printed_sim_command("env/id.request.json", "env/id.json", "work/id"),
+            (
+                "klt sim env/id.request.json --backend batch --wait-for-capacity 600 --format json",
+                "--report-out env/id.json -o work/id",
+            ),
+        )
 
     def submit(self, stdout, stderr, code=1):
         proc = subprocess.CompletedProcess(self.cmd, code, stdout=stdout, stderr=stderr)

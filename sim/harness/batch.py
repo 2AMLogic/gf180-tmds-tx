@@ -51,6 +51,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 from collections import defaultdict
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
@@ -347,12 +348,33 @@ def engine_version_from_report(report: dict) -> str:
 def sim_command(klt: str, request_path: str | os.PathLike[str]) -> list[str]:
     """The common prefix of every batch ``klt sim`` command for one request:
     the one place the fleet flags live, shared by the automated submit
-    (:func:`_exec_klt`) and the commands the signoff writers print. Callers
-    append their own report destination and scratch directory."""
+    (:func:`_exec_klt`) and, through :func:`printed_sim_command`, the
+    commands the signoff writers print. Callers append their own report
+    destination and scratch directory."""
     return [
         klt, "sim", str(request_path), "--backend", "batch",
         "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json",
     ]
+
+
+def printed_sim_command(
+    request_path: str | os.PathLike[str],
+    report_path: str | os.PathLike[str],
+    out_dir: str | os.PathLike[str],
+) -> tuple[str, str]:
+    """Shell text for the ``klt sim`` command a signoff writer prints for one
+    request: :func:`sim_command`, then the report destination and scratch
+    directory, as two strings so each writer wraps the line its own way.
+
+    Every argument is quoted for a POSIX shell. A record id is a literal
+    filename, and pasted unquoted a ``[``, ``*``, ``$`` or space in it is the
+    shell's to rewrite: ``<id>[7]`` became the request and the report of the
+    record whose id ends in ``7`` (issue #2063). An argument with nothing
+    for a shell to read prints as it always did."""
+    return (
+        shlex.join(sim_command("klt", request_path)),
+        shlex.join(["--report-out", str(report_path), "-o", str(out_dir)]),
+    )
 
 
 def _exec_klt(
