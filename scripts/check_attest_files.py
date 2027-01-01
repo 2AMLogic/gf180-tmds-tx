@@ -37,24 +37,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from git_tracked import tracked_files
+from git_tracked import through_symlink, tracked_files
 
 ENVELOPE_DIR = "signoff/envelopes"
 ESCALATION = (
     "escalate to the repo owner -- re-attesting an envelope is a sign-off action; "
     "do not regenerate it to clear this check (signoff/README.md, 'CI: the record cannot rot')"
 )
-
-
-def through_symlink(path: Path, root: Path) -> bool:
-    """Whether opening ``path`` would follow a symlink below ``root``."""
-    if root not in path.parents:
-        return False
-    while path != root:
-        if path.is_symlink():
-            return True
-        path = path.parent
-    return False
 
 
 def envelope_problems(envelope: Path, root: Path, tracked: set[str]) -> list[str]:

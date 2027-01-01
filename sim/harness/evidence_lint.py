@@ -10,7 +10,7 @@ the ratified format.
     python3 sim/check_records.py                     # check the whole repo
     python3 sim/check_records.py --require-append-only
 
-Run as step 4 of ``.github/scripts/lint.sh`` (so both ``npm run lint`` and the
+Run as step 5 of ``.github/scripts/lint.sh`` (so both ``npm run lint`` and the
 CI ``lint`` job execute it). Stdlib only, no venv, matching the harness rule.
 
 What is checked, per ``sim/<slug>/records/<record-id>.md``:
@@ -49,8 +49,15 @@ What is checked, per ``sim/<slug>/records/<record-id>.md``:
   <slug>-<record-id>.manifest.json`` in **Links**) needs no committed logs:
   the corner-id grammar, the rate cross-check and the log-count rule run over
   distinct paths in the manifest (``sim/<slug>/corners/<record-id>/<corner-id>.log``).
-  Repeated paths and committed files under ``corners/<record-id>/`` alongside
-  such a manifest are errors. Records without a manifest keep the rules above.
+  A checkout must list a nonempty regular file in the index. Outside git,
+  the file must be present on disk. An unlisted manifest or one reached
+  through a symlink is never opened and contributes no logs. Repeated
+  paths and committed files under ``corners/<record-id>/`` alongside such a
+  manifest are errors. Records without a manifest keep the rules above.
+
+Inside a git checkout a failed ``git ls-files`` ends the run with an error
+before any record is read. Only a tree with neither ``.git`` nor an explicit
+``GIT_DIR`` is walked instead.
 
 What is deliberately *not* checked: the prose inside a field beyond the
 mechanical checks listed above (a record is a human/agent-written argument,
@@ -90,6 +97,7 @@ _git_tracked_spec = importlib.util.spec_from_file_location(
 _git_tracked = importlib.util.module_from_spec(_git_tracked_spec)
 _git_tracked_spec.loader.exec_module(_git_tracked)
 tracked_files = _git_tracked.tracked_files
+through_symlink = _git_tracked.through_symlink
 
 # Layout constants -- the one definition of the sim/ evidence layout (the
 # layout diagram in sim/README.md documents it). sim/harness/report.py and
@@ -169,6 +177,8 @@ MANIFEST_SUFFIX = ".manifest.json"
 MANIFEST_PATH_RE = re.compile(
     rf"^{re.escape(MANIFEST_DIR)}/[^/]+{re.escape(MANIFEST_SUFFIX)}$"
 )
+#: The same flat directory as a glob, for the two evidence listings.
+MANIFEST_GLOB = f"{MANIFEST_DIR}/*{MANIFEST_SUFFIX}"
 _CITED_MANIFEST_RE = re.compile(rf"{re.escape(MANIFEST_DIR)}/[^\s`'\")]+")
 
 
@@ -232,13 +242,19 @@ class RecordField:
 
 @dataclass
 class Experiment:
-    """The evidence tree of one ``sim/<slug>/`` experiment directory."""
+    """The evidence tree of one ``sim/<slug>/`` experiment directory.
+
+    ``manifests`` is not this experiment's alone: ``manifests/artifacts/`` is
+    one flat directory, so ``collect_experiments`` gives every experiment the
+    same set, holding each stored-evidence manifest path in the inventory.
+    """
 
     slug: str
     records: dict = field(default_factory=dict)      # record-id -> repo path
     snapshots: dict = field(default_factory=dict)    # record-id -> repo path
     corner_files: dict = field(default_factory=dict)  # record-id -> [basename]
     strays: list = field(default_factory=list)       # [Problem]
+    manifests: set = field(default_factory=set)      # {repo path}, shared
 
 
 @dataclass
@@ -252,7 +268,6 @@ class ParsedManifest:
     lets this go with everything else the checks read.
     """
 
-    cited: str
     logs: list = field(default_factory=list)       # [<corner-id>.log]
     problems: list = field(default_factory=list)   # [Problem]
 
@@ -404,17 +419,22 @@ def collect_experiments(paths) -> dict:
     """Group repo-relative paths into per-experiment evidence trees.
 
     Paths are grouped in the order given; ``check_experiments`` orders what
-    it reports, so the inventory as a whole is never sorted here.
+    it reports, so the inventory as a whole is never sorted here. The
+    stored-evidence manifests among them collect into one set every
+    experiment shares, so a manifest counts wherever it falls in the order.
     """
     experiments: dict = {}
+    manifests: set = set()
     for path in paths:
         match = EVIDENCE_PATH_RE.match(path)
         if not match:
+            if MANIFEST_PATH_RE.match(path):
+                manifests.add(path)
             continue
         slug = match.group("slug")
         experiment = experiments.get(slug)
         if experiment is None:
-            experiment = experiments[slug] = Experiment(slug)
+            experiment = experiments[slug] = Experiment(slug, manifests=manifests)
         kind, rest = match.group("kind"), match.group("rest")
         if kind == RECORDS_DIR:
             if "/" in rest:
@@ -447,24 +467,52 @@ def collect_experiments(paths) -> dict:
     return experiments
 
 
+class EvidenceListingError(RuntimeError):
+    """Git could not list the evidence of a tree that is a git checkout."""
+
+
+def _in_git_checkout(root: Path) -> bool:
+    """Whether Git has an explicit directory or can discover a ``.git`` entry.
+
+    Check the environment and filesystem directly. A missing Git binary,
+    a refused directory owner or a damaged repository can make both
+    ``ls-files`` and ``rev-parse`` fail.
+    """
+    if "GIT_DIR" in os.environ:
+        return True
+    root = root.resolve()
+    return any(os.path.lexists(d / ".git") for d in (root, *root.parents))
+
+
 def list_evidence_paths(root: Path) -> tuple[list, str]:
     """Repo-relative evidence paths, plus a one-word description of the source.
 
-    Tracked files only (``git ls-files``, same exclusions as ``collect()`` in
-    ``.github/scripts/lint.sh``) so generated or ignored artefacts are never
-    linted. Falls back to a filesystem walk outside a git checkout, whose
-    paths come in traversal order: ``check_experiments`` and the CLI listing
-    order what they print, so the walk is not sorted here.
+    Everything under ``sim/`` plus the flat ``manifests/artifacts/`` manifests
+    the records there cite. Tracked files only (``git ls-files``, same
+    exclusions as ``collect()`` in ``.github/scripts/lint.sh``). Only manifests
+    need index metadata, since a name alone can be a link or a placeholder.
+    If either listing fails in a checkout, raise ``EvidenceListingError``.
+    The files on disk there may be untracked.
+
+    Falls back to a filesystem walk outside a git checkout, whose paths come
+    in traversal order: ``check_experiments`` and the CLI listing order what
+    they print, so the walk is not sorted here.
     """
     try:
-        return tracked_files(root, "sim", ":!:.loom/**", ":!:.claude/**"), "tracked files"
-    except (OSError, subprocess.CalledProcessError):
-        pass
+        paths = tracked_files(root, "sim", ":!:.loom/**", ":!:.claude/**")
+        paths.extend(tracked_files(root, f":(glob){MANIFEST_GLOB}", require_content=True))
+        return paths, "tracked files"
+    except (OSError, subprocess.CalledProcessError) as exc:
+        if _in_git_checkout(root):
+            stderr = os.fsdecode(getattr(exc, "stderr", None) or b"").strip()
+            raise EvidenceListingError(
+                f"cannot list tracked files under {root}: {stderr or exc}"
+            ) from exc
 
-    sim_dir = root / "sim"
     paths = [
         str(p.relative_to(root)).replace(os.sep, "/")
-        for p in sim_dir.rglob("*")
+        for walk in ((root / "sim").rglob("*"), root.glob(MANIFEST_GLOB))
+        for p in walk
         if p.is_file()
     ]
     return paths, "filesystem walk (not a git checkout)"
@@ -590,16 +638,21 @@ def _cited_manifest(fields: dict) -> str | None:
 
 
 def _read_manifest(
-    root: Path, slug: str, record_id: str, cited: str
+    root: Path, experiment: Experiment, record_id: str, cited: str
 ) -> ParsedManifest:
     """Read a cited stored-evidence manifest and validate its log entries.
+
+    Require the manifest in the inventory (``experiment.manifests``) and
+    check the path on disk before opening it. Even a regular index entry
+    can have been replaced by a symlink in the working tree.
 
     Entry names must be ``sim/<slug>/corners/<record-id>/<corner-id>.log`` --
     the path the logs would have had on disk -- so the corner-id grammar and
     the Operating point cross-check apply to them unchanged. Each path
     contributes one log in first-seen order, even if an entry repeats.
     """
-    parsed = ParsedManifest(cited=cited)
+    parsed = ParsedManifest()
+    slug = experiment.slug
     expected = manifest_rel_path(slug, record_id)
     if cited != expected:
         parsed.problems.append(Problem(cited, f"record must cite {expected}"))
@@ -607,7 +660,15 @@ def _read_manifest(
     logs_by_path: dict[str, str] = {}
     entry_problems = []
     try:
-        manifest = json.loads((root / cited).read_text(encoding="utf-8"))
+        if cited not in experiment.manifests:
+            raise ValueError(
+                "not a listed evidence file -- stage a nonempty regular file "
+                "with the record (no symlinks or git add -N placeholders)"
+            )
+        path = root / cited
+        if through_symlink(path, root):
+            raise ValueError("manifest path goes through a symlink")
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         for entry in manifest["entries"]:
             name = entry["name"]
             if (
@@ -702,19 +763,19 @@ def _check_record(root: Path, experiment: Experiment, record_id: str) -> Checked
 
     corner_dir = stored_log_prefix(experiment.slug, record_id)
     cited = _cited_manifest(fields)
-    manifest = None if cited is None else _read_manifest(root, experiment.slug, record_id, cited)
-    if manifest is not None:
+    if cited is not None:
         # Stored-evidence form: bytes live in the artifact store; the corner-id
         # and rate checks below run over the manifest's entry names instead.
+        manifest = _read_manifest(root, experiment, record_id, cited)
         if names:
             problems.append(
                 Problem(
                     path,
-                    f"cites {manifest.cited} but {corner_dir} also holds committed files -- "
+                    f"cites {cited} but {corner_dir} also holds committed files -- "
                     "stored evidence must not be committed alongside its manifest",
                 )
             )
-        logs, problem_path = manifest.logs, manifest.cited
+        logs, problem_path = manifest.logs, cited
         problems += manifest.problems
     else:
         logs = committed_logs
@@ -736,7 +797,7 @@ def _check_record(root: Path, experiment: Experiment, record_id: str) -> Checked
         if rate_token is not None:
             rate_tokens.add(rate_token)
     for name, reason in sorted(malformed):
-        problems.append(Problem(problem_path + ("" if manifest is not None else name), reason))
+        problems.append(Problem(problem_path + ("" if cited is not None else name), reason))
     problems += _check_operating_point(path, fields, rate_tokens)
 
     checked.own_log_count = len(logs)
@@ -1011,7 +1072,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else REPO_ROOT
-    paths, source = list_evidence_paths(root)
+    try:
+        paths, source = list_evidence_paths(root)
+    except EvidenceListingError as exc:
+        print(f"error: {exc}")
+        return 1
     experiments = collect_experiments(paths)
     record_count = sum(len(e.records) for e in experiments.values())
     print(
