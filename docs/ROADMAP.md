@@ -21,7 +21,9 @@ and PR #895 entries, rechecked 2026-12-26, `main` @ `700ca93b`, the
 operator, and the PR #368 and PR #895 entries, rechecked 2026-12-28 on
 `main` @ `46f415d8`, the commit that merged PR #368, and the #816 entries,
 rechecked 2026-12-29 on `main` @ `e84b9043` after #816 was closed as
-deferred. This file orders the
+deferred, and the #313 and #900 entries, rechecked 2027-01-01 on `main` @
+`4b8b6f12` after #313 closed and #900's hold moved to the fleet rollout
+receipt. This file orders the
 work. The graded verdict lives in
 [`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
 grade in [`signoff/README.md`](../signoff/README.md), and the per-row evidence
@@ -133,7 +135,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 
 1. **Post-clamp eye records and the matched baseline (#222), blocked on
    #900.** #222 is `loom:blocked` on #900, and #900 is `loom:blocked` on
-   the fleet engine correction requested in 2AMLogic/2am#10063 (open), so
+   the fleet engine correction requested in 2AMLogic/2am#10063 (open) and its
+   rollout receipt 2AMLogic/2am#10068 (open, `loom:operator`), so
    #222 cannot start until the fleet engine carries it. #900's finding,
    with its diagnostic in `sim/clamp-diode-charge-step/` (PR #905), is that
    the abort on the post-#210 DUT comes from a defect in that engine's
@@ -162,9 +165,6 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    over the bound, with the drawn mux in front of the schematic driver;
    at the other four MOS corners the same row passes on the extracted
    leg (`measurements/characterization.md` §1).
-3. **Point stale references at their live targets (#313).** `signoff/README.md`
-   and the README repo-layout tree (which omits `signoff/`, `docs/` and
-   `manifests/`).
 
 ## Next
 
@@ -180,7 +180,8 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   #900's remedy is an engine correction rather than a solver setting, and
   #222's own acceptance criteria, which still name gear, follow its
   outcome. #900 is itself `loom:blocked` on that correction, requested of
-  the fleet in 2AMLogic/2am#10063 (open). The pd2nw C-V record is on file
+  the fleet in 2AMLogic/2am#10063 (open), whose verified rollout on Spot sim and
+  a worker is 2AMLogic/2am#10068 (open). The pd2nw C-V record is on file
   (see Where it stands). Item 5 row 10 does not wait on #222.
 - **An HBM-sized pad in the signed-off assembly (#859, item 5 row 10).**
   `sim/pad-cap-budget` grades each output pad of the signed-off assembly
@@ -229,6 +230,16 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
   refused submit does not park an issue: the harness resubmits a refused
   submit (`sim/README.md`, "A capacity refusal is resubmitted, then stops
   the leg").
+- **A tagged release with layout renders and signoff files (#1793).** Bronze
+  (T1) requires a tagged GitHub release per block carrying the top-level
+  layout, its renders and the `signoff/` files, and Bronze is awarded to a
+  specific tag (operator requirements, 2026-12-30 and 2026-12-31). The repo
+  has no tagged release. The packer is shared, not written here
+  (2AMLogic/klayout-tools#12407, open), so this waits on that tool; see
+  Blocked and waiting. Done when a version tag resolves to a commit whose
+  top-level layout passes DRC and LVS, the release carries the renders and
+  signoff files, and the README links it — marked pre-release with the unmet
+  T1 items listed while any remain.
 
 ## Later
 
@@ -252,7 +263,9 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 ## Blocked and waiting
 
 - #222: blocked on #900, which is blocked on the fleet engine correction
-  requested in 2AMLogic/2am#10063 (open). #230: blocked on #222. So analog
+  requested in 2AMLogic/2am#10063 (open) and, since 2026-12-31, on that fix's
+  verified fleet rollout 2AMLogic/2am#10068 (open, `loom:operator`, an attended
+  step). #230: blocked on #222. So analog
   item 7 waits on that engine fix. None of the three waits on the layout any
   more: the #851 re-sign-off landed the corrected analog streams.
 - #816 (row-5 edge at the 2 pF pad load, 742.5 Mbps, two slow corners):
@@ -288,6 +301,10 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
 - DR-0017, DR-0018, DR-0019, DR-0020, DR-0022: ratification. A Status line
   is not flipped by hand.
 - #158: a maintainer digest issue, not design work.
+- #1793 (the Bronze tagged release): blocked on the shared release packer,
+  2AMLogic/klayout-tools#12407 (open). Per this repo's friction protocol the
+  packer is a tool deliverable and is not reimplemented here, so the release
+  workflow waits on it.
 
 For what is dispatchable right now, read the live queue, not this section.
 
