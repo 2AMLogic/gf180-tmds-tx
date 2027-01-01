@@ -13,6 +13,18 @@ from pathlib import Path
 
 HARNESS_VERSION = "0.1.0"
 
+EXIT_OK = 0
+EXIT_CHECK_FAILED = 1
+EXIT_SIM_ERROR = 2
+EXIT_ENVIRONMENT = 3
+
+# The Spot recorder checks the job's exit code against the rebuilt verdict.
+VERDICT_EXIT_CODES = {
+    "pass": EXIT_OK,
+    "fail": EXIT_CHECK_FAILED,
+    "error": EXIT_SIM_ERROR,
+}
+
 #: Checkout root -- ``sim/harness/__init__.py`` -> ``<repo>``. How deep the
 #: package sits below the checkout is stated here and nowhere else: a module
 #: that needs either path reads it with ``from . import ...`` and does not

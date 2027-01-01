@@ -64,9 +64,14 @@ import time
 from pathlib import Path
 
 from . import (
+    EXIT_CHECK_FAILED,  # noqa: F401 -- re-exported for callers
+    EXIT_ENVIRONMENT,
+    EXIT_OK,
+    EXIT_SIM_ERROR,
     HARNESS_VERSION,
     REPO_ROOT,
     SIM_DIR,
+    VERDICT_EXIT_CODES,
     corners as corners_mod,
     evidence_store,
     report,
@@ -76,11 +81,6 @@ from .evidence_lint import parse_fields
 from .pdk import Pdk, PdkConfigError, PdkNotFound, find_pinned_pdk
 from .runner import NgspiceMissing, PointResult
 from .testbench import Testbench, load as load_testbench
-
-EXIT_OK = 0
-EXIT_CHECK_FAILED = 1
-EXIT_SIM_ERROR = 2
-EXIT_ENVIRONMENT = 3
 
 #: What the repo-script runner exports into the job script's environment.
 ENV_RUNNER_MARKER = "RS_SYNTHETIC_HEAD"
@@ -352,9 +352,9 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     for line in report.console_summary_lines(verdict["summary"], verdict["failures"]):
         print(line)
     print(f"results   : {out_dir / RESULTS_NAME}")
-    if missing is not None or empty or verdict["status"] == "error":
+    if missing is not None or empty:
         return EXIT_SIM_ERROR
-    return EXIT_CHECK_FAILED if verdict["status"] == "fail" else EXIT_OK
+    return VERDICT_EXIT_CODES[verdict["status"]]
 
 
 # ---- record: on the submitting worker ---------------------------------------
@@ -1005,7 +1005,7 @@ def record_on_worker(
         subset_reason="",
         testbench_provenance=local,
     )
-    expected_exit = EXIT_CHECK_FAILED if record["status"] == "fail" else EXIT_OK
+    expected_exit = VERDICT_EXIT_CODES[record["status"]]
     envelope, envelope_text = build_envelope(
         payload,
         collected,

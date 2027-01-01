@@ -2182,6 +2182,14 @@ class ConsoleSummaryParityTests(CampaignCase):
                 code = spot_campaign.main(["run", EXPERIMENT])
         return code, out.getvalue(), writes
 
+    def test_corner_and_spot_exit_codes(self):
+        for module in (cli_mod, spot_campaign):
+            with self.subTest(module=module.__name__):
+                self.assertEqual(module.EXIT_OK, 0)
+                self.assertEqual(module.EXIT_CHECK_FAILED, 1)
+                self.assertEqual(module.EXIT_SIM_ERROR, 2)
+                self.assertEqual(module.EXIT_ENVIRONMENT, 3)
+
     def test_passing_grid_matches_across_cli_quiet_spot_run_and_record(self):
         expected_rows = [f"  {'vout':<16}{'1':>16}{'1':>16}{'1':>16}{'0':>12}"]
         with patch.object(
