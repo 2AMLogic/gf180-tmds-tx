@@ -215,24 +215,20 @@ def translate_measurements(
     # Topological order over the pending expressions, stable: declared order
     # wherever it already satisfies the dependencies. The two checks above
     # leave every pending reference pointing at another pending name, so the
-    # parsed references are the dependency set as they stand. An emitted
-    # name is visible to the rest of its round, and its entry is dropped.
-    emitted: set[str] = set()
-    deferred = list(pending)
-    while deferred:
-        waiting: list[str] = []
-        for name in deferred:
-            if pending[name] <= emitted:
+    # parsed references are the dependency set as they stand. An expression
+    # is ready exactly when none of its dependencies remain in the map: the
+    # one deletion per emission is what makes it visible to the rest of its
+    # round and drops it from every later one.
+    while pending:
+        names = list(pending)
+        for name in names:
+            if pending.keys().isdisjoint(pending[name]):
                 entries.append({"name": name, "expr": rewrite(tb.measure[name])})
-                emitted.add(name)
                 del pending[name]
-            else:
-                waiting.append(name)
-        if len(waiting) == len(deferred):
+        if len(pending) == len(names):
             raise EnvelopeError(
-                f"{tb.name}: cyclic measurement dependencies among {waiting}"
+                f"{tb.name}: cyclic measurement dependencies among {names}"
             )
-        deferred = waiting
 
     # A node rewrite must hold for every emitted form that can carry a node
     # reference, not only expr entries: raw cards are emitted verbatim, so a
