@@ -121,10 +121,23 @@ def check_coverage(report: dict, expected: set[Point]) -> tuple[list[MeasuredCor
     if not expected and not corners:
         return [], ["request and report contain no points to compare"]
     names = [m["name"] for m in report.get("measurements") or []]
-    points = [point_of(c) for c in corners]
-    counts = Counter(points)
+    counts = Counter()
+    measured = []
+    corner_problems = []
+    for corner in corners:
+        point = point_of(corner)
+        counts[point] += 1
+        if corner["status"] not in MEASURED_STATUSES:
+            corner_problems.append(f"corner {point}: status {corner['status']!r}, not measured")
+        values = values_of(corner)
+        measured.append((point, values))
+        corner_problems += [
+            f"corner {point}: measurement {name} is {values.get(name)!r}"
+            for name in names
+            if not _is_number(values.get(name))
+        ]
     problems = []
-    if len(counts) != len(points):
+    if len(counts) != len(measured):
         problems = [
             f"point {point}: {n} report entries, expected exactly 1"
             for point, n in sorted(counts.items())
@@ -132,17 +145,7 @@ def check_coverage(report: dict, expected: set[Point]) -> tuple[list[MeasuredCor
         ]
     problems += [f"missing point {point}" for point in sorted(expected - counts.keys())]
     problems += [f"unexpected point {point}" for point in sorted(counts.keys() - expected)]
-    measured = []
-    for point, corner in zip(points, corners):
-        if corner["status"] not in MEASURED_STATUSES:
-            problems.append(f"corner {point}: status {corner['status']!r}, not measured")
-        values = values_of(corner)
-        measured.append((point, values))
-        problems += [
-            f"corner {point}: measurement {name} is {values.get(name)!r}"
-            for name in names
-            if not _is_number(values.get(name))
-        ]
+    problems += corner_problems
     return measured, problems
 
 
