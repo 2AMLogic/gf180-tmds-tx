@@ -258,14 +258,6 @@ class ParsedManifest:
 
 
 @dataclass
-class ParsedSupersession:
-    """First valid predecessor, diagnostics in reference order, or both."""
-
-    predecessor: str | None = None
-    problems: list[Problem] = field(default_factory=list)
-
-
-@dataclass
 class CheckedRecord:
     """What the lint keeps of one ``records/<record-id>.md`` once validated.
 
@@ -481,21 +473,29 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
 # --- record checks ----------------------------------------------------------
 
 
-def _parsed_supersession(
-    record_id: str, experiment: Experiment, fields: dict
-) -> ParsedSupersession | None:
-    """Resolve **Supersedes**, leaving missing or blank fields to the required-field check."""
+def _check_supersedes(
+    checked: CheckedRecord, record_id: str, experiment: Experiment, fields: dict
+) -> None:
+    """Resolve **Supersedes** into ``checked``, the record's own result.
+
+    Every reference gets its diagnostic, appended in reference order, and the
+    first valid one becomes ``checked.predecessor``; the scan carries on past
+    it, so a later bad reference -- a repeated missing id included -- is
+    still reported. A missing or blank field is left to the required-field
+    check and an explicit no-predecessor marker names nothing: none of the
+    three scans the value or touches ``checked``.
+    """
     supersedes = fields.get("Supersedes")
     if supersedes is None or not supersedes.value:
-        return None
+        return
     if _NO_SUPERSESSION_RE.match(supersedes.value):
-        return None
+        return
 
-    parsed = ParsedSupersession()
     path = experiment.records[record_id]
+    problems = checked.problems
     references = RECORD_ID_IN_TEXT_RE.findall(supersedes.value)
     if not references:
-        parsed.problems.append(
+        problems.append(
             Problem(
                 path,
                 "**Supersedes** names no <record-id>; say '(none)' when this "
@@ -504,18 +504,17 @@ def _parsed_supersession(
         )
     for other in references:
         if other == record_id:
-            parsed.problems.append(Problem(path, "**Supersedes** points at this record itself"))
+            problems.append(Problem(path, "**Supersedes** points at this record itself"))
         elif other not in experiment.records:
-            parsed.problems.append(
+            problems.append(
                 Problem(
                     path,
                     f"**Supersedes** names {other}, which has no record at "
                     f"sim/{experiment.slug}/{RECORDS_DIR}/{other}{RECORD_SUFFIX}",
                 )
             )
-        elif parsed.predecessor is None:
-            parsed.predecessor = other
-    return parsed
+        elif checked.predecessor is None:
+            checked.predecessor = other
 
 
 def _check_operating_point(
@@ -678,10 +677,7 @@ def _check_record(root: Path, experiment: Experiment, record_id: str) -> Checked
             )
         )
 
-    supersedes = _parsed_supersession(record_id, experiment, fields)
-    if supersedes is not None:
-        problems += supersedes.problems
-        checked.predecessor = supersedes.predecessor
+    _check_supersedes(checked, record_id, experiment, fields)
 
     if record_id not in experiment.snapshots:
         problems.append(
