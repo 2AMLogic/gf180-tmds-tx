@@ -118,6 +118,7 @@ import hashlib
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -384,6 +385,50 @@ def assert_fully_mapped(counts: dict[str, int]) -> None:
         raise SynthError("netlist contains no cell instances at all -- synthesis produced nothing")
 
 
+def synthesize(
+    script_path: Path,
+    *,
+    inline: bool,
+    rtl_source: Path,
+    top: str,
+    abc_target_ps: int,
+    netlist_path: Path,
+    timing_liberty: Path,
+    nominal_liberty: Path,
+) -> tuple[dict[str, int], str]:
+    """Run the mapping recipe and check the netlist in the caller's private directory."""
+    constr_path = script_path.with_suffix(".constr")
+    log_path = script_path.with_suffix(".log")
+    script = build_yosys_script(
+        rtl_source=rtl_source,
+        top=top,
+        abc_target_ps=abc_target_ps,
+        netlist_path=netlist_path,
+        timing_liberty=timing_liberty,
+        nominal_liberty=nominal_liberty,
+        constr_path=constr_path,
+    )
+    # Creating the script claims all three report names. Otherwise a second
+    # writer could redirect a pending yosys -s to its own private netlist.
+    try:
+        with script_path.open("x") as handle:
+            handle.write(script)
+    except FileExistsError:
+        raise SynthError(
+            f"Yosys script {script_path} already exists -- refusing to overwrite"
+        ) from None
+    constr_path.write_text(build_constr_file())
+    args = ["-p", script] if inline else ["-s", str(script_path)]
+    returncode, log = run_yosys(args, log_path)
+    if returncode != 0:
+        raise SynthError(f"yosys exited {returncode} -- see {log_path}")
+    if not netlist_path.is_file():
+        raise SynthError(f"yosys reported success but {netlist_path} was not written")
+    counts = cell_counts(netlist_path)
+    assert_fully_mapped(counts)
+    return counts, log
+
+
 #: Known-benign Yosys/ABC warnings, matched by regex, with the explanation
 #: this driver records rather than leaving unexplained (per issue #82's
 #: acceptance criteria). An unrecognized warning is printed verbatim and
@@ -557,54 +602,41 @@ def main() -> int:
     when, rid = new_record_id()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     NETLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ys_path = REPORTS_DIR / f"{rid}.synth.ys"
-    log_path = REPORTS_DIR / f"{rid}.synth.log"
-    constr_path = REPORTS_DIR / f"{rid}.synth.constr"
-    constr_path.write_text(build_constr_file())
-
-    script = build_yosys_script(
-        rtl_source=RTL_SOURCE,
-        top=TOP,
-        abc_target_ps=ABC_TARGET_PS,
-        netlist_path=NETLIST_PATH,
-        timing_liberty=timing_liberty,
-        nominal_liberty=liberty,
-        constr_path=constr_path,
-    )
-    ys_path.write_text(script)
-
     print(
         f"Synthesizing {TOP} against {timing_liberty} "
         f"(timing-driven, -D {ABC_TARGET_PS}ps target) ..."
     )
-    # The committed netlist must not satisfy this run's output check.
-    NETLIST_PATH.unlink(missing_ok=True)
-    returncode, log_text = run_yosys(["-p", script], log_path)
-    if returncode != 0:
-        print(f"ERROR: yosys exited {returncode} -- see {log_path}", file=sys.stderr)
-        return 1
+    with tempfile.TemporaryDirectory(dir=NETLIST_PATH.parent) as tmp:
+        netlist = Path(tmp) / NETLIST_PATH.name
+        try:
+            counts, log_text = synthesize(
+                REPORTS_DIR / f"{rid}.synth.ys",
+                inline=True,
+                rtl_source=RTL_SOURCE,
+                top=TOP,
+                abc_target_ps=ABC_TARGET_PS,
+                netlist_path=netlist,
+                timing_liberty=timing_liberty,
+                nominal_liberty=liberty,
+            )
+        except SynthError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
-    if not NETLIST_PATH.is_file():
-        print(f"ERROR: yosys reported success but {NETLIST_PATH} was not written", file=sys.stderr)
-        return 1
-
-    try:
-        counts = cell_counts(NETLIST_PATH)
-        assert_fully_mapped(counts)
-    except SynthError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
+        warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
+        unexplained = [w for w, explanation in warnings.items() if explanation is None]
+        if unexplained:
+            print(
+                "ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS",
+                file=sys.stderr,
+            )
+            for w in unexplained:
+                print(f"  {w}", file=sys.stderr)
+            return 1
+        netlist.replace(NETLIST_PATH)
 
     total = sum(counts.values())
     print(f"OK: {total} cell instances, 0 unmapped -- netlist written to {NETLIST_PATH}")
-
-    warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
-    unexplained = [w for w, explanation in warnings.items() if explanation is None]
-    if unexplained:
-        print("ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS", file=sys.stderr)
-        for w in unexplained:
-            print(f"  {w}", file=sys.stderr)
-        return 1
     for w in warnings:
         print(f"WARNING: {w}")
 

@@ -78,6 +78,7 @@ Cold-start invocation (requires OpenROAD on `PATH`, run via the pinned
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import re
 import shutil
@@ -120,7 +121,9 @@ _WORST_DELAY_RE = re.compile(r"^\s*([\d.]+)\s+data arrival time\s*$", re.MULTILI
 _NET_COUNT_RE = re.compile(r"Extract (\d+) nets, (\d+) rsegs, (\d+) caps, (\d+) ccs")
 
 
-def build_tcl(tech_lef: Path, sc_lef: Path, liberty: Path, routed_def: Path) -> str:
+def build_tcl(
+    tech_lef: Path, sc_lef: Path, liberty: Path, routed_def: Path, sdf: Path, spef: Path
+) -> str:
     return f"""\
 read_lef {tech_lef}
 read_lef {sc_lef}
@@ -130,8 +133,8 @@ read_def {routed_def}
 define_process_corner -ext_model_index 0 {RCX_CORNER_NAME}
 extract_parasitics -ext_model_file {ORFS_RCX_RULES}
 
-write_spef {SPEF_PATH}
-write_sdf {SDF_PATH}
+write_spef {spef}
+write_sdf {sdf}
 
 report_checks -unconstrained -group_count 1
 
@@ -185,14 +188,14 @@ def main() -> int:
     # A P&R run in this checkout can replace FINAL_DEF at any time, so hash and
     # extract a copy in a directory no other run writes to.
     pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    run_def = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR)) / pnr.FINAL_DEF.name
+    run_dir = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR))
+    run_def = run_dir / pnr.FINAL_DEF.name
+    run_sdf = run_dir / SDF_PATH.name
+    run_spef = run_dir / SPEF_PATH.name
     shutil.copyfile(pnr.FINAL_DEF, run_def)
     def_sha256 = synth.sha256(run_def)
-    script = build_tcl(tech_lef, sc_lef, liberty, run_def)
+    script = build_tcl(tech_lef, sc_lef, liberty, run_def, run_sdf, run_spef)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
-    outputs = (SDF_PATH, SPEF_PATH)
-    for output in outputs:
-        output.unlink(missing_ok=True)
     try:
         returncode, log_text = pnr.run_openroad(script, log_path)
     except pnr.PnrError as exc:
@@ -200,10 +203,17 @@ def main() -> int:
         return 1
     if pnr.openroad_failed(returncode, log_text, log_path):
         return 1
-    for output in outputs:
+    for output in (run_sdf, run_spef):
         if not output.is_file():
             print(f"ERROR: openroad reported success but {output} was not written", file=sys.stderr)
             return 1
+
+    # Check both files before publishing either. Keep two successful writers
+    # from interleaving their renames and leaving a pair from different runs.
+    with (pnr.BUILD_DIR / "sdf.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        run_sdf.replace(SDF_PATH)
+        run_spef.replace(SPEF_PATH)
 
     worst_delay = parse_worst_unconstrained_delay(log_text)
     net_counts = parse_net_counts(log_text)

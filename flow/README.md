@@ -105,13 +105,14 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
 
 ## Running it
 
-Before launching Yosys or OpenROAD, the synthesis, netlist export and SDF
-extraction drivers delete the files they expect the tool to write (netlist,
-or SDF and SPEF). This prevents a previous run's output from passing the
-current run's checks. If a run fails and leaves a tracked output missing,
-rerun that stage or use `git restore -- <path>` to recover the committed
-copy. Place-and-route instead writes its DEF to a new directory under
-`flow/build/` and replaces the tracked DEF only after the run succeeds.
+Each run writes its netlist, routed DEF or SDF/SPEF pair in a private
+directory. The driver checks the files there before replacing the shared
+outputs, so a previous or overlapping run cannot supply a missing file.
+Extraction checks both files before replacing either. A missing output
+leaves the previous copy in place, so check the driver's exit status
+before using it. If two runs try to create the same report script, only
+one launches the tool. To replay a saved Yosys script directly, recreate
+the temporary output directory named on its `write_verilog` line.
 
 From a clean checkout, with the gf180mcu PDK installed (same PDK-pinning
 convention as `sim/` -- see `sim/README.md`'s "PDK variant" and

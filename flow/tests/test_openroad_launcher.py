@@ -114,7 +114,7 @@ def sta_verdict_line(
 class StubLauncher:
     """Stands in for ``run_openroad``: records every ``(script, log path)``
     it is given, creates the artifacts a successful run leaves behind (the
-    DEF a P&R script writes, and ``artifacts``), and answers with
+    DEF and the files named by the Tcl commands in ``artifacts``), and answers with
     ``reply(script, log_path)``. It writes no log."""
 
     def __init__(self, reply, artifacts=()):
@@ -130,8 +130,8 @@ class StubLauncher:
         self.calls.append((script, log_path))
         if "\nwrite_def " in script:
             touch(tcl_path(script, "write_def"))
-        for artifact in self.artifacts:
-            touch(artifact)
+        for command in self.artifacts:
+            touch(tcl_path(script, command))
         return self.reply(script, log_path)
 
 
@@ -329,7 +329,7 @@ class DriverTest(unittest.TestCase):
     def test_sdf_driver_parses_the_returned_text(self):
         text = SDF_LOG.read_text()
         code, out, err, launcher = self.drive(
-            "sdf", lambda script, log_path: (0, text), artifacts=[sdf.SDF_PATH, sdf.SPEF_PATH]
+            "sdf", lambda script, log_path: (0, text), artifacts=["write_sdf", "write_spef"]
         )
         log_path = self.reports / f"{RID}.sta.log"
         self.assertEqual((code, err), (0, ""))
@@ -354,26 +354,28 @@ class DriverTest(unittest.TestCase):
         )
         self.assertEqual(len(launcher.calls), 1)
         self.assertEqual(code, 1)
-        self.assertIn(f"{missing} was not written", err)
-        self.assertEqual(sdf.SDF_PATH.exists(), sdf.SDF_PATH in artifacts)
-        self.assertFalse(sdf.SPEF_PATH.exists())
+        path = tcl_path(launcher.calls[0][0], missing)
+        self.assertIn(f"{path} was not written", err)
+        self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+        self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
         self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
 
     def test_sdf_driver_refuses_old_outputs_when_openroad_writes_nothing(self):
-        self.assert_sdf_output_missing(sdf.SDF_PATH)
+        self.assert_sdf_output_missing("write_sdf")
 
     def test_sdf_driver_refuses_old_spef_when_only_sdf_is_written(self):
-        self.assert_sdf_output_missing(sdf.SPEF_PATH, artifacts=[sdf.SDF_PATH])
+        self.assert_sdf_output_missing("write_spef", artifacts=["write_sdf"])
 
     def test_sdf_driver_refuses_when_the_spef_was_not_written(self):
         sdf.SPEF_PATH.unlink()
-        code, _out, err, _launcher = self.drive(
+        code, _out, err, launcher = self.drive(
             "sdf",
             lambda script, log_path: (0, SDF_LOG.read_text()),
-            artifacts=[sdf.SDF_PATH],
+            artifacts=["write_sdf"],
         )
         self.assertEqual(code, 1)
-        self.assertIn(f"{sdf.SPEF_PATH} was not written", err)
+        spef = tcl_path(launcher.calls[0][0], "write_spef")
+        self.assertIn(f"{spef} was not written", err)
 
     def test_sta_driver_parses_the_returned_text_at_every_corner_and_target(self):
         with (
@@ -424,14 +426,9 @@ class DriverTest(unittest.TestCase):
         self.assertIn(f"required input not found at {sdf.SPEF_PATH}", err)
         self.assertEqual(launcher.calls, [])
 
-    def restore_inputs(self):
-        # Extraction removes its old SPEF, which the STA driver needs as an input.
-        touch(sdf.SPEF_PATH)
-
     def test_another_runs_script_stops_each_driver(self):
         for driver in DRIVERS:
             with self.subTest(driver=driver):
-                self.restore_inputs()
                 refuse = mock.Mock(side_effect=pnr.PnrError("script already exists"))
                 code, _out, err, launcher = self.drive(driver, refuse)
                 self.assertEqual((code, err), (1, "ERROR: script already exists\n"))
@@ -440,7 +437,6 @@ class DriverTest(unittest.TestCase):
     def test_nonzero_exit_stops_each_driver(self):
         for driver in DRIVERS:
             with self.subTest(driver=driver):
-                self.restore_inputs()
                 code, _out, err, launcher = self.drive(
                     driver, lambda script, log_path: (3, STDOUT + STDERR)
                 )
@@ -452,7 +448,6 @@ class DriverTest(unittest.TestCase):
         for driver, needles in REFUSED_TEXT.items():
             for needle in needles:
                 with self.subTest(driver=driver, needle=needle):
-                    self.restore_inputs()
                     code, _out, err, launcher = self.drive(
                         driver, lambda script, log_path: (0, needle)
                     )

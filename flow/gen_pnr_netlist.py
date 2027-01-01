@@ -90,7 +90,7 @@ def main() -> int:
 
     tech_lef, sc_lef = pnr.lef_paths(pdk)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    # The output is unlinked before the launch: never do that to a FIFO or device.
+    # Publishing replaces the destination itself. Never replace a FIFO or device.
     try:
         mode = args.output.lstat().st_mode
     except FileNotFoundError:
@@ -102,24 +102,22 @@ def main() -> int:
 
     # OpenROAD resolves the script path itself; keep it beside the output so a
     # sandboxed run does not depend on a writable shared temp directory.
-    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+    with tempfile.TemporaryDirectory(dir=args.output.parent.resolve()) as tmp:
         script = Path(tmp) / "def2v.tcl"
-        # Resolve only the parent: an old output symlink is about to be removed.
-        output = args.output.parent.resolve() / args.output.name
+        output = Path(tmp) / "netlist.v"
         script.write_text(build_tcl(tech_lef, sc_lef, pnr.FINAL_DEF.resolve(), output))
-        args.output.unlink(missing_ok=True)
         proc = pnr.run_openroad_script(script)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stdout)
-        sys.stderr.write(proc.stderr)
-        print(f"ERROR: openroad exited {proc.returncode}", file=sys.stderr)
-        return proc.returncode
-    if not args.output.is_file():
-        print(f"ERROR: openroad reported success but {args.output} was not written", file=sys.stderr)
-        return 1
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stdout)
+            sys.stderr.write(proc.stderr)
+            print(f"ERROR: openroad exited {proc.returncode}", file=sys.stderr)
+            return proc.returncode
+        if not output.is_file():
+            print(f"ERROR: openroad reported success but {args.output} was not written", file=sys.stderr)
+            return 1
 
-    text = args.output.read_text()
-    instances = len(pnr.netlist_instances(text))
+        instances = len(pnr.netlist_instances(output.read_text()))
+        output.replace(args.output)
     print(
         f"OK: PDK {pdk.variant} ({pdk.version}); read {pnr.FINAL_DEF.name}; "
         f"{instances} cell instances -- wrote {args.output}"

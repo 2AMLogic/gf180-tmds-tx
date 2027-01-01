@@ -4,7 +4,8 @@
 T1 item 1 does not pin the source hash of `flow/synth_tmds_encoder.py` or
 `flow/gen_pnr_netlist.py` (issue #974): most driver edits do not touch the
 recipe. These tests stub the tool subprocess and compare the script passed
-to it with the expected one, ignoring the checkout and PDK path prefixes.
+to it with the expected one, ignoring the checkout and PDK path prefixes
+and the private directory used to stage a netlist.
 Both synthesis drivers must also save the failed process's output and report
 its exit code.
 
@@ -19,6 +20,7 @@ files and everything is written under a temporary directory.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import os
 import re
@@ -34,6 +36,8 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fixtures import RID, WHEN, tcl_path  # noqa: E402
 from flow import gen_pnr_netlist as gen_pnr  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
 from flow import synth_tmds_serializer as serializer  # noqa: E402
@@ -68,6 +72,12 @@ def fake_pdk(root: Path, corners: tuple[str, ...] = ()) -> SimpleNamespace:
     return SimpleNamespace(path=root, variant="stub", version="test", source="the stub PDK")
 
 
+def yosys_output(args: list[str]) -> Path:
+    """The netlist requested by the inline (-p) or saved (-s) script."""
+    script = args[1] if args[0] == "-p" else Path(args[1]).read_text()
+    return tcl_path(script, "write_verilog -noattr")
+
+
 class NetlistRecipeTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -97,31 +107,131 @@ class NetlistRecipeTest(unittest.TestCase):
         self.assertEqual((status, err), (1, f"ERROR: yosys exited 17 -- see {log}\n"))
         return run.call_args.args[0]
 
-    def test_synthesis_refuses_an_old_netlist_when_yosys_writes_nothing(self) -> None:
+    @contextlib.contextmanager
+    def synthesis(self, driver):
+        """Run either synthesis driver with a known ID and disposable outputs."""
         fake_pdk(self.pdk.path, SYNTH_CORNERS)
+        root = self.tmp / driver.TOP
+        saved = driver.NETLIST_PATH.read_bytes()
+        with (
+            mock.patch.multiple(
+                driver,
+                NETLIST_PATH=root / driver.NETLIST_PATH.name,
+                REPORTS_DIR=root / "reports",
+                RECORDS_DIR=root / "records",
+            ),
+            mock.patch.object(synth, "new_record_id", return_value=(WHEN, RID)),
+            mock.patch.object(synth, "yosys_version", return_value="stub"),
+        ):
+            # Even a plausible area report must not let a missing netlist pass.
+            yield saved, f"Chip area for module '\\{driver.TOP}': 12.34\n"
+
+    def test_synthesis_refuses_an_old_netlist_when_yosys_writes_nothing(self) -> None:
         for driver in (synth, serializer):
-            with self.subTest(top=driver.TOP):
-                netlist = self.tmp / driver.NETLIST_PATH.name
-                netlist.write_bytes(driver.NETLIST_PATH.read_bytes())
-                records = self.tmp / driver.TOP / "records"
-                # Even a plausible area report must not let the serializer pass.
-                log = f"Chip area for module '\\{driver.TOP}': 12.34\n"
-                with (
-                    mock.patch.multiple(
-                        driver,
-                        NETLIST_PATH=netlist,
-                        REPORTS_DIR=self.tmp / driver.TOP / "reports",
-                        RECORDS_DIR=records,
-                    ),
-                    mock.patch.object(synth, "run_yosys", return_value=(0, log)) as launch,
-                    mock.patch.object(synth, "yosys_version", return_value="stub"),
-                ):
+            with self.subTest(top=driver.TOP), self.synthesis(driver) as (saved, log):
+                netlist = driver.NETLIST_PATH
+                netlist.parent.mkdir()
+                netlist.write_bytes(saved)
+                with mock.patch.object(synth, "run_yosys", return_value=(0, log)) as launch:
                     status, err = self.run_driver(driver, [f"synth_{driver.TOP}.py"])
                 launch.assert_called_once()
                 self.assertEqual(status, 1)
-                self.assertIn(f"{netlist} was not written", err)
-                self.assertFalse(netlist.exists())
-                self.assertEqual(list(records.glob("*.md")), [])
+                self.assertIn(f"{netlist.name} was not written", err)
+                self.assertEqual(netlist.read_bytes(), saved)
+                self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
+
+    def test_synthesis_keeps_the_previous_netlist_if_log_checks_fail(self) -> None:
+        def yosys(args, log_path):
+            yosys_output(args).write_text(f"  {synth.CELL_PREFIX}inv_1 u1 (\n  );\n")
+            return 0, "Warning: unexpected\n"
+
+        for driver, reason in ((synth, "unexplained synthesis warning"), (serializer, "no chip area")):
+            with (
+                self.subTest(top=driver.TOP),
+                self.synthesis(driver) as (saved, _log),
+                mock.patch.object(synth, "run_yosys", yosys),
+            ):
+                driver.NETLIST_PATH.parent.mkdir()
+                driver.NETLIST_PATH.write_bytes(saved)
+                status, err = self.run_driver(driver, [f"synth_{driver.TOP}.py"])
+                self.assertEqual(status, 1)
+                self.assertIn(reason, err)
+                self.assertEqual(driver.NETLIST_PATH.read_bytes(), saved)
+                self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
+
+    def test_encoder_cannot_use_a_concurrent_netlist(self) -> None:
+        self.assert_concurrent_netlist_refused(synth)
+
+    def test_serializer_cannot_use_a_concurrent_netlist(self) -> None:
+        self.assert_concurrent_netlist_refused(serializer)
+
+    def assert_concurrent_netlist_refused(self, driver) -> None:
+        argv = [f"synth_{driver.TOP}.py"]
+        other_id = "20990101-000001-0a1b2c3"
+
+        def yosys(args, log_path):
+            if log_path.name == f"{RID}.synth.log":
+                # A writes nothing. B starts and finishes while A is in Yosys.
+                with mock.patch.object(synth, "new_record_id", return_value=(WHEN, other_id)):
+                    self.assertEqual(self.run_driver(driver, [*argv, "--no-record"]), (0, ""))
+            else:
+                yosys_output(args).write_bytes(saved)
+            return 0, log
+
+        with self.synthesis(driver) as (saved, log), mock.patch.object(synth, "run_yosys", yosys):
+            status, err = self.run_driver(driver, argv)
+            self.assertEqual(status, 1)
+            self.assertIn("was not written", err)
+            self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
+            self.assertEqual(driver.NETLIST_PATH.read_bytes(), saved)
+
+    def test_same_id_cannot_replace_the_encoder_script(self) -> None:
+        self.assert_script_claimed(synth)
+
+    def test_same_id_cannot_replace_the_serializer_script(self) -> None:
+        self.assert_script_claimed(serializer)
+
+    def assert_script_claimed(self, driver) -> None:
+        argv = [f"synth_{driver.TOP}.py"]
+
+        def yosys(args, log_path):
+            script = log_path.with_suffix(".ys")
+            first = script.read_text()
+            with mock.patch.object(synth, "run_yosys", return_value=(0, log)) as second:
+                status, err = self.run_driver(driver, [*argv, "--no-record"])
+            second.assert_not_called()
+            self.assertEqual(status, 1)
+            self.assertIn(f"{script} already exists", err)
+            self.assertEqual(script.read_text(), first)
+            yosys_output(args).write_bytes(saved)
+            return 0, log
+
+        with self.synthesis(driver) as (saved, log), mock.patch.object(synth, "run_yosys", yosys):
+            self.assertEqual(self.run_driver(driver, argv), (0, ""))
+            self.assertEqual(driver.NETLIST_PATH.read_bytes(), saved)
+
+    def test_serializer_hash_survives_replacement_after_publication(self) -> None:
+        def yosys(args, log_path):
+            yosys_output(args).write_bytes(saved)
+            return 0, log
+
+        replace = Path.replace
+
+        def publish(path, dest):
+            result = replace(path, dest)
+            if dest == serializer.NETLIST_PATH:
+                dest.write_bytes(b"another run")
+            return result
+
+        with (
+            self.synthesis(serializer) as (saved, log),
+            mock.patch.object(synth, "run_yosys", yosys),
+            mock.patch.object(Path, "replace", publish),
+        ):
+            self.assertEqual(self.run_driver(serializer, ["synth_tmds_serializer.py"]), (0, ""))
+            self.assertEqual(serializer.NETLIST_PATH.read_bytes(), b"another run")
+            record = (serializer.RECORDS_DIR / f"{RID}.md").read_text()
+            self.assertIn(f"netlist written: `{hashlib.sha256(saved).hexdigest()}`", record)
 
     def test_post_route_refuses_an_old_netlist_when_openroad_writes_nothing(self) -> None:
         out = self.tmp / "custom.v"
@@ -132,7 +242,28 @@ class NetlistRecipeTest(unittest.TestCase):
         launch.assert_called_once()
         self.assertEqual(status, 1)
         self.assertIn(f"{out} was not written", err)
-        self.assertFalse(out.exists())
+        self.assertEqual(out.read_bytes(), gen_pnr.DEFAULT_OUT.read_bytes())
+
+    def test_post_route_cannot_use_a_concurrent_export(self) -> None:
+        out = self.tmp / "custom.v"
+        argv = ["gen_pnr_netlist.py", "-o", str(out)]
+        saved = gen_pnr.DEFAULT_OUT.read_bytes()
+        success = subprocess.CompletedProcess([], returncode=0, stdout="", stderr="")
+
+        def write_netlist(script):
+            tcl_path(script.read_text(), "write_verilog").write_bytes(saved)
+            return success
+
+        def overlap(script):
+            with mock.patch.object(gen_pnr.pnr, "run_openroad_script", write_netlist):
+                self.assertEqual(self.run_driver(gen_pnr, argv), (0, ""))
+            return success
+
+        with mock.patch.object(gen_pnr.pnr, "run_openroad_script", overlap):
+            status, err = self.run_driver(gen_pnr, argv)
+        self.assertEqual(status, 1)
+        self.assertIn(f"{out} was not written", err)
+        self.assertEqual(out.read_bytes(), saved)
 
     def test_post_route_refuses_a_special_file_before_launch(self) -> None:
         fifo = self.tmp / "pipe.v"
@@ -159,24 +290,33 @@ class NetlistRecipeTest(unittest.TestCase):
         out.symlink_to(target)
 
         def write_netlist(script: Path) -> subprocess.CompletedProcess:
-            self.assertIn(f"write_verilog {out}\n", script.read_text())
-            self.assertFalse(out.is_symlink())
-            out.write_text("module tmds_encoder;\nendmodule\n")
+            output = tcl_path(script.read_text(), "write_verilog")
+            self.assertTrue(out.is_symlink())
+            output.write_text("module tmds_encoder;\nendmodule\n")
             return subprocess.CompletedProcess([], returncode=0, stdout="", stderr="")
 
         with mock.patch.object(gen_pnr.pnr, "run_openroad_script", side_effect=write_netlist):
             status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
         self.assertEqual((status, err), (0, ""))
         self.assertFalse(out.is_symlink())
+        self.assertEqual(out.read_text(), "module tmds_encoder;\nendmodule\n")
         self.assertEqual(target.read_text(), "old netlist")
+
+    def normalize_netlist_path(self, script: str, destination: Path) -> str:
+        """Only the run-specific directory differs from the archived output path."""
+        output = tcl_path(script, "write_verilog -noattr")
+        self.assertEqual(output.parent.parent, destination.parent)
+        self.assertEqual(output.name, destination.name)
+        return script.replace(str(output), str(destination))
 
     def test_synthesis_recipe_matches_saved_scripts(self) -> None:
         fake_pdk(self.pdk.path, SYNTH_CORNERS)
         out = self.tmp / "encoder"
         reports = out / "reports"
+        netlist = out / "netlist" / synth.NETLIST_PATH.name
         with (
             mock.patch.object(synth, "REPORTS_DIR", reports),
-            mock.patch.object(synth, "NETLIST_PATH", out / "netlist" / synth.NETLIST_PATH.name),
+            mock.patch.object(synth, "NETLIST_PATH", netlist),
             mock.patch.object(synth, "record_id", return_value=SYNTH_RECORD),
         ):
             argv = self.run_failing_yosys(synth, SYNTH_RECORD)
@@ -191,7 +331,7 @@ class NetlistRecipeTest(unittest.TestCase):
         saved_pdk = re.search(r"-liberty (\S+)/libs\.ref/", saved["ys"]).group(1)
 
         emitted = {
-            "ys": script,
+            "ys": self.normalize_netlist_path(script, netlist),
             "constr": (reports / f"{SYNTH_RECORD}.synth.constr").read_text(),
         }
 
@@ -232,7 +372,7 @@ class NetlistRecipeTest(unittest.TestCase):
 
         # The script file handed to Yosys.
         emitted = {
-            "ys": script_path.read_text(),
+            "ys": self.normalize_netlist_path(script_path.read_text(), netlist),
             "constr": (reports / f"{SERIALIZER_RECORD}.synth.constr").read_text(),
         }
 
@@ -279,7 +419,9 @@ class NetlistRecipeTest(unittest.TestCase):
         self.assertEqual(script_path.parent.parent, out.parent)
         self.assertFalse(script_path.exists())
         self.assertEqual((status, err), (17, "stdout\nstderr\nERROR: openroad exited 17\n"))
-        expected = PNR_RECIPE.format(pdk=self.pdk.path, routed_def=routed_def, out=out)
+        expected = PNR_RECIPE.format(
+            pdk=self.pdk.path, routed_def=routed_def, out=script_path.parent / "netlist.v"
+        )
         self.assertMultiLineEqual(scripts[0], expected)
 
 
