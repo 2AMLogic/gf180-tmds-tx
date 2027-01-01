@@ -631,6 +631,12 @@ bytes kept and no manifest or record written. `--no-write` debugging runs
 touch neither the store nor the evidence tree. Layout and rules:
 `manifests/artifacts/README.md`.
 
+Publishing requires hard links on the manifest filesystem. Each upload
+writes a private manifest. After validation, the harness links it into
+place only if the destination is free. If another run publishes the same
+manifest first or the filesystem refuses the link, `run_corners.py` exits
+3 and leaves the logs staged.
+
 ## Spot campaigns (`sim/run_spot_campaign.py`)
 
 The third way to execute a grid, for a bench whose full default matrix is

@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from . import SIM_DIR, evidence_lint
@@ -127,11 +128,9 @@ def store_run(
     """Store every ``*.log`` in ``stage_dir``; write and return the manifest.
 
     Returns ``{"manifest": <repo-relative path>, "entries": [...]}``. One
-    ``klt artifact put`` stores the whole run and writes the manifest beside
-    the staged bytes; it is only moved into ``manifests/artifacts/`` when it
-    names exactly the staged logs, each under its :func:`entry_name`, so a
-    failure part way leaves no partial manifest behind. Refuses to overwrite
-    a manifest.
+    ``klt artifact put`` stores the whole run and writes a private manifest.
+    Publish it exclusively once it names exactly the staged logs, each under
+    its :func:`entry_name`. Even simultaneous writers cannot replace a manifest.
     """
     logs = sorted(stage_dir.glob("*.log"))
     if not logs:
@@ -142,32 +141,56 @@ def store_run(
 
     rel = evidence_lint.manifest_rel_path(bench, run_id)
     final = repo_root / rel
-    if final.exists():
-        raise EvidenceStoreError(f"{rel} already exists; manifests are append-only")
-    pending = stage_dir.parent / f"{final.name}.pending"
-    pending.unlink(missing_ok=True)
+    append_only = f"{rel} already exists; manifests are append-only"
+    if final.exists() or final.is_symlink():
+        raise EvidenceStoreError(append_only)
+    pending_name = f"{final.name}.pending"
+    # Clean up scratch left by older writers that shared a pending path.
+    (stage_dir.parent / pending_name).unlink(missing_ok=True)
 
-    proc = subprocess.run(
-        [
-            klt, "artifact", "put",
-            "--manifest", str(pending),
-            "--name-prefix", evidence_lint.stored_log_prefix(bench, run_id),
-            "--name-root", str(stage_dir),
-            "--media-type", LOG_MEDIA_TYPE,
-            *(str(log) for log in logs),
-        ],
-        capture_output=True,
-        text=True,
-        cwd=repo_root,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise EvidenceStoreError(
-            f"`klt artifact put` failed (exit {proc.returncode}); "
-            f"staged bytes kept in {stage_dir}: "
-            + (proc.stderr.strip() or proc.stdout.strip() or "no output")
+    # Stay on the destination filesystem without creating the manifest tree
+    # until the upload has passed validation.
+    scratch = next(parent for parent in final.parents if parent.is_dir())
+    with tempfile.TemporaryDirectory(dir=scratch, prefix=".manifest-") as tmp:
+        pending = Path(tmp) / pending_name
+        proc = subprocess.run(
+            [
+                klt, "artifact", "put",
+                "--manifest", str(pending),
+                "--name-prefix", evidence_lint.stored_log_prefix(bench, run_id),
+                "--name-root", str(stage_dir),
+                "--media-type", LOG_MEDIA_TYPE,
+                *(str(log) for log in logs),
+            ],
+            capture_output=True,
+            text=True,
+            cwd=repo_root,
+            check=False,
         )
+        if proc.returncode != 0:
+            raise EvidenceStoreError(
+                f"`klt artifact put` failed (exit {proc.returncode}); "
+                f"staged bytes kept in {stage_dir}: "
+                + (proc.stderr.strip() or proc.stdout.strip() or "no output")
+            )
 
+        entries = _validated_entries(pending, bench, run_id, stage_dir, logs)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            # The early check saves an upload. Only the link decides who wins.
+            os.link(pending, final)
+        except FileExistsError as exc:
+            raise EvidenceStoreError(append_only) from exc
+        except OSError as exc:
+            raise EvidenceStoreError(
+                f"cannot link manifest {rel}: {exc}; staged bytes kept in {stage_dir}"
+            ) from exc
+    return {"manifest": rel, "entries": entries}
+
+
+def _validated_entries(
+    pending: Path, bench: str, run_id: str, stage_dir: Path, logs: list[Path],
+) -> list[dict]:
     try:
         manifest = json.loads(pending.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -184,9 +207,7 @@ def store_run(
             + (f" and does not name each log as staged (see {stray!r})" if stray is not None else "")
             + f"; staged bytes kept in {stage_dir}"
         )
-    final.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(pending), str(final))
-    return {"manifest": rel, "entries": entries}
+    return entries
 
 
 def stored_evidence_lines(stored: dict) -> list[str]:

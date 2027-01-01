@@ -156,8 +156,7 @@ class StoreRunTests(ManifestLintMixin, StoreCase):
         self.assertEqual(len(list(self.stage.glob("*.log"))), 2)
 
     def test_a_leftover_pending_manifest_never_reaches_the_final_one(self):
-        """An interrupted attempt can leave entries beside the stage; the next
-        store starts from an empty pending manifest."""
+        """Remove scratch left beside the stage by older writers."""
         pending = self.stage.parent / f"bench-{RECORD_ID}.manifest.json.pending"
         stale = {"name": "sim/bench/corners/older/stale.log", "sha256": "0" * 64, "size": 1}
         pending.write_text(json.dumps({"schema_version": 1, "entries": [stale]}))
@@ -193,8 +192,46 @@ class StoreRunTests(ManifestLintMixin, StoreCase):
 
     def test_existing_manifest_is_never_overwritten(self):
         self.store()
-        with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "append-only"):
+        with self.recorded_puts() as puts:
+            with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "append-only"):
+                self.store()
+        self.assertEqual(puts, [])
+
+    def test_manifest_published_during_put_is_never_replaced(self):
+        """Both writers pass the initial check. The second finishes first."""
+        other = shutil.copytree(self.stage, self.stage.with_name("other"))
+        (other / "tt_27c_3.30v.log").write_text("different log\n")
+        final = self.root / evidence_lint.manifest_rel_path("bench", RECORD_ID)
+        real_run = subprocess.run
+        pending = []
+        winner = None
+
+        def put(argv, **kwargs):
+            nonlocal winner
+            pending.append(Path(argv[argv.index("--manifest") + 1]))
+            if len(pending) == 1:
+                evidence_store.store_run("bench", RECORD_ID, other, self.root, klt=str(self.klt))
+                winner = (final.read_bytes(), final.stat().st_ino)
+            return real_run(argv, **kwargs)
+
+        with mock.patch.object(evidence_store.subprocess, "run", put):
+            with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "append-only"):
+                self.store()
+        self.assertEqual((final.read_bytes(), final.stat().st_ino), winner)
+        first, second = pending
+        self.assertNotEqual(first.parent, second.parent)
+        self.assertFalse(first.parent.exists())
+        self.assertFalse(second.parent.exists())
+
+    def test_hard_link_failure_leaves_logs_and_no_manifest(self):
+        final = self.root / evidence_lint.manifest_rel_path("bench", RECORD_ID)
+        with (
+            mock.patch.object(os, "link", side_effect=OSError("hard links unsupported")),
+            self.assertRaisesRegex(evidence_store.EvidenceStoreError, "hard links unsupported"),
+        ):
             self.store()
+        self.assertFalse(final.exists())
+        self.assertEqual(len(list(self.stage.glob("*.log"))), 2)
 
 
 class SharedPathContractTests(StoreCase):
@@ -227,18 +264,20 @@ class SharedPathContractTests(StoreCase):
                     evidence_store.EvidenceStoreError, "broker unreachable"
                 ):
                     self.store()
-            pending = self.stage.parent / f"{Path(expected_manifest).name}.pending"
             (put,) = puts
-            self.assertEqual(put[put.index("--manifest") + 1], str(pending))
+            pending = Path(put[put.index("--manifest") + 1])
+            self.assertEqual(pending.name, f"{Path(expected_manifest).name}.pending")
             self.assertEqual(put[put.index("--name-prefix") + 1], expected_prefix)
-            # klt writes the manifest once every log is stored, so a failed
-            # put leaves no pending file behind.
-            self.assertFalse(pending.exists(), list(self.stage.parent.iterdir()))
+            self.assertFalse(pending.parent.exists())
 
             fake_klt_fault(self.klt, "fail-on", None)
-            stored = self.store()
+            with self.recorded_puts() as puts:
+                stored = self.store()
             self.assertEqual(stored["manifest"], expected_manifest)
-            self.assertFalse(pending.exists())
+            (put,) = puts
+            successful = Path(put[put.index("--manifest") + 1])
+            self.assertEqual(successful.name, pending.name)
+            self.assertFalse(successful.parent.exists())
             parsed = evidence_lint._read_manifest(
                 self.root, "bench", RECORD_ID, stored["manifest"]
             )

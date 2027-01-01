@@ -854,8 +854,8 @@ def _store_logs(
     """Verify the bytes being staged against the job results before uploading."""
     stage_dir = evidence_store.stage_dir(experiment, record_id)
     stage_dir.mkdir(parents=True, exist_ok=True)
-    # store_run assembles one pending manifest per record. Keep simultaneous
-    # retries from editing it together. The OS releases the lock on process exit.
+    # Retries share the staged logs. Keep them stable through the upload.
+    # The OS releases the lock on process exit.
     with (stage_dir / ".upload.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         expected = {result.point.corner_id: result.measurements for result in results}
