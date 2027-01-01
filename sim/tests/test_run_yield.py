@@ -38,6 +38,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import RecordIdAllocationMixin, load_script  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
+from harness.provenance import digest_and_text  # noqa: E402
 
 YIELD_DIR = SIM_DIR / "cml-driver-mismatch" / "yield"
 # Immutable fleet record in which the ground sensor includes the bias reference.
@@ -375,7 +376,17 @@ class ReportProblemTests(unittest.TestCase):
 
 
 class CitedYieldReportTests(unittest.TestCase):
-    """The committed contract for every item-6 (analog) citation."""
+    """The committed contract for every item-6 (analog) citation.
+
+    A citation names one process corner's ``klt yield`` report. The samples
+    document it pins and that document's two source reports must be that
+    corner's files in the citation's own campaign directory, and each is
+    hashed and parsed from one read (issue #1888): the bytes a recorded hash
+    pins are the bytes the simulation assertions run on.
+    """
+
+    #: ``run_yield.cmd_derive``: derivation role -> source report prefix.
+    SOURCE_PREFIXES = {"nominal": "mc", "negative_control": "negctl"}
 
     def setUp(self):
         manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
@@ -392,6 +403,28 @@ class CitedYieldReportTests(unittest.TestCase):
             self.assertEqual(path.parts[0], "sim", citation["file"])
             yield citation, REPO / path
 
+    def _assert_ran_the_committed_body(self, report: dict, directory: Path, body: str) -> None:
+        """``report`` is a fleet worker's ``klt sim`` run of ``directory``'s
+        committed ``<body>.body.spice``, with a tail current that is the
+        load current its own common mode implies."""
+        body_path = directory / f"{body}.body.spice"
+        self.assertEqual(report["netlist"], {"path": str(body_path.relative_to(REPO)), "scope": "repo"})
+        self.assertEqual(
+            report["provenance"]["input"]["content_hash"],
+            "sha256:" + hashlib.sha256(body_path.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(report["environment"]["engine_host"], "worker")
+        for point in report["corners"]:
+            measured = {m["name"]: m["value"] for m in point["measurements"]}
+            # Sum of the two 50-ohm termination currents at AVCC=3.3 V.
+            load_current = 2 * (3.3 - measured["vcm_dc"]) / 50
+            # The archived campaign also sensed the 500 uA bias branch.
+            bias = 500e-6 if directory.name == GROUND_SENSOR_CAMPAIGN else 0.0
+            # ngspice prints common-mode voltage to the nearest microvolt.
+            self.assertAlmostEqual(measured["itail_dc"], load_current + bias, delta=3e-8, msg=point["corner_id"])
+        for measurement in report["measurements"]:
+            self.assertIn(measurement["name"], [m["name"] for m in run_yield.MEASUREMENTS])
+
     def test_one_report_per_process_corner(self):
         self.assertEqual(
             sorted(Path(c["file"]).name for c, _ in self._cited()),
@@ -402,32 +435,40 @@ class CitedYieldReportTests(unittest.TestCase):
             expected = ["1", "2"] if path.parent.name == GROUND_SENSOR_CAMPAIGN else ["1", "2", "9"]
             self.assertEqual(citation["rows"], expected)
 
-    def test_cited_reports_would_grade_and_pin_their_samples(self):
+    def test_each_citation_grades_and_traces_to_its_own_corner_runs(self):
         for citation, path in self._cited():
-            report = json.loads(path.read_text())
-            request = path.parent / path.name.replace("yield_", "mc_").replace(".json", ".request.json")
-            n = json.loads(request.read_text())["monte_carlo"]["n"]
-            self.assertEqual(run_yield.report_problems(report, n), [], citation["file"])
-            self.assertEqual(report["status"], "reported", citation["file"])
-            samples = REPO / report["samples"]
-            self.assertTrue(samples.is_file(), report["samples"])
-            self.assertEqual(
-                citation["content_hash"], "sha256:" + hashlib.sha256(samples.read_bytes()).hexdigest(), citation["file"]
-            )
+            with self.subTest(report=citation["file"]):
+                directory, corner = path.parent, path.stem.removeprefix("yield_")
+                self.assertEqual(path.name, f"yield_{corner}.json")
+                report = json.loads(path.read_text())
+                samples = directory / f"samples_{corner}.json"
+                samples_digest, samples_text = digest_and_text(samples)
+                derived = json.loads(samples_text)
+                with self.subTest(check="grading"):
+                    request = directory / f"mc_{corner}.request.json"
+                    n = json.loads(request.read_text())["monte_carlo"]["n"]
+                    self.assertEqual(run_yield.report_problems(report, n), [])
+                    self.assertEqual(report["status"], "reported")
+                with self.subTest(check="samples pin"):
+                    self.assertEqual(report["samples"], str(samples.relative_to(REPO)))
+                    self.assertEqual(citation["content_hash"], "sha256:" + samples_digest)
+                    for measurement in derived["measurements"]:
+                        self.assertEqual(measurement["negative_control"]["description"], run_yield.CONTROL_DESCRIPTION)
+                for role, prefix in self.SOURCE_PREFIXES.items():
+                    with self.subTest(source=role):
+                        source = directory / f"{prefix}_{corner}.json"
+                        source_digest, source_text = digest_and_text(source)
+                        recorded = derived["derivation"][role]
+                        self.assertEqual(recorded["path"], str(source.relative_to(REPO)))
+                        self.assertEqual(recorded["content_hash"], "sha256:" + source_digest)
+                        self._assert_ran_the_committed_body(json.loads(source_text), directory, prefix)
 
-    def test_samples_come_from_the_committed_campaigns(self):
-        for citation, path in self._cited():
-            report = json.loads(path.read_text())
-            derived = json.loads((REPO / report["samples"]).read_text())
-            for role in ("nominal", "negative_control"):
-                source = REPO / derived["derivation"][role]["path"]
-                self.assertTrue(source.is_file(), derived["derivation"][role]["path"])
-                self.assertEqual(
-                    derived["derivation"][role]["content_hash"],
-                    "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest(),
-                )
-            for measurement in derived["measurements"]:
-                self.assertEqual(measurement["negative_control"]["description"], run_yield.CONTROL_DESCRIPTION)
+    def test_mismatch_off_references_ran_the_committed_body(self):
+        """Each cited campaign shares one five-corner mismatch-off reference."""
+        for directory in sorted({path.parent for _, path in self._cited()}):
+            with self.subTest(campaign=directory.name):
+                report = json.loads((directory / "nominal.json").read_text())
+                self._assert_ran_the_committed_body(report, directory, "nominal")
 
     def test_campaign_inputs_regenerate_byte_for_byte(self):
         """Regenerated with the ``Pdk`` ``write`` itself builds against
@@ -444,31 +485,6 @@ class CitedYieldReportTests(unittest.TestCase):
                     # Reproduce this archived input, including its known wiring error.
                     text = text.replace("((v(avcc)-v(outp))+(v(avcc)-v(outn)))/50", "i(vsens)")
                 self.assertEqual((directory / name).read_text(), text, f"{directory.name}/{name} is stale")
-
-    def test_monte_carlo_reports_ran_the_committed_bodies(self):
-        for citation, path in self._cited():
-            directory = path.parent
-            for stem, body in (("mc", "mc"), ("negctl", "negctl"), ("nominal", "nominal")):
-                report_path = directory / (f"{stem}.json" if stem == "nominal" else f"{stem}_{path.name.split('_', 1)[1]}")
-                report = json.loads(report_path.read_text())
-                self.assertEqual(report["netlist"], {"path": str((directory / f"{body}.body.spice").relative_to(REPO)), "scope": "repo"}, str(report_path))
-                self.assertEqual(
-                    report["provenance"]["input"]["content_hash"],
-                    "sha256:" + hashlib.sha256((directory / f"{body}.body.spice").read_bytes()).hexdigest(),
-                    str(report_path),
-                )
-                self.assertEqual(report["environment"]["engine_host"], "worker", str(report_path))
-                for point in report["corners"]:
-                    measured = {m["name"]: m["value"] for m in point["measurements"]}
-                    # Sum of the two 50-ohm termination currents at AVCC=3.3 V.
-                    load_current = 2 * (3.3 - measured["vcm_dc"]) / 50
-                    # The archived campaign also sensed the 500 uA bias branch.
-                    bias = 500e-6 if directory.name == GROUND_SENSOR_CAMPAIGN else 0.0
-                    # ngspice prints common-mode voltage to the nearest microvolt.
-                    self.assertAlmostEqual(measured["itail_dc"], load_current + bias, delta=3e-8,
-                                           msg=f"{report_path.name} {point['corner_id']}")
-                for measurement in report["measurements"]:
-                    self.assertIn(measurement["name"], [m["name"] for m in run_yield.MEASUREMENTS])
 
 
 if __name__ == "__main__":
