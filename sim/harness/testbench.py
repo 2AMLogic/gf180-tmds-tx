@@ -129,12 +129,9 @@ TESTBENCH_DIRNAME = "testbench"
 FORBIDDEN_DUT_DIRECTIVES = (".control", ".endc", ".end", ".lib", ".temp")
 FORBIDDEN_DIRECTIVES = (*FORBIDDEN_DUT_DIRECTIVES, ".include")
 
-#: Required keys in a manifest's ``transient`` map -- see the module
-#: docstring. ``tmax_s``/``reltol``/``abstol``/``vntol``/``pattern`` are
-#: optional refinements; ``tstep_s``/``tstop_s`` are load-bearing (they must
-#: match the testbench's own ``.tran`` analysis line -- see
-#: ``validate_transient``).
-REQUIRED_TRANSIENT_KEYS = ("tstep_s", "tstop_s")
+#: Recorded times in report order and their token positions in
+#: ``tran tstep tstop [tstart [tmax]]``. The start time is not recorded.
+TRAN_TIME_TOKENS = {"tstep_s": 1, "tstop_s": 2, "tmax_s": 4}
 
 #: The ngspice transient integration methods ``--solver-method`` may select,
 #: each rendered as one ``.options method=<m>`` line: the trapezoidal rule
@@ -463,16 +460,19 @@ def _manifest_method(options: Iterable[str]) -> tuple[str | None, str]:
     return entry, method
 
 
+def _tran_lines(analyses: Iterable[str]) -> Iterator[tuple[str, list[str]]]:
+    """Yield each transient command with its tokens, keeping the line for diagnostics."""
+    for line in analyses:
+        tokens = line.split()
+        if tokens and tokens[0].lower() == "tran":
+            yield line, tokens
+
+
 def _runs_tran(tb: Testbench) -> bool:
     """Does any analysis line this testbench declares run ``tran`` -- the
     default list or a per-rate window? Only a transient deck has an
     integration method for ``--solver-method`` to select."""
-    lines = (*tb.analyses, *tb.analyses_by_rate.values())
-    for line in lines:
-        words = line.split(None, 1)
-        if words and words[0].lower() == "tran":
-            return True
-    return False
+    return any(_tran_lines((*tb.analyses, *tb.analyses_by_rate.values())))
 
 
 def validate_solver_method(tb: Testbench) -> None:
@@ -688,10 +688,8 @@ def validate_transient(tb: Testbench) -> None:
     record slip through with no timestep/tolerance provenance (exactly what
     ``sim/README.md`` requires be captured); a ``transient`` block with no
     rate axis is a manifest that forgot to say *which* spec operating point
-    (742.5 or 270 Mbps/lane) it measures. Also cross-checks that the
-    testbench's own ``analyses`` actually runs a ``.tran`` consistent with
-    the declared ``tstep_s``/``tstop_s`` -- a declared-but-unused solver
-    setting is exactly the kind of drift this validation exists to catch.
+    (742.5 or 270 Mbps/lane) it measures. Every ``tran`` in ``analyses``
+    must match ``tstep_s``, ``tstop_s`` and, when declared, ``tmax_s``.
     Per-rate lines (``analyses_by_rate``, issue #405) get the same
     cross-check against that rate's ``transient.tstop_s_by_rate`` entry
     (falling back to ``tstop_s``), and every mapped rate must be one the
@@ -714,14 +712,29 @@ def validate_transient(tb: Testbench) -> None:
         )
     if not tb.transient:
         return
-    missing = [key for key in REQUIRED_TRANSIENT_KEYS if key not in tb.transient]
+    missing = [key for key in TRAN_TIME_TOKENS if key != "tmax_s" and key not in tb.transient]
     if missing:
         raise ValueError(
             f"{tb.directory / MANIFEST_NAME}: 'transient' is missing required key(s) "
             f"{missing} (see sim/harness/testbench.py's module docstring)"
         )
-    default_tstop_s = float(tb.transient["tstop_s"])
-    _validate_tran_line(tb, tb.analyses, "analyses", default_tstop_s)
+
+    def declared_seconds(key: str, value: object) -> float:
+        # Keep numeric strings and the original rate keys intact for provenance.
+        if isinstance(value, str):
+            value = float(value)
+        if not is_finite_number(value):
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: 'transient.{key}' must be finite seconds, "
+                f"got {value!r}"
+            )
+        return value
+
+    times = {
+        key: declared_seconds(key, tb.transient[key])
+        for key in TRAN_TIME_TOKENS if key in tb.transient
+    }
+    _validate_tran_lines(tb, tb.analyses, "analyses", times)
     tstop_by_rate_raw = tb.transient.get("tstop_s_by_rate", {})
     if not isinstance(tstop_by_rate_raw, dict):
         raise ValueError(
@@ -729,7 +742,10 @@ def validate_transient(tb: Testbench) -> None:
             "map of rate -> tstop (seconds), not "
             f"{type(tstop_by_rate_raw).__name__}"
         )
-    tstop_by_rate = {float(rate): float(v) for rate, v in tstop_by_rate_raw.items()}
+    tstop_by_rate = {
+        float(rate): declared_seconds(f"tstop_s_by_rate[{rate}]", value)
+        for rate, value in tstop_by_rate_raw.items()
+    }
     for rate in sorted(tb.analyses_by_rate.keys() | tstop_by_rate.keys()):
         _validate_rate_declared(tb, rate)
         line = tb.analyses_by_rate.get(rate)
@@ -740,11 +756,11 @@ def validate_transient(tb: Testbench) -> None:
                 "declared per-rate tstop nothing runs is exactly the drift this "
                 "cross-check exists to catch"
             )
-        _validate_tran_line(
+        _validate_tran_lines(
             tb,
             (line,),
             f"analyses_by_rate[{rate:g}]",
-            tstop_by_rate.get(rate, default_tstop_s),
+            dict(times, tstop_s=tstop_by_rate.get(rate, times["tstop_s"])),
         )
 
 
@@ -757,40 +773,53 @@ def _validate_rate_declared(tb: Testbench, rate: float) -> None:
         )
 
 
-def _validate_tran_line(
-    tb: Testbench, analyses: tuple[str, ...], where: str, tstop_s: float
+_SPICE_SCALES = {
+    "": 1, "t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "mil": 25.4e-6,
+    "u": 1e-6, "µ": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18,
+}
+
+
+def _tran_seconds(token: str) -> float:
+    """Read a literal time on a ``tran`` line, e.g. 20e-12, 20p or 20ps."""
+    match = re.fullmatch(
+        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)"
+        r"([a-zµ]*?)(?:s|sec|seconds?)?",
+        token.lower(), re.ASCII,
+    )
+    if not match or match[2] not in _SPICE_SCALES:
+        raise ValueError(f"invalid SPICE time {token!r}")
+    seconds = float(match[1]) * _SPICE_SCALES[match[2]]
+    if not math.isfinite(seconds):
+        raise ValueError(f"non-finite SPICE time {token!r}")
+    return seconds
+
+
+def _validate_tran_lines(
+    tb: Testbench, analyses: tuple[str, ...], where: str, times: dict[str, float]
 ) -> None:
-    """Cross-check one analyses list against ``transient`` (see
-    ``validate_transient``): it must run a ``.tran`` whose ``tstep``/``tstop``
-    equal the declared ``tstep_s`` and the given expected ``tstop_s``.
-    """
+    """Require a transient analysis and check every one against this window."""
     manifest_path = tb.directory / MANIFEST_NAME
-    tran_lines = [a for a in analyses if a.strip().lower().startswith("tran ")]
+    tran_lines = list(_tran_lines(analyses))
     if not tran_lines:
         raise ValueError(
             f"{manifest_path}: declares 'transient' settings but {where!r} contains "
             "no 'tran ...' line to apply them to"
         )
-    tstep_s = float(tb.transient["tstep_s"])
-    tokens = tran_lines[0].split()
-    try:
-        declared_tstep, declared_tstop = float(tokens[1]), float(tokens[2])
-    except (IndexError, ValueError) as exc:
-        raise ValueError(
-            f"{manifest_path}: analyses line {tran_lines[0]!r} does not "
-            "parse as 'tran <tstep> <tstop> ...'"
-        ) from exc
-    for label, declared, expected in (
-        ("tstep_s", declared_tstep, tstep_s),
-        ("tstop_s", declared_tstop, tstop_s),
-    ):
-        if abs(declared - expected) > 1e-15 + 1e-9 * abs(expected):
-            raise ValueError(
-                f"{manifest_path}: 'transient.{label}'={expected!r} "
-                f"does not match the 'tran' line's value {declared!r} in "
-                f"{tran_lines[0]!r} -- these must agree so the record's captured solver "
-                "settings actually describe the deck that ran"
-            )
+    for line, tokens in tran_lines:
+        for key, expected in times.items():
+            index = TRAN_TIME_TOKENS[key]
+            try:
+                actual = _tran_seconds(tokens[index])
+            except (IndexError, ValueError) as exc:
+                raise ValueError(
+                    f"{manifest_path}: 'transient.{key}' requires a finite time at "
+                    f"argument {index} of {where} line {line!r}"
+                ) from exc
+            if abs(actual - expected) > 1e-15 + 1e-9 * abs(expected):
+                raise ValueError(
+                    f"{manifest_path}: 'transient.{key}'={expected!r} does not match "
+                    f"the 'tran' line's value {actual!r} in {where} line {line!r}"
+                )
 
 
 def discover(root: str | Path) -> list[Path]:
