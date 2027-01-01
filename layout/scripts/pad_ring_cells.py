@@ -337,9 +337,9 @@ def _draw_diode_clamp_array(
     Returns the array metrics the callers' own terminal work needs:
     `array_x1`/`array_y1` (array extents), `via_cx` (the spine column, where
     the pad's via stack lands), `spine_half` (the spine's drawn half-width),
-    `bus_cy` and `bus_dy0` (the centre and
-    lower edge of row 0's gather bus), and `finger_top`, the last finger row's
-    top edge (below `array_y1` when the bus is taller than a finger).
+    `bus_cx`/`bus_cy` (the centre of row 0's gather bus), `bus_dy0` (its
+    lower edge), and `finger_top`, the last finger row's top edge (below
+    `array_y1` when the bus is taller than a finger).
     """
 
     rows = clamp_rows(n_fingers)
@@ -352,6 +352,7 @@ def _draw_diode_clamp_array(
     bus_dy0 = bus_cy - bus_width / 2
     bus_dy1 = bus_cy + bus_width / 2
     via_cx = array_x1 + PAD_VIA_GAP_UM
+    bus_x0, bus_x1 = -0.10, via_cx + 0.60
 
     for r, count in enumerate(rows):
         row_y0 = r * row_pitch
@@ -367,7 +368,7 @@ def _draw_diode_clamp_array(
                 row_y0 + contact_y_off + CONTACT_SIZE,
             )
         finger_top = row_y0 + FINGER_DEPTH
-        rect(METAL1, -0.10, row_y0 + bus_dy0, via_cx + 0.60, row_y0 + bus_dy1)
+        rect(METAL1, bus_x0, row_y0 + bus_dy0, bus_x1, row_y0 + bus_dy1)
 
     # Implants/markers enclose the whole (possibly multi-row) array: only
     # Comp defines the diffusion, so one rectangle per layer is equivalent to
@@ -389,6 +390,7 @@ def _draw_diode_clamp_array(
         "array_y1": array_y1,
         "via_cx": via_cx,
         "spine_half": spine_half,
+        "bus_cx": (bus_x0 + bus_x1) / 2,
         "bus_cy": bus_cy,
         "bus_dy0": bus_dy0,
         "finger_top": finger_top,
@@ -448,9 +450,8 @@ def _draw_production_pad(
 
     # Row 0's own Metal1 gather-bus centre (row_y0 == 0 for row 0): the
     # landing point the top-level router connects to (scope item 5).
-    row0_x0, row0_x1 = -0.10, via_cx + 0.60
     return {
-        "x": ox + (row0_x0 + row0_x1) / 2,
+        "x": ox + m["bus_cx"],
         "y": oy + bus_cy,
         "bus_y0": oy + bus_dy0,
         "row_span": m["array_x1"],

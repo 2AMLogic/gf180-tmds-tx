@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -117,7 +118,8 @@ def check(root: Path) -> CheckResult:
     try:
         tracked = dict.fromkeys(tracked_files(root))
     except subprocess.CalledProcessError as exc:
-        raise SystemExit(f"error: git ls-files failed in {root}: {exc.stderr.strip()}") from exc
+        detail = os.fsdecode(exc.stderr).strip()
+        raise SystemExit(f"error: git ls-files failed in {root}: {detail}") from exc
     manifests = {p for p in tracked if MANIFEST_PATH_RE.match(p)}
     problems: list[str] = []
     # size -> tracked paths, so a candidate is hashed only when its size matches.

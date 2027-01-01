@@ -63,10 +63,15 @@ _UNITS = {"u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "m": 1e-3}
 _JUNCTION_GEOMETRY_KEYS = ("as", "ad", "ps", "pd", "w", "l")
 
 
-def _logical_cards(path: Path) -> list[str]:
-    """Non-comment, non-blank cards with `+` continuations folded in."""
+def _logical_cards(text: str) -> list[str]:
+    """Non-comment, non-blank cards of `text` with `+` continuations folded in.
+
+    Takes the text, not a path, so a caller holding a loaded bench parses the
+    fragment `load` validated (`Testbench.netlist_text`) rather than a second
+    read of the file (issue #1873).
+    """
     out: list[str] = []
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("*"):
             continue
@@ -78,7 +83,8 @@ def _logical_cards(path: Path) -> list[str]:
 
 
 def _cards(path: Path, pattern: re.Pattern) -> list[re.Match]:
-    return [m for m in (pattern.match(c) for c in _logical_cards(path)) if m]
+    cards = _logical_cards(path.read_text())
+    return [m for m in (pattern.match(c) for c in cards) if m]
 
 
 def _params(text: str) -> dict[str, str]:

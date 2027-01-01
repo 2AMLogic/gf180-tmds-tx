@@ -6,7 +6,8 @@ made for the extracted-DUT suites. ``unittest discover``'s ``test*.py``
 pattern ignores this module, so it is never collected as a test of its own.
 
 Per-caller state stays isolated by construction: the temporary-directory
-helpers register cleanup on the calling case's own ``addCleanup``.
+helpers register cleanup on the calling case's own ``addCleanup``, and the
+committed-record readers parse their records afresh on every call.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 if str(SIM_DIR) not in sys.path:
     sys.path.insert(0, str(SIM_DIR))
 
+from compare_records import Results, load_record, parse_results  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
@@ -72,6 +74,22 @@ def make_temp_dir(case: unittest.TestCase) -> Path:
     return Path(tmp.name).resolve()
 
 
+def _write_manifest(bench: Path, manifest: dict, netlist_body: str = "* fragment\n") -> Path:
+    """Write ``manifest`` and its netlist fragment into ``bench``; return the
+    manifest path. The caller creates the directory.
+
+    Every fixture's ``frag.spice`` and ``tb.json`` are written here, so the
+    file layout and the manifest's serialization change in one place. The
+    fragment is always ``frag.spice``, whatever ``netlist`` the manifest
+    names: a manifest naming a file that is not there is how the
+    missing-netlist cases are built.
+    """
+    (bench / "frag.spice").write_text(netlist_body)
+    manifest_path = bench / tb_mod.MANIFEST_NAME
+    manifest_path.write_text(json.dumps(manifest))
+    return manifest_path
+
+
 def load_testbench(
     case: unittest.TestCase, manifest: dict, netlist_body: str = "* fragment\n"
 ) -> tb_mod.Testbench:
@@ -88,18 +106,8 @@ def load_testbench(
     """
     directory = make_temp_dir(case) / "exp" / "testbench"
     directory.mkdir(parents=True)
-    (directory / "frag.spice").write_text(netlist_body)
-    (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
+    _write_manifest(directory, manifest, netlist_body)
     return tb_mod.load(directory)
-
-
-def _write_manifest(bench: Path, manifest: dict) -> Path:
-    """Write ``manifest`` and its netlist fragment into ``bench``; return the
-    manifest path. The caller creates the directory."""
-    (bench / "frag.spice").write_text("* fragment\n")
-    manifest_path = bench / tb_mod.MANIFEST_NAME
-    manifest_path.write_text(json.dumps(manifest))
-    return manifest_path
 
 
 def _experiment(case: unittest.TestCase, name: str = "exp") -> tuple[Path, Path, Path]:
@@ -234,9 +242,8 @@ def dut_testbench(
     manifest.update(extra)
     directory = make_temp_dir(case) / "exp" / "testbench"
     directory.mkdir(parents=True)
-    (directory / "frag.spice").write_text("* fragment\n")
+    _write_manifest(directory, manifest)
     (directory / DUT_NAME).write_text(dut_body)
-    (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
     return tb_mod.load(directory), directory / DUT_NAME
 
 
@@ -256,6 +263,38 @@ def make_point(
     return corners_mod.PvtPoint(
         corner=corners_mod.CORNERS[corner], temp_c=temp_c, vdd=vdd, rate_mbps=rate_mbps
     )
+
+
+#: Records of the extended clamp C-V bench (issue #850), oldest first: the
+#: 45-point grid run, then the subset re-runs of the points the batch fleet
+#: refused for capacity during it. Together they measure every point of the
+#: grid, and three of its points twice.
+CLAMP_CV_RECORDS = (
+    "20261221-183056-1363542",
+    "20261221-194457-1363542",
+    "20261221-195609-d1d3a61",
+)
+
+
+def clamp_cv_readings() -> tuple[dict[str, dict[str, float]], dict[str, Results]]:
+    """The clamp C-V readings, and the record tables they were selected from.
+
+    Returns ``({corner-id: {probe: value}}, {record-id: parse_results(...)})``.
+    A corner's reading is its row in the oldest of :data:`CLAMP_CV_RECORDS`
+    that completed it -- an ``ERROR`` row never supplies one -- so a later
+    record's row at the same corner is left for the caller to compare. The
+    records are parsed on every call: what one suite does to its readings
+    never reaches another's.
+    """
+    readings: dict[str, dict[str, float]] = {}
+    tables: dict[str, Results] = {}
+    for record_id in CLAMP_CV_RECORDS:
+        path = SIM_DIR / "esd-diode-clamp-cv" / "records" / f"{record_id}.md"
+        tables[record_id] = _, rows, statuses = parse_results(load_record(path))
+        for corner, row in rows.items():
+            if not statuses[corner].startswith("ERROR"):
+                readings.setdefault(corner, row)
+    return readings, tables
 
 
 def init_git_repo(
@@ -447,15 +486,22 @@ FAKE_KLT = textwrap.dedent(
     '''\
     #!/usr/bin/env python3
     import hashlib, json, os, sys
+    def fault(name):
+        # A failure is on while its file exists beside this stub; nothing
+        # is read from the environment.
+        try:
+            return open(__file__ + "." + name).read()
+        except FileNotFoundError:
+            return None
     args = sys.argv[1:]
     assert args[:2] == ["artifact", "put"], args
     if "--help" in args:
         many = "[--name-prefix PREFIX] [--name-root DIR] "
-        if os.environ.get("FAKE_KLT_NO_NAME_PREFIX"):
+        if fault("no-prefix") is not None:
             many = ""
         print("usage: klt artifact put [-h] [--manifest PATH] [--name NAME] "
               + many + "[--media-type MEDIA_TYPE] FILE [FILE ...]")
-        sys.exit(int(os.environ.get("FAKE_KLT_HELP_RC", "0")))
+        sys.exit(0 if fault("no-put") is None else 2)
     opts, files = {}, []
     rest = iter(args[2:])
     for arg in rest:
@@ -466,10 +512,10 @@ FAKE_KLT = textwrap.dedent(
     assert "--name-prefix" in opts and "--name" not in opts, args
     head = opts["--name-prefix"].rstrip("/")
     root = os.path.realpath(opts["--name-root"])
-    fail_on = os.environ.get("FAKE_KLT_FAIL_ON")
+    fail_on = fault("fail-on")
     entries = []
     for path in files:
-        if fail_on and fail_on in os.path.basename(path):
+        if fail_on is not None and fail_on in os.path.basename(path):
             print("broker unreachable", file=sys.stderr)
             sys.exit(1)
         data = open(path, "rb").read()
@@ -528,10 +574,8 @@ def fake_klt(path: Path) -> Path:
     The stub stands in for ``klt artifact put`` storing a run in one call:
     it checks the subcommand, names each file ``--name-prefix`` plus its real
     path under ``--name-root`` and, like the real one, writes the manifest
-    only once every file is stored. Simulated failures: ``FAKE_KLT_HELP_RC``
-    (no ``artifact put``), ``FAKE_KLT_NO_NAME_PREFIX`` (the help of a ``klt``
-    before 0.10.1, without the two naming options) and ``FAKE_KLT_FAIL_ON``
-    (the broker fails on the file whose name contains it). Returns
+    only once every file is stored. It simulates a failure only when
+    :func:`fake_klt_fault` switches one on for this stub. Returns
     ``path`` for a caller that hands the stub to ``evidence_store``
     explicitly (``klt=str(path)``); the file lives in the caller's own
     fixture directory, so it registers no cleanup. Raises
@@ -541,6 +585,31 @@ def fake_klt(path: Path) -> Path:
     if not os.access(path, os.X_OK):
         raise FixtureError(_noexec_message(path, None))
     return path
+
+
+#: The failures :data:`FAKE_KLT` simulates: ``no-put`` (no ``artifact put``),
+#: ``no-prefix`` (the help of a ``klt`` before 0.10.1, without the two naming
+#: options) and ``fail-on`` (the broker fails on the first file whose name
+#: contains the value).
+FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on")
+
+
+def fake_klt_fault(stub: Path, fault: str, value: str | None = "") -> None:
+    """Switch one of :data:`FAKE_KLT_FAULTS` on for the stub at ``stub``, or off
+    with ``value=None``.
+
+    The switch is a file beside the stub, named after it, in the fixture
+    directory its case already owns and removes. The stub reads nothing else:
+    a setting inherited from the parent process, or left by another case's
+    stub, cannot change what this one does (issue #1876).
+    """
+    if fault not in FAKE_KLT_FAULTS:
+        raise ValueError(f"unknown fake klt fault {fault!r}; one of {FAKE_KLT_FAULTS}")
+    switch = stub.with_name(f"{stub.name}.{fault}")
+    if value is None:
+        switch.unlink(missing_ok=True)
+    else:
+        switch.write_text(value)
 
 
 def install_fake_klt(case: unittest.TestCase, directory: Path) -> Path:

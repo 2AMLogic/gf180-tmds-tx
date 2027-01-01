@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -142,13 +143,38 @@ class CheckerTests(unittest.TestCase):
         ).problems
         self.assertTrue(any("also committed at elsewhere/copy.log" in p for p in problems), problems)
 
-    def test_every_committed_copy_is_reported_in_git_order(self):
+    def assert_copies_in_git_order(self, *paths: str) -> None:
         manifest = "manifests/artifacts/x.manifest.json"
-        problems = self.commit(
-            {manifest: self.manifest(entry()), "z/copy.log": PAYLOAD, "a/copy.log": PAYLOAD}
-        ).problems
+        copies = dict.fromkeys(reversed(paths), PAYLOAD)
+        problems = self.commit({manifest: self.manifest(entry()), **copies}).problems
         prefix = f"{manifest}: entries[0]: stored object (sha256 {SHA[:12]}...) is also committed at"
-        self.assertEqual(problems, [f"{prefix} a/copy.log", f"{prefix} z/copy.log"])
+        self.assertEqual(problems, [f"{prefix} {path}" for path in paths])
+
+    def test_every_committed_copy_is_reported_in_git_order(self):
+        self.assert_copies_in_git_order("a/copy.log", "z/copy.log")
+
+    @unittest.skipUnless(os.name == "posix", "requires literal newlines in filenames")
+    def test_copies_with_distinct_line_endings(self):
+        self.assert_copies_in_git_order("elsewhere/copy\r.log")
+        self.assert_copies_in_git_order(
+            "elsewhere/copy\n.log", "elsewhere/copy\r\n.log", "elsewhere/copy\r.log"
+        )
+
+    @unittest.skipUnless(os.name == "posix", "requires byte filenames")
+    def test_copy_with_non_utf8_name(self):
+        self.assert_copies_in_git_order(os.fsdecode(b"elsewhere/copy\xff.log"))
+
+    def test_empty_index_has_no_paths(self):
+        self.assertEqual(git_tracked.tracked_files(self.root), [])
+
+    def test_git_error_is_reported_as_text(self):
+        error = subprocess.CalledProcessError(128, ["git", "ls-files"], stderr=b"fatal: failed\n")
+        with mock.patch.object(checker, "tracked_files", side_effect=error):
+            with self.assertRaises(SystemExit) as failed:
+                checker.check(self.root)
+        self.assertEqual(
+            str(failed.exception), f"error: git ls-files failed in {self.root}: fatal: failed"
+        )
 
     def test_empty_size_index_is_built_once(self):
         self.stage(

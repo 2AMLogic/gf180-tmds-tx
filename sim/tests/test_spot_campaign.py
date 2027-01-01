@@ -35,8 +35,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness_fixtures import (  # noqa: E402
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    _write_manifest,
     counted_sources_reads,
     metadata_pdk,
+    fake_klt_fault,
     fake_pdk,
     frozen_clock,
     init_git_repo,
@@ -99,8 +101,7 @@ def run_quietly(main_fn, argv, env=None) -> tuple[int, str]:
 def write_testbench(root: Path, slug: str, manifest: dict) -> None:
     directory = root / "sim" / slug / "testbench"
     directory.mkdir(parents=True)
-    (directory / "frag.spice").write_text("* fragment\nV1 in 0 DC 1\n")
-    (directory / "tb.json").write_text(json.dumps(manifest))
+    _write_manifest(directory, manifest, "* fragment\nV1 in 0 DC 1\n")
 
 
 def write_pdk_tree(root: Path, *variants: str) -> Path:
@@ -158,7 +159,7 @@ class CampaignCase(unittest.TestCase):
         self.stage = self.write_stage()
 
         self._swap(evidence_store, STAGE_ROOT=self.root / "sim" / ".work" / ".stage")
-        install_fake_klt(self, self.root / "bin")
+        self.klt = install_fake_klt(self, self.root / "bin")
         os.environ[evidence_store.ENV_BROKER] = "http://broker.invalid"
 
     def _set_up_runner(self, root: Path) -> None:
@@ -301,10 +302,17 @@ class CampaignCase(unittest.TestCase):
         return json.loads((self.root / OUT_REL / spot_campaign.RESULTS_NAME).read_text())
 
     def collected(self, exit_code: int = 0) -> Path:
-        """Materialise what ``repo-script-submit.py`` collects for one shard."""
-        state = "done" if exit_code == 0 else "failed"
+        """Move the runner's output so the worker can only read it from the shard."""
         collected = self.root / "collected" / "s00"
-        shutil.copytree(self.root / OUT_REL, collected / "files" / OUT_REL)
+        destination = collected / "files" / OUT_REL
+        destination.parent.mkdir(parents=True)
+        (self.root / OUT_REL).rename(destination)
+        self.write_receipts(collected, exit_code)
+        return collected
+
+    def write_receipts(self, collected: Path, exit_code: int) -> None:
+        """Write the run, status and group receipts for the same collected output."""
+        state = "done" if exit_code == 0 else "failed"
         (collected / "run.json").write_text(
             json.dumps(
                 {
@@ -368,7 +376,6 @@ class CampaignCase(unittest.TestCase):
                 }
             )
         )
-        return collected
 
     def write_stage(self) -> Path:
         """The shard's staged job folder, as ``repo-script-submit.py --dry-run``
@@ -1673,13 +1680,13 @@ class RecordTests(CampaignCase):
 
     def test_broker_retry_publishes_one_complete_manifest_and_record(self):
         collected = self.finished()
-        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        fake_klt_fault(self.klt, "fail-on", "tt_27c")
         code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
         self.assertIn("broker unreachable", out)
         self.assertFalse((self.root / "manifests").exists())
         self.assertFalse((self.root / "sim" / EXPERIMENT / "records").exists())
-        del os.environ["FAKE_KLT_FAIL_ON"]
+        fake_klt_fault(self.klt, "fail-on", None)
         code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
         record_id = self.record_id()
@@ -1693,9 +1700,9 @@ class RecordTests(CampaignCase):
 
     def test_retry_refuses_staged_logs_that_differ_from_the_collection(self):
         collected = self.finished()
-        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        fake_klt_fault(self.klt, "fail-on", "tt_27c")
         self.assertEqual(self.record(collected)[0], spot_campaign.EXIT_ENVIRONMENT)
-        del os.environ["FAKE_KLT_FAIL_ON"]
+        fake_klt_fault(self.klt, "fail-on", None)
         staged, = evidence_store.STAGE_ROOT.glob(f"{EXPERIMENT}/*/{GRID[0]}.log")
         staged.write_text("different log bytes")
         code, out = self.record(collected)
@@ -1994,8 +2001,7 @@ class RecordTests(CampaignCase):
             spot_campaign.build_envelope(*call.args, **call.kwargs)
 
         # The same call builds the envelope once the receipts report the verdict.
-        shutil.rmtree(collected.parent)
-        self.collected(measured)
+        self.write_receipts(collected, measured)
         envelope, _ = spot_campaign.build_envelope(*args, **kwargs)
         self.assertEqual(envelope["exit_code"], measured)
 

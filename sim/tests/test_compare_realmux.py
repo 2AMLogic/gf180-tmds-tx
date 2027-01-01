@@ -35,8 +35,6 @@ from harness.testbench import load as load_tb  # noqa: E402
 
 #: The whole-grid duty envelope the bench README reports from.
 FULL_GRID_ID = "20261221-161307-63b4402"
-#: One value per load for a synthetic corner's eight DJ measurements.
-Grid = float | dict[str, float]
 
 cmp_mod = load_script(
     SIM_DIR / "cml-driver-duty-eye" / "compare_realmux.py", "compare_realmux_under_test"
@@ -47,8 +45,8 @@ def _corner(
     process: str,
     temperature: float,
     vdd: float,
-    grid: Grid,
-    clock: Grid,
+    grid: float | dict[str, float],
+    clock: float | dict[str, float],
     *,
     duty: float | None = None,
     rate: float = 270.0,

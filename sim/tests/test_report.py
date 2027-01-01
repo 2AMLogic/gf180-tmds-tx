@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
-import json
 import os
 import re
 import subprocess
@@ -24,6 +23,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 from _harness_fixtures import (  # noqa: E402
     FROZEN_UTC,
     RecordIdAllocationMixin,
+    _write_manifest,
     dc_testbench,
     fake_pdk,
     frozen_clock,
@@ -656,11 +656,10 @@ class ExclusiveCreateEvidenceWriterTests(unittest.TestCase):
         ``dut`` is named by the manifest as the testbench's second input."""
         directory = self.tmp / "sim" / slug / "testbench"
         directory.mkdir(parents=True)
-        (directory / "frag.spice").write_text(body)
         manifest = {"netlist": "frag.spice", "analyses": ["op"], "measure": {"vout": "v(out)"}}
         if dut is not None:
             manifest["dut"] = str(dut)
-        (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
+        _write_manifest(directory, manifest, body)
         return tb_mod.load(directory)
 
     def test_pvt_snapshot_same_id_race_has_one_winner(self):

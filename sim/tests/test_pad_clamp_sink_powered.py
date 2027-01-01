@@ -128,7 +128,7 @@ class PadClampSinkPoweredBenchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tb = load(EXPERIMENT)
-        cls.cards, cls.params = _parse(cls.tb.netlist.read_text())
+        cls.cards, cls.params = _parse(cls.tb.netlist_text)
 
     def _source(self, name):
         """(positive node, negative node, value) of one DC source card."""

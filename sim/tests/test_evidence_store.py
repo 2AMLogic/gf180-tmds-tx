@@ -28,6 +28,7 @@ from _harness_fixtures import (  # noqa: E402
     FAKE_KLT,
     FixtureError,
     fake_klt,
+    fake_klt_fault,
     init_git_repo,
     install_fake_klt,
     make_temp_dir,
@@ -44,17 +45,19 @@ from test_evidence_lint import (  # noqa: E402
 
 
 class StoreCase(unittest.TestCase):
+    needs_git = False
+
     def setUp(self):
-        self.root, self.git = init_git_repo(self)
-        (self.root / ".gitignore").write_text("sim/.work/\n")
+        if self.needs_git:
+            self.root, self.git = init_git_repo(self)
+            (self.root / ".gitignore").write_text("sim/.work/\n")
+        else:
+            self.root = make_temp_dir(self)
         self.klt = fake_klt(self.root / "fake-klt")
         self.stage = self.root / "sim" / ".work" / ".stage" / "bench" / RECORD_ID
         self.stage.mkdir(parents=True)
         (self.stage / "tt_27c_3.30v.log").write_text("log one\n")
         (self.stage / "ss_-40c_2.97v.log").write_text("log two\n")
-        environ = mock.patch.dict(os.environ)
-        environ.start()
-        self.addCleanup(environ.stop)
 
     def store(self):
         return evidence_store.store_run(
@@ -75,15 +78,6 @@ class StoreCase(unittest.TestCase):
 
         with mock.patch.object(evidence_store.subprocess, "run", run):
             yield puts
-
-    def lint_experiment(self, slug: str) -> list:
-        """Stage the tree and lint ``sim/<slug>/`` through the manifest-backed form."""
-        self.git("add", "-A")
-        paths, _ = evidence_lint.list_evidence_paths(self.root)
-        experiments = evidence_lint.collect_experiments(
-            [p for p in paths if p.startswith(f"sim/{slug}/")]
-        )
-        return evidence_lint.check_experiments(self.root, experiments)
 
 
 class StoreRunTests(StoreCase):
@@ -129,7 +123,7 @@ class StoreRunTests(StoreCase):
         )
 
     def test_broker_failure_keeps_staged_bytes_and_writes_nothing(self):
-        os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+        fake_klt_fault(self.klt, "fail-on", "tt_27c")
         with self.assertRaisesRegex(
             evidence_store.EvidenceStoreError, "broker unreachable"
         ) as raised:
@@ -205,7 +199,7 @@ class SharedPathContractTests(StoreCase):
                 f"{expected_prefix}tt_27c_3.30v.log",
             )
 
-            os.environ["FAKE_KLT_FAIL_ON"] = "tt_27c"
+            fake_klt_fault(self.klt, "fail-on", "tt_27c")
             with self.recorded_puts() as puts:
                 with self.assertRaisesRegex(
                     evidence_store.EvidenceStoreError, "broker unreachable"
@@ -219,7 +213,7 @@ class SharedPathContractTests(StoreCase):
             # put leaves no pending file behind.
             self.assertFalse(pending.exists(), list(self.stage.parent.iterdir()))
 
-            del os.environ["FAKE_KLT_FAIL_ON"]
+            fake_klt_fault(self.klt, "fail-on", None)
             stored = self.store()
             self.assertEqual(stored["manifest"], expected_manifest)
             self.assertFalse(pending.exists())
@@ -233,6 +227,8 @@ class SharedPathContractTests(StoreCase):
 
 class PreflightTests(StoreCase):
     """One call covers the artifact prerequisites and the ignored stage root."""
+
+    needs_git = True
 
     def setUp(self):
         super().setUp()
@@ -252,7 +248,7 @@ class PreflightTests(StoreCase):
             evidence_store.preflight(self.root, "no-such-klt", env=self.broker_env)
 
     def test_klt_without_artifact_put_fails_closed(self):
-        os.environ["FAKE_KLT_HELP_RC"] = "2"
+        fake_klt_fault(self.klt, "no-put")
         with self.assertRaisesRegex(evidence_store.EvidenceStoreError, "artifact put"):
             evidence_store.preflight(self.root, str(self.klt), env=self.broker_env)
 
@@ -261,7 +257,7 @@ class PreflightTests(StoreCase):
         ``--name-root`` (klayout-tools 0.10.1 on). A ``klt`` whose help lacks
         them -- the 0.10.0 grading pin is one -- is refused here, before a
         grid is simulated, not at the store after it."""
-        os.environ["FAKE_KLT_NO_NAME_PREFIX"] = "1"
+        fake_klt_fault(self.klt, "no-prefix")
         with self.assertRaisesRegex(
             evidence_store.EvidenceStoreError, r"--name-prefix, --name-root.*0\.10\.1"
         ):
@@ -284,31 +280,37 @@ class PreflightTests(StoreCase):
 class ManifestBackedLintTests(StoreCase):
     """A record citing a manifest lints without committed logs."""
 
+    def lint_experiment(self, paths: list[str]) -> list:
+        """Use the fixture's paths so Git excludes cannot hide corner logs."""
+        experiments = evidence_lint.collect_experiments(paths)
+        return evidence_lint.check_experiments(self.root, experiments)
+
     def lint(self, text=None, logs=()):
-        write_experiment(self.root, slug="bench", text=text, logs=logs)
-        return self.lint_experiment("bench")
+        paths = write_experiment(self.root, slug="bench", text=text, logs=logs)
+        return self.lint_experiment(paths)
 
     def record_citing(self, rel: str, **overrides) -> str:
         return valid_record(Links=f"Stored evidence manifest: `{rel}`", **overrides)
 
-    def successor_chain(self, head_logs: tuple, predecessor_logs: tuple = ()) -> None:
-        """A manifest-cited ``RECORD_ID`` and a head ``OLDER_ID`` superseding it.
+    def successor_chain(self, head_logs: tuple, predecessor_logs: tuple = ()) -> list[str]:
+        """Return paths for a manifest-cited ``RECORD_ID`` and its head ``OLDER_ID``.
 
         ``RECORD_ID`` cites the stored manifest (and optionally carries
         ``predecessor_logs`` committed alongside it, itself an error);
         ``OLDER_ID`` commits ``head_logs`` and supersedes it.
         """
         rel = self.store()["manifest"]
-        write_experiment(
+        paths = write_experiment(
             self.root, slug="bench", text=self.record_citing(rel), logs=predecessor_logs
         )
-        write_experiment(
+        paths += write_experiment(
             self.root,
             slug="bench",
             record_id=OLDER_ID,
             text=valid_record(OLDER_ID, Supersedes=RECORD_ID),
             logs=head_logs,
         )
+        return paths
 
     def test_manifest_backed_record_passes_without_logs(self):
         rel = self.store()["manifest"]
@@ -319,13 +321,13 @@ class ManifestBackedLintTests(StoreCase):
         with fewer committed logs than the manifest its **Supersedes**
         predecessor cites fails, and each file of the predecessor's that the
         pass needs -- its Markdown and its manifest -- is read once."""
-        self.successor_chain(head_logs=("tt_27c_3.30v.log",))
+        paths = self.successor_chain(head_logs=("tt_27c_3.30v.log",))
         manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
         with (
             count_record_reads(self.root) as reads,
             count_manifest_reads(self.root) as manifest_reads,
         ):
-            problems = [str(p) for p in self.lint_experiment("bench")]
+            problems = [str(p) for p in self.lint_experiment(paths)]
         self.assertTrue(
             any("holds 1 log(s), fewer than its Supersedes predecessor" in p for p in problems),
             problems,
@@ -338,25 +340,25 @@ class ManifestBackedLintTests(StoreCase):
         manifest result the predecessor's own check has not reported yet:
         that result's diagnostics still surface exactly once, under the
         record citing the manifest, and the head is held against no logs."""
-        self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
+        paths = self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
         manifest = evidence_lint.manifest_rel_path("bench", RECORD_ID)
         (self.root / manifest).write_text("{}")
         with count_manifest_reads(self.root) as manifest_reads:
-            problems = self.lint_experiment("bench")
+            problems = self.lint_experiment(paths)
         self.assertEqual(manifest_reads, {manifest: 1})
         self.assertEqual([p.path for p in problems], [manifest], [str(p) for p in problems])
         self.assertIn("unreadable stored-evidence manifest", str(problems[0]))
 
     def test_a_successor_with_as_many_logs_as_a_manifest_backed_predecessor_passes(self):
-        self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
-        self.assertEqual(self.lint_experiment("bench"), [])
+        paths = self.successor_chain(head_logs=("ss_-40c_2.97v.log", "tt_27c_3.30v.log"))
+        self.assertEqual(self.lint_experiment(paths), [])
 
     def test_committed_predecessor_logs_outrank_its_manifest_in_the_head_count(self):
         """A predecessor with committed logs *and* a manifest is reported
         itself, but its head is held against the committed logs."""
         committed = ("ff_125c_3.63v.log", "ss_-40c_2.97v.log", "tt_27c_3.30v.log")
-        self.successor_chain(head_logs=committed[:2], predecessor_logs=committed)
-        problems = [str(p) for p in self.lint_experiment("bench")]
+        paths = self.successor_chain(head_logs=committed[:2], predecessor_logs=committed)
+        problems = [str(p) for p in self.lint_experiment(paths)]
         self.assertTrue(any("must not be committed" in p for p in problems), problems)
         self.assertTrue(
             any("holds 2 log(s), fewer than its Supersedes predecessor" in p for p in problems),
@@ -377,17 +379,17 @@ class ManifestBackedLintTests(StoreCase):
         rel = evidence_store.store_run(
             "bench", OLDER_ID, stage, self.root, klt=str(self.klt)
         )["manifest"]
-        write_experiment(
+        paths = write_experiment(
             self.root, slug="bench", logs=("ff_125c_3.63v.log", "ss_-40c_2.97v.log")
         )
-        write_experiment(
+        paths += write_experiment(
             self.root,
             slug="bench",
             record_id=OLDER_ID,
             text=self.record_citing(rel, record_id=OLDER_ID, Supersedes=RECORD_ID),
             logs=("ff_125c_3.63v.log", "ss_-40c_2.97v.log", "tt_27c_3.30v.log"),
         )
-        problems = [str(p) for p in self.lint_experiment("bench")]
+        problems = [str(p) for p in self.lint_experiment(paths)]
         self.assertEqual(len(problems), 2, problems)
         self.assertIn("must not be committed", problems[0])
         self.assertIn(
@@ -449,6 +451,8 @@ class ManifestBackedLintTests(StoreCase):
 
 
 class AppendOnlyManifestTests(StoreCase):
+    needs_git = True
+
     def test_manifest_edit_is_flagged(self):
         rel = self.store()["manifest"]
         self.git("add", "-A")
@@ -518,6 +522,79 @@ class FakeKltFixtureTests(unittest.TestCase):
             with self.assertRaisesRegex(FixtureError, "TMPDIR"):
                 fake_klt(stub)
         access.assert_called_once_with(stub, os.X_OK)
+
+
+class FakeKltFaultTests(unittest.TestCase):
+    """A simulated failure belongs to one stub (issue #1876).
+
+    The stub used to read its failures from the environment, so a setting
+    inherited from the parent process, or still set by a case whose cleanup
+    had not run, failed every other stub as well.
+    """
+
+    def put(self, stub, *args):
+        return subprocess.run(
+            [str(stub), "artifact", "put", *args], capture_output=True, text=True
+        )
+
+    def test_overlapping_cases_keep_their_simulated_failures_apart(self):
+        failing = StoreRunTests("test_broker_failure_keeps_staged_bytes_and_writes_nothing")
+        storing = StoreRunTests("test_stores_each_log_and_writes_manifest")
+        for case in (failing, storing):
+            self.addCleanup(case.doCleanups)
+            case.setUp()
+        failing.test_broker_failure_keeps_staged_bytes_and_writes_nothing()
+        storing.test_stores_each_log_and_writes_manifest()
+
+    def test_a_stub_takes_no_failure_from_the_environment_it_inherits(self):
+        directory = make_temp_dir(self)
+        stub = fake_klt(directory / "fake-klt")
+        log = directory / "tt_27c_3.30v.log"
+        log.write_text("log one\n")
+        manifest = directory / "manifest.json"
+        inherited = {
+            "FAKE_KLT_FAIL_ON": "tt_27c",
+            "FAKE_KLT_HELP_RC": "2",
+            "FAKE_KLT_NO_NAME_PREFIX": "1",
+        }
+        with mock.patch.dict(os.environ, inherited):
+            probed = self.put(stub, "--help")
+            stored = self.put(
+                stub,
+                "--manifest", str(manifest),
+                "--name-prefix", "sim/bench/",
+                "--name-root", str(directory),
+                "--media-type", evidence_store.LOG_MEDIA_TYPE,
+                str(log),
+            )
+        self.assertEqual((probed.returncode, probed.stderr), (0, ""))
+        for option in evidence_store.REQUIRED_PUT_OPTIONS:
+            self.assertIn(option, probed.stdout)
+        self.assertEqual((stored.returncode, stored.stderr), (0, ""))
+        (entry,) = json.loads(manifest.read_text())["entries"]
+        self.assertEqual(entry["name"], "sim/bench/tt_27c_3.30v.log")
+
+    def test_two_stubs_in_one_directory_are_switched_separately(self):
+        """One launched by path, one resolved from PATH -- the two ways the
+        suites reach the stub."""
+        probe = unittest.TestCase()
+        self.addCleanup(probe.doCleanups)
+        directory = make_temp_dir(probe)
+        direct = fake_klt(directory / "fake-klt")
+        on_path = install_fake_klt(probe, directory)
+        fake_klt_fault(direct, "no-put")
+        self.assertEqual(self.put(direct, "--help").returncode, 2)
+        self.assertEqual(self.put(on_path.name, "--help").returncode, 0)
+        fake_klt_fault(direct, "no-put", None)
+        fake_klt_fault(on_path, "no-put")
+        self.assertEqual(self.put(direct, "--help").returncode, 0)
+        self.assertEqual(self.put(on_path.name, "--help").returncode, 2)
+
+    def test_an_unknown_fault_is_refused(self):
+        stub = make_temp_dir(self) / "fake-klt"
+        with self.assertRaisesRegex(ValueError, "no_put"):
+            fake_klt_fault(stub, "no_put")
+        self.assertEqual(list(stub.parent.iterdir()), [])
 
 
 if __name__ == "__main__":
