@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import io
 import itertools
 import json
@@ -1212,6 +1213,45 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
                     run_envelope.cmd_write(self.SLUG, self.id_at(0), tb.rates_mbps[0])
                 self.assertEqual(refused.exception.code, refusal)
                 self.assertEqual(out.getvalue(), "")
+                self.assertEqual(
+                    {path.name: path.read_bytes() for path in directory.iterdir()},
+                    {taken.name: b"taken\n"},
+                )
+
+    def test_a_directory_that_cannot_be_listed_is_never_read_as_free(self):
+        """Write and search permission without read still lets files be
+        created, so a denied listing stops both ways of choosing an id
+        before anything is written. ``Path.glob`` skipped the directory
+        instead, and a lone report gained a pair it does not describe."""
+
+        def deny(real, denied):
+            # Denied by path, not by mode bits, which root ignores.
+            def listing(path="."):
+                if Path(path) == denied:
+                    raise PermissionError(errno.EACCES, "Permission denied", str(path))
+                return real(path)
+            return listing
+
+        explicit = ["--record-id", self.id_at(0)]
+        for suffix, chosen in itertools.product(("body.spice", "request.json", "json"), (explicit, [])):
+            with self.subTest(file=suffix, chosen=chosen):
+                tb = _bench_in(self.root / suffix / ("explicit" if chosen else "minted"), self.SLUG)
+                directory = tb.experiment_dir / "envelopes"
+                directory.mkdir(parents=True)
+                taken = directory / f"{self.id_at(0)}.{suffix}"
+                taken.write_text("taken\n")
+                with (
+                    self.allocating(),
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    mock.patch.object(os, "listdir", deny(os.listdir, directory)),
+                    mock.patch.object(os, "scandir", deny(os.scandir, directory)),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = run_envelope.main(["write", self.SLUG, "--rate", "742.5", *chosen])
+                self.assertEqual(code, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("Permission denied", err.getvalue())
                 self.assertEqual(
                     {path.name: path.read_bytes() for path in directory.iterdir()},
                     {taken.name: b"taken\n"},

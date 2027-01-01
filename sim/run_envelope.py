@@ -36,8 +36,8 @@ beside it.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -89,8 +89,16 @@ def _envelopes_dir(tb) -> Path:
 def _envelope_files(directory: Path, record_id: str) -> list[Path]:
     """The files already under ``record_id`` -- its body, request or
     collected report -- in name order. The id is read as written: a ``*``,
-    ``?`` or ``[`` in it matches only itself."""
-    return sorted(directory.glob(f"{glob.escape(record_id)}.*"))
+    ``?`` or ``[`` in it matches only itself. A directory not made yet holds
+    none; one that cannot be listed is an error, because ``Path.glob`` skips
+    it in silence and every id in it would read as free."""
+    parent, prefix = os.path.split(f"{record_id}.")
+    try:
+        return sorted(p for p in (directory / parent).iterdir() if p.name.startswith(prefix))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise klt_envelope.EnvelopeError(f"cannot check for files under {record_id}: {exc}") from exc
 
 
 def _envelope_occupied(directory: Path, record_id: str) -> bool:
