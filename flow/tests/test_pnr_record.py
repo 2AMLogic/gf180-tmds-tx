@@ -175,7 +175,7 @@ class SkipGdsRecordTest(unittest.TestCase):
         self.merge = mock.Mock(side_effect=merge)
 
         def route(script, log_path):
-            touch(tcl_path(script, "write_def"))
+            tcl_path(script, "write_def").write_text("new routed DEF")
             return 0, self.LOG_TEXT
 
         self.launch = mock.Mock(side_effect=route)
@@ -253,6 +253,64 @@ class SkipGdsRecordTest(unittest.TestCase):
         self.assertIn(f"flow/tmds_encoder/reports/{RID}.gds_merge.log", text)
         self.assertIn(f"OpenROAD: `{OPENROAD_VERSION}`", text)
         self.assertIn(f"`{KLAYOUT_VERSION}`", text)
+
+    def assert_def_refused(self, *argv, write_def=None, reason="was not written"):
+        def route(script, log_path):
+            if write_def is not None:
+                write_def(tcl_path(script, "write_def"))
+            return 0, self.LOG_TEXT
+
+        self.final_def.parent.mkdir()
+        self.final_def.write_bytes(b"old routed DEF")
+        previous = self.final_def.stat()
+        self.launch.side_effect = route
+        with mock.patch.object(synth, "sha256", wraps=synth.sha256) as digest:
+            code, out, err = self.drive(*argv)
+        self.launch.assert_called_once()
+        self.assertEqual(code, 1)
+        run_def = tcl_path(self.launch.call_args.args[0], "write_def")
+        self.assertNotEqual(run_def, self.final_def)
+        self.assertIn(f"{self.final_def} {reason}", err)
+        self.assertNotIn("OK: routed DEF", out)
+        digest.assert_not_called()
+        self.assertTrue(os.path.samestat(previous, self.final_def.stat()))
+        self.assertEqual(self.final_def.read_bytes(), b"old routed DEF")
+        self.merge.assert_not_called()
+        self.assertEqual(self.records_written(), [])
+
+    def test_old_def_cannot_reach_gds_merge_when_openroad_writes_nothing(self):
+        self.assert_def_refused()
+
+    def test_skip_gds_still_requires_a_fresh_def(self):
+        self.assert_def_refused("--skip-gds")
+
+    def test_staged_symlink_to_the_previous_def_is_refused(self):
+        self.assert_def_refused(
+            write_def=lambda path: path.symlink_to(self.final_def),
+            reason="was staged as a symlink",
+        )
+
+    def test_staged_hard_link_to_the_previous_def_is_refused(self):
+        self.assert_def_refused(
+            write_def=lambda path: os.link(self.final_def, path),
+            reason="was staged as a hard link",
+        )
+
+    def test_empty_def_cannot_reach_gds_merge(self):
+        self.assert_def_refused(write_def=Path.touch, reason="is empty")
+
+    def test_skip_gds_still_refuses_an_empty_def(self):
+        self.assert_def_refused("--skip-gds", write_def=Path.touch, reason="is empty")
+
+    def test_failed_merge_with_an_old_gds_leaves_no_record(self):
+        touch(self.final_gds)
+        self.merge.side_effect = pnr.PnrError("could not write merged GDS")
+        code, out, err = self.drive()
+        self.merge.assert_called_once()
+        self.assertEqual(code, 1)
+        self.assertIn("GDS merge failed: could not write merged GDS", err)
+        self.assertNotIn("OK: merged GDS", out)
+        self.assertEqual(self.records_written(), [])
 
     def assert_refused_before_launch(self, missing: Path, *argv):
         missing.unlink()

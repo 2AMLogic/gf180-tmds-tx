@@ -21,9 +21,9 @@ revision.
 The hash must be that of the bytes the tool processed. The routed DEF is one
 shared path per checkout, so ``SharedDefRaceTest`` has another P&R run replace
 it at each point where a driver could hash one DEF and process another.
-``SameRecordIdTest`` starts a second extraction under the first one's record
-ID, with OpenROAD stubbed at ``subprocess.run`` so that the real launcher
-writes the script the stub opens.
+``OverlappingExtractionTest`` starts a second extraction while the first is in
+OpenROAD, with ``subprocess.run`` stubbed so the real launcher writes the
+script the stub opens.
 """
 
 from __future__ import annotations
@@ -31,8 +31,10 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,7 +47,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, RID, prose, slice_between, tcl_path, touch  # noqa: E402
+from _fixtures import (  # noqa: E402
+    PDK,
+    RID,
+    not_root,
+    overlap_replacement,
+    prose,
+    slice_between,
+    tcl_path,
+    touch,
+)
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
 from flow import sdf_tmds_encoder as sdf  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
@@ -152,8 +163,8 @@ class DriverHarness(unittest.TestCase):
             before_read()
             read.append(tcl_path(script, "read_def").read_bytes())
             after_read()
-            touch(sdf.SDF_PATH)
-            touch(sdf.SPEF_PATH)
+            tcl_path(script, "write_sdf").write_text("SDF")
+            tcl_path(script, "write_spef").write_text("SPEF")
             return 0, ""
 
         text = self.record(sdf, extract)
@@ -232,9 +243,9 @@ class SharedDefRaceTest(DriverHarness):
     def test_sdf_record_when_the_def_is_replaced_partway_through_its_copy(self):
         copyfile = shutil.copyfile
 
-        def interrupted(src, dst):
+        def interrupted(src, dst, **kwargs):
             if src != self.routed_def:
-                return copyfile(src, dst)
+                return copyfile(src, dst, **kwargs)
             with src.open("rb", buffering=0) as reader, dst.open("wb") as copy:
                 copy.write(reader.read(len(DEF_A) // 2))
                 self.pnr_record(DEF_B)
@@ -272,21 +283,209 @@ class SharedDefRaceTest(DriverHarness):
         self.assertEqual(self.routed_def.read_bytes(), DEF_B)
 
 
-class SameRecordIdTest(DriverHarness):
-    """Two extractions started on one commit in the same second."""
+class ExtractionPublicationTest(DriverHarness):
+    def extract(self, script, log_path):
+        self.assertTrue(tcl_path(script, "read_def").is_relative_to(pnr.BUILD_DIR))
+        tcl_path(script, "write_sdf").write_text("new SDF")
+        tcl_path(script, "write_spef").write_text("new SPEF")
+        return 0, ""
+
+    def test_extraction_stages_both_outputs_on_the_destination_filesystem(self):
+        replace = Path.replace
+
+        def local_replace(source, destination):
+            # Simulate flow/build on a different mount from sta/.
+            self.assertTrue(source.is_relative_to(sdf.STA_DIR))
+            return replace(source, destination)
+
+        with mock.patch.object(Path, "replace", local_replace):
+            self.record(sdf, self.extract)
+        self.assertEqual(sdf.SDF_PATH.read_text(), "new SDF")
+        self.assertEqual(sdf.SPEF_PATH.read_text(), "new SPEF")
+        self.assertCountEqual(sdf.STA_DIR.iterdir(), [sdf.SDF_PATH, sdf.SPEF_PATH])
+
+    def test_empty_extraction_output_keeps_the_previous_pair(self):
+        sdf.STA_DIR.mkdir()
+        sdf.SDF_PATH.write_text("old SDF")
+        sdf.SPEF_PATH.write_text("old SPEF")
+
+        def write_empty(script, log_path):
+            self.extract(script, log_path)
+            tcl_path(script, command).write_bytes(b"")
+            return 0, ""
+
+        for command in ("write_sdf", "write_spef"):
+            with self.subTest(command=command), mock.patch.object(pnr, "run_openroad", write_empty):
+                code, err = self.run_driver(sdf)
+                self.assertEqual(code, 1)
+                self.assertIn("is empty", err)
+                self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+                self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+                self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+
+    def test_staged_hard_link_keeps_the_previous_pair(self):
+        sdf.STA_DIR.mkdir()
+        sdf.SDF_PATH.write_text("old SDF")
+        sdf.SPEF_PATH.write_text("old SPEF")
+
+        def link_previous(script, log_path):
+            self.extract(script, log_path)
+            tcl_path(script, command).unlink()
+            os.link(previous, tcl_path(script, command))
+            return 0, ""
+
+        for command, previous in (("write_sdf", sdf.SDF_PATH), ("write_spef", sdf.SPEF_PATH)):
+            with self.subTest(command=command), mock.patch.object(pnr, "run_openroad", link_previous):
+                before = previous.stat()
+                code, err = self.run_driver(sdf)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{previous} was staged as a hard link", err)
+                self.assertTrue(os.path.samestat(before, previous.stat()))
+                self.assertEqual(previous.stat().st_mode, before.st_mode)
+                self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+                self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+                self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+
+    def test_overlapping_extractions_do_not_widen_either_output(self):
+        def first():
+            self.assertEqual(self.run_driver(sdf), (0, ""))
+
+        def second():
+            other_id = "20990101-000001-0a1b2c3"
+            with mock.patch.object(synth, "record_id", return_value=other_id):
+                first()
+
+        with mock.patch.object(pnr, "run_openroad", self.extract):
+            result = overlap_replacement(first, second, sdf.SDF_PATH)
+        for path in (sdf.SDF_PATH, sdf.SPEF_PATH):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(result, (["blocked"], 0))
+
+    def test_extraction_does_not_widen_either_output(self):
+        def extract(script, log_path):
+            reply = self.extract(script, log_path)
+            tcl_path(script, "write_sdf").chmod(0o644)
+            tcl_path(script, "write_spef").chmod(0o600)
+            return reply
+
+        sdf.STA_DIR.mkdir()
+        sdf.SDF_PATH.write_text("old SDF")
+        sdf.SDF_PATH.chmod(0o600)
+        sdf.SPEF_PATH.write_text("old SPEF")
+        sdf.SPEF_PATH.chmod(0o644)
+        self.record(sdf, extract)
+        for path, contents in ((sdf.SDF_PATH, "new SDF"), (sdf.SPEF_PATH, "new SPEF")):
+            self.assertEqual(path.read_text(), contents)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    @not_root
+    def test_read_only_output_keeps_the_previous_pair(self):
+        sdf.STA_DIR.mkdir()
+        for protected in (sdf.SDF_PATH, sdf.SPEF_PATH):
+            sdf.SDF_PATH.write_text("old SDF")
+            sdf.SPEF_PATH.write_text("old SPEF")
+
+            def extract(script, log_path):
+                protected.chmod(0o444)
+                return self.extract(script, log_path)
+
+            # Writable until OpenROAD runs, then already read-only at the start.
+            for launched in (1, 0):
+                with (
+                    self.subTest(protected=protected.name, launched=launched),
+                    mock.patch.object(pnr, "run_openroad", side_effect=extract) as launch,
+                ):
+                    code, err = self.run_driver(sdf)
+                    self.assertEqual((code, launch.call_count), (1, launched))
+                    self.assertIn(f"{protected} is not writable", err)
+                    self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+                    self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+                    self.assertEqual(stat.S_IMODE(protected.stat().st_mode), 0o444)
+                    self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+            protected.chmod(0o644)
+
+    def test_failed_spef_replacement_undoes_the_sdf_replacement(self):
+        replace = Path.replace
+
+        def fail_second(source, destination):
+            if destination == sdf.SPEF_PATH:
+                raise OSError("could not replace SPEF")
+            return replace(source, destination)
+
+        sdf.STA_DIR.mkdir()
+        for previous in (False, True):
+            if previous:
+                sdf.SDF_PATH.write_text("old SDF")
+                sdf.SPEF_PATH.write_text("old SPEF")
+            with (
+                self.subTest(previous=previous),
+                mock.patch.object(pnr, "run_openroad", self.extract),
+                mock.patch.object(Path, "replace", fail_second),
+            ):
+                code, err = self.run_driver(sdf)
+                self.assertEqual(code, 1)
+                self.assertIn("could not replace SPEF", err)
+                self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+                if previous:
+                    self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+                    self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+                else:
+                    self.assertEqual(list(sdf.STA_DIR.iterdir()), [])
+
+
+class OverlappingExtractionTest(DriverHarness):
+    def test_run_without_outputs_cannot_use_a_concurrent_extraction(self):
+        self.routed_def.write_bytes(DEF_A)
+        other_id = "20990101-000001-0a1b2c3"
+
+        def openroad(argv, **_kwargs):
+            script = Path(argv[-1]).read_text()
+            if tcl_path(script, "read_def").read_bytes() == DEF_A:
+                self.another_run_routes()
+                with mock.patch.object(synth, "record_id", return_value=other_id):
+                    self.assertEqual(self.run_driver(sdf), (0, ""))
+                # This launch returns success without writing either file.
+            else:
+                tcl_path(script, "write_sdf").write_text("SDF B")
+                tcl_path(script, "write_spef").write_text("SPEF B")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        with mock.patch("subprocess.run", openroad):
+            code, err = self.run_driver(sdf)
+
+        self.assertEqual(code, 1)
+        self.assertIn("was not written", err)
+        (record,) = synth.RECORDS_DIR.glob("*.md")
+        self.assertEqual(record.stem, other_id)
+        self.assert_sdf_cites(record.read_text(), DEF_B)
+        self.assertEqual(sdf.SDF_PATH.read_text(), "SDF B")
+        self.assertEqual(sdf.SPEF_PATH.read_text(), "SPEF B")
 
     def test_second_run_is_refused_before_openroad_opens_the_first_ones_script(self):
+        self.assert_same_id_refused(after_writes=False)
+
+    def test_second_run_is_refused_after_openroad_writes_both_files(self):
+        self.assert_same_id_refused(after_writes=True)
+
+    def assert_same_id_refused(self, *, after_writes):
         self.routed_def.write_bytes(DEF_A)
         read, second = [], []
 
-        def openroad(argv, **_kwargs):
+        def collide():
             if not second:
                 second.append(None)
                 self.another_run_routes()
                 second[0] = self.run_driver(sdf)
-            read.append(tcl_path(Path(argv[-1]).read_text(), "read_def").read_bytes())
-            touch(sdf.SDF_PATH)
-            touch(sdf.SPEF_PATH)
+
+        def openroad(argv, **_kwargs):
+            if not after_writes:
+                collide()
+            script = Path(argv[-1]).read_text()
+            read.append(tcl_path(script, "read_def").read_bytes())
+            tcl_path(script, "write_sdf").write_text("SDF A")
+            tcl_path(script, "write_spef").write_text("SPEF A")
+            if after_writes:
+                collide()
             return subprocess.CompletedProcess(argv, 0, stdout=f"launch {len(read)}\n", stderr="")
 
         with mock.patch("subprocess.run", openroad):
@@ -296,6 +495,8 @@ class SameRecordIdTest(DriverHarness):
         refusal = f"ERROR: OpenROAD script {script} already exists -- refusing to overwrite another run's\n"
         self.assertEqual((first, second), ((0, ""), [(1, refusal)]))
         self.assertEqual(read, [DEF_A])
+        self.assertEqual(sdf.SDF_PATH.read_text(), "SDF A")
+        self.assertEqual(sdf.SPEF_PATH.read_text(), "SPEF A")
         self.assert_sdf_cites((synth.RECORDS_DIR / f"{RID}.md").read_text(), DEF_A)
         self.assertEqual(tcl_path(script.read_text(), "read_def").read_bytes(), DEF_A)
         self.assertEqual(script.with_suffix(".log").read_text(), "launch 1\n")

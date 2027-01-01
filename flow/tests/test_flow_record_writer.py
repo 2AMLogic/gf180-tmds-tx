@@ -33,7 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import RID, SHA  # noqa: E402
+from _fixtures import RID, SHA, tcl_path  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
 
 REFUSAL = "already exists -- refusing to overwrite"
@@ -197,7 +197,8 @@ class EncoderRecordProvenanceTest(unittest.TestCase):
             (lib / f"{synth.STD_CELL_LIB}__{corner}.lib").touch()
 
         def run_yosys(args, log_path):
-            netlist.write_text(f"  {synth.CELL_PREFIX}inv_1 u1 (\n  );\n")
+            output = tcl_path(args[1], "write_verilog -noattr")
+            output.write_text(f"  {synth.CELL_PREFIX}inv_1 u1 (\n  );\n")
             return 0, log_text
 
         repo = mock.Mock()

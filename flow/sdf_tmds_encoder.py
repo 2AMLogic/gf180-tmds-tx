@@ -120,7 +120,9 @@ _WORST_DELAY_RE = re.compile(r"^\s*([\d.]+)\s+data arrival time\s*$", re.MULTILI
 _NET_COUNT_RE = re.compile(r"Extract (\d+) nets, (\d+) rsegs, (\d+) caps, (\d+) ccs")
 
 
-def build_tcl(tech_lef: Path, sc_lef: Path, liberty: Path, routed_def: Path) -> str:
+def build_tcl(
+    tech_lef: Path, sc_lef: Path, liberty: Path, routed_def: Path, sdf: Path, spef: Path
+) -> str:
     return f"""\
 read_lef {tech_lef}
 read_lef {sc_lef}
@@ -130,8 +132,8 @@ read_def {routed_def}
 define_process_corner -ext_model_index 0 {RCX_CORNER_NAME}
 extract_parasitics -ext_model_file {ORFS_RCX_RULES}
 
-write_spef {SPEF_PATH}
-write_sdf {SDF_PATH}
+write_spef {spef}
+write_sdf {sdf}
 
 report_checks -unconstrained -group_count 1
 
@@ -150,6 +152,33 @@ def parse_net_counts(log_text: str) -> str | None:
         return None
     nets, rsegs, caps, ccs = m.groups()
     return f"{nets} nets, {rsegs} rsegs, {caps} caps, {ccs} coupling caps"
+
+
+def publish_extraction(
+    run_sdf: Path, run_spef: Path, sdf_allowed: int, spef_allowed: int
+) -> None:
+    """Check both outputs before publishing either and serialize competing writers."""
+    pnr.require_output(run_sdf, SDF_PATH)
+    pnr.require_output(run_spef, SPEF_PATH)
+
+    with synth.output_lock(STA_DIR):
+        synth.restrict_output(run_sdf, SDF_PATH, sdf_allowed)
+        synth.restrict_output(run_spef, SPEF_PATH, spef_allowed)
+        # Only the first rename needs a rollback if the second one fails.
+        previous = run_sdf.with_suffix(".previous")
+        try:
+            shutil.copy2(SDF_PATH, previous, follow_symlinks=False)
+        except FileNotFoundError:
+            previous = None
+        run_sdf.replace(SDF_PATH)
+        try:
+            run_spef.replace(SPEF_PATH)
+        except OSError:
+            if previous is None:
+                SDF_PATH.unlink()
+            else:
+                previous.replace(SDF_PATH)
+            raise
 
 
 def main() -> int:
@@ -182,27 +211,33 @@ def main() -> int:
     log_path = REPORTS_DIR / f"{rid}.sta.log"
 
     STA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        allowed = [synth.output_permissions(path) for path in (SDF_PATH, SPEF_PATH)]
+    except OSError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     # A P&R run in this checkout can replace FINAL_DEF at any time, so hash and
     # extract a copy in a directory no other run writes to.
     pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
     run_def = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR)) / pnr.FINAL_DEF.name
     shutil.copyfile(pnr.FINAL_DEF, run_def)
     def_sha256 = synth.sha256(run_def)
-    script = build_tcl(tech_lef, sc_lef, liberty, run_def)
-    print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
-    try:
-        returncode, log_text = pnr.run_openroad(script, log_path)
-    except pnr.PnrError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    if pnr.openroad_failed(returncode, log_text, log_path):
-        return 1
-    if not SDF_PATH.is_file():
-        print(f"ERROR: openroad reported success but {SDF_PATH} was not written", file=sys.stderr)
-        return 1
-    if not SPEF_PATH.is_file():
-        print(f"ERROR: openroad reported success but {SPEF_PATH} was not written", file=sys.stderr)
-        return 1
+
+    # Renames must stay on the destination filesystem. Scratch can be a
+    # separate mount, so only the private DEF belongs there.
+    with tempfile.TemporaryDirectory(dir=STA_DIR) as tmp:
+        run_sdf = Path(tmp) / SDF_PATH.name
+        run_spef = Path(tmp) / SPEF_PATH.name
+        script = build_tcl(tech_lef, sc_lef, liberty, run_def, run_sdf, run_spef)
+        print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
+        try:
+            returncode, log_text = pnr.run_openroad(script, log_path)
+            if pnr.openroad_failed(returncode, log_text, log_path):
+                return 1
+            publish_extraction(run_sdf, run_spef, *allowed)
+        except (pnr.PnrError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
     worst_delay = parse_worst_unconstrained_delay(log_text)
     net_counts = parse_net_counts(log_text)

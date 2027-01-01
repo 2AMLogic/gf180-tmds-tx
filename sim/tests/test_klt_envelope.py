@@ -19,6 +19,9 @@ rate slice can pass only with the analysis its bench resolves now (issues
 #2098 and #2033). The tests pass the commands printed by ``write`` to real
 shells and check that the arguments still name the record just written
 (issue #2063).
+A report must also show that its run read the bench's own DUT and fragment:
+``include_problems`` and ``verify`` are held to the include closure of every
+archived report, doctored in memory (issue #2100).
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import errno
+import hashlib
 import io
 import itertools
 import json
@@ -49,9 +53,14 @@ for _dir in (SIM_DIR, TESTS_DIR):
 from _harness_fixtures import (  # noqa: E402
     PASTE_SHELLS,
     RecordIdAllocationMixin,
+    assert_envelope_regenerates,
+    counted_byte_reads,
+    dut_testbench,
     load_script,
     make_temp_dir,
+    options_testbench,
     pasted_argv,
+    recorded_closure,
     run_cli,
     transient_testbench,
 )
@@ -59,6 +68,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb, validate_transient  # noqa: E402
@@ -1344,6 +1354,503 @@ class GridProblemTests(unittest.TestCase):
         self.assertTrue(all(p.startswith("check swing_c0 min: observed 0.39") for p in problems))
 
 
+def _archived_reports():
+    """Every archived envelope report as ``(bench, record ID, path)``, in
+    path order."""
+    for path in sorted(SIM_DIR.glob("*/envelopes/*.json")):
+        if not path.name.endswith(".request.json"):
+            yield path.parts[-3], path.stem, path
+
+
+#: A digest no file of the tree has.
+ZEROS = "0" * 64
+
+
+def _unproven(count: int) -> list[str]:
+    return [f"{count} environment.netlist_closure entries name this path, expected exactly 1"]
+
+
+def _scope(found) -> str:
+    return f"environment.netlist_closure records scope {found!r}, not 'repo'"
+
+
+def _digest(found, include) -> str:
+    return (
+        f"environment.netlist_closure records sha256 {found!r},"
+        f" but the bench's file is sha256 {include.sha256}"
+    )
+
+
+def _closure_faults(include, other):
+    """Every way one input's closure entry can fail to prove the run read
+    it, as ``(label, edit, problems)``: ``edit(entries, at)`` alters the
+    list in place around the input's entry at index ``at``, and ``problems``
+    are the texts reported for the input, after ``<ID>: <role> <path>: ``.
+    ``other`` is the bench's other input."""
+    path = include.repo_path
+
+    def put(**fields):
+        return lambda entries, at: entries[at].update(fields)
+
+    def drop(key):
+        return lambda entries, at: entries[at].pop(key)
+
+    return [
+        ("entry removed", lambda entries, at: entries.pop(at), _unproven(0)),
+        ("file renamed", put(path=path + ".orig"), _unproven(0)),
+        ("path respelled", put(path="./" + path), _unproven(0)),
+        ("path in another case", put(path=path.upper()), _unproven(0)),
+        ("placed by digest alone", put(path=None, scope="external"), _unproven(0)),
+        ("no path", drop("path"), _unproven(0)),
+        ("entry is its path, not an object",
+         lambda entries, at: entries.__setitem__(at, path), _unproven(0)),
+        ("entry repeated",
+         lambda entries, at: entries.append(dict(entries[at])), _unproven(2)),
+        ("a second entry with another digest",
+         lambda entries, at: entries.insert(0, {**entries[at], "sha256": ZEROS}), _unproven(2)),
+        ("another digest", put(sha256=ZEROS), [_digest(ZEROS, include)]),
+        ("the other input's digest", put(sha256=other.sha256), [_digest(other.sha256, include)]),
+        ("digest in upper case",
+         put(sha256=include.sha256.upper()), [_digest(include.sha256.upper(), include)]),
+        ("digest with its scheme",
+         put(sha256="sha256:" + include.sha256), [_digest("sha256:" + include.sha256, include)]),
+        ("null digest", put(sha256=None), [_digest(None, include)]),
+        ("no digest", drop("sha256"), [_digest(None, include)]),
+        ("scope external", put(scope="external"), [_scope("external")]),
+        ("scope repo-ignored", put(scope="repo-ignored"), [_scope("repo-ignored")]),
+        ("null scope", put(scope=None), [_scope(None)]),
+        ("no scope", drop("scope"), [_scope(None)]),
+        ("another scope and another digest",
+         put(scope="external", sha256=ZEROS), [_scope("external"), _digest(ZEROS, include)]),
+    ]
+
+
+class IncludeClosureTests(unittest.TestCase):
+    """``klt.include_problems`` (issue #2100): a report shows that its run
+    read the bench's DUT and fragment only when the include closure it
+    recorded holds each of them once, by path, with scope ``repo`` and the
+    digest of the bench's file. Every archived report is a fixture; each is
+    decoded once and altered in memory only."""
+
+    @classmethod
+    def setUpClass(cls):
+        benches: dict = {}
+        #: ``(bench, record ID, includes, closure)`` per archived report.
+        cls.archived = []
+        for slug, record_id, path in _archived_reports():
+            if slug not in benches:
+                benches[slug] = load_tb(SIM_DIR / slug).direct_includes()
+            closure = json.loads(path.read_text())["environment"]["netlist_closure"]
+            cls.archived.append((slug, record_id, benches[slug], closure))
+        #: The reports whose run read the bench's files as they are now.
+        cls.current = [
+            entry for entry in cls.archived
+            if [e["sha256"] for e in entry[3][1:]] == [i.sha256 for i in entry[2]]
+        ]
+
+    @staticmethod
+    def problems(record_id, closure, includes):
+        return klt.include_problems(
+            record_id, {"environment": {"netlist_closure": closure}}, includes
+        )
+
+    def test_every_archive_records_the_body_then_both_inputs_by_repo_path(self):
+        self.assertGreaterEqual(len(self.archived), 14)
+        for slug, record_id, includes, closure in self.archived:
+            with self.subTest(bench=slug, record=record_id):
+                self.assertEqual([i.role for i in includes], ["DUT", "testbench"])
+                self.assertEqual(
+                    [(e["path"], e["scope"]) for e in closure],
+                    [(f"sim/{slug}/envelopes/{record_id}.body.spice", "repo")]
+                    + [(i.repo_path, "repo") for i in includes],
+                )
+                for entry in closure:
+                    self.assertRegex(entry["sha256"], r"\A[0-9a-f]{64}\Z")
+
+    def test_an_archive_passes_exactly_when_its_run_read_the_files_as_they_are_now(self):
+        """The superseded reports are the natural negatives: each was
+        collected before its bench's fragment last changed."""
+        manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
+        cited = {
+            (Path(c["file"]).parts[1], Path(c["file"]).stem)
+            for c in manifest["evidence"]["5.analog"]
+        }
+        self.assertLessEqual(cited, {(slug, record_id) for slug, record_id, *_ in self.current})
+        self.assertLess(len(self.current), len(self.archived), "no superseded report left")
+        for slug, record_id, includes, closure in self.archived:
+            with self.subTest(bench=slug, record=record_id):
+                stale = [
+                    f"{record_id}: {include.role} {include.repo_path}: "
+                    + _digest(entry["sha256"], include)
+                    for include, entry in zip(includes, closure[1:])
+                    if entry["sha256"] != include.sha256
+                ]
+                self.assertEqual(self.problems(record_id, closure, includes), stale)
+                if not stale:
+                    # What the fixture writes is what ``klt sim`` recorded.
+                    self.assertEqual(
+                        closure[1:], recorded_closure(*(i.path for i in includes))
+                    )
+
+    def test_order_and_other_dependencies_are_not_compared(self):
+        nested = {"path": "sim/dut/nested_cell.spice", "scope": "repo", "sha256": ZEROS}
+        external = {"path": None, "scope": "external", "sha256": ZEROS}
+        host_resolved = {
+            "target": "$PDK_ROOT/gf180mcuD/libs.tech/ngspice/design.ngspice",
+            "sha256": None,
+            "unhashed_reason": "pdk_root",
+        }
+        variants = 0
+        for slug, record_id, includes, closure in self.current:
+            for label, altered in (
+                ("reversed", closure[::-1]),
+                ("rotated", closure[1:] + closure[:1]),
+                ("inputs swapped", [closure[0], closure[2], closure[1]]),
+                ("without the body", closure[1:]),
+                ("a nested repo include", closure + [nested]),
+                ("an external include first", [external] + closure),
+                ("a host-resolved include", closure[:1] + [host_resolved] + closure[1:]),
+                ("a runner digest beside each", [{**e, "runner_sha256": ZEROS} for e in closure]),
+            ):
+                with self.subTest(bench=slug, record=record_id, closure=label):
+                    self.assertEqual(self.problems(record_id, altered, includes), [])
+                    variants += 1
+        self.assertEqual(variants, 8 * len(self.current))
+
+    def test_each_way_an_input_goes_unproven_names_the_record_and_that_input(self):
+        rejected = 0
+        for slug, record_id, includes, closure in self.current:
+            for at, include in enumerate(includes, start=1):
+                (other,) = [i for i in includes if i is not include]
+                subject = f"{record_id}: {include.role} {include.repo_path}: "
+                for label, edit, problems in _closure_faults(include, other):
+                    altered = copy.deepcopy(closure)
+                    edit(altered, at)
+                    with self.subTest(bench=slug, record=record_id, input=include.role, fault=label):
+                        self.assertNotEqual(altered, closure)
+                        self.assertEqual(
+                            self.problems(record_id, altered, includes),
+                            [subject + problem for problem in problems],
+                        )
+                        rejected += 1
+        self.assertEqual(rejected, len(self.current) * 2 * 20)
+
+    def test_a_report_with_no_closure_list_proves_neither_input(self):
+        slug, record_id, includes, closure = self.current[0]
+        expected = [
+            f"{record_id}: {include.role} {include.repo_path}: the report has no"
+            " environment.netlist_closure list, so nothing shows its run read"
+            f" sha256 {include.sha256}"
+            for include in includes
+        ]
+        for label, report in (
+            ("no environment", {}),
+            ("null environment", {"environment": None}),
+            ("environment is the closure", {"environment": closure}),
+            ("no closure", {"environment": {"engine": "ngspice"}}),
+            ("null closure", {"environment": {"netlist_closure": None}}),
+            ("closure keyed by path",
+             {"environment": {"netlist_closure": {e["path"]: e for e in closure}}}),
+            ("closure as text", {"environment": {"netlist_closure": json.dumps(closure)}}),
+            ("an unresolved closure",
+             {"environment": {"netlist_closure_error": "include not found: x.spice"}}),
+        ):
+            with self.subTest(report=label):
+                self.assertEqual(klt.include_problems(record_id, report, includes), expected)
+        with self.subTest(report="empty closure"):
+            self.assertEqual(
+                self.problems(record_id, [], includes),
+                [
+                    f"{record_id}: {include.role} {include.repo_path}: " + _unproven(0)[0]
+                    for include in includes
+                ],
+            )
+
+    def test_an_input_outside_the_checkout_is_known_by_its_digest(self):
+        """A report gives such a file no path (``{"path": null, "scope":
+        "external"}``), so the digest is all there is to hold it to."""
+        tb, dut = dut_testbench(self)
+        includes = tb.direct_includes()
+        self.assertEqual([i.repo_path for i in includes], [None, None])
+        recorded = recorded_closure(dut, tb.netlist)
+        self.assertEqual([(e["path"], e["scope"]) for e in recorded], [(None, "external")] * 2)
+        body = {"path": "sim/exp/envelopes/r.body.spice", "scope": "repo", "sha256": ZEROS}
+        for label, closure in (
+            ("as recorded", recorded),
+            ("behind the body", [body] + recorded),
+            ("reversed", recorded[::-1]),
+        ):
+            with self.subTest(closure=label):
+                self.assertEqual(self.problems("r", closure, includes), [])
+
+        def missing(include):
+            return (
+                f"r: {include.role} {include.path}: no 'external' environment.netlist_closure"
+                f" entry has sha256 {include.sha256}, the digest of this file outside the"
+                " checkout"
+            )
+
+        for at, include in enumerate(includes):
+            for label, edit in (
+                ("entry removed", lambda entries, at: entries.pop(at)),
+                ("another digest", lambda entries, at: entries[at].update(sha256=ZEROS)),
+                ("null digest", lambda entries, at: entries[at].update(sha256=None)),
+                ("named by its host path",
+                 lambda entries, at, path=str(include.path): entries[at].update(path=path)),
+                ("no path key", lambda entries, at: entries[at].pop("path")),
+                ("scope repo", lambda entries, at: entries[at].update(scope="repo")),
+                ("no scope", lambda entries, at: entries[at].pop("scope")),
+            ):
+                altered = copy.deepcopy(recorded)
+                edit(altered, at)
+                with self.subTest(input=include.role, fault=label):
+                    self.assertEqual(self.problems("r", altered, includes), [missing(include)])
+        # A bench with no DUT includes its fragment alone.
+        alone = options_testbench(self)
+        (only,) = alone.direct_includes()
+        self.assertEqual(only.role, "testbench")
+        self.assertEqual(self.problems("r", recorded_closure(alone.netlist), (only,)), [])
+        # With no path to tell two files apart, equal bytes are one input:
+        # both fixtures write the same fragment, so the closure recorded for
+        # the first bench vouches for the second's as well.
+        self.assertEqual(only.sha256, includes[1].sha256)
+        self.assertEqual(self.problems("r", recorded, (only,)), [])
+        alone.netlist.write_text("* another fragment\n")
+        (rewritten,) = alone.direct_includes()
+        self.assertEqual(self.problems("r", recorded, (rewritten,)), [missing(rewritten)])
+
+    def test_the_check_opens_nothing(self):
+        """A path in the report is compared, never read: the closure here
+        names files that exist, and the check still reaches none of them."""
+        slug, record_id, includes, closure = self.current[0]
+        decoys = [
+            {"path": "signoff/manifest.json", "scope": "repo", "sha256": ZEROS},
+            {"path": str(REPO / "signoff" / "manifest.json"), "scope": "repo", "sha256": ZEROS},
+        ]
+
+        def no_read(*_args, **_kwargs):
+            raise AssertionError("include_problems opened a file")
+
+        with (
+            mock.patch.object(Path, "read_text", no_read),
+            mock.patch.object(Path, "read_bytes", no_read),
+            mock.patch.object(Path, "open", no_read),
+            mock.patch("builtins.open", no_read),
+        ):
+            self.assertEqual(self.problems(record_id, closure + decoys, includes), [])
+            self.assertEqual(
+                self.problems(record_id, decoys, includes),
+                [
+                    f"{record_id}: {include.role} {include.repo_path}: " + _unproven(0)[0]
+                    for include in includes
+                ],
+            )
+
+
+class DirectIncludeTests(unittest.TestCase):
+    """``Testbench.direct_includes`` (issue #2100): the one definition of the
+    files a generated netlist includes, which the envelope body is rendered
+    from and ``verify`` holds each report to."""
+
+    def test_each_file_is_paired_with_the_digest_of_one_read_made_by_the_call(self):
+        tb, dut = dut_testbench(self)
+        with counted_byte_reads(dut) as dut_reads, counted_byte_reads(tb.netlist) as reads:
+            includes = tb.direct_includes()
+        self.assertEqual((len(dut_reads), len(reads)), (1, 1))
+        self.assertEqual(
+            [(i.role, i.path, i.sha256) for i in includes],
+            [
+                ("DUT", dut, hashlib.sha256(dut.read_bytes()).hexdigest()),
+                ("testbench", tb.netlist, hashlib.sha256(tb.netlist.read_bytes()).hexdigest()),
+            ],
+        )
+        # Nothing is cached: the next call describes the file as it is then.
+        dut.write_text(".subckt dut_under_test\n* edited\n.ends\n")
+        again = tb.direct_includes()
+        self.assertEqual(again[0].sha256, hashlib.sha256(dut.read_bytes()).hexdigest())
+        self.assertNotEqual(again[0].sha256, includes[0].sha256)
+        self.assertEqual(again[1], includes[1])
+
+    def test_a_file_of_the_checkout_has_the_path_a_report_names_it_by(self):
+        for slug, tb in _ALL_TB_BY_NAME.items():
+            with self.subTest(bench=slug):
+                for include in tb.direct_includes():
+                    self.assertEqual(REPO / include.repo_path, include.path)
+                    self.assertNotIn("\\", include.repo_path)
+        dut, fragment = _ALL_TB_BY_NAME["pad-cap-budget"].direct_includes()
+        self.assertEqual(dut.repo_path, "sim/pad-cap-budget/testbench/pad_cap_dut.spice")
+        self.assertEqual(fragment.repo_path, "sim/pad-cap-budget/testbench/pad_cap_budget.spice")
+
+    def test_the_body_cites_and_includes_the_pairs_from_one_read_of_each(self):
+        for slug in BENCHES:
+            tb = _TB_BY_NAME[slug]
+            directory = (SIM_DIR / slug / "envelopes").resolve()
+            dut, fragment = tb.direct_includes()
+            with counted_byte_reads(tb.dut) as dut_reads, counted_byte_reads(tb.netlist) as reads:
+                body, _ = _render(tb, 742.5 if tb.analyses_by_rate else None)
+            with self.subTest(bench=slug):
+                self.assertEqual((len(dut_reads), len(reads)), (1, 1))
+                lines = body.splitlines()
+                included = [line.split('"')[1] for line in lines if line.startswith(".include")]
+                self.assertEqual(
+                    [(directory / rel).resolve() for rel in included], [dut.path, fragment.path]
+                )
+                self.assertIn(
+                    f"* DUT       : {included[0]} ({tb.dut_provenance_class}, sha256 {dut.sha256})",
+                    lines,
+                )
+                self.assertIn(f"* testbench : {included[1]} (sha256 {fragment.sha256})", lines)
+
+
+class VerifyIncludeClosureTests(unittest.TestCase):
+    """``verify`` end to end (issue #2100) over archived reports that passed
+    it with the closure entry of an input removed, given another digest or
+    contradicted by a second entry. Each report is altered in memory and
+    served through ``Path.read_text``; no archived file is written."""
+
+    MASK = "cml-driver-eye-mask"
+    EYE = "cml-driver-eye"
+    #: The drawn-pad report (issue #834), which no citation reaches.
+    PAD = ("pad-cap-budget", "20261223-085436-b183dbc")
+
+    def setUp(self):
+        self.manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
+
+    def cited(self, slug):
+        return [REPO / path for path in run_envelope.cited_reports(self.manifest, slug)]
+
+    def verify(self, tb, record_ids, served=None):
+        """``verify`` on ``tb``'s bench with each report in ``served`` (path
+        -> decoded report) read in place of its file. Returns the exit code,
+        stdout, stderr and every path read through ``Path``, in order."""
+        served = {path: json.dumps(report) for path, report in (served or {}).items()}
+        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+        reads = []
+
+        def read_text(path, *args, **kwargs):
+            reads.append(path)
+            if path in served:
+                return served[path]
+            return real_read_text(path, *args, **kwargs)
+
+        def read_bytes(path):
+            reads.append(path)
+            return real_read_bytes(path)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+            mock.patch.object(Path, "read_text", read_text),
+            mock.patch.object(Path, "read_bytes", read_bytes),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = run_envelope.main(["verify", tb.experiment, *record_ids])
+        for path in served:
+            self.assertIn(path, reads, "the doctored report was never read")
+        return code, out.getvalue(), err.getvalue(), reads
+
+    #: The three defects the issue names, as ``(label, edit, problem)``.
+    FAULTS = (
+        ("entry removed", lambda entries, at: entries.pop(at), lambda i: _unproven(0)[0]),
+        ("another digest",
+         lambda entries, at: entries[at].update(sha256=ZEROS), lambda i: _digest(ZEROS, i)),
+        ("a second entry with another digest",
+         lambda entries, at: entries.append({**entries[at], "sha256": ZEROS}),
+         lambda i: _unproven(2)[0]),
+    )
+
+    def refusals(self, tb, paths, modes):
+        """Hold every fault, on every input, of every report in ``paths``,
+        to exit 1 with the one problem that names the record and the input,
+        under each of ``modes``. Returns the number of cases run."""
+        includes = tb.direct_includes()
+        reports = {path: json.loads(path.read_text()) for path in paths}
+        cases = 0
+        for mode, record_ids in modes:
+            with self.subTest(bench=tb.experiment, mode=mode, report="as committed"):
+                code, out, err, _ = self.verify(tb, record_ids)
+                self.assertEqual((code, err), (0, ""))
+                self.assertTrue(out.splitlines()[-1].startswith("PASS:"), out)
+                committed_table = [line for line in out.splitlines() if not line.startswith("PASS:")]
+            for path, report in reports.items():
+                closure = report["environment"]["netlist_closure"]
+                for include in includes:
+                    (at,) = [i for i, e in enumerate(closure) if e["path"] == include.repo_path]
+                    for label, edit, problem in self.FAULTS:
+                        altered = copy.deepcopy(closure)
+                        edit(altered, at)
+                        doctored = {
+                            **report,
+                            "environment": {**report["environment"], "netlist_closure": altered},
+                        }
+                        with self.subTest(
+                            bench=tb.experiment, mode=mode, record=path.stem,
+                            input=include.role, fault=label,
+                        ):
+                            code, out, err, _ = self.verify(tb, record_ids, {path: doctored})
+                            self.assertEqual((code, err), (1, ""))
+                            # Every summary and table the passing run printed, then:
+                            self.assertEqual(
+                                out.splitlines(),
+                                committed_table
+                                + [
+                                    f"PROBLEM: {path.stem}: {include.role} {include.repo_path}: "
+                                    + problem(include),
+                                    "FAIL: 1 problem(s); do not cite this envelope",
+                                ],
+                            )
+                            cases += 1
+        return cases
+
+    def test_both_mask_slices_are_refused_on_citations_and_on_record_ids(self):
+        tb = _TB_BY_NAME[self.MASK]
+        paths = self.cited(self.MASK)
+        self.assertEqual(len(paths), len(tb.rates_mbps), "one cited slice per rate")
+        modes = (("citations", []), ("record IDs", [path.stem for path in paths]))
+        self.assertEqual(self.refusals(tb, paths, modes), 24)
+
+    def test_the_cited_driver_eye_report_is_refused_on_both_modes(self):
+        tb = _TB_BY_NAME[self.EYE]
+        paths = self.cited(self.EYE)
+        modes = (("citations", []), ("record IDs", [path.stem for path in paths]))
+        self.assertEqual(self.refusals(tb, paths, modes), 12)
+
+    def test_the_drawn_pad_report_is_refused_by_record_id(self):
+        slug, record_id = self.PAD
+        tb = _ALL_TB_BY_NAME[slug]
+        path = SIM_DIR / slug / "envelopes" / f"{record_id}.json"
+        self.assertEqual(self.refusals(tb, [path], (("record ID", [record_id]),)), 6)
+
+    def test_each_bench_file_is_read_once_and_no_file_the_reports_name(self):
+        """Two slices, one read of the DUT and one of the fragment. Each
+        doctored closure names another bench's DUT where its own should be,
+        with that file's true digest: nothing opens it to find out."""
+        tb = _TB_BY_NAME[self.MASK]
+        dut, fragment = tb.direct_includes()
+        decoy = _TB_BY_NAME["tmds-final-mux-eye"].dut
+        self.assertNotEqual(decoy, dut.path)
+        (decoy_entry,) = recorded_closure(decoy)
+        paths = self.cited(self.MASK)
+        served = {}
+        for path in paths:
+            report = json.loads(path.read_text())
+            closure = [
+                decoy_entry if entry["path"] == dut.repo_path else entry
+                for entry in report["environment"]["netlist_closure"]
+            ]
+            self.assertIn(decoy_entry, closure)
+            served[path] = {**report, "environment": {**report["environment"], "netlist_closure": closure}}
+        code, out, err, reads = self.verify(tb, [path.stem for path in paths], served)
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(
+            [line for line in out.splitlines() if line.startswith("PROBLEM: ")],
+            [f"PROBLEM: {path.stem}: DUT {dut.repo_path}: " + _unproven(0)[0] for path in paths],
+        )
+        self.assertEqual((reads.count(dut.path), reads.count(fragment.path)), (1, 1))
+        self.assertNotIn(decoy, reads)
+
+
 class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
     """``run_envelope.py`` mints ids through ``report.allocate_record_id``
     (issue #779) under its own occupancy rule -- any ``<id>.*`` envelope
@@ -1776,6 +2283,10 @@ class NonNumericLimitEnvelopeTests(unittest.TestCase):
         envelopes.mkdir()
         tb = _TB_BY_NAME[self.SLUG]
         flat = _synthetic_report(tb, readings={"ui_ref": 1.3468e-9})
+        # The run read the bench under test: the shared DUT and the copied fragment.
+        flat["environment"] = {
+            "netlist_closure": recorded_closure(tb.dut, bench / tb.netlist.name)
+        }
         (envelopes / "r.json").write_text(json.dumps(flat))
         # A spread limit is not in the request, so it matches for any ``limit``.
         _body, request = klt.render_envelope(
@@ -1877,7 +2388,10 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         report["corners"][0]["measurements"] = []
         report["corners"][0]["diagnostics"] = [{"code": "lost_shard", "message": "shard never returned"}]
         report.update(passed=report["corner_count"] - 1, errored=1)
-        report["environment"] = {"remote": {"fleet": fleet}}
+        report["environment"] = {
+            "remote": {"fleet": fleet},
+            "netlist_closure": recorded_closure(tb.dut, tb.netlist),
+        }
         if mutate:
             mutate(report)
         directory = tb.experiment_dir / "envelopes"
@@ -1939,6 +2453,37 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         self.assertIn(dropped, table(full))
         self.assertEqual(table(out), [name for name in table(full) if name != dropped])
         self.assertTrue(out.splitlines()[-1].startswith("FAIL:"), out)
+
+    def test_a_run_that_recorded_no_closure_keeps_its_grid_diagnostics(self):
+        """Issue #2100: the unproven inputs are listed with the grid's
+        problems, not instead of them."""
+
+        def drop_closure(report):
+            del report["environment"]["netlist_closure"]
+
+        def problems(out):
+            return [line for line in out.splitlines() if line.startswith("PROBLEM: ")]
+
+        _code, recorded = self.verify([None])
+        code, out = self.verify([None], mutate=drop_closure)
+        self.assertEqual(code, 1)
+        unproven = [
+            f"PROBLEM: r: {role} {path}: the report has no environment.netlist_closure"
+            f" list, so nothing shows its run read sha256 {entry['sha256']}"
+            for role, path, entry in zip(
+                ("DUT", "testbench"),
+                ("sim/cml-driver-eye/testbench/cml_driver_dut.spice",
+                 "sim/cml-driver-eye/testbench/cml_driver_eye.spice"),
+                recorded_closure(_TB_BY_NAME[self.SLUG].dut, _TB_BY_NAME[self.SLUG].netlist),
+            )
+        ]
+        self.assertTrue(problems(recorded))
+        self.assertEqual(problems(out), unproven + problems(recorded))
+        self.assertIn("(shard never returned)", out)
+        self.assertEqual(
+            out.splitlines()[-1],
+            f"FAIL: {len(problems(out))} problem(s); do not cite this envelope",
+        )
 
 
 class SavedAnalysisTests(unittest.TestCase):
@@ -2148,22 +2693,15 @@ class CitedEnvelopeTests(unittest.TestCase):
     def test_cited_envelopes_regenerate_byte_for_byte(self):
         for slug, report_path, _citation in self._cited():
             tb = load_tb(SIM_DIR / slug)
-            body_path = report_path.with_suffix(".body.spice")
-            request_path = report_path.with_suffix(".request.json")
-            # One read: the bytes compared below also select the slice.
-            saved = request_path.read_bytes()
-            rate = run_envelope._slice_of(tb, json.loads(saved), report_path.stem)
-            body, request = klt.render_envelope(
-                tb, body_path, rate=rate, spec_rows=run_envelope.spec_row_tags(tb)
-            )
-            self.assertEqual(
-                body.encode(), body_path.read_bytes(),
-                f"{slug}/{body_path.name} is stale against its bench",
-            )
-            self.assertEqual(
-                (json.dumps(request, indent=2) + "\n").encode(),
-                saved,
-                f"{slug}/{request_path.name} is stale against its bench",
+            # One read: the request bytes compared also select the slice.
+            assert_envelope_regenerates(
+                self,
+                tb,
+                report_path,
+                spec_rows=run_envelope.spec_row_tags(tb),
+                slice_of=lambda request, tb=tb, record_id=report_path.stem: (
+                    run_envelope._slice_of(tb, request, record_id)
+                ),
             )
 
     def test_cited_reports_cover_the_bench_and_pass_its_grid_checks(self):
@@ -2214,6 +2752,9 @@ class CitedEnvelopeTests(unittest.TestCase):
                     self.subTest(ids=ids, saved=saved, expected=expected),
                     mock.patch.object(run_envelope, "REPO_ROOT", root),
                     mock.patch.object(run_envelope, "SIM_DIR", root / "sim"),
+                    # The report names its DUT and fragment by repo path (issue
+                    # #2100), so the copies must be at those paths.
+                    mock.patch.object(tb_mod, "REPO_ROOT", root),
                     contextlib.redirect_stderr(io.StringIO()) as err,
                 ):
                     code, out = run_cli(run_envelope.main, ["verify", slug, *ids])
@@ -2290,10 +2831,12 @@ class CitedEnvelopeTests(unittest.TestCase):
                 self.assertNotIn("PASS", out.getvalue())
 
     def test_cited_envelopes_match_body_pins_and_spec_rows(self):
-        import hashlib
-
         for slug, report_path, citation in self._cited():
             report = json.loads(report_path.read_text())
+
+            with self.subTest(bench=slug, citation=citation["file"], check="bench inputs"):
+                includes = load_tb(SIM_DIR / slug).direct_includes()
+                self.assertEqual(klt.include_problems(report_path.stem, report, includes), [])
 
             with self.subTest(bench=slug, citation=citation["file"], check="body pin"):
                 body_path = report_path.with_suffix(".body.spice")
