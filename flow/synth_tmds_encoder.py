@@ -321,6 +321,13 @@ def build_yosys_script(
     for the post-mapping `stat` area/cell report, for provenance continuity
     with prior records.
 
+    `read_liberty -lib` loads the library's cells as blackboxes just before
+    `check`, which is what tells `check` the pin directions of the mapped
+    cells (issue #2047). Without them it reports every net whose only driver
+    is a flip-flop's `Q` as undriven, and cannot report a net that nothing
+    drives and only a cell input reads. `write_verilog` skips blackbox
+    modules, so the netlist written is the same with or without this line.
+
     Everything design-specific -- the RTL read (`rtl_source`), the top
     module, the ABC delay target and the netlist written -- is a parameter,
     so ``flow/synth_tmds_serializer.py`` renders this same command sequence
@@ -344,6 +351,7 @@ clean
 setundef -zero
 stat -liberty {nominal_liberty}
 select -assert-none t:$_*
+read_liberty -lib {timing_liberty}
 check -noinit
 write_verilog -noattr {netlist_path}
 """
@@ -385,58 +393,74 @@ def assert_fully_mapped(counts: dict[str, int]) -> None:
 
 
 #: Known-benign Yosys/ABC warnings, matched by regex, with the explanation
-#: this driver records rather than leaving unexplained (per issue #82's
-#: acceptance criteria). An unrecognized warning is printed verbatim and
+#: both synthesis drivers record rather than leaving unexplained (per issue
+#: #82's acceptance criteria). An unrecognized warning is printed verbatim and
 #: fails the run before an evidence record is written.
+#:
+#: Neither way an undriven net is reported has an entry, deliberately (issue
+#: #2047): `check`'s "used but has no driver", and ABC's "Constant-0 drivers
+#: added to N non-driven nets" for a net that logic reads. With the library
+#: read before `check` (see ``build_yosys_script``) each is a real missing
+#: driver.
 _KNOWN_WARNINGS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"^Warning: Detected \d+ multi-output cells"),
-        "ABC's liberty reader noting the library has multi-output cells (e.g. "
-        "the full-adder `gf180mcu_fd_sc_mcu9t5v0__addf_1`, S+CO on one instance) "
-        "it can use during mapping -- informational, about the *library*, not "
-        "this design. This netlist does not instantiate any multi-output cell "
-        "(see the cell breakdown below); confirmed by grepping the written "
-        "netlist for `addf`/`subf`/`fah`/`fas` cell types (none present).",
+        "ABC's liberty reader reporting that the library contains multi-output "
+        "cells (for example the full adder `gf180mcu_fd_sc_mcu9t5v0__addf_1`, "
+        "S and CO on one instance). It describes the *library*, not this "
+        "design: this record's cell breakdown lists every cell type the "
+        "netlist instantiates.",
     ),
     (
-        re.compile(r"^Warning: Wire \S+ \[\d+\] is used but has no driver\.$"),
-        "A false positive from Yosys's `check` pass, not a real missing driver "
-        "(issue #100 -- investigated directly, not assumed): `dfflibmap` maps "
-        "each `$dff` to a named `gf180mcu_fd_sc_mcu9t5v0__dff*` liberty cell by "
-        "name only, without importing a blackbox module that declares that "
-        "cell's port directions, so `check`'s conservative used-vs-driven "
-        "classifier cannot confirm the cell's `Q` port is an output at the "
-        "point it runs and flags every wire solely driven by one as "
-        "'used but has no driver'. Confirmed benign by dumping the design's "
-        "RTLIL immediately before `check` runs and by inspecting the final "
-        "`write_verilog` output: every flagged bit (`tmds[0..9]`) is a normal "
-        "`.Q(<net>)` cell-port connection from a real "
-        "`gf180mcu_fd_sc_mcu9t5v0__dffq_1`/`dffrsnq_*` instance, with no `assign` "
-        "or floating net involved. Reproduced identically (same 10 warnings) by "
-        "re-running the *unmodified*, pre-#100 area-only recipe with no `-D`/"
-        "`-constr`/timing-corner change at all -- this is a pre-existing Yosys "
-        "diagnostic quirk, not something issue #100's timing-driven mapping "
-        "introduced. It was invisible in #82's original evidence record only "
-        "because that record's `yowasp-yosys` log truncates before reaching "
-        "the `check` pass (a known, already-disclosed gotcha -- see "
-        "`flow/README.md`'s 'yowasp-yosys' note); this driver's native-Yosys "
-        "runs capture the full log and so are the first to actually see it.",
+        re.compile(r'^Warning: The network is combinational \(run "fraig" or "fraig_sweep"\)\.$'),
+        "ABC's `scorr` step (sequential sweeping, part of Yosys's default ABC "
+        "script) reporting that it has nothing to do. Yosys hands ABC only the "
+        "logic between the flip-flops, so on every run the network ABC sees "
+        "contains no register.",
     ),
 ]
 
+#: Native Yosys relays ABC's output behind this prefix. `yowasp-yosys` prints
+#: the same lines bare, so the patterns above are written without it.
+_ABC_PREFIX = "ABC: "
+
 
 def extract_warnings(log_text: str) -> list[str]:
-    """Every distinct ``Warning: ...`` line in the captured log, in order."""
+    """Every distinct ``Warning: ...`` line in the captured log, in order.
+
+    Yosys's own and the ones ABC prints, each verbatim.
+    """
     lines = map(str.strip, log_text.splitlines())
-    return list(dict.fromkeys(line for line in lines if line.startswith("Warning:")))
+    return list(
+        dict.fromkeys(
+            line for line in lines if line.removeprefix(_ABC_PREFIX).startswith("Warning:")
+        )
+    )
 
 
 def explain_warning(warning: str) -> str | None:
     """The recorded explanation for ``warning``, or ``None`` if it is unknown."""
     for pattern, explanation in _KNOWN_WARNINGS:
-        if pattern.match(warning):
+        if pattern.match(warning.removeprefix(_ABC_PREFIX)):
             return explanation
     return None
+
+
+def explained_warnings(log_text: str) -> dict[str, str]:
+    """Each distinct warning in ``log_text`` with its recorded explanation.
+
+    Raises ``SynthError`` naming every warning that has none, so that neither
+    synthesis driver records such a run.
+    """
+    warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
+    unexplained = [w for w, explanation in warnings.items() if explanation is None]
+    if unexplained:
+        raise SynthError(
+            "unexplained synthesis warning(s) -- fix the cause, or explain a benign "
+            "one in _KNOWN_WARNINGS\n"
+            + "\n".join(f"  {w}" for w in unexplained)
+        )
+    return warnings
 
 
 def render_record(
@@ -589,20 +613,13 @@ def main() -> int:
     try:
         counts = cell_counts(NETLIST_PATH)
         assert_fully_mapped(counts)
+        warnings = explained_warnings(log_text)
     except SynthError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
     total = sum(counts.values())
     print(f"OK: {total} cell instances, 0 unmapped -- netlist written to {NETLIST_PATH}")
-
-    warnings = {w: explain_warning(w) for w in extract_warnings(log_text)}
-    unexplained = [w for w, explanation in warnings.items() if explanation is None]
-    if unexplained:
-        print("ERROR: unexplained synthesis warning(s) -- add an entry to _KNOWN_WARNINGS", file=sys.stderr)
-        for w in unexplained:
-            print(f"  {w}", file=sys.stderr)
-        return 1
     for w in warnings:
         print(f"WARNING: {w}")
 

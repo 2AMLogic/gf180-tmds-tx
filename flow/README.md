@@ -126,11 +126,19 @@ analog side. `source sim/env.sh` before running this script works too.
 
 Exit status is non-zero (with an explanatory stderr message) if: the PDK
 can't be found, the pinned standard-cell liberty file is missing from it,
-Yosys itself fails, or the written netlist contains any cell instance that
+Yosys itself fails, the written netlist contains any cell instance that
 is not a `gf180mcu_fd_sc_mcu9t5v0__*` standard cell (an "unmapped cell" --
 checked by re-parsing the written netlist, not merely assumed; see the
-module docstring's "no unmapped cells" section). A clean run reports the
+module docstring's "no unmapped cells" section), or the Yosys log has a
+warning the driver has no explanation for. A clean run reports the
 total cell count and writes the evidence record described below.
+
+That last check is how a net with no driver stops a run, in this driver and
+in `synth_tmds_serializer.py` (issue #2047). ABC ties such a net to 0 and
+says so on an `ABC: Warning:` line when logic reads it; Yosys's `check`
+reports it otherwise. The recipe reads the cell library just before `check`
+so that `check` knows which cell pins are outputs. Do not add either
+warning to `_KNOWN_WARNINGS`: find the missing driver.
 
 Place-and-route (requires OpenROAD on `PATH`, run via the pinned
 `openroad/orfs` Docker image, plus the `klayout` PyPI package for the GDS

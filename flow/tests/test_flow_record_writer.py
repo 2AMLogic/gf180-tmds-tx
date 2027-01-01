@@ -250,7 +250,7 @@ class EncoderRecordProvenanceTest(unittest.TestCase):
                 self.assertEqual(list(records.glob("*.md")), [])
 
     def test_known_warning_is_recorded_with_its_explanation(self):
-        warning = "Warning: Wire tmds_encoder.\\tmds [0] is used but has no driver."
+        warning = 'ABC: Warning: The network is combinational (run "fraig" or "fraig_sweep").'
         status, _, records, _ = self.run_main(log_text=f"{warning}\n{warning}\n")
         self.assertEqual(status, 0)
         [record] = records.glob("*.md")
