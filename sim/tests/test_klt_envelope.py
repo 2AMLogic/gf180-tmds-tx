@@ -70,15 +70,11 @@ run_envelope = load_script(SIM_DIR / "run_envelope.py", "run_envelope_under_test
 UI_MEASURES = ("ui_ref", "ui_tr")
 
 
-def _value(name: str, point, tb) -> float:
-    """A synthetic in-limit value for ``name`` at ``point``: the UI tracks
-    the rate (so the spread checks on ``ui_ref`` and on ``ui_tr``, the UI
-    the row-5 ratios are normalised by, hold), everything else sits at the
-    midpoint of its limits (or safely inside a one-sided bound)."""
-    if name in UI_MEASURES and point.rate_mbps:
-        return 1e-6 / point.rate_mbps
-    limits = klt.limits_of(tb.checks.get(name) or {}) or {}
-    low, high = limits.get("min"), limits.get("max")
+def _default_reading(limits: dict | None) -> float:
+    """A synthetic in-limit reading for a measurement with per-corner
+    ``limits``: the midpoint of a two-sided bound, safely inside a one-sided
+    one, ``1.0`` unchecked."""
+    low, high = (limits or {}).get("min"), (limits or {}).get("max")
     if low is not None and high is not None:
         return (low + high) / 2
     if low is not None:
@@ -88,14 +84,28 @@ def _value(name: str, point, tb) -> float:
     return 1.0
 
 
-def _synthetic_report(tb, rate=None, *, status="pass", value_of=_value):
+def _synthetic_report(tb, rate=None, *, status="pass", readings=None):
     """A report shaped like ``klt sim``'s for ``tb``'s grid (or rate slice),
-    every measurement passing."""
+    every measurement passing. The UI tracks the rate (so the spread checks
+    on ``ui_ref`` and on ``ui_tr``, the UI the row-5 ratios are normalised
+    by, hold); everything else reads :func:`_default_reading`, which
+    ``readings`` -- a fixed value per measurement name -- replaces at every
+    corner, the UI included."""
+    summary = [
+        {"name": name, "status": "pass", "limits": klt.limits_of(tb.checks.get(name) or {})}
+        for name in tb.measure
+    ]
+    fixed = {m["name"]: _default_reading(m["limits"]) for m in summary}
+    readings = readings or {}
     corners = []
     for point in klt.resolve_envelope_grid(tb, rate).points:
         params = {"vdd_val": point.vdd, "temp_c": point.temp_c}
         if point.rate_mbps is not None:
             params["rate_val"] = point.rate_mbps
+        values = dict(fixed)
+        if point.rate_mbps:
+            values.update((name, 1e-6 / point.rate_mbps) for name in UI_MEASURES)
+        values.update(readings)
         corners.append(
             {
                 "corner_id": f"{point.corner.name}/{point.corner_id}",
@@ -105,7 +115,7 @@ def _synthetic_report(tb, rate=None, *, status="pass", value_of=_value):
                 "status": "pass",
                 "runtime_s": 0.5,
                 "measurements": [
-                    {"name": name, "value": value_of(name, point, tb), "status": "pass"}
+                    {"name": name, "value": values[name], "status": "pass"}
                     for name in tb.measure
                 ],
             }
@@ -118,10 +128,7 @@ def _synthetic_report(tb, rate=None, *, status="pass", value_of=_value):
         "failed": 0,
         "errored": 0,
         "corners": corners,
-        "measurements": [
-            {"name": name, "status": "pass", "limits": klt.limits_of(tb.checks.get(name) or {})}
-            for name in tb.measure
-        ],
+        "measurements": summary,
     }
 
 
@@ -876,6 +883,8 @@ class ReportPointTests(unittest.TestCase):
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(tb)
         entry = report["corners"][0]
+        self.assertEqual([m["name"] for m in entry["measurements"]], list(tb.measure))
+        expected = {m["name"]: float(m["value"]) for m in entry["measurements"][2:]}
         null, boolean = entry["measurements"][:2]
         null["value"] = None
         boolean["value"] = True
@@ -886,8 +895,6 @@ class ReportPointTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in summarize.call_args_list], report["corners"])
         self.assertIs(klt.corner_coverage, batch_mod.corner_coverage)
         self.assertIs(klt.diagnostic_summary, batch_mod.diagnostic_summary)
-        point = klt.resolve_envelope_grid(tb).points[0]
-        expected = {name: float(_value(name, point, tb)) for name in list(tb.measure)[2:]}
         self.assertEqual(results[0].measurements, expected)
         self.assertEqual(results[0].missing, [null["name"], boolean["name"]])
         self.assertEqual(results[0].status, "error")
@@ -984,7 +991,7 @@ class GridProblemTests(unittest.TestCase):
     def test_flat_rate_axis_fails_the_spread_check_klt_sim_cannot_grade(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         report = _synthetic_report(
-            tb, value_of=lambda name, point, tb: 1e-6 / 742.5e6 if name in UI_MEASURES else _value(name, point, tb)
+            tb, readings={name: 1e-6 / 742.5e6 for name in UI_MEASURES}
         )
         problems = klt.grid_problems([(None, report)], tb)
         self.assertEqual(
@@ -1017,25 +1024,13 @@ class GridProblemTests(unittest.TestCase):
 
     def test_flat_ui_across_passing_slices_fails(self):
         tb = _TB_BY_NAME["cml-driver-eye-mask"]
-
-        def flat_ui(name, point, tb):
-            return 1.3468e-9 if name == "ui_ref" else _value(name, point, tb)
-
-        reports = [(r, _synthetic_report(tb, r, value_of=flat_ui)) for r in tb.rates_mbps]
+        reports = [(r, _synthetic_report(tb, r, readings={"ui_ref": 1.3468e-9})) for r in tb.rates_mbps]
         self.assertEqual(klt.grid_problems(reports, tb),
                          ["check ui_ref min_spread_pct: observed 0.0 at grid (limit 50.0)"])
 
     def test_harness_bounds_are_reapplied_to_reported_values(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
-
-        def near(name, point, tb):
-            return 0.39 if name == "swing_c0" else _value(name, point, tb)
-
-        report = _synthetic_report(tb, value_of=near)
-        for corner in report["corners"]:
-            for m in corner["measurements"]:
-                if m["name"] == "swing_c0":
-                    m["status"] = "pass"  # klt sim's own verdict is not what is under test
+        report = _synthetic_report(tb, readings={"swing_c0": 0.39})  # klt sim's own verdict is not what is under test
         problems = klt.grid_problems([(None, report)], tb)
         self.assertEqual(len(problems), 90)
         self.assertTrue(all(p.startswith("check swing_c0 min: observed 0.39") for p in problems))
