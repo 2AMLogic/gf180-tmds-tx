@@ -374,10 +374,23 @@ if any).
   stagger this record's benches drive, and the serializer bench holds it
   through a behavioural mux. A one-corner diagnostic
   (`sim/serializer-output-phase/`) shows the schematic cell at the pad
-  with same-edge data: 0.40 UI late edges and runt pulses. **Still open**:
-  the levels half, PVT evidence at this boundary from standard-cell-driven
-  inputs, including the complements `D0`/`D1` and `CLKP`/`CLKN` need and
-  their skew, which DR-0022 lists as not included.
+  with same-edge data: 0.40 UI late edges and runt pulses. **Update (issue
+  #998):** PVT evidence at this boundary from standard-cell-driven inputs
+  is recorded at 270 Mbps. `sim/final-mux-stdcell/` record
+  `20270101-204046-d441201` drives `D0`/`D1` and `CLKP`/`CLKN` rail to rail
+  from `gf180mcu_fd_sc_mcu9t5v0` flip-flops and inverters over 63 points
+  (five MOS corners plus `res_ff`/`res_ss`, three temperatures, three
+  supplies). It reports the levels, edge times and complement skew at this
+  cell's inputs, and the pad shows the ideal 12 crossings at every point.
+  `sim/final-mux-stdcell-skew/` record `20261225-170055-406bed7` gives the
+  complement-skew tolerance at the grid's worst 1 pF corner (ss, 125 °C,
+  2.97 V): the clock pair holds with 400 ps added and degrades with 600 ps
+  added. The figures are in `measurements/characterization.md` ("DR-0022
+  boundary"). **Still open**: the complement generator itself (each
+  complement in those benches comes from a stand-in inverter pair, not a
+  designed circuit), skew tolerance at any other corner, and this boundary
+  at 742.5 Mbps, where the reduction stage is custom-domain per DR-0014 and
+  is not drawn.
 - **Layout, DRC, LVS** for this cell are not addressed here — schematic
   and simulation only, per this issue's own scope. **Update (issue #177):**
   layout now exists (`layout/scripts/gen_tmds_final_mux.py`,

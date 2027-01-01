@@ -22,8 +22,9 @@ operator, and the PR #368 and PR #895 entries, rechecked 2026-12-28 on
 `main` @ `46f415d8`, the commit that merged PR #368, and the #816 entries,
 rechecked 2026-12-29 on `main` @ `e84b9043` after #816 was closed as
 deferred, and the #313 entry, rechecked 2027-01-01 on `main` @ `4b8b6f12`
-after #313 closed. The #900, #222, #230 and #998 entries reflect the
-2027-01-01 check against `main` @ `92d5b395` after the fleet rollout.
+after #313 closed. The #900, #222 and #230 entries reflect the
+2027-01-01 check against `main` @ `92d5b395` after the fleet rollout, and
+the #998 entry the grid recorded 2027-01-01 from `d441201f`.
 
 This file orders the work. The graded verdict lives in
 [`signoff/signoff.json`](../signoff/signoff.json), the reasons behind each
@@ -148,11 +149,12 @@ the pre-#210 assembly only; later rungs are open. Other state that matters:
    effective solver settings and SHA-256 digests of the engine binary,
    staged DUT and testbench. #222 waits for that evidence.
 2. **Characterize the standard-cell drive into the final mux (#998).**
-   The [first record](../sim/final-mux-stdcell/records/20261225-210017-102dd54.md)
-   covers one operating point at 270 Mbps. Rank the corners across the
-   63-point grid in `sim/final-mux-stdcell/`. If the worst corner differs
-   from the one chosen for the skew sweep, repeat the sweep there. This
-   is separate from #846's extracted-mux comparison.
+   The [63-point grid record](../sim/final-mux-stdcell/records/20270101-204046-d441201.md)
+   at 270 Mbps ranks ss, 125 °C, 2.97 V worst at the 1 pF pad. That is the
+   corner the skew sweep was taken at, so the sweep was not repeated.
+   The figures are in `measurements/characterization.md` ("DR-0022
+   boundary"). A designed complement generator and the 742.5 Mbps rate
+   are outside #998. This is separate from #846's extracted-mux comparison.
 3. **Real-mux row-5 rise/fall measure (#404, PR #817; #827).** The earlier
    38-of-90 failure was the measure pairing crossings from different
    transitions. PR #817 corrected it on a windowed probe and re-ran the grid,
