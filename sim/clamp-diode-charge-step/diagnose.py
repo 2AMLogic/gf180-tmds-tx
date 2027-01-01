@@ -53,7 +53,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from sim.harness.corners import CORNERS  # noqa: E402
+from sim.harness.corners import CORNERS, DEFAULT_TEMPERATURES_C  # noqa: E402
 from sim.harness.pdk import (  # noqa: E402
     Pdk,
     PdkConfigError,
@@ -80,9 +80,6 @@ MODELS = ("diode_pd2nw_06v0", "diode_nd2ps_06v0")
 #: Geometry of every clamp card in the assembly DUT (`area=2P pj=6U`).
 AREA = "2P"
 PJ = "6U"
-
-#: DR-0013's temperature axis.
-TEMPS_C = (-40.0, 27.0, 125.0)
 
 #: The sweep. `sim/cml-driver-eye` puts at most avcc +10 % (3.63 V) on a pad
 #: against the core rail -10 % (2.97 V) on the VDD ring, 0.66 V of forward
@@ -220,7 +217,8 @@ def main() -> int:
         f"git-ignored {WORK_ROOT.relative_to(REPO_ROOT)}/.",
     )
     parser.add_argument("--models", nargs="+", default=list(MODELS), choices=MODELS)
-    parser.add_argument("--temps", nargs="+", type=float, default=list(TEMPS_C), metavar="C")
+    # DR-0013's temperature axis, from the tuple the eye grid sweeps.
+    parser.add_argument("--temps", nargs="+", type=float, default=DEFAULT_TEMPERATURES_C, metavar="C")
     parser.add_argument(
         "--ngspice",
         default=None,

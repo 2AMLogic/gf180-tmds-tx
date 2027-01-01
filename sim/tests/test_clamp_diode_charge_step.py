@@ -283,10 +283,21 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn("| 0.2505 |", out)
         self.assertIn("| STEP |", out)
 
+        # No --models and no --temps: the default sweep is both clamp
+        # families at each of DR-0013's three temperatures. Every other
+        # case here names one, so only this one reads the defaults.
         continuous = self._engine(self.root / "continuous" / "ngspice", _wrdata(_sweep()))
-        status, out, err = self._main("--ngspice", str(continuous), *CASE)
+        status, out, err = self._main("--ngspice", str(continuous))
         self.assertEqual((status, err), (0, ""))
         self.assertIn("| continuous |", out)
+        self.assertEqual(
+            self._ran_from(continuous),
+            [
+                str(self.work / f"{model}_{temp}c")
+                for model in ("diode_pd2nw_06v0", "diode_nd2ps_06v0")
+                for temp in ("-40", "27", "125")
+            ],
+        )
 
     def test_every_run_launches_with_the_pdk_startup_file_in_its_cwd(self):
         engine = self._engine(self.root / "ngspice", _wrdata(_sweep()))
