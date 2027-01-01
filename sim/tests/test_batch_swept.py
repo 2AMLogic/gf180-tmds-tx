@@ -155,14 +155,15 @@ if mode == "nojob":
     remote.pop("job_ids")
 if mode != "nomap":
     # Like klt with keep_artifacts, each job's units keep their log and deck
-    # under <outdir>/<job id>/<unit>/.
+    # under <outdir>/<job id>/<unit>/; "deck-only" names no log beside the deck.
     for j in range(njobs):
         if lost_now and j == njobs - 1:
             continue
         for e in entries[j * per_job:(j + 1) * per_job]:
             unit = "".join(c if c.isalnum() or c in "-." else "_" for c in e["corner_id"])
             unit_dir = os.path.join(out_dir, "job-" + stem + "-" + str(j), unit)
-            e["artifacts"] = {"log": os.path.join(unit_dir, "ngspice.log"), "deck": os.path.join(unit_dir, "corner.cir")}
+            e["artifacts"] = {"log": None if mode == "deck-only" else os.path.join(unit_dir, "ngspice.log"),
+                              "deck": os.path.join(unit_dir, "corner.cir")}
 statuses = {e["status"] for e in entries}
 status = "pass" if statuses == {"pass"} else ("error" if "error" in statuses else "fail")
 sys.stderr.write("klt sim: batch job job-" + stem + "-0: submitted\\n")
@@ -178,8 +179,6 @@ else:
     with open(os.path.join(out_dir, "batch-complete.json"), "w") as fh:
         json.dump({"schema_version": 1, "corners": [e["corner_id"] for e in entries]}, fh)
 report = {"status": status, "corners": entries, "environment": {"engine_version": "46", "remote": remote}}
-with open(os.path.join(out_dir, "report.json"), "w") as fh:
-    json.dump(report, fh)
 print(json.dumps(report))
 sys.exit(0 if status == "pass" else (3 if status == "fail" else 4))
 '''
@@ -573,19 +572,19 @@ class SweptLegTests(StubKlt, unittest.TestCase):
     def test_the_job_is_read_from_the_completed_runs_artifacts_not_a_map(self):
         # A completed run leaves no shard map: klt replaced it. The corner's
         # artifacts path names the job, and the deck path does when the log
-        # path does not.
-        self.run_leg()
+        # path does not -- here for every corner of the report the leg read.
+        self.set_modes({"swept": "deck-only"})
+        with mock.patch.object(batch_mod, "swept_results", wraps=batch_mod.swept_results) as read:
+            results = self.run_leg()
         out = self.tmp / "work" / "swept.out"
         self.assertFalse((out / "batch-shards.json").exists())
         self.assertTrue((out / "batch-complete.json").exists())
-        report = json.loads((out / "report.json").read_text())
-        for entry in report["corners"]:
-            entry["artifacts"] = {"log": None, "deck": entry["artifacts"]["deck"]}
+        [call] = read.call_args_list
+        report = call.args[0]
+        self.assertEqual([entry["artifacts"]["log"] for entry in report["corners"]], [None] * 24)
+        self.assertEqual([r.point.corner_id for r in results], [p.corner_id for p in self.points])
+        self.assertEqual([r.job_id for r in results], ["job-swept-0"] * 8 + ["job-swept-1"] * 8 + ["job-swept-2"] * 8)
         job_ids = set(batch_mod.job_ids_from_report(report))
-        self.assertEqual(
-            [batch_mod._job_of_corner(entry, job_ids) for entry in report["corners"]],
-            ["job-swept-0"] * 8 + ["job-swept-1"] * 8 + ["job-swept-2"] * 8,
-        )
         entry = {"corner_id": "x", "artifacts": {"log": "/a/b/ngspice.log", "deck": None}}
         self.assertEqual(batch_mod._job_of_corner(entry, job_ids), "")
         self.assertEqual(batch_mod._job_of_corner({"corner_id": "x"}, job_ids), "")
