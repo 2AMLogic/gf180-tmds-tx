@@ -261,11 +261,10 @@ sim/
 
 Each run produces one `records/<record-id>.md` file with the following
 fields. The first nine are unchanged from gf180-bandgap and are **always**
-required; **Operating point** and **Transient settings** are a
-conditionally-required tenth/eleventh field, present if and only if the
-run's per-corner logs carry a `<rate>` token (i.e. the testbench declared a
-`rates_mbps` axis) — a DC/op-point record never carries them, same as an
-un-adapted gf180-bandgap record.
+required. If any per-corner log name carries a `<rate>` token, the record
+also requires **Operating point** and **Transient settings**. A transient
+run without a rate axis can still record its solver method in **Transient
+settings**. A DC/op-point record needs neither field.
 
 - **Record ID** — the `<record-id>` for this run (matches the filename and
   the corresponding `netlist-snapshots/` / `corners/` subdirectory).
@@ -618,12 +617,10 @@ It fails on:
   In a checkout, the index must hold a nonempty regular file. An untracked
   file, a `git add -N` placeholder or a symlink supplies no logs. The checker
   reports the path without opening the manifest;
-- a rate-bearing record (any of its per-corner logs carry a `<rate>` token)
-  with a missing or empty **Operating point** or **Transient settings**
-  field, or whose **Operating point** field names a different set of rates
-  than its per-corner logs actually carry — this is the mechanical check
-  that makes claiming the 720p60 target row require actually having run
-  742.5 Mbps/lane points, not just having run *some* transient points;
+- a record with a `<rate>` token in any log name and a missing or empty
+  **Operating point** or **Transient settings** field.
+- a mismatch between the rates in **Operating point** and those in the log
+  names. Logs without rate tokens cannot support a numeric Mbps/lane claim.
 - a **Supersedes** value that names a `<record-id>` with no record in the
   same experiment directory (write `(none)` when a record supersedes
   nothing);
