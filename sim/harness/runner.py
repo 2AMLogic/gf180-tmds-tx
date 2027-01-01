@@ -108,7 +108,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -223,6 +223,46 @@ def run_wrdata_deck(
             timeout=timeout_s,
         )
     return proc.returncode, log
+
+
+def read_wrdata_rows(
+    wrdata: Path, columns: int, *, exact: bool
+) -> Iterator[tuple[float, ...]]:
+    """Yield the first ``columns`` fields of each ``wrdata`` row as finite floats.
+
+    ``float`` reads "nan", "inf" and an overflowing "1e999" without complaint,
+    and a NaN compares false with everything: an analysis handed one does not
+    fail, it miscounts (issue #2091). A field that is not a finite number is
+    therefore refused here, as a ``RuntimeError`` naming the file and line.
+
+    With ``exact``, every row that is not blank must hold exactly ``columns``
+    fields. Without it, a row with fewer is skipped, and the fields after the
+    first ``columns`` are neither converted nor checked: they are vectors the
+    caller does not read. Skipped rows still count as lines.
+    """
+    with wrdata.open() as handle:
+        for number, line in enumerate(handle, start=1):
+            if exact:
+                fields = line.split()
+                if not fields:
+                    continue
+                if len(fields) != columns:
+                    raise RuntimeError(
+                        f"{wrdata}:{number}: expected {columns} columns, found {len(fields)}"
+                    )
+            else:
+                fields = line.split(maxsplit=columns)[:columns]
+                if len(fields) < columns:
+                    continue
+            try:
+                values = tuple(float(field) for field in fields)
+            except ValueError:
+                raise RuntimeError(
+                    f"{wrdata}:{number}: a value is not a number: {line.strip()}"
+                ) from None
+            if not all(math.isfinite(value) for value in values):
+                raise RuntimeError(f"{wrdata}:{number}: a value is not finite: {line.strip()}")
+            yield values
 
 
 # ---- shared netlist-assembly groups ---------------------------------------

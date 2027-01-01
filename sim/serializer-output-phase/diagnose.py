@@ -35,7 +35,8 @@ decision record quotes can be re-run:
     python3 sim/serializer-output-phase/diagnose.py
 
 Exit status is non-zero if the PDK or ngspice cannot be found, or a run
-fails.
+fails or leaves a trace that stops early or holds a time or pad voltage that
+is not a finite number.
 """
 
 from __future__ import annotations
@@ -70,6 +71,7 @@ from sim.harness.runner import (  # noqa: E402
     diagnostic_ngspice_path,
     fill_template,
     local_model_lines,
+    read_wrdata_rows,
     run_wrdata_deck,
 )
 
@@ -227,14 +229,15 @@ class PadResult:
 
 
 def analyse_pad(wrdata: Path) -> PadResult:
-    """Zero crossings, edge displacement and shortest pulse at the pad."""
-    samples: list[tuple[float, float]] = []
-    with wrdata.open() as handle:
-        for line in handle:
-            parts = line.split()
-            if len(parts) < 2:
-                continue
-            samples.append((float(parts[0]), float(parts[1])))
+    """Zero crossings, edge displacement and shortest pulse at the pad.
+
+    Only the time and the pad differential are read: the stimulus vectors
+    the deck saves after them are for a reader of the trace. Either one not
+    finite is refused. A NaN fails every comparison below, so one NaN voltage
+    would count a crossing on each side of itself and a NaN final time would
+    pass the span check.
+    """
+    samples = list(read_wrdata_rows(wrdata, 2, exact=False))
 
     t_a = SKIP_BITS * TBIT_S
     t_b = len(PATTERN) * TBIT_S
