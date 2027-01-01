@@ -998,11 +998,18 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         record = run["record"]
         self.assertEqual((record["grid"]["points"], record["grid"]["points_ok"]), (6, 6))
         self.assertEqual(record["status"], "pass")
+        self.assertEqual(record["subset_reason"], self.REASON)
         self.assertEqual(record["environment"]["backend"], "batch")
         self.assertEqual(record["environment"]["ngspice"], "ngspice-46")
         self.assertEqual(record["environment"]["models_staged"], None)
         rows = record["points"]
         self.assertEqual([row["corner_id"] for row in rows], [p.corner_id for p in grid_of(self.tb, corners=["tt"], temperatures_c=[27.0])])
+        engines = run["engines"]
+        engines.assert_called_once()
+        self.assertCountEqual(
+            [(r.point.corner_id, r.engine_version) for r in engines.call_args.args[0]],
+            [(row["corner_id"], "46") for row in rows],
+        )
         self.assertEqual([row["batch_job_id"] for row in rows], ["job-swept-1-0", "job-swept-2-0"] * 3)
         self.assertEqual([row["log"] for row in rows], [f"{row['corner_id']}.log" for row in rows])
         text = report_mod.render_record(record, self.tb.experiment)
@@ -1066,26 +1073,9 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertIsNone(run["record"])
         self.assertFalse(run["preflighted"] or run["stored"] or run["snapshotted"])
         self.assertIn("evidence  : not recorded (--no-write)", run["out"])
-
-    def test_a_no_write_run_summarizes_no_worker_engine_versions(self):
-        """Issue #685: only the record's ``environment.ngspice`` reads the
-        workers' version summary, so a ``--no-write`` run makes none."""
-        run = self.cli("--no-write")
-        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
-        self.assertEqual(run["engines"].call_count, 0)
+        # Only the record's environment.ngspice needs the worker versions (#685).
+        run["engines"].assert_not_called()
         self.assertIn("summary (6/6 points ok", run["out"])
-
-    def test_a_recording_run_summarizes_the_worker_versions_once_for_its_record(self):
-        run = self.cli("--subset-reason", self.REASON)
-        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
-        [call] = run["engines"].call_args_list
-        self.assertEqual([r.engine_version for r in call.args[0]], ["46"] * 6)
-        record = run["record"]
-        self.assertEqual(record["grid"]["points"], 6)
-        self.assertEqual(record["environment"]["backend"], "batch")
-        self.assertEqual(record["environment"]["ngspice"], "ngspice-46")
-        self.assertEqual(record["subset_reason"], self.REASON)
-        self.assertTrue(run["preflighted"] and run["stored"] and run["snapshotted"])
 
 
 class SweptEnvelopeReplayTests(unittest.TestCase):
