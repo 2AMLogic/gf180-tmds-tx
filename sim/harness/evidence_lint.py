@@ -950,27 +950,30 @@ def check_append_only(root: Path, base_ref: str) -> tuple[list, str | None]:
         root,
         "diff",
         "--name-status",
+        "-z",
         "--no-renames",
         "--diff-filter=MD",
         base_sha,
         "--",
         "sim",
         MANIFEST_DIR,
+        text=False,
     )
     if diff is None or diff.returncode != 0:
         return [], "git diff against the merge base failed"
 
-    verb = {"M": "modified", "D": "deleted"}
+    verb = {b"M": "modified", b"D": "deleted"}
     problems = []
-    for line in diff.stdout.splitlines():
-        status, _, path = line.partition("\t")
-        path = path.strip()
-        if not path or not (EVIDENCE_PATH_RE.match(path) or MANIFEST_PATH_RE.match(path)):
+    # With renames disabled, each -z entry is a status followed by one literal path.
+    fields = iter(diff.stdout.split(b"\0"))
+    for status, raw_path in zip(fields, fields):
+        path = os.fsdecode(raw_path)
+        if not (EVIDENCE_PATH_RE.match(path) or MANIFEST_PATH_RE.match(path)):
             continue
         problems.append(
             Problem(
                 path,
-                f"{verb.get(status[:1], status)} since {base_sha[:7]} -- sim/ evidence "
+                f"{verb[status[:1]]} since {base_sha[:7]} -- sim/ evidence "
                 "is append-only: mint a new <record-id> and reference the old one "
                 "via **Supersedes** (sim/README.md)",
             )
