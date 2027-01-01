@@ -558,7 +558,8 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   The recorder stages the collected logs under `sim/.work/.stage/`, stores them with
   `klt artifact put` (`evidence_store.store_run`), and commits only the
   manifest, the record, the netlist snapshot and the job envelope. After a
-  broker failure or interrupted publication, retry the same `record` command
+  broker failure, a rejected manifest or interrupted publication, retry the
+  same `record` command
   with the collected shard. It verifies staged logs against the collected bytes,
   reuses byte-identical evidence files and publishes the Markdown record last.
 - **The record** is the ordinary summary record — it cites the manifest in
