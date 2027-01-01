@@ -465,6 +465,51 @@ def _require(manifest: dict, key: str, path: Path):
     return manifest[key]
 
 
+def _unique_object(members: Iterable[tuple[str, object]], path: Path) -> dict:
+    """One JSON object's ``members``, in the order written, as a dictionary
+    that refuses a key the object repeats (issue #2031).
+
+    ``json.loads`` keeps only the last member of a repeated key and says
+    nothing: two ``min`` entries in one check decided which floor graded
+    every reading by their order alone, under a check that still carried
+    its valid name for the checks after loading to pass. The refusal names
+    the file and the key. Uniqueness is scoped to the one object -- ``min``
+    in two checks is two objects' members, and legal.
+    """
+    mapping: dict = {}
+    for key, value in members:
+        if key in mapping:
+            raise ValueError(
+                f"{path}: object repeats key {key!r} -- combine the entries into one"
+            )
+        mapping[key] = value
+    return mapping
+
+
+def _decode_manifest(text: str, path: Path) -> dict:
+    """``json.loads`` of the manifest at ``path``, every object built by
+    :func:`_unique_object`."""
+    def object_pairs(members: list[tuple[str, object]]) -> dict:
+        return _unique_object(members, path)
+
+    return json.loads(text, object_pairs_hook=object_pairs)
+
+
+def _mapping(value: object, path: Path) -> dict:
+    """The object a manifest field names, as the loader reads it.
+
+    A JSON object is used as decoded, every key already distinct. A JSON
+    array of pairs -- which ``dict()`` accepted for ``measure``, ``checks``
+    and ``transient`` -- becomes the dictionary it stands for through the
+    same rule, so a repeated name is refused there too, where ``dict()``
+    silently kept its last pair. Other values fail as they did under
+    ``dict()``.
+    """
+    if isinstance(value, dict):
+        return value
+    return _unique_object(value, path)
+
+
 def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
     """Locate a DUT netlist named by a manifest or by ``--dut``.
 
@@ -620,6 +665,10 @@ def load(
     names (issue #796); ``None`` selects none, and every deck renders as it
     did before the flag existed. A selection the bench cannot honour is a
     load error (``validate_solver_method``).
+
+    A key any object of the manifest repeats is a load error as well,
+    raised while the file is decoded: ``json`` would otherwise keep only the
+    last member (``_unique_object``, issue #2031).
     """
     directory = Path(directory).resolve()
     manifest_path = locate_manifest(directory)
@@ -630,19 +679,21 @@ def load(
     # One read for both the parsed settings and the digest ``provenance``
     # cites (issue #704), so they always describe the same bytes.
     manifest_digest, manifest_text = digest_and_text(manifest_path)
-    manifest = json.loads(manifest_text)
+    manifest = _decode_manifest(manifest_text, manifest_path)
 
     netlist = directory / _require(manifest, "netlist", manifest_path)
     if not netlist.is_file():
         raise FileNotFoundError(f"{manifest_path}: netlist {netlist} does not exist")
 
-    declared = dict(_require(manifest, "measure", manifest_path))
+    declared = _mapping(_require(manifest, "measure", manifest_path), manifest_path)
     if not declared:
         raise ValueError(f"{manifest_path}: 'measure' must define at least one measurement")
     # A 'transitions' block expands to ordinary expression measurements
     # (harness/transitions.py). They come first: the control block evaluates
-    # 'measure' in order, and the manifest's own entries may read them.
-    measure: dict[str, str] = {}
+    # 'measure' in order, and the manifest's own entries may read them. The
+    # decoded objects are the maps the Testbench carries; a fresh one is
+    # built only where the block's entries have to precede the manifest's.
+    measure: dict[str, str] = declared
     if "transitions" in manifest:
         measure = expand_transitions(manifest["transitions"], str(manifest_path))
         clash = sorted(measure.keys() & declared.keys())
@@ -651,7 +702,7 @@ def load(
                 f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
                 "that the 'transitions' block expands to"
             )
-    measure.update(declared)
+        measure.update(declared)
     # A 'crossings' block (harness/crossings.py) reads only node vectors and
     # its own entries, so it follows the manifest's measurements.
     if "crossings" in manifest:
@@ -672,6 +723,13 @@ def load(
 
     dut_value = dut if dut is not None else manifest.get("dut")
     dut_path = resolve_dut(dut_value, directory) if dut_value else None
+
+    params = manifest.get("params", {})
+    if not isinstance(params, dict):
+        raise ValueError(
+            f"{manifest_path}: 'params' must be a map of parameter -> value, not "
+            f"{type(params).__name__}"
+        )
 
     tb = Testbench(
         directory=directory,
@@ -694,12 +752,12 @@ def load(
             manifest.get("analyses_by_rate", {}), "analyses_by_rate", manifest_path
         ),
         measure=measure,
-        params={k: v for k, v in manifest.get("params", {}).items()},
-        checks=dict(manifest.get("checks", {})),
+        params=params,
+        checks=_mapping(manifest.get("checks", {}), manifest_path),
         options=tuple(manifest.get("options", ())),
         solver_method=solver_method or "",
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
-        transient=dict(manifest.get("transient", {})),
+        transient=_mapping(manifest.get("transient", {}), manifest_path),
         manifest_digest=manifest_digest,
     )
     # An omitted 'temperatures_c' keeps the dataclass default.
