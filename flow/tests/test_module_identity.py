@@ -2,11 +2,13 @@
 
 A sibling imported by its bare name is a second module object: a patch to one
 copy misses the callers of the other, and ``except SynthError`` misses the
-other copy's exception class.
+other copy's exception class. Importing them also leaves the caller's search
+path alone: only a direct file launch adds the checkout root.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -20,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: ``sys.path`` already carry whatever the other tests put there.
 PROBE = """\
 import importlib
+import json
 import sys
 from pathlib import Path
 
@@ -28,8 +31,10 @@ sys.path.insert(0, str(repo))
 stems = sorted(
     path.stem for path in (repo / "flow").glob("*.py") if path.name != "__init__.py"
 )
+before = list(sys.path)
 for stem in stems:
     importlib.import_module(f"flow.{stem}")
+print(json.dumps([before, sys.path]))
 print(*(stem for stem in stems if stem in sys.modules))
 """
 
@@ -51,7 +56,7 @@ class ModuleIdentityTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(driver.name, proc.stdout)
 
-    def test_no_flow_module_is_also_loaded_under_its_bare_name(self):
+    def test_package_imports_keep_qualified_names_and_search_path(self):
         proc = subprocess.run(
             [sys.executable, "-c", PROBE, str(REPO_ROOT)],
             capture_output=True,
@@ -60,7 +65,10 @@ class ModuleIdentityTests(unittest.TestCase):
             cwd=REPO_ROOT,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.split(), [])
+        paths, bare_names = proc.stdout.split("\n", 1)
+        before, after = json.loads(paths)
+        self.assertEqual(after, before, "importing flow modules changed sys.path")
+        self.assertEqual(bare_names.split(), [])
 
 
 if __name__ == "__main__":

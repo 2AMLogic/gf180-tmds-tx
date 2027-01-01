@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import importlib.util
 import json
 import os
 import re
@@ -80,8 +81,16 @@ from functools import lru_cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from git_tracked import tracked_files  # noqa: E402
+
+# Loaded by file path, not by putting scripts/ on sys.path: this module is
+# imported as a library (the flow/ drivers reach it), and a path entry added
+# here would change which modules the importer resolves afterwards.
+_git_tracked_spec = importlib.util.spec_from_file_location(
+    "_git_tracked", REPO_ROOT / "scripts" / "git_tracked.py"
+)
+_git_tracked = importlib.util.module_from_spec(_git_tracked_spec)
+_git_tracked_spec.loader.exec_module(_git_tracked)
+tracked_files = _git_tracked.tracked_files
 
 # Layout constants -- the one definition of the sim/ evidence layout (the
 # layout diagram in sim/README.md documents it). sim/harness/report.py and
