@@ -62,10 +62,14 @@ def make_temp_dir(case: unittest.TestCase) -> Path:
     Registered on ``case``'s own ``addCleanup``, so the directory outlives
     the call and is gone before the next case starts. Tests needing two
     fixtures in one method simply call this twice.
+
+    The path is resolved: the harness resolves the paths it loads, so a
+    symlinked ``TMPDIR`` would otherwise give a test and the code under it
+    two names for one directory (issue #1838).
     """
     tmp = tempfile.TemporaryDirectory()
     case.addCleanup(tmp.cleanup)
-    return Path(tmp.name)
+    return Path(tmp.name).resolve()
 
 
 def load_testbench(

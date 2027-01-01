@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -21,6 +22,7 @@ from _harness_fixtures import (  # noqa: E402
     SHORT_TRAN_LINE,
     _experiment,
     _write_manifest,
+    dut_testbench,
     fake_pdk,
     load_testbench,
     make_point,
@@ -419,7 +421,7 @@ class ManifestLocatorTests(unittest.TestCase):
 
 class DutPathTests(unittest.TestCase):
     def test_external_symlink_reports_its_target_after_one_resolve(self):
-        tmp = make_temp_dir(self).resolve()
+        tmp = make_temp_dir(self)
         target = tmp / "target.spice"
         target.write_text("* dut\n")
         link = tmp / "link.spice"
@@ -449,6 +451,22 @@ class DutPathTests(unittest.TestCase):
                 snapshot.read_text(),
             )
             spy.assert_called_once_with(link)
+
+
+class SymlinkedTmpdirTests(unittest.TestCase):
+    """Fixture directories when ``TMPDIR`` is a symlink (issue #1838)."""
+
+    def test_the_fixture_and_the_loader_name_the_directory_alike(self):
+        scratch = make_temp_dir(self)
+        physical = scratch / "physical"
+        physical.mkdir()
+        link = scratch / "link"
+        link.symlink_to(physical, target_is_directory=True)
+        with mock.patch.object(tempfile, "tempdir", str(link)):
+            directory = make_temp_dir(self)
+            tb, dut = dut_testbench(self)
+        self.assertEqual(directory.parent, physical)
+        self.assertEqual(tb.dut, dut)
 
 
 if __name__ == "__main__":

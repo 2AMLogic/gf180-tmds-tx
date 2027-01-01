@@ -22,7 +22,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from _harness_fixtures import SIM_DIR, load_script  # noqa: E402
+from _harness_fixtures import SIM_DIR, load_script, make_temp_dir  # noqa: E402
 
 diagnose = load_script(
     SIM_DIR / "clamp-diode-charge-step" / "diagnose.py", "clamp_diode_charge_step_diagnose"
@@ -208,9 +208,7 @@ class CommandLineTests(unittest.TestCase):
     """``main()`` against a stand-in engine: what the exit status says."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = make_temp_dir(self)
         self.work = self.root / "sim" / ".work" / "clamp-diode-charge-step"
         pdk = SimpleNamespace(
             design_include="/pdk/design.ngspice",
