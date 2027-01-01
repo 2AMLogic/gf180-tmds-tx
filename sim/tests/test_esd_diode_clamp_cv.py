@@ -10,7 +10,7 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from _harness_fixtures import CLAMP_CV_RECORDS, SIM_DIR, clamp_cv_readings  # noqa: E402
-from compare_records import load_record, parse_results  # noqa: E402
+from compare_records import is_error, load_record, parse_results  # noqa: E402
 from harness.corners import resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.runner import PointResult  # noqa: E402
@@ -44,7 +44,7 @@ class DiodeClampProbeTests(unittest.TestCase):
         _, grid_rows, grid_status = self.tables[CLAMP_CV_RECORDS[0]]
         self.assertEqual(len(grid_rows), 45)
         for corner in grid_rows:
-            if grid_status[corner].startswith("ERROR"):
+            if is_error(grid_status[corner]):
                 with self.subTest(refused_corner=corner):
                     self.assertIn(corner, self.readings)
         # Every completed row must equal the reading selected for its corner:
@@ -52,7 +52,7 @@ class DiodeClampProbeTests(unittest.TestCase):
         # and graded nowhere else.
         for record_id, (_, rows, statuses) in self.tables.items():
             for corner, row in rows.items():
-                if not statuses[corner].startswith("ERROR"):
+                if not is_error(statuses[corner]):
                     with self.subTest(record=record_id, corner=corner):
                         self.assertEqual(row, self.readings[corner])
         self.assertEqual(len(self.completed), 45)
@@ -76,9 +76,7 @@ class DiodeClampProbeTests(unittest.TestCase):
     def test_preexisting_probes_read_unchanged(self):
         _, before, before_status = _load(self.experiment, SUPERSEDED)
         shared = sorted(
-            c
-            for c in before
-            if c in self.readings and not before_status[c].startswith("ERROR")
+            c for c in before if c in self.readings and not is_error(before_status[c])
         )
         self.assertEqual(len(shared), 25)
         for corner in shared:
