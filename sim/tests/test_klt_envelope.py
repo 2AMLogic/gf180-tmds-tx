@@ -14,7 +14,9 @@ committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
 must still pass ``grid_problems``, so a bench edit or a failing report
 breaks the build until a fresh envelope is minted and cited. Each citation
-is read as the file the manifest names (issue #1904).
+is read as the file the manifest names (issue #1904), and a rate slice's
+saved request must have run the analysis its bench resolves now (issue
+#2033).
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
-from harness.testbench import load as load_tb  # noqa: E402
+from harness.testbench import load as load_tb, validate_transient  # noqa: E402
 
 BENCHES = (
     "cml-driver-eye",
@@ -1672,6 +1674,179 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         self.assertTrue(out.splitlines()[-1].startswith("FAIL:"), out)
 
 
+class SavedAnalysisTests(unittest.TestCase):
+    """``verify`` on a rate slice (issue #2033): the rate comes from the
+    decoded request, and the analysis that request ran must be the one the
+    bench resolves for that rate now. ``verify`` used to print the current
+    bench's window over readings collected with another and pass them."""
+
+    SLUG = "cml-driver-eye-mask"
+    #: The slice with no ``TRANSIENT_WINDOWS`` exception, and a window it was
+    #: not collected over.
+    RATE = 270.0
+    STALE_LINE = "tran 20e-12 600e-9 0 40e-12"
+    STALE_TSTOP_S = 600e-9
+
+    def setUp(self):
+        self.tb = _TB_BY_NAME[self.SLUG]
+        manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
+        self.cited = [REPO / path for path in run_envelope.cited_reports(manifest, self.SLUG)]
+        #: Decoded request per cited record ID, in manifest order.
+        self.requests = {
+            path.stem: json.loads(path.with_suffix(".request.json").read_text())
+            for path in self.cited
+        }
+        self.assertEqual(len(self.requests), len(self.tb.rates_mbps), "one cited slice per rate")
+
+    def test_the_rate_is_selected_from_the_decoded_request_without_a_read(self):
+        def slice_of(tb, rates):
+            request = {"corners": {"params": {klt.RATE_PARAM: rates}}}
+            return run_envelope._slice_of(tb, request, "no-such-record")
+
+        def no_read(*_args, **_kwargs):
+            raise AssertionError("_slice_of read a file")
+
+        with (
+            mock.patch.object(Path, "read_text", no_read),
+            mock.patch.object(Path, "read_bytes", no_read),
+            mock.patch.object(Path, "open", no_read),
+            mock.patch("builtins.open", no_read),
+        ):
+            self.assertEqual(slice_of(self.tb, [270.0, 270.0, 270.0]), 270.0)
+            for rates in ([270.0, 742.5], []):
+                with self.subTest(rates=rates), self.assertRaises(SystemExit) as refused:
+                    slice_of(self.tb, rates)
+                self.assertEqual(
+                    refused.exception.code,
+                    f"no-such-record: expected one rate in a per-rate request, found {rates}",
+                )
+            # A whole-grid bench has no slice, whatever its request sweeps.
+            whole_grid = _TB_BY_NAME["cml-driver-eye"]
+            self.assertIsNone(slice_of(whole_grid, [270.0, 742.5]))
+            self.assertIsNone(run_envelope._slice_of(whole_grid, {}, "no-such-record"))
+
+    def test_the_cited_slices_ran_the_analysis_their_bench_resolves(self):
+        """Both archived slices are accepted as saved -- the fast one over
+        its documented 300 ns window, not the 205 ns its bench declares."""
+        seen = {}
+        for record_id, request in self.requests.items():
+            rate = run_envelope._slice_of(self.tb, request, record_id)
+            analysis = run_envelope._saved_analysis(self.tb, rate, request, record_id)
+            self.assertEqual(analysis, klt.analysis_for(self.tb, rate))
+            self.assertEqual(analysis, (request["analysis"]["kind"], request["analysis"]["args"]))
+            seen[rate] = " ".join(analysis)
+        declared, collected = klt.TRANSIENT_WINDOWS[self.SLUG][742.5]
+        self.assertEqual(seen[742.5], collected)
+        self.assertNotEqual(collected, declared)
+        self.assertEqual(seen[self.RATE], self.tb.analyses_by_rate[self.RATE])
+
+    def test_missing_or_different_analysis_data_is_refused_by_id_with_both_values(self):
+        absent = object()
+        for record_id, request in self.requests.items():
+            rate = run_envelope._slice_of(self.tb, request, record_id)
+            kind, args = klt.analysis_for(self.tb, rate)
+            expected = json.dumps({"kind": kind, "args": args})
+            step, stop, rest = args.split(None, 2)
+            declared = request_inputs.analysis_of(self.tb, rate)
+            cases = [
+                ("no analysis", absent),
+                ("null analysis", None),
+                ("empty analysis", {}),
+                ("no kind", {"args": args}),
+                ("no args", {"kind": kind}),
+                ("null kind", {"kind": None, "args": args}),
+                ("null args", {"kind": kind, "args": None}),
+                ("one line, not a kind and args", f"{kind} {args}"),
+                ("a pair, not an object", [kind, args]),
+                ("another kind", {"kind": "ac", "args": args}),
+                ("kind in another case", {"kind": kind.upper(), "args": args}),
+                ("another stop time", {"kind": kind, "args": f"{step} 600e-9 {rest}"}),
+                ("another step", {"kind": kind, "args": f"10e-12 {stop} {rest}"}),
+                # Exact, as the byte-for-byte regeneration is: the same
+                # window spelled differently is not the request the bench writes.
+                ("equivalent stop spelling", {"kind": kind, "args": f"{step} {float(stop):g} {rest}"}),
+                ("doubled space", {"kind": kind, "args": args.replace(" ", "  ", 1)}),
+                ("trailing space", {"kind": kind, "args": args + " "}),
+                ("args as a list", {"kind": kind, "args": args.split()}),
+            ]
+            if declared != (kind, args):
+                # The window exception accepts the collected analysis only.
+                excepted = {"kind": declared[0], "args": declared[1]}
+                cases.append(("the declared window of an excepted slice", excepted))
+            for label, analysis in cases:
+                doctored = copy.deepcopy(request)
+                if analysis is absent:
+                    del doctored["analysis"]
+                else:
+                    doctored["analysis"] = analysis
+                    self.assertNotEqual(analysis, request["analysis"], label)
+                found = json.dumps(doctored.get("analysis"))
+                with self.subTest(record=record_id, case=label):
+                    with self.assertRaises(klt.EnvelopeError) as refused:
+                        run_envelope._saved_analysis(self.tb, rate, doctored, record_id)
+                    self.assertEqual(
+                        str(refused.exception),
+                        f"{record_id}: the saved request's analysis is {found}, but"
+                        f" {self.SLUG} resolves {expected} at {rate:g} Mbps/lane",
+                    )
+
+    def verify(self, tb, record_ids):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = run_envelope.main(["verify", self.SLUG, *record_ids])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_verify_refuses_a_bench_window_the_cited_slice_was_not_collected_over(self):
+        """Only the bench's 270 Mbps stop time is changed, in memory, as an
+        edit to the two ``"270"`` entries of its ``tb.json`` would: ``verify``
+        used to print the new window and PASS for the 45 corners collected
+        over the old one, on the manifest's citations and on their IDs alike."""
+        saved = self.tb.analyses_by_rate[self.RATE]
+        self.assertNotEqual(saved, self.STALE_LINE, "the bench now declares the stale window")
+        rate_key = next(key for key in self.tb.transient["tstop_s_by_rate"] if float(key) == self.RATE)
+        stale = replace(
+            self.tb,
+            analyses_by_rate={**self.tb.analyses_by_rate, self.RATE: self.STALE_LINE},
+            transient={
+                **self.tb.transient,
+                "tstop_s_by_rate": {**self.tb.transient["tstop_s_by_rate"], rate_key: self.STALE_TSTOP_S},
+            },
+        )
+        validate_transient(stale)  # a bench the loader accepts: both fields moved together
+        stale_id, stale_request = next(
+            (record_id, request)
+            for record_id, request in self.requests.items()
+            if run_envelope._slice_of(self.tb, request, record_id) == self.RATE
+        )
+        kind, stale_args = self.STALE_LINE.split(None, 1)
+        directory = self.tb.experiment_dir / "envelopes"
+        before = {path.name: path.stat().st_mtime_ns for path in directory.iterdir()}
+        archived = {path: path.read_bytes() for path in directory.glob("*.request.json")}
+        for mode, record_ids in (("citations", []), ("record IDs", list(self.requests))):
+            with self.subTest(mode=mode, bench="as committed"):
+                code, out, err = self.verify(self.tb, record_ids)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(f"analysis {klt.analysis_for(self.tb, self.RATE)}", out)
+                self.assertTrue(out.splitlines()[-1].startswith("PASS:"), out)
+            with self.subTest(mode=mode, bench="270 Mbps window changed"):
+                code, out, err = self.verify(stale, record_ids)
+                self.assertEqual(code, 2)
+                self.assertEqual(
+                    err,
+                    f"error: {stale_id}: the saved request's analysis is"
+                    f" {json.dumps(stale_request['analysis'])}, but {self.SLUG} resolves"
+                    f" {json.dumps({'kind': kind, 'args': stale_args})} at {self.RATE:g} Mbps/lane\n",
+                )
+                self.assertNotIn("PASS", out)
+                self.assertNotIn("600e-9", out)
+        self.assertEqual({path.name: path.stat().st_mtime_ns for path in directory.iterdir()}, before)
+        self.assertEqual({path: path.read_bytes() for path in archived}, archived)
+
+
 class CitedEnvelopeTests(unittest.TestCase):
     """The committed contract: every item-5 (analog) citation in
     ``signoff/manifest.json`` regenerates byte for byte from its bench and
@@ -1706,9 +1881,11 @@ class CitedEnvelopeTests(unittest.TestCase):
     def test_cited_envelopes_regenerate_byte_for_byte(self):
         for slug, report_path, _citation in self._cited():
             tb = load_tb(SIM_DIR / slug)
-            rate = run_envelope._slice_of(tb, report_path)
             body_path = report_path.with_suffix(".body.spice")
             request_path = report_path.with_suffix(".request.json")
+            # One read: the bytes compared below also select the slice.
+            saved = request_path.read_bytes()
+            rate = run_envelope._slice_of(tb, json.loads(saved), report_path.stem)
             body, request = klt.render_envelope(
                 tb, body_path, rate=rate, spec_rows=run_envelope.spec_row_tags(tb)
             )
@@ -1718,7 +1895,7 @@ class CitedEnvelopeTests(unittest.TestCase):
             )
             self.assertEqual(
                 (json.dumps(request, indent=2) + "\n").encode(),
-                request_path.read_bytes(),
+                saved,
                 f"{slug}/{request_path.name} is stale against its bench",
             )
 
@@ -1729,7 +1906,9 @@ class CitedEnvelopeTests(unittest.TestCase):
             reports = []
             for cited in run_envelope.cited_reports(self.manifest, slug):
                 path = REPO / cited
-                reports.append((run_envelope._slice_of(tb, path), json.loads(path.read_text())))
+                request = json.loads(path.with_suffix(".request.json").read_text())
+                rate = run_envelope._slice_of(tb, request, path.stem)
+                reports.append((rate, json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
 
     def test_cited_reports_keep_the_manifest_order_and_duplicates(self):
