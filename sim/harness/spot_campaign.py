@@ -440,13 +440,6 @@ def _result_from(
     )
 
 
-def _shard_entry(group_json: dict, job: str) -> dict:
-    for entry in group_json.get("shards") or []:
-        if isinstance(entry, dict) and entry.get("job") == job:
-            return entry
-    raise CampaignError(f"group.json lists no shard {job!r}")
-
-
 def _utc(stamp: object, what: str) -> _dt.datetime:
     if not isinstance(stamp, str) or not stamp:
         raise CampaignError(f"{what}: no timestamp")
@@ -571,10 +564,16 @@ def spend_block(
 
 
 def _check_shard_receipts(
-    run: dict, status: dict, shard_entry: dict | None,
+    run: dict, status: dict, group_json_path: Path, job_id: str,
     spec: dict, out_rel: str, expected_exit: int,
-) -> None:
-    """Require the runner, fleet and collector to agree with the measurement verdict."""
+) -> dict:
+    """Require the runner, fleet and collector to agree with the measurement verdict.
+
+    Returns the job's entry in the submitter's ``group.json``, or an empty
+    mapping when the collection has no ``group.json``. Every entry the file
+    lists for the job is checked, so a receipt that disagrees refuses the
+    record wherever it is listed.
+    """
     outputs = run.get("outputs")
     declared = spec.get("outputs")
     if not isinstance(declared, list) or out_rel not in declared:
@@ -605,16 +604,28 @@ def _check_shard_receipts(
         or status.get("failure_reason")
     ):
         raise CampaignError(f"status.json does not confirm a completed campaign with exit {code}")
-    if shard_entry is not None and (
-        shard_entry.get("state") != state
-        or shard_entry.get("ok") is not passed
-        or type(shard_entry.get("exit_code")) is not int
-        or shard_entry["exit_code"] != code
-        or shard_entry.get("failure_reason")
-        or shard_entry.get("found_outputs") != declared
-        or shard_entry.get("missing_outputs") != []
-    ):
-        raise CampaignError("group.json shard disagrees with the completed campaign")
+    if not group_json_path.exists():
+        return {}
+    group_json = _read_json(group_json_path, "the submitter's group.json")
+    entries = [
+        entry
+        for entry in group_json.get("shards") or []
+        if isinstance(entry, dict) and entry.get("job") == job_id
+    ]
+    if not entries:
+        raise CampaignError(f"group.json lists no shard {job_id!r}")
+    for entry in entries:
+        if (
+            entry.get("state") != state
+            or entry.get("ok") is not passed
+            or type(entry.get("exit_code")) is not int
+            or entry["exit_code"] != code
+            or entry.get("failure_reason")
+            or entry.get("found_outputs") != declared
+            or entry.get("missing_outputs") != []
+        ):
+            raise CampaignError("group.json shard disagrees with the completed campaign")
+    return entries[0]
 
 
 def _check_staged_identity(
@@ -749,14 +760,11 @@ def build_envelope(
 
     _check_staged_identity(run, status, spec, job, payload, start_record)
 
-    group_json_path = collected.parent / "group.json"
-    shard_entry = None
-    if group_json_path.exists():
-        group_json = _read_json(group_json_path, "the submitter's group.json")
-        shard_entry = _shard_entry(group_json, job_id)
     # Check the runner's exit code against the rebuilt verdict before copying it.
     expected_exit = VERDICT_EXIT_CODES[record["status"]]
-    _check_shard_receipts(run, status, shard_entry, spec, out_rel, expected_exit)
+    shard_entry = _check_shard_receipts(
+        run, status, collected.parent / "group.json", job_id, spec, out_rel, expected_exit
+    )
     envelope = {
         "schema_version": ENVELOPE_SCHEMA_VERSION,
         "kind": "repo-script",
@@ -789,8 +797,8 @@ def build_envelope(
         "vcpus": status.get("vcpus"),
         "physical_cores": status.get("physical_cores"),
         "cpu_busy_fraction": status.get("cpu_busy_fraction"),
-        "shard_ok": shard_entry["ok"] if shard_entry is not None else None,
-        "failure_reason": shard_entry.get("failure_reason") if shard_entry is not None else None,
+        "shard_ok": shard_entry.get("ok"),
+        "failure_reason": shard_entry.get("failure_reason"),
         "outputs": {
             "found": run["outputs"]["found"],
             "missing": run["outputs"]["missing"],

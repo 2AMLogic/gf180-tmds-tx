@@ -10,11 +10,11 @@ re-run to report its delta against the schematic-level record it re-runs --
 that is what the **Supersedes** field is for. Doing that by eye across a
 90-point grid and ~46 measurements is exactly the kind of transcription a
 reader cannot check, so the comparison is computed here instead: this reads
-the per-corner result tables out of two records in the same experiment
-directory and reports, per measurement, the worst absolute and relative
-delta and the corner it occurs at -- together with how many of the shared
-corners carried a finite number in both records, because a worst delta taken over
-25 of 45 corners is a weaker statement than one taken over all 45.
+the per-corner table under the **Result** field of two records in the same
+experiment directory and reports, per measurement, the worst absolute and
+relative delta and the corner it occurs at -- together with how many of the
+shared corners carried a finite number in both records, because a worst delta
+taken over 25 of 45 corners is a weaker statement than one taken over all 45.
 
 Records are append-only evidence -- this script only ever *reads* them, and
 writes its table to stdout for a human-authored analysis document
@@ -28,9 +28,9 @@ from __future__ import annotations
 
 import argparse
 import math
-import re
 import sys
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +38,7 @@ SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
 from harness.evidence_lint import RECORD_ID_RE as _RECORD_ID_RE  # noqa: E402
+from harness.evidence_lint import field_blocks  # noqa: E402
 from harness.report import _fmt  # noqa: E402
 
 Results = tuple[list[str], dict[str, dict[str, float]], dict[str, str]]
@@ -49,10 +50,23 @@ class RecordError(RuntimeError):
 
 @dataclass(frozen=True)
 class Record:
-    """One record file -- its path, for diagnostics, and its text, read once."""
+    """One record file -- its path, for diagnostics, and its text, read once.
+
+    ``fields`` is that text's top-level ``- **Name**:`` fields, found once
+    with the evidence checker's own scanner: what this script reads out of a
+    record is read from the field that states it, so nothing outside that
+    field can stand in for it.
+    """
 
     path: Path
     text: str
+
+    @cached_property
+    def fields(self) -> dict[str, list[str]]:
+        """``{name: lines}`` -- each field's stripped lines, its header's
+        inline text first and a blank line kept as ``""``."""
+        blocks, _ = field_blocks(self.text)
+        return {name: lines for name, (_, lines) in blocks.items()}
 
 
 def load_record(path: Path) -> Record:
@@ -62,17 +76,20 @@ def load_record(path: Path) -> Record:
 def parse_results(record: Record) -> Results:
     """Return (measurement names, {corner-id: {name: value}}, {corner-id: verdict}).
 
-    The per-corner table is the one whose header row starts with
-    ``corner-id`` (``sim/harness/report.py``'s ``render_record``); every
-    other table in the record is ignored.
+    The per-corner table is the one under the **Result** field whose header
+    row starts with ``corner-id`` (``sim/harness/report.py``'s
+    ``render_record``); every other table in the record is ignored. That
+    includes any table outside the field: a free-text note may quote a few
+    corners under the same heading, and those rows are the note's, not the
+    record's measurements.
     """
     names: list[str] = []
     values: dict[str, dict[str, float]] = {}
     verdicts: dict[str, str] = {}
     in_table = False
 
-    for line in record.text.splitlines():
-        stripped = line.strip()
+    # A table row is a line of its own, so the header's inline text is not one.
+    for stripped in record.fields.get("Result", [])[1:]:
         if not stripped.startswith("|"):
             # A markdown table is contiguous: the first non-row line ends it.
             # Without this the record's *other* tables (the spread summary
@@ -129,10 +146,12 @@ def record_path(experiment: str, record_id: str) -> Path:
 
 
 def provenance(record: Record) -> str:
-    match = re.search(r"^- \*\*Netlist provenance\*\*: (.+)$", record.text, re.M)
-    if not match:
+    """What the **Netlist provenance** field says on its own line, without
+    the `` — <detail>`` the harness appends for an extracted DUT."""
+    stated = record.fields.get("Netlist provenance", [""])[0]
+    if not stated:
         return "(unstated)"
-    return match.group(1).split("—")[0].strip()
+    return stated.split("—")[0].strip()
 
 
 def compare(

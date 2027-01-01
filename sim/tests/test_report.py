@@ -1549,6 +1549,80 @@ class EvaluateResultsTests(unittest.TestCase):
                 )
                 self.assertEqual([f["kind"] for f in failures], ["max_spread_pct"])
 
+    def test_a_zero_limit_grades_and_a_null_limit_does_not(self):
+        """Zero is a limit like any other -- only ``null`` leaves one unset --
+        for a point bound and a spread bound alike (issue #2038)."""
+        tb = self._tb()
+        results = self._results(-1.0, 1.0, 3.0)
+        tb.checks = {"vout": {"min": 0, "max": 0.0, "max_spread_pct": 0, "min_spread_pct": 0.0}}
+        verdict = report_mod.evaluate_results(tb, results, expected_points=3)
+        self.assertEqual(
+            [(f["kind"], f["limit"], f["value"], f["at"]) for f in verdict["failures"]],
+            [
+                ("min", 0, -1.0, "tt_-40c_3.30v"),
+                ("max", 0.0, 1.0, "tt_27c_3.30v"),
+                ("max", 0.0, 3.0, "tt_125c_3.30v"),
+                ("max_spread_pct", 0, 400.0, "grid"),
+            ],
+        )
+        # The limit is reported as the manifest wrote it, an integer included.
+        self.assertEqual([type(f["limit"]) for f in verdict["failures"]], [int, float, float, int])
+        tb.checks = {
+            "vout": {"min": None, "max": None, "max_spread_pct": None, "min_spread_pct": None}
+        }
+        verdict = report_mod.evaluate_results(tb, results, expected_points=3)
+        self.assertEqual((verdict["status"], verdict["failures"]), ("pass", []))
+
+    def test_a_flat_sweep_fails_its_minimum_spread(self):
+        """The reading behind issue #2038: a spread of exactly 0 % against a
+        50 % minimum. It fails -- and so does a zero minimum's near neighbour,
+        the smallest limit a manifest can write."""
+        tb = self._tb()
+        for limit in (50.0, 5e-324):
+            with self.subTest(limit=limit):
+                tb.checks = {"vout": {"min_spread_pct": limit}}
+                verdict = report_mod.evaluate_results(
+                    tb, self._results(1.0, 1.0, 1.0), expected_points=3
+                )
+                self.assertEqual(verdict["status"], "fail")
+                self.assertEqual(
+                    verdict["failures"],
+                    [
+                        {
+                            "measurement": "vout",
+                            "kind": "min_spread_pct",
+                            "limit": limit,
+                            "value": 0.0,
+                            "at": "grid",
+                        }
+                    ],
+                )
+
+    def test_both_kinds_of_limit_come_from_the_selection_the_loader_validated(self):
+        """One filter, not one per reader: the grader asks
+        ``configured_limits`` for the point limits and for the spread limits
+        of each check, and compares nothing it did not return."""
+        spec = {"min": 0, "max": None, "max_spread_pct": 10.0, "description": "d"}
+        with mock.patch.object(
+            report_mod, "configured_limits", wraps=tb_mod.configured_limits
+        ) as selected:
+            failures = report_mod._evaluate_checks(
+                {"vout": spec}, {"vout": []}, {"vout": {"spread_pct": 40.0}}
+            )
+        self.assertEqual(
+            selected.call_args_list,
+            [mock.call(spec, tb_mod.POINT_CHECKS), mock.call(spec, tb_mod.SPREAD_CHECKS)],
+        )
+        self.assertEqual([f["kind"] for f in failures], ["max_spread_pct"])
+        # A limit the selection withholds is not compared, whatever the check holds.
+        with mock.patch.object(report_mod, "configured_limits", return_value={}):
+            self.assertEqual(
+                report_mod._evaluate_checks(
+                    {"vout": spec}, {"vout": []}, {"vout": {"spread_pct": 40.0}}
+                ),
+                [],
+            )
+
     def test_undefined_spread_fails_a_configured_spread_check(self):
         tb = self._tb()
         tb.checks = {"vout": {"min": 0, "max_spread_pct": 10.0, "min_spread_pct": 1.0}}

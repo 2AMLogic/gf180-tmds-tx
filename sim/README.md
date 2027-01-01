@@ -482,8 +482,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
   reported (not this host's). A corner's `batch job` is the shard job that
-  ran it, read from the corner's artifacts path in the report (klt keeps each
-  job's units under `<outdir>/<job id>/`); a corner nothing attributes lists
+  ran it, read from the corner's artifacts path in the report: klt keeps each
+  job's units under `<outdir>/<job id>/<unit>/`, and only that job directory
+  is read, so where the scratch tree sits never changes the job a corner
+  cites. A corner nothing attributes lists
   every job the receipt names. One log per corner holds the submit
   transcripts, that corner's report entry and the fleet's job ids; the whole
   report stays in `report.json` under the scratch output directory.
@@ -559,12 +561,14 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   every point has all required measurements. The recorder parses each log
   and checks its measurements against the point in `results.json` before upload.
   The terminal receipts must confirm the declared output and agree with the
-  measurement verdict. A completed grid with a failed measurement check and
-  exit 1 records a FAIL.
+  measurement verdict. That holds for every entry the submitter's
+  `group.json` lists for the job, in whatever order it lists them. A
+  completed grid with a failed measurement check and exit 1 records a FAIL.
   The recorder stages the collected logs under `sim/.work/.stage/`, stores them with
   `klt artifact put` (`evidence_store.store_run`), and commits only the
   manifest, the record, the netlist snapshot and the job envelope. After a
-  broker failure or interrupted publication, retry the same `record` command
+  broker failure, a rejected manifest or interrupted publication, retry the
+  same `record` command
   with the collected shard. It verifies staged logs against the collected bytes,
   reuses byte-identical evidence files and publishes the Markdown record last.
 - **The record** is the ordinary summary record — it cites the manifest in
@@ -724,7 +728,10 @@ record's author, not the harness:
   record was wrong). `sim/compare_records.py <experiment> <baseline-id>
   <candidate-id>` computes the worst absolute and relative per-corner delta
   for every shared measurement, plus any verdict change, so the comparison
-  is machine-computed rather than transcribed by eye. A point that errored in
+  is machine-computed rather than transcribed by eye. It reads each record's
+  measurements from the per-corner table under its **Result** field and from
+  nowhere else: a table in a free-text note is not compared, even one that
+  repeats the `corner-id` heading to quote a few corners. A point that errored in
   both records is not a verdict change, whatever message each run left: the
   records keep their own diagnostics. Each row also carries
   a `pairs` count — shared corners with a finite number in both records, over all
