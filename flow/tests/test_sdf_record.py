@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import os
 import re
 import shutil
 import stat
@@ -46,7 +47,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, RID, not_root, prose, slice_between, tcl_path, touch  # noqa: E402
+from _fixtures import (  # noqa: E402
+    PDK,
+    RID,
+    not_root,
+    overlap_replacement,
+    prose,
+    slice_between,
+    tcl_path,
+    touch,
+)
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
 from flow import sdf_tmds_encoder as sdf  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
@@ -312,6 +322,44 @@ class ExtractionPublicationTest(DriverHarness):
                 self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
                 self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
                 self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+
+    def test_staged_hard_link_keeps_the_previous_pair(self):
+        sdf.STA_DIR.mkdir()
+        sdf.SDF_PATH.write_text("old SDF")
+        sdf.SPEF_PATH.write_text("old SPEF")
+
+        def link_previous(script, log_path):
+            self.extract(script, log_path)
+            tcl_path(script, command).unlink()
+            os.link(previous, tcl_path(script, command))
+            return 0, ""
+
+        for command, previous in (("write_sdf", sdf.SDF_PATH), ("write_spef", sdf.SPEF_PATH)):
+            with self.subTest(command=command), mock.patch.object(pnr, "run_openroad", link_previous):
+                before = previous.stat()
+                code, err = self.run_driver(sdf)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{previous} was staged as a hard link", err)
+                self.assertTrue(os.path.samestat(before, previous.stat()))
+                self.assertEqual(previous.stat().st_mode, before.st_mode)
+                self.assertEqual(sdf.SDF_PATH.read_text(), "old SDF")
+                self.assertEqual(sdf.SPEF_PATH.read_text(), "old SPEF")
+                self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
+
+    def test_overlapping_extractions_do_not_widen_either_output(self):
+        def first():
+            self.assertEqual(self.run_driver(sdf), (0, ""))
+
+        def second():
+            other_id = "20990101-000001-0a1b2c3"
+            with mock.patch.object(synth, "record_id", return_value=other_id):
+                first()
+
+        with mock.patch.object(pnr, "run_openroad", self.extract):
+            result = overlap_replacement(first, second, sdf.SDF_PATH)
+        for path in (sdf.SDF_PATH, sdf.SPEF_PATH):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(result, (["blocked"], 0))
 
     def test_extraction_does_not_widen_either_output(self):
         def extract(script, log_path):

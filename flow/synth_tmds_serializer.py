@@ -118,8 +118,7 @@ def main() -> int:
             if not areas:
                 raise enc.SynthError("no chip area in the Yosys log")
             netlist_sha256 = enc.sha256(netlist)
-            enc.restrict_output(netlist, NETLIST_PATH, allowed)
-            netlist.replace(NETLIST_PATH)
+            enc.publish_output(netlist, NETLIST_PATH, allowed)
     except (enc.SynthError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

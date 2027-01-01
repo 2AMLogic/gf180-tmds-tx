@@ -91,8 +91,7 @@ def export_netlist(pdk: Pdk, destination: Path) -> int:
             return proc.returncode
         pnr.require_output(output, destination)
         instances = len(pnr.netlist_instances(output.read_text()))
-        synth.restrict_output(output, destination, allowed)
-        output.replace(destination)
+        synth.publish_output(output, destination, allowed)
     print(
         f"OK: PDK {pdk.variant} ({pdk.version}); read {pnr.FINAL_DEF.name}; "
         f"{instances} cell instances -- wrote {destination}"

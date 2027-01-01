@@ -113,7 +113,9 @@ a native one.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
+import fcntl
 import hashlib
 import os
 import re
@@ -122,7 +124,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -243,6 +245,28 @@ def working_tree_status(dirty: bool) -> str:
     )
 
 
+def output_problem(staged: Path) -> str | None:
+    """Why ``staged`` is not a file the tool just wrote, or ``None`` if it may be.
+
+    A link of either kind can name an earlier run's output. Moving a symlink
+    would publish only the link, and a hard link shares its mode with the other
+    name, so ``restrict_output`` would change that file too.
+    """
+    try:
+        info = staged.lstat()
+    except FileNotFoundError:
+        return "was not written"
+    if stat.S_ISLNK(info.st_mode):
+        return "was staged as a symlink"
+    if not stat.S_ISREG(info.st_mode):
+        return "was not written as a regular file"
+    if info.st_nlink > 1:
+        return "was staged as a hard link to another file"
+    if info.st_size == 0:
+        return "is empty"
+    return None
+
+
 def output_permissions(path: Path) -> int:
     """The permission bits a replacement for ``path`` may have.
 
@@ -271,6 +295,31 @@ def restrict_output(staged: Path, destination: Path, allowed: int) -> None:
     """
     allowed &= output_permissions(destination)
     staged.chmod(stat.S_IMODE(staged.stat().st_mode) & allowed)
+
+
+@contextlib.contextmanager
+def output_lock(directory: Path) -> Iterator[None]:
+    """Keep other drivers from replacing outputs in ``directory``.
+
+    Locking the directory itself leaves no lock file beside the outputs.
+    """
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def publish_output(staged: Path, destination: Path, allowed: int) -> None:
+    """Replace ``destination`` with ``staged``, as ``restrict_output`` allows.
+
+    The lock spans the check and the rename. Otherwise another run could
+    publish a private file between them and have its access widened.
+    """
+    with output_lock(destination.parent):
+        restrict_output(staged, destination, allowed)
+        staged.replace(destination)
 
 
 def publish_record(path: Path, payload: str, refusal: str | None = None) -> int:
@@ -454,11 +503,9 @@ def synthesize(
     returncode, log = run_yosys(args, log_path)
     if returncode != 0:
         raise SynthError(f"yosys exited {returncode} -- see {log_path}")
-    # Counting follows a symlink, but publication would move only the link.
-    if netlist_path.is_symlink():
-        raise SynthError(f"refusing symlink at Yosys output {netlist_path}")
-    if not netlist_path.is_file():
-        raise SynthError(f"yosys reported success but {netlist_path} was not written")
+    problem = output_problem(netlist_path)
+    if problem:
+        raise SynthError(f"yosys reported success but {netlist_path} {problem}")
     counts = cell_counts(netlist_path)
     assert_fully_mapped(counts)
     return counts, log
@@ -666,8 +713,7 @@ def main() -> int:
                         ]
                     )
                 )
-            restrict_output(netlist, NETLIST_PATH, allowed)
-            netlist.replace(NETLIST_PATH)
+            publish_output(netlist, NETLIST_PATH, allowed)
     except (SynthError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

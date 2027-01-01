@@ -285,7 +285,16 @@ class SkipGdsRecordTest(unittest.TestCase):
         self.assert_def_refused("--skip-gds")
 
     def test_staged_symlink_to_the_previous_def_is_refused(self):
-        self.assert_def_refused(write_def=lambda path: path.symlink_to(self.final_def))
+        self.assert_def_refused(
+            write_def=lambda path: path.symlink_to(self.final_def),
+            reason="was staged as a symlink",
+        )
+
+    def test_staged_hard_link_to_the_previous_def_is_refused(self):
+        self.assert_def_refused(
+            write_def=lambda path: os.link(self.final_def, path),
+            reason="was staged as a hard link",
+        )
 
     def test_empty_def_cannot_reach_gds_merge(self):
         self.assert_def_refused(write_def=Path.touch, reason="is empty")

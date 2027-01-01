@@ -523,10 +523,9 @@ def publish_def(run_def: Path) -> None:
 
 def require_output(output: Path, destination: Path) -> None:
     """Refuse OpenROAD's success unless it wrote ``output``, staged for ``destination``."""
-    if output.is_symlink() or not output.is_file():
-        raise PnrError(f"openroad reported success but {destination} was not written")
-    if output.stat().st_size == 0:
-        raise PnrError(f"openroad reported success but {destination} is empty")
+    problem = synth.output_problem(output)
+    if problem:
+        raise PnrError(f"openroad reported success but {destination} {problem}")
 
 
 def openroad_failed(

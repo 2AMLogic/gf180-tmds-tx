@@ -38,7 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import RID, WHEN, not_root, tcl_path  # noqa: E402
+from _fixtures import RID, WHEN, not_root, overlap_replacement, tcl_path  # noqa: E402
 from flow import gen_pnr_netlist as gen_pnr  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
 from flow import synth_tmds_serializer as serializer  # noqa: E402
@@ -165,6 +165,60 @@ class NetlistRecipeTest(unittest.TestCase):
                 self.assertFalse(netlist.is_symlink())
                 self.assertEqual(netlist.read_bytes(), saved)
                 self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
+
+    def test_synthesis_refuses_a_hard_link_at_the_staged_netlist(self) -> None:
+        def yosys(args, log_path):
+            os.link(linked, yosys_output(args))
+            return 0, log
+
+        for driver in (synth, serializer):
+            with self.synthesis(driver) as (saved, log), mock.patch.object(synth, "run_yosys", yosys):
+                netlist = driver.NETLIST_PATH
+                netlist.parent.mkdir()
+                netlist.write_bytes(saved)
+                netlist.chmod(0o600)
+                cached = netlist.with_name("cached.v")
+                cached.write_bytes(saved)
+                cached.chmod(0o644)
+                for linked in (netlist, cached):
+                    with self.subTest(top=driver.TOP, linked=linked.name):
+                        before = netlist.stat().st_ino
+                        shutil.rmtree(driver.REPORTS_DIR, ignore_errors=True)
+                        status, err = self.run_driver(driver, [f"synth_{driver.TOP}.py"])
+                        self.assertEqual(status, 1)
+                        self.assertIn("was staged as a hard link", err)
+                        self.assertEqual(netlist.stat().st_ino, before)
+                        for path, mode in ((netlist, 0o600), (cached, 0o644)):
+                            self.assertEqual(path.read_bytes(), saved)
+                            self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+                        self.assertEqual(list(driver.RECORDS_DIR.glob("*.md")), [])
+
+    def test_overlapping_synthesis_does_not_widen_netlist_permissions(self) -> None:
+        def yosys(args, log_path):
+            yosys_output(args).write_bytes(saved)
+            return 0, log
+
+        for driver in (synth, serializer):
+            argv = [f"synth_{driver.TOP}.py", "--no-record"]
+
+            def first():
+                self.assertEqual(self.run_driver(driver, argv), (0, ""))
+
+            def second():
+                other = (WHEN, "20990101-000001-0a1b2c3")
+                with mock.patch.object(synth, "new_record_id", return_value=other):
+                    first()
+
+            with (
+                self.subTest(top=driver.TOP),
+                self.synthesis(driver) as (saved, log),
+                mock.patch.object(synth, "run_yosys", yosys),
+            ):
+                netlist = driver.NETLIST_PATH
+                result = overlap_replacement(first, second, netlist)
+                self.assertEqual(stat.S_IMODE(netlist.stat().st_mode), 0o600)
+                self.assertEqual(result, (["blocked"], 0))
+                self.assertEqual(netlist.read_bytes(), saved)
 
     def test_synthesis_replaces_a_destination_symlink_and_keeps_its_target(self) -> None:
         def yosys(args, log_path):
@@ -440,6 +494,48 @@ class NetlistRecipeTest(unittest.TestCase):
         self.assertEqual((status, stdout.getvalue()), (1, ""))
         self.assertIn(f"{out} is empty", stderr.getvalue())
         self.assertEqual(out.read_text(), "old netlist")
+
+    def test_post_route_refuses_a_staged_hard_link(self) -> None:
+        out = self.tmp / "custom.v"
+        cached = self.tmp / "cached.v"
+        for path, mode in ((out, 0o600), (cached, 0o644)):
+            path.write_text(f"old {path.name}")
+            path.chmod(mode)
+        before = out.stat().st_ino
+
+        def link_netlist(script):
+            os.link(linked, tcl_path(script.read_text(), "write_verilog"))
+            return subprocess.CompletedProcess([], 0)
+
+        for linked in (out, cached):
+            with (
+                self.subTest(linked=linked.name),
+                mock.patch.object(gen_pnr.pnr, "run_openroad_script", link_netlist),
+            ):
+                status, err = self.run_driver(gen_pnr, ["gen_pnr_netlist.py", "-o", str(out)])
+                self.assertEqual(status, 1)
+                self.assertIn(f"{out} was staged as a hard link", err)
+                self.assertEqual(out.stat().st_ino, before)
+                for path, mode in ((out, 0o600), (cached, 0o644)):
+                    self.assertEqual(path.read_text(), f"old {path.name}")
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+
+    def test_overlapping_post_route_exports_do_not_widen_permissions(self) -> None:
+        out = self.tmp / "custom.v"
+
+        def write_netlist(script):
+            tcl_path(script.read_text(), "write_verilog").write_text("new netlist")
+            return subprocess.CompletedProcess([], 0)
+
+        def export():
+            argv = ["gen_pnr_netlist.py", "-o", str(out)]
+            self.assertEqual(self.run_driver(gen_pnr, argv), (0, ""))
+
+        with mock.patch.object(gen_pnr.pnr, "run_openroad_script", write_netlist):
+            result = overlap_replacement(export, export, out)
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        self.assertEqual(result, (["blocked"], 0))
+        self.assertEqual(out.read_text(), "new netlist")
 
     def test_post_route_refuses_a_fifo_created_during_export(self) -> None:
         out = self.tmp / "late.v"

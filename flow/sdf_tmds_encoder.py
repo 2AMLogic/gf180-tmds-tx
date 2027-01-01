@@ -78,7 +78,6 @@ Cold-start invocation (requires OpenROAD on `PATH`, run via the pinned
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
 import re
 import shutil
@@ -162,8 +161,7 @@ def publish_extraction(
     pnr.require_output(run_sdf, SDF_PATH)
     pnr.require_output(run_spef, SPEF_PATH)
 
-    with (pnr.BUILD_DIR / "sdf.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with synth.output_lock(STA_DIR):
         synth.restrict_output(run_sdf, SDF_PATH, sdf_allowed)
         synth.restrict_output(run_spef, SPEF_PATH, spef_allowed)
         # Only the first rename needs a rollback if the second one fails.
