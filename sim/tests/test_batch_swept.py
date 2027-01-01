@@ -785,6 +785,29 @@ class SweptLegTests(StubKlt, unittest.TestCase):
             "batch_job_failed: 1 corner(s) (unit-6)",
         )
 
+    def test_a_coordinate_that_is_not_finite_names_no_point(self):
+        """Issue #1937: a non-finite temperature, supply or rate is refused
+        as a ``BatchError`` -- an oversized integer too, which used to
+        overflow ``float()`` -- so the unrun summary still falls back to
+        klt's own id for it. An absent or null rate stays a rateless point."""
+        echo = {"corner_id": "tt/unit-0", "process": "tt", "temperature_c": 27, "params": {"vdd_val": 3.3}}
+        self.assertEqual(batch_mod.swept_point(echo), make_point())
+        nulled = {**echo, "params": {**echo["params"], "rate_val": None}}
+        self.assertIsNone(batch_mod.swept_point(nulled).rate_mbps)
+        for field in ("temperature_c", "vdd_val", "rate_val"):
+            for bad in (float("inf"), float("-inf"), float("nan"), 10**400):
+                with self.subTest(field=field, bad=repr(bad)[:8]):
+                    corner = {**echo, "params": dict(echo["params"]), "diagnostics": [{"code": "lost_shard"}]}
+                    (corner if field == "temperature_c" else corner["params"])[field] = bad
+                    with self.assertRaisesRegex(batch_mod.BatchError, f"names no {field}$"):
+                        batch_mod.swept_point(corner)
+                    named = {**echo, "corner_id": "tt/unit-1", "diagnostics": [{"code": "lost_shard"}]}
+                    unrun = batch_mod._unrun_corners({"corners": [corner, named]})
+                    self.assertEqual(
+                        batch_mod._unrun_summary(unrun),
+                        f"lost_shard: 2 corner(s) (tt/unit-0, {make_point().corner_id})",
+                    )
+
     def test_an_unrun_shard_klt_cannot_resume_is_not_resubmitted(self):
         self.set_modes({"swept": LOST})
         with mock.patch.object(batch_mod, "_resumable", return_value=False):

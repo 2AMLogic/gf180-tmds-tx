@@ -129,6 +129,41 @@ class TestbenchTransientValidationTests(unittest.TestCase):
         self.assertEqual(tb.transient, {})
 
 
+class FiniteNumberTests(unittest.TestCase):
+    """``is_finite_number`` -- the one number rule for a manifest's sweep
+    values and for what the ``klt sim`` report readers count as a reading or
+    a coordinate (issue #1937)."""
+
+    def test_only_a_finite_int_or_float_is_a_number(self):
+        for value in (0, -3, 2.5, -0.0, 1.5e308, 2**1023):
+            with self.subTest(value=repr(value)[:12]):
+                self.assertIs(tb_mod.is_finite_number(value), True)
+        unusable = (float("inf"), float("-inf"), float("nan"), 2**1024, -(10**400))
+        for value in (*unusable, True, False, None, "2", [1], {"value": 1}):
+            with self.subTest(value=repr(value)[:12]):
+                self.assertIs(tb_mod.is_finite_number(value), False)
+
+    def test_the_loader_holds_sweep_values_to_it(self):
+        def load_with(values):
+            return load_testbench(
+                self,
+                {
+                    "netlist": "frag.spice",
+                    "measure": {"x": "v(x)"},
+                    "params": {"duty_pct": 50},
+                    "envelope_sweeps": {"duty_pct": values},
+                },
+            )
+
+        self.assertEqual(load_with([50, 44.375]).envelope_sweeps, {"duty_pct": (50, 44.375)})
+        # An integer too large for a float is refused as a manifest error,
+        # like the rest, rather than escaping as an OverflowError.
+        for bad in (float("inf"), float("nan"), 10**400, True, "45"):
+            with self.subTest(bad=repr(bad)[:12]):
+                with self.assertRaisesRegex(ValueError, "distinct finite numeric values"):
+                    load_with([50, bad])
+
+
 class TestbenchNetlistTextTests(unittest.TestCase):
     """Issue #689: ``load`` keeps the fragment text it validated on the
     ``Testbench`` (``netlist_text``), so a caller that renders the fragment

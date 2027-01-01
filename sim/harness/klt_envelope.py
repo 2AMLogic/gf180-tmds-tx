@@ -91,7 +91,7 @@ from .runner import (
     _param_lines,
     _prepare_options,
 )
-from .testbench import MANIFEST_NAME, TESTBENCH_DIRNAME, Testbench
+from .testbench import MANIFEST_NAME, TESTBENCH_DIRNAME, Testbench, is_finite_number
 
 #: DR-0010 pins the PDK variant for this block; a committed request must not
 #: depend on which PDK install happened to generate it. The request's
@@ -406,7 +406,7 @@ def _parameter_slices(corners: list[dict], tb: Testbench):
     for entry in corners:
         params = entry.get("params") or {}
         key = tuple(params.get(name) for name in tb.envelope_sweeps)
-        if not all(type(v) in (float, int) for v in key) or key not in groups:
+        if not all(is_finite_number(v) for v in key) or key not in groups:
             raise EnvelopeError(f"unexpected swept parameters at {entry.get('corner_id')}: {key}")
         groups[key].append(entry)
     for key, entries in groups.items():

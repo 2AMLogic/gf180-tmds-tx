@@ -349,6 +349,25 @@ class Testbench:
         return record
 
 
+def is_finite_number(value: object) -> bool:
+    """Whether ``value`` is a number a reading or a coordinate can be: an
+    ``int`` or a ``float`` that is finite.
+
+    One rule for a manifest's sweep values here and for a ``klt sim`` report
+    corner's measurements and coordinates in ``batch`` and ``klt_envelope``
+    (issue #1937). A boolean is not a number although Python counts it as an
+    integer, and neither is ``NaN``, an infinity -- what ``json`` decodes an
+    out-of-range literal such as ``1e999`` to -- or an integer too large for
+    a float.
+    """
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large to convert to a float
+        return False
+
+
 def _require(manifest: dict, key: str, path: Path):
     if key not in manifest:
         raise ValueError(f"{path}: missing required key {key!r}")
@@ -584,7 +603,7 @@ def load(
         if name not in tb.params:
             raise ValueError(f"{manifest_path}: swept parameter {name!r} needs a default in params")
         if not isinstance(values, list) or not values or not all(
-            type(v) in (int, float) and math.isfinite(v) for v in values
+            is_finite_number(v) for v in values
         ) or len(set(values)) != len(values):
             raise ValueError(f"{manifest_path}: {name!r} sweep needs distinct finite numeric values")
         tb.envelope_sweeps[name] = tuple(values)
