@@ -89,6 +89,22 @@ TCQ_BENCH_S = 0.0
 TCQ_RTL_S = 1.5e-9
 TEDGE_D_S = 200e-12
 
+# The insertion order of TIMING_NOTES and LEVELS sets the default case order.
+TIMING_NOTES = {
+    "bench-stagger": (
+        "D0 moves on the clock's falling edge, D1 on its rising edge -- the "
+        "half-period stagger the analog benches drive."
+    ),
+    "same-edge": (
+        "Both words move a clock-to-Q after the rising edge, as the serializer "
+        "launched them before DR-0022: D0 moves inside its own high half."
+    ),
+    "rtl-stagger": (
+        "DR-0022: D1 a clock-to-Q after the rising edge, D0 a clock-to-Q after "
+        "the falling edge, so each settles before the half-period that selects it."
+    ),
+}
+
 #: Stimulus levels: the analog benches' own data and clock levels
 #: (sim/cml-driver-eye-realmux), or rail-to-rail CMOS on both.
 LEVELS = {
@@ -153,20 +169,6 @@ def run_case(
     out_data = case_dir / "pad.dat"
     d0 = _schedule(0, style)
     d1 = _schedule(1, style)
-    timing_notes = {
-        "bench-stagger": (
-            "D0 moves on the clock's falling edge, D1 on its rising edge -- the "
-            "half-period stagger the analog benches drive."
-        ),
-        "same-edge": (
-            "Both words move a clock-to-Q after the rising edge, as the serializer "
-            "launched them before DR-0022: D0 moves inside its own high half."
-        ),
-        "rtl-stagger": (
-            "DR-0022: D1 a clock-to-Q after the rising edge, D0 a clock-to-Q after "
-            "the falling edge, so each settles before the half-period that selects it."
-        ),
-    }
     fields = {
         "case": f"{style}/{levels}",
         "temp_c": f"{TEMP_C:g}",
@@ -175,7 +177,7 @@ def run_case(
         "tbit_ps": f"{TBIT_S * 1e12:.1f}",
         "pdk_variant": pdk.variant,
         "pdk_version": pdk_version,
-        "timing_note": timing_notes[style],
+        "timing_note": TIMING_NOTES[style],
         "levels_note": (
             "the analog benches' own (data 0.85/0.55 x vdd, clock 0.60/0.30 x vdd)"
             if levels == "bench"
@@ -277,13 +279,9 @@ def main() -> int:
         epilog="Runs one ngspice -b per case, sequentially, under the git-ignored "
         f"{WORK_ROOT.relative_to(REPO_ROOT)}/.",
     )
-    parser.add_argument(
-        "--styles",
-        nargs="+",
-        default=["bench-stagger", "same-edge", "rtl-stagger"],
-        choices=["bench-stagger", "same-edge", "rtl-stagger"],
-    )
-    parser.add_argument("--levels", nargs="+", default=["bench", "cmos"], choices=sorted(LEVELS))
+    styles = list(TIMING_NOTES)
+    parser.add_argument("--styles", nargs="+", default=styles, choices=styles)
+    parser.add_argument("--levels", nargs="+", default=list(LEVELS), choices=sorted(LEVELS))
     args = parser.parse_args()
 
     try:
