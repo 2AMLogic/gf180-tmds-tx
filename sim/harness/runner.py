@@ -466,11 +466,17 @@ def filter_progress_trace(text: str, *, keep: bool = False) -> str:
 
     These are not suppressible by any netlist directive -- ``.options
     noinit`` touches only the operating-point node table (issue #305/#317,
-    verified on ngspice-47) -- so the write path is the only lever. Applied
-    at write time, after everything that *reads* the output has seen it:
-    the measurement read, the exit-status handling and the ngspice-error
-    extraction in ``run_point`` all still see the unfiltered text, and no
-    ``m_*`` line can match the anchored pattern anyway.
+    verified on ngspice-47) -- so the write path is the only lever.
+
+    The text returned here is also the text ``run_point`` parses (issue
+    #1723): its measurement read and its ngspice-error extraction scan the
+    log text, not the raw output, so neither allocates or scans a line the
+    log does not hold. That is sound only because a dropped line can be
+    neither a reading nor a diagnostic -- the anchored pattern cannot match
+    an ``m_*`` line (``_MEAS_RE``) or any prefix ``_ERROR_RE`` accepts --
+    and because removing whole newline-terminated lines leaves every other
+    line, and their order, exactly as ``str.splitlines`` saw them in the
+    raw text. A change that widens this filter must keep both true.
 
     Only whole matching lines are removed -- matching line plus its
     newline -- so every other byte is preserved exactly: an output with no
@@ -714,8 +720,9 @@ def run_point(
     run does not touch the evidence tree. The log is ngspice's
     output with the ``Reference value :`` solver progress trace dropped
     (see ``filter_progress_trace``; a manifest ``options`` entry
-    ``"reftrace=1"`` keeps it) -- the deck's measurements, exit status and
-    error extraction are all taken from the unfiltered text.
+    ``"reftrace=1"`` keeps it), and that log text is the one transcript
+    the deck's measurements and the error extraction are read from (issue
+    #1723): a log holds every line its point's result was parsed from.
 
     Grid callers supply the control commands, options, PDK version and DUT
     preparation. A standalone point prepares its own. The result's
@@ -762,9 +769,12 @@ def run_point(
             dut_sha256=dut.sha256,
         )
     elapsed = time.monotonic() - started
-    log_path.write_text(filter_progress_trace(output, keep=options.keep_progress_trace))
+    # One transcript from here on (issue #1723): what the log holds is what
+    # the measurement and error scans below read.
+    transcript = filter_progress_trace(output, keep=options.keep_progress_trace)
+    log_path.write_text(transcript)
 
-    lines = output.splitlines()
+    lines = transcript.splitlines()
     measurements = _measurements_from_lines(lines)
     missing = [name for name in tb.measure if name not in measurements]
     message = ""

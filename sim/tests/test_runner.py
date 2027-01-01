@@ -1136,6 +1136,132 @@ class LocalPointResultTests(unittest.TestCase):
         )
 
 
+class LocalPointTranscriptTests(unittest.TestCase):
+    """Issue #1723: the local ``run_point`` parses the text it writes to the
+    log. The progress-trace filter's return value is the one transcript both
+    the log write and the result -- readings, missing names, first ngspice
+    error -- are taken from, so the parser never splits or scans a line the
+    log does not hold, and the ``"reftrace=1"`` opt-out that keeps the trace
+    in the log changes nothing the result says.
+
+    Stubbed ngspice replaying fixture transcripts, never a live run (see
+    ``ProgressTraceFilterTests``). Each transcript carries progress lines the
+    filter drops, progress-like lines it must keep, a warning that quotes
+    the progress phrase, and real errors.
+    """
+
+    _MEASURE = {"vout": "v(out)", "idd": "-i(vdd)", "vin": "v(in)"}
+    _VOUT = "m_vout = 6.9043645202e-01\n"
+    _IDD_VIN = "m_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+    _ALL_MEASURED = {"vout": 0.69043645202, "idd": -0.0012345678901, "vin": 3.3}
+    _FIRST_ERROR = 'Error: RHS "-i(vdd)" invalid'
+    # A progress line the log drops, anywhere in a transcript.
+    _TRACE = " Reference value :  4.83720e+00\n"
+    # The same, as the unterminated last line of the output.
+    _TRACE_AT_EOF = " Reference value :  1.00000e-09"
+    # Progress-like, but not the whole-line shape: each stays in the log.
+    _NEGATIVE = " Reference value :  -1.00000e+00\n"
+    _ONE_SPACE = " Reference value : 1.00000e+00\n"
+    _QUOTING_WARNING = "Warning: last Reference value :  1.00000e+00 was negative\n"
+
+    def _transcript(self, readings):
+        """``(stdout, stderr, default log)`` for a run that printed
+        ``readings``. The default log is spelled out from the pieces that
+        stay, not computed with the filter under test."""
+        stdout_kept = [
+            "\nCircuit: * transcript fixture\n\n",
+            self._VOUT,
+            self._NEGATIVE,
+            readings,
+            "No. of Data Rows : 1234\n",
+        ]
+        stderr_kept = [
+            self._QUOTING_WARNING,
+            self._ONE_SPACE,
+            self._FIRST_ERROR + "\n",
+            'Error: RHS "v(in)" invalid\n',
+        ]
+        stdout = (
+            stdout_kept[0]
+            + self._TRACE * 2
+            + "".join(stdout_kept[1:3])
+            + self._TRACE
+            + "".join(stdout_kept[3:])
+        )
+        stderr = (
+            self._TRACE
+            + "".join(stderr_kept[:2])
+            + self._TRACE
+            + "".join(stderr_kept[2:])
+            + self._TRACE_AT_EOF
+        )
+        return stdout, stderr, "".join(stdout_kept) + "\n" + "".join(stderr_kept)
+
+    def _run(self, stdout, stderr, options):
+        """``run_point`` against a stubbed ngspice replaying the transcript;
+        returns the result and the log text exactly as written."""
+        tb = options_testbench(self, measure=self._MEASURE, options=options)
+        point = make_point()
+        workdir = make_temp_dir(self)
+        proc = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=stderr)
+        with mock.patch.object(runner_mod.subprocess, "run", return_value=proc):
+            result = runner_mod.run_point(tb, fake_pdk(), point, workdir)
+        return result, (workdir / result.log).read_bytes().decode()
+
+    def _assert_log_and_result(self, readings, *, status, measurements, missing, message):
+        stdout, stderr, default_log = self._transcript(readings)
+        for options, expected_log in (
+            ([], default_log),
+            (["reftrace=1"], stdout + "\n" + stderr),
+        ):
+            with self.subTest(options=options):
+                result, log = self._run(stdout, stderr, options)
+                self.assertEqual(log, expected_log)
+                self.assertEqual(result.status, status)
+                self.assertEqual(result.measurements, measurements)
+                self.assertEqual(result.missing, missing)
+                self.assertEqual(result.message, message)
+
+    def test_a_complete_transcript_is_ok_whether_or_not_the_trace_is_kept(self):
+        # Errors are in the transcript, but nothing is missing: no message.
+        self._assert_log_and_result(
+            self._IDD_VIN,
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
+    def test_a_partial_transcript_quotes_the_first_real_error_either_way(self):
+        # Not a progress line, a progress-like line or the warning quoting
+        # the phrase, all of which come first: the first ``Error:`` line.
+        self._assert_log_and_result(
+            "",
+            status="failed",
+            measurements={"vout": 0.69043645202},
+            missing=["idd", "vin"],
+            message=self._FIRST_ERROR,
+        )
+
+    def test_the_result_is_parsed_from_the_text_the_log_holds(self):
+        # Through the real filter the raw and the filtered text cannot
+        # disagree -- a dropped line is never a reading or a diagnostic --
+        # so a stand-in returning a different transcript is what shows which
+        # one the parser reads.
+        stdout, stderr, _ = self._transcript(self._IDD_VIN)
+        written = "m_vin = 1.5\nError: only in the log text\n"
+        for options, keep in (([], False), (["reftrace=1"], True)):
+            with self.subTest(options=options), mock.patch.object(
+                runner_mod, "filter_progress_trace", return_value=written
+            ) as filtered:
+                result, log = self._run(stdout, stderr, options)
+                filtered.assert_called_once_with(stdout + "\n" + stderr, keep=keep)
+                self.assertEqual(log, written)
+                self.assertEqual(result.measurements, {"vin": 1.5})
+                self.assertEqual(result.missing, ["vout", "idd"])
+                self.assertEqual(result.message, "Error: only in the log text")
+
+
 class LocalGridResultCollectionTests(unittest.TestCase):
     """Issue #518: the local ``run_grid`` accounts for each completed point
     one way, through the worker's return, so the list it hands back is in
