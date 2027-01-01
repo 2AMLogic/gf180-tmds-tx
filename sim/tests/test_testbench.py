@@ -440,17 +440,15 @@ class MeasureLineBreakTests(unittest.TestCase):
             with self.subTest(card=label):
                 self._refused({"first": card}, "'first'", problem)
 
-    def test_an_entry_a_block_expands_to_is_held_to_the_rule(self):
-        """A block's signal is spliced into the entries it expands to, so a
-        line break in one reaches the deck the same way. The refusal names
-        the expanded entry and the block it came from."""
+    def test_crossings_rejects_a_hidden_command_before_expansion(self):
         hidden = f"v(vd)\n  {self.FINER}\n  let m_q = v(vd)"
-        self._refused(
-            {"x": "v(x)"},
-            "'xthr_a' (expanded from the 'crossings' block)",
-            self.EXPRESSION,
-            crossings={"gate": "v(g)", "ui": "v(tui)", "slots": 2, "signals": {"a": hidden}},
-        )
+        crossings = {"gate": "v(g)", "ui": "v(tui)", "slots": 2, "signals": {"a": hidden}}
+        with self.assertRaisesRegex(
+            ValueError, r"tb\.json: 'crossings' 'a' must be a node vector v\(\.\.\.\)\Z"
+        ):
+            self._load({"x": "v(x)"}, crossings=crossings)
+
+    def test_carriage_return_in_transitions_names_the_expanded_measurement(self):
         self._refused(
             {"x": "v(x)"},
             "'lv_b10_y' (expanded from the 'transitions' block)",
