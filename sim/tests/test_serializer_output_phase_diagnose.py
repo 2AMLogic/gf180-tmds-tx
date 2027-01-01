@@ -146,6 +146,9 @@ class CommandLineTests(unittest.TestCase):
                 self.assertEqual(len(decks), 6)
                 for deck in decks:
                     self.assertIn(revision, deck)
+                    self.assertIn(
+                        f'\n.include "{pdk.design_include}"\n.lib "{pdk.model_lib}" ss\n', deck
+                    )
                 self.assertIn(f"(open_pdks {revision})", out.getvalue())
 
     def test_missing_ngspice_exits_before_launch(self):
