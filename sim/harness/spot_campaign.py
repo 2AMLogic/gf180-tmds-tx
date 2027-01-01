@@ -63,14 +63,19 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import HARNESS_VERSION, corners as corners_mod, evidence_store, report, runner
+from . import (
+    HARNESS_VERSION,
+    REPO_ROOT,
+    SIM_DIR,
+    corners as corners_mod,
+    evidence_store,
+    report,
+    runner,
+)
 from .evidence_lint import parse_fields
 from .pdk import Pdk, PdkConfigError, PdkNotFound, find_pinned_pdk
 from .runner import NgspiceMissing, PointResult
 from .testbench import Testbench, load as load_testbench
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SIM_DIR = REPO_ROOT / "sim"
 
 EXIT_OK = 0
 EXIT_CHECK_FAILED = 1

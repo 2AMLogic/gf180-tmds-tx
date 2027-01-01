@@ -9,4 +9,16 @@ gf180mcu's 3.3 V core devices) high-speed transient claims. See
 sim/README.md.
 """
 
+from pathlib import Path
+
 HARNESS_VERSION = "0.1.0"
+
+#: Checkout root -- ``sim/harness/__init__.py`` -> ``<repo>``. How deep the
+#: package sits below the checkout is stated here and nowhere else: a module
+#: that needs either path reads it with ``from . import ...`` and does not
+#: count up from its own ``__file__`` (``sim/tests/test_harness_paths.py``).
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: The ``sim/`` tree: the benches, their records, ``pdk.json`` and the
+#: git-ignored ``.work/`` scratch.
+SIM_DIR = REPO_ROOT / "sim"
