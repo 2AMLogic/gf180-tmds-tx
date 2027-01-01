@@ -316,8 +316,12 @@ measurement's `limits`, and every graded check tagged with its DR-0013 row
 mandated grid — `corners.process` × `temperature_c` × a zipped (supply,
 rate) `params` axis — so one report covers 90 corners and pins one netlist
 hash. `python3 sim/run_envelope.py verify <experiment> <ID>` then holds the
-collected report to the bench's contract: `klt sim`'s own verdict, every
-grid point exactly once, and the harness's own checks — including the
+collected report to the bench's contract: first that the report belongs to
+the circuit body beside it — it names its sibling `<ID>.body.spice` from the
+repo root and pins the SHA-256 of the bytes in that file, so a report filed
+under another record's ID is refused however its grid reads (#2029) — then
+`klt sim`'s own verdict, every grid point exactly once, and the harness's own
+checks — including the
 grid-level `min_spread_pct` check that proves the rate axis reached the
 stimulus and that `klt sim` cannot grade per corner. For the eye mask,
 `verify cml-driver-eye-mask` reads the manifest citations, requires one
