@@ -179,7 +179,6 @@ def main() -> int:
         return 1
 
     when, rid = synth.new_record_id()
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = REPORTS_DIR / f"{rid}.sta.log"
 
     STA_DIR.mkdir(parents=True, exist_ok=True)

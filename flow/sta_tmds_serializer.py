@@ -483,7 +483,6 @@ def main() -> int:
         synth.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
         synth.RECORDS_DIR.mkdir(parents=True, exist_ok=True)
         work = REPO_ROOT / "flow" / "build" / "sta_serializer"
-        work.mkdir(parents=True, exist_ok=True)
 
         # The constraints and queries do not depend on the corner; only the Liberty does.
         prepared = [
