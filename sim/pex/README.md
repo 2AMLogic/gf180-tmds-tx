@@ -242,12 +242,14 @@ stops before `klt pex` (issue #2052). The run command selects the mask requests
 with a glob: a second generation into a reused folder overwrote the names it
 produced and left the rest in place, so a rate removed from the bench since
 the first one still reached the run — 225 units per leg for the intended 180.
-Of two generations given one ID, exactly one writes. A write that fails
-part-way leaves its ID reserved too: retry with a fresh `<record-id>`. `--check`
-writes nothing and claims nothing. Only a direct child of `runs/` is
-single-use; a generation into the scratch default or any other `--outdir`
-overwrites the files it names and leaves every other file there alone, so do
-not point the glob at a reused folder.
+Of two generations given one ID, exactly one writes. A symlink under `runs/` is
+an existing ID too, wherever it points, and a path with a missing folder before
+a `..` is refused without taking an ID. A write that fails part-way leaves its
+ID reserved too: retry with a fresh `<record-id>`. `--check` writes nothing and
+claims nothing. Only a direct child of `runs/` is single-use; a generation into
+the scratch default or any other `--outdir` overwrites the files it names and
+leaves every other file there alone, so do not point the glob at a reused
+folder.
 
 Each request's own `--pins`-matching DUT include is the swap point; the
 extracted leg re-points only that one line. The extract-only structural

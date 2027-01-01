@@ -573,24 +573,27 @@ def _check_body(path: Path, text: str, dut_path: Path, expected_x: str) -> None:
 
 
 def _saved_run(out_dir: Path) -> Path | None:
-    """The saved-run folder ``out_dir`` names -- a direct child of
-    ``RUNS_DIR`` -- or ``None`` for the scratch default and every other
-    folder.
+    """The path whose creation claims the saved run ``out_dir`` names -- a
+    direct child of ``RUNS_DIR`` -- or ``None`` for the scratch default and
+    every other folder.
 
-    Two spellings name one: the folder the files would land in, every
-    symlink followed, and the directory entry itself, its parent resolved
-    and its own name kept. The second catches an entry under ``RUNS_DIR``
-    that is a symlink to somewhere else: it already exists there, so its ID
-    is taken. Nothing is created here.
+    An entry of ``RUNS_DIR`` is itself the path, wherever it points: a
+    symlink there is an ID already taken, so it must not lead on to a
+    sibling that is still free. A symlink elsewhere is followed one link at
+    a time, up to the first such entry. The path keeps its spelling for the
+    filesystem to judge, and nothing is created here.
     """
     runs = RUNS_DIR.resolve()
-    candidates = [out_dir.resolve()]
-    if out_dir.name not in ("", ".."):
-        candidates.append(out_dir.parent.resolve() / out_dir.name)
-    for candidate in candidates:
-        if candidate.parent == runs:
-            return candidate
-    return None
+
+    def is_entry(path: Path) -> bool:
+        return path.name not in ("", "..") and path.parent.resolve() == runs
+
+    path = out_dir
+    for _ in range(40):  # Linux follows no more links than this in one path
+        if is_entry(path) or not path.is_symlink():
+            break
+        path = path.parent / path.readlink()
+    return path if is_entry(path) or path.resolve().parent == runs else None
 
 
 def _create_output_dirs(out_dir: Path) -> None:
@@ -605,8 +608,11 @@ def _create_output_dirs(out_dir: Path) -> None:
     folder overwrote the names it produced and left every other pair in
     place, and the run command's ``cml-driver-eye-mask_*.json`` glob
     selected a removed rate's request beside the current ones -- 225 units
-    per leg for 180. The claim is kept when a later write fails, so a partly
-    written ID is never completed by a second generation.
+    per leg for 180. The claim goes through the path as spelled, not a
+    resolved copy of it: one the files could not be written through (a
+    missing folder before a ``..``) fails here, with no ID taken. The claim
+    is kept when a later write fails, so a partly written ID is never
+    completed by a second generation.
 
     Every other folder is created if missing and reused if present.
     """
@@ -614,7 +620,7 @@ def _create_output_dirs(out_dir: Path) -> None:
     if run is None:
         out_dir.mkdir(parents=True, exist_ok=True)
     else:
-        run.parent.mkdir(parents=True, exist_ok=True)
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
         try:
             run.mkdir()
         except FileExistsError:
@@ -622,6 +628,12 @@ def _create_output_dirs(out_dir: Path) -> None:
                 f"{out_dir} already exists; a saved PEX run is written once --"
                 " generate into a fresh sim/pex/runs/<record-id>/ (an ID that"
                 " a failed write left behind stays reserved)"
+            ) from None
+        except (FileNotFoundError, NotADirectoryError):
+            raise SystemExit(
+                f"{out_dir} passes through a folder that does not exist;"
+                " nothing was written and no ID was taken -- name the run"
+                " sim/pex/runs/<record-id>/"
             ) from None
     (out_dir / BODIES_DIRNAME).mkdir(exist_ok=True)
 

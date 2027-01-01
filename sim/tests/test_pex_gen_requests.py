@@ -2097,15 +2097,22 @@ class SavedRunTests(unittest.TestCase):
         run = self.runs / "id"
         (root / "elsewhere").mkdir()
         (self.runs / "linked").symlink_to(root / "elsewhere", target_is_directory=True)
+        (self.runs / "sibling").symlink_to("id", target_is_directory=True)
         (root / "alias").symlink_to(run, target_is_directory=True)
+        (root / "chain").symlink_to(self.runs / "sibling", target_is_directory=True)
+        (root / "chain-out").symlink_to(self.runs / "linked", target_is_directory=True)
         for out_dir, expected in (
             (run, run),
-            (self.runs / "other" / ".." / "id", run),
-            (self.runs.parent / "runs" / "id", run),
+            # Left as spelled: the filesystem decides whether it exists.
+            (self.runs / "other" / ".." / "id", self.runs / "other" / ".." / "id"),
             # A symlink into the runs folder lands its files in a run.
             (root / "alias", run),
-            # An entry of the runs folder is taken, wherever it points.
+            # An entry of the runs folder is taken, wherever it points, and
+            # however it is reached.
             (self.runs / "linked", self.runs / "linked"),
+            (self.runs / "sibling", self.runs / "sibling"),
+            (root / "chain", self.runs / "sibling"),
+            (root / "chain-out", self.runs / "linked"),
             (self.runs, None),
             (self.runs / "..", None),
             (run / "bodies", None),
@@ -2117,8 +2124,76 @@ class SavedRunTests(unittest.TestCase):
             with self.subTest(out_dir=out_dir):
                 self.assertEqual(gen._saved_run(out_dir), expected)
         self.assertEqual(
-            sorted(path.name for path in self.runs.iterdir()), ["linked"]
+            sorted(path.name for path in self.runs.iterdir()), ["linked", "sibling"]
         )
+
+    def test_a_linked_id_does_not_claim_the_sibling_it_points_at(self):
+        """An entry of the runs folder is an ID already taken, also when it
+        is a symlink to a sibling that does not exist yet: following it would
+        write the files under an ID nobody asked for. A path outside the
+        runs folder that leads to that entry is refused the same way."""
+        self.runs.mkdir(parents=True)
+        taken = self.runs / "20270101T000000Z-abc1234"
+        sibling = self.runs / "20270101T000001Z-abc1234"
+        taken.symlink_to(sibling.name, target_is_directory=True)
+        outside = make_temp_dir(self) / "outside"
+        outside.symlink_to(taken, target_is_directory=True)
+        for out_dir in (taken, outside):
+            with self.subTest(out_dir=out_dir):
+                outcome = self._main("--outdir", str(out_dir))
+                self.assertIsInstance(outcome, SystemExit)
+                self.assertIn(f"{out_dir} already exists", str(outcome.code))
+                self.assertEqual(list(self.runs.iterdir()), [taken])
+                self.assertEqual(os.readlink(taken), sibling.name)
+
+        # The sibling was not used up: its own name still claims it.
+        self.assertEqual(self._main("--outdir", str(sibling)), 0)
+        self.assertEqual(self._selected_units(sibling), 180)
+
+    def test_a_link_from_outside_claims_the_run_it_names_once(self):
+        """A symlink elsewhere to a free ID writes that run, and the ID is
+        then taken under both names."""
+        self.runs.mkdir(parents=True)
+        run = self.runs / "20270101T000000Z-abc1234"
+        outside = make_temp_dir(self) / "outside"
+        outside.symlink_to(run, target_is_directory=True)
+        self.assertEqual(self._main("--outdir", str(outside)), 0)
+        self.assertEqual(self._selected_units(run), 180)
+        before = _tree(run)
+        for out_dir in (outside, run):
+            with self.subTest(out_dir=out_dir):
+                outcome = self._main("--outdir", str(out_dir))
+                self.assertIsInstance(outcome, SystemExit)
+                self.assertIn(f"{out_dir} already exists", str(outcome.code))
+                self.assertEqual(_tree(run), before)
+
+    def test_a_missing_folder_before_dotdot_takes_no_id(self):
+        """The filesystem cannot step through a folder that is not there,
+        so no file could be written through such a path. It is refused at the
+        claim, which leaves the ID free for the retry that names it
+        directly."""
+        run = self.runs / "20270101T000000Z-abc1234"
+        root = make_temp_dir(self)
+        outside = root / "outside"
+        outside.symlink_to(self.runs / "other" / ".." / run.name, target_is_directory=True)
+        for out_dir in (
+            self.runs / "other" / ".." / run.name,
+            run / "bodies" / "..",
+            outside,
+        ):
+            with self.subTest(out_dir=out_dir):
+                outcome = self._main("--outdir", str(out_dir))
+                self.assertIsInstance(outcome, SystemExit)
+                self.assertIn(f"{out_dir} passes through a folder", str(outcome.code))
+                self.assertEqual(list(self.runs.iterdir()), [])
+        self.assertEqual(self._main("--outdir", str(run)), 0)
+        self.assertEqual(self._selected_units(run), 180)
+
+        # With the folder there, the same spelling is an ordinary one.
+        (self.runs / "other").mkdir()
+        fresh = self.runs / "other" / ".." / "20270101T000001Z-abc1234"
+        self.assertEqual(self._main("--outdir", str(fresh)), 0)
+        self.assertEqual(self._selected_units(fresh), 180)
 
     def test_a_relative_outdir_under_the_runs_folder_is_claimed(self):
         """The documented command names the run relative to the repository
