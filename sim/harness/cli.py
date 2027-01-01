@@ -18,9 +18,14 @@ import time
 from pathlib import Path
 
 from . import (
+    EXIT_CHECK_FAILED,  # noqa: F401 -- re-exported for callers
+    EXIT_ENVIRONMENT,
+    EXIT_OK,
+    EXIT_SIM_ERROR,
     HARNESS_VERSION,
     REPO_ROOT,
     SIM_DIR,
+    VERDICT_EXIT_CODES,
     corners as corners_mod,
     evidence_store,
     report,
@@ -32,11 +37,6 @@ from .pdk import PdkConfigError, PdkNotFound, find_pdk
 from .runner import NgspiceMissing
 
 WORK_DIR = SIM_DIR / ".work"
-
-EXIT_OK = 0
-EXIT_CHECK_FAILED = 1
-EXIT_SIM_ERROR = 2
-EXIT_ENVIRONMENT = 3
 
 
 def _resolve_tb_path(argument: str) -> Path:
@@ -517,11 +517,7 @@ def run(args: argparse.Namespace) -> int:
     print(f"work dir  : {workdir}")
     print(f"status    : {verdict['status'].upper()}")
 
-    if verdict["status"] == "error":
-        return EXIT_SIM_ERROR
-    if verdict["status"] == "fail":
-        return EXIT_CHECK_FAILED
-    return EXIT_OK
+    return VERDICT_EXIT_CODES[verdict["status"]]
 
 
 def main(argv: list[str] | None = None) -> int:

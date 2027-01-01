@@ -324,9 +324,9 @@ def evaluate_results(
     The Spot runner passes the size of the grid it requested. If the number
     of ``ok`` points differs from the expected count, the status is ``error``
     and any check failures are still returned. Otherwise a violated check
-    is ``fail`` and a clean grid is ``pass``. Each caller keeps its own exit
-    code and precedence -- the Spot runner's missing and empty log checks
-    stay in its wrapper.
+    is ``fail`` and a clean grid is ``pass``. The corner and Spot commands
+    share ``VERDICT_EXIT_CODES``. Missing, extra or empty logs take precedence
+    over the verdict in the Spot runner.
 
     Each ``ok`` point counts toward completion, even when it has no
     readings. Summaries and point limits share the available readings
