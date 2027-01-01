@@ -80,8 +80,8 @@ def _request(
     temperatures: tuple[float, ...] = (27.0, -40.0),
     combinations: tuple[tuple[float, float, float], ...] = ((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
 ) -> dict:
-    """A ``klt sim`` request's ``corners`` block: the process and
-    temperature axes over zipped ``(supply, rate, duty)`` combinations."""
+    """A ``klt sim`` request for the eight DJ measurements over the grid."""
+    names = [f"{prefix}_{load}" for load in cmp_mod.LOADS for prefix in ("dj_ui", "grid_dj_ui")]
     return {
         "corners": {
             "process": [{"name": name, "sections": [name]} for name in processes],
@@ -91,7 +91,8 @@ def _request(
                 "rate_val": [c[1] for c in combinations],
                 "duty_pct": [c[2] for c in combinations],
             },
-        }
+        },
+        "measurements": [{"name": name} for name in names],
     }
 
 
@@ -107,14 +108,12 @@ def _points(request: dict):
 
 
 def _report(corners: list[dict], status: str = "pass") -> dict:
-    names = [f"{prefix}_{load}" for load in cmp_mod.LOADS for prefix in ("dj_ui", "grid_dj_ui")]
     return {
         "status": status,
         "passed": sum(c["status"] == "pass" for c in corners),
         "failed": sum(c["status"] == "fail" for c in corners),
         "errored": sum(c["status"] not in ("pass", "fail") for c in corners),
         "corners": corners,
-        "measurements": [{"name": name} for name in names],
         "environment": {"backend": {"resolved": "batch"}},
     }
 
@@ -148,7 +147,9 @@ class CoverageTests(unittest.TestCase):
 
     def _problems(self) -> list[str]:
         expected = cmp_mod.expected_points(self.request)
-        _, problems = cmp_mod.check_coverage(_report(self.corners), expected)
+        _, problems = cmp_mod.check_coverage(
+            _report(self.corners), expected, self.request["measurements"]
+        )
         return problems
 
     def test_complete_grid_has_no_problems(self):
@@ -181,7 +182,9 @@ class CoverageTests(unittest.TestCase):
         self.corners[:0] = [repeat]
         self.corners.append(extra)
         first = cmp_mod.point_of(repeat)
-        measured, problems = cmp_mod.check_coverage(_report(self.corners), cmp_mod.expected_points(self.request))
+        measured, problems = cmp_mod.check_coverage(
+            _report(self.corners), cmp_mod.expected_points(self.request), self.request["measurements"]
+        )
         self.assertEqual(measured, _measured(self.corners))
         self.assertEqual(
             problems,
@@ -318,7 +321,9 @@ class DutyRowTests(unittest.TestCase):
         for ordered in (corners, corners[::-1]):
             point = cmp_mod.point_of(ordered[0])
             with self.subTest(point=point):
-                measured, problems = cmp_mod.check_coverage(_report(ordered), expected)
+                measured, problems = cmp_mod.check_coverage(
+                    _report(ordered), expected, request["measurements"]
+                )
                 self.assertEqual(problems, [])
                 row = cmp_mod.duty_rows(measured)[45.0]
                 self.assertEqual(row["grid_point"], point)
@@ -425,13 +430,35 @@ class CliTests(unittest.TestCase):
     def test_corner_without_a_measurement_is_a_problem_not_a_crash(self):
         corners = _grid_corners(self.request)
         del corners[0]["measurements"][0]
-        self._collect(_report(corners))
+        report = _report(corners)
+        report["measurements"] = self.request["measurements"]
+        self._collect(report)
         code, out, err = self._main(self.RECORD_ID)
         self.assertEqual((code, err), (1, ""))
         self.assertIn(
             f"PROBLEM: corner {cmp_mod.point_of(corners[0])}: measurement dj_ui_c0 is None", out
         )
         self.assertNotIn("Per duty slice", out)
+
+    def test_measurement_missing_from_both_summary_and_corner_stops_comparison(self):
+        self.request["measurements"].append({"name": "ideal_ui"})
+        for missing in ("ideal_ui", "dj_ui_c0"):
+            with self.subTest(missing=missing):
+                corners = _grid_corners(self.request)
+                for corner in corners:
+                    corner["measurements"].append({"name": "ideal_ui", "value": 3.7e-9})
+                report = _report(corners)
+                report["measurements"] = self.request["measurements"]
+                for row in (report, corners[0]):
+                    row["measurements"] = [m for m in row["measurements"] if m["name"] != missing]
+                self._collect(report)
+                code, out, err = self._main(self.RECORD_ID)
+                self.assertEqual((code, err), (1, ""))
+                point = cmp_mod.point_of(corners[0])
+                self.assertIn(f"PROBLEM: corner {point}: measurement {missing} is None", out)
+                self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
+                self.assertNotIn("50 % controls", out)
+                self.assertNotIn("Per duty slice", out)
 
 
 class CommittedEnvelopeTests(unittest.TestCase):
@@ -445,7 +472,9 @@ class CommittedEnvelopeTests(unittest.TestCase):
         request = cmp_mod.load_request(FULL_GRID_ID)
         cls.report = cmp_mod.load_report(cmp_mod.DUTY_ENVELOPES, FULL_GRID_ID)
         cls.realmux = cmp_mod.load_report(cmp_mod.REALMUX_ENVELOPES, cmp_mod.DEFAULT_REALMUX_ID)
-        cls.corners, cls.problems = cmp_mod.check_coverage(cls.report, cmp_mod.expected_points(request))
+        cls.corners, cls.problems = cmp_mod.check_coverage(
+            cls.report, cmp_mod.expected_points(request), request["measurements"]
+        )
 
     def test_report_covers_the_request_exactly_once_and_passes_the_bench_checks(self):
         self.assertEqual(self.problems, [])
