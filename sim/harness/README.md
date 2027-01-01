@@ -372,6 +372,13 @@ rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
 the start time as the third argument and the matching maximum step as the
 fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
+Each `analyses` entry and each `analyses_by_rate` value is one command line,
+on a bench with or without `transient`. An entry holding a line feed or a
+carriage return is a load error naming the manifest and the entry: `--list`
+marks the bench `!!` and a run or a `--dry-run` preview exits 3 before any
+point runs. To run several commands, give each its own `analyses` entry; an
+`analyses_by_rate` value takes one command.
+
 Each numeric rate may appear only once in `analyses_by_rate` and once in
 `transient.tstop_s_by_rate`. You can use `"270"` in one map and `"270.0"`
 in the other. If both keys appear in the same map, keep only the entry

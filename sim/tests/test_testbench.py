@@ -116,6 +116,96 @@ class TestbenchTransientValidationTests(unittest.TestCase):
                     )
                 self.assertIn(repr(conflict), str(caught.exception))
 
+    def test_each_time_on_a_tran_line_is_converted_once(self):
+        settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
+        lines = ["tran 2e-12 20e-9 0 20e-12", "op", "TrAn\t2p 20n 1n 20p uic"]
+        with mock.patch.object(
+            tb_mod, "_tran_seconds", wraps=tb_mod._tran_seconds
+        ) as convert:
+            per_rate_testbench(self, transient=settings, analyses=lines, analyses_by_rate={})
+        self.assertEqual(
+            [call.args[0] for call in convert.call_args_list],
+            ["2e-12", "20e-9", "0", "20e-12", "2p", "20n", "1n", "20p"],
+        )
+        # Without a declared maximum step, nothing past the stop time is read.
+        with mock.patch.object(
+            tb_mod, "_tran_seconds", wraps=tb_mod._tran_seconds
+        ) as convert:
+            per_rate_testbench(self)
+        self.assertEqual(
+            [call.args[0] for call in convert.call_args_list],
+            ["2e-12", "20e-9", "2e-12", "5e-9"],
+        )
+
+    def test_an_analysis_entry_holding_a_line_break_is_rejected(self):
+        """Issue #2051: the timing checks read an entry as one command, so a
+        second ``tran`` behind a line break ran unchecked -- and was the run
+        the measurements read -- while the record showed the first one's
+        times. Two entries were already held to the declared times."""
+        settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
+        declared = "tran 2e-12 20e-9 0 20e-12"
+        finer = "tran 2e-12 20e-9 0 5e-12"
+        with self.assertRaisesRegex(ValueError, "tmax_s"):
+            per_rate_testbench(
+                self, transient=settings, analyses=[declared, finer], analyses_by_rate={}
+            )
+        for label, brk in (("LF", "\n"), ("CR", "\r"), ("CRLF", "\r\n")):
+            joined = declared + brk + finer
+            behind_op = "op" + brk + finer
+            twice = declared + brk + declared
+            for where, entry, fields in (
+                ("analyses[0]", joined, {"analyses": [joined]}),
+                # A second command behind one that is not a transient.
+                ("analyses[1]", behind_op, {"analyses": [declared, behind_op]}),
+                ("analyses_by_rate[742.5]", joined, {"analyses_by_rate": {"742.5": joined}}),
+                # The declared command twice, or ending in a break, is not one line.
+                ("analyses[0]", twice, {"analyses": [twice]}),
+                ("analyses[0]", declared + brk, {"analyses": [declared + brk]}),
+            ):
+                fields = {"analyses": [declared], "analyses_by_rate": {}, **fields}
+                with self.subTest(line_break=label, where=where, entry=entry):
+                    with self.assertRaises(ValueError) as caught:
+                        per_rate_testbench(self, transient=settings, **fields)
+                    message = str(caught.exception)
+                    self.assertRegex(message, r"^/.*/exp/testbench/tb\.json: ")
+                    self.assertIn(f"{where!r} entry {entry!r} holds a line break", message)
+                    # The refusal itself stays one line for the ``--list`` row.
+                    self.assertFalse(tb_mod.has_line_break(message))
+
+    def test_a_bench_with_no_rate_axis_is_held_to_one_command_per_entry(self):
+        for analyses, where in (
+            (["op\ntran 1n 10n"], "analyses[0]"),
+            (["op", "dc vin 0 1 0.1\rop"], "analyses[1]"),
+        ):
+            with self.subTest(analyses=analyses):
+                with self.assertRaisesRegex(ValueError, "holds a line break") as caught:
+                    load_testbench(
+                        self,
+                        {"netlist": "frag.spice", "measure": {"x": "v(x)"}, "analyses": analyses},
+                    )
+                self.assertIn(f"tb.json: {where!r} entry ", str(caught.exception))
+
+    def test_separate_commands_and_a_continued_raw_card_stay_valid(self):
+        """The one-line rule is on analysis entries only: several commands
+        as separate entries, tabs and SPICE suffixes inside one, and a raw
+        ``meas`` card continued over two lines all load and reach the deck
+        as written."""
+        card = "TRIG v(x) VAL=0.1 RISE=1\n+ TARG v(x) VAL=0.9 RISE=1"
+        lines = ["op", "tran 2e-12 20e-9 0 20e-12", "TrAn\t2p\t20n 1n 20p"]
+        tb = per_rate_testbench(
+            self,
+            transient={"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12},
+            analyses=lines,
+            analyses_by_rate={},
+            measure={"trise": card},
+        )
+        self.assertEqual(tb.analyses, tuple(lines))
+        deck = runner_mod.compose_deck(tb, fake_pdk(), make_point(rate_mbps=742.5))
+        control = deck[deck.index(".control\n") :]
+        for line in (*lines, f"meas tran m_trise {card}"):
+            self.assertIn(f"\n  {line}\n", control)
+        self.assertEqual(control.lower().count("\n  tran"), 2)
+
     def test_maximum_step_hidden_from_ngspice_by_a_comment_is_rejected(self):
         settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
         for start in (";", "$", ";0", "uic"):

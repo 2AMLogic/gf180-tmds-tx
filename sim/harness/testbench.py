@@ -93,6 +93,12 @@ cross-checked against ``transient`` exactly as the default line is
 (``validate_transient``): a mapped line's ``tstop`` must equal that rate's
 ``tstop_s_by_rate`` entry (falling back to ``tstop_s``), so the record's
 captured solver settings keep describing the deck that actually ran.
+
+Every ``analyses`` entry and every ``analyses_by_rate`` value is one command
+line (issue #2051): an entry holding a line feed or a carriage return is
+refused on every bench, so a second command cannot ride behind the one the
+cross-check reads. A bench running several commands lists them as separate
+``analyses`` entries.
 """
 
 from __future__ import annotations
@@ -794,6 +800,18 @@ def _read_as(value: object) -> str:
     return kinds.get(type(value), type(value).__name__)
 
 
+def has_line_break(text: str) -> bool:
+    """Whether ``text`` holds a line feed or a carriage return.
+
+    The one-line rule for text the harness emits as a single control-block
+    command: ngspice ends a command at a line feed and drops a carriage
+    return, so either one changes what runs. A manifest's analysis entries
+    (``validate_transient``) and the ``klt sim`` expression measurements
+    (``request_inputs``) are both held to it.
+    """
+    return "\n" in text or "\r" in text
+
+
 def normalize_newlines(text: str, source: str | Path) -> str:
     """Return ``text`` with CRLF as LF, refusing any other carriage return.
 
@@ -914,6 +932,9 @@ def validate_transient(tb: Testbench) -> None:
     (falling back to ``tstop_s``), and every mapped rate must be one the
     manifest actually declares -- an orphaned or mistyped rate key would
     otherwise silently fall back to the default window at run time.
+
+    Each entry is one command line, with or without ``transient`` settings
+    (``_validate_one_line``): the cross-check reads an entry as one command.
     """
     if tb.analyses_by_rate and not tb.rates_mbps:
         raise ValueError(
@@ -929,6 +950,10 @@ def validate_transient(tb: Testbench) -> None:
             "solver settings with no declared operating point, are both errors) -- "
             f"got rates_mbps={list(tb.rates_mbps)!r} transient={tb.transient!r}"
         )
+    for index, entry in enumerate(tb.analyses):
+        _validate_one_line(tb, f"analyses[{index}]", entry)
+    for rate, entry in tb.analyses_by_rate.items():
+        _validate_one_line(tb, f"analyses_by_rate[{rate:g}]", entry)
     if not tb.transient:
         return
     missing = [key for key in TRAN_TIME_TOKENS if key != "tmax_s" and key not in tb.transient]
@@ -978,6 +1003,26 @@ def validate_transient(tb: Testbench) -> None:
         )
 
 
+def _validate_one_line(tb: Testbench, where: str, entry: str) -> None:
+    """Refuse an analysis entry that is more than one command line.
+
+    The deck carries each entry verbatim, so a line feed inside one starts a
+    second command there. The checks on a ``tran`` command split the entry
+    on whitespace and read its first command only: a second ``tran`` behind
+    a line break ran unchecked, and the results measured were its own
+    (issue #2051). A carriage return is refused with it (``has_line_break``).
+    Only a string can carry either one into the deck, so nothing else is
+    judged here.
+    """
+    if isinstance(entry, str) and has_line_break(entry):
+        raise ValueError(
+            f"{tb.directory / MANIFEST_NAME}: {where!r} entry {entry!r} holds a line "
+            "break -- the checks read an entry as one command line, so text after "
+            "the break would reach ngspice unchecked. Give each command its own "
+            "'analyses' entry; an 'analyses_by_rate' entry takes one command"
+        )
+
+
 def _validate_rate_declared(tb: Testbench, rate: float) -> None:
     if rate not in tb.rates_mbps:
         raise ValueError(
@@ -1020,11 +1065,14 @@ def _validate_tran_lines(
             "no 'tran ...' line to apply them to"
         )
     for line, tokens in tran_lines:
+        # The line's arguments as seconds, each converted once, in order.
+        seconds: list[float] = []
         for key, expected in times.items():
             index = TRAN_TIME_TOKENS[key]
             try:
                 # Earlier arguments must be times too: ngspice ignores all after a ';'.
-                actual = [_tran_seconds(tokens[i]) for i in range(1, index + 1)][-1]
+                seconds += map(_tran_seconds, tokens[len(seconds) + 1 : index + 1])
+                actual = seconds[index - 1]
             except (IndexError, ValueError) as exc:
                 raise ValueError(
                     f"{manifest_path}: 'transient.{key}' requires finite times through "

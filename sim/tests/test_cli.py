@@ -1409,5 +1409,102 @@ class CliMalformedTemperatureTests(unittest.TestCase):
                 self.assertIn("\nCorner sets:\n", out.getvalue())
 
 
+class CliMultilineAnalysisTests(unittest.TestCase):
+    """Issue #2051: an analysis entry holding a line break is refused by
+    manifest and entry before a grid is resolved. ``--list`` marks the bench
+    ``!!`` for CI, and a run or a batch preview exits 3 with nothing run."""
+
+    DECLARED = "tran 2e-12 5e-9 0 20e-12"
+    FINER = "tran 2e-12 5e-9 0 5e-12"
+
+    def _bench(self, **fields: object) -> tuple[Path, Path]:
+        """A one-rate transient experiment declaring a 20 ps maximum step,
+        with ``fields`` laid over its manifest. Returns it and the manifest."""
+        exp, bench, _ = _experiment(self, name="two-trans")
+        transient = {**SOLVER_METHOD_TRANSIENT["transient"], "tmax_s": 20e-12}
+        manifest = _write_manifest(
+            bench,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)"},
+                **SOLVER_METHOD_TRANSIENT,
+                "transient": transient,
+                "analyses": [self.DECLARED],
+                **fields,
+            },
+        )
+        return exp, manifest
+
+    def _cases(self):
+        for label, brk in (("LF", "\n"), ("CR", "\r"), ("CRLF", "\r\n")):
+            entry = self.DECLARED + brk + self.FINER
+            yield f"default {label}", {"analyses": [entry]}, "analyses[0]", entry
+            yield (
+                f"per-rate {label}",
+                {"analyses_by_rate": {"742.5": entry}},
+                "analyses_by_rate[742.5]",
+                entry,
+            )
+
+    def _refusal(self, manifest: Path, where: str, entry: str) -> str:
+        return (
+            f"{manifest}: {where!r} entry {entry!r} holds a line break -- the checks "
+            "read an entry as one command line, so text after the break would reach "
+            "ngspice unchecked. Give each command its own 'analyses' entry; an "
+            "'analyses_by_rate' entry takes one command"
+        )
+
+    def test_a_run_and_a_batch_preview_exit_3_naming_the_manifest_and_entry(self):
+        commands = (["--no-write", "-j", "3"], ["--backend", "batch", "--dry-run"])
+        for label, fields, where, entry in self._cases():
+            exp, manifest = self._bench(**fields)
+            for extra in commands:
+                with self.subTest(case=label, command=" ".join(extra)):
+                    grid = mock.Mock()
+                    run = run_stubbed_cli([str(exp), *extra], grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertEqual(
+                        run["err"], f"error: {self._refusal(manifest, where, entry)}\n"
+                    )
+                    self.assertEqual(run["out"], "")
+                    grid.assert_not_called()
+
+    def test_the_second_command_as_its_own_entry_is_held_to_the_declared_times(self):
+        exp, manifest = self._bench(analyses=[self.DECLARED, self.FINER])
+        grid = mock.Mock()
+        run = run_stubbed_cli([str(exp), "--no-write"], grid)
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn(f"error: {manifest}: 'transient.tmax_s'=2e-11 does not match", run["err"])
+        grid.assert_not_called()
+
+    def test_one_command_per_entry_runs(self):
+        exp, _ = self._bench()
+
+        def grid(tb, pdk, points, workdir, **kwargs):
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points
+            ]
+
+        run = run_stubbed_cli(
+            [str(exp), "--corners", "tt", "--temps", "27", "--supply-tol", "0", "--no-write"],
+            grid,
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("summary (1/1 points ok", run["out"])
+
+    def test_list_marks_the_bench_and_keeps_listing(self):
+        for label, fields, where, entry in self._cases():
+            with self.subTest(case=label):
+                exp, manifest = self._bench(**fields)
+                with mock.patch.object(cli_mod, "SIM_DIR", exp.parent):
+                    code, out = run_cli(cli_mod.main, ["--list"])
+                self.assertEqual(code, cli_mod.EXIT_OK)
+                row = f"  {'two-trans':<20} !! {self._refusal(manifest, where, entry)}\n"
+                self.assertIn(row, out)
+                self.assertEqual(out.count("!!"), 1)
+                self.assertIn("\nCorner sets:\n", out)
+
+
 if __name__ == "__main__":
     unittest.main()
