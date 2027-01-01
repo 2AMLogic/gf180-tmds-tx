@@ -19,19 +19,24 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
+    FALLBACK_VOUT,
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    SELECTED_VOUT,
     SOLVER_METHOD_TRANSIENT,
     _experiment,
     _write_manifest,
     counted_sources_reads,
     dut_testbench,
+    fake_ngspice,
     fake_pdk,
     make_point,
     make_temp_dir,
     metadata_pdk,
     options_testbench,
+    recorded_ngspice_launches,
     run_cli,
+    shadowed_ngspice_engines,
     transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
@@ -61,7 +66,7 @@ def run_stubbed_cli(argv: list[str], grid) -> dict:
     out, err = io.StringIO(), io.StringIO()
     with (
         mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-        mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+        mock.patch.object(runner_mod, "find_ngspice", return_value=fake_ngspice()),
         mock.patch.object(runner_mod, "run_grid", side_effect=grid),
         mock.patch.object(batch_mod, "run_swept", side_effect=grid),
         mock.patch.object(report_mod, "build_record", side_effect=build),
@@ -624,7 +629,7 @@ class CliPdkRevisionTests(unittest.TestCase):
             mock.patch.object(cli_mod, "find_pdk", return_value=pdk),
             mock.patch.object(cli_mod, "WORK_DIR", work),
             mock.patch.object(evidence_store_mod, "STAGE_ROOT", work / "stage"),
-            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "find_ngspice", return_value=fake_ngspice()),
             mock.patch.object(runner_mod, "run_grid", side_effect=grid),
             mock.patch.object(evidence_store_mod, "preflight"),
             mock.patch.object(evidence_store_mod, "store_run", return_value={"manifest": "m"}),
@@ -674,6 +679,136 @@ class CliPdkRevisionTests(unittest.TestCase):
         self.assertIsNone(run["record"])
 
 
+class CliEngineSelectionTests(unittest.TestCase):
+    """Issue #2064: a local run looks ngspice up once, and the executable it
+    reports the version of is the one that runs every deck.
+
+    The probe kept the banner and dropped the path. Each point then launched
+    the bare name from the grid's scratch directory, where a ``PATH`` entry
+    relative to the invoking directory no longer resolves, so the next
+    install on ``PATH`` ran the grid under the first one's version. The real
+    CLI, ``run_grid`` and launches run here against two stub engines
+    (``shadowed_ngspice_engines``). The PDK lookup and the evidence writers
+    are the only stubs.
+    """
+
+    def _cli(self, *extra: str) -> dict:
+        tb = options_testbench(self)
+        work = make_temp_dir(self)
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "WORK_DIR", work),
+            mock.patch.object(evidence_store_mod, "STAGE_ROOT", work / "stage"),
+            mock.patch.object(evidence_store_mod, "preflight"),
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m", "entries": []}
+            ),
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            recorded_ngspice_launches() as (lookups, launches),
+        ):
+            code = cli_mod.main([str(tb.directory), "-j", "2", *extra])
+        record = write.call_args.args[0] if write.called else None
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "lookups": lookups,
+            "launches": launches,
+            "logs": [log.read_text() for log in sorted(work.rglob("*.log"))],
+            "record": record,
+            "rendered": report_mod.render_record(record, tb.experiment) if record else "",
+        }
+
+    def test_every_parallel_point_runs_the_engine_the_record_names(self):
+        engine = shadowed_ngspice_engines(self)
+        run = self._cli()
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        points = run["record"]["points"]
+        self.assertEqual(len(points), 45)
+
+        # One lookup, and one executable for the version probe and every deck.
+        self.assertEqual(run["lookups"], ["ngspice"])
+        self.assertEqual(run["launches"], [engine.executable] * (1 + len(points)))
+        self.assertTrue(Path(engine.executable).is_absolute())
+
+        # Every reading and every log is the selected engine's.
+        self.assertEqual({p["measurements"]["vout"] for p in points}, {SELECTED_VOUT})
+        self.assertNotEqual(SELECTED_VOUT, FALLBACK_VOUT)
+        self.assertEqual(len(run["logs"]), len(points))
+        for log in run["logs"]:
+            self.assertIn("* simulated by ngspice-47\n", log)
+
+        # The startup line and the record name that engine by its banner alone.
+        self.assertIn(f"ngspice   : {engine.version}\n", run["out"])
+        self.assertEqual(run["record"]["environment"]["ngspice"], engine.version)
+        self.assertIn(f"- ngspice: {engine.version}\n", run["rendered"])
+        self.assertNotIn(engine.executable, run["rendered"])
+
+    def test_a_no_write_run_launches_the_engine_its_startup_line_names(self):
+        engine = shadowed_ngspice_engines(self)
+        run = self._cli("--no-write", "--corners", "tt", "ss")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["lookups"], ["ngspice"])
+        self.assertEqual(run["launches"], [engine.executable] * (1 + 18))
+        self.assertIn(f"ngspice   : {engine.version}\n", run["out"])
+        self.assertEqual(run["out"].count(f"vout={SELECTED_VOUT:g}"), 18, run["out"])
+        self.assertNotIn(f"vout={FALLBACK_VOUT:g}", run["out"])
+
+    def test_check_env_reports_the_banner_of_the_engine_a_run_would_launch(self):
+        engine = shadowed_ngspice_engines(self)
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            recorded_ngspice_launches() as (lookups, launches),
+        ):
+            code, out = run_cli(cli_mod.main, ["--check-env"])
+        self.assertEqual(code, cli_mod.EXIT_OK, out)
+        self.assertIn(f"ngspice : OK   {engine.version}\n", out)
+        self.assertEqual((lookups, launches), (["ngspice"], [engine.executable]))
+
+    def test_a_batch_run_makes_no_local_lookup(self):
+        """The batch worker reports its own version; nothing local is probed."""
+        tb = options_testbench(self)
+
+        def results(tb_, pdk_, points, workdir, **kwargs):
+            self.assertNotIn("ngspice", kwargs)
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points
+            ]
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "find_ngspice") as probe,
+            mock.patch.object(batch_mod, "run_swept", side_effect=results) as grid,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), "--backend", "batch", "--no-write"])
+        self.assertEqual(code, cli_mod.EXIT_OK, err.getvalue())
+        grid.assert_called_once()
+        probe.assert_not_called()
+
+    def test_a_run_with_no_ngspice_on_path_exits_with_the_environment_code(self):
+        tb = options_testbench(self)
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod.shutil, "which", return_value=None),
+            mock.patch.object(runner_mod, "run_grid") as grid,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), "--no-write"])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err.getvalue())
+        self.assertTrue(err.getvalue().startswith("error: ngspice not found on PATH."))
+        grid.assert_not_called()
+
+
 class PdkConfigRefusalTests(unittest.TestCase):
     """Issue #745: a PDK config file that cannot be read or is not JSON is
     the harness's environment refusal on every ``find_pdk`` path outside
@@ -713,7 +848,7 @@ class PdkConfigRefusalTests(unittest.TestCase):
         self.assertEqual(out, "")
 
     def test_check_env_refuses_a_malformed_local_config_by_name(self):
-        with mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"):
+        with mock.patch.object(runner_mod, "find_ngspice", return_value=fake_ngspice()):
             code, out, err = self._main(["--check-env"])
         self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, out)
         self.assertIn(f"PDK     : MISSING\n{self.diagnostic}", out)
@@ -723,7 +858,7 @@ class PdkConfigRefusalTests(unittest.TestCase):
         """The lookup comes first: no ngspice probe, no grid, on either backend."""
         exp, _bench, _manifest = _experiment(self, name="exp")
         with (
-            mock.patch.object(runner_mod, "ngspice_version") as ngspice,
+            mock.patch.object(runner_mod, "find_ngspice") as ngspice,
             mock.patch.object(runner_mod, "run_grid") as grid,
             mock.patch.object(batch_mod, "run_swept") as batch_grid,
         ):
