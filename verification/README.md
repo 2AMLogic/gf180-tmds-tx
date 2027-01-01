@@ -101,9 +101,16 @@ cocotb's Python runner API (`cocotb_tools.runner`) and exits non-zero unless
 - the negative-control DUT (`negative_control/tmds_encoder_broken.v`) fails
   the same, unmodified test suite.
 
+Every test must run. cocotb's result count does not tell a test it skipped
+(`skip=True`) or filtered out (`COCOTB_TEST_FILTER`, `COCOTB_TESTCASE`) from
+one that passed, so the runner stops at the first leg that has one and exits
+1 with `ERROR: 2 of 3 tests did not run in 'good' (skipped or filtered out)`.
+It prints no verdict and does not run the legs after it.
+
 Useful flags for local debugging: `python3 runner.py --good-only` (skip the
 negative control), `python3 runner.py --broken-only` (only run the negative
-control).
+control). A filter still shows the selected tests' log for the first leg,
+which `--broken-only` makes the negative control.
 
 This is exactly what `.github/workflows/ci.yml` runs on every PR.
 

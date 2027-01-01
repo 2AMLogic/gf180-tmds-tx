@@ -116,7 +116,7 @@ from typing import NamedTuple
 
 from .corners import Corner, PvtPoint
 from .pdk import Pdk, write_local_ngspice_init
-from .testbench import Testbench, is_raw_measure, validate_solver_method
+from .testbench import TRAN_TOLERANCES, Testbench, is_raw_measure, validate_solver_method
 
 NGSPICE = "ngspice"
 DEFAULT_TIMEOUT_S = 300
@@ -450,7 +450,7 @@ def _prepare_options(tb: Testbench) -> PreparedOptions:
         lines.append(f".options {option}")
         if NOINIT_OPTION in normalized:
             add_default_noinit = False
-    for key in ("reltol", "abstol", "vntol"):
+    for key in TRAN_TOLERANCES:
         if key in tb.transient:
             lines.append(f".options {key}={tb.transient[key]!r}")
     if add_default_noinit:

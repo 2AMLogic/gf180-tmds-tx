@@ -340,6 +340,16 @@ class MeasureLineBreakTests(unittest.TestCase):
             self.EXPRESSION,
         )
 
+    def test_measure_pairs_cannot_hide_a_command_after_a_continuation(self):
+        pairs = [("first", self.CONTINUED), ("npts", "length(time)")]
+        manifest = {"netlist": "frag.spice", "measure": pairs, **self.TRANSIENT}
+        tb = load_testbench(self, manifest)
+        self.assertEqual(list(tb.measure.items()), pairs)
+
+        pairs[0] = ("first", f"{self.CONTINUED}\n  {self.FINER}")
+        with self.assertRaisesRegex(ValueError, r"tb\.json: 'measure' entry 'first'.*line 3"):
+            load_testbench(self, manifest)
+
     def test_a_raw_card_continued_with_a_plus_loads_and_reaches_the_deck_whole(self):
         """The continued card stays one ``meas`` command, in manifest order,
         ahead of the next entry's own command."""
@@ -584,6 +594,225 @@ class FiniteNumberTests(unittest.TestCase):
                     "finite numeric values$",
                 ):
                     load_with(temperatures_c=value)
+
+
+class DuplicateKeyTests(unittest.TestCase):
+    """Issue #2031: a key an object of the manifest repeats is refused while
+    the file is decoded, naming the manifest and the key. ``json.loads`` kept
+    only the last member, so two ``min`` lines in one check loaded as one
+    limit, whichever came last, and every check after loading read the one
+    surviving entry: nothing downstream could see the repeat. Every case is
+    raw JSON, since ``json.dumps`` cannot write a repeat. ``test_cli.py``
+    covers the refusal through ``--list``, the path CI gates on."""
+
+    FIELDS = ("measure", "params", "checks", "transient")
+    REFUSAL = r"tb\.json: object repeats key '%s' -- combine the entries into one$"
+
+    def _assert_refused(self, text: str, key: str) -> None:
+        with self.assertRaisesRegex(ValueError, self.REFUSAL % key):
+            load_testbench(self, text)
+
+    @staticmethod
+    def _member(key: str, value: object) -> str:
+        return f"{json.dumps(key)}: {json.dumps(value)}"
+
+    def test_two_floors_in_one_check_are_refused_in_either_order(self):
+        """The issue's reproduction: which of two ``min`` lines came last in
+        a copy of ``cml-driver-eye-mask``'s manifest flipped 90 archived
+        readings between PASS and six failures."""
+        for order in ('"min": 0.2, "min": 0.9', '"min": 0.9, "min": 0.2'):
+            with self.subTest(order=order):
+                self._assert_refused(
+                    '{"netlist": "frag.spice", "measure": {"margin": "v(out)"}, '
+                    '"checks": {"margin": {%s}}}' % order,
+                    "min",
+                )
+
+    def test_a_repeat_in_any_object_of_the_manifest_is_refused(self):
+        """From the top level to a rate map two objects down, the refusal is
+        the same and names the repeated key."""
+        self._assert_refused(
+            '{"netlist": "frag.spice", "netlist": "frag.spice", "measure": {"vout": "v(out)"}}',
+            "netlist",
+        )
+        base = '{"netlist": "frag.spice", "measure": {"vout": "v(out)"}, %s}'
+        repeated = {
+            "measure": ('"measure": {"vout": "v(out)", "vout": "v(cm)"}', "vout"),
+            "a top-level field written twice": (
+                '"measure": {"vcm": "v(cm)"}',
+                "measure",
+            ),
+            "params": ('"params": {"iload": "10u", "iload": "20u"}', "iload"),
+            "a check": ('"checks": {"vout": {"min": 0}, "vout": {"max": 1}}', "vout"),
+            "transient": (
+                '"transient": {"tstep_s": 2e-12, "tstop_s": 20e-9, "tstop_s": 99e-9}',
+                "tstop_s",
+            ),
+            "transient.tstop_s_by_rate": (
+                '"transient": {"tstep_s": 2e-12, "tstop_s": 20e-9, '
+                '"tstop_s_by_rate": {"742.5": 5e-9, "742.5": 9e-9}}',
+                "742.5",
+            ),
+            "analyses_by_rate": (
+                '"analyses_by_rate": {"742.5": "tran 2e-12 5e-9", "742.5": "tran 2e-12 9e-9"}',
+                "742.5",
+            ),
+            "transitions.levels": (
+                '"transitions": {"levels": {"lo": "v(a)", "lo": "v(b)"}, "edges": {"rise": {}}, '
+                '"signals": {"c0": "v(c0)"}}',
+                "lo",
+            ),
+            "crossings.signals": (
+                '"crossings": {"slots": 2, "gate": "v(ck)", "ui": "v(ui)", '
+                '"signals": {"out": "v(out)", "out": "v(cm)"}}',
+                "out",
+            ),
+            "envelope_sweeps": (
+                '"params": {"duty_pct": 50}, '
+                '"envelope_sweeps": {"duty_pct": [50], "duty_pct": [40]}',
+                "duty_pct",
+            ),
+        }
+        for where, (member, key) in repeated.items():
+            with self.subTest(where=where):
+                self._assert_refused(base % member, key)
+
+    def test_an_escaped_spelling_of_the_repeated_key_is_refused(self):
+        """``json`` decodes an escape before the object is built, so
+        ``\\u006din`` is ``min`` to the rule, whichever side of the repeat it
+        is written on."""
+        check = (
+            '{"netlist": "frag.spice", "measure": {"vout": "v(out)"}, '
+            '"checks": {"vout": {%s}}}'
+        )
+        spellings = (
+            ('"min": 0.2', '"\\u006din": 0.9', "min"),
+            ('"\\u006din": 0.2', '"min": 0.9', "min"),
+            ('"m\\u0069n": 0.2', '"mi\\u006e": 0.9', "min"),
+            ('"\\u006d\\u0069\\u006e": 0.2', '"min": 0.9', "min"),
+            ('"description": "a"', '"\\u0064escription": "b"', "description"),
+        )
+        for first, second, key in spellings:
+            with self.subTest(first=first, second=second):
+                self._assert_refused(check % f"{first}, {second}", key)
+
+    def test_the_same_key_in_two_objects_loads(self):
+        """Uniqueness is scoped to the one object: ``min`` under every
+        check, ``description`` at three depths, ``vout`` as a parameter, a
+        measurement and a check, and ``742.5`` in two rate maps is a legal
+        manifest, each member kept where it was written."""
+        tb = load_testbench(
+            self,
+            '{"description": "top", "netlist": "frag.spice", "params": {"vout": "1"},'
+            ' "measure": {"vcm": "v(cm)", "vout": "v(out)"},'
+            ' "checks": {"vout": {"min": 0, "description": "single-ended"},'
+            '  "vcm": {"description": "common mode", "min": 1}},'
+            ' "rates_mbps": [742.5, 270.0], "analyses": ["tran 2e-12 20e-9"],'
+            ' "analyses_by_rate": {"742.5": "tran 2e-12 5e-9"},'
+            ' "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9,'
+            '  "tstop_s_by_rate": {"742.5": 5e-9}}}',
+        )
+        self.assertEqual(tb.description, "top")
+        self.assertEqual(tb.params, {"vout": "1"})
+        self.assertEqual(tb.measure, {"vcm": "v(cm)", "vout": "v(out)"})
+        self.assertEqual(
+            tb.checks,
+            {
+                "vout": {"min": 0, "description": "single-ended"},
+                "vcm": {"description": "common mode", "min": 1},
+            },
+        )
+        self.assertEqual(list(tb.checks), ["vout", "vcm"])
+        self.assertEqual(tb.analyses_by_rate, {742.5: "tran 2e-12 5e-9"})
+        self.assertEqual(tb.transient["tstop_s_by_rate"], {"742.5": 5e-9})
+
+    def test_an_array_of_unique_pairs_loads_and_a_repeated_name_is_refused(self):
+        """``dict()`` accepted a JSON array of pairs for ``measure``,
+        ``checks`` and ``transient``, and kept the last of a repeated name as
+        silently as a repeated object member. The unique array still loads;
+        the repeated one meets the same refusal."""
+        measure = ', "measure": {"vout": "v(out)"}'
+        transient = measure + ', "rates_mbps": [742.5], "analyses": ["tran 2e-12 20e-9"]'
+        for field, before, pairs, again in (
+            ("measure", "", [["vout", "v(out)"], ["vcm", "v(cm)"]], ["vout", "v(cm)"]),
+            ("checks", measure, [["vout", {"min": 0}], ["vcm", {"max": 1}]], ["vout", {"max": 1}]),
+            ("transient", transient, [["tstep_s", 2e-12], ["tstop_s", 20e-9]], ["tstop_s", 20e-9]),
+        ):
+            def text(members: list) -> str:
+                return '{"netlist": "frag.spice"%s, "%s": %s}' % (
+                    before,
+                    field,
+                    json.dumps(members),
+                )
+
+            with self.subTest(field=field, members="unique"):
+                self.assertEqual(getattr(load_testbench(self, text(pairs)), field), dict(pairs))
+            with self.subTest(field=field, members="repeated"):
+                self._assert_refused(text([*pairs, again]), again[0])
+
+    def test_params_stays_an_object(self):
+        """A ``params`` that is not an object never loaded -- its entries
+        were read with ``.items()``. The refusal names the manifest and the
+        field now instead of surfacing as an ``AttributeError``."""
+        for value, kind in (
+            ('[["iload", "10u"]]', "list"),
+            ('["10u"]', "list"),
+            ("null", "NoneType"),
+            ('"10u"', "str"),
+            ("5", "int"),
+        ):
+            with self.subTest(params=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf"tb\.json: 'params' must be a map of parameter -> value, not {kind}$",
+                ):
+                    load_testbench(
+                        self,
+                        '{"netlist": "frag.spice", "measure": {"vout": "v(out)"}, '
+                        '"params": %s}' % value,
+                    )
+
+    def test_every_member_of_the_shipped_manifests_is_refused_when_doubled(self):
+        """Each member of the four fields in every shipped manifest, written
+        twice in place. The refusal comes while the file is decoded, before
+        the netlist the manifest names is looked for, so the bench's own
+        netlist and DUT are never read: the doubled text is handed to the
+        loader in place of its read of the file."""
+        bench = make_temp_dir(self) / "exp" / "testbench"
+        bench.mkdir(parents=True)
+        _write_manifest(bench, {"netlist": "frag.spice", "measure": {"vout": "v(out)"}})
+        manifest = bench / tb_mod.MANIFEST_NAME
+        shipped = sorted(SIM_DIR.glob(f"*/{tb_mod.TESTBENCH_DIRNAME}/{tb_mod.MANIFEST_NAME}"))
+        self.assertTrue(shipped)
+        doubled = 0
+        for path in shipped:
+            decoded = json.loads(path.read_text(encoding="utf-8"))
+            written = {key: self._member(key, value) for key, value in decoded.items()}
+            for field in self.FIELDS:
+                entries = decoded.get(field, {})
+                members = [self._member(name, limit) for name, limit in entries.items()]
+                around = ", ".join(member for key, member in written.items() if key != field)
+                for index, name in enumerate(entries):
+                    text = "{%s, %s: {%s}}" % (
+                        around,
+                        json.dumps(field),
+                        ", ".join(
+                            [*members[:index], *members[index : index + 1] * 2, *members[index + 1 :]]
+                        ),
+                    )
+                    with (
+                        self.subTest(bench=path.parent.parent.name, field=field, name=name),
+                        mock.patch.object(tb_mod, "digest_and_text", return_value=("", text)),
+                        self.assertRaises(ValueError) as caught,
+                    ):
+                        tb_mod.load(bench)
+                    self.assertEqual(
+                        str(caught.exception),
+                        f"{manifest}: object repeats key {name!r} -- "
+                        "combine the entries into one",
+                    )
+                    doubled += 1
+        self.assertGreater(doubled, 0)
 
 
 class CheckKeyTests(unittest.TestCase):
@@ -1096,6 +1325,25 @@ class PerRateTransientWindowTests(unittest.TestCase):
         ):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 self._with_tmax(**{key: value})
+
+    def test_invalid_tolerances_are_rejected_at_load(self):
+        invalid = (True, False, None, [], {}, float("nan"), float("inf"), float("-inf"), 10**400)
+        for key in tb_mod.TRAN_TOLERANCES:
+            for value in invalid:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(
+                    ValueError, rf"tb\.json: 'transient\.{key}'"
+                ):
+                    self._with_tmax(**{key: value})
+
+    def test_optional_tolerances_keep_spice_strings_and_option_order(self):
+        tb = self._with_tmax(vntol=1e-6, reltol="1u")
+        options = [line for line in self._deck(tb, 742.5) if line.startswith(".options ")]
+        self.assertEqual(
+            options, [".options reltol='1u'", ".options vntol=1e-06", ".options noinit"]
+        )
+        record = {"grid": {"rates_mbps": tb.rates_mbps}, "testbench": tb.provenance()}
+        settings = report_mod._operating_point_lines(record)[-1]
+        self.assertIn("reltol=1u abstol=n/a vntol=1.000000e-06", settings)
 
     def test_orphan_rate_key_is_rejected(self):
         with self.assertRaises(ValueError):

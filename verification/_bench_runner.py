@@ -14,7 +14,8 @@ The three-leg plan is documented in verification/README.md:
     failed is not known to be able to.
 
 Exit status is 0 only if every leg behaves as expected; this is what CI
-gates on (see .github/workflows/ci.yml).
+gates on (see .github/workflows/ci.yml). A leg in which cocotb skipped or
+filtered out a test gets no verdict: the runner stops there and exits 1.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import argparse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from xml.etree import ElementTree
 
 from cocotb_tools.runner import get_results, get_runner
 
@@ -61,7 +63,10 @@ def run_icarus(
     parameters: Mapping[str, int] | None = None,
     extra_env: Mapping[str, str] | None = None,
 ) -> tuple[int, int]:
-    """Build and simulate one leg, returning (num_tests, num_failed)."""
+    """Build and simulate one leg, returning (num_tests, num_failed).
+
+    Exits with an error if any test did not run.
+    """
     build_dir = bench_dir / "sim_build" / build_subdir
     runner = get_runner("icarus")
     runner.build(
@@ -80,7 +85,15 @@ def run_icarus(
         test_dir=bench_dir,
         extra_env=extra_env or {},
     )
-    return get_results(results_xml)
+    num_tests, num_failed = get_results(results_xml)
+    # get_results counts a skipped or filtered-out test as one that passed.
+    skipped = sum(1 for _ in ElementTree.parse(results_xml).iter("skipped"))
+    if skipped:
+        raise SystemExit(
+            f"ERROR: {skipped} of {num_tests} tests did not run in {build_subdir!r} "
+            "(skipped or filtered out)"
+        )
+    return num_tests, num_failed
 
 
 def run_three_leg_bench(
