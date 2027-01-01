@@ -319,17 +319,20 @@ hash. `python3 sim/run_envelope.py verify <experiment> <ID>` then holds the
 collected report to the bench's contract: `klt sim`'s own verdict, every
 grid point exactly once, and the harness's own checks — including the
 grid-level `min_spread_pct` check that proves the rate axis reached the
-stimulus and that `klt sim` cannot grade per corner. A report that passes
-all of that is then held to its saved request: the request's `measurements`
-must be the list the bench yields today — each formula, limit and row tag,
-in order — or `verify` names the record and fails, because the readings
-were taken with a formula the bench no longer declares (#2065). For the
-eye mask,
+stimulus and that `klt sim` cannot grade per corner. If the grid passes,
+`verify` also checks the saved request's `measurements` against the bench's
+current formulas, limits and row tags in order. A mismatch fails verification
+and identifies the record and the first difference (#2065).
+
 `verify cml-driver-eye-mask` reads the manifest citations, requires one
 report per declared rate, and checks the 90-point union. Each citation is
 read as the path the manifest names — its request is the `.request.json`
 beside it — so a citation that is not a `.json` report is refused by name
-rather than resolved to a neighbouring file (#1904). The two cited
+rather than resolved to a neighbouring file (#1904). A rate slice's saved
+request must have run exactly the analysis the bench resolves for that rate
+now — its declared window, or the `TRANSIENT_WINDOWS` exception below — so
+a slice collected over another window is refused by ID with both analyses
+instead of passing under the current one (#2033). The two cited
 slices have 93.33% UI spread against the 50% minimum. The grader derives a
 citation's row coverage from the tags, so the manifest's `rows` cannot
 claim more than the envelope shows, and `sim/tests/test_klt_envelope.py`

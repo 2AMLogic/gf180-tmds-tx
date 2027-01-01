@@ -26,15 +26,16 @@ straight into its committed path. ``verify`` then holds that report to the
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. A report that passes that is then held to its saved request:
-the request's ``measurements`` must be the list the bench yields today
-(``harness.klt_envelope.measurements_mismatch``: every formula, limit and row
-tag, in order), or the readings were taken with a formula the bench no
-longer has. An envelope that fails ``verify`` is not cited. Without an
-``ID``, ``verify`` reads the bench's item-5 citations from
+binding corner. For a grid to pass, the saved request's ``measurements``
+must match the bench's current formulas, limits and row tags in order
+(``harness.klt_envelope.measurements_mismatch``). A failed envelope cannot
+be cited. Without an ``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
 that is not a ``.json`` report is an error, never a pointer to the report
-beside it.
+beside it. A rate slice is described by the analysis its saved request ran,
+which must be the one the bench resolves for that rate now; a slice
+collected over any other window is an error naming both, not a PASS under
+the current bench's window.
 """
 
 from __future__ import annotations
@@ -179,8 +180,9 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
 
 
 def _slice_of(tb, request: dict, record_id: str) -> float | None:
-    """The rate of the decoded request saved under ``record_id``, or None for
-    a whole-grid bench."""
+    """The rate ``record_id``'s saved request was built for, or None for a
+    whole-grid bench. ``request`` is that request already decoded: this
+    selects a rate and reads no file."""
     rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
     if not tb.analyses_by_rate:
         return None
@@ -189,6 +191,31 @@ def _slice_of(tb, request: dict, record_id: str) -> float | None:
             f"{record_id}: expected one rate in a per-rate request, found {sorted(rates)}"
         )
     return rates.pop()
+
+
+def _saved_analysis(tb, rate: float, request: dict, record_id: str) -> tuple[str, str]:
+    """The ``(kind, args)`` a rate slice's saved request ran, which must be
+    what the bench resolves for that rate now (``klt_envelope.analysis_for``:
+    the declared line, or its documented ``TRANSIENT_WINDOWS`` exception).
+
+    ``verify`` reports this as the window the slice's readings were
+    collected over, so it is read from the request that was submitted. A
+    request saved before the bench's window changed, or one carrying no
+    analysis, is refused by ID with both values instead of being described
+    by the current bench (issue #2033). The comparison is exact, as the
+    byte-for-byte regeneration the citation tests hold a request to is: an
+    equivalent spelling (``5.6e-7`` for ``560e-9``) is a different request.
+    """
+    kind, args = klt_envelope.analysis_for(tb, rate)
+    saved = request.get("analysis")
+    found = (saved.get("kind"), saved.get("args")) if isinstance(saved, dict) else None
+    if found != (kind, args):
+        raise klt_envelope.EnvelopeError(
+            f"{record_id}: the saved request's analysis is {json.dumps(saved)}, but"
+            f" {tb.name} resolves {json.dumps({'kind': kind, 'args': args})}"
+            f" at {rate:g} Mbps/lane"
+        )
+    return kind, args
 
 
 def _print_rows(report: dict, tb, definitions: list[dict]) -> None:
@@ -223,8 +250,8 @@ def _read_report(
 ) -> tuple[float | None, dict, str | None]:
     """Print one report's summary and graded rows. Returns the rate of its
     request, the report, and where the request's saved ``measurements``
-    differ from the bench's (None when they are the same list). The request
-    is decoded once, for all three."""
+    differ from the bench's (None when they are the same list). Decode the
+    request once for the rate, analysis and measurements."""
     report = json.loads(path.read_text())
     environment = report.get("environment") or {}
     receipts = fleet_receipts(report)
@@ -241,11 +268,12 @@ def _read_report(
         f" ngspice-{environment.get('engine_version')} on the worker,"
         f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
-    analysis = klt_envelope.analysis_for(tb, rate)
     if tb.analyses_by_rate:
+        analysis = _saved_analysis(tb, rate, request, path.stem)
         print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
-    # The list `write` would put in this request today: the kind of the
-    # analysis it runs, the bench's formulas and limits, the spec's row tags.
+    else:
+        analysis = klt_envelope.analysis_for(tb, rate)
+    # Use the same analysis kind for the measurement cards as `write`.
     definitions = klt_envelope.envelope_measurements(tb, analysis[0], spec_rows)
     _print_rows(report, tb, definitions)
     return rate, report, klt_envelope.measurements_mismatch(request.get("measurements"), definitions)
@@ -286,9 +314,7 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
             stale.append(
                 f"{path.stem}: the saved request's measurements are not the bench's: {mismatch}"
             )
-    # A failing grid keeps its own diagnostics. Only a grid that would pass
-    # is refused for its request: its readings are in limits, but they are
-    # readings of formulas the bench no longer declares.
+    # Show stale measurements only if the grid would otherwise pass.
     problems = klt_envelope.grid_problems(reports, tb) or stale
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")

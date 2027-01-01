@@ -220,13 +220,13 @@ minting a record:
   shares), every `checks` bound becomes `limits`, and each graded check is
   tagged with its DR-0013 row. Run the request on the batch fleet with
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
-  `verify <experiment> <ID>`. `verify` derives the same measurement list
-  again (`klt_envelope.envelope_measurements`, the one `write` emits) and
-  refuses a passing grid whose saved request carries a different one: a
-  formula, limit, row tag or order the bench no longer has. The request's
-  submission options are not compared. For the eye mask, pass both record
-  IDs together
-  to check UI spread across rates, or omit the IDs to check the cited pair.
+  `verify <experiment> <ID>`. For each rate slice, `verify` checks the
+  saved analysis against the bench's effective window. It uses the analysis
+  kind to rebuild the measurement list with `klt_envelope.envelope_measurements`,
+  just as `write` does. Even if the grid passes, any change in formula,
+  limit, row tag or order fails verification. Submission options may differ.
+  For the eye mask, pass both record IDs together to check UI spread across
+  rates, or omit the IDs to check the cited pair.
   A bench can declare additional envelope axes, for example
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
@@ -373,6 +373,11 @@ arguments must match `tstep_s` and `tstop_s`. A per-rate command uses that
 rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
 the start time as the third argument and the matching maximum step as the
 fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
+
+Each numeric rate may appear only once in `analyses_by_rate` and once in
+`transient.tstop_s_by_rate`. You can use `"270"` in one map and `"270.0"`
+in the other. If both keys appear in the same map, keep only the entry
+for the intended window.
 
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
