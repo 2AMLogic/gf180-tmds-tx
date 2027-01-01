@@ -54,7 +54,8 @@ class CheckerTests(unittest.TestCase):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data if isinstance(data, bytes) else data.encode())
-        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        # Stage exactly the declared fixtures, even when Git ignores *.log.
+        subprocess.run(["git", "update-index", "--add", "--", *files], cwd=self.root, check=True)
 
     def commit(self, files: dict) -> checker.CheckResult:
         self.stage(files)
