@@ -1446,30 +1446,66 @@ for an operator decision).
 
 ### DR-0022 boundary — final mux driven by standard cells: complement skew (issue #998)
 
-Characterisation only; no spec row and no pass limit. The bench
-(`sim/final-mux-stdcell-skew/`) drives the schematic multiplexer and driver
-from `gf180mcu_fd_sc_mcu9t5v0` flip-flops and inverters. The inverter pair
-that makes each complement is a bench stand-in, not a proposed design. One
-point: **ss, 125 °C, 2.97 V, 270 Mbps, 1 pF pad, 50 Ω per leg**, chosen a
-priori as DR-0013's slow point. No grid has ranked the corners, so it is not a
-measured worst corner: **the full-PVT record of this boundary
-(`sim/final-mux-stdcell/`) has not been taken yet** and issue #998 stays open
-for it.
+Characterisation only; no spec row and no pass limit. Two benches drive the
+schematic multiplexer and driver from `gf180mcu_fd_sc_mcu9t5v0` cells: a
+`dffnrnq_1` flip-flop for `D0`, a `dffrnq_1` for `D1` (DR-0022's phase) and
+`inv_8` inverters, with transistor netlists from gf180mcuD open_pdks
+`f6eeac7d`. The `inv_8` pair that makes each complement, the clock's
+included, is a bench stand-in, not a proposed design. Both benches run at
+270 Mbps with 50 Ω per leg.
 
-The main bench (`sim/final-mux-stdcell/`) has one record, at the same point:
-[`20261225-210017-102dd54`](../sim/final-mux-stdcell/records/20261225-210017-102dd54.md).
+#### Full-PVT grid (`sim/final-mux-stdcell/`)
+
+Record:
+[`20270101-204046-d441201`](../sim/final-mux-stdcell/records/20270101-204046-d441201.md).
+It covers the five MOS corners plus `res_ff` and `res_ss` at −40/27/125 °C and
+2.97/3.30/3.63 V. All 63 points completed, on the batch fleet with this
+checkout's model files staged. The suffix of each pad figure in the record
+gives its pad capacitance: `_c0` 0 pF, `_c1` 1 pF, `_c2` 2 pF, and `_se` 1 pF
+with both data bits on one edge. Each range below is over the 63 points.
 
 | Pad copy | Zero crossings (ideal 12) | Displacement | Shortest pulse | `OUTP` swing |
 | --- | --- | --- | --- | --- |
-| 0 pF | 12 | 0.040 UI | 0.963 UI | 0.488 V |
-| 1 pF | 12 | 0.043 UI | 0.959 UI | 0.488 V |
-| 2 pF | 12 | 0.044 UI | 0.958 UI | 0.488 V |
-| 1 pF, both data bits on one edge (negative control) | **22** | 0.422 UI | 0.364 UI | 0.488 V |
+| 0 pF | 12 at all 63 points | 0.001–0.040 UI | 0.962–0.999 UI | 0.488–0.581 V |
+| 1 pF | 12 at all 63 points | 0.003–0.043 UI | 0.959–0.997 UI | 0.488–0.563 V |
+| 2 pF | 12 at all 63 points | 0.004–0.044 UI | 0.958–0.996 UI | 0.488–0.550 V |
+| 1 pF, both data bits on one edge (negative control) | **22 at all 63 points** | 0.128–0.422 UI | 0.109–0.364 UI | 0.488–0.564 V |
 
-At the multiplexer inputs (1 pF copy) the P-to-N skew, rise/fall, is
-590/541 ps on the clock pair, 346/245 ps on `D0` and 348/256 ps on `D1`.
+The negative control shows 22 crossings against the ideal 12 at every point,
+so no corner hides the same-edge defect from the bench.
 
-The skew sweep's record is below. It is a different deck, and reports its own
+**Worst corner: ss, 125 °C, 2.97 V**, the point the skew sweep below was
+taken at. At the 1 pF pad it has the smallest shortest pulse (0.959 UI) and
+the largest displacement (0.043 UI), and it is also worst on both figures at
+2 pF. It has the largest complement skew at the multiplexer inputs (1 pF
+copy, P-to-N, rise/fall): 590/541 ps on the clock pair, 346/245 ps on `D0`
+and 348/256 ps on `D1`. The clock-pair skew is smallest at ff, −40 °C,
+3.63 V (152/167 ps). The swing is smallest at ss, 125 °C, 2.97 V on every
+row.
+
+One figure ranks another corner first. At 0 pF the shortest pulse is
+smallest at fs, 125 °C, 2.97 V: 0.9618 UI, against 0.9626 UI at ss, 125 °C,
+2.97 V. That corner is second at 1 pF (0.9603 UI against 0.9589 UI) and at
+2 pF (0.9601 UI against 0.9579 UI), with 433/320 ps of clock-pair skew. The
+skew sweep uses a 1 pF pad, so its corner is the worst one for the load it
+was taken at, and it was not repeated. No sweep has been run at fs, 125 °C,
+2.97 V.
+
+The standard cells drive the multiplexer inputs rail to rail. The recorded
+high levels are peaks inside the measurement window, and they sit above the
+supply: by 0.23 to 0.71 V on the data inputs (highest 4.34 V, `D1P` at fs,
+125 °C, 3.63 V) and by 0.03 to 0.10 V on the clock inputs. The lowest low
+level is −0.12 V (`CLKP` at ss, −40 °C, 2.97 V).
+
+The grid's `ss_125c_2.97v_270mbps` row matches the earlier one-point record
+[`20261225-210017-102dd54`](../sim/final-mux-stdcell/records/20261225-210017-102dd54.md),
+taken locally, on all 174 measurements as printed.
+
+#### Complement-skew sweep (`sim/final-mux-stdcell-skew/`)
+
+One point: **ss, 125 °C, 2.97 V, 270 Mbps, 1 pF pad**. It was chosen a
+priori as DR-0013's slow point, and the grid above now ranks it worst at the
+1 pF pad. The sweep is a different deck from the grid's and reports its own
 zero-added-skew figures.
 
 Record:
@@ -1478,7 +1514,8 @@ It supersedes
 [`20261225-163119-4331703`](../sim/final-mux-stdcell-skew/records/20261225-163119-4331703.md),
 whose `skr_ckp1400` value is invalid (a delayed edge fell across the start of
 the skew window). Both carry an addendum correcting their corner
-justification.
+justification. The addenda say no grid had ranked the corners, which was
+true when they were written.
 
 "Degrades" means, against the zero-added-skew copy: a pad crossing count other
 than 12, edge displacement more than 0.05 UI higher, or pad differential
@@ -1494,6 +1531,10 @@ peak-to-peak off by more than 5 %.
 Added skew sits on top of the stand-in's own: at zero added skew the P leg
 trails the N leg by 618/611 ps (clock, rise/fall) and 406/325 ps (`D0`), so
 the clock pair held at about 1.00 ns total and failed at about 1.19 ns total.
+
+**Not covered**: a designed complement generator (the inverter pair is a
+stand-in), skew tolerance at any corner other than ss, 125 °C, 2.97 V, the
+742.5 Mbps rate, and an extracted multiplexer at this boundary.
 
 ### DR-0013 row 6 — passing-eye criterion (combined swing+jitter eye mask)
 

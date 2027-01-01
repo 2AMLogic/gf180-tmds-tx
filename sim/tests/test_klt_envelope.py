@@ -14,11 +14,12 @@ committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
 must still pass ``grid_problems``, so a bench edit or a failing report
 breaks the build until a fresh envelope is minted and cited. Each citation
-is read as the file the manifest names (issue #1904). ``verify`` checks each
-saved request against the bench's ordered measurements (issue #2065) and,
-for a rate slice, its current analysis window (issue #2033). The tests pass
-the commands printed by ``write`` to real shells and check that the arguments
-still name the record just written (issue #2063).
+is read as the file the manifest names (issue #1904). For both whole grids
+and rate slices, ``verify`` checks the saved request against the bench's
+effective analysis (issues #2098 and #2033) and ordered measurements
+(issue #2065). The tests pass the commands printed by ``write`` to real
+shells and check that the arguments still name the record just written
+(issue #2063).
 A report must also show that its run read the bench's own DUT and fragment:
 ``include_problems`` and ``verify`` are held to the include closure of every
 archived report, doctored in memory (issue #2100).
@@ -68,6 +69,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
 from harness.corners import CORNERS, resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb, validate_transient  # noqa: E402
@@ -322,6 +324,28 @@ class ParameterSliceTests(unittest.TestCase):
             klt.grid_problems([(None, report)], tb),
             [f"undeclared swept parameters at {corner['corner_id']}: ['cmetal_outn', 'cmetal_outp']"],
         )
+
+    def test_row_checks_are_the_batch_readers_with_the_bench_sweeps_declared(self):
+        # Issue #2113: one row rule for both readers. The record reader
+        # admits the harness's own names; only the envelope adds its axes.
+        self.assertIs(klt.checked_corners, batch_mod.checked_corners)
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        self.assertEqual(list(tb.envelope_sweeps), ["duty_pct"])
+        report = _synthetic_report(replace(tb, corners=("tt",), temperatures_c=(27,), supply_tolerance=0))
+        rows = []
+        for duty in tb.envelope_sweeps["duty_pct"]:
+            rows.append({**report["corners"][0], "params": {**report["corners"][0]["params"], "duty_pct": duty}})
+        with mock.patch.object(klt, "checked_corners", wraps=klt.checked_corners) as checked:
+            slices = list(klt._parameter_slices(rows, tb))
+        checked.assert_called_once_with(rows, declared=tb.envelope_sweeps, error=klt.EnvelopeError)
+        self.assertEqual([label for label, _ in slices], [f"duty_pct={d}: " for d in (50, 45, 55, 44.375)])
+        for (_, entries), row in zip(slices, rows):
+            self.assertEqual(len(entries), 1)
+            self.assertIs(entries[0], row)
+        # The same rows are no reply to a request that swept no duty.
+        with self.assertRaisesRegex(batch_mod.BatchError, r"undeclared swept parameters at .*\['duty_pct'\]$") as caught:
+            batch_mod.swept_results({"corners": rows}, tb)
+        self.assertIs(type(caught.exception), batch_mod.BatchError)
 
     def test_malformed_corner_data_is_reported_before_grouping(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
@@ -2480,6 +2504,25 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         self.assertIn("fleet jobs none,", summary)
         self.assertTrue(summary.endswith("worker PDK unreported"), summary)
 
+    def test_engine_host_and_version_are_independent_of_receipts(self):
+        """A missing receipt says nothing about where ngspice ran (issue #2094)."""
+        for fields, expected in (
+            ({"engine_host": "local", "engine_version": "47"}, "ngspice-47 locally"),
+            ({"engine_host": "worker", "engine_version": "47"}, "ngspice-47 on the worker"),
+            ({"engine_version": "47"}, "ngspice-47 (host unreported)"),
+            ({"engine_host": "local", "engine_version": "ngspice-48"}, "ngspice-48 locally"),
+            ({"engine_host": "worker", "engine_version": "47p2"}, "47p2 on the worker"),
+            ({"engine_host": "worker"}, "ngspice version unreported on the worker"),
+            ({}, "ngspice version unreported (host unreported)"),
+        ):
+            with self.subTest(fields=fields):
+                code, out = self.verify(
+                    [None], mutate=lambda report: report["environment"].update(fields)
+                )
+                self.assertEqual(code, 1)
+                summary = out.splitlines()[0]
+                self.assertIn(f"fleet jobs none, {expected}, worker PDK unreported", summary)
+
     def test_measurement_without_a_summary_is_left_out_of_the_table(self):
         """A report saved before the bench gained a measurement (issue #1771)."""
         dropped = "xbrk_c0"
@@ -2605,6 +2648,26 @@ class VerifySavedMeasurementsTests(unittest.TestCase):
 
         self.assertEqual(self.verify(saved=resubmitted), (0, [self.PASS]))
 
+    def test_whole_grid_checks_the_saved_window_before_the_probe(self):
+        def stale_probe(_record_id, request):
+            entry = self.entry(request, "swing_c0")
+            entry["expr"] = entry["expr"].replace("outp_c0", "vd_c0")
+
+        def stale_both(record_id, request):
+            stale_probe(record_id, request)
+            request["analysis"]["args"] = "10e-12 40e-9 0 20e-12"
+
+        with self.assertRaisesRegex(klt.EnvelopeError, r"r0: the saved request's analysis .*40e-9"):
+            self.verify(saved=stale_both)
+        # Restoring only the window exposes the stale probe. Reuse the
+        # analysis that was checked when rebuilding the measurement list.
+        with mock.patch.object(klt, "analysis_for", wraps=klt.analysis_for) as resolve:
+            self.assertEqual(
+                self.verify(saved=stale_probe),
+                (1, self.refused("measurement 'swing_c0' differs in expr")),
+            )
+        resolve.assert_called_once()
+
     def test_a_changed_formula_is_refused_in_each_form(self):
         """A raw card counting a later edge, and a ``PARAM`` formula and an
         ``expr`` each scaled."""
@@ -2713,6 +2776,92 @@ class VerifySavedMeasurementsTests(unittest.TestCase):
         code, lines = self.verify(bench=changed, status="error")
         self.assertEqual(code, 1)
         self.assertEqual(lines, ["PROBLEM: klt sim status 'error', not 'pass'", self.FAIL])
+
+
+class RepeatedRateEnvelopeTests(unittest.TestCase):
+    """Issue #2042: both envelope commands load the bench through the shared
+    loader, so a manifest that writes a rate twice is refused before a
+    request is written or a report graded. Graded against the repeat, the 90
+    readings of a ``cml-driver-eye`` report counted as 135 -- the 742.5 Mbps
+    half twice -- which moved the mean unit interval, and with it the spread
+    the rate-axis check on ``ui_ref`` reads."""
+
+    SLUG = "cml-driver-eye"
+
+    def _commands(self, rates: list[float]) -> dict:
+        """Both commands on a copy of the committed bench declaring
+        ``rates``, with a synthetic passing 90-point report for the original grid
+        saved as record ``r``. Returns what each returned or raised, how
+        many points ``verify`` graded and the files ``write`` left."""
+        root = make_temp_dir(self)
+        bench = root / "sim" / self.SLUG / "testbench"
+        shutil.copytree(SIM_DIR / self.SLUG / "testbench", bench)
+        committed = load_tb(bench)
+        manifest = json.loads((bench / "tb.json").read_text())
+        manifest["rates_mbps"] = rates
+        (bench / "tb.json").write_text(json.dumps(manifest))
+        envelopes = bench.parent / "envelopes"
+        envelopes.mkdir()
+        report = _synthetic_report(committed)
+        (envelopes / "r.json").write_text(json.dumps(report))
+        # The analysis does not depend on the declared rates, so the committed
+        # bench's request carries the one the copy resolves for any ``rates``.
+        _body, request = klt.render_envelope(
+            committed, envelopes / "r.body.spice", spec_rows=run_envelope.spec_row_tags(committed)
+        )
+        (envelopes / "r.request.json").write_text(json.dumps(request))
+        before = sorted(p.name for p in envelopes.iterdir())
+
+        outcome: dict = {"corners": len(report["corners"]), "graded": None}
+
+        def grade(tb, points):
+            outcome["graded"] = len(points)
+            return evaluate_results(tb, points)
+
+        def run(command, *args):
+            try:
+                return command(self.SLUG, *args)
+            except ValueError as exc:
+                return exc
+
+        with (
+            mock.patch.object(run_envelope, "REPO_ROOT", root),
+            mock.patch.object(run_envelope, "SIM_DIR", root / "sim"),
+            mock.patch.object(run_envelope, "WORK_DIR", root / "sim" / ".work" / "envelopes"),
+            mock.patch.object(klt, "evaluate_results", side_effect=grade),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            outcome["verify"] = run(run_envelope.cmd_verify, ["r"])
+            outcome["write"] = run(run_envelope.cmd_write, "w", None)
+        outcome["written"] = sorted(
+            p.name for p in envelopes.iterdir() if p.name not in before
+        )
+        outcome["manifest"] = bench / "tb.json"
+        return outcome
+
+    def test_the_declared_rates_grade_each_reading_once(self):
+        for rates in ([742.5, 270.0], [270, 742.5]):
+            with self.subTest(rates_mbps=rates):
+                outcome = self._commands(rates)
+                self.assertEqual(outcome["verify"], 0)
+                self.assertEqual(outcome["graded"], outcome["corners"])
+                self.assertEqual(outcome["graded"], 90)
+                self.assertEqual(outcome["write"], 0)
+                self.assertEqual(outcome["written"], ["w.body.spice", "w.request.json"])
+
+    def test_a_repeated_rate_is_refused_before_a_write_or_a_grade(self):
+        for rates in ([742.5, 270.0, 742.5], [742.5, 270.0, 270], [270, 270.0]):
+            with self.subTest(rates_mbps=rates):
+                outcome = self._commands(rates)
+                refusal = (
+                    f"{outcome['manifest']}: 'rates_mbps' sweep needs a list "
+                    "of distinct finite numeric values"
+                )
+                for command in ("verify", "write"):
+                    self.assertIsInstance(outcome[command], ValueError, command)
+                    self.assertEqual(str(outcome[command]), refusal)
+                self.assertIsNone(outcome["graded"])
+                self.assertEqual(outcome["written"], [])
 
 
 class SavedAnalysisTests(unittest.TestCase):
@@ -3041,6 +3190,58 @@ class CitedEnvelopeTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(klt.EnvelopeError, r"sim/bb/envelopes/4\.jsno"):
             run_envelope.cited_reports(manifest, "bb")
+
+    def test_verify_checks_the_saved_analysis_of_a_whole_grid_report(self):
+        """The 61 ns driver-eye report used to pass even when the bench
+        stopped at 40 ns or the request had no analysis (issue #2098)."""
+        slug = "cml-driver-eye"
+        root = make_temp_dir(self)
+        manifest = root / run_envelope.MANIFEST
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps(self.manifest))
+        (report,) = run_envelope.cited_reports(self.manifest, slug)
+        for directory in ("testbench", "envelopes"):
+            shutil.copytree(SIM_DIR / slug / directory, root / "sim" / slug / directory)
+
+        def verify_both(saved, expected):
+            for ids in ([], [report.stem]):
+                with (
+                    self.subTest(ids=ids, saved=saved, expected=expected),
+                    mock.patch.object(run_envelope, "REPO_ROOT", root),
+                    mock.patch.object(run_envelope, "SIM_DIR", root / "sim"),
+                    # The report names its DUT and fragment by repo path (issue
+                    # #2100), so the copies must be at those paths.
+                    mock.patch.object(tb_mod, "REPO_ROOT", root),
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code, out = run_cli(run_envelope.main, ["verify", slug, *ids])
+                    self.assertNotIn("rate slice", out)
+                    if saved == expected:
+                        self.assertEqual((code, err.getvalue()), (0, ""))
+                        self.assertIn("PASS:", out)
+                    else:
+                        self.assertEqual(code, 2)
+                        self.assertNotIn("PASS", out)
+                        self.assertEqual(
+                            err.getvalue(),
+                            f"error: {report.stem}: the saved request's analysis is"
+                            f" {json.dumps(saved)}, but {slug} resolves {json.dumps(expected)}\n",
+                        )
+
+        request_path = (root / report).with_suffix(".request.json")
+        request = json.loads(request_path.read_text())
+        saved = request.pop("analysis")
+        verify_both(saved, saved)
+
+        # Move both the transient declaration and the analysis line together.
+        bench = root / "sim" / slug / "testbench" / "tb.json"
+        original = bench.read_text()
+        bench.write_text(original.replace("61e-9", "40e-9"))
+        verify_both(saved, {"kind": "tran", "args": "10e-12 40e-9 0 20e-12"})
+
+        bench.write_text(original)
+        request_path.write_text(json.dumps(request))
+        verify_both(None, saved)
 
     def test_verify_refuses_a_mistyped_citation_instead_of_reading_its_neighbour(self):
         """Issue #1904: each cited report in turn is misspelled in memory --

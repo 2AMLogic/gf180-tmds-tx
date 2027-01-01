@@ -220,11 +220,12 @@ minting a record:
   shares), every `checks` bound becomes `limits`, and each graded check is
   tagged with its DR-0013 row. Run the request on the batch fleet with
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
-  `verify <experiment> <ID>`. For each rate slice, `verify` checks the
-  saved analysis against the bench's effective window. It uses the analysis
-  kind to rebuild the measurement list with `klt_envelope.envelope_measurements`,
-  just as `write` does. Even if the grid passes, any change in formula,
-  limit, row tag or order fails verification. Submission options may differ.
+  `verify <experiment> <ID>`. Before a whole grid or rate slice can pass,
+  `verify` checks the saved analysis against the bench's effective window.
+  Both `verify` and `write` pass that analysis kind to
+  `klt_envelope.envelope_measurements`. Even if the grid passes, any change
+  in formula, limit, row tag or order fails verification. Submission options
+  may differ.
   For the eye mask, pass both record IDs together to check UI spread across
   rates, or omit the IDs to check the cited pair.
 
@@ -249,7 +250,10 @@ minting a record:
   coverage for each combination. Each corner's `params` may contain only
   `vdd_val`, `rate_val`, `temp_c` and the keys in the bench's current
   `envelope_sweeps`. Removing a sweep invalidates reports that still
-  override that parameter. Ordinary corner runs use the defaults.
+  override that parameter. Ordinary corner runs use the defaults, and the
+  batch record leg refuses a reply corner that names any other parameter.
+  Both readers take that rule from `batch.checked_corners`; only the
+  envelope verifier adds `envelope_sweeps` to the three harness names.
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
@@ -393,7 +397,16 @@ a complete worked example):
 }
 ```
 
-`rates_mbps` and `transient` must be declared together. At load time,
+`rates_mbps` is a JSON array of distinct finite numbers. The harness runs
+each PVT point at every rate in the order written. Repeating a rate would
+count its readings twice when grading an envelope, so the loader rejects
+duplicates, including `270` alongside `270.0` and values that become equal
+when converted to floats. Quoted numbers, booleans and `null` are invalid.
+As with `temperatures_c`, `--list` marks the bench `!!` and a run or
+`--dry-run` exits 3, naming the manifest and field.
+
+Omit `rates_mbps` or use `[]` for a bench with no rate axis. Declare
+`transient` exactly when the rate list is nonempty. At load time,
 `validate_transient` checks every `tran` command in `analyses` and
 `analyses_by_rate` against the times the record will show. The first two
 arguments must match `tstep_s` and `tstop_s`. A per-rate command uses that
@@ -552,6 +565,15 @@ leaving the corner label unchanged. The check ignores case and surrounding
 spaces or tabs, so `VDD_VAL` conflicts and `vdd_val_extra` is allowed. PEX
 takes temperature from the request and omits any `temp_c` entry from the body.
 
+`vdd_nom` is reserved the same way, on every backend. The harness assigns it
+once, from the manifest's `nominal_supply_v`, and ngspice would keep a later
+assignment from `params` instead: with `vdd_nom` set to 2.97 there,
+`vdd_val/vdd_nom` reads 1.00 at the 2.97 V rail, where the ratio to the 3.3 V
+nominal is 0.90. A bench that assigns `vdd_nom`, including one written outside
+this repo, should set `nominal_supply_v` to choose the nominal rail, or give an
+independent reference a name of its own. A longer name (`vdd_nom_extra`) and a
+value that reads it (`{vdd_nom/2}`) are allowed.
+
 The same comparison runs between entries. ngspice reads `cmetal_outp` and
 `CMETAL_OUTP` as one parameter and keeps the last assignment, so the order
 of two such keys in a manifest, including one written outside this repo,
@@ -617,8 +639,16 @@ graded edges, and `harness/transitions.py` expands the block into ordinary
 `levels` and each edge's `window` name **gate** vectors — 0 outside a time
 window, 1 inside — driven by PWL sources in the netlist fragment, where the
 rate-dependent `.param`s a window bound is written in are visible (a control
-block cannot read them). For each signal tag `X` the block yields, all as
-reported measurements of the same run:
+block cannot read them).
+
+A gate, a signal and the `reference` are each a one-line vector expression,
+and each enters every formula as one operand. A whole `v(...)` probe is used
+exactly as written; anything else (`v(clkp)-v(clkn)`, `0.37*v(y)+0.2`) is
+parenthesised first, so writing a differential as a difference reads what a
+node carrying that difference reads. Unbalanced parentheses are a load error.
+
+For each signal tag `X` the block yields, all as reported measurements of the
+same run:
 
 | Name | What it is |
 |---|---|
@@ -647,7 +677,8 @@ Every expression is valid both in the harness's control block and as a
 `klt sim` `expr`, so the two backends evaluate the same arithmetic.
 `sim/tests/test_transitions.py` runs it on a synthetic edge (no PDK) against
 crossings interpolated independently from the same samples, and checks that
-an amplitude-scaled copy of a waveform reports the same times.
+an amplitude-scaled copy of a waveform reports the same times and that a
+signal or reference written as arithmetic reads what its node reads.
 
 `checks` are evaluated after the sweep:
 

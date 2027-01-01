@@ -1593,6 +1593,99 @@ class CliDuplicateKeyTests(unittest.TestCase):
         self.assertIn("\nCorner sets:\n", out.getvalue())
 
 
+class CliMalformedRateTests(unittest.TestCase):
+    """Issue #2042: a manifest whose ``rates_mbps`` writes a rate twice, or is
+    not a list of finite numbers, is refused by name before a grid is
+    resolved. ``--list`` marks the bench ``!!`` for CI, and a run or a batch
+    preview exits 3 with nothing run, previewed or graded."""
+
+    MALFORMED = {
+        "a repeat": [742.5, 270.0, 742.5],
+        "a repeat across int and float": [270, 270.0],
+        "a repeat after float conversion": [2**53, 2**53 + 1],
+        "a string": "270",
+        "a quoted number": [742.5, "270"],
+        "null": None,
+        "a boolean": [True],
+        "an infinity": [742.5, float("inf")],
+    }
+
+    def _bench(self, rates: object) -> tuple[Path, str]:
+        """A transient experiment declaring ``rates``, and the refusal naming
+        its manifest."""
+        exp, bench, _ = _experiment(self, name="rate-bench")
+        manifest = _write_manifest(
+            bench,
+            {
+                "netlist": "frag.spice",
+                "description": "the rate bench",
+                "measure": {"vout": "v(out)"},
+                "rates_mbps": rates,
+                "transient": {"tstep_s": 2e-12, "tstop_s": 5e-9},
+                "analyses": ["tran 2e-12 5e-9"],
+            },
+        )
+        return exp, (
+            f"{manifest}: 'rates_mbps' sweep needs a list of distinct finite numeric values"
+        )
+
+    def test_a_run_and_a_batch_preview_exit_3_naming_the_manifest_and_field(self):
+        commands = (["--no-write", "-j", "3"], ["--backend", "batch", "--dry-run"])
+        for label, rates in self.MALFORMED.items():
+            exp, refusal = self._bench(rates)
+            for extra in commands:
+                with self.subTest(rates_mbps=label, command=" ".join(extra)):
+                    grid = mock.Mock()
+                    run = run_stubbed_cli([str(exp), *extra], grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertEqual(run["err"], f"error: {refusal}\n")
+                    self.assertEqual(run["out"], "")
+                    grid.assert_not_called()
+                    self.assertIsNone(run["record"])
+                    for step in ("preflighted", "stored", "snapshotted", "written"):
+                        self.assertFalse(run[step], step)
+
+    def test_a_valid_list_runs_each_rate_once_in_the_order_written(self):
+        exp, _ = self._bench([270, 742.5])
+        seen = []
+
+        def grid(tb, pdk, points, workdir, **kwargs):
+            seen.extend(points)
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points
+            ]
+
+        subset = ["--corners", "tt", "--temps", "27", "--supply-tol", "0", "--no-write"]
+        run = run_stubbed_cli([str(exp), *subset], grid)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual([p.rate_mbps for p in seen], [270.0, 742.5])
+        self.assertIn("summary (2/2 points ok", run["out"])
+        # --rates still replaces the declared axis for one run.
+        seen.clear()
+        run = run_stubbed_cli([str(exp), *subset, "--rates", "742.5", "540", "270"], grid)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual([p.rate_mbps for p in seen], [742.5, 540.0, 270.0])
+
+    def test_list_marks_the_bench_and_keeps_listing(self):
+        for label, rates in self.MALFORMED.items():
+            with self.subTest(rates_mbps=label):
+                exp, refusal = self._bench(rates)
+                with mock.patch.object(cli_mod, "SIM_DIR", exp.parent):
+                    code, out = run_cli(cli_mod.main, ["--list"])
+                self.assertEqual(code, cli_mod.EXIT_OK)
+                self.assertIn(f"  {'rate-bench':<20} !! {refusal}\n", out)
+                self.assertIn("\nCorner sets:\n", out)
+        exp, _ = self._bench([270, 742.5])
+        with mock.patch.object(cli_mod, "SIM_DIR", exp.parent):
+            code, out = run_cli(cli_mod.main, ["--list"])
+        self.assertEqual(code, cli_mod.EXIT_OK)
+        self.assertIn(
+            f"  {'rate-bench':<20} the rate bench  [rates: 270, 742.5 Mbps/lane]\n", out
+        )
+        self.assertNotIn("!!", out)
+
+
 class CliMultilineAnalysisTests(unittest.TestCase):
     """Issue #2051: an analysis entry holding a line break is refused by
     manifest and entry before a grid is resolved. ``--list`` marks the bench

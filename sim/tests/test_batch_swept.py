@@ -23,6 +23,8 @@ import dataclasses
 import io
 import itertools
 import json
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -39,6 +41,8 @@ for _dir in (SIM_DIR, TESTS_DIR):
 from _harness_fixtures import (  # noqa: E402
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    PASTE_DIRECTORIES,
+    PASTE_SHELLS,
     counted_byte_reads,
     counted_sources_reads,
     dc_testbench,
@@ -47,9 +51,11 @@ from _harness_fixtures import (  # noqa: E402
     frozen_clock,
     grid_of,
     install_fake_klt,
+    logged_commands,
     make_point,
     make_temp_dir,
     metadata_pdk,
+    pasted_argv,
     per_rate_testbench,
     run_cli,
     transient_testbench,
@@ -58,6 +64,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
+from harness import klt_envelope as klt_envelope_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -103,6 +110,9 @@ if mode in ("swap-all", "swap-first"):
     # Exchange all or just the first corner between the two rate windows.
     for _, _, row in (units if mode == "swap-all" else units[:1]):
         row["rate_val"] = {742.5: 270.0, 270.0: 742.5}[row["rate_val"]]
+if mode == "undeclared":
+    # The last row says it also ran under a parameter the request never swept.
+    units[-1][2]["duty_pct"] = 44.375
 per_job = max(1, math.ceil(len(units) / math.ceil(len(units) / 11)))
 njobs = math.ceil(len(units) / per_job)
 
@@ -446,6 +456,20 @@ class StubKlt:
         counter = Path(f"{self.modes}.{stem}.submits")
         return len(counter.read_text()) if counter.exists() else 0
 
+    @contextlib.contextmanager
+    def recorded_submits(self):
+        """Every submit made while open, in order, as the ``(process,
+        transcript)`` the launcher returned: ``process.args`` is the
+        argument list the stub was started with."""
+        launch, seen = batch_mod._exec_klt, []
+
+        def record(*args, **kwargs):
+            seen.append(launch(*args, **kwargs))
+            return seen[-1]
+
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=record):
+            yield seen
+
 
 class SweptLegTests(StubKlt, unittest.TestCase):
     """``run_swept`` against the stub: what comes back is a record's points."""
@@ -500,7 +524,7 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         logs = sorted(p.name for p in (self.tmp / "logs").iterdir())
         self.assertEqual(logs, sorted(f"{p.corner_id}.log" for p in self.points))
         log = (self.tmp / "logs" / f"{self.points[0].corner_id}.log").read_text()
-        self.assertIn(f"$ {self.klt} sim ", log)
+        self.assertIn(f"$ {shlex.quote(str(self.klt))} sim ", log)
         self.assertIn(" --wait-for-capacity 600 --format json -o ", log)
         self.assertNotIn("--resume", log)
         self.assertIn("exit=0\n--- stderr ---\nklt sim: batch job job-swept-0: submitted\n\n--- report corner ---\n", log)
@@ -856,7 +880,7 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual([r.status for r in results], ["ok"] * 24)
         self.assertEqual({r.job_id for r in results}, {"job-swept-0", "job-swept-1", "job-swept-2"})
         log = (self.tmp / "logs" / f"{self.points[-1].corner_id}.log").read_text()
-        self.assertEqual(log.count("$ " + str(self.klt) + " sim "), 2)
+        self.assertEqual(log.count("$ " + shlex.quote(str(self.klt)) + " sim "), 2)
         self.assertIn("=== resume after 8 corner(s) that never ran ===\n", log)
         self.assertIn("exit=4\n", log)
         self.assertIn(" --resume\nexit=0\n", log.split("=== resume", 1)[1])
@@ -990,6 +1014,70 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual(self.submits(), 2)
         self.assertEqual(decode.call_count, 2)
         self.assertTrue((self.tmp / "work" / "swept.no-report.log").exists())
+
+    def test_every_kept_command_line_reaches_a_shell_as_the_arguments_launched(self):
+        """Issue #2101: the launcher's returned transcript, a corner's log
+        and a request's no-report log show one ``$ `` line per submit, and
+        each is copied into a shell -- the ``--resume`` line of a leg that
+        lost a shard first of all. Joined with bare spaces, a directory
+        named ``eye[1]`` was a pattern that named the request and the
+        output directory of the leg in ``eye1`` beside it, and a space made
+        one path two arguments. Every line is the launched argument list
+        quoted, so either shell hands back what the stub was started with."""
+        base = make_temp_dir(self)
+        points = grid_of(self.tb, corners=["tt"], temperatures_c=[27.0])
+        refusal = "=== resubmit {} of 3 after capacity refusal [batch_no_capacity] ===\n"
+        for (name, neighbour), (mode, error, separators) in itertools.product(
+            PASTE_DIRECTORIES,
+            (
+                (LOST, None, ["", "=== resume after 6 corner(s) that never ran ===\n"]),
+                (REFUSED, batch_mod.CapacityRefused, [""] + [refusal.format(n) for n in (1, 2, 3)]),
+            ),
+        ):
+            with self.subTest(directory=name, mode=mode):
+                self.tmp = base / mode / name
+                self.tmp.mkdir(parents=True)
+                self.install_stub()
+                self.set_modes({"swept": mode})
+                with self.recorded_submits() as seen:
+                    if error is None:
+                        self.run_leg(points=points, log_dir=self.tmp / "logs")
+                    else:
+                        with self.assertRaises(error):
+                            self.run_leg(points=points, log_dir=self.tmp / "logs")
+                submit = [
+                    str(self.klt), "sim", str(self.tmp / "work" / "swept.request.json"), "--backend", "batch",
+                    "--wait-for-capacity", "600", "--format", "json", "-o", str(self.tmp / "work" / "swept.out"),
+                ]
+                launched = [list(proc.args) for proc, _ in seen]
+                self.assertEqual(
+                    launched, [submit, submit + ["--resume"]] if mode == LOST else [submit] * 4
+                )
+                if neighbour:
+                    # What a leg beside this one leaves for the pattern to find.
+                    shutil.copytree(self.tmp, self.tmp.with_name(neighbour))
+                returned = [transcript for _, transcript in seen]
+                for transcript in returned:
+                    self.assertEqual(len(logged_commands(transcript)), 1)
+                    self.assertIn("\n--- stdout ---\n", transcript)
+                logs = {log.name: log.read_text() for log in (self.tmp / "logs").iterdir()}
+                if mode == LOST:
+                    self.assertEqual(sorted(logs), sorted(p.log_name for p in points))
+                    self.assertFalse(any("--- stdout ---" in log for log in logs.values()))
+                else:
+                    # The reportless log is the returned transcripts, each
+                    # behind the line saying why it was submitted again.
+                    self.assertEqual(
+                        logs, {"swept.no-report.log": "".join(map("".join, zip(separators, returned)))}
+                    )
+                # One line per submit in every log, the line the launcher returned.
+                commands = [command for transcript in returned for command in logged_commands(transcript)]
+                for log in logs.values():
+                    self.assertEqual(logged_commands(log), commands)
+                    for separator in separators:
+                        self.assertIn(separator, log)
+                for shell in PASTE_SHELLS:
+                    self.assertEqual([pasted_argv(shell, command, base) for command in commands], launched, shell)
 
     def test_a_missing_klt_is_a_batch_error_and_never_a_local_run(self):
         with mock.patch("subprocess.run", wraps=subprocess.run) as run, self.assertRaisesRegex(
@@ -1302,6 +1390,24 @@ class SweptCliTests(StubKlt, unittest.TestCase):
                 self.assertFalse(run["snapshotted"])
                 self.assertIsNone(run["record"])
 
+    def test_an_undeclared_parameter_in_one_reply_row_stops_the_leg_before_progress_or_publication(self):
+        # Every point still comes back exactly once (issue #2113): only the
+        # last row of the last reply names a parameter no request swept.
+        last = "tt/novdd/27.0C/params:vdd_val=3.63,rate_val=270.0,temp_c=27.0,duty_pct=44.375"
+        for args in (("--subset-reason", self.REASON), ("--no-write",)):
+            with self.subTest(args=args):
+                self.set_modes({"swept-2": "undeclared"})
+                run = self.cli(*args)
+                self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["out"])
+                self.assertEqual(
+                    run["err"], f"error: undeclared swept parameters at {last}: ['duty_pct']\n"
+                )
+                self.assertNotIn("ok   ", run["out"])
+                self.assertNotIn("summary (", run["out"])
+                self.assertFalse(run["stored"])
+                self.assertFalse(run["snapshotted"])
+                self.assertIsNone(run["record"])
+
     def test_a_scratch_tree_under_a_job_named_directory_records_each_corners_own_job(self):
         """End to end, with the scratch tree under a directory that spells one
         of the leg's own job ids: the record cites, for every corner, the job
@@ -1416,11 +1522,56 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         # IDs belong in the diagnostic and transcript, never in a path.
         for index, report_id in ((1, "tt/unit-0"), (3, "../unit-2")):
             log = (log_dir / f"swept-2.unmapped-{index}.log").read_text()
-            self.assertEqual(log.count(f"$ {self.klt} sim "), 2)
+            self.assertEqual(log.count(f"$ {shlex.quote(str(self.klt))} sim "), 2)
             self.assertIn(" --resume\nexit=4\n", log)
             self.assertIn(f'"corner_id": "{report_id}"', log)
             self.assertIn('"code": "lost_shard"', log)
             self.assertIn(f'"shard_map": "{shard_map}"', log)
+
+    def test_a_copied_resume_line_keeps_its_own_request_beside_a_matching_work_directory(self):
+        """Issue #2101: two legs started at one instant share a record id,
+        so with one's work directory under ``eye1`` and the other's beside
+        it under ``eye[1]`` they keep requests of one name at the same
+        depth. These are the two #900 legs
+        (``sim/clamp-diode-charge-step/README.md``): SS at -40 C, then TT at
+        27 C, which loses its shards and is resumed. Each ``--resume`` line
+        the TT leg logged, copied into a shell unquoted, was a pattern: it
+        named the -40 C request and that leg's output directory."""
+        leg = ("--no-write", "--stage-models", "--supply-tol", "0", "--rates", "270", "742.5", "--timeout", "900")
+        with frozen_clock():
+            run = self.cli(*leg, "--corners", "ss", "--temps", "-40", "--supply", "2.97", scratch=self.tmp / "eye1")
+            self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+            self.set_modes({"swept-1": LOST, "swept-2": LOST})
+            with self.recorded_submits() as seen:
+                run = self.cli(*leg, "--corners", "tt", "--temps", "27", "--supply", "3.30", scratch=self.tmp / "eye[1]")
+            self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        launched = [list(proc.args) for proc, _ in seen]
+        self.assertEqual([argv[-1] == "--resume" for argv in launched], [False, True] * 2)
+        [work] = (self.tmp / "eye[1]" / "work").glob("*/*")
+        # The neighbour kept the same names at the same depth.
+        self.assertTrue((self.tmp / "eye1" / work.relative_to(self.tmp / "eye[1]") / "swept-1.request.json").is_file())
+        # One request per rate window, in the order ``--rates`` lists them.
+        logs = {
+            "tt_27c_3.30v_270mbps.log": ("swept-1", launched[:2]),
+            "tt_27c_3.30v_742p5mbps.log": ("swept-2", launched[2:]),
+        }
+        self.assertEqual(sorted(p.name for p in work.glob("*.log")), sorted(logs))
+        for name, (stem, submits) in logs.items():
+            commands = logged_commands((work / name).read_text())
+            for shell in PASTE_SHELLS:
+                with self.subTest(log=name, shell=shell):
+                    pasted = [pasted_argv(shell, command, self.tmp) for command in commands]
+                    self.assertEqual(pasted, submits)
+                    resume = pasted[-1]
+                    self.assertEqual(
+                        (resume[2], resume[resume.index("-o") + 1], resume[-1]),
+                        (str(work / f"{stem}.request.json"), str(work / f"{stem}.out"), "--resume"),
+                    )
+                    corners = json.loads(Path(resume[2]).read_text())["corners"]
+                    self.assertEqual(
+                        ([process["name"] for process in corners["process"]], corners["temperature_c"]),
+                        (["tt"], [27.0]),
+                    )
 
     def test_a_refused_leg_exits_nonzero_and_writes_nothing(self):
         self.set_modes({"swept-1": REFUSED})
@@ -1465,6 +1616,96 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         # Only the record's environment.ngspice needs the worker versions (#685).
         run["engines"].assert_not_called()
         self.assertIn("summary (6/6 points ok", run["out"])
+
+
+class CheckedCornersTests(unittest.TestCase):
+    """``checked_corners`` -- the row rule both ``klt sim`` corner readers
+    read under (issue #2113)."""
+
+    ROW = {
+        "corner_id": "tt/unit-0", "process": "tt", "temperature_c": 27,
+        "params": {"vdd_val": 3.3, "rate_val": 270, "temp_c": 27},
+    }
+
+    def row(self, **params) -> dict:
+        return {**self.ROW, "params": {**self.ROW["params"], **params}}
+
+    def test_sound_rows_come_back_themselves_in_report_order(self):
+        rows = [
+            self.ROW,
+            self.row(rate_val=None),
+            {**self.ROW, "params": {"vdd_val": 3.3}},
+            {**self.ROW, "params": {}},
+        ]
+        checked = list(batch_mod.checked_corners(rows))
+        self.assertEqual(len(checked), len(rows))
+        for got, want in zip(checked, rows):
+            self.assertIs(got, want)
+        self.assertEqual(list(batch_mod.checked_corners([])), [])
+
+    def test_only_the_names_a_caller_declares_join_the_harness_own(self):
+        self.assertEqual(
+            set(self.ROW["params"]),
+            {runner_mod.SUPPLY_PARAM, runner_mod.RATE_PARAM, runner_mod.TEMP_PARAM},
+        )
+        swept = self.row(duty_pct=44.375)
+        with self.assertRaises(batch_mod.BatchError) as caught:
+            list(batch_mod.checked_corners([self.ROW, swept]))
+        self.assertEqual(
+            str(caught.exception), "undeclared swept parameters at tt/unit-0: ['duty_pct']"
+        )
+        declared = {"duty_pct": (50, 44.375)}
+        self.assertEqual(
+            list(batch_mod.checked_corners([self.ROW, swept], declared=declared)), [self.ROW, swept]
+        )
+        # Declaring one name admits no other, and every stray name is listed.
+        with self.assertRaisesRegex(batch_mod.BatchError, r": \['cload', 'rterm'\]$"):
+            list(batch_mod.checked_corners([self.row(rterm=75, cload=1e-12, duty_pct=50)], declared=declared))
+
+    def test_a_malformed_report_is_refused_as_the_callers_own_error(self):
+        for corners, problem in (
+            (42, "report corners must be an array"),
+            ({"0": self.ROW}, "report corners must be an array"),
+            ([None], "report corner must be an object"),
+            ([{"corner_id": "tt/unit-0"}], "expected a params object at tt/unit-0"),
+            ([{"corner_id": "tt/unit-0", "params": ["vdd_val"]}], "expected a params object at tt/unit-0"),
+        ):
+            for error in (batch_mod.BatchError, klt_envelope_mod.EnvelopeError):
+                with self.subTest(corners=corners, error=error.__name__):
+                    with self.assertRaises(batch_mod.BatchError) as caught:
+                        list(batch_mod.checked_corners(corners, error=error))
+                    self.assertIs(type(caught.exception), error)
+                    self.assertEqual(str(caught.exception), problem)
+
+    def test_rows_ahead_of_a_refused_one_are_yielded_first(self):
+        # So a caller's own per-row checks keep their place in report order.
+        rows = batch_mod.checked_corners([self.ROW, self.row(extra=1)])
+        self.assertIs(next(rows), self.ROW)
+        with self.assertRaisesRegex(batch_mod.BatchError, r"undeclared swept parameters .*\['extra'\]"):
+            next(rows)
+
+    def test_the_record_reader_admits_the_harness_names_and_no_other(self):
+        tb = transient_testbench(self)
+        row = {**self.ROW, "status": "pass", "measurements": [{"name": "vout", "value": 1.0}]}
+        report = {"corners": [row], "environment": {"remote": {"job_id": "j"}}}
+        with mock.patch.object(
+            batch_mod, "checked_corners", wraps=batch_mod.checked_corners
+        ) as checked:
+            [result] = batch_mod.swept_results(report, tb)
+        checked.assert_called_once_with(report["corners"])
+        self.assertEqual((result.status, result.point), ("ok", make_point(rate_mbps=270.0)))
+        for corners, problem in (
+            (42, "report corners must be an array"),
+            ([row, None], "report corner must be an object"),
+            ([row, {**row, "params": None}], "expected a params object at tt/unit-0"),
+            (
+                [row, {**row, "params": {**row["params"], "rterm": 75}}],
+                r"undeclared swept parameters at tt/unit-0: \['rterm'\]",
+            ),
+        ):
+            with self.subTest(corners=corners):
+                with self.assertRaisesRegex(batch_mod.BatchError, f"^{problem}$"):
+                    batch_mod.swept_results({**report, "corners": corners}, tb)
 
 
 class SweptEnvelopeReplayTests(unittest.TestCase):
@@ -1629,6 +1870,104 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
         self.assertEqual(len(results), 90)
         with self.assertRaisesRegex(batch_mod.BatchError, "batch grid not fully accounted for"):
             batch_mod.assemble(self.points, results)
+
+
+class UndeclaredSweepReplayTests(unittest.TestCase):
+    """The committed four-duty ``cml-driver-duty-eye`` envelope read as the
+    reply to an ordinary batch request (issue #2113).
+
+    An ordinary request sweeps supply, rate and temperature and leaves the
+    clock duty at the deck default. Each duty slice of the envelope names
+    every one of those 45 points exactly once, so coverage cannot tell a
+    slice from the ordinary reply: only a row's own ``duty_pct`` echo can.
+    The reader used to drop that echo while building the point.
+
+    As in ``SweptEnvelopeReplayTests``, the grid and the measurement names
+    come from the envelope's committed request, the archive is only read,
+    and every row a test changes is a copy.
+    """
+
+    ENVELOPE = SIM_DIR / "cml-driver-duty-eye" / "envelopes" / "20261221-161307-63b4402.json"
+    REQUEST = ENVELOPE.with_name(f"{ENVELOPE.stem}.request.json")
+    SWEEP = "duty_pct"
+    DEFAULT = 50
+
+    @classmethod
+    def setUpClass(cls):
+        report = json.loads(cls.ENVELOPE.read_text())
+        request = json.loads(cls.REQUEST.read_text())
+        axes = request["corners"]
+        params = axes["params"]
+        # The ordinary grid: the request's own axes without the duty.
+        pairs = list(dict.fromkeys(zip(params["vdd_val"], params["rate_val"])))
+        cls.points = [
+            make_point(process["name"], temp_c, vdd, rate)
+            for process, temp_c, (vdd, rate) in itertools.product(axes["process"], axes["temperature_c"], pairs)
+        ]
+        cls.slices = {
+            duty: [row for row in report["corners"] if row["params"][cls.SWEEP] == duty]
+            for duty in dict.fromkeys(params[cls.SWEEP])
+        }
+        cls.metadata = {key: value for key, value in report.items() if key != "corners"}
+        cls.tb = tb_mod.Testbench(
+            directory=cls.ENVELOPE.parent,
+            name=cls.ENVELOPE.stem,
+            netlist=cls.ENVELOPE.with_name(request["netlist"]),
+            measure={m["name"]: m["name"] for m in request["measurements"]},
+        )
+        for name in ("points", "slices", "metadata", "tb"):
+            cls.addClassCleanup(delattr, cls, name)
+
+    def reply(self, rows: list[dict]) -> dict:
+        return {**self.metadata, "corners": rows}
+
+    def without_the_echo(self, row: dict) -> dict:
+        """``row`` as the old reader saw it, and as an ordinary request's
+        reply echoes it: a copy whose ``params`` names no duty."""
+        return {**row, "params": {k: v for k, v in row["params"].items() if k != self.SWEEP}}
+
+    def refusal_of(self, rows: list[dict]) -> str:
+        with self.assertRaises(batch_mod.BatchError) as caught:
+            batch_mod.swept_results(self.reply(rows), self.tb)
+        return str(caught.exception)
+
+    def test_coverage_alone_cannot_tell_the_duty_slices_apart(self):
+        self.assertEqual(len(self.points), 45)
+        self.assertEqual(list(self.slices), [self.DEFAULT, 45, 55, 44.375])
+        for duty, rows in self.slices.items():
+            with self.subTest(duty=duty):
+                results = batch_mod.swept_results(
+                    self.reply([self.without_the_echo(row) for row in rows]), self.tb
+                )
+                ordered = batch_mod.assemble(self.points, results)
+                self.assertEqual([r.point for r in ordered], self.points)
+                self.assertEqual({r.status for r in ordered}, {"ok"})
+
+    def test_a_slice_that_echoes_its_duty_is_not_the_ordinary_reply(self):
+        # The default's own slice too: an ordinary request never swept it.
+        for duty, rows in self.slices.items():
+            with self.subTest(duty=duty):
+                self.assertEqual(
+                    self.refusal_of(rows),
+                    f"undeclared swept parameters at {rows[0]['corner_id']}: ['{self.SWEEP}']",
+                )
+
+    def test_one_row_of_another_duty_cannot_fill_a_point_of_the_ordinary_run(self):
+        ordinary = [self.without_the_echo(row) for row in self.slices[self.DEFAULT]]
+        substitutions = 0
+        for duty, rows in self.slices.items():
+            if duty == self.DEFAULT:
+                continue
+            for index, row in enumerate(rows):
+                # The same operating point, measured under another duty.
+                self.assertEqual(batch_mod.swept_point(row), self.points[index])
+                self.assertEqual(
+                    self.refusal_of([*ordinary[:index], row, *ordinary[index + 1:]]),
+                    f"undeclared swept parameters at {row['corner_id']}: ['{self.SWEEP}']",
+                    (duty, index),
+                )
+                substitutions += 1
+        self.assertEqual(substitutions, 135)
 
 
 if __name__ == "__main__":

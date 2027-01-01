@@ -155,6 +155,15 @@ class ReadSweepTests(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, rf":{number}: .*not finite"):
                             diagnose.read_sweep(self._write(edited))
 
+    def test_a_value_that_is_not_a_number_is_refused_with_its_line(self):
+        rows = _wrdata(_sweep())
+        for column in range(6):
+            with self.subTest(column=column):
+                edited = list(rows)
+                edited[250] = _with_field(rows[250], column, "bad")
+                with self.assertRaisesRegex(RuntimeError, r":251: .*not a number"):
+                    diagnose.read_sweep(self._write(edited))
+
     def test_the_junction_voltage_is_the_abscissa(self):
         # Forced bias 0..0.7 V, junction voltage compressed to three quarters
         # of it by a series drop: the charge follows the junction.
