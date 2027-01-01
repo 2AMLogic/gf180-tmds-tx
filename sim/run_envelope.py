@@ -26,14 +26,14 @@ straight into its committed path. ``verify`` then holds that report to the
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. First, though, each report must belong to the circuit body
-beside it: it names its sibling ``<ID>.body.spice`` from the repo root and
-pins the SHA-256 of the bytes in that file now, so a report filed under
-another record's ID -- whose grid may well pass -- is refused (issue #2029).
+binding corner. Each report must name its sibling ``<ID>.body.spice`` from
+the repo root and pin the SHA-256 of its current bytes (issue #2029).
+For a rate slice, the analysis in the saved request must match the one
+the bench resolves for that rate now. A mismatch names both analyses.
+
 An envelope that fails ``verify`` is not cited. Without an ``ID``, ``verify``
-reads the bench's item-5 citations from ``signoff/manifest.json``, each as
-the path the manifest names: a citation that is not a ``.json`` report is an
-error, never a pointer to the report beside it.
+reads the bench's item-5 citations from ``signoff/manifest.json``. Each must
+name a ``.json`` report directly.
 """
 
 from __future__ import annotations
@@ -179,18 +179,43 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     return 0
 
 
-def _slice_of(tb, report_path: Path) -> float | None:
-    """Read the rate from the request saved beside the report, or return None
-    for a whole-grid bench."""
-    request = json.loads(report_path.with_suffix(".request.json").read_text())
+def _slice_of(tb, request: dict, record_id: str) -> float | None:
+    """The rate ``record_id``'s saved request was built for, or None for a
+    whole-grid bench. ``request`` is that request already decoded: this
+    selects a rate and reads no file."""
     rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
     if not tb.analyses_by_rate:
         return None
     if len(rates) != 1:
         raise SystemExit(
-            f"{report_path.stem}: expected one rate in a per-rate request, found {sorted(rates)}"
+            f"{record_id}: expected one rate in a per-rate request, found {sorted(rates)}"
         )
     return rates.pop()
+
+
+def _saved_analysis(tb, rate: float, request: dict, record_id: str) -> tuple[str, str]:
+    """The ``(kind, args)`` a rate slice's saved request ran, which must be
+    what the bench resolves for that rate now (``klt_envelope.analysis_for``:
+    the declared line, or its documented ``TRANSIENT_WINDOWS`` exception).
+
+    ``verify`` reports this as the window the slice's readings were
+    collected over, so it is read from the request that was submitted. A
+    request saved before the bench's window changed, or one carrying no
+    analysis, is refused by ID with both values instead of being described
+    by the current bench (issue #2033). The comparison is exact, as the
+    byte-for-byte regeneration the citation tests hold a request to is: an
+    equivalent spelling (``5.6e-7`` for ``560e-9``) is a different request.
+    """
+    kind, args = klt_envelope.analysis_for(tb, rate)
+    saved = request.get("analysis")
+    found = (saved.get("kind"), saved.get("args")) if isinstance(saved, dict) else None
+    if found != (kind, args):
+        raise klt_envelope.EnvelopeError(
+            f"{record_id}: the saved request's analysis is {json.dumps(saved)}, but"
+            f" {tb.name} resolves {json.dumps({'kind': kind, 'args': args})}"
+            f" at {rate:g} Mbps/lane"
+        )
+    return kind, args
 
 
 def _print_rows(report: dict, tb) -> None:
@@ -224,7 +249,8 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
     job_ids = [str(r["job_id"]) for r in receipts if r.get("job_id")]
     workers = [r.get("worker_environment") or {} for r in receipts]
     stamps = sorted({(w.get("pdk") or {}).get("stamp_text") or "unreported" for w in workers})
-    rate = _slice_of(tb, path)
+    request = json.loads(path.with_suffix(".request.json").read_text())
+    rate = _slice_of(tb, request, path.stem)
     print(
         f"{path.relative_to(REPO_ROOT)}: status {report.get('status')},"
         f" {report.get('corner_count')} corners ({report.get('passed')} passed,"
@@ -234,7 +260,8 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
         f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
     if tb.analyses_by_rate:
-        print(f"rate slice {rate:g} Mbps/lane; analysis {klt_envelope.analysis_for(tb, rate)}")
+        analysis = _saved_analysis(tb, rate, request, path.stem)
+        print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
     _print_rows(report, tb)
     return rate, report
 
