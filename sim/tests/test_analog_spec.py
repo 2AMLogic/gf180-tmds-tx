@@ -214,19 +214,18 @@ class AnalogSpecMapTests(unittest.TestCase):
     def test_negative_duplicated_row_is_reported(self):
         spec = load_spec()
         spec["rows"].append(copy.deepcopy(spec["rows"][0]))
-        self.assertTrue(
-            any("exactly once" in p for p in problems(spec)),
-            problems(spec),
-        )
+        errors = problems(spec)
+        self.assertTrue(any("exactly once" in p for p in errors), errors)
 
     def test_negative_target_bound_mutation_is_reported(self):
         spec = load_spec()
         for row in spec["rows"]:
             if str(row["id"]) == "1":
                 row["target"] = row["target"].replace("600", "900")
+        errors = problems(spec)
         self.assertTrue(
-            any("row 1" in p and "target disagrees" in p for p in problems(spec)),
-            problems(spec),
+            any("row 1" in p and "target disagrees" in p for p in errors),
+            errors,
         )
 
     def test_negative_target_qualifier_removal_is_reported(self):
@@ -239,9 +238,10 @@ class AnalogSpecMapTests(unittest.TestCase):
                 row["target"] = row["target"].replace(
                     ", both measured simultaneously", ""
                 )
+        errors = problems(spec)
         self.assertTrue(
-            any("row 6" in p and "target disagrees" in p for p in problems(spec)),
-            problems(spec),
+            any("row 6" in p and "target disagrees" in p for p in errors),
+            errors,
         )
 
     def test_negative_dash_substitution_is_reported(self):
@@ -251,9 +251,10 @@ class AnalogSpecMapTests(unittest.TestCase):
         for row in spec["rows"]:
             if str(row["id"]) == "1":
                 row["target"] = row["target"].replace("–", "-")
+        errors = problems(spec)
         self.assertTrue(
-            any("row 1" in p and "target disagrees" in p for p in problems(spec)),
-            problems(spec),
+            any("row 1" in p and "target disagrees" in p for p in errors),
+            errors,
         )
 
     def test_formatting_only_target_edit_still_passes(self):
