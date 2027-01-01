@@ -122,7 +122,10 @@ sim/
 > (limits from `checks`, `spec_row` tags from `signoff/analog-spec.json`),
 > and `verify <experiment> <ID>` holds the collected report to the same
 > contract a record must meet (`klt sim`'s verdict, the full grid exactly
-> once, and the harness's grid-level checks). For a rate-sliced bench, pass
+> once, and the harness's grid-level checks). It also holds the report to the
+> bench's own files: the DUT and the fragment must each be in the include
+> closure the run recorded (`environment.netlist_closure`) with the digest
+> the bench's file has now (#2100). For a rate-sliced bench, pass
 > all record IDs together, or omit them to check the manifest citations.
 > A report that fails `verify`
 > stays committed as evidence and is not cited. The mismatch campaign's
@@ -353,6 +356,15 @@ single-threaded. ngspice applies a working-directory `.spiceinit` before it
 opens the deck — the same `set` inside the deck's `.control` block is too
 late for model binding — so a local run needs no `~/.spiceinit` on the host
 (measured on ngspice-47, issue #415).
+
+A run looks `ngspice` up on `PATH` once, from the directory it was invoked
+in, and launches that executable by absolute path for every point. The
+version a record or Spot receipt cites is the banner the same executable
+printed. Launching the bare name from the scratch directory would repeat the
+lookup there, where a relative `PATH` entry no longer names the same
+install (issue #2064). Code that calls `runner.run_grid` or `run_point`
+directly launches the bare name unless it passes `ngspice=`, the
+`executable` that `runner.find_ngspice()` returned.
 
 ## Batch backend (`--backend batch`)
 

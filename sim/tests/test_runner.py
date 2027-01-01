@@ -23,8 +23,10 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     DEFAULT_TRAN_LINE,
+    FALLBACK_VOUT,
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    SELECTED_VOUT,
     SHORT_TRAN_LINE,
     SOLVER_METHOD_TRANSIENT,
     both_options_lines,
@@ -38,6 +40,8 @@ from _harness_fixtures import (  # noqa: E402
     metadata_pdk,
     options_testbench,
     per_rate_testbench,
+    recorded_ngspice_launches,
+    shadowed_ngspice_engines,
 )
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
@@ -1076,6 +1080,118 @@ class LocalGridStartupTests(unittest.TestCase):
         # The host's home directory is never the lever: the startup file is
         # the grid work directory's, and nothing is written under $HOME.
         self.assertEqual(list(home.iterdir()), [])
+
+
+class LocalGridEngineTests(unittest.TestCase):
+    """Issue #2064: ``find_ngspice`` returns the executable it read the
+    version from, as an absolute path, and a grid given that path launches it
+    for every point from the scratch directory. No PDK, no ngspice: the
+    engines are shell stubs (``shadowed_ngspice_engines``) or the subprocess
+    is replaced.
+    """
+
+    def _tb(self) -> tb_mod.Testbench:
+        return load_testbench(
+            self,
+            {"netlist": "frag.spice", "measure": {"vout": "v(a)"}, "analyses": ["op"]},
+        )
+
+    def _launches(self, run) -> list[tuple[str, Path]]:
+        """The ``(executable, working directory)`` of each launch ``run`` makes."""
+        launches = []
+
+        def fake_run(cmd, **kwargs):
+            launches.append((cmd[0], Path(kwargs["cwd"])))
+            return subprocess.CompletedProcess(cmd, 0, stdout="m_vout = 1.0\n", stderr="")
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            run()
+        return launches
+
+    def test_the_probe_returns_the_absolute_executable_with_its_banner(self):
+        engine = shadowed_ngspice_engines(self)
+        self.assertEqual(shutil.which("ngspice"), os.path.join("first", "ngspice"))
+        with recorded_ngspice_launches() as (lookups, launches):
+            found = runner_mod.find_ngspice()
+        self.assertEqual(found, engine)
+        self.assertEqual((found.executable, found.version), engine)
+        self.assertEqual((lookups, launches), (["ngspice"], [engine.executable]))
+
+    def test_the_probe_leaves_a_symlinked_executable_unresolved(self):
+        engine = shadowed_ngspice_engines(self)
+        links = make_temp_dir(self)
+        (links / "ngspice").symlink_to(engine.executable)
+        with mock.patch.dict(os.environ, {"PATH": str(links)}):
+            found = runner_mod.find_ngspice()
+        self.assertEqual(found, runner_mod.Ngspice(str(links / "ngspice"), engine.version))
+
+    def test_the_probe_reads_a_banner_without_a_version_tag_as_its_first_line(self):
+        for stdout, version in (("custom build 1\nmore\n", "custom build 1"), ("", "unknown")):
+            answer = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+            with (
+                self.subTest(stdout=stdout),
+                mock.patch.object(runner_mod.shutil, "which", return_value="/opt/bin/ngspice"),
+                mock.patch.object(runner_mod.subprocess, "run", return_value=answer) as run,
+            ):
+                self.assertEqual(
+                    runner_mod.find_ngspice(), runner_mod.Ngspice("/opt/bin/ngspice", version)
+                )
+                self.assertEqual(run.call_args.args[0], ["/opt/bin/ngspice", "--version"])
+
+    def test_the_probe_raises_before_any_launch_when_ngspice_is_missing(self):
+        with (
+            mock.patch.object(runner_mod.shutil, "which", return_value=None),
+            mock.patch.object(runner_mod.subprocess, "run") as run,
+            self.assertRaisesRegex(runner_mod.NgspiceMissing, "ngspice not found on PATH"),
+        ):
+            runner_mod.find_ngspice()
+        run.assert_not_called()
+
+    def test_every_parallel_point_launches_the_given_executable_from_scratch(self):
+        workdir = make_temp_dir(self)
+        engine = "/opt/ngspice-47/bin/ngspice"
+        points = [make_point(corner=c, temp_c=t) for c in ("tt", "ss") for t in (-40.0, 125.0)]
+        launches = self._launches(
+            lambda: runner_mod.run_grid(
+                self._tb(), fake_pdk(), points, workdir, jobs=2, ngspice=engine
+            )
+        )
+        # The scratch directory stays the launch directory: it holds .spiceinit.
+        self.assertEqual(launches, [(engine, workdir)] * len(points))
+        self.assertTrue((workdir / ".spiceinit").is_file())
+
+    def test_a_grid_runs_the_engine_the_probe_selected_not_the_next_on_path(self):
+        """Real launches of the two stub engines, two points at a time."""
+        engine = shadowed_ngspice_engines(self)
+        workdir = make_temp_dir(self)
+        points = [make_point(corner=name) for name in ("tt", "ss", "ff")]
+        found = runner_mod.find_ngspice()
+        with recorded_ngspice_launches() as (lookups, launches):
+            results = runner_mod.run_grid(
+                self._tb(), fake_pdk(), points, workdir, jobs=2, ngspice=found.executable
+            )
+        self.assertEqual((lookups, launches), ([], [engine.executable] * len(points)))
+        self.assertEqual([r.measurements for r in results], [{"vout": SELECTED_VOUT}] * 3)
+        # Control: the bare name, looked up from scratch, reaches the other
+        # engine. This is the lookup a reporting run no longer repeats.
+        [bare] = runner_mod.run_grid(self._tb(), fake_pdk(), points[:1], workdir)
+        self.assertEqual(bare.measurements, {"vout": FALLBACK_VOUT})
+
+    def test_standalone_callers_launch_the_bare_name(self):
+        workdir = make_temp_dir(self)
+        point = make_point()
+        for label, run in (
+            ("point", lambda: runner_mod.run_point(self._tb(), fake_pdk(), point, workdir)),
+            ("grid", lambda: runner_mod.run_grid(self._tb(), fake_pdk(), [point], workdir)),
+        ):
+            with self.subTest(caller=label):
+                self.assertEqual(self._launches(run), [("ngspice", workdir)])
+
+    def test_a_given_executable_that_is_gone_is_the_missing_engine_error(self):
+        workdir = make_temp_dir(self)
+        gone = str(workdir / "removed" / "ngspice")
+        with self.assertRaises(runner_mod.NgspiceMissing):
+            runner_mod.run_grid(self._tb(), fake_pdk(), [make_point()], workdir, ngspice=gone)
 
 
 class LocalPointResultTests(unittest.TestCase):

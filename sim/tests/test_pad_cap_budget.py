@@ -11,7 +11,9 @@ things must hold for that number to mean the drawn pad:
 - a pad over the limit, a missing corner and a dead or missing junction
   probe each fail the grid check;
 - the committed envelope is of this bench, covers all 45 points, and its
-  junction readings are the ones ``sim/esd-diode-clamp-cv`` recorded.
+  junction readings are the ones ``sim/esd-diode-clamp-cv`` recorded. "Of
+  this bench" includes the bytes its run read: the report's include closure
+  must record the bench's own DUT and fragment (issue #2100).
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import math
 import sys
 import unittest
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -31,7 +34,7 @@ for _dir in (SIM_DIR, SIM_DIR / "tests"):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import clamp_cv_readings  # noqa: E402
+from _harness_fixtures import assert_envelope_regenerates, clamp_cv_readings  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness.testbench import load  # noqa: E402
 
@@ -160,16 +163,40 @@ class EnvelopeTests(unittest.TestCase):
     def test_committed_request_is_this_bench(self):
         """The body cites the bench's own hashes, so a new pad geometry fails
         here until the grid is re-run at it."""
-        body_path = self.directory / f"{ENVELOPE_ID}.body.spice"
-        body, request = klt.render_envelope(self.tb, body_path)
-        self.assertEqual(body.encode(), body_path.read_bytes())
-        self.assertEqual(
-            (json.dumps(request, indent=2) + "\n").encode(),
-            (self.directory / f"{ENVELOPE_ID}.request.json").read_bytes(),
+        body = assert_envelope_regenerates(
+            self, self.tb, self.directory / f"{ENVELOPE_ID}.json"
         )
         self.assertEqual(
             self.report["provenance"]["input"]["content_hash"],
-            "sha256:" + hashlib.sha256(body_path.read_bytes()).hexdigest(),
+            "sha256:" + hashlib.sha256(body).hexdigest(),
+        )
+
+    def test_committed_report_is_of_the_bench_dut_and_fragment(self):
+        """The body above names the DUT by path, so its hash stands still
+        when the DUT moves; the digests the run recorded do not."""
+        includes = self.tb.direct_includes()
+        self.assertEqual([i.role for i in includes], ["DUT", "testbench"])
+        self.assertEqual(klt.include_problems(ENVELOPE_ID, self.report, includes), [])
+
+    def test_a_pad_with_another_capacitor_is_not_the_pad_the_report_measured(self):
+        """Issue #2100, replayed without a simulator: the report was taken
+        on the DUT as committed, and the bench's DUT then gains 2 pF from
+        the pad to VSS. Run the other way round -- the capacitor taken out
+        while ngspice ran -- the same pair read 0.1485 pF for a 2.1485 pF
+        pad and verified."""
+        dut, fragment = self.tb.direct_includes()
+        lines = dut.path.read_bytes().splitlines(keepends=True)
+        (at,) = [i for i, line in enumerate(lines) if line.startswith(b"Cmetal ")]
+        loaded = b"".join(lines[: at + 1] + [b"Cextra pad vss 2p\n"] + lines[at + 1 :])
+        edited = replace(dut, sha256=hashlib.sha256(loaded).hexdigest())
+        self.assertNotEqual(edited.sha256, dut.sha256)
+        self.assertEqual(
+            klt.include_problems(ENVELOPE_ID, self.report, (edited, fragment)),
+            [
+                f"{ENVELOPE_ID}: DUT sim/pad-cap-budget/testbench/pad_cap_dut.spice:"
+                f" environment.netlist_closure records sha256 {dut.sha256!r},"
+                f" but the bench's file is sha256 {edited.sha256}"
+            ],
         )
 
     def test_envelope_claims_no_spec_row(self):
