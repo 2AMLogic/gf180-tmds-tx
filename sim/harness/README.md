@@ -229,7 +229,10 @@ minting a record:
   coverage for each combination. Each corner's `params` may contain only
   `vdd_val`, `rate_val`, `temp_c` and the keys in the bench's current
   `envelope_sweeps`. Removing a sweep invalidates reports that still
-  override that parameter. Ordinary corner runs use the defaults.
+  override that parameter. Ordinary corner runs use the defaults, and the
+  batch record leg refuses a reply corner that names any other parameter.
+  Both readers take that rule from `batch.checked_corners`; only the
+  envelope verifier adds `envelope_sweeps` to the three harness names.
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off

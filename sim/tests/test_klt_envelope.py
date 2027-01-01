@@ -312,6 +312,28 @@ class ParameterSliceTests(unittest.TestCase):
             [f"undeclared swept parameters at {corner['corner_id']}: ['cmetal_outn', 'cmetal_outp']"],
         )
 
+    def test_row_checks_are_the_batch_readers_with_the_bench_sweeps_declared(self):
+        # Issue #2113: one row rule for both readers. The record reader
+        # admits the harness's own names; only the envelope adds its axes.
+        self.assertIs(klt.checked_corners, batch_mod.checked_corners)
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        self.assertEqual(list(tb.envelope_sweeps), ["duty_pct"])
+        report = _synthetic_report(replace(tb, corners=("tt",), temperatures_c=(27,), supply_tolerance=0))
+        rows = []
+        for duty in tb.envelope_sweeps["duty_pct"]:
+            rows.append({**report["corners"][0], "params": {**report["corners"][0]["params"], "duty_pct": duty}})
+        with mock.patch.object(klt, "checked_corners", wraps=klt.checked_corners) as checked:
+            slices = list(klt._parameter_slices(rows, tb))
+        checked.assert_called_once_with(rows, declared=tb.envelope_sweeps, error=klt.EnvelopeError)
+        self.assertEqual([label for label, _ in slices], [f"duty_pct={d}: " for d in (50, 45, 55, 44.375)])
+        for (_, entries), row in zip(slices, rows):
+            self.assertEqual(len(entries), 1)
+            self.assertIs(entries[0], row)
+        # The same rows are no reply to a request that swept no duty.
+        with self.assertRaisesRegex(batch_mod.BatchError, r"undeclared swept parameters at .*\['duty_pct'\]$") as caught:
+            batch_mod.swept_results({"corners": rows}, tb)
+        self.assertIs(type(caught.exception), batch_mod.BatchError)
+
     def test_malformed_corner_data_is_reported_before_grouping(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
         for corners, problem in (

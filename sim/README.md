@@ -478,6 +478,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   could confirm only process and temperature. The harness rejects an
   unknown process or a missing, non-numeric or non-finite coordinate.
   An absent or null rate identifies a point without a rate axis.
+  A record request sweeps only `vdd_val`, `rate_val` and `temp_c`, so a
+  corner whose `params` names anything else ran under a deck default the
+  request never changed. `batch.checked_corners` refuses the whole report
+  with that corner and name, before any point is built from it.
   `batch.assemble` requires each report to cover its own request's points
   exactly once. A corner returned for a different analysis window cannot
   fill a gap. Once all reports pass this check, the harness restores the

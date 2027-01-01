@@ -58,6 +58,7 @@ from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
+from harness import klt_envelope as klt_envelope_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
@@ -103,6 +104,9 @@ if mode in ("swap-all", "swap-first"):
     # Exchange all or just the first corner between the two rate windows.
     for _, _, row in (units if mode == "swap-all" else units[:1]):
         row["rate_val"] = {742.5: 270.0, 270.0: 742.5}[row["rate_val"]]
+if mode == "undeclared":
+    # The last row says it also ran under a parameter the request never swept.
+    units[-1][2]["duty_pct"] = 44.375
 per_job = max(1, math.ceil(len(units) / math.ceil(len(units) / 11)))
 njobs = math.ceil(len(units) / per_job)
 
@@ -1302,6 +1306,24 @@ class SweptCliTests(StubKlt, unittest.TestCase):
                 self.assertFalse(run["snapshotted"])
                 self.assertIsNone(run["record"])
 
+    def test_an_undeclared_parameter_in_one_reply_row_stops_the_leg_before_progress_or_publication(self):
+        # Every point still comes back exactly once (issue #2113): only the
+        # last row of the last reply names a parameter no request swept.
+        last = "tt/novdd/27.0C/params:vdd_val=3.63,rate_val=270.0,temp_c=27.0,duty_pct=44.375"
+        for args in (("--subset-reason", self.REASON), ("--no-write",)):
+            with self.subTest(args=args):
+                self.set_modes({"swept-2": "undeclared"})
+                run = self.cli(*args)
+                self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["out"])
+                self.assertEqual(
+                    run["err"], f"error: undeclared swept parameters at {last}: ['duty_pct']\n"
+                )
+                self.assertNotIn("ok   ", run["out"])
+                self.assertNotIn("summary (", run["out"])
+                self.assertFalse(run["stored"])
+                self.assertFalse(run["snapshotted"])
+                self.assertIsNone(run["record"])
+
     def test_a_scratch_tree_under_a_job_named_directory_records_each_corners_own_job(self):
         """End to end, with the scratch tree under a directory that spells one
         of the leg's own job ids: the record cites, for every corner, the job
@@ -1467,6 +1489,96 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertIn("summary (6/6 points ok", run["out"])
 
 
+class CheckedCornersTests(unittest.TestCase):
+    """``checked_corners`` -- the row rule both ``klt sim`` corner readers
+    read under (issue #2113)."""
+
+    ROW = {
+        "corner_id": "tt/unit-0", "process": "tt", "temperature_c": 27,
+        "params": {"vdd_val": 3.3, "rate_val": 270, "temp_c": 27},
+    }
+
+    def row(self, **params) -> dict:
+        return {**self.ROW, "params": {**self.ROW["params"], **params}}
+
+    def test_sound_rows_come_back_themselves_in_report_order(self):
+        rows = [
+            self.ROW,
+            self.row(rate_val=None),
+            {**self.ROW, "params": {"vdd_val": 3.3}},
+            {**self.ROW, "params": {}},
+        ]
+        checked = list(batch_mod.checked_corners(rows))
+        self.assertEqual(len(checked), len(rows))
+        for got, want in zip(checked, rows):
+            self.assertIs(got, want)
+        self.assertEqual(list(batch_mod.checked_corners([])), [])
+
+    def test_only_the_names_a_caller_declares_join_the_harness_own(self):
+        self.assertEqual(
+            set(self.ROW["params"]),
+            {runner_mod.SUPPLY_PARAM, runner_mod.RATE_PARAM, runner_mod.TEMP_PARAM},
+        )
+        swept = self.row(duty_pct=44.375)
+        with self.assertRaises(batch_mod.BatchError) as caught:
+            list(batch_mod.checked_corners([self.ROW, swept]))
+        self.assertEqual(
+            str(caught.exception), "undeclared swept parameters at tt/unit-0: ['duty_pct']"
+        )
+        declared = {"duty_pct": (50, 44.375)}
+        self.assertEqual(
+            list(batch_mod.checked_corners([self.ROW, swept], declared=declared)), [self.ROW, swept]
+        )
+        # Declaring one name admits no other, and every stray name is listed.
+        with self.assertRaisesRegex(batch_mod.BatchError, r": \['cload', 'rterm'\]$"):
+            list(batch_mod.checked_corners([self.row(rterm=75, cload=1e-12, duty_pct=50)], declared=declared))
+
+    def test_a_malformed_report_is_refused_as_the_callers_own_error(self):
+        for corners, problem in (
+            (42, "report corners must be an array"),
+            ({"0": self.ROW}, "report corners must be an array"),
+            ([None], "report corner must be an object"),
+            ([{"corner_id": "tt/unit-0"}], "expected a params object at tt/unit-0"),
+            ([{"corner_id": "tt/unit-0", "params": ["vdd_val"]}], "expected a params object at tt/unit-0"),
+        ):
+            for error in (batch_mod.BatchError, klt_envelope_mod.EnvelopeError):
+                with self.subTest(corners=corners, error=error.__name__):
+                    with self.assertRaises(batch_mod.BatchError) as caught:
+                        list(batch_mod.checked_corners(corners, error=error))
+                    self.assertIs(type(caught.exception), error)
+                    self.assertEqual(str(caught.exception), problem)
+
+    def test_rows_ahead_of_a_refused_one_are_yielded_first(self):
+        # So a caller's own per-row checks keep their place in report order.
+        rows = batch_mod.checked_corners([self.ROW, self.row(extra=1)])
+        self.assertIs(next(rows), self.ROW)
+        with self.assertRaisesRegex(batch_mod.BatchError, r"undeclared swept parameters .*\['extra'\]"):
+            next(rows)
+
+    def test_the_record_reader_admits_the_harness_names_and_no_other(self):
+        tb = transient_testbench(self)
+        row = {**self.ROW, "status": "pass", "measurements": [{"name": "vout", "value": 1.0}]}
+        report = {"corners": [row], "environment": {"remote": {"job_id": "j"}}}
+        with mock.patch.object(
+            batch_mod, "checked_corners", wraps=batch_mod.checked_corners
+        ) as checked:
+            [result] = batch_mod.swept_results(report, tb)
+        checked.assert_called_once_with(report["corners"])
+        self.assertEqual((result.status, result.point), ("ok", make_point(rate_mbps=270.0)))
+        for corners, problem in (
+            (42, "report corners must be an array"),
+            ([row, None], "report corner must be an object"),
+            ([row, {**row, "params": None}], "expected a params object at tt/unit-0"),
+            (
+                [row, {**row, "params": {**row["params"], "rterm": 75}}],
+                r"undeclared swept parameters at tt/unit-0: \['rterm'\]",
+            ),
+        ):
+            with self.subTest(corners=corners):
+                with self.assertRaisesRegex(batch_mod.BatchError, f"^{problem}$"):
+                    batch_mod.swept_results({**report, "corners": corners}, tb)
+
+
 class SweptEnvelopeReplayTests(unittest.TestCase):
     """A committed whole-grid report read by the record path's corner reader.
 
@@ -1629,6 +1741,104 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
         self.assertEqual(len(results), 90)
         with self.assertRaisesRegex(batch_mod.BatchError, "batch grid not fully accounted for"):
             batch_mod.assemble(self.points, results)
+
+
+class UndeclaredSweepReplayTests(unittest.TestCase):
+    """The committed four-duty ``cml-driver-duty-eye`` envelope read as the
+    reply to an ordinary batch request (issue #2113).
+
+    An ordinary request sweeps supply, rate and temperature and leaves the
+    clock duty at the deck default. Each duty slice of the envelope names
+    every one of those 45 points exactly once, so coverage cannot tell a
+    slice from the ordinary reply: only a row's own ``duty_pct`` echo can.
+    The reader used to drop that echo while building the point.
+
+    As in ``SweptEnvelopeReplayTests``, the grid and the measurement names
+    come from the envelope's committed request, the archive is only read,
+    and every row a test changes is a copy.
+    """
+
+    ENVELOPE = SIM_DIR / "cml-driver-duty-eye" / "envelopes" / "20261221-161307-63b4402.json"
+    REQUEST = ENVELOPE.with_name(f"{ENVELOPE.stem}.request.json")
+    SWEEP = "duty_pct"
+    DEFAULT = 50
+
+    @classmethod
+    def setUpClass(cls):
+        report = json.loads(cls.ENVELOPE.read_text())
+        request = json.loads(cls.REQUEST.read_text())
+        axes = request["corners"]
+        params = axes["params"]
+        # The ordinary grid: the request's own axes without the duty.
+        pairs = list(dict.fromkeys(zip(params["vdd_val"], params["rate_val"])))
+        cls.points = [
+            make_point(process["name"], temp_c, vdd, rate)
+            for process, temp_c, (vdd, rate) in itertools.product(axes["process"], axes["temperature_c"], pairs)
+        ]
+        cls.slices = {
+            duty: [row for row in report["corners"] if row["params"][cls.SWEEP] == duty]
+            for duty in dict.fromkeys(params[cls.SWEEP])
+        }
+        cls.metadata = {key: value for key, value in report.items() if key != "corners"}
+        cls.tb = tb_mod.Testbench(
+            directory=cls.ENVELOPE.parent,
+            name=cls.ENVELOPE.stem,
+            netlist=cls.ENVELOPE.with_name(request["netlist"]),
+            measure={m["name"]: m["name"] for m in request["measurements"]},
+        )
+        for name in ("points", "slices", "metadata", "tb"):
+            cls.addClassCleanup(delattr, cls, name)
+
+    def reply(self, rows: list[dict]) -> dict:
+        return {**self.metadata, "corners": rows}
+
+    def without_the_echo(self, row: dict) -> dict:
+        """``row`` as the old reader saw it, and as an ordinary request's
+        reply echoes it: a copy whose ``params`` names no duty."""
+        return {**row, "params": {k: v for k, v in row["params"].items() if k != self.SWEEP}}
+
+    def refusal_of(self, rows: list[dict]) -> str:
+        with self.assertRaises(batch_mod.BatchError) as caught:
+            batch_mod.swept_results(self.reply(rows), self.tb)
+        return str(caught.exception)
+
+    def test_coverage_alone_cannot_tell_the_duty_slices_apart(self):
+        self.assertEqual(len(self.points), 45)
+        self.assertEqual(list(self.slices), [self.DEFAULT, 45, 55, 44.375])
+        for duty, rows in self.slices.items():
+            with self.subTest(duty=duty):
+                results = batch_mod.swept_results(
+                    self.reply([self.without_the_echo(row) for row in rows]), self.tb
+                )
+                ordered = batch_mod.assemble(self.points, results)
+                self.assertEqual([r.point for r in ordered], self.points)
+                self.assertEqual({r.status for r in ordered}, {"ok"})
+
+    def test_a_slice_that_echoes_its_duty_is_not_the_ordinary_reply(self):
+        # The default's own slice too: an ordinary request never swept it.
+        for duty, rows in self.slices.items():
+            with self.subTest(duty=duty):
+                self.assertEqual(
+                    self.refusal_of(rows),
+                    f"undeclared swept parameters at {rows[0]['corner_id']}: ['{self.SWEEP}']",
+                )
+
+    def test_one_row_of_another_duty_cannot_fill_a_point_of_the_ordinary_run(self):
+        ordinary = [self.without_the_echo(row) for row in self.slices[self.DEFAULT]]
+        substitutions = 0
+        for duty, rows in self.slices.items():
+            if duty == self.DEFAULT:
+                continue
+            for index, row in enumerate(rows):
+                # The same operating point, measured under another duty.
+                self.assertEqual(batch_mod.swept_point(row), self.points[index])
+                self.assertEqual(
+                    self.refusal_of([*ordinary[:index], row, *ordinary[index + 1:]]),
+                    f"undeclared swept parameters at {row['corner_id']}: ['{self.SWEEP}']",
+                    (duty, index),
+                )
+                substitutions += 1
+        self.assertEqual(substitutions, 135)
 
 
 if __name__ == "__main__":
