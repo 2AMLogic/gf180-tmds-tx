@@ -5,23 +5,17 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-SIM_DIR = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 
+from _harness_fixtures import CLAMP_CV_RECORDS, SIM_DIR, clamp_cv_readings  # noqa: E402
 from compare_records import load_record, parse_results  # noqa: E402
 from harness.corners import resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.runner import PointResult  # noqa: E402
 from harness.testbench import load  # noqa: E402
 
-#: Records of the extended bench (issue #850), oldest first: the 45-point
-#: grid run, then the subset re-run of the points the batch fleet refused
-#: for capacity during it. Together they measure every point of the grid.
-RECORDS = (
-    "20261221-183056-1363542",
-    "20261221-194457-1363542",
-    "20261221-195609-d1d3a61",
-)
 #: The 25/45 record the grid run supersedes: its probes must read unchanged.
 SUPERSEDED = "20261221-071332-d655221"
 BINDING = "ss_125c_2.97v"
@@ -37,32 +31,30 @@ class DiodeClampProbeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.experiment = SIM_DIR / "esd-diode-clamp-cv"
         cls.tb = load(cls.experiment)
-        cls.readings = {}
-        for record_id in RECORDS:
-            probes, readings, statuses = _load(cls.experiment, record_id)
+        cls.readings, cls.tables = clamp_cv_readings()
+        for record_id, (probes, _, _) in cls.tables.items():
             assert sorted(probes) == sorted(cls.tb.measure), record_id
-            for corner, point in readings.items():
-                refused = statuses[corner].startswith("ERROR")
-                if corner not in cls.readings and not refused:
-                    cls.readings[corner] = point
-        cls.results = []
-        for point in resolve_grid(cls.tb).points:
-            corner = point.corner_id
-            if corner in cls.readings:
-                cls.results.append(PointResult(point, "ok", cls.readings[corner]))
-            else:
-                cls.results.append(
-                    PointResult(point, "error", message="not measured")
-                )
-        cls.completed = [row for row in cls.results if row.status == "ok"]
+        cls.completed = [
+            PointResult(point, "ok", cls.readings[point.corner_id])
+            for point in resolve_grid(cls.tb).points
+            if point.corner_id in cls.readings
+        ]
 
     def test_recorded_readings_and_complete_grid(self):
-        _, grid_rows, grid_status = _load(self.experiment, RECORDS[0])
+        _, grid_rows, grid_status = self.tables[CLAMP_CV_RECORDS[0]]
         self.assertEqual(len(grid_rows), 45)
         for corner in grid_rows:
             if grid_status[corner].startswith("ERROR"):
                 with self.subTest(refused_corner=corner):
                     self.assertIn(corner, self.readings)
+        # Every completed row must equal the reading selected for its corner:
+        # where two records measured one point, the later row is checked here
+        # and graded nowhere else.
+        for record_id, (_, rows, statuses) in self.tables.items():
+            for corner, row in rows.items():
+                if not statuses[corner].startswith("ERROR"):
+                    with self.subTest(record=record_id, corner=corner):
+                        self.assertEqual(row, self.readings[corner])
         self.assertEqual(len(self.completed), 45)
         verdict = evaluate_results(self.tb, self.completed, expected_points=45)
         self.assertEqual(verdict["status"], "pass", verdict["failures"])
