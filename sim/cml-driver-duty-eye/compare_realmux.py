@@ -152,17 +152,20 @@ def check_coverage(
 
 
 def compare_controls(
-    control: list[MeasuredCorner], reference: list[dict]
+    measured: list[MeasuredCorner], realmux: list[dict]
 ) -> tuple[dict[str, dict], list[str]]:
-    """Per load, over the PVT points the 50 % slice and the realmux report
-    share, the largest ``|duty - realmux|`` for the clock-referenced
+    """Match 50 % duty points to 270 Mbps realmux corners by PVT.
+
+    Per load, find the largest ``|duty - realmux|`` for the clock-referenced
     ``dj_ui_*`` (the same definition in both benches) and for the ideal-grid
     ``grid_dj_ui_*``. The first match wins ties. A control point with no
     realmux match is a problem."""
-    by_pvt = {pvt_of(c): c for c in reference}
+    by_pvt = {pvt_of(c): c for c in realmux if rate_of(c) == RATE_MBPS}
     rows = {load: {"pairs": 0, "clock": None, "grid": None} for load in LOADS}
     problems = []
-    for point, values in control:
+    for point, values in measured:
+        if point[4] != CONTROL_DUTY_PCT:
+            continue
         pvt = point[:3]
         match = by_pvt.get(pvt)
         if match is None:
@@ -300,9 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     print(header(args.record_id, report, len(expected)))
     measured, problems = check_coverage(report, expected, request["measurements"])
     if not problems:
-        control = [(point, values) for point, values in measured if point[4] == CONTROL_DUTY_PCT]
-        reference = [c for c in realmux["corners"] if rate_of(c) == RATE_MBPS]
-        controls, problems = compare_controls(control, reference)
+        controls, problems = compare_controls(measured, realmux["corners"])
         print(render(args.realmux, controls, duty_rows(measured)))
     for problem in problems:
         print(f"PROBLEM: {problem}")
