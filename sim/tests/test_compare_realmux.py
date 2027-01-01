@@ -15,6 +15,7 @@ makes from it.
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 import sys
@@ -126,7 +127,37 @@ def _grid_corners(request: dict) -> list[dict]:
 
 
 def _measured(corners: list[dict]) -> list[cmp_mod.MeasuredCorner]:
-    return [(cmp_mod.point_of(corner), cmp_mod.values_of(corner)) for corner in corners]
+    """Each corner's point and reading map as ``check_coverage`` returns
+    them; no name is required here, so the problems are not the subject."""
+    return [(cmp_mod.point_of(corner), cmp_mod.values_of(corner, ())[0]) for corner in corners]
+
+
+#: Readings that are not a finite number, by the way a JSON report carries
+#: them. The integer is finite but too large for a float.
+UNUSABLE_READINGS = {
+    "missing": None,
+    "null": None,
+    "true": True,
+    "false": False,
+    "NaN": float("nan"),
+    "Infinity": float("inf"),
+    "-Infinity": float("-inf"),
+    "400-digit integer": 10**400,
+    "text": "1e-4",
+}
+
+
+def _spoil(corner: dict, name: str, how: str) -> str:
+    """Make one reading of ``corner`` unusable in the ``UNUSABLE_READINGS``
+    way ``how`` and return how a problem names it."""
+    measurements = corner["measurements"]
+    index = next(i for i, m in enumerate(measurements) if m["name"] == name)
+    value = UNUSABLE_READINGS[how]
+    if how == "missing":
+        del measurements[index]
+    else:
+        measurements[index]["value"] = value
+    return f"measurement {name} is {value!r}"
 
 
 class ExpectedPointsTests(unittest.TestCase):
@@ -138,6 +169,45 @@ class ExpectedPointsTests(unittest.TestCase):
         )
         self.assertEqual(len(cmp_mod.expected_points(request)), 18)
         self.assertEqual(cmp_mod.expected_points(request), set(_points(request)))
+
+
+class ValuesOfTests(unittest.TestCase):
+    def test_measured_corner_yields_every_reading_and_no_problem(self):
+        for status in ("pass", "fail"):
+            with self.subTest(status=status):
+                corner = _corner("tt", 27.0, 3.3, 1e-4, 0.0, status=status)
+                values, problems = cmp_mod.values_of(corner, [m["name"] for m in corner["measurements"]])
+                self.assertEqual(problems, [])
+                self.assertEqual(len(values), 8)
+                self.assertEqual((values["dj_ui_c0"], values["grid_dj_ui_cmis"]), (0.0, 1e-4))
+
+    def test_status_comes_first_then_each_unusable_name_in_the_order_given(self):
+        clock = {"c0": None, "c1": False, "c2": 2e-5, "cmis": 2e-5}
+        corner = _corner("tt", 27.0, 3.3, 1e-4, clock, status="error")
+        _, problems = cmp_mod.values_of(corner, ("dj_ui_c1", "dj_ui_c2", "ideal_ui", "dj_ui_c0"))
+        self.assertEqual(
+            problems,
+            [
+                "status 'error', not measured",
+                "measurement dj_ui_c1 is False",
+                "measurement ideal_ui is None",
+                "measurement dj_ui_c0 is None",
+            ],
+        )
+
+    def test_only_the_named_readings_are_required(self):
+        corner = _corner("tt", 27.0, 3.3, None, 2e-5)
+        values, problems = cmp_mod.values_of(corner, cmp_mod.REFERENCE_NAMES)
+        self.assertEqual(cmp_mod.REFERENCE_NAMES, ("dj_ui_c0", "dj_ui_c1", "dj_ui_c2", "dj_ui_cmis"))
+        self.assertEqual(problems, [])
+        self.assertIsNone(values["grid_dj_ui_c0"])
+
+    def test_every_unusable_reading_is_named_with_its_value(self):
+        for how in UNUSABLE_READINGS:
+            with self.subTest(reading=how):
+                corner = _corner("tt", 27.0, 3.3, 1e-4, 2e-5)
+                problem = _spoil(corner, "dj_ui_c2", how)
+                self.assertEqual(cmp_mod.values_of(corner, cmp_mod.REFERENCE_NAMES)[1], [problem])
 
 
 class CoverageTests(unittest.TestCase):
@@ -208,8 +278,10 @@ class CoverageTests(unittest.TestCase):
     def test_measurement_that_is_not_a_finite_number_is_a_problem(self):
         measurement = self.corners[0]["measurements"][0]
         point = cmp_mod.point_of(self.corners[0])
-        for bad in (None, float("nan"), float("inf"), "1e-4"):
-            with self.subTest(value=bad):
+        for how, bad in UNUSABLE_READINGS.items():
+            if how == "missing":
+                continue
+            with self.subTest(reading=how):
                 measurement["value"] = bad
                 self.assertIn(f"corner {point}: measurement dj_ui_c0 is {bad!r}", self._problems())
         measurement["value"] = 0.0
@@ -292,6 +364,53 @@ class ControlComparisonTests(unittest.TestCase):
         )
         self.assertEqual(rows["cmis"]["pairs"], 1)
 
+    def test_unusable_reference_is_reported_in_control_order_and_forms_no_pair(self):
+        control = [
+            _corner(process, 27.0, 3.3, 1e-4, 1e-5, duty=50.0) for process in ("sf", "tt", "ff")
+        ]
+        unusable = _corner("tt", 27.0, 3.3, 0.0, {"c0": 0.5, "c1": 0.5, "c2": None, "cmis": 0.5})
+        unusable["status"] = "error"
+        reference = [unusable, _corner("ff", 27.0, 3.3, 0.0, 1e-5)]
+        rows, problems = cmp_mod.compare_controls(_measured(control), reference)
+        self.assertEqual(
+            problems,
+            [
+                "control ('sf', 27.0, 3.3): no 270 Mbps realmux corner to compare",
+                "realmux ('tt', 27.0, 3.3) at 270 Mbps: status 'error', not measured",
+                "realmux ('tt', 27.0, 3.3) at 270 Mbps: measurement dj_ui_c2 is None",
+            ],
+        )
+        for load in cmp_mod.LOADS:
+            with self.subTest(load=load):
+                self.assertEqual(rows[load]["pairs"], 1)
+                self.assertEqual(rows[load]["clock"]["pvt"], ("ff", 27.0, 3.3))
+                self.assertEqual(rows[load]["clock"]["delta"], 0.0)
+                self.assertEqual(rows[load]["grid"]["pvt"], ("ff", 27.0, 3.3))
+
+    def test_reference_limit_failure_is_measured_and_can_be_the_worst_pair(self):
+        control = [_corner(process, 27.0, 3.3, 1e-4, 1e-5, duty=50.0) for process in ("tt", "ss")]
+        reference = [
+            _corner("tt", 27.0, 3.3, 0.0, 1e-5),
+            _corner("ss", 27.0, 3.3, 0.0, 4e-5, status="fail"),
+        ]
+        rows, problems = cmp_mod.compare_controls(_measured(control), reference)
+        self.assertEqual(problems, [])
+        for load in cmp_mod.LOADS:
+            with self.subTest(load=load):
+                self.assertEqual(rows[load]["pairs"], 2)
+                self.assertEqual(rows[load]["clock"]["pvt"], ("ss", 27.0, 3.3))
+                self.assertAlmostEqual(rows[load]["clock"]["delta"], -3e-5)
+
+    def test_only_a_matched_reference_and_its_four_dj_readings_are_checked(self):
+        control = [_corner("tt", 27.0, 3.3, 1e-4, 1e-5, duty=50.0)]
+        other_rate = _corner("tt", 27.0, 3.3, 0.0, False, rate=742.5, status="error")
+        other_pvt = _corner("ss", 27.0, 3.3, 0.0, None, status="inconclusive")
+        matched = _corner("tt", 27.0, 3.3, None, 1e-5)
+        for reference in ([other_rate, matched, other_pvt], [matched, other_pvt, other_rate]):
+            rows, problems = cmp_mod.compare_controls(_measured(control), reference)
+            self.assertEqual(problems, [])
+            self.assertEqual([rows[load]["pairs"] for load in cmp_mod.LOADS], [1, 1, 1, 1])
+
     def test_no_matched_point_leaves_the_extrema_unavailable(self):
         control = [_corner("tt", 27.0, 3.3, 1e-4, 1e-5, duty=50.0)]
         rows, problems = cmp_mod.compare_controls(_measured(control), [])
@@ -372,11 +491,31 @@ class CliTests(unittest.TestCase):
             combinations=((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
         )
 
-    def _collect(self, report: dict) -> None:
+    def _collect(self, report: dict, reference: list[dict] | None = None) -> None:
+        """Archive a duty report, its request and the realmux ``reference``
+        corners -- by default one that matches the ``tt`` control."""
         (self.duty / f"{self.RECORD_ID}.json").write_text(json.dumps(report))
         (self.duty / f"{self.RECORD_ID}.request.json").write_text(json.dumps(self.request))
-        control = [_corner("tt", 27.0, 3.3, 0.0, 1e-5)]
-        (self.realmux / f"{cmp_mod.DEFAULT_REALMUX_ID}.json").write_text(json.dumps(_report(control)))
+        if reference is None:
+            reference = [_corner("tt", 27.0, 3.3, 0.0, 1e-5)]
+        (self.realmux / f"{cmp_mod.DEFAULT_REALMUX_ID}.json").write_text(json.dumps(_report(reference)))
+
+    def _two_controls(self) -> tuple[list[dict], list[dict]]:
+        """Duty corners with a ``tt`` and an ``ss`` control, and the realmux
+        corners they match. ``tt`` would be the worst pair on every load."""
+        self.request = _request(
+            processes=("tt", "ss"),
+            temperatures=(27.0,),
+            combinations=((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
+        )
+        reference = [_corner("tt", 27.0, 3.3, 0.0, 0.125), _corner("ss", 27.0, 3.3, 0.0, 1e-5)]
+        return _grid_corners(self.request), reference
+
+    @staticmethod
+    def _control_table(out: str) -> dict[str, list[str]]:
+        """The control table's cells after the load name, by load."""
+        rows = (line.split() for line in out.splitlines())
+        return {row[0]: row[1:] for row in rows if row and row[0] in cmp_mod.LOADS}
 
     def _main(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -464,6 +603,75 @@ class CliTests(unittest.TestCase):
                 self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
                 self.assertNotIn("50 % controls", out)
                 self.assertNotIn("Per duty slice", out)
+
+    def test_usable_references_are_all_paired_and_the_worst_is_reported(self):
+        corners, reference = self._two_controls()
+        self._collect(_report(corners), reference)
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("PROBLEM", out)
+        worst = ["2", "0.12499", "tt/27C/3.3V", "0.1249", "tt/27C/3.3V"]
+        self.assertEqual(self._control_table(out), {load: worst for load in cmp_mod.LOADS})
+
+    def test_unusable_reference_reading_is_a_problem_not_a_pair_or_a_crash(self):
+        corners, reference = self._two_controls()
+        remaining = ["1", "0", "ss/27C/3.3V", "9e-05", "ss/27C/3.3V"]
+        for load in cmp_mod.LOADS:
+            for how in UNUSABLE_READINGS:
+                with self.subTest(load=load, reading=how):
+                    spoiled = copy.deepcopy(reference)
+                    problem = _spoil(spoiled[0], f"dj_ui_{load}", how)
+                    self._collect(_report(corners), spoiled)
+                    code, out, err = self._main(self.RECORD_ID)
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertIn(f"PROBLEM: realmux ('tt', 27.0, 3.3) at 270 Mbps: {problem}\n", out)
+                    self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
+                    self.assertEqual(
+                        self._control_table(out), {load: remaining for load in cmp_mod.LOADS}
+                    )
+
+    def test_unmeasured_reference_is_a_problem_but_its_limit_failure_is_compared(self):
+        corners, reference = self._two_controls()
+        for status in ("error", "inconclusive"):
+            with self.subTest(status=status):
+                reference[0]["status"] = status
+                self._collect(_report(corners), reference)
+                code, out, err = self._main(self.RECORD_ID)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(
+                    f"PROBLEM: realmux ('tt', 27.0, 3.3) at 270 Mbps: status {status!r}, not measured\n",
+                    out,
+                )
+                self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
+                self.assertEqual([row[0] for row in self._control_table(out).values()], ["1"] * 4)
+        reference[0]["status"] = "fail"
+        self._collect(_report(corners), reference)
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("PROBLEM", out)
+        self.assertEqual(
+            [row[:2] for row in self._control_table(out).values()], [["2", "0.12499"]] * 4
+        )
+
+    def test_out_of_range_literal_in_the_reference_is_reported_as_infinity(self):
+        corners, reference = self._two_controls()
+        reference[0]["measurements"][0]["value"] = "1e999"
+        self._collect(_report(corners), reference)
+        archived = self.realmux / f"{cmp_mod.DEFAULT_REALMUX_ID}.json"
+        archived.write_text(archived.read_text().replace('"1e999"', "1e999"))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("PROBLEM: realmux ('tt', 27.0, 3.3) at 270 Mbps: measurement dj_ui_c0 is inf\n", out)
+        self.assertEqual([row[0] for row in self._control_table(out).values()], ["1"] * 4)
+
+    def test_unusable_reading_at_another_rate_is_ignored(self):
+        corners, reference = self._two_controls()
+        reference.append(_corner("tt", 27.0, 3.3, 0.0, False, rate=742.5, status="error"))
+        self._collect(_report(corners), reference)
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("PROBLEM", out)
+        self.assertEqual([row[0] for row in self._control_table(out).values()], ["2"] * 4)
 
 
 class CommittedEnvelopeTests(unittest.TestCase):
