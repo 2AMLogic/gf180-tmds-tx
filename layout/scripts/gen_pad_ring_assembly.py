@@ -345,8 +345,6 @@ def build(
 
     top.insert(db.CellInstArray(driver_top_index, db.Trans(db.DVector(tx, ty).to_itype(layout.dbu))))
 
-    outp_x, outp_y = pins["OUTP"][0] + tx, pins["OUTP"][1] + ty
-    outn_x, outn_y = pins["OUTN"][0] + tx, pins["OUTN"][1] + ty
     vss_x, vss_y = pins["VSS"][0] + tx, pins["VSS"][1] + ty
 
     # -- Ring supply straps (DR-0011 ring continuity) -----------------------
@@ -419,23 +417,19 @@ def build(
 
     # -- Route driver outputs up to their pads, on Metal2 -------------------
     # Landing point is each pad's row-0 Metal1 bus centre (scope item 5).
-    _land_via_stack(rect, outp_x, outp_y)
-    _land_via_stack(rect, pad0["x"], pad0["y"])
-    _route(
-        rect,
-        [(outp_x, outp_y), (outp_x, outp_y - 3.0), (pad0["x"], outp_y - 3.0), (pad0["x"], pad0["y"])],
-        0.35,
-        METAL2,
-    )
-
-    _land_via_stack(rect, outn_x, outn_y)
-    _land_via_stack(rect, pad1["x"], pad1["y"])
-    _route(
-        rect,
-        [(outn_x, outn_y), (outn_x, outn_y + 3.0), (pad1["x"], outn_y + 3.0), (pad1["x"], pad1["y"])],
-        0.35,
-        METAL2,
-    )
+    # Each leg jogs vertically off its pin by its signed entry below, runs
+    # across to its pad's column, then up to the landing.
+    for pin, pad, jog in (("OUTP", pad0, -3.0), ("OUTN", pad1, 3.0)):
+        pin_x, pin_y = pins[pin][0] + tx, pins[pin][1] + ty
+        jog_y = pin_y + jog
+        _land_via_stack(rect, pin_x, pin_y)
+        _land_via_stack(rect, pad["x"], pad["y"])
+        _route(
+            rect,
+            [(pin_x, pin_y), (pin_x, jog_y), (pad["x"], jog_y), (pad["x"], pad["y"])],
+            0.35,
+            METAL2,
+        )
 
     # -- Route driver VSS into the substrate tap / DVSS strap ---------------
     # Land on the tap's own via1/via2 stack, at the centre `_draw_substrate_tap`
