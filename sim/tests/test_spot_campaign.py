@@ -512,7 +512,9 @@ class RunTests(CampaignCase):
         self.assertFalse((self.root / OUT_REL).exists())
 
     def test_run_writes_one_log_and_the_results_of_the_whole_matrix(self):
-        code, out = self.run_campaign()
+        env = self.runner_env()
+        env[spot_campaign.ENV_COMMIT] = "ab78" * 10  # Distinct from RS_SOURCE_COMMIT.
+        code, out = self.run_campaign(env)
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
         payload = self.results()
         self.assertEqual(payload["schema_version"], spot_campaign.SCHEMA_VERSION)
@@ -533,6 +535,7 @@ class RunTests(CampaignCase):
         )
         for key, value in report.runtime_metadata().items():
             self.assertEqual(payload[key], value, key)
+        self.assertEqual(payload["runner"][spot_campaign.ENV_COMMIT], env[spot_campaign.ENV_COMMIT])
         self.assertEqual(payload["runner"][spot_campaign.ENV_SOURCE_COMMIT], self.head)
         self.assertEqual(payload["runner"][spot_campaign.ENV_SRC_SHA256], TARBALL_SHA)
         self.assertEqual(payload["image"]["pin_digest"], PIN_DIGEST)
