@@ -322,7 +322,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
         "started_utc": started.isoformat(timespec="seconds"),
         "wall_seconds": round(wall, 2),
         "jobs": workers,
-        "requested_jobs": jobs or 0,
+        "requested_jobs": jobs,
         "timeout_s": timeout_s,
         "out": out_rel,
         "ngspice": ngspice,
@@ -667,7 +667,7 @@ def _jobs_agree(staged_jobs: int, payload: dict) -> bool:
     workers = payload.get("jobs")
     requested = payload.get("requested_jobs")
     if requested is not None:
-        return type(requested) is int and (staged_jobs or 0) == requested
+        return type(requested) is int and staged_jobs == requested
     if staged_jobs:
         return staged_jobs == workers
     return type(workers) is int and 0 < workers <= MAX_JOBS
