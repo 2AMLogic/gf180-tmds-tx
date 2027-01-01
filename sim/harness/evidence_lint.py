@@ -246,8 +246,10 @@ class ParsedManifest:
     """One cited stored-evidence manifest as the lint parsed it, once per pass.
 
     The record that cites the manifest reports ``problems`` in its own
-    ``check_record``; a head superseding that record takes ``logs`` for the
-    chain-head count from here instead of parsing the manifest again.
+    ``_check_record``, which also counts ``logs`` into the record's
+    :class:`CheckedRecord` -- for the citing record's own checks and, when
+    it has no committed logs, for the head that supersedes it -- and then
+    lets this go with everything else the checks read.
     """
 
     cited: str
@@ -264,48 +266,33 @@ class ParsedSupersession:
 
 
 @dataclass
-class ParsedRecord:
-    """One ``records/<record-id>.md`` as the lint read it, once per pass.
+class CheckedRecord:
+    """What the lint keeps of one ``records/<record-id>.md`` once validated.
 
-    Exactly one half is meaningful: a record that read carries ``fields``
-    and ``duplicates``; one that did not carries ``error`` and no fields.
-    Every check that needs the record -- the supersession scan,
-    ``check_record`` and the predecessor-log lookup inside it -- shares
-    this one parse, and so does every check that needs what the record's
-    fields name: **Supersedes** is resolved once into ``supersession``
-    (``None`` for a missing field, blank value or explicit no-predecessor
-    marker). The stored-evidence manifest a record cites is parsed into
-    ``manifest`` (``None`` when the record cites none).
+    ``_check_record`` reads a record and runs every check that needs that
+    record alone -- its filename, fields, **Supersedes** value, the manifest
+    it cites and its own corner logs -- and returns this in place of what
+    those checks read: the diagnostics in check order, the first valid
+    predecessor its **Supersedes** value names (``None`` for a missing field,
+    blank value or explicit no-predecessor marker, a value naming nothing
+    valid, or an unreadable record), and the two log counts the chain-head
+    comparison in ``_check_records`` reads. The fields and log names are
+    released with the call, so no results table outlives its own record's
+    validation.
 
-    ``committed_logs`` is classified once per record too, and whether or
-    not the record read: the ``<corner-id>.log`` basenames among the files
-    committed under its ``corners/<record-id>/``. The record's own
-    corner-id and rate checks and the log-count comparison that reads it as
-    a predecessor both take them from here, so the complete listing on
-    ``Experiment.corner_files`` -- sidecars included -- is screened by
-    suffix once per record, and a predecessor still contributes its
-    committed logs when its Markdown does not read.
+    The two counts can differ. ``own_log_count`` is the logs this record's
+    corner-id and rate checks ran over: a record citing a stored-evidence
+    manifest counts the manifest's entry names, any other record its
+    committed ``<corner-id>.log`` files. ``head_log_count`` is what a head
+    superseding this record is counted against: its committed logs when it
+    has any -- classified from the directory listing whether or not the
+    Markdown read -- otherwise the manifest's entry names, otherwise nothing.
     """
 
-    fields: dict = field(default_factory=dict)       # field name -> RecordField
-    duplicates: list = field(default_factory=list)   # repeated field names
-    error: str | None = None                         # why the read failed
-    manifest: ParsedManifest | None = None           # the cited manifest, parsed
-    supersession: ParsedSupersession | None = None   # the Supersedes value, parsed
-    committed_logs: list = field(default_factory=list)  # committed [<corner-id>.log]
-
-    def logs_for_head_count(self) -> list:
-        """Log basenames a head superseding this record is counted against.
-
-        Committed logs are preferred when the record has any; otherwise a
-        record citing a stored-evidence manifest contributes the manifest's
-        entry names, and a record with neither contributes none. Both were
-        taken by ``_read_records``, so nothing is read or screened here, and
-        the manifest parse's diagnostics stay with this record's own check.
-        """
-        if self.committed_logs:
-            return self.committed_logs
-        return self.manifest.logs if self.manifest is not None else []
+    problems: list = field(default_factory=list)  # [Problem], in check order
+    predecessor: str | None = None                # first valid **Supersedes** id
+    own_log_count: int = 0                        # logs behind its own checks
+    head_log_count: int = 0                       # logs a head superseding it is held to
 
 
 # --- parsing ----------------------------------------------------------------
@@ -388,7 +375,7 @@ def _parse_corner_id(corner_id: str) -> tuple[str | None, str | None]:
     it *and* it matches ``<rate>``; any other last field stays in place to
     fail a field check, in grammar order -- so a malformed trailing field
     never hides behind an accepted rate, and a three-field id's last field
-    is its supply however much it looks like a rate. ``check_record``
+    is its supply however much it looks like a rate. ``_check_record``
     consumes both halves of the one result per log name: the diagnostic for
     the grammar check, the rate for the Operating point cross-check.
     """
@@ -529,72 +516,6 @@ def _parsed_supersession(
     return parsed
 
 
-def _read_records(root: Path, experiment: Experiment) -> dict:
-    """Every record in ``experiment``, each read and parsed exactly once.
-
-    Returns ``record-id -> ParsedRecord``, in record-id order. Each record carries any predecessor
-    and diagnostics from **Supersedes** in ``ParsedRecord.supersession``.
-    A record citing a stored-evidence manifest carries its parse in
-    ``ParsedRecord.manifest``. The manifest is read and its entry names are
-    validated here, once, for both consumers: the record's own
-    ``check_record`` reports its ``problems`` and runs the corner-id and rate
-    checks over its ``logs``; a head that supersedes the record counts the
-    same ``logs``. The ``<corner-id>.log``
-    basenames among a record's committed corner files are classified once
-    here as well, into ``ParsedRecord.committed_logs``, before the record
-    is read: the listing is the directory's, so it holds for a predecessor
-    whatever became of its Markdown.
-
-    An unreadable record maps to a ``ParsedRecord`` carrying ``error`` and
-    no fields, so each consumer keeps its own policy for that case:
-    ``check_record`` reports it and the supersession scan treats it as
-    naming nothing, while the predecessor-log lookup still counts the
-    committed logs classified here.
-    """
-    parsed: dict = {}
-    for record_id, path in sorted(experiment.records.items()):
-        names = experiment.corner_files.get(record_id, [])
-        committed_logs = [name for name in names if name.endswith(LOG_SUFFIX)]
-        try:
-            text = (root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            parsed[record_id] = ParsedRecord(committed_logs=committed_logs, error=str(exc))
-            continue
-        fields, duplicates = parse_fields(text)
-        cited = _cited_manifest(fields)
-        manifest = (
-            None
-            if cited is None
-            else _read_manifest(root, experiment.slug, record_id, cited)
-        )
-        parsed[record_id] = ParsedRecord(
-            fields=fields,
-            duplicates=duplicates,
-            committed_logs=committed_logs,
-            manifest=manifest,
-            supersession=_parsed_supersession(record_id, experiment, fields),
-        )
-    return parsed
-
-
-def _superseded_record_ids(records: dict) -> set[str]:
-    """Record ids named in some *other* record's **Supersedes** field.
-
-    A record in this set is no longer the head of its supersession chain --
-    a later record has already taken over as the current, citable evidence
-    for the claim, so the log-count-vs-predecessor check in ``check_record``
-    does not re-litigate it (see that check's docstring note on why).
-    ``records`` is ``_read_records``' mapping for ``experiment``; the
-    predecessor each record resolved there is the id added.
-    """
-    superseded: set[str] = set()
-    for record in records.values():
-        supersession = record.supersession
-        if supersession is not None and supersession.predecessor is not None:
-            superseded.add(supersession.predecessor)
-    return superseded
-
-
 def _check_operating_point(
     path: str, fields: dict, rate_tokens: set[str]
 ) -> list:
@@ -702,32 +623,37 @@ def _read_manifest(
     return parsed
 
 
-def check_record(
-    experiment: Experiment,
-    record_id: str,
-    records: dict,
-    superseded_ids: frozenset = frozenset(),
-) -> list:
-    """Every problem with one ``records/<record-id>.md`` and its siblings.
+def _check_record(root: Path, experiment: Experiment, record_id: str) -> CheckedRecord:
+    """Read and validate one ``records/<record-id>.md`` and its siblings.
 
-    ``records`` is ``_read_records``' mapping for ``experiment``: this
-    record's entry supplies its fields, duplicate names, read error and the
-    parse of the **Supersedes** value and the manifest it cites, and its
-    predecessor's entry supplies the committed or stored logs behind the
-    log-count comparison below.
+    Every check that needs this record alone runs here: the Markdown is
+    read once, its fields parsed once, the committed corner files
+    classified once and the cited manifest parsed once. The classification
+    comes before the read because the listing is the directory's: a
+    predecessor is counted by it whatever became of its Markdown. Nothing of
+    what the checks read leaves the call -- the result is the record's
+    :class:`CheckedRecord`. The one check that needs another record, the
+    chain-head log count, waits in ``_check_records`` until every record is
+    validated, so it is not among ``problems``.
     """
     path = experiment.records[record_id]
-    record = records[record_id]
-    problems: list = []
+    checked = CheckedRecord()
+    problems = checked.problems
 
     reason = validate_record_id(record_id)
     if reason:
         problems.append(Problem(path, f"filename: {reason}"))
 
-    if record.error is not None:
-        return problems + [Problem(path, f"unreadable: {record.error}")]
+    names = experiment.corner_files.get(record_id, [])
+    committed_logs = [name for name in names if name.endswith(LOG_SUFFIX)]
+    checked.head_log_count = len(committed_logs)
+    try:
+        text = (root / path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(Problem(path, f"unreadable: {exc}"))
+        return checked
 
-    fields, duplicates = record.fields, record.duplicates
+    fields, duplicates = parse_fields(text)
     for name in duplicates:
         problems.append(Problem(path, f"field **{name}** appears more than once"))
     for name in REQUIRED_FIELDS:
@@ -750,9 +676,10 @@ def check_record(
             )
         )
 
-    supersedes = record.supersession
+    supersedes = _parsed_supersession(record_id, experiment, fields)
     if supersedes is not None:
         problems += supersedes.problems
+        checked.predecessor = supersedes.predecessor
 
     if record_id not in experiment.snapshots:
         problems.append(
@@ -764,8 +691,8 @@ def check_record(
         )
 
     corner_dir = stored_log_prefix(experiment.slug, record_id)
-    names = experiment.corner_files.get(record_id, [])
-    manifest = record.manifest
+    cited = _cited_manifest(fields)
+    manifest = None if cited is None else _read_manifest(root, experiment.slug, record_id, cited)
     if manifest is not None:
         # Stored-evidence form: bytes live in the artifact store; the corner-id
         # and rate checks below run over the manifest's entry names instead.
@@ -780,7 +707,7 @@ def check_record(
         logs, problem_path = manifest.logs, manifest.cited
         problems += manifest.problems
     else:
-        logs = record.committed_logs
+        logs = committed_logs
         if not names:
             problems.append(Problem(path, f"no raw per-corner logs at {corner_dir}"))
         elif not logs:
@@ -802,25 +729,76 @@ def check_record(
         problems.append(Problem(problem_path + ("" if manifest is not None else name), reason))
     problems += _check_operating_point(path, fields, rate_tokens)
 
-    if record_id not in superseded_ids and supersedes is not None:
-        predecessor = supersedes.predecessor
-        if predecessor is not None:
-            predecessor_logs = records[predecessor].logs_for_head_count()
-            if len(logs) < len(predecessor_logs):
-                problems.append(
-                    Problem(
-                        path,
-                        f"{corner_dir} holds {len(logs)} log(s), fewer than its "
-                        f"Supersedes predecessor {predecessor} "
-                        f"({len(predecessor_logs)} log(s)) -- the current head "
-                        "of a supersession chain must carry at least as many "
-                        "raw per-corner logs as the record it supersedes, so it "
-                        "stays hand-checkable on its own (sim/README.md); mint "
-                        "a fresh record with the missing logs rather than "
-                        "editing this one (evidence is append-only)",
-                    )
-                )
+    checked.own_log_count = len(logs)
+    if not committed_logs and manifest is not None:
+        checked.head_log_count = len(manifest.logs)
+    return checked
 
+
+def _head_log_deficit(
+    experiment: Experiment,
+    record_id: str,
+    record: CheckedRecord,
+    predecessor_id: str,
+    predecessor: CheckedRecord,
+) -> list:
+    """The chain-head log-count problem for head ``record_id``, if it has one.
+
+    A head record with fewer logs than the evidence it supersedes is not
+    hand-checkable on its own terms. The head is counted by the logs its own
+    checks ran over and the predecessor by what a head takes from it; see
+    :class:`CheckedRecord` for both counts.
+    """
+    if record.own_log_count >= predecessor.head_log_count:
+        return []
+    return [
+        Problem(
+            experiment.records[record_id],
+            f"{stored_log_prefix(experiment.slug, record_id)} holds "
+            f"{record.own_log_count} log(s), fewer than its "
+            f"Supersedes predecessor {predecessor_id} "
+            f"({predecessor.head_log_count} log(s)) -- the current head "
+            "of a supersession chain must carry at least as many "
+            "raw per-corner logs as the record it supersedes, so it "
+            "stays hand-checkable on its own (sim/README.md); mint "
+            "a fresh record with the missing logs rather than "
+            "editing this one (evidence is append-only)",
+        )
+    ]
+
+
+def _check_records(root: Path, experiment: Experiment) -> list:
+    """Every problem with one experiment's records, in record-id order.
+
+    Each record is read and validated on its own, in id order, and only its
+    :class:`CheckedRecord` is kept (``_check_record``) -- a record-id to
+    summary mapping -- so the fields and log names the checks read are
+    released as soon as the record is validated. The predecessors named
+    along the way collect into the superseded set during the same pass: a
+    record in it is no longer the head of its chain, and the log-count rule
+    does not re-litigate it.
+
+    That rule needs the predecessor's log count, which may belong to a record
+    validated after the head -- a head's id need not sort after its
+    predecessor's -- so it waits until every record is validated. Each
+    record's diagnostics are then emitted in order, the deficit of a head,
+    when it has one, immediately after its own checks.
+    """
+    checked: dict = {}
+    superseded: set[str] = set()
+    for record_id in sorted(experiment.records):
+        checked[record_id] = _check_record(root, experiment, record_id)
+        predecessor_id = checked[record_id].predecessor
+        if predecessor_id is not None:
+            superseded.add(predecessor_id)
+    problems: list = []
+    for record_id, record in checked.items():
+        problems += record.problems
+        predecessor_id = record.predecessor
+        if predecessor_id is not None and record_id not in superseded:
+            problems += _head_log_deficit(
+                experiment, record_id, record, predecessor_id, checked[predecessor_id]
+            )
     return problems
 
 
@@ -830,10 +808,7 @@ def check_experiments(root: Path, experiments: dict) -> list:
     for slug in sorted(experiments):
         experiment = experiments[slug]
         problems += sorted(experiment.strays, key=lambda stray: stray.path)
-        records = _read_records(root, experiment)
-        superseded_ids = _superseded_record_ids(records)
-        for record_id in records:
-            problems += check_record(experiment, record_id, records, superseded_ids)
+        problems += _check_records(root, experiment)
         # Orphans: evidence with no record is evidence nobody can cite.
         for record_id in sorted(experiment.snapshots.keys() - experiment.records.keys()):
             problems.append(
