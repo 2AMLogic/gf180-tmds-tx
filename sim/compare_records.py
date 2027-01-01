@@ -82,6 +82,12 @@ def parse_results(record: Record) -> Results:
     includes any table outside the field: a free-text note may quote a few
     corners under the same heading, and those rows are the note's, not the
     record's measurements.
+
+    A corner-id names one point, and its row states that point's readings
+    and its verdict together. A second row for an id already read is refused
+    with a ``RecordError`` -- an identical copy included -- because keeping
+    either row would let the order the rows were written in decide which
+    readings and which verdict are compared.
     """
     names: list[str] = []
     values: dict[str, dict[str, float]] = {}
@@ -103,23 +109,28 @@ def parse_results(record: Record) -> Results:
         is_header = first == "corner-id"
         if not is_header and (not in_table or set(first) <= {"-", ":"}):
             continue
-        row = [cell.strip() for cell in rest.split("|")] if pipe else []
+        row = rest.split("|") if pipe else []
         if is_header:
-            names = [c for c in row if c != "pass/fail"]
+            names = [name for cell in row if (name := cell.strip()) != "pass/fail"]
             in_table = True
             continue
         corner = first.strip("`")
         if len(row) < len(names):
             continue
+        if corner in values:
+            raise RecordError(
+                f"{record.path}: corner-id {corner!r} has more than one row"
+                " in the per-corner result table"
+            )
         point: dict[str, float] = {}
         for name, cell in zip(names, row):
             try:
-                point[name] = float(cell)
+                point[name] = float(cell.strip())
             except ValueError:
                 point[name] = float("nan")
         values[corner] = point
         if len(row) > len(names):
-            verdicts[corner] = row[len(names)]
+            verdicts[corner] = row[len(names)].strip()
 
     if not names or not values:
         raise RecordError(f"{record.path}: no per-corner result table found")

@@ -35,6 +35,14 @@ For every signal tag ``X`` the block expands to:
     ``slots``, in UI (at least 1e9 when there are fewer than two). A signal
     with ``xn_X`` above ``slots`` has crossings this figure did not see.
 
+``gate``, ``ui`` and every signal are each one probe: ``v(...)`` with no
+parenthesis inside it and nothing before or after it. The expansion appends
+a sample slice to the text it is given, and a slice binds to the probe it
+follows: written as ``v(outn_c1)-v(outp_c1)``, the final-mux bench's 1 pF
+differential had only ``v(outp_c1)`` sliced and read its 12 crossings as
+4.99959 (issue #2088). A bench that needs arithmetic here drives a node with
+the result, as that bench drives ``vd_c1``, and names the node.
+
 ``xoff_X`` and ``xdisp_X`` are meaningful only when ``xn_X`` is at least 2.
 With no crossing in the window ``xt1_X`` is the missing-slot value and both
 figures are numbers without a meaning; read ``xn_X`` first.
@@ -45,7 +53,12 @@ An extra crossing is assigned to the nearest bit boundary, not to the nearest
 
 from __future__ import annotations
 
+import re
+
 _KEYS = {"gate", "ui", "slots", "signals"}
+#: One node probe and nothing else: a single parenthesised group, so no text
+#: of the input lies outside the probe a slice is appended to.
+_NODE_VECTOR = re.compile(r"v\([^()\r\n]+\)")
 #: Seconds. A slot with no crossing reads this or more.
 _MISSING = 1
 
@@ -72,7 +85,7 @@ def expand(block: object, where: str) -> dict[str, str]:
         raise ValueError(f"{where}: 'crossings.signals' must be a non-empty object")
     for name, expr in [("gate", block["gate"]), ("ui", block["ui"]), *signals.items()]:
         # Signals and the gate are sliced, so each must be one saved vector.
-        if not isinstance(expr, str) or not (expr.startswith("v(") and expr.endswith(")")):
+        if not isinstance(expr, str) or not _NODE_VECTOR.fullmatch(expr):
             raise ValueError(f"{where}: 'crossings' {name!r} must be a node vector v(...)")
 
     ui = f"(vecmax({block['ui']})*1e-9)"

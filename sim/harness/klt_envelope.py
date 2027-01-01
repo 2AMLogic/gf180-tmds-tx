@@ -66,6 +66,7 @@ from pathlib import Path
 from .batch import (
     apply_schematic_signoff_settings,
     build_mc_request,
+    checked_corners,
     corner_coverage,
     diagnostic_summary,
     grid_coverage,
@@ -101,7 +102,6 @@ from .request_inputs import (
 from .runner import (
     RATE_PARAM,
     SUPPLY_PARAM,
-    SWEPT_PARAMS,
     TEMP_PARAM,
     PointResult,
     _checked_manifest_params,
@@ -517,26 +517,24 @@ def _report_grid(
 
 
 def _parameter_slices(corners: list[dict], tb: Testbench):
-    """Verify each combination against its own full PVT grid, even if absent."""
-    if not isinstance(corners, list):
-        raise EnvelopeError("report corners must be an array")
-    allowed = {*SWEPT_PARAMS, *tb.envelope_sweeps}
+    """Verify each combination against its own full PVT grid, even if absent.
+
+    The row shape and the names a row's ``params`` may carry are the batch
+    module's :func:`~.batch.checked_corners` -- the rule the record path's
+    ``swept_results`` reads under (issue #2113) -- with the bench's
+    ``envelope_sweeps`` declared beside the harness's own three. Which
+    values those axes may take, and the grouping by them, stay here.
+    """
     # With no extra axes, product() gives one unlabeled group. Check its
     # rows too, so a report from a removed sweep cannot pass as the default.
     groups = {key: [] for key in itertools.product(*tb.envelope_sweeps.values())}
-    for entry in corners:
-        if not isinstance(entry, dict):
-            raise EnvelopeError("report corner must be an object")
-        corner_id = entry.get("corner_id")
-        params = entry.get("params")
-        if not isinstance(params, dict):
-            raise EnvelopeError(f"expected a params object at {corner_id}")
-        extra = params.keys() - allowed
-        if extra:
-            raise EnvelopeError(f"undeclared swept parameters at {corner_id}: {sorted(extra)}")
+    for entry in checked_corners(corners, declared=tb.envelope_sweeps, error=EnvelopeError):
+        params = entry["params"]
         key = tuple(params.get(name) for name in tb.envelope_sweeps)
         if not all(is_finite_number(v) for v in key) or key not in groups:
-            raise EnvelopeError(f"unexpected swept parameters at {corner_id}: {key}")
+            raise EnvelopeError(
+                f"unexpected swept parameters at {entry.get('corner_id')}: {key}"
+            )
         groups[key].append(entry)
     for key, entries in groups.items():
         label = ", ".join(f"{name}={v}" for name, v in zip(tb.envelope_sweeps, key))

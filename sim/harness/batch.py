@@ -33,7 +33,8 @@ record.
 
 Loud failure: every problem (klt missing, submit refused, unparseable report,
 a report that does not map onto the grid exactly once, a corner whose echo
-names no point, a missing measurement) ends the leg with a ``BatchError``
+names no point or names a parameter the request never swept, a missing
+measurement) ends the leg with a ``BatchError``
 before any result leaves ``run_swept``, or makes that corner a non-``ok``
 ``PointResult``. A record built from such results has status ``error`` --
 never ``pass``.
@@ -74,6 +75,7 @@ from .runner import (
     DEFAULT_TIMEOUT_S,
     RATE_PARAM,
     SUPPLY_PARAM,
+    SWEPT_PARAMS,
     TEMP_PARAM,
     PointResult,
     PreparedDut,
@@ -343,6 +345,11 @@ def engine_version_from_report(report: dict) -> str:
     ``environment.engine_version``, or ``""`` when the report has no
     environment, a null one, or no (or a null) version field."""
     return str((report.get("environment") or {}).get("engine_version") or "")
+
+
+def format_engine_version(version: str) -> str:
+    """Prefix a bare version number and preserve any other reported text."""
+    return f"ngspice-{version}" if version.isdigit() else version
 
 
 def sim_command(klt: str, request_path: str | os.PathLike[str]) -> list[str]:
@@ -997,6 +1004,45 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
     )
 
 
+def checked_corners(
+    corners: object,
+    *,
+    declared: Iterable[str] = (),
+    error: type[BatchError] = BatchError,
+) -> Iterator[dict]:
+    """``corners``' rows in report order, each one checked before it is yielded.
+
+    The one row-shape rule of both ``klt sim`` corner readers --
+    :func:`swept_results` and the envelope verifier
+    (``klt_envelope.grid_problems``) -- ahead of :func:`swept_point`, which
+    reads only the coordinates it knows and would drop any other name
+    (issue #2113). ``corners`` must be an array of objects, each with a
+    ``params`` object, and ``params`` may name only what the request swept:
+    the harness's own :data:`~.runner.SWEPT_PARAMS` and the ``declared``
+    names the caller's request added. Anything else overrides a deck
+    default no request asked for, so the row is not a reading of any
+    requested point. Only the names are held here. A caller keeps its own
+    rules for their values, and a null or absent rate still passes.
+
+    Raises ``error`` for the first row that breaks the rule, naming klt's
+    own corner id; rows before it have already been yielded.
+    """
+    if not isinstance(corners, list):
+        raise error("report corners must be an array")
+    allowed = {*SWEPT_PARAMS, *declared}
+    for entry in corners:
+        if not isinstance(entry, dict):
+            raise error("report corner must be an object")
+        corner_id = entry.get("corner_id")
+        params = entry.get("params")
+        if not isinstance(params, dict):
+            raise error(f"expected a params object at {corner_id}")
+        extra = params.keys() - allowed
+        if extra:
+            raise error(f"undeclared swept parameters at {corner_id}: {sorted(extra)}")
+        yield entry
+
+
 def swept_point(entry: dict) -> PvtPoint:
     """The :class:`PvtPoint` one report corner says it ran, read from the
     identity ``klt sim`` echoes on every corner of a swept request: the
@@ -1053,7 +1099,11 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
     ``report["corners"][i]``, or the whole report is refused. The log writer
     (:func:`_write_swept_logs`) relies on that correspondence.
 
-    The record path's rules over a multi-corner report. Each corner's point
+    The record path's rules over a multi-corner report. Every row is held
+    to the shared shape rule first (:func:`checked_corners`): the request
+    sweeps supply, rate and temperature only, so a row whose ``params``
+    names anything else ran under a deck default nobody asked to change and
+    the whole report is refused (issue #2113). Each corner's point
     is the one its echo names (:func:`swept_point`); its measurements and
     the ones it left out come from the shared corner readers
     (:func:`corner_coverage`). A corner ``klt sim`` completed is ``ok`` when
@@ -1093,7 +1143,7 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
     agreed = _agreed(staging_by_job.values())
     engine = engine_version_from_report(report)
     results = []
-    for entry in report.get("corners") or []:
+    for entry in checked_corners(report.get("corners") or []):
         point = swept_point(entry)
         values, missing = corner_coverage(entry, tb.measure)
         status = "ok" if entry.get("status") in ("pass", "fail") else "error"
@@ -1336,4 +1386,4 @@ def engine_summary(results: list[PointResult]) -> str:
     versions = sorted({r.engine_version for r in results if r.engine_version})
     if not versions:
         return "unreported (batch)"
-    return ", ".join(f"ngspice-{v}" if v.isdigit() else v for v in versions)
+    return ", ".join(format_engine_version(v) for v in versions)

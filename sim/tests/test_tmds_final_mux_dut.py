@@ -325,6 +325,9 @@ class TranslationErrorTests(unittest.TestCase):
     def test_mos_card_with_zero_junction_geometry_is_an_error(self):
         self._refused(self.FIRST_FET, self.FIRST_FET[: -len("AS=1P")] + "AS=0")
 
+    def test_mos_card_with_commented_out_geometry_is_an_error(self):
+        self._refused(self.FIRST_FET, self.FIRST_FET + "\n+ M=1;")
+
     def test_mos_body_on_an_unexpected_net_is_an_error(self):
         # If any finger's body were extracted onto some other net, tying
         # vsubs to VSS in the wrapper would silently leave it floating.

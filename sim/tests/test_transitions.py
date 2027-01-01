@@ -9,13 +9,17 @@ Two kinds of test:
   the expanded expressions are run on a synthetic RC edge and compared with
   crossings interpolated here, in Python, from the same saved samples; an
   amplitude-scaled, offset copy of that waveform must report the same
-  transition times; and an edge that is unsettled, missing or re-crossed
-  must land outside the integrity bounds instead of reporting a time.
+  transition times; an input written as arithmetic must read what the node
+  carrying the same waveform reads (issue #2112); and an edge that is
+  unsettled, missing or re-crossed must land outside the integrity bounds
+  instead of reporting a time.
 """
 
 from __future__ import annotations
 
+import copy
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -137,6 +141,123 @@ class ExpansionTests(unittest.TestCase):
         self.assertNotIn("tfall_y", measures)
         self.assertNotIn("tref_fall", measures)
 
+    def test_an_arithmetic_input_is_one_operand_wherever_the_probe_it_replaces_was(self):
+        """Issue #2112. Every formula multiplies, compares or subtracts its
+        inputs, so an input that is not a single probe has to enter each one
+        grouped: ``v(clkp)-v(clkn)*mask`` masks only ``v(clkn)``. Writing any
+        input as arithmetic must therefore give the single-probe expansion
+        with that probe replaced by the parenthesised expression -- the same
+        formulas, in the same order, and no other change."""
+        probes = transitions.expand(BLOCK, "tb.json")
+        cases = {
+            "signal": ("v(y)", "0.37*v(y)+0.2", _block(signals={"y": "0.37*v(y)+0.2"})),
+            "reference": ("v(ref)", "v(clkp)-v(clkn)", _block(reference="v(clkp)-v(clkn)")),
+            "reference, sum": ("v(ref)", "-v(clkn)+v(clkp)", _block(reference="-v(clkn)+v(clkp)")),
+            "level gate": (
+                "v(glv11)",
+                "v(glv11)+v(glv12)",
+                _block(levels={**BLOCK["levels"], "b11": "v(glv11)+v(glv12)"}),
+            ),
+            "edge window": (
+                "v(grise)",
+                "v(grise)-v(gfall)",
+                _block(
+                    edges={
+                        **BLOCK["edges"],
+                        "rise": {**BLOCK["edges"]["rise"], "window": "v(grise)-v(gfall)"},
+                    }
+                ),
+            ),
+        }
+        for label, (probe, written, block) in cases.items():
+            with self.subTest(label):
+                measures = transitions.expand(block, "tb.json")
+                self.assertEqual(list(measures), list(probes))
+                changed = [name for name in probes if probe in probes[name]]
+                self.assertTrue(changed)
+                for name, expr in probes.items():
+                    self.assertEqual(measures[name], expr.replace(probe, f"({written})"), name)
+
+    def test_the_two_masked_products_group_the_whole_input(self):
+        """The two formulas issue #2112 found an ungrouped sum in, spelled
+        out: the level integral and the sample picked at a bracket time."""
+        measures = transitions.expand(
+            _block(reference="v(clkp)-v(clkn)", signals={"ys": "0.37*v(y)+0.2"}), "tb.json"
+        )
+        self.assertEqual(
+            measures["lv_b11_ys"],
+            "integ((0.37*v(y)+0.2)*(v(glv11) gt 0.5))[length(time)-1]"
+            "/integ((v(glv11) gt 0.5))[length(time)-1]",
+        )
+        for name in ("tref_fall", "tref_rise"):
+            self.assertIn("(v(clkp)-v(clkn))*(time eq ", measures[name])
+            self.assertNotIn("v(clkn)", measures[name].replace("(v(clkp)-v(clkn))", ""), name)
+
+    def test_a_single_probe_is_used_exactly_as_written(self):
+        """Grouping is for arithmetic. A whole ``v(...)`` probe is already
+        one operand and gains no parentheses: the archived ``klt sim``
+        requests of the benches that declare this block regenerate byte for
+        byte from these strings (``test_klt_envelope.CitedEnvelopeTests``)."""
+        block = _block(signals={"y": "v(y)", "d": "v(outp,outn)", "h": "v(xdut.x1.net3)"})
+        text = "\n".join(transitions.expand(block, "tb.json").values())
+        inputs = [
+            *block["levels"].values(),
+            *(spec["window"] for spec in block["edges"].values()),
+            block["reference"],
+            *block["signals"].values(),
+        ]
+        for probe in inputs:
+            with self.subTest(probe):
+                self.assertIn(probe, text)
+                self.assertNotIn(f"({probe})", text)
+        self.assertEqual(
+            transitions.expand(BLOCK, "tb.json")["tref_rise"],
+            "vecmax(time*(v(grise) gt 0.5)*(v(ref) lt 0))"
+            "+(0-(vecmax(v(ref)*(time eq vecmax(time*(v(grise) gt 0.5)*(v(ref) lt 0))))"
+            "+vecmin(v(ref)*(time eq vecmax(time*(v(grise) gt 0.5)*(v(ref) lt 0))))))"
+            "*(vecmin(time+(1-(v(grise) gt 0.5)*(v(ref) ge 0)))"
+            "-vecmax(time*(v(grise) gt 0.5)*(v(ref) lt 0)))"
+            "/((vecmax(v(ref)*(time eq vecmin(time+(1-(v(grise) gt 0.5)*(v(ref) ge 0)))))"
+            "+vecmin(v(ref)*(time eq vecmin(time+(1-(v(grise) gt 0.5)*(v(ref) ge 0))))))"
+            "-(vecmax(v(ref)*(time eq vecmax(time*(v(grise) gt 0.5)*(v(ref) lt 0))))"
+            "+vecmin(v(ref)*(time eq vecmax(time*(v(grise) gt 0.5)*(v(ref) lt 0))))))",
+        )
+
+    def test_expanding_leaves_the_block_as_it_was_given(self):
+        block = _block(reference="v(clkp)-v(clkn)", signals={"ys": "0.37*v(y)+0.2"})
+        given = copy.deepcopy(block)
+        transitions.expand(block, "tb.json")
+        self.assertEqual(block, given)
+        self.assertEqual(list(block["signals"]), list(given["signals"]))
+
+    def test_a_refused_expression_is_named_by_its_own_field(self):
+        rise = BLOCK["edges"]["rise"]
+        for bad in ("", "   ", "v(y)\n+1", "v(a) < v(b)", "v(a) > v(b)", 3, None, "v(a))+(v(b)", "(v(a)"):
+            cases = {
+                "transitions.levels.b11": _block(levels={**BLOCK["levels"], "b11": bad}),
+                "transitions.signals.y": _block(signals={"y": bad}),
+                "transitions.edges.rise.window": _block(
+                    edges={**BLOCK["edges"], "rise": {**rise, "window": bad}}
+                ),
+            }
+            if bad is not None:  # an absent reference is simply not expanded
+                cases["transitions.reference"] = _block(reference=bad)
+            for field, block in cases.items():
+                with self.subTest(field, expression=bad):
+                    with self.assertRaises(ValueError) as caught:
+                        transitions.expand(block, "bench/tb.json")
+                    self.assertTrue(
+                        str(caught.exception).startswith(f"bench/tb.json: '{field}' "),
+                        str(caught.exception),
+                    )
+
+    def test_unbalanced_parentheses_are_refused_not_regrouped(self):
+        """``v(a))+(v(b)`` wrapped in one pair reads ``(v(a))+(v(b))``: it
+        balances, parses, and is two operands again."""
+        for bad in ("v(a))+(v(b)", "(v(a)", "v(a))", ")v(a)("):
+            with self.subTest(bad), self.assertRaisesRegex(ValueError, "unbalanced parenthes"):
+                transitions.expand(_block(signals={"y": bad}), "bench/tb.json")
+
     def test_malformed_blocks_are_load_errors(self):
         cases = {
             "not an object": [],
@@ -212,6 +333,29 @@ class LoaderTests(unittest.TestCase):
             self.assertNotIn("m_", entries[name]["expr"], name)
         self.assertEqual(entries["v10_rise_y"]["expr"], "lv_b11_y+0.1*(lv_b12_y-lv_b11_y)")
         self.assertEqual(entries["trise_ui_y"]["expr"], "trise_y/ui_tr")
+
+    def test_an_arithmetic_input_reaches_both_backends_as_one_operand(self):
+        """Issue #2112. The control block and the ``klt sim`` request are
+        written from the one expansion, and translation only drops the
+        ``m_`` prefix, so the grouping survives into both."""
+        written = {"reference": "v(clkp)-v(clkn)", "signals": {"y": "0.37*v(y)+0.2"}}
+        tb = load_testbench(self, {**self.MANIFEST, "transitions": _block(**written)})
+        level = (
+            "integ((0.37*v(y)+0.2)*(v(glv11) gt 0.5))[length(time)-1]"
+            "/integ((v(glv11) gt 0.5))[length(time)-1]"
+        )
+        lines = [line.strip() for line in runner_mod._control_commands(tb).measure]
+        self.assertIn(f"let m_lv_b11_y = {level}", lines)
+        entries = {entry["name"]: entry for entry in klt.translate_measurements(tb)}
+        self.assertEqual(entries["lv_b11_y"]["expr"], level)
+        for name in transitions.expand(_block(**written), "tb.json"):
+            translated = entries[name]["expr"]
+            with self.subTest(name):
+                self.assertEqual(translated, re.sub(r"\bm_", "", tb.measure[name]))
+                self.assertIn(f"let m_{name} = {tb.measure[name]}", lines)
+                for expr in ("v(clkp)-v(clkn)", "0.37*v(y)+0.2"):
+                    self.assertNotIn(expr, translated.replace(f"({expr})", ""))
+        self.assertIn("(v(clkp)-v(clkn))*(time eq ", entries["tref_rise"]["expr"])
 
 
 class Row5BenchTests(unittest.TestCase):
@@ -322,6 +466,7 @@ LEVEL_WINDOW = (0.72, 0.85)
 SIGNALS = {
     "y": "v(y)",  # one RC, tau = 100 ps: settled well before 0.72 UI
     "ys": "v(ys)",  # 0.37*y + 0.2: the same waveform at another amplitude
+    "yx": f"{SCALE}*v(y)+{OFFSET}",  # ys again, written out instead of probed
     "slow": "v(slow)",  # tau = 200 ps: still moving in the level windows
     "ring": "v(ring)",  # y plus a 0.1 V ripple: re-crosses its thresholds
     "late": "v(late)",  # y delayed 0.6 UI: no edge in the fall window
@@ -374,6 +519,33 @@ SYNTHETIC_MANIFEST = {
 
 DUMPED = ("y", "ys", "slow", "ring", "late")
 
+# A differential reference (issue #2112): the real-mux bench's half-rate
+# clock at 2.97 V -- complementary sources, and the unity-gain node its
+# reference probes (``eckref``) -- added to the same fragment.
+VIH_C, VIL_C, TEDGE_C = 1.782, 0.891, 150e-12
+
+
+def _clock(node: str, first: float, second: float) -> str:
+    return (
+        f"v{node} {node} 0 PULSE({first} {second} {TBIT:.15e} {TEDGE_C:g} {TEDGE_C:g} "
+        f"{TBIT - TEDGE_C:.15e} {2 * TBIT:.15e})"
+    )
+
+
+CLOCK_FRAGMENT = "\n".join(
+    [
+        FRAGMENT.rstrip("\n"),
+        _clock("clkp", VIH_C, VIL_C),
+        _clock("clkn", VIL_C, VIH_C),
+        "eckref ckref 0 clkp clkn 1",
+        "",
+    ]
+)
+
+#: One clock, four ways to name it. The node is the control.
+CLOCK_NODE = "v(ckref)"
+CLOCK_WRITTEN = ("(v(clkp)-v(clkn))", "v(clkp)-v(clkn)", "-v(clkn)+v(clkp)")
+
 
 def _level(times, values, bit):
     """Time-weighted mean over the samples inside the bit's level window --
@@ -400,6 +572,47 @@ def _crossing(times, values, threshold, start_ui, stop_ui, rising):
     raise AssertionError(f"no crossing of {threshold} in {start_ui}-{stop_ui} UI")
 
 
+def _simulate(holder, manifest, fragment, dumped):
+    """Run ``manifest``'s measurements on ``fragment`` in ngspice; return
+    ``(transcript, measurements, times, waves)`` with ``waves`` keyed by the
+    ``dumped`` node names. The control block's measurement lines are the
+    runner's own. Temporary files are removed on ``holder``'s cleanup."""
+    tb = load_testbench(holder, manifest, fragment)
+    workdir = make_temp_dir(holder)
+    deck = "\n".join(
+        [
+            "* transitions arithmetic",
+            fragment,
+            ".control",
+            "set numdgt=15",
+            f"tran 1e-11 2e-08 0 {TMAX:g}",
+            *runner_mod._control_commands(tb).measure,
+            "set wr_singlescale",
+            "wrdata wave.data " + " ".join(f"v({node})" for node in dumped),
+            ".endc",
+            ".end",
+            "",
+        ]
+    )
+    (workdir / "deck.spice").write_text(deck)
+    run = subprocess.run(
+        ["ngspice", "-b", "deck.spice"],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    rows = [
+        [float(field) for field in line.split()]
+        for line in (workdir / "wave.data").read_text().splitlines()
+        if line.strip()
+    ]
+    times = [row[0] for row in rows]
+    waves = {node: [row[1 + i] for row in rows] for i, node in enumerate(dumped)}
+    return run.stdout + run.stderr, runner_mod.parse_measurements(run.stdout), times, waves
+
+
 @unittest.skipUnless(shutil.which("ngspice"), "ngspice is not installed")
 class ArithmeticTests(unittest.TestCase):
     """The expanded expressions, run by ngspice on a waveform whose answers
@@ -409,41 +622,18 @@ class ArithmeticTests(unittest.TestCase):
     def setUpClass(cls):
         holder = unittest.TestCase()
         cls.addClassCleanup(holder.doCleanups)
-        tb = load_testbench(holder, SYNTHETIC_MANIFEST, FRAGMENT)
-        workdir = make_temp_dir(holder)
-        deck = "\n".join(
-            [
-                "* transitions arithmetic",
-                FRAGMENT,
-                ".control",
-                "set numdgt=15",
-                f"tran 1e-11 2e-08 0 {TMAX:g}",
-                *runner_mod._control_commands(tb).measure,
-                "set wr_singlescale",
-                "wrdata wave.data " + " ".join(f"v({node})" for node in DUMPED),
-                ".endc",
-                ".end",
-                "",
-            ]
+        cls.transcript, cls.m, cls.times, cls.wave = _simulate(
+            holder, SYNTHETIC_MANIFEST, FRAGMENT, DUMPED
         )
-        (workdir / "deck.spice").write_text(deck)
-        run = subprocess.run(
-            ["ngspice", "-b", "deck.spice"],
-            cwd=workdir,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        cls.transcript = run.stdout + run.stderr
-        cls.m = runner_mod.parse_measurements(run.stdout)
-        rows = [
-            [float(field) for field in line.split()]
-            for line in (workdir / "wave.data").read_text().splitlines()
-            if line.strip()
-        ]
-        cls.times = [row[0] for row in rows]
-        cls.wave = {node: [row[1 + i] for row in rows] for i, node in enumerate(DUMPED)}
+        cls.clock = {
+            reference: _simulate(
+                holder,
+                {**SYNTHETIC_MANIFEST, "transitions": {**BLOCK, "reference": reference}},
+                CLOCK_FRAGMENT,
+                ("ckref",),
+            )
+            for reference in (CLOCK_NODE, *CLOCK_WRITTEN)
+        }
 
     def test_every_measurement_was_evaluated(self):
         tb = load_testbench(self, SYNTHETIC_MANIFEST, FRAGMENT)
@@ -494,6 +684,19 @@ class ArithmeticTests(unittest.TestCase):
                 self.assertAlmostEqual(self.m[f"{name}_ys"], self.m[f"{name}_y"], delta=1e-16)
         self.assertAlmostEqual(self.m["lvspan_ys"], SCALE * self.m["lvspan_y"], delta=1e-9)
 
+    def test_signal_written_as_arithmetic_reads_what_its_node_reads(self):
+        """Issue #2112. ``yx`` is the expression a source drives node
+        ``ys`` with, so the two are one waveform and every measurement of
+        one is the other's. Ungrouped, the level integral masked only the
+        offset and read 18.66 V for a 0.385 V level."""
+        names = [name[:-3] for name in self.m if name.endswith("_ys")]
+        self.assertEqual(len(names), 15)
+        for name in names:
+            with self.subTest(name):
+                delta = 1e-16 if name.startswith(("t", "xbrk")) else 1e-9
+                self.assertAlmostEqual(self.m[f"{name}_yx"], self.m[f"{name}_ys"], delta=delta)
+        self.assertAlmostEqual(self.m["lv_b10_yx"], SCALE * HIGH + OFFSET, delta=2e-4)
+
     def test_fixed_thresholds_do_not_have_that_property(self):
         """The same two copies between fixed -0.4/+0.4 V: ``y`` (+0.50/-0.44)
         reads 38 % long and the scaled copy never reaches -0.4 V at all."""
@@ -506,6 +709,38 @@ class ArithmeticTests(unittest.TestCase):
         self.assertAlmostEqual(self.m["ui_tr"], TBIT, delta=1e-13)
         self.assertGreater(self.m["xbrk_ref"], 0.0)
         self.assertLessEqual(self.m["xbrk_ref"], TMAX * 1.05)
+
+    def test_differential_reference_node_reads_the_clock_s_own_crossings(self):
+        """The control for the next test. Both clock edges cross zero half
+        an edge time after a bit boundary, so the interval between them is
+        one UI, and each is the crossing interpolated here from the node's
+        saved samples."""
+        transcript, m, times, waves = self.clock[CLOCK_NODE]
+        self.assertIn("ui_tr", m, transcript[-2000:])
+        self.assertAlmostEqual(m["tref_fall"], 11 * TBIT + TEDGE_C / 2, delta=1e-15)
+        self.assertAlmostEqual(m["tref_rise"], 12 * TBIT + TEDGE_C / 2, delta=1e-15)
+        self.assertAlmostEqual(m["ui_tr"], TBIT, delta=1e-15)
+        for edge, start, stop, rising in (("fall", 10.5, 11.5, False), ("rise", 11.5, 12.5, True)):
+            mine = _crossing(times, waves["ckref"], 0.0, start, stop, rising)
+            self.assertAlmostEqual(m[f"tref_{edge}"], mine, delta=1e-18)
+
+    def test_differential_reference_written_as_arithmetic_reads_what_its_node_reads(self):
+        """Issue #2112. The two reference crossings give the UI every row-5
+        ratio is divided by, and a differential clock is naturally written
+        as a difference. Ungrouped, the sample picked at each bracket time
+        was ``v(clkp)-v(clkn)*(time eq t)``: the subtraction read this
+        1.346801 ns interval as 1.046801 ns and the same clock written as a
+        sum as 1.646801 ns, each inside a valid 20 ps bracket."""
+        _, node, _, _ = self.clock[CLOCK_NODE]
+        for reference in CLOCK_WRITTEN:
+            transcript, m, _, _ = self.clock[reference]
+            self.assertEqual(sorted(set(node) - set(m)), [], (reference, transcript[-2000:]))
+            for name in ("tref_fall", "tref_rise", "ui_tr", "xbrk_ref"):
+                with self.subTest(reference, measure=name):
+                    self.assertAlmostEqual(m[name], node[name], delta=1e-16)
+            with self.subTest(reference, bound="xbrk_ref"):
+                self.assertGreater(m["xbrk_ref"], 0.0)
+                self.assertLessEqual(m["xbrk_ref"], TMAX * 1.05)
 
     def test_clean_edges_sit_inside_the_integrity_bounds(self):
         for tag in ("y", "ys"):

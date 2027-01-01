@@ -1521,6 +1521,26 @@ class SweptRequestTests(unittest.TestCase):
                 name = key.strip().lower()
                 self.assertIn(f"already defines the swept parameter {name!r}", message)
 
+    def test_a_second_nominal_supply_is_rejected_before_writing(self):
+        """Issue #2106: every body declares ``vdd_nom`` from the manifest's
+        ``nominal_supply_v``, and a ``params`` entry would assign it again.
+        A longer name, or a value that reads it, still renders."""
+        for key in ("vdd_nom", " VDD_NOM "):
+            with self.subTest(key=key):
+                tb = tb_mod.load(SIM_DIR / self.EYE)
+                tb.params[key] = 2.97
+                message = _assert_rejected_before_writing(self, tb, SystemExit)
+                self.assertIn("already defines the nominal supply parameter 'vdd_nom'", message)
+        tb = tb_mod.load(SIM_DIR / self.EYE)
+        tb.params = {**tb.params, "vdd_nom_extra": "{vdd_nom/2}"}
+        files, _ = _generate_for(self.EYE, tb)
+        [body] = [text for path, text in files.items() if path.suffix == ".spice"]
+        self.assertEqual(
+            re.findall(r"(?im)^\.param\s+vdd_nom\s*=.*$", body),
+            [f".param vdd_nom={tb.nominal_supply_v!r}"],
+        )
+        self.assertIn(".param vdd_nom_extra={vdd_nom/2}", body.splitlines())
+
     def test_ambiguous_params_are_rejected_before_writing(self):
         for params in ({"vdd_val-extra": 3.2}, {"iload": "10u VDD_VAL=3.2"}):
             with self.subTest(params=params):

@@ -329,23 +329,23 @@ eye mask,
 report per declared rate, and checks the 90-point union. Each citation is
 read as the path the manifest names — its request is the `.request.json`
 beside it — so a citation that is not a `.json` report is refused by name
-rather than resolved to a neighbouring file (#1904). A rate slice's saved
-request must have run exactly the analysis the bench resolves for that rate
-now — its declared window, or the `TRANSIENT_WINDOWS` exception below — so
-a slice collected over another window is refused by ID with both analyses
-instead of passing under the current one (#2033). A report names each
-corner's process and none of the model sections that ran, so a grid that
-would otherwise pass is also held to its saved request: every process
-corner of the bench sent exactly once, in any order, each with that harness
-corner's `sections` in order (`corners.request_corners`, the reader the PEX
-requests are checked with). Typical sections saved under `ss` fail by ID
-and corner with both section lists instead of being graded as the slow
-corner (#2107). The two cited
+rather than resolved to a neighbouring file (#1904). Before a whole grid
+can pass, the saved request's analysis kind and arguments must match the
+current bench exactly (#2098). For a sliced bench, `verify` checks each
+rate against its declared window or the `TRANSIENT_WINDOWS` exception below
+(#2033). A mismatch names the record ID and both analyses. The two cited
 slices have 93.33% UI spread against the 50% minimum. The grader derives a
 citation's row coverage from the tags, so the manifest's `rows` cannot
 claim more than the envelope shows, and `sim/tests/test_klt_envelope.py`
 fails the build when a cited envelope no longer regenerates byte for byte
 from its bench or stops passing.
+
+The report identifies each process by name alone. Before a grid can pass,
+`verify` checks that each saved request sends every process corner once,
+with that corner's model sections in order (#2107). Typical sections saved
+under `ss` fail with the record ID, corner and both section lists. A non-null
+`_explicit_points` also fails because it lets worker points replace the
+declared grid and choose their own model sections.
 
 What the cited envelopes show (all on the batch fleet: ngspice-47, worker
 PDK `open_pdks f6eeac7d…`, one or two jobs per envelope; runner klt 0.9.0

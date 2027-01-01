@@ -132,7 +132,7 @@ class CommandLineTests(unittest.TestCase):
                 out = io.StringIO()
                 with (
                     mock.patch.object(diagnose, "REPO_ROOT", root),
-                    mock.patch.object(diagnose, "WORK_ROOT", root / "cases"),
+                    mock.patch.object(diagnose, "WORK_ROOT", root / "cases with spaces"),
                     mock.patch.object(diagnose, "find_pdk", return_value=pdk),
                     mock.patch.object(sys, "argv", ["diagnose.py"]),
                     mock.patch("sim.harness.runner.shutil.which", return_value="ngspice"),
@@ -146,6 +146,7 @@ class CommandLineTests(unittest.TestCase):
                 self.assertEqual(len(decks), 6)
                 for deck in decks:
                     self.assertIn(revision, deck)
+                    self.assertIn("wrdata pad.dat v(vd) v(clkp) v(d0p) v(d1p)", deck.splitlines())
                     self.assertIn(
                         f'\n.include "{pdk.design_include}"\n.lib "{pdk.model_lib}" ss\n', deck
                     )
