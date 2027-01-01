@@ -2540,8 +2540,9 @@ class RepeatedRateEnvelopeTests(unittest.TestCase):
     def _commands(self, rates: list[float]) -> dict:
         """Both commands on a copy of the committed bench declaring
         ``rates``, with a synthetic passing 90-point report for the original grid
-        saved as record ``r``. Returns what each returned or raised, how
-        many points ``verify`` graded and the files ``write`` left."""
+        and the request ``write`` makes for that grid saved as record ``r``.
+        Returns what each returned or raised, how many points ``verify``
+        graded and the files ``write`` left."""
         root = make_temp_dir(self)
         bench = root / "sim" / self.SLUG / "testbench"
         shutil.copytree(SIM_DIR / self.SLUG / "testbench", bench)
@@ -2556,7 +2557,12 @@ class RepeatedRateEnvelopeTests(unittest.TestCase):
             "netlist_closure": recorded_closure(committed.dut, bench / committed.netlist.name)
         }
         (envelopes / "r.json").write_text(json.dumps(report))
-        (envelopes / "r.request.json").write_text("{}")
+        # The analysis does not depend on the declared rates, so the committed
+        # bench's request carries the one the copy resolves for any ``rates``.
+        _body, request = klt.render_envelope(
+            committed, envelopes / "r.body.spice", spec_rows=run_envelope.spec_row_tags(committed)
+        )
+        (envelopes / "r.request.json").write_text(json.dumps(request))
         before = sorted(p.name for p in envelopes.iterdir())
 
         outcome: dict = {"corners": len(report["corners"]), "graded": None}
