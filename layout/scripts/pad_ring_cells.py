@@ -336,7 +336,8 @@ def _draw_diode_clamp_array(
 
     Returns the array metrics the callers' own terminal work needs:
     `array_x1`/`array_y1` (array extents), `via_cx` (the spine column, where
-    the pad's via stack lands), `bus_cy` and `bus_dy0` (the centre and
+    the pad's via stack lands), `spine_half` (the spine's drawn half-width),
+    `bus_cy` and `bus_dy0` (the centre and
     lower edge of row 0's gather bus), and `finger_top`, the last finger row's
     top edge (below `array_y1` when the bus is taller than a finger).
     """
@@ -387,6 +388,7 @@ def _draw_diode_clamp_array(
         "array_x1": array_x1,
         "array_y1": array_y1,
         "via_cx": via_cx,
+        "spine_half": spine_half,
         "bus_cy": bus_cy,
         "bus_dy0": bus_dy0,
         "finger_top": finger_top,

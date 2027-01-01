@@ -183,7 +183,9 @@ def _draw_vdd_clamp(
     out to x = via_cx (this pad's cathode-spine column, `_draw_production_pad`
     at the same ox) so the caller can tie it to the pad net with a vertical
     Metal1 spine. Returns the absolute (x, y) of the landing tap's Metal2
-    landing, for the caller to route down to the DVDD strap.
+    landing, for the caller to route down to the DVDD strap; `spine_x0` and
+    `spine_x1`, the absolute x edges of the array's drawn Metal1 spine; and
+    `bus_y`, the absolute Y of row 0's gather-bus centre.
     """
 
     _, rect, label = make_drawers(top, origin=(ox, oy), L=L)
@@ -192,6 +194,7 @@ def _draw_vdd_clamp(
     array_x1 = m["array_x1"]
     array_y1 = m["array_y1"]
     via_cx = m["via_cx"]
+    spine_half = m["spine_half"]
     bus_cy = m["bus_cy"]
 
     # Nwell tap row above the array (issue #851): a 1x1 um Nplus landing tap
@@ -232,7 +235,13 @@ def _draw_vdd_clamp(
     via_half = VIA_HALF
     rect(VIA1, tcx - via_half, tap_cy - via_half, tcx + via_half, tap_cy + via_half)
     rect(METAL2, tcx - m1_half, tap_cy - m1_half, tcx + m1_half, tap_cy + m1_half)
-    return {"x": ox + tcx, "y": oy + tap_cy, "spine_x": ox + via_cx, "bus_y": oy + bus_cy}
+    return {
+        "x": ox + tcx,
+        "y": oy + tap_cy,
+        "spine_x0": ox + via_cx - spine_half,
+        "spine_x1": ox + via_cx + spine_half,
+        "bus_y": oy + bus_cy,
+    }
 
 
 def _route(rect, waypoints: list[tuple[float, float]], width: float, metal_spec) -> None:
@@ -397,12 +406,11 @@ def build(
         clamp = _draw_vdd_clamp(top, L, ox, vdd_oy, "VDD", n_fingers, bus_width)
         # anode bus -> pad net: Metal1 spine from the pad's own bus up to this
         # array's bus, on the column both arrays' buses already reach.
-        spine_half = max(0.60, bus_width / 2)
         rect(
             METAL1,
-            clamp["spine_x"] - spine_half,
+            clamp["spine_x0"],
             PAD_STRUCT_OY_UM,
-            clamp["spine_x"] + spine_half,
+            clamp["spine_x1"],
             clamp["bus_y"] + bus_width / 2,
         )
         # Nwell tap -> DVDD strap: Metal2 straight down, via2 into Metal3.
