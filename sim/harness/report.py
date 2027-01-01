@@ -788,6 +788,44 @@ def dut_digest_drift(results: list[PointResult], inputs: SpiceInputs) -> list[Po
     return [r for r in results if r.dut_sha256 != captured]
 
 
+def capture_unchanged_inputs(tb: Testbench, results: list[PointResult]) -> SpiceInputs:
+    """:func:`capture_inputs` for a publication of ``results``, refused with
+    ``ValueError`` when either input is no longer the one the grid ran.
+
+    Both grid runners -- the corner CLI and a Spot campaign's ``run`` -- call
+    this once when the grid returns and hand the capture to their writers,
+    so the check, the cited digests and the frozen text come from one read
+    of each file. It raises before anything is stored or written.
+
+    The DUT is held to the digest the decks or bodies cited
+    (:func:`dut_digest_drift`, issue #710). The fragment is held to the text
+    ``load`` validated (``Testbench.netlist_text``), an empty one included:
+    the simulators open it by path as they do the DUT, so a fragment that
+    has changed since is not known to be the stimulus behind the readings
+    (issue #1940). That comparison is of decoded text, so an edit to line
+    endings alone, or one restored before this capture, passes it. The
+    digests cited stay those of the raw bytes.
+    """
+    inputs = capture_inputs(tb)
+    drift = dut_digest_drift(results, inputs)
+    if drift:
+        cited = ", ".join(sorted({r.dut_sha256 or "<none>" for r in drift}))
+        raise ValueError(
+            f"the DUT netlist {tb.dut_path} changed during the run: the "
+            f"generated netlists of {len(drift)} of {len(results)} points cite "
+            f"sha256 {cited}, not the file's current digest; nothing recorded "
+            "-- re-run against a stable DUT"
+        )
+    if inputs.netlist.text != tb.netlist_text:
+        raise ValueError(
+            f"the testbench netlist {tb.netlist} changed during the run: its "
+            "text is no longer the text the harness loaded and validated "
+            "before the grid; nothing recorded -- re-run against a stable "
+            "testbench"
+        )
+    return inputs
+
+
 def write_netlist_snapshot(
     tb: Testbench, experiment_dir: Path, record_id: str, *, inputs: SpiceInputs | None = None
 ) -> Path:

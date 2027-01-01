@@ -588,7 +588,69 @@ class RunTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
         self.assertIn("DUT netlist", out)
         self.assertIn("changed during the run", out)
+        self.assertIn(f"{len(GRID)} of {len(GRID)} points cite sha256 {edited_digest}", out)
         self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
+    def run_with_the_fragment_edited_after_the_grid(
+        self, *, with_dut: bool, edited: bytes | None = None
+    ) -> tuple[Path, str]:
+        """``run`` on a bench whose fragment is rewritten once the grid has
+        returned its readings (issue #1940): to ``edited``, or by default with
+        its source at 2 V. Returns the fragment and the output."""
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        if with_dut:
+            (bench / "tb.json").write_text(json.dumps({**MANIFEST, "dut": "dut.spice"}))
+            (bench / "dut.spice").write_bytes(b".subckt dut\n.ends\n")
+        fragment = bench / "frag.spice"
+        if edited is None:
+            edited = fragment.read_bytes().replace(b"DC 1", b"DC 2")
+
+        def run_then_edit_fragment(*args, **kwargs):
+            results = self._fake_run_grid(*args, **kwargs)
+            fragment.write_bytes(edited)
+            return results
+
+        with patch.object(runner, "run_grid", side_effect=run_then_edit_fragment):
+            code, out = self.run_campaign()
+
+        self.assertEqual(self.grid_calls, 1)
+        self.assertEqual(fragment.read_bytes(), edited, "the edit is left in place")
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+        return fragment, out
+
+    def test_run_refuses_to_write_a_receipt_if_the_fragment_changes(self):
+        fragment, out = self.run_with_the_fragment_edited_after_the_grid(with_dut=False)
+        self.assertIn(f"the testbench netlist {fragment} changed during the run", out)
+        self.assertIn("nothing recorded", out)
+
+    def test_run_refuses_a_changed_fragment_on_a_bench_with_a_stable_dut(self):
+        fragment, out = self.run_with_the_fragment_edited_after_the_grid(with_dut=True)
+        self.assertIn(f"the testbench netlist {fragment} changed during the run", out)
+        self.assertNotIn("DUT netlist", out)
+
+    def test_run_refuses_a_fragment_replaced_with_bytes_it_cannot_decode(self):
+        """The capture cannot read it as text, so nothing is compared or
+        cited. The run stops with the environment code, not a traceback."""
+        _, out = self.run_with_the_fragment_edited_after_the_grid(
+            with_dut=False, edited=b"* regenerated with a Latin-1 comment: \xb5\n"
+        )
+        self.assertIn("error: ", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_run_writes_the_receipt_of_a_bench_whose_dut_and_fragment_are_stable(self):
+        bench = self.root / "sim" / EXPERIMENT / "testbench"
+        (bench / "tb.json").write_text(json.dumps({**MANIFEST, "dut": "dut.spice"}))
+        dut = b".subckt dut\n.ends\n"
+        (bench / "dut.spice").write_bytes(dut)
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        testbench = self.results()["testbench"]
+        self.assertEqual(testbench["dut_sha256"], hashlib.sha256(dut).hexdigest())
+        self.assertEqual(
+            testbench["netlist_sha256"],
+            hashlib.sha256((bench / "frag.spice").read_bytes()).hexdigest(),
+        )
 
     def test_run_exits_nonzero_and_keeps_the_results_when_a_point_fails(self):
         self.fail_points = {GRID[-1]}
