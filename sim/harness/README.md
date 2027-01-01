@@ -220,7 +220,12 @@ minting a record:
   shares), every `checks` bound becomes `limits`, and each graded check is
   tagged with its DR-0013 row. Run the request on the batch fleet with
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
-  `verify <experiment> <ID>`. For the eye mask, pass both record IDs together
+  `verify <experiment> <ID>`. `verify` derives the same measurement list
+  again (`klt_envelope.envelope_measurements`, the one `write` emits) and
+  refuses a passing grid whose saved request carries a different one: a
+  formula, limit, row tag or order the bench no longer has. The request's
+  submission options are not compared. For the eye mask, pass both record
+  IDs together
   to check UI spread across rates, or omit the IDs to check the cited pair.
   A bench can declare additional envelope axes, for example
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each

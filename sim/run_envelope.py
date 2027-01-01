@@ -26,7 +26,11 @@ straight into its committed path. ``verify`` then holds that report to the
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. An envelope that fails ``verify`` is not cited. Without an
+binding corner. A report that passes that is then held to its saved request:
+the request's ``measurements`` must be the list the bench yields today
+(``harness.klt_envelope.measurements_mismatch``: every formula, limit and row
+tag, in order), or the readings were taken with a formula the bench no
+longer has. An envelope that fails ``verify`` is not cited. Without an
 ``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
 that is not a ``.json`` report is an error, never a pointer to the report
@@ -174,28 +178,30 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     return 0
 
 
-def _slice_of(tb, report_path: Path) -> float | None:
-    """Read the rate from the request saved beside the report, or return None
-    for a whole-grid bench."""
-    request = json.loads(report_path.with_suffix(".request.json").read_text())
+def _slice_of(tb, request: dict, record_id: str) -> float | None:
+    """The rate of the decoded request saved under ``record_id``, or None for
+    a whole-grid bench."""
     rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
     if not tb.analyses_by_rate:
         return None
     if len(rates) != 1:
         raise SystemExit(
-            f"{report_path.stem}: expected one rate in a per-rate request, found {sorted(rates)}"
+            f"{record_id}: expected one rate in a per-rate request, found {sorted(rates)}"
         )
     return rates.pop()
 
 
-def _print_rows(report: dict, tb) -> None:
+def _print_rows(report: dict, tb, definitions: list[dict]) -> None:
     """Per measurement the envelope grades: limits, worst case and its
-    binding corner, and the DR-0013 row it grades. A report saved before the
-    bench gained a measurement has no summary for it, so it gets no row."""
-    rollup = {m["name"]: m for m in report.get("measurements") or []}
+    binding corner, and the DR-0013 row it grades, in ``checks`` order.
+    ``definitions`` is the bench's measurement list, and the entries with
+    ``limits`` are the graded ones. A report saved before the bench gained a
+    measurement has no summary for it, so it gets no row."""
+    graded = {d["name"] for d in definitions if "limits" in d}
+    rollup = {m["name"]: m for m in report.get("measurements") or [] if m["name"] in graded}
     rows: dict[str, list[dict]] = {}
-    for name, check in tb.checks.items():
-        if klt_envelope.limits_of(check) is None or name not in rollup:
+    for name in tb.checks:
+        if name not in rollup:
             continue
         m = rollup[name]
         rows.setdefault(str(m.get("spec_row") or "-"), []).append(m)
@@ -212,14 +218,21 @@ def _print_rows(report: dict, tb) -> None:
             )
 
 
-def _read_report(tb, path: Path) -> tuple[float | None, dict]:
+def _read_report(
+    tb, path: Path, spec_rows: dict[str, str]
+) -> tuple[float | None, dict, str | None]:
+    """Print one report's summary and graded rows. Returns the rate of its
+    request, the report, and where the request's saved ``measurements``
+    differ from the bench's (None when they are the same list). The request
+    is decoded once, for all three."""
     report = json.loads(path.read_text())
     environment = report.get("environment") or {}
     receipts = fleet_receipts(report)
     job_ids = [str(r["job_id"]) for r in receipts if r.get("job_id")]
     workers = [r.get("worker_environment") or {} for r in receipts]
     stamps = sorted({(w.get("pdk") or {}).get("stamp_text") or "unreported" for w in workers})
-    rate = _slice_of(tb, path)
+    request = json.loads(path.with_suffix(".request.json").read_text())
+    rate = _slice_of(tb, request, path.stem)
     print(
         f"{path.relative_to(REPO_ROOT)}: status {report.get('status')},"
         f" {report.get('corner_count')} corners ({report.get('passed')} passed,"
@@ -228,10 +241,14 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
         f" ngspice-{environment.get('engine_version')} on the worker,"
         f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
+    analysis = klt_envelope.analysis_for(tb, rate)
     if tb.analyses_by_rate:
-        print(f"rate slice {rate:g} Mbps/lane; analysis {klt_envelope.analysis_for(tb, rate)}")
-    _print_rows(report, tb)
-    return rate, report
+        print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
+    # The list `write` would put in this request today: the kind of the
+    # analysis it runs, the bench's formulas and limits, the spec's row tags.
+    definitions = klt_envelope.envelope_measurements(tb, analysis[0], spec_rows)
+    _print_rows(report, tb, definitions)
+    return rate, report, klt_envelope.measurements_mismatch(request.get("measurements"), definitions)
 
 
 def cited_reports(manifest: dict, slug: str) -> list[Path]:
@@ -259,8 +276,20 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
     else:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
-    reports = [_read_report(tb, path) for path in paths]
-    problems = klt_envelope.grid_problems(reports, tb)
+    # Read once, so every report is held to the same row tags.
+    spec_rows = spec_row_tags(tb)
+    reports, stale = [], []
+    for path in paths:
+        rate, report, mismatch = _read_report(tb, path, spec_rows)
+        reports.append((rate, report))
+        if mismatch:
+            stale.append(
+                f"{path.stem}: the saved request's measurements are not the bench's: {mismatch}"
+            )
+    # A failing grid keeps its own diagnostics. Only a grid that would pass
+    # is refused for its request: its readings are in limits, but they are
+    # readings of formulas the bench no longer declares.
+    problems = klt_envelope.grid_problems(reports, tb) or stale
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:

@@ -319,7 +319,12 @@ hash. `python3 sim/run_envelope.py verify <experiment> <ID>` then holds the
 collected report to the bench's contract: `klt sim`'s own verdict, every
 grid point exactly once, and the harness's own checks — including the
 grid-level `min_spread_pct` check that proves the rate axis reached the
-stimulus and that `klt sim` cannot grade per corner. For the eye mask,
+stimulus and that `klt sim` cannot grade per corner. A report that passes
+all of that is then held to its saved request: the request's `measurements`
+must be the list the bench yields today — each formula, limit and row tag,
+in order — or `verify` names the record and fails, because the readings
+were taken with a formula the bench no longer declares (#2065). For the
+eye mask,
 `verify cml-driver-eye-mask` reads the manifest citations, requires one
 report per declared rate, and checks the 90-point union. Each citation is
 read as the path the manifest names — its request is the `.request.json`

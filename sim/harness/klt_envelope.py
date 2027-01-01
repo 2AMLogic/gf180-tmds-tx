@@ -76,7 +76,7 @@ from .request_inputs import (
     EnvelopeError,
     _parse_analysis,
     analysis_of,
-    limits_of,  # noqa: F401 -- re-exported for sim/run_envelope.py and tests
+    limits_of,  # noqa: F401 -- re-exported for tests
     measurement_refs,  # noqa: F401 -- re-exported for tests
     request_measurements,
     tag_measurements,  # noqa: F401 -- re-exported for tests
@@ -284,6 +284,56 @@ def compose_body(
     return "\n".join(lines) + "\n"
 
 
+def envelope_measurements(
+    tb: Testbench, kind: str, spec_rows: dict[str, str] | None = None
+) -> list[dict]:
+    """The ordered ``measurements`` of ``tb``'s envelope request for an
+    analysis of ``kind``: each ``measure`` entry as the ``.meas`` card or
+    ``expr`` that ``klt sim`` evaluates, with its ``limits`` and ``spec_row``.
+
+    One list for both ends of an envelope (issue #2065). :func:`build_request`
+    writes it into the request, and ``sim/run_envelope.py verify`` derives it
+    again from the bench to hold a saved request to it
+    (:func:`measurements_mismatch`) and to pick the graded rows it prints.
+
+    It comes from the builders' one step (``request_measurements``, issue
+    #1960), which refuses an ``expr`` entry ``klt sim`` would not accept --
+    its name or a line break in it -- before the writer saves anything.
+    """
+    return request_measurements(tb, kind, spec_rows=spec_rows, check_cards=False)
+
+
+def measurements_mismatch(saved: object, definitions: list[dict]) -> str | None:
+    """Where a saved request's ``measurements`` first differ from
+    ``definitions`` -- :func:`envelope_measurements` for the bench as it is
+    now -- or ``None`` when they are the same list.
+
+    ``klt sim`` graded the saved list, and :func:`grid_problems` grades the
+    reported values again under the bench's current names and limits. A
+    formula that changed under an unchanged name passes both while the
+    report holds readings of something else (issue #2065), so the lists must
+    agree entry for entry and in order: name, formula (``expr`` or ``spice``
+    card), ``limits`` and ``spec_row``. Nothing else in the request is read.
+    """
+    if saved == definitions:
+        return None
+    if not isinstance(saved, list):
+        return "the request has no measurements list"
+    for position, (old, new) in enumerate(zip(saved, definitions), start=1):
+        if old == new:
+            continue
+        name = new["name"]
+        if not isinstance(old, dict) or old.get("name") != name:
+            found = old.get("name") if isinstance(old, dict) else old
+            return f"entry {position} is {found!r} where the bench has {name!r}"
+        keys = [
+            key for key in dict.fromkeys((*new, *old))
+            if key not in old or key not in new or old[key] != new[key]
+        ]
+        return f"measurement {name!r} differs in {', '.join(keys)}"
+    return f"{len(saved)} measurements where the bench has {len(definitions)}"
+
+
 def build_request(
     tb: Testbench,
     grid: ResolvedGrid,
@@ -304,21 +354,16 @@ def build_request(
     The envelope adds its swept axes and temperature binding, then applies
     the schematic signoff settings shared with the yield writer.
 
-    The ``.meas`` cards are emitted for ``analysis``'s own kind (issue
-    #1720), so a slice whose kind differs from the bench default cannot
-    carry cards for an analysis the request does not run. The measurements
-    come from the builders' one step (``request_measurements``, issue
-    #1960), which refuses an ``expr`` entry ``klt sim`` would not accept --
-    its name or a line break in it -- before the writer saves anything.
+    The measurements are :func:`envelope_measurements` for ``analysis``'s
+    own kind (issue #1720), so a slice whose kind differs from the bench
+    default cannot carry cards for an analysis the request does not run.
     """
     _checked_manifest_params(tb, EnvelopeError)
     request = build_mc_request(
         PINNED_PDK,
         grid.corners,
         body_name,
-        measurements=request_measurements(
-            tb, analysis[0], spec_rows=spec_rows, check_cards=False
-        ),
+        measurements=envelope_measurements(tb, analysis[0], spec_rows),
         temperatures_c=grid.temperatures_c,
         analysis=analysis,
         ngspice_init=NGSPICE_INIT,
