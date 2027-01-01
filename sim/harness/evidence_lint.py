@@ -55,6 +55,9 @@ What is checked, per ``sim/<slug>/records/<record-id>.md``:
   paths and committed files under ``corners/<record-id>/`` alongside such a
   manifest are errors. Records without a manifest keep the rules above.
 
+Inside a git checkout a failed ``git ls-files`` ends the run with an error
+before any record is read; only a tree with no ``.git`` is walked instead.
+
 What is deliberately *not* checked: the prose inside a field beyond the
 mechanical checks listed above (a record is a human/agent-written argument,
 not a form), and files under ``corners/<id>/`` that are not ``*.log`` (the
@@ -462,16 +465,34 @@ def collect_experiments(paths) -> dict:
     return experiments
 
 
+class EvidenceListingError(RuntimeError):
+    """Git could not list the evidence of a tree that is a git checkout."""
+
+
+def _in_git_checkout(root: Path) -> bool:
+    """Whether ``root`` or a directory above it holds a ``.git`` entry.
+
+    Read from the filesystem, not asked of git: this runs once git has
+    already failed, and git that is missing, refuses the directory's owner
+    or finds its repository damaged fails ``rev-parse`` just the same.
+    """
+    root = root.resolve()
+    return any(os.path.lexists(d / ".git") for d in (root, *root.parents))
+
+
 def list_evidence_paths(root: Path) -> tuple[list, str]:
     """Repo-relative evidence paths, plus a one-word description of the source.
 
     Everything under ``sim/`` plus the flat ``manifests/artifacts/`` manifests
     the records there cite. Tracked files only (``git ls-files``, same
     exclusions as ``collect()`` in ``.github/scripts/lint.sh``) so generated,
-    ignored or merely uncommitted artefacts are never linted. Falls back to a
-    filesystem walk outside a git checkout, whose paths come in traversal
-    order: ``check_experiments`` and the CLI listing order what they print,
-    so the walk is not sorted here.
+    ignored or merely uncommitted artefacts are never linted. A listing that
+    fails inside a git checkout raises ``EvidenceListingError``: the files on
+    disk there may be untracked, so they cannot stand in for the index.
+
+    Falls back to a filesystem walk outside a git checkout, whose paths come
+    in traversal order: ``check_experiments`` and the CLI listing order what
+    they print, so the walk is not sorted here.
     """
     try:
         return (
@@ -480,8 +501,12 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
             ),
             "tracked files",
         )
-    except (OSError, subprocess.CalledProcessError):
-        pass
+    except (OSError, subprocess.CalledProcessError) as exc:
+        if _in_git_checkout(root):
+            stderr = os.fsdecode(getattr(exc, "stderr", None) or b"").strip()
+            raise EvidenceListingError(
+                f"cannot list tracked files under {root}: {stderr or exc}"
+            ) from exc
 
     paths = [
         str(p.relative_to(root)).replace(os.sep, "/")
@@ -1048,7 +1073,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else REPO_ROOT
-    paths, source = list_evidence_paths(root)
+    try:
+        paths, source = list_evidence_paths(root)
+    except EvidenceListingError as exc:
+        print(f"error: {exc}")
+        return 1
     experiments = collect_experiments(paths)
     record_count = sum(len(e.records) for e in experiments.values())
     print(

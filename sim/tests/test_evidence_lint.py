@@ -175,6 +175,17 @@ def count_manifest_reads(root: Path):
 
 
 @contextlib.contextmanager
+def outside_git():
+    """Hold the lint to its filesystem walk wherever TMPDIR sits: git cannot
+    start, and no directory above the fixture counts as a checkout."""
+    with (
+        mock.patch.object(subprocess, "Popen", side_effect=FileNotFoundError("git")),
+        mock.patch.object(evidence_lint, "_in_git_checkout", return_value=False),
+    ):
+        yield
+
+
+@contextlib.contextmanager
 def count_record_id_scans():
     """Tally every text the lint scans for record ids.
 
@@ -1311,9 +1322,9 @@ class CliTests(unittest.TestCase):
         )
         return manifest, deficit
 
-    def lint_counting_manifest_reads(self, root: Path) -> tuple:
+    def lint_counting_manifest_reads(self, root: Path, *argv: str) -> tuple:
         with count_manifest_reads(root) as reads:
-            code, out = self.run_cli("--root", str(root), "--quiet")
+            code, out = self.run_cli("--root", str(root), "--quiet", *argv)
         return code, out, reads
 
     @unittest.skipUnless(shutil.which("git"), "git is not installed")
@@ -1348,6 +1359,60 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("not a listed evidence file", out)
         self.assertIn(deficit, out)
 
+    @unittest.skipUnless(shutil.which("git"), "git is not installed")
+    def test_a_failed_listing_in_a_checkout_is_an_error_not_a_walk(self):
+        """The walk would list the untracked manifest and pass the head that
+        cites it, so a checkout git cannot list is reported and nothing in it
+        is read: with the listing alone failing (every other git call works,
+        and the append-only check would be clean), with no git to run, and
+        with an index git cannot parse. Without its ``.git`` the same tree is
+        an export, and the walk passes it on one read."""
+        root, git = init_git_repo(self)
+        (root / "README.md").write_text("seed\n")
+        git("add", "--", "README.md")
+        git("commit", "--quiet", "-m", "seed")
+        manifest, _ = self.write_manifest_backed_head(root)
+        git("add", "--", "sim")
+        append_only = ("--require-append-only", "--base-ref", "HEAD")
+
+        def assert_listing_error(detail: str):
+            with count_record_reads(root) as records:
+                code, out, reads = self.lint_counting_manifest_reads(root, *append_only)
+            self.assertEqual((code, reads, records), (1, {}, {}), out)
+            self.assertIn(f"error: cannot list tracked files under {root}: ", out)
+            self.assertIn(detail, out)
+            self.assertNotIn("filesystem walk", out)
+
+        failure = subprocess.CalledProcessError(
+            128, ["git", "ls-files"], stderr=b"fatal: listing failed\n"
+        )
+        with mock.patch.object(evidence_lint, "tracked_files", side_effect=failure):
+            assert_listing_error("fatal: listing failed")
+        with mock.patch.object(subprocess, "Popen", side_effect=FileNotFoundError("no git")):
+            assert_listing_error("no git")
+        (root / ".git" / "index").write_bytes(b"not an index")
+        assert_listing_error("index")
+
+        shutil.rmtree(root / ".git")
+        code, out, reads = self.lint_counting_manifest_reads(root)
+        self.assertEqual((code, reads), (0, {manifest: 1}), out)
+        self.assertIn("[filesystem walk (not a git checkout)]", out)
+
+    def test_a_checkout_is_found_from_its_root_or_below_in_either_git_form(self):
+        """``.git`` is a directory in a clone and a file in a linked
+        worktree, and ``--root`` may name a directory below either."""
+        for form in ("directory", "file"):
+            with self.subTest(form=form):
+                root = make_temp_dir(self)
+                below = root / "a" / "b"
+                below.mkdir(parents=True)
+                if form == "directory":
+                    (root / ".git").mkdir()
+                else:
+                    (root / ".git").write_text("gitdir: elsewhere\n")
+                self.assertTrue(evidence_lint._in_git_checkout(root))
+                self.assertTrue(evidence_lint._in_git_checkout(below))
+
     def test_the_filesystem_walk_lists_the_manifests_on_disk(self):
         """Outside a git checkout there is no index to ask, so the walk
         lists the flat ``manifests/artifacts/`` files beside ``sim/`` and a
@@ -1358,9 +1423,7 @@ class CliTests(unittest.TestCase):
         manifest, deficit = self.write_manifest_backed_head(root)
 
         def lint() -> tuple:
-            with mock.patch.object(
-                subprocess, "Popen", side_effect=FileNotFoundError("git")
-            ):
+            with outside_git():
                 return self.lint_counting_manifest_reads(root)
 
         code, out, reads = lint()
@@ -1381,10 +1444,10 @@ class CliTests(unittest.TestCase):
         record listing and the diagnostics are ordered where they are
         printed, so every walk order produces the same report.
 
-        Git cannot start throughout, so the CLI takes the fallback wherever
-        TMPDIR sits, and the inventory it hands to ``collect_experiments`` is
-        read from that one call rather than from a second, differently
-        shuffled walk."""
+        ``outside_git`` holds throughout, so the CLI takes the fallback
+        wherever TMPDIR sits, and the inventory it hands to
+        ``collect_experiments`` is read from that one call rather than from a
+        second, differently shuffled walk."""
         root = make_temp_dir(self)
         newer_id = "20260801-120000-abc1234"
         base = "sim/output-voltage-tc"
@@ -1416,9 +1479,7 @@ class CliTests(unittest.TestCase):
 
             with (
                 mock.patch.object(Path, "rglob", rglob),
-                mock.patch.object(
-                    subprocess, "Popen", side_effect=FileNotFoundError("git")
-                ),
+                outside_git(),
                 mock.patch.object(
                     evidence_lint,
                     "collect_experiments",

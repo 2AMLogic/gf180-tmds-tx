@@ -599,7 +599,9 @@ This convention is checked, not merely documented. `sim/check_records.py`
 (implementation: `sim/harness/evidence_lint.py`) runs as step 5 of
 `.github/scripts/lint.sh`, so `npm run lint` and the CI `lint` job both
 execute it on every PR. It reads tracked files only, needs nothing but
-`python3` and `git`, and fails on:
+`python3` and `git`, and stops with an error if git cannot list a checkout's
+files (a tree with no `.git`, such as an export, is read from disk instead).
+It fails on:
 
 - a missing or empty one of the nine always-required fields above;
 - a filename that is not a well-formed `<record-id>`, or a **Record ID**
