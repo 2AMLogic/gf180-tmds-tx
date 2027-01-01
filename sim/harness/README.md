@@ -545,6 +545,15 @@ leaving the corner label unchanged. The check ignores case and surrounding
 spaces or tabs, so `VDD_VAL` conflicts and `vdd_val_extra` is allowed. PEX
 takes temperature from the request and omits any `temp_c` entry from the body.
 
+`vdd_nom` is reserved the same way, on every backend. The harness assigns it
+once, from the manifest's `nominal_supply_v`, and ngspice would keep a later
+assignment from `params` instead: with `vdd_nom` set to 2.97 there,
+`vdd_val/vdd_nom` reads 1.00 at the 2.97 V rail, where the ratio to the 3.3 V
+nominal is 0.90. A bench that assigns `vdd_nom`, including one written outside
+this repo, should set `nominal_supply_v` to choose the nominal rail, or give an
+independent reference a name of its own. A longer name (`vdd_nom_extra`) and a
+value that reads it (`{vdd_nom/2}`) are allowed.
+
 The same comparison runs between entries. ngspice reads `cmetal_outp` and
 `CMETAL_OUTP` as one parameter and keeps the last assignment, so the order
 of two such keys in a manifest, including one written outside this repo,
