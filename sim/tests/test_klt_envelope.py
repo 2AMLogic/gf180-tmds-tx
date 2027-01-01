@@ -14,9 +14,11 @@ committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
 must still pass ``grid_problems``, so a bench edit or a failing report
 breaks the build until a fresh envelope is minted and cited. Each citation
-is read as the file the manifest names (issue #1904). ``verify`` checks
-the saved request against the bench's current analysis for each rate
-slice (issue #2033) and its ordered measurements (issue #2065).
+is read as the file the manifest names (issue #1904). ``verify`` checks each
+saved request against the bench's ordered measurements (issue #2065) and,
+for a rate slice, its current analysis window (issue #2033). The tests pass
+the commands printed by ``write`` to real shells and check that the arguments
+still name the record just written (issue #2063).
 """
 
 from __future__ import annotations
@@ -44,7 +46,14 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, load_script, make_temp_dir  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    PASTE_SHELLS,
+    RecordIdAllocationMixin,
+    load_script,
+    make_temp_dir,
+    pasted_argv,
+    run_cli,
+)
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
@@ -278,6 +287,46 @@ class TagAndLimitTests(unittest.TestCase):
         self.assertEqual(projected.call_count, len(tb.checks))
 
 
+class ParameterSliceTests(unittest.TestCase):
+    def test_removed_singleton_sweep_cannot_pass_as_the_default_grid(self):
+        tb = _ALL_TB_BY_NAME["pad-cap-budget"]
+        swept = replace(tb, envelope_sweeps={"cmetal_outp": (1e-15,)})
+        report = _synthetic_report(swept)
+        for corner in report["corners"]:
+            corner["params"]["cmetal_outp"] = 1e-15
+        self.assertEqual(klt.grid_problems([(None, report)], swept), [])
+
+        first = report["corners"][0]["corner_id"]
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {first}: ['cmetal_outp']"],
+        )
+
+    def test_one_corner_cannot_override_ordinary_deck_defaults(self):
+        tb = _ALL_TB_BY_NAME["pad-cap-budget"]
+        report = _synthetic_report(tb)
+        corner = report["corners"][-1]
+        corner["params"].update(cmetal_outp=1e-15, cmetal_outn=2e-15)
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {corner['corner_id']}: ['cmetal_outn', 'cmetal_outp']"],
+        )
+
+    def test_malformed_corner_data_is_reported_before_grouping(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        for corners, problem in (
+            (42, "report corners must be an array"),
+            ([None], "report corner must be an object"),
+            (
+                [{"corner_id": "tt/unit-0", "params": ["duty_pct"]}],
+                "expected a params object at tt/unit-0",
+            ),
+        ):
+            with self.subTest(corners=corners):
+                report = {"status": "pass", "corners": corners}
+                self.assertEqual(klt.grid_problems([(None, report)], tb), [problem])
+
+
 class DutySweepTests(unittest.TestCase):
     def test_each_duty_has_every_supply_at_270_mbps(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
@@ -311,6 +360,15 @@ class DutySweepTests(unittest.TestCase):
         self.assertEqual(len(problems), 2, problems)
         self.assertRegex(problems[0], r"^duty_pct=45: .*3\.304")
         self.assertRegex(problems[1], r"^duty_pct=55: .*3\.296")
+
+    def test_one_duty_corner_cannot_add_an_undeclared_axis(self):
+        tb, report = self._single_point_per_duty()
+        corner = report["corners"][2]
+        corner["params"]["extra"] = 1
+        self.assertEqual(
+            klt.grid_problems([(None, report)], tb),
+            [f"undeclared swept parameters at {corner['corner_id']}: ['extra']"],
+        )
 
     def test_duplicate_duty_cannot_stand_in_for_a_missing_one(self):
         tb, report = self._single_point_per_duty()
@@ -1433,6 +1491,89 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             self.assertFalse(run_envelope._envelope_occupied(self.directory, record_id), record_id)
         (self.directory / "[x].json").write_text("taken\n")
         self.assertTrue(run_envelope._envelope_occupied(self.directory, "[x]"))
+
+    def test_the_printed_sim_command_reaches_the_shell_as_the_id_written(self):
+        """Issue #2063: the printed ``klt sim`` command is pasted into a
+        shell, and ``[x]`` unquoted is a pattern there too. With the record
+        ``x`` beside it, the shell handed ``klt`` the 270 Mbps request and
+        aimed ``--report-out`` at that record's collected report, so
+        following the 742.5 Mbps command would have rerun the other rate
+        over a report already cited."""
+        tb = _bench_in(self.root, self.SLUG)
+        envelopes = f"sim/{self.SLUG}/envelopes"
+        with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+            code, _ = run_cli(run_envelope.main, ["write", self.SLUG, "--rate", "270", "--record-id", "x"])
+            self.assertEqual(code, 0)
+            # What a collected neighbour leaves behind for each pattern to find.
+            (self.directory / "x.json").write_text("the 270 Mbps report\n")
+            (run_envelope.WORK_DIR / "x").mkdir(parents=True)
+            code, out = run_cli(run_envelope.main, ["write", self.SLUG, "--rate", "742.5", "--record-id", "[x]"])
+            self.assertEqual(code, 0)
+        command = out.split("run from the repo root:\n")[1].rsplit("\n", 2)[0]
+        for shell in PASTE_SHELLS:
+            with self.subTest(shell=shell):
+                argv = pasted_argv(shell, command, self.root)
+                self.assertEqual(
+                    argv,
+                    [
+                        "klt", "sim", f"{envelopes}/[x].request.json", "--backend", "batch",
+                        "--wait-for-capacity", "600", "--format", "json",
+                        "--report-out", f"{envelopes}/[x].json", "-o", "sim/.work/envelopes/[x]",
+                    ],
+                )
+                request = json.loads((self.root / argv[2]).read_text())
+                self.assertEqual(set(request["corners"]["params"]["rate_val"]), {742.5})
+                self.assertFalse((self.root / argv[argv.index("--report-out") + 1]).exists())
+
+    def test_the_printed_verify_command_reaches_the_shell_as_the_id_written(self):
+        """Issue #2063: with ``TRIAL`` unset, a shell drops ``$TRIAL`` from
+        an unquoted id, and the printed ``verify`` graded the report of the
+        record beside the one just written. An id with nothing for a shell
+        to read prints as it always did."""
+        slug = "cml-driver-eye"
+        tb = _bench_in(self.root, slug)
+        directory = tb.experiment_dir / "envelopes"
+        for record_id, printed_id in (("base", "base"), ("base$TRIAL", "'base$TRIAL'")):
+            with self.subTest(record_id=record_id):
+                with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+                    code, out = run_cli(run_envelope.main, ["write", slug, "--record-id", record_id])
+                    self.assertEqual(code, 0)
+                    printed = out.splitlines()[-1]
+                    self.assertEqual(printed, f"then: python3 sim/run_envelope.py verify {slug} {printed_id}")
+                    for shell in PASTE_SHELLS:
+                        argv = pasted_argv(shell, printed[len("then: "):], self.root)
+                        self.assertEqual(argv, ["python3", "sim/run_envelope.py", "verify", slug, record_id], shell)
+                        # Nothing is collected under the id yet, so the
+                        # command finds no report: never a neighbour's.
+                        with self.assertRaises(FileNotFoundError) as missing:
+                            run_envelope.main(argv[2:])
+                        self.assertEqual(Path(missing.exception.filename), directory / f"{record_id}.json")
+                (directory / f"{record_id}.json").write_text("collected\n")
+
+    def test_printed_verify_checks_the_probe_saved_under_the_literal_id(self):
+        """Both grids pass, but only base$TRIAL used a different probe."""
+        slug = "cml-driver-eye"
+        tb = _bench_in(self.root, slug)
+        directory = tb.experiment_dir / "envelopes"
+
+        def collect(record_id, source):
+            with mock.patch.object(run_envelope, "load_testbench", return_value=source):
+                code, out = run_cli(run_envelope.main, ["write", slug, "--record-id", record_id])
+            self.assertEqual(code, 0, out)
+            (directory / f"{record_id}.json").write_text(json.dumps(_synthetic_report(source)))
+            return out.splitlines()[-1].removeprefix("then: ")
+
+        probe = tb.measure["swing_c0"].replace("outp_c0", "vd_c0")
+        current = collect("base", tb)
+        stale = collect("base$TRIAL", replace(tb, measure={**tb.measure, "swing_c0": probe}))
+        for shell in PASTE_SHELLS:
+            with self.subTest(shell=shell), mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+                code, out = run_cli(run_envelope.main, pasted_argv(shell, current, self.root)[2:])
+                self.assertEqual(code, 0, out)
+                code, out = run_cli(run_envelope.main, pasted_argv(shell, stale, self.root)[2:])
+                self.assertEqual(code, 1, out)
+                self.assertIn("PROBLEM: base$TRIAL:", out)
+                self.assertIn("measurement 'swing_c0' differs in expr", out)
 
     def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
         # A per-rate bench writes one record per declared rate; the second

@@ -25,11 +25,11 @@ of 90 launches, klt's own capacity retries and resume cover the shards, and
 every receipt echoes the supply and rate it ran. This replaced the earlier
 one-request-per-point form once an extracted-DUT leg had recorded through it
 (``sim/tmds-final-mux-eye/records/20261227-222348-5b5d448.md``, zero delta
-against the per-point leg beside it). The record is built from the returned
-corners: the grid exactly once (``assemble``), a completed limit failure kept
-as a measured point, one log per corner, a job id per corner read from where
-klt kept its artifacts, and nothing recorded from a leg with a point that
-never ran.
+against the per-point leg beside it). Each report must cover its request's
+points exactly once (``assemble``). The record keeps a completed limit failure
+as a measured point, one log per corner and a job id per corner read from
+where klt kept its artifacts. A leg with a point that never ran leaves no
+record.
 
 Loud failure: every problem (klt missing, submit refused, unparseable report,
 a report that does not map onto the grid exactly once, a corner whose echo
@@ -51,6 +51,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 from collections import defaultdict
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
@@ -347,12 +348,33 @@ def engine_version_from_report(report: dict) -> str:
 def sim_command(klt: str, request_path: str | os.PathLike[str]) -> list[str]:
     """The common prefix of every batch ``klt sim`` command for one request:
     the one place the fleet flags live, shared by the automated submit
-    (:func:`_exec_klt`) and the commands the signoff writers print. Callers
-    append their own report destination and scratch directory."""
+    (:func:`_exec_klt`) and, through :func:`printed_sim_command`, the
+    commands the signoff writers print. Callers append their own report
+    destination and scratch directory."""
     return [
         klt, "sim", str(request_path), "--backend", "batch",
         "--wait-for-capacity", str(CAPACITY_WAIT_S), "--format", "json",
     ]
+
+
+def printed_sim_command(
+    request_path: str | os.PathLike[str],
+    report_path: str | os.PathLike[str],
+    out_dir: str | os.PathLike[str],
+) -> tuple[str, str]:
+    """Shell text for the ``klt sim`` command a signoff writer prints for one
+    request: :func:`sim_command`, then the report destination and scratch
+    directory, as two strings so each writer wraps the line its own way.
+
+    Every argument is quoted for a POSIX shell. A record id is a literal
+    filename, and pasted unquoted a ``[``, ``*``, ``$`` or space in it is the
+    shell's to rewrite: ``<id>[7]`` became the request and the report of the
+    record whose id ends in ``7`` (issue #2063). An argument with nothing
+    for a shell to read prints as it always did."""
+    return (
+        shlex.join(sim_command("klt", request_path)),
+        shlex.join(["--report-out", str(report_path), "-o", str(out_dir)]),
+    )
 
 
 def _exec_klt(
@@ -1179,6 +1201,28 @@ def _write_no_report_log(
     (log_dir / f"{stem}.no-report.log").write_text(text)
 
 
+_CompletedRequest = tuple[list[PvtPoint], list[PointResult]]
+
+
+def _assemble_swept(
+    points: list[PvtPoint], completed: list[_CompletedRequest]
+) -> list[PointResult]:
+    """Check each report against its request, then interleave the results in grid order."""
+    if len(completed) == 1:
+        return assemble(*completed[0])
+
+    by_id: dict[str, PointResult] = {}
+    for requested, rows in completed:
+        for result in assemble(requested, rows):
+            cid = result.point.corner_id
+            if cid in by_id:
+                raise BatchError(
+                    f"batch grid not fully accounted for: duplicate point {cid} across requests"
+                )
+            by_id[cid] = result
+    return [by_id[p.corner_id] for p in points]
+
+
 def run_swept(
     tb: Testbench,
     pdk: Pdk,
@@ -1206,8 +1250,9 @@ def run_swept(
     (:func:`_submit_swept`), ``jobs`` bounding the shard jobs klt keeps in
     flight. Each corner of a completed request becomes a result under the
     record path's rules (:func:`swept_results`) and gets its log written.
-    Then :func:`assemble` holds the whole grid to exactly once and
-    ``on_result`` fires per point, in grid order, once the leg is complete.
+    Once all requests have returned, :func:`assemble` checks each report
+    against its own request. Only then does ``on_result`` fire per point
+    in the original grid order.
 
     Nothing is recorded from a leg that did not measure every point: a
     request still refused for capacity raises :class:`CapacityRefused`, one
@@ -1228,7 +1273,7 @@ def run_swept(
     dut = _prepare_dut(tb)
     if pdk_version is None:
         pdk_version = pdk.version
-    results: list[PointResult] = []
+    completed: list[_CompletedRequest] = []
     for stem, group, axes, request in _swept_requests(
         tb, pdk, points, prepared, timeout_s=timeout_s,
         stage_model_inputs=stage_model_inputs, max_concurrent_jobs=jobs,
@@ -1251,7 +1296,7 @@ def run_swept(
             if not unrun:
                 group_results = swept_results(report, tb, dut_sha256=dut.sha256)
                 _write_swept_logs((r.log for r in group_results), submission.attempts, report, log_dir)
-                results += group_results
+                completed.append((group, group_results))
                 continue
             # An incomplete request can never yield results. A bad echo must
             # not prevent logging the other corners or reporting the lost shard.
@@ -1266,7 +1311,10 @@ def run_swept(
         _write_no_report_log(submission.attempts, log_dir, stem)
         if submission.refusal:
             noun = "resubmit" if submission.resubmits == 1 else "resubmits"
-            measured = len(set(points).intersection(r.point for r in results if r.status == "ok"))
+            measured = sum(
+                len(set(requested).intersection(r.point for r in rows if r.status == "ok"))
+                for requested, rows in completed
+            )
             raise CapacityRefused(
                 f"batch leg stopped on a fleet capacity refusal: the swept request "
                 f"was still refused after {submission.resubmits} {noun} [{submission.refusal}] "
@@ -1275,7 +1323,8 @@ def run_swept(
                 f"{len(points) - measured} not measured (1 request refused for capacity)"
             )
         raise BatchError(_no_json_message(submission.attempts[-1][1], submission.error))
-    ordered = assemble(points, results)
+    # Defer coverage checks so a later capacity refusal can report partial progress.
+    ordered = _assemble_swept(points, completed)
     if on_result is not None:
         for result in ordered:
             on_result(result)

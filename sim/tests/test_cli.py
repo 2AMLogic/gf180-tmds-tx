@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -19,19 +20,28 @@ for _dir in (SIM_DIR, TESTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from _harness_fixtures import (  # noqa: E402
+    FALLBACK_VOUT,
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    SELECTED_VOUT,
     SOLVER_METHOD_TRANSIENT,
     _experiment,
     _write_manifest,
     counted_sources_reads,
+    dc_testbench,
     dut_testbench,
+    fake_klt_fault,
+    fake_ngspice,
     fake_pdk,
+    frozen_clock,
+    install_fake_klt,
     make_point,
     make_temp_dir,
     metadata_pdk,
     options_testbench,
+    recorded_ngspice_launches,
     run_cli,
+    shadowed_ngspice_engines,
     transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
@@ -61,7 +71,7 @@ def run_stubbed_cli(argv: list[str], grid) -> dict:
     out, err = io.StringIO(), io.StringIO()
     with (
         mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-        mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+        mock.patch.object(runner_mod, "find_ngspice", return_value=fake_ngspice()),
         mock.patch.object(runner_mod, "run_grid", side_effect=grid),
         mock.patch.object(batch_mod, "run_swept", side_effect=grid),
         mock.patch.object(report_mod, "build_record", side_effect=build),
@@ -646,7 +656,7 @@ class CliPdkRevisionTests(unittest.TestCase):
             mock.patch.object(cli_mod, "find_pdk", return_value=pdk),
             mock.patch.object(cli_mod, "WORK_DIR", work),
             mock.patch.object(evidence_store_mod, "STAGE_ROOT", work / "stage"),
-            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "find_ngspice", return_value=fake_ngspice()),
             mock.patch.object(runner_mod, "run_grid", side_effect=grid),
             mock.patch.object(evidence_store_mod, "preflight"),
             mock.patch.object(evidence_store_mod, "store_run", return_value={"manifest": "m"}),
@@ -696,6 +706,226 @@ class CliPdkRevisionTests(unittest.TestCase):
         self.assertIsNone(run["record"])
 
 
+class CliEngineSelectionTests(unittest.TestCase):
+    """Issue #2064: a local run looks ngspice up once, and the executable it
+    reports the version of is the one that runs every deck.
+
+    The probe kept the banner and dropped the path. Each point then launched
+    the bare name from the grid's scratch directory, where a ``PATH`` entry
+    relative to the invoking directory no longer resolves, so the next
+    install on ``PATH`` ran the grid under the first one's version. The real
+    CLI, ``run_grid`` and launches run here against two stub engines
+    (``shadowed_ngspice_engines``). The PDK lookup and the evidence writers
+    are the only stubs.
+    """
+
+    def _cli(self, *extra: str) -> dict:
+        tb = options_testbench(self)
+        work = make_temp_dir(self)
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "WORK_DIR", work),
+            mock.patch.object(evidence_store_mod, "STAGE_ROOT", work / "stage"),
+            mock.patch.object(evidence_store_mod, "preflight"),
+            mock.patch.object(
+                evidence_store_mod, "store_run", return_value={"manifest": "m", "entries": []}
+            ),
+            mock.patch.object(report_mod, "write_netlist_snapshot", return_value=Path("s")),
+            mock.patch.object(report_mod, "write_record", return_value=Path("r")) as write,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            recorded_ngspice_launches() as (lookups, launches),
+        ):
+            code = cli_mod.main([str(tb.directory), "-j", "2", *extra])
+        record = write.call_args.args[0] if write.called else None
+        return {
+            "code": code,
+            "out": out.getvalue(),
+            "err": err.getvalue(),
+            "lookups": lookups,
+            "launches": launches,
+            "logs": [log.read_text() for log in sorted(work.rglob("*.log"))],
+            "record": record,
+            "rendered": report_mod.render_record(record, tb.experiment) if record else "",
+        }
+
+    def test_every_parallel_point_runs_the_engine_the_record_names(self):
+        engine = shadowed_ngspice_engines(self)
+        run = self._cli()
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        points = run["record"]["points"]
+        self.assertEqual(len(points), 45)
+
+        # One lookup, and one executable for the version probe and every deck.
+        self.assertEqual(run["lookups"], ["ngspice"])
+        self.assertEqual(run["launches"], [engine.executable] * (1 + len(points)))
+        self.assertTrue(Path(engine.executable).is_absolute())
+
+        # Every reading and every log is the selected engine's.
+        self.assertEqual({p["measurements"]["vout"] for p in points}, {SELECTED_VOUT})
+        self.assertNotEqual(SELECTED_VOUT, FALLBACK_VOUT)
+        self.assertEqual(len(run["logs"]), len(points))
+        for log in run["logs"]:
+            self.assertIn("* simulated by ngspice-47\n", log)
+
+        # The startup line and the record name that engine by its banner alone.
+        self.assertIn(f"ngspice   : {engine.version}\n", run["out"])
+        self.assertEqual(run["record"]["environment"]["ngspice"], engine.version)
+        self.assertIn(f"- ngspice: {engine.version}\n", run["rendered"])
+        self.assertNotIn(engine.executable, run["rendered"])
+
+    def test_a_no_write_run_launches_the_engine_its_startup_line_names(self):
+        engine = shadowed_ngspice_engines(self)
+        run = self._cli("--no-write", "--corners", "tt", "ss")
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertEqual(run["lookups"], ["ngspice"])
+        self.assertEqual(run["launches"], [engine.executable] * (1 + 18))
+        self.assertIn(f"ngspice   : {engine.version}\n", run["out"])
+        self.assertEqual(run["out"].count(f"vout={SELECTED_VOUT:g}"), 18, run["out"])
+        self.assertNotIn(f"vout={FALLBACK_VOUT:g}", run["out"])
+
+    def test_check_env_reports_the_banner_of_the_engine_a_run_would_launch(self):
+        engine = shadowed_ngspice_engines(self)
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            recorded_ngspice_launches() as (lookups, launches),
+        ):
+            code, out = run_cli(cli_mod.main, ["--check-env"])
+        self.assertEqual(code, cli_mod.EXIT_OK, out)
+        self.assertIn(f"ngspice : OK   {engine.version}\n", out)
+        self.assertEqual((lookups, launches), (["ngspice"], [engine.executable]))
+
+    def test_a_batch_run_makes_no_local_lookup(self):
+        """The batch worker reports its own version; nothing local is probed."""
+        tb = options_testbench(self)
+
+        def results(tb_, pdk_, points, workdir, **kwargs):
+            self.assertNotIn("ngspice", kwargs)
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points
+            ]
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod, "find_ngspice") as probe,
+            mock.patch.object(batch_mod, "run_swept", side_effect=results) as grid,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), "--backend", "batch", "--no-write"])
+        self.assertEqual(code, cli_mod.EXIT_OK, err.getvalue())
+        grid.assert_called_once()
+        probe.assert_not_called()
+
+    def test_a_run_with_no_ngspice_on_path_exits_with_the_environment_code(self):
+        tb = options_testbench(self)
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(runner_mod.shutil, "which", return_value=None),
+            mock.patch.object(runner_mod, "run_grid") as grid,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli_mod.main([str(tb.directory), "--no-write"])
+        self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err.getvalue())
+        self.assertTrue(err.getvalue().startswith("error: ngspice not found on PATH."))
+        grid.assert_not_called()
+
+
+class CliStoredManifestTests(unittest.TestCase):
+    """Issue #2054: ``klt artifact put`` exits 0 with a manifest the
+    committed-manifest check rejects. The run must exit 3 with nothing
+    published. The real CLI, ``run_grid``, store and record writers run
+    against the fake ``klt``; only ngspice and the PDK lookup are stubbed."""
+
+    def setUp(self):
+        self.tb = dc_testbench(self)
+        self.root = self.tb.experiment_dir.parent
+        self.klt = install_fake_klt(self, self.root / "bin")
+        self.engine = shadowed_ngspice_engines(self)
+
+        patches = contextlib.ExitStack()
+        self.addCleanup(patches.close)
+        for patcher in (
+            frozen_clock(),
+            mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+            mock.patch.object(cli_mod, "REPO_ROOT", self.root),
+            mock.patch.object(cli_mod, "WORK_DIR", self.root / "work"),
+            mock.patch.object(evidence_store_mod, "STAGE_ROOT", self.root / "stage"),
+            mock.patch.object(evidence_store_mod, "preflight"),
+        ):
+            patches.enter_context(patcher)
+
+    def cli(self) -> tuple[int, str, str]:
+        """One recording run of a single corner: exit code, stdout, stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = run_cli(
+                cli_mod.main,
+                [
+                    str(self.tb.directory), "--corners", "tt", "--temps", "27",
+                    "--supply-tol", "0", "--subset-reason", "manifest check", "--quiet",
+                ],
+            )
+        return code, out, err.getvalue()
+
+    def published(self) -> list[str]:
+        """Every file under the manifest and evidence trees, relative to the root."""
+        trees = [self.root / "manifests"] + [
+            self.tb.experiment_dir / kind
+            for kind in (report_mod.RECORDS_DIR, report_mod.SNAPSHOT_DIR, report_mod.CORNERS_DIR)
+        ]
+        return sorted(
+            path.relative_to(self.root).as_posix()
+            for tree in trees
+            for path in tree.rglob("*")
+            if path.is_file()
+        )
+
+    def test_a_malformed_put_success_exits_3_and_publishes_nothing(self):
+        for edit, problem in (
+            (
+                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                "entries[0]: uri key does not end in the entry's sha256",
+            ),
+            ({"size": None}, "entries[0]: missing size"),
+        ):
+            with self.subTest(problem=problem):
+                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                code, out, err = self.cli()
+                self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, out + err)
+                self.assertIn("error: evidence not recorded: ", err)
+                self.assertIn(problem, err)
+                self.assertNotIn("status    :", out)
+                self.assertEqual(self.published(), [])
+                staged = [log.name for log in (self.root / "stage").rglob("*.log")]
+                self.assertEqual(staged, ["tt_27c_3.30v.log"])
+
+    def test_a_well_formed_put_publishes_the_manifest_snapshot_and_record(self):
+        code, out, err = self.cli()
+        self.assertEqual(code, cli_mod.EXIT_OK, out + err)
+        self.assertIn("status    : PASS", out)
+        snapshot, record, manifest = self.published()
+        exp = self.tb.experiment
+        record_id = Path(record).stem
+        self.assertEqual(manifest, f"manifests/artifacts/{exp}-{record_id}.manifest.json")
+        self.assertEqual(record, f"{exp}/records/{record_id}.md")
+        self.assertEqual(snapshot, f"{exp}/netlist-snapshots/{record_id}.spice")
+        body = (self.root / record).read_text()
+        self.assertIn(f"- ngspice: {self.engine.version}\n", body)
+        self.assertNotIn(self.engine.executable, body)
+        self.assertIn(f"| `tt_27c_3.30v` | {SELECTED_VOUT:g} | PASS |", body)
+        (entry,) = json.loads((self.root / manifest).read_text())["entries"]
+        self.assertIn(
+            f"| `{entry['name']}` | {entry['size']} | `{entry['sha256']}` |",
+            body,
+        )
+
+
 class PdkConfigRefusalTests(unittest.TestCase):
     """Issue #745: a PDK config file that cannot be read or is not JSON is
     the harness's environment refusal on every ``find_pdk`` path outside
@@ -735,7 +965,7 @@ class PdkConfigRefusalTests(unittest.TestCase):
         self.assertEqual(out, "")
 
     def test_check_env_refuses_a_malformed_local_config_by_name(self):
-        with mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"):
+        with mock.patch.object(runner_mod, "find_ngspice", return_value=fake_ngspice()):
             code, out, err = self._main(["--check-env"])
         self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, out)
         self.assertIn(f"PDK     : MISSING\n{self.diagnostic}", out)
@@ -745,7 +975,7 @@ class PdkConfigRefusalTests(unittest.TestCase):
         """The lookup comes first: no ngspice probe, no grid, on either backend."""
         exp, _bench, _manifest = _experiment(self, name="exp")
         with (
-            mock.patch.object(runner_mod, "ngspice_version") as ngspice,
+            mock.patch.object(runner_mod, "find_ngspice") as ngspice,
             mock.patch.object(runner_mod, "run_grid") as grid,
             mock.patch.object(batch_mod, "run_swept") as batch_grid,
         ):
@@ -1309,6 +1539,103 @@ class CliMalformedTemperatureTests(unittest.TestCase):
                 self.assertEqual(code, cli_mod.EXIT_OK)
                 self.assertIn(f"  {'bad-temps':<20} !! {refusal}\n", out.getvalue())
                 self.assertIn("\nCorner sets:\n", out.getvalue())
+
+
+class CliMultilineAnalysisTests(unittest.TestCase):
+    """Issue #2051: an analysis entry holding a line break is refused by
+    manifest and entry before a grid is resolved. ``--list`` marks the bench
+    ``!!`` for CI, and a run or a batch preview exits 3 with nothing run."""
+
+    DECLARED = "tran 2e-12 5e-9 0 20e-12"
+    FINER = "tran 2e-12 5e-9 0 5e-12"
+
+    def _bench(self, **fields: object) -> tuple[Path, Path]:
+        """A one-rate transient experiment declaring a 20 ps maximum step,
+        with ``fields`` laid over its manifest. Returns it and the manifest."""
+        exp, bench, _ = _experiment(self, name="two-trans")
+        transient = {**SOLVER_METHOD_TRANSIENT["transient"], "tmax_s": 20e-12}
+        manifest = _write_manifest(
+            bench,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)"},
+                **SOLVER_METHOD_TRANSIENT,
+                "transient": transient,
+                "analyses": [self.DECLARED],
+                **fields,
+            },
+        )
+        return exp, manifest
+
+    def _cases(self):
+        for label, brk in (("LF", "\n"), ("CR", "\r"), ("CRLF", "\r\n")):
+            entry = self.DECLARED + brk + self.FINER
+            yield f"default {label}", {"analyses": [entry]}, "analyses[0]", entry
+            yield (
+                f"per-rate {label}",
+                {"analyses_by_rate": {"742.5": entry}},
+                "analyses_by_rate[742.5]",
+                entry,
+            )
+
+    def _refusal(self, manifest: Path, where: str, entry: str) -> str:
+        return (
+            f"{manifest}: {where!r} entry {entry!r} holds a line break -- the checks "
+            "read an entry as one command line, so text after the break would reach "
+            "ngspice unchecked. Give each command its own 'analyses' entry; an "
+            "'analyses_by_rate' entry takes one command"
+        )
+
+    def test_a_run_and_a_batch_preview_exit_3_naming_the_manifest_and_entry(self):
+        commands = (["--no-write", "-j", "3"], ["--backend", "batch", "--dry-run"])
+        for label, fields, where, entry in self._cases():
+            exp, manifest = self._bench(**fields)
+            for extra in commands:
+                with self.subTest(case=label, command=" ".join(extra)):
+                    grid = mock.Mock()
+                    run = run_stubbed_cli([str(exp), *extra], grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertEqual(
+                        run["err"], f"error: {self._refusal(manifest, where, entry)}\n"
+                    )
+                    self.assertEqual(run["out"], "")
+                    grid.assert_not_called()
+
+    def test_the_second_command_as_its_own_entry_is_held_to_the_declared_times(self):
+        exp, manifest = self._bench(analyses=[self.DECLARED, self.FINER])
+        grid = mock.Mock()
+        run = run_stubbed_cli([str(exp), "--no-write"], grid)
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertIn(f"error: {manifest}: 'transient.tmax_s'=2e-11 does not match", run["err"])
+        grid.assert_not_called()
+
+    def test_one_command_per_entry_runs(self):
+        exp, _ = self._bench()
+
+        def grid(tb, pdk, points, workdir, **kwargs):
+            return [
+                runner_mod.PointResult(point=p, status="ok", measurements={"vout": 1.0})
+                for p in points
+            ]
+
+        run = run_stubbed_cli(
+            [str(exp), "--corners", "tt", "--temps", "27", "--supply-tol", "0", "--no-write"],
+            grid,
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        self.assertIn("summary (1/1 points ok", run["out"])
+
+    def test_list_marks_the_bench_and_keeps_listing(self):
+        for label, fields, where, entry in self._cases():
+            with self.subTest(case=label):
+                exp, manifest = self._bench(**fields)
+                with mock.patch.object(cli_mod, "SIM_DIR", exp.parent):
+                    code, out = run_cli(cli_mod.main, ["--list"])
+                self.assertEqual(code, cli_mod.EXIT_OK)
+                row = f"  {'two-trans':<20} !! {self._refusal(manifest, where, entry)}\n"
+                self.assertIn(row, out)
+                self.assertEqual(out.count("!!"), 1)
+                self.assertIn("\nCorner sets:\n", out)
 
 
 if __name__ == "__main__":

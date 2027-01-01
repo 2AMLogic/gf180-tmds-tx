@@ -36,6 +36,7 @@ is reported here, not graded; ``sim/run_envelope.py verify`` grades it.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import sys
@@ -131,16 +132,25 @@ def values_of(corner: dict, names: Iterable[str]) -> tuple[dict[str, object], li
 
 def expected_points(request: dict) -> set[Point]:
     """The grid the request declares: its process and temperature axes over
-    the zipped ``(supply, rate, duty)`` combinations."""
+    the aligned ``(supply, rate, duty)`` combinations."""
     corners = request["corners"]
     params = corners["params"]
-    combinations = list(zip(params["vdd_val"], params["rate_val"], params["duty_pct"]))
-    return {
-        (process["name"], float(temperature), float(vdd), float(rate), float(duty))
-        for process in corners["process"]
-        for temperature in corners["temperature_c"]
-        for vdd, rate, duty in combinations
-    }
+    supplies = params["vdd_val"]
+    rates = params["rate_val"]
+    duties = params["duty_pct"]
+    if not supplies or not rates or not duties:
+        return set()
+    if not (len(supplies) == len(rates) == len(duties)):
+        raise CompareError(
+            "request columns have different lengths: "
+            f"vdd_val={len(supplies)}, rate_val={len(rates)}, duty_pct={len(duties)}"
+        )
+
+    processes = (process["name"] for process in corners["process"])
+    temperatures = map(float, corners["temperature_c"])
+    combinations = zip(map(float, supplies), map(float, rates), map(float, duties))
+    grid = itertools.product(processes, temperatures, combinations)
+    return {(process, temperature, *combination) for process, temperature, combination in grid}
 
 
 def check_coverage(
@@ -321,12 +331,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = load_report(DUTY_ENVELOPES, args.record_id)
         request = load_request(args.record_id)
+        expected = expected_points(request)
         realmux = load_report(REALMUX_ENVELOPES, args.realmux)
     except CompareError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    expected = expected_points(request)
     print(header(args.record_id, report, len(expected)))
     measured, problems = check_coverage(report, expected, request["measurements"])
     if not problems:

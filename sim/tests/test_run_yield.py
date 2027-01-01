@@ -9,7 +9,8 @@ the probes (each with its row's limits), the requests' shape -- written
 offline against ``harness.pdk``'s pinned
 ``Pdk``, whatever the host has installed (issue #804) -- the ``derive``
 command ``write`` prints, which carries the writer's sample count (issue
-#1931), and what
+#1931), every printed command as a real shell delivers it (issue #2063),
+and what
 ``report_problems`` accepts as a report that would grade ``met`` for T1
 item 6 (synthetic reports shaped like ``klt yield``'s). The last class
 turns the committed evidence into a contract: every ``klt yield`` report
@@ -40,7 +41,13 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import RecordIdAllocationMixin, load_script, run_cli  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    PASTE_SHELLS,
+    RecordIdAllocationMixin,
+    load_script,
+    pasted_argv,
+    run_cli,
+)
 from harness import pdk as pdk_mod  # noqa: E402
 from harness.provenance import digest_and_text  # noqa: E402
 
@@ -305,6 +312,56 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             f" -o sim/.work/yield/{record_id}/nominal\n",
             out.getvalue(),
         )
+
+    def test_every_printed_command_reaches_the_shell_as_the_id_written(self):
+        """Issue #2063: the eleven printed ``klt sim`` commands and the
+        ``derive`` after them are pasted into a shell. Unquoted, a space in
+        the id split every path in two, and ``[x]`` beside the campaign ``x``
+        selected that campaign's requests -- its sample count with them --
+        and aimed ``--report-out`` at its collected reports."""
+        stems = [f"{kind}_{corner}" for kind in ("mc", "negctl") for corner in PROCESS_CORNERS] + ["nominal"]
+        # The neighbour ``[x]`` matches as a pattern, at the other count.
+        code, _ = run_cli(run_yield.main, ["write", "--record-id", "x"])
+        self.assertEqual(code, 0)
+        for stem in stems:
+            (self.yield_root / "x" / f"{stem}.json").write_text("the 200-draw report\n")
+            (run_yield.WORK_DIR / "x" / stem).mkdir(parents=True)
+        for record_id in ("20990101 000000-abcdef0", "[x]"):
+            with self.subTest(record_id=record_id):
+                code, out = run_cli(run_yield.main, ["write", "--record-id", record_id, "--n", "400"])
+                self.assertEqual(code, 0)
+                campaign = f"sim/cml-driver-mismatch/yield/{record_id}"
+                printed = out.split("run each from the repo root, then `derive`:\n")[1].splitlines()
+                self.assertEqual(len(printed), len(stems) + 1)
+                for shell in PASTE_SHELLS:
+                    self.assertEqual(
+                        [pasted_argv(shell, line, self.root) for line in printed[:-1]],
+                        [
+                            [
+                                "klt", "sim", f"{campaign}/{stem}.request.json", "--backend", "batch",
+                                "--wait-for-capacity", "600", "--format", "json",
+                                "--report-out", f"{campaign}/{stem}.json",
+                                "-o", f"sim/.work/yield/{record_id}/{stem}",
+                            ]
+                            for stem in stems
+                        ],
+                        shell,
+                    )
+                    derive = pasted_argv(shell, printed[-1], self.root)
+                    self.assertEqual(
+                        derive,
+                        ["python3", "sim/cml-driver-mismatch/run_yield.py", "derive", record_id, "--n", "400"],
+                        shell,
+                    )
+                    code, out, klt_run = self._derive(derive[2:], 400)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(
+                        [call.args[1][1] for call in klt_run.call_args_list if call.args[1][0] == "yield-samples"],
+                        [f"{campaign}/mc_{corner}.json" for corner in PROCESS_CORNERS],
+                        shell,
+                    )
+                sampled = [self.root / campaign / f"{stem}.request.json" for stem in stems[:-1]]
+                self.assertEqual({json.loads(p.read_text())["monte_carlo"]["n"] for p in sampled}, {400})
 
     def _derive(self, argv: list[str], usable: int) -> tuple[int, str, mock.Mock]:
         """``main(argv)`` over synthetic ``klt`` output: every corner's
