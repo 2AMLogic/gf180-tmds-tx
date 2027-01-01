@@ -10,11 +10,11 @@
 ``write`` derives a ``klt sim`` request (and its circuit body) from the
 experiment's existing testbench definition -- the same DUT, fragment,
 measures, limits and corner grid its Markdown records were taken against --
-and commits them under ``sim/<experiment>/envelopes/<ID>.`` (``ID`` is a
-fresh ``<record-id>``; nothing already written is ever overwritten, and a
-``--record-id`` with any file already under it is refused). One
-request covers the whole grid; a bench with per-rate transient windows
-(``analyses_by_rate``) gets one request per rate,
+and writes them under ``sim/<experiment>/envelopes/``. An explicit
+``--record-id`` must be a single filename with no directory component.
+Any existing ``<ID>.*`` file reserves that ID. One request covers the
+whole grid unless the bench has per-rate transient windows
+(``analyses_by_rate``), in which case it gets one request per rate,
 each its own record. Every graded check is tagged with the DR-0013 row it
 grades, read from ``signoff/analog-spec.json``, so ``klt signoff`` derives
 the envelope's row coverage from the report itself.
@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -92,9 +91,9 @@ def _envelope_files(directory: Path, record_id: str) -> list[Path]:
     ``?`` or ``[`` in it matches only itself. A directory not made yet holds
     none; one that cannot be listed is an error, because ``Path.glob`` skips
     it in silence and every id in it would read as free."""
-    parent, prefix = os.path.split(f"{record_id}.")
+    prefix = f"{record_id}."
     try:
-        return sorted(p for p in (directory / parent).iterdir() if p.name.startswith(prefix))
+        return sorted(p for p in directory.iterdir() if p.name.startswith(prefix))
     except FileNotFoundError:
         return []
     except OSError as exc:
@@ -125,7 +124,7 @@ def _write_one(tb, record_id: str, rate: float | None, *, spec_rows: dict[str, s
     body, request = klt_envelope.render_envelope(
         tb, body_path, rate=rate, spec_rows=spec_rows
     )
-    body_path.parent.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     for path, text in ((body_path, body), (request_path, json.dumps(request, indent=2) + "\n")):
         try:
             _create_exclusive(path, text, _refusal(path))
@@ -142,6 +141,10 @@ def _write_one(tb, record_id: str, rate: float | None, *, spec_rows: dict[str, s
 
 
 def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
+    # With "new/../id", the lookup could see a missing directory and
+    # mkdir would then make the write land beside an existing report.
+    if record_id is not None and (record_id in ("", ".", "..") or Path(record_id).name != record_id):
+        raise klt_envelope.EnvelopeError("--record-id must be a single filename")
     tb = load_testbench(SIM_DIR / slug)
     directory = _envelopes_dir(tb)
     sliced = bool(tb.analyses_by_rate)
@@ -279,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     write.add_argument("experiment", metavar="EXPERIMENT")
     write.add_argument(
         "--record-id", default=None,
-        help="use this record id instead of minting one; refused if a file is already under it",
+        help="use a single filename as the ID. Any existing <ID>.* file reserves that ID",
     )
     write.add_argument(
         "--rate", type=float, default=None,

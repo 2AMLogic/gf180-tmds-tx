@@ -1185,6 +1185,15 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             )
         self.assertEqual(record_id, self.id_at(0))
 
+    def _bench_with_lone_file(self, suffix, case=""):
+        # Isolate each subtest so one failed write cannot affect the next.
+        tb = _bench_in(self.root / suffix / case, self.SLUG)
+        directory = tb.experiment_dir / "envelopes"
+        directory.mkdir(parents=True)
+        taken = directory / f"{self.id_at(0)}.{suffix}"
+        taken.write_bytes(b"taken\n")
+        return tb, directory, taken
+
     def test_any_envelope_file_under_the_id_occupies_it(self):
         """One lone file takes the id for both ways of choosing it: the
         allocator skips it, and ``--record-id`` is refused before anything
@@ -1193,12 +1202,7 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         report a whole pair plus the ``klt sim`` command aimed at it."""
         for suffix in ("body.spice", "request.json", "json"):
             with self.subTest(file=suffix):
-                # Its own tree, so one failing case leaves the next one clean.
-                tb = _bench_in(self.root / suffix, self.SLUG)
-                directory = tb.experiment_dir / "envelopes"
-                directory.mkdir(parents=True)
-                taken = directory / f"{self.id_at(0)}.{suffix}"
-                taken.write_text("taken\n")
+                tb, directory, taken = self._bench_with_lone_file(suffix)
                 with self.allocating():
                     record_id = run_envelope.allocate_record_id(
                         run_envelope.REPO_ROOT, directory, occupied=run_envelope._envelope_occupied
@@ -1218,6 +1222,32 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
                     {taken.name: b"taken\n"},
                 )
 
+    def test_a_missing_directory_cannot_hide_an_existing_envelope(self):
+        # Listing new/.. fails until mkdir creates new. The write would then
+        # land beside the existing report or request in envelopes/ (#1992).
+        for suffix in ("json", "request.json"):
+            with self.subTest(file=suffix):
+                tb, directory, taken = self._bench_with_lone_file(suffix)
+                record_id = f"new/../{self.id_at(0)}"
+                with (
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = run_envelope.main(["write", self.SLUG, "--rate", "742.5", "--record-id", record_id])
+                self.assertEqual(code, 2)
+                self.assertIn("--record-id", err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(list(directory.iterdir()), [taken])
+                self.assertEqual(taken.read_bytes(), b"taken\n")
+
+    def test_explicit_id_must_be_a_single_filename_even_when_free(self):
+        tb = _bench_in(self.root, self.SLUG)
+        with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+            for record_id in ("", ".", "..", "./id", "id/", "sub/id", "../id", str(self.root / "id")):
+                with self.subTest(record_id=record_id), self.assertRaisesRegex(klt.EnvelopeError, "--record-id"):
+                    run_envelope.cmd_write(self.SLUG, record_id, 742.5)
+
     def test_a_directory_that_cannot_be_listed_is_never_read_as_free(self):
         """Write and search permission without read still lets files be
         created, so a denied listing stops both ways of choosing an id
@@ -1235,11 +1265,7 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         explicit = ["--record-id", self.id_at(0)]
         for suffix, chosen in itertools.product(("body.spice", "request.json", "json"), (explicit, [])):
             with self.subTest(file=suffix, chosen=chosen):
-                tb = _bench_in(self.root / suffix / ("explicit" if chosen else "minted"), self.SLUG)
-                directory = tb.experiment_dir / "envelopes"
-                directory.mkdir(parents=True)
-                taken = directory / f"{self.id_at(0)}.{suffix}"
-                taken.write_text("taken\n")
+                tb, directory, taken = self._bench_with_lone_file(suffix, "explicit" if chosen else "minted")
                 with (
                     self.allocating(),
                     mock.patch.object(run_envelope, "load_testbench", return_value=tb),
