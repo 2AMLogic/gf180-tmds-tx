@@ -354,6 +354,15 @@ opens the deck — the same `set` inside the deck's `.control` block is too
 late for model binding — so a local run needs no `~/.spiceinit` on the host
 (measured on ngspice-47, issue #415).
 
+A run looks `ngspice` up on `PATH` once, from the directory it was invoked
+in, and launches that executable by absolute path for every point. The
+version a record or Spot receipt cites is the banner the same executable
+printed. Launching the bare name from the scratch directory would repeat the
+lookup there, where a relative `PATH` entry no longer names the same
+install (issue #2064). Code that calls `runner.run_grid` or `run_point`
+directly launches the bare name unless it passes `ngspice=`, the
+`executable` that `runner.find_ngspice()` returned.
+
 ## Batch backend (`--backend batch`)
 
 Dispatch workers must not hand-launch `ngspice -b` grids, so the harness can

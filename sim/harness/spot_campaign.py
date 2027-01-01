@@ -247,9 +247,12 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
             + "); a campaign records full-matrix evidence only"
         )
     try:
-        ngspice = runner.ngspice_version()
+        # One lookup: the receipt's banner is read from the executable every
+        # point launches (issue #2064).
+        engine = runner.find_ngspice()
     except NgspiceMissing as exc:
         raise CampaignError(str(exc)) from exc
+    ngspice = engine.version
 
     out_dir = REPO_ROOT / out
     log_dir = out_dir / LOGS_DIRNAME
@@ -294,6 +297,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
             ),
             log_dir=log_dir,
             pdk_version=pdk_version,
+            ngspice=engine.executable,
         )
     except (NgspiceMissing, ValueError) as exc:
         raise CampaignError(str(exc)) from exc

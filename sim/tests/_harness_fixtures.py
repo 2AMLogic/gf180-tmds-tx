@@ -135,6 +135,12 @@ def fake_pdk() -> Pdk:
     return Pdk(path=Path("/nonexistent/gf180mcuD"), variant="gf180mcuD", source="test")
 
 
+def fake_ngspice(version: str = "ngspice-47") -> runner_mod.Ngspice:
+    """The ``runner.find_ngspice`` double of a suite that launches nothing:
+    ``version`` as the banner of an executable that does not exist."""
+    return runner_mod.Ngspice("/nonexistent/bin/ngspice", version)
+
+
 NAMED_SOURCES = "gf180mcu 0f1e2d3c\nopen_pdks 9a8b7c6d\n"
 LEGACY_SOURCES = "legacy-install-2024-08-11\n"
 
@@ -667,3 +673,98 @@ def install_fake_klt(case: unittest.TestCase, directory: Path) -> Path:
     if resolved is None or Path(resolved) != stub:
         raise FixtureError(_noexec_message(stub, resolved))
     return stub
+
+
+#: A stand-in ``ngspice``: its banner for ``--version``, and for a deck a
+#: transcript that names the banner and holds one ``vout`` reading.
+STUB_NGSPICE = """\
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+    echo "******"
+    echo "** {version} : Circuit level simulation program"
+    exit 0
+fi
+echo "* simulated by {version}"
+echo "m_vout = {vout}"
+"""
+
+#: What each of :func:`shadowed_ngspice_engines`' stubs reads for ``vout``.
+SELECTED_VOUT = 1.47
+FALLBACK_VOUT = 1.42
+
+
+def _write_stub_ngspice(path: Path, version: str, vout: float) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(STUB_NGSPICE.format(version=version, vout=vout))
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+def shadowed_ngspice_engines(case: unittest.TestCase) -> runner_mod.Ngspice:
+    """Two stub engines on ``PATH`` until ``case`` ends (issue #2064).
+
+    The process moves to a fresh directory. ``PATH`` then starts with a
+    directory named relative to it, holding an ngspice-47 that reads
+    :data:`SELECTED_VOUT`, followed by an absolute directory holding an
+    ngspice-42 that reads :data:`FALLBACK_VOUT`. A lookup from here selects
+    the first. One from any other directory -- a grid's scratch directory --
+    cannot see it and finds the second.
+
+    Returns what ``runner.find_ngspice`` must answer: the first stub's
+    absolute path and banner. Raises :class:`FixtureError` when the lookup
+    does not reach that stub, as under a temp directory mounted noexec.
+    """
+    start = make_temp_dir(case)
+    selected = _write_stub_ngspice(start / "first" / "ngspice", "ngspice-47", SELECTED_VOUT)
+    fallback = _write_stub_ngspice(
+        make_temp_dir(case) / "ngspice", "ngspice-42", FALLBACK_VOUT
+    )
+    cwd = os.getcwd()
+    os.chdir(start)
+    case.addCleanup(os.chdir, cwd)
+    path = mock.patch.dict(
+        os.environ,
+        {"PATH": os.pathsep.join(["first", str(fallback.parent), os.environ["PATH"]])},
+    )
+    path.start()
+    case.addCleanup(path.stop)
+    resolved = shutil.which(runner_mod.NGSPICE)
+    if resolved is None or Path(resolved).absolute() != selected:
+        raise FixtureError(
+            f"the stub ngspice at {selected} is not the one PATH resolves "
+            f"({resolved!r}): a noexec mount keeps the execute bit but cannot run "
+            "the file. Set TMPDIR to a directory on an executable filesystem and rerun"
+        )
+    return runner_mod.Ngspice(str(selected), "ngspice-47 : Circuit level simulation program")
+
+
+@contextlib.contextmanager
+def recorded_ngspice_launches():
+    """Spy on ``runner``'s ngspice lookups and launches inside the block.
+
+    Yields ``(lookups, launches)``: the ``shutil.which`` calls that asked for
+    ngspice, and the executable of every ``subprocess.run`` whose program is
+    named ngspice -- the version probe first, then one per deck. Both calls
+    still run for real.
+    """
+    lookups: list[str] = []
+    launches: list[str] = []
+    real_which, real_run = shutil.which, subprocess.run
+
+    def which(cmd, *args, **kwargs):
+        if cmd == runner_mod.NGSPICE:
+            lookups.append(cmd)
+        return real_which(cmd, *args, **kwargs)
+
+    def run(*args, **kwargs):
+        argv = args[0] if args else kwargs["args"]
+        program = argv if isinstance(argv, (str, os.PathLike)) else argv[0]
+        if Path(program).name == runner_mod.NGSPICE:
+            launches.append(program)
+        return real_run(*args, **kwargs)
+
+    with (
+        mock.patch.object(runner_mod.shutil, "which", which),
+        mock.patch.object(runner_mod.subprocess, "run", run),
+    ):
+        yield lookups, launches

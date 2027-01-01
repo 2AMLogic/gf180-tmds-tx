@@ -35,10 +35,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _harness_fixtures import (  # noqa: E402
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    SELECTED_VOUT,
     _write_manifest,
     counted_sources_reads,
     metadata_pdk,
     fake_klt_fault,
+    fake_ngspice,
     fake_pdk,
     frozen_clock,
     init_git_repo,
@@ -46,7 +48,9 @@ from _harness_fixtures import (  # noqa: E402
     load_testbench,
     make_point,
     make_temp_dir,
+    recorded_ngspice_launches,
     run_cli,
+    shadowed_ngspice_engines,
 )
 from harness import (  # noqa: E402
     HARNESS_VERSION,
@@ -63,6 +67,7 @@ from harness import (  # noqa: E402
 )
 from harness.pdk import Pdk  # noqa: E402
 from harness.runner import PointResult  # noqa: E402
+from harness.runner import find_ngspice as real_find_ngspice  # noqa: E402
 from harness.runner import run_grid as real_run_grid  # noqa: E402
 
 EXPERIMENT = "bench"
@@ -73,6 +78,8 @@ RUNNER_SHA = "cd34" * 16
 IMAGE_ID = "ami-0123456789abcdef0"
 PIN_DIGEST = "sha256:" + "5678" * 16
 OUT_REL = spot_campaign.default_out(EXPERIMENT)
+#: What the stubbed lookup answers on the runner: an executable and its banner.
+ENGINE = fake_ngspice("ngspice-47-test")
 
 MANIFEST = {
     "name": "bench",
@@ -191,6 +198,7 @@ class CampaignCase(unittest.TestCase):
         )
 
         self.grid_calls = 0
+        self.grid_engines: list[str] = []
         self.fail_points: set[str] = set()
         self.out_of_spec: set[str] = set()
         self.measurements_for = None
@@ -206,7 +214,7 @@ class CampaignCase(unittest.TestCase):
         )
         self._swap(
             runner,
-            ngspice_version=lambda: "ngspice-47-test",
+            find_ngspice=lambda: ENGINE,
             run_grid=self._fake_run_grid,
         )
 
@@ -243,9 +251,10 @@ class CampaignCase(unittest.TestCase):
 
     def _fake_run_grid(
         self, tb, pdk, points, workdir, jobs=1, timeout_s=0, on_result=None, log_dir=None,
-        pdk_version=None,
+        pdk_version=None, ngspice=runner.NGSPICE,
     ):
         self.grid_calls += 1
+        self.grid_engines.append(ngspice)
         dut_sha256 = tb.dut_sha256
         results = []
         for point in points:
@@ -538,7 +547,11 @@ class RunTests(CampaignCase):
         self.assertEqual([p["corner_id"] for p in payload["points"]], GRID)
         self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
         self.assertTrue(all(r["status"] == "ok" for r in payload["results"]))
-        self.assertEqual(payload["ngspice"], "ngspice-47-test")
+        # The grid launches the executable the banner was read from (issue
+        # #2064); the receipt keeps the banner alone.
+        self.assertEqual(payload["ngspice"], ENGINE.version)
+        self.assertEqual(self.grid_engines, [ENGINE.executable])
+        self.assertNotIn(ENGINE.executable, json.dumps(payload))
         self.assertEqual(
             payload["pdk"],
             {
@@ -558,6 +571,38 @@ class RunTests(CampaignCase):
         logs = sorted((self.root / OUT_REL / "logs").glob("*.log"))
         self.assertEqual([log.name for log in logs], sorted(f"{c}.log" for c in GRID))
         self.assertTrue(all(log.stat().st_size > 0 for log in logs))
+
+    def test_run_launches_every_point_with_the_engine_its_receipt_names(self):
+        """Issue #2064: the real lookup, grid and launches against two stub
+        engines. ``PATH`` names the first by a directory relative to the
+        invoking one, which the scratch directory cannot see. The grid used
+        to look the name up again there, so every point ran the second
+        engine while the receipt named the first."""
+        engine = shadowed_ngspice_engines(self)
+        with (
+            patch.object(runner, "find_ngspice", real_find_ngspice),
+            patch.object(runner, "run_grid", real_run_grid),
+            recorded_ngspice_launches() as (lookups, launches),
+        ):
+            code, out = self.run_campaign(None, "-j", "2")
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+
+        # One lookup, and one executable for the version probe and every deck.
+        self.assertEqual(lookups, ["ngspice"])
+        self.assertEqual(launches, [engine.executable] * (1 + len(GRID)))
+
+        payload = self.results()
+        self.assertEqual(payload["ngspice"], engine.version)
+        self.assertIn(f"ngspice   : {engine.version}\n", out)
+        self.assertNotIn(engine.executable, json.dumps(payload))
+        self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
+        self.assertEqual(
+            [r["measurements"] for r in payload["results"]], [{"vout": SELECTED_VOUT}] * len(GRID)
+        )
+        logs = sorted((self.root / OUT_REL / "logs").glob("*.log"))
+        self.assertEqual(len(logs), len(GRID))
+        for log in logs:
+            self.assertIn("* simulated by ngspice-47\n", log.read_text())
 
     def test_run_refuses_a_subset_matrix(self):
         write_testbench(self.root, "thin", {**MANIFEST, "name": "thin", "temperatures_c": [27]})
@@ -1074,7 +1119,7 @@ class PdkSearchOrderTests(unittest.TestCase):
 
     def test_check_env_shows_the_warning(self):
         ciel, volare = self.install_ciel_and_volare()
-        with patch.object(runner, "ngspice_version", return_value="ngspice-42"):
+        with patch.object(runner, "find_ngspice", return_value=fake_ngspice("ngspice-42")):
             code, out = run_quietly(cli_mod.main, ["--check-env"])
         self.assertEqual(code, cli_mod.EXIT_OK, out)
         self.assertIn(self.warning(ciel, volare), out)
