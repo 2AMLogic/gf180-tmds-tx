@@ -74,7 +74,7 @@ def sdf_request() -> dict:
     return _request([netlist, gl.primitives_path(pdk), filtered_lib], sdf.SDF_PATH)
 
 
-def run(klt: str, name: str, request: dict, out_path: Path, env: dict) -> int:
+def run(klt: str, name: str, request: dict, env: dict) -> int:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     request_path = BUILD_DIR / f"fv_{name}.request.json"
     request_path.write_text(json.dumps(request, indent=2) + "\n")
@@ -88,6 +88,7 @@ def run(klt: str, name: str, request: dict, out_path: Path, env: dict) -> int:
         print(proc.stderr, file=sys.stderr)
         print(f"ERROR: klt functional-verification ({name}) exited {proc.returncode} with no envelope", file=sys.stderr)
         return 1
+    out_path = FLOW_DIR / f"klt_fv_{name}.json"
     out_path.write_text(proc.stdout)
     r = json.loads(proc.stdout)
     print(f"{name}: {r['status']} ({r['passed_count']}/{r['test_count']} passed) -> {out_path}")
@@ -103,7 +104,7 @@ def main() -> int:
     rc = 0
     if args.only in (None, "zero-delay"):
         request = _request([REPO_ROOT / "rtl" / "tmds_encoder.v"])
-        rc |= run(args.klt, "zero_delay", request, FLOW_DIR / "klt_fv_zero_delay.json", dict(os.environ))
+        rc |= run(args.klt, "zero_delay", request, dict(os.environ))
     if args.only in (None, "sdf"):
         try:
             request = sdf_request()
@@ -111,7 +112,7 @@ def main() -> int:
             print(str(exc), file=sys.stderr)
             return 3
         env = dict(os.environ, TMDS_SIM_CLOCK_PERIOD_NS=str(gl.CLOCK_PERIOD_NS))
-        rc |= run(args.klt, "sdf", request, FLOW_DIR / "klt_fv_sdf.json", env)
+        rc |= run(args.klt, "sdf", request, env)
     return rc
 
 
