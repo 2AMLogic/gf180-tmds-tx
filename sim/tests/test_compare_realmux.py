@@ -176,6 +176,25 @@ class CoverageTests(unittest.TestCase):
         self.corners.append(extra)
         self.assertEqual(self._problems(), [f"unexpected point {cmp_mod.point_of(extra)}"])
 
+    def test_grid_problems_precede_corner_problems_and_repeated_rows_are_kept(self):
+        dropped = self.corners.pop()
+        extra = _corner("ff", 27.0, 3.3, 1e-4, 1e-5, duty=50.0)
+        repeat = dict(self.corners[0], status="error")
+        self.corners[:0] = [repeat]
+        self.corners.append(extra)
+        first = cmp_mod.point_of(repeat)
+        measured, problems = cmp_mod.check_coverage(_report(self.corners), cmp_mod.expected_points(self.request))
+        self.assertEqual(measured, _measured(self.corners))
+        self.assertEqual(
+            problems,
+            [
+                f"point {first}: 2 report entries, expected exactly 1",
+                f"missing point {cmp_mod.point_of(dropped)}",
+                f"unexpected point {cmp_mod.point_of(extra)}",
+                f"corner {first}: status 'error', not measured",
+            ],
+        )
+
     def test_unmeasured_corner_is_a_problem_but_a_limit_failure_is_not(self):
         point = cmp_mod.point_of(self.corners[0])
         self.corners[0]["status"] = "fail"
