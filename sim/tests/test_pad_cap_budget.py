@@ -130,30 +130,31 @@ class EnvelopeTests(unittest.TestCase):
         cls.directory = EXPERIMENT / "envelopes"
         cls.report = json.loads((cls.directory / f"{ENVELOPE_ID}.json").read_text())
         cls.readings = readings_of(cls.report, cls.tb)
-
-    def _problems(self, edit) -> list[str]:
-        """``grid_problems`` over the committed report after ``edit`` changes
-        it. ``edit`` gets the report and its binding-corner entry; klt's own
-        pass verdict is left standing, so the bench's checks must catch it."""
-        report = copy.deepcopy(self.report)
-        edit(report, self._corner(report))
-        return klt.grid_problems([(None, report)], self.tb)
-
-    @staticmethod
-    def _corner(report: dict) -> dict:
-        (entry,) = [
-            c for c in report["corners"]
+        cls.corners = cls.report["corners"]
+        (cls.binding_index,) = [
+            i for i, c in enumerate(cls.corners)
             if (c["process"], c["temperature_c"], c["params"]["vdd_val"]) == ("ss", 125.0, 2.97)
         ]
-        return entry
 
-    @staticmethod
-    def _measurement(corner: dict, name: str) -> dict:
-        (entry,) = [m for m in corner["measurements"] if m["name"] == name]
-        return entry
+    def _problems(self, corners: list[dict]) -> list[str]:
+        """Keep klt's pass verdict so the bench's checks must catch each fault."""
+        report = {**self.report, "corners": corners}
+        return klt.grid_problems([(None, report)], self.tb)
+
+    def _reading_problems(self, name: str, value: float | None) -> list[str]:
+        corners = self.corners.copy()
+        corner = copy.deepcopy(corners[self.binding_index])
+        corners[self.binding_index] = corner
+        measurements = corner["measurements"]
+        (reading,) = [m for m in measurements if m["name"] == name]
+        if value is None:
+            measurements.remove(reading)
+        else:
+            reading["value"] = value
+        return self._problems(corners)
 
     def test_committed_envelope_passes(self):
-        self.assertEqual(self._problems(lambda report, corner: None), [])
+        self.assertEqual(self._problems(self.corners), [])
         self.assertEqual(len(self.readings), 45)
 
     def test_committed_request_is_this_bench(self):
@@ -181,15 +182,15 @@ class EnvelopeTests(unittest.TestCase):
             for bias in BIASES:
                 name = f"cap_{pad}_{bias}_total"
                 with self.subTest(check=name):
-                    problems = self._problems(
-                        lambda _, corner, name=name: self._measurement(corner, name).update(value=2.001e-12)
-                    )
+                    problems = self._reading_problems(name, 2.001e-12)
                     self.assertEqual(len(problems), 1, problems)
                     self.assertIn(f"check {name} max:", problems[0])
                     self.assertIn(BINDING, problems[0])
 
     def test_missing_corner_is_a_problem(self):
-        problems = self._problems(lambda report, corner: report["corners"].remove(corner))
+        corners = self.corners.copy()
+        del corners[self.binding_index]
+        problems = self._problems(corners)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn(f"point {BINDING}: 0 report entries", problems[0])
 
@@ -198,15 +199,11 @@ class EnvelopeTests(unittest.TestCase):
             if name.endswith("_total"):
                 continue
             with self.subTest(missing=name):
-                problems = self._problems(
-                    lambda _, corner, name=name: corner["measurements"].remove(self._measurement(corner, name))
-                )
+                problems = self._reading_problems(name, None)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn(BINDING, problems[0])
             with self.subTest(zero=name):
-                problems = self._problems(
-                    lambda _, corner, name=name: self._measurement(corner, name).update(value=0.0)
-                )
+                problems = self._reading_problems(name, 0.0)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn(f"check {name} min:", problems[0])
 
