@@ -237,8 +237,7 @@ def cmd_list() -> int:
 def cmd_check_env() -> int:
     status = EXIT_OK
     try:
-        version = runner.ngspice_version()
-        print(f"ngspice : OK   {version}")
+        print(f"ngspice : OK   {runner.find_ngspice().version}")
     except NgspiceMissing as exc:
         print(f"ngspice : MISSING\n{exc}")
         status = EXIT_ENVIRONMENT
@@ -287,10 +286,13 @@ def run(args: argparse.Namespace) -> int:
     try:
         pdk = find_pdk()
         # The batch runner reports its own ngspice version; none runs here.
-        ngspice = "pending (batch runner)" if batch else runner.ngspice_version()
+        # A local run looks ngspice up once: the executable that answers with
+        # its version here is the one every point launches (issue #2064).
+        engine = None if batch else runner.find_ngspice()
     except (PdkConfigError, PdkNotFound, NgspiceMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
+    ngspice = "pending (batch runner)" if engine is None else engine.version
 
     grid = corners_mod.resolve_grid(
         tb,
@@ -401,12 +403,13 @@ def run(args: argparse.Namespace) -> int:
         print()
 
     wall_start = time.monotonic()
-    stage_kw = {"stage_model_inputs": args.stage_models} if batch else {}
     try:
         if batch:
             grid_runner = batch_mod.run_swept
+            backend_kw = {"stage_model_inputs": args.stage_models}
         else:
             grid_runner = runner.run_grid
+            backend_kw = {"ngspice": engine.executable}
         results = grid_runner(
             tb,
             pdk,
@@ -417,7 +420,7 @@ def run(args: argparse.Namespace) -> int:
             on_result=None if args.quiet else report.progress_callback(len(points), tb.measure),
             log_dir=log_dir,
             pdk_version=pdk_version,
-            **stage_kw,
+            **backend_kw,
         )
     except NgspiceMissing as exc:
         print(f"error: {exc}", file=sys.stderr)

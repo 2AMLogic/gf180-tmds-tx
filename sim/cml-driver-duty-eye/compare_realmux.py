@@ -14,10 +14,10 @@ x (supply, rate, duty) point must occur exactly once and supply a finite
 value for every requested measurement. A gap, a duplicate or an unmeasured
 corner is a PROBLEM and invalidates the comparison.
 
-The realmux corner a 50 % control is matched to is read by the same rule:
-it must be measured and supply a finite ``dj_ui_*`` for each load. One that
-does not is a PROBLEM too, and is left out of the pair counts and the
-largest differences instead of being compared.
+Each 50 % control needs exactly one 270 Mbps realmux corner at the same
+PVT. It must be measured and supply a finite ``dj_ui_*`` for each load.
+Any violation is a PROBLEM and excludes that pair from the count and the
+largest differences on every load.
 
 What is then reported, per duty slice:
 
@@ -36,6 +36,7 @@ is reported here, not graded; ``sim/run_envelope.py verify`` grades it.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import sys
@@ -131,16 +132,25 @@ def values_of(corner: dict, names: Iterable[str]) -> tuple[dict[str, object], li
 
 def expected_points(request: dict) -> set[Point]:
     """The grid the request declares: its process and temperature axes over
-    the zipped ``(supply, rate, duty)`` combinations."""
+    the aligned ``(supply, rate, duty)`` combinations."""
     corners = request["corners"]
     params = corners["params"]
-    combinations = list(zip(params["vdd_val"], params["rate_val"], params["duty_pct"]))
-    return {
-        (process["name"], float(temperature), float(vdd), float(rate), float(duty))
-        for process in corners["process"]
-        for temperature in corners["temperature_c"]
-        for vdd, rate, duty in combinations
-    }
+    supplies = params["vdd_val"]
+    rates = params["rate_val"]
+    duties = params["duty_pct"]
+    if not supplies or not rates or not duties:
+        return set()
+    if not (len(supplies) == len(rates) == len(duties)):
+        raise CompareError(
+            "request columns have different lengths: "
+            f"vdd_val={len(supplies)}, rate_val={len(rates)}, duty_pct={len(duties)}"
+        )
+
+    processes = (process["name"] for process in corners["process"])
+    temperatures = map(float, corners["temperature_c"])
+    combinations = zip(map(float, supplies), map(float, rates), map(float, duties))
+    grid = itertools.product(processes, temperatures, combinations)
+    return {(process, temperature, *combination) for process, temperature, combination in grid}
 
 
 def check_coverage(
@@ -181,33 +191,45 @@ def compare_controls(
 
     Per load, find the largest ``|duty - realmux|`` for the clock-referenced
     ``dj_ui_*`` (the same definition in both benches) and for the ideal-grid
-    ``grid_dj_ui_*``. The first match wins ties. A control point with no
-    realmux match is a problem, and so is a match that is unmeasured or
-    lacks a finite ``dj_ui_*`` for a load: it forms no pair on any load."""
-    by_pvt = {pvt_of(c): c for c in realmux if rate_of(c) == RATE_MBPS}
-    rows = {load: {"pairs": 0, "clock": None, "grid": None} for load in LOADS}
+    ``grid_dj_ui_*``. The first match wins ties. All loads share the same
+    pairs, each with a unique reference and four usable readings."""
+    by_pvt: defaultdict[Pvt, list[dict]] = defaultdict(list)
+    for corner in realmux:
+        if rate_of(corner) == RATE_MBPS:
+            by_pvt[pvt_of(corner)].append(corner)
+
+    rows = {load: {"clock": None, "grid": None} for load in LOADS}
+    pairs = 0
     problems = []
     for point, values in measured:
         if point[4] != CONTROL_DUTY_PCT:
             continue
         pvt = point[:3]
-        match = by_pvt.get(pvt)
-        if match is None:
+        matches = by_pvt.get(pvt)
+        if not matches:
             problems.append(f"control {pvt}: no {RATE_MBPS:g} Mbps realmux corner to compare")
             continue
-        reference_values, unusable = values_of(match, REFERENCE_NAMES)
+        if len(matches) > 1:
+            problems.append(
+                f"control {pvt}: {len(matches)} realmux corners at {RATE_MBPS:g} Mbps,"
+                " expected exactly 1"
+            )
+            continue
+        reference_values, unusable = values_of(matches[0], REFERENCE_NAMES)
         if unusable:
             problems += [f"realmux {pvt} at {RATE_MBPS:g} Mbps: {problem}" for problem in unusable]
             continue
+        pairs += 1
         for load, row in rows.items():
-            row["pairs"] += 1
-            realmux = reference_values[f"dj_ui_{load}"]
+            reference = reference_values[f"dj_ui_{load}"]
             for column, prefix in (("clock", "dj_ui"), ("grid", "grid_dj_ui")):
                 duty = values[f"{prefix}_{load}"]
-                delta = duty - realmux
+                delta = duty - reference
                 worst = row[column]
                 if worst is None or abs(delta) > abs(worst["delta"]):
-                    row[column] = {"delta": delta, "duty": duty, "realmux": realmux, "pvt": pvt}
+                    row[column] = {"delta": delta, "duty": duty, "realmux": reference, "pvt": pvt}
+    for row in rows.values():
+        row["pairs"] = pairs
     return rows, problems
 
 
@@ -321,12 +343,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = load_report(DUTY_ENVELOPES, args.record_id)
         request = load_request(args.record_id)
+        expected = expected_points(request)
         realmux = load_report(REALMUX_ENVELOPES, args.realmux)
     except CompareError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    expected = expected_points(request)
     print(header(args.record_id, report, len(expected)))
     measured, problems = check_coverage(report, expected, request["measurements"])
     if not problems:

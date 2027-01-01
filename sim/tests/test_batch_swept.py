@@ -99,6 +99,10 @@ params = corners.get("params") or {}
 rows = [dict(zip(params, row)) for row in zip(*params.values())] if params else [{}]
 units = [(proc["name"], temp, {**row, "temp_c": temp})
          for proc in corners["process"] for temp in corners["temperature_c"] for row in rows]
+if mode in ("swap-all", "swap-first"):
+    # Exchange all or just the first corner between the two rate windows.
+    for _, _, row in (units if mode == "swap-all" else units[:1]):
+        row["rate_val"] = {742.5: 270.0, 270.0: 742.5}[row["rate_val"]]
 per_job = max(1, math.ceil(len(units) / math.ceil(len(units) / 11)))
 njobs = math.ceil(len(units) / per_job)
 
@@ -516,6 +520,30 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual([r.models_staged for r in results[16:]], [True] * 8)
         self.assertEqual(self.record(results)["environment"]["models_staged"], "mixed")
 
+    def test_a_scratch_tree_under_a_job_named_directory_keeps_each_corners_own_job(self):
+        """The scratch tree may sit anywhere, even under a directory that
+        spells one of the leg's own job ids. A corner's job is the directory
+        its unit is in, so moving the tree changes neither the job a corner
+        cites nor what that job's worker reported (issue #2060)."""
+        self.set_modes({"swept": "staged:mixed"})
+        control = self.run_leg()
+        jobs = ["job-swept-0", "job-swept-1", "job-swept-2"]
+        self.assertEqual([r.job_id for r in control], [job for job in jobs for _ in range(8)])
+        for parent in jobs:
+            with self.subTest(parent=parent):
+                moved = batch_mod.run_swept(
+                    self.tb, fake_pdk(), self.points, self.tmp / parent / "work", klt=str(self.klt)
+                )
+                self.assertEqual([r.job_id for r in moved], [r.job_id for r in control])
+                self.assertEqual([r.models_staged for r in moved], [True] * 8 + [False] * 8 + [True] * 8)
+                record = self.record(moved)
+                self.assertEqual(record["environment"]["models_staged"], "mixed")
+                text = report_mod.render_record(record, self.tb.experiment)
+                self.assertIn("- Model inputs: mixed worker reports", text)
+                self.assertNotIn("staged from this client", text)
+                self.assertNotIn("fleet image models", text)
+                self.assertEqual(text.count(" -- model inputs: image models"), 8)
+
     def test_record_distinguishes_worker_staging_states(self):
         """The record notes what the *worker* reported, per leg and per
         point, rendered as a "Model inputs" line."""
@@ -589,7 +617,9 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual(batch_mod._job_of_corner(entry, job_ids), "")
         self.assertEqual(batch_mod._job_of_corner({"corner_id": "x"}, job_ids), "")
 
-    def fleet_report(self, jobs, *, receipt_ids=None, attributed=True, extra_receipts=()):
+    def fleet_report(
+        self, jobs, *, receipt_ids=None, attributed=True, extra_receipts=(), outdir="/w/swept.out"
+    ):
         """The shape of the first swept leg's report (record
         20261227-222348-5b5d448), abbreviated: a split run's receipt with
         ``fleet[]`` beside the ``job_ids`` roll-up, per-job worker
@@ -599,13 +629,14 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         image models. ``receipt_ids`` names each job's ``fleet[]`` slot where
         it differs from the roll-up -- ``None`` is the null slot of a shard
         that never returned -- and ``attributed=False`` leaves every
-        artifacts path null."""
+        artifacts path null. ``outdir`` is the run's output directory, above
+        every job's own."""
         tb = tb_mod.load(SIM_DIR / "tmds-final-mux-eye", dut="layout/sim/tmds_output_stage_dut.spice", solver_method="trap")
         points = grid_of(tb, corners=["ff", "fs"], temperatures_c=[-40.0, 27.0])
         corners = []
         for i, p in enumerate(points):
             job = jobs[i * 3 // len(points)]
-            log = f"/w/swept.out/{job}/ff_novdd_n40C_params_c568/ngspice.log" if attributed else None
+            log = f"{outdir}/{job}/ff_novdd_n40C_params_c568/ngspice.log" if attributed else None
             corners.append({
                 "corner_id": f"{p.corner.name}/novdd/{p.temp_c}C/params:rate_val={p.rate_mbps},temp_c={p.temp_c},vdd_val={p.vdd}",
                 "process": p.corner.name, "supply_v": {}, "temperature_c": p.temp_c,
@@ -648,6 +679,23 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual([r.models_staged for r in results[16:]], [True] * 8)
         self.assertTrue(all(r.engine_version == "47" and r.seconds == 72.6 for r in results))
         self.assertEqual(batch_mod.assemble(points, results), results)
+
+    def test_a_job_named_above_the_output_directory_claims_no_corner(self):
+        """Three workers of eight corners each, and the run's output sits
+        under a directory named like one of them. Each corner keeps the job
+        whose directory holds its unit, and that worker's staging report: no
+        worker is credited with the whole grid (issue #2060)."""
+        jobs = ["klt-sim-5ed5f3149f9d", "klt-sim-6b1d19f46b3b", "klt-sim-ef3ffd578c4e"]
+        for parent in jobs:
+            for outdir in (f"/w/{parent}/swept.out", f"/w/{parent}", f"C:\\w\\{parent}\\swept.out"):
+                with self.subTest(outdir=outdir):
+                    tb, points, report = self.fleet_report(jobs, outdir=outdir)
+                    results = batch_mod.swept_results(report, tb)
+                    self.assertEqual([r.job_id for r in results], [job for job in jobs for _ in range(8)])
+                    self.assertEqual([r.models_staged for r in results], [True] * 8 + [False] * 8 + [True] * 8)
+                    self.assertEqual(batch_mod.assemble(points, results), results)
+                    record = self.record(results, tb=tb, points=points)
+                    self.assertEqual(record["environment"]["models_staged"], "mixed")
 
     def test_a_numeric_job_id_keeps_its_own_workers_staging_state(self):
         """A job id is the same job whether the receipt spells it as a
@@ -908,6 +956,7 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
         for mode, measured in (
             ("ok", 3), ("fail", 3), ("missing", 2), ("error", 2), ("drop", 2), ("extra", 3), ("dup", 3),
+            ("swap-all", 0), ("swap-first", 2),
         ):
             with self.subTest(first_request=mode):
                 self.set_modes({"swept-1": mode, "swept-2": REFUSED})
@@ -950,10 +999,23 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         for call in run.call_args_list:
             self.assertNotIn("ngspice", str(call.args[0][0]))
 
+    def test_separate_requests_cannot_share_a_corner_log(self):
+        tb = per_rate_testbench(self)
+        # Only 742.5 selects the short window, but both rates print as 742p5.
+        points = [make_point(rate_mbps=rate) for rate in (742.5, 742.50001)]
+        self.assertEqual(points[0].log_name, points[1].log_name)
+        seen = []
+        with self.assertRaisesRegex(batch_mod.BatchError, "duplicate point"):
+            self.run_leg(tb=tb, points=points, on_result=seen.append)
+        self.assertEqual(self.submits("swept-2"), 1)
+        self.assertEqual(seen, [])
+
     def test_the_leg_writes_one_body_and_one_request_per_analysis(self):
         tb = per_rate_testbench(self)
         points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
-        results = self.run_leg(tb=tb, points=points)
+        seen = []
+        results = self.run_leg(tb=tb, points=points, on_result=seen.append)
+        self.assertEqual([r.point for r in seen], points)
         work = self.tmp / "work"
         self.assertEqual(
             sorted(p.name for p in work.iterdir() if p.suffix in (".spice", ".json")),
@@ -1008,6 +1070,69 @@ class SweptLegTests(StubKlt, unittest.TestCase):
                 self.run_leg(points=points)
 
 
+class JobOfCornerTests(unittest.TestCase):
+    """``_job_of_corner``: the directory above a corner's unit names its job,
+    and no other part of the path does (issue #2060)."""
+
+    JOBS = ("klt-sim-5ed5f3149f9d", "klt-sim-6b1d19f46b3b", "20261214001")
+    UNIT = "ff_novdd_n40C_params_c568"
+
+    def job_of(self, log=None, deck=None):
+        entry = {"corner_id": "x", "artifacts": {"log": log, "deck": deck, "raw": None}}
+        return batch_mod._job_of_corner(entry, set(self.JOBS))
+
+    def test_the_job_directory_names_the_job_under_either_separator(self):
+        """Absolute, drive-rooted and relative to the output directory; a log,
+        a deck or both; a text id or the digits of a numeric one."""
+        roots = (("", "w", "swept.out"), ("C:", "w", "swept.out"), ("swept.out",), ())
+        for job, sep, root in itertools.product(self.JOBS, "/\\", roots):
+            log = sep.join((*root, job, self.UNIT, "ngspice.log"))
+            deck = sep.join((*root, job, self.UNIT, "corner.cir"))
+            for name, paths in (("log", (log, None)), ("deck", (None, deck)), ("both", (log, deck))):
+                with self.subTest(job=job, sep=sep, root=root, paths=name):
+                    self.assertEqual(self.job_of(*paths), job)
+
+    def test_a_job_id_elsewhere_in_the_path_names_no_job(self):
+        other, job = self.JOBS[0], self.JOBS[1]
+        for path, expected in (
+            # Above the job's own directory: the job's directory still wins.
+            (f"/w/{other}/swept.out/{job}/{self.UNIT}/ngspice.log", job),
+            (f"/w/{other}/{job}/{self.UNIT}/ngspice.log", job),
+            (f"{other}\\{job}\\{self.UNIT}\\ngspice.log", job),
+            # Above a flat (unsplit) layout, or a unit kept deeper or shallower.
+            (f"/{other}/w/swept.out/{self.UNIT}/ngspice.log", ""),
+            (f"/w/swept.out/{other}/{self.UNIT}/extra/ngspice.log", ""),
+            (f"/w/swept.out/{other}/ngspice.log", ""),
+            (f"/w/swept.out/{self.UNIT}/{other}", ""),
+            (f"{other}/ngspice.log", ""),
+            (other, ""),
+            ("", ""),
+        ):
+            for name, paths in (("log", (path, None)), ("deck", (None, path)), ("both", (path, path))):
+                with self.subTest(path=path, paths=name):
+                    self.assertEqual(self.job_of(*paths), expected)
+
+    def test_the_log_is_read_before_the_deck(self):
+        first, second = self.JOBS[0], self.JOBS[1]
+        under = "/w/swept.out/{}/" + self.UNIT + "/{}"
+        self.assertEqual(
+            self.job_of(under.format(first, "ngspice.log"), under.format(second, "corner.cir")), first
+        )
+        # A log that names no known job leaves the deck to say.
+        for log in (under.format("klt-sim-unlisted", "ngspice.log"), f"/w/swept.out/{self.UNIT}/ngspice.log"):
+            with self.subTest(log=log):
+                self.assertEqual(self.job_of(log, under.format(second, "corner.cir")), second)
+
+    def test_artifacts_that_name_no_path_name_no_job(self):
+        known = set(self.JOBS)
+        path = f"/w/swept.out/{self.JOBS[0]}/{self.UNIT}/ngspice.log"
+        for artifacts in (None, {}, [path], path, {"log": None, "deck": None}, {"log": 7, "deck": [path]}):
+            with self.subTest(artifacts=artifacts):
+                self.assertEqual(batch_mod._job_of_corner({"corner_id": "x", "artifacts": artifacts}, known), "")
+        self.assertEqual(batch_mod._job_of_corner({"corner_id": "x"}, known), "")
+        self.assertEqual(batch_mod._job_of_corner({"artifacts": {"log": path}}, set()), "")
+
+
 def dataclasses_replace_checks(tb, checks):
     """``tb`` with its ``checks`` replaced (a frozen dataclass)."""
     import dataclasses
@@ -1026,12 +1151,13 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.tb = per_rate_testbench(self)
         self.install_stub()
 
-    def cli(self, *extra, tb=None, pdk=None):
+    def cli(self, *extra, tb=None, pdk=None, scratch=None):
         out, err = io.StringIO(), io.StringIO()
+        scratch = scratch or self.tmp / "scratch"
         with (
             mock.patch.object(cli_mod, "find_pdk", return_value=pdk or fake_pdk()),
-            mock.patch.object(cli_mod, "WORK_DIR", self.tmp / "scratch" / "work"),
-            mock.patch.object(evidence_store_mod, "STAGE_ROOT", self.tmp / "scratch" / "stage"),
+            mock.patch.object(cli_mod, "WORK_DIR", scratch / "work"),
+            mock.patch.object(evidence_store_mod, "STAGE_ROOT", scratch / "stage"),
             mock.patch.object(batch_mod, "KLT", str(self.klt)),
             mock.patch.object(
                 batch_mod, "engine_summary", wraps=batch_mod.engine_summary
@@ -1158,6 +1284,54 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertEqual(run["out"].count("ok   "), 6)
         request = json.loads(next(self.tmp.glob("**/swept-1.request.json")).read_text())
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
+
+    def test_crossed_replies_stop_the_leg_before_progress_or_publication(self):
+        # Together the two reports still cover every point exactly once.
+        for mode, args in itertools.product(
+            ("swap-all", "swap-first"), (("--subset-reason", self.REASON), ("--no-write",))
+        ):
+            with self.subTest(mode=mode, args=args):
+                self.set_modes({"swept-1": mode, "swept-2": mode})
+                run = self.cli(*args)
+                self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+                self.assertIn("missing point tt_27c_2.97v_742p5mbps", run["err"])
+                self.assertIn("unexpected point tt_27c_2.97v_270mbps", run["err"])
+                self.assertNotIn("ok   ", run["out"])
+                self.assertNotIn("summary (", run["out"])
+                self.assertFalse(run["stored"])
+                self.assertFalse(run["snapshotted"])
+                self.assertIsNone(run["record"])
+
+    def test_a_scratch_tree_under_a_job_named_directory_records_each_corners_own_job(self):
+        """End to end, with the scratch tree under a directory that spells one
+        of the leg's own job ids: the record cites, for every corner, the job
+        whose directory holds its unit, and says the workers disagreed rather
+        than that all of them ran one set of models (issue #2060)."""
+        tb = transient_testbench(self)
+        grid = ("--corners", "tt", "ff", "--temps", "-40", "27", "--subset-reason", self.REASON)
+        self.set_modes({"swept": "staged:mixed"})
+        jobs = ["job-swept-0", "job-swept-1", "job-swept-2"]
+        for parent in (None, *jobs):
+            with self.subTest(parent=parent):
+                run = self.cli(*grid, tb=tb, scratch=self.tmp / parent / "scratch" if parent else None)
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                record = run["record"]
+                self.assertEqual((record["grid"]["points"], record["grid"]["points_ok"]), (24, 24))
+                rows = record["points"]
+                self.assertEqual([row["batch_job_id"] for row in rows], [job for job in jobs for _ in range(8)])
+                self.assertEqual([row["models_staged"] for row in rows], [True] * 8 + [False] * 8 + [True] * 8)
+                self.assertEqual(record["environment"]["models_staged"], "mixed")
+                text = report_mod.render_record(record, tb.experiment)
+                self.assertIn("- Model inputs: mixed worker reports", text)
+                self.assertNotIn("staged from this client", text)
+                self.assertEqual(
+                    [line for line in text.splitlines() if line.startswith("  - batch job ")],
+                    [
+                        f"  - batch job `{row['batch_job_id']}`: `{row['corner_id']}` -- model inputs: "
+                        + ("image models" if row["batch_job_id"] == jobs[1] else "staged")
+                        for row in rows
+                    ],
+                )
 
     def test_retry_rejects_leftover_logs_before_upload(self):
         """A failed leg leaves no Markdown to reserve its record ID (#1982)."""

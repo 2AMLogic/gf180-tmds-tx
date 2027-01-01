@@ -59,7 +59,7 @@ class SynthesisWarningTest(unittest.TestCase):
         lib.mkdir(parents=True)
         for corner in (synth.STD_CELL_CORNER, synth.TIMING_CORNER):
             (lib / f"{synth.STD_CELL_LIB}__{corner}.lib").touch()
-        # The serializer also needs its area line to get as far as the warnings.
+        # Include a valid area so the serializer cannot fail for a missing one.
         log = "\n".join([f"Chip area for module '\\{driver.TOP}': 12.34", *warnings, ""])
 
         def run_yosys(args, log_path):
@@ -69,11 +69,14 @@ class SynthesisWarningTest(unittest.TestCase):
             return 0, log
 
         records = root / "records"
+        netlist = root / "netlist" / "netlist.v"
+        netlist.parent.mkdir()
+        netlist.write_text("previous netlist\n")
         with (
             mock.patch.object(sys, "argv", [f"synth_{driver.TOP}.py", *argv]),
             mock.patch.multiple(
                 driver,
-                NETLIST_PATH=root / "netlist" / "netlist.v",
+                NETLIST_PATH=netlist,
                 REPORTS_DIR=root / "reports",
                 RECORDS_DIR=records,
                 find_pdk=mock.Mock(return_value=pdk),
@@ -94,6 +97,8 @@ class SynthesisWarningTest(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()) as stderr,
         ):
             status = driver.main()
+        if status:
+            self.assertEqual(netlist.read_text(), "previous netlist\n")
         return status, stderr.getvalue(), sorted(records.glob("*.md"))
 
     def test_undriven_net_refuses_the_run(self) -> None:

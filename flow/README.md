@@ -105,6 +105,26 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
 
 ## Running it
 
+Each run writes its netlist, routed DEF or SDF/SPEF pair in a private
+directory. The driver checks the files there before replacing the shared
+outputs, so a previous or overlapping run cannot supply a missing file.
+Missing files, empty files, symlinks and hard links at the staged paths
+leave the previous outputs in place, so check the driver's exit status
+before using them. The DEF check also runs with `--skip-gds`.
+
+If two runs try to create the same report script, only one launches the
+tool. To replay a saved synthesis or extraction script directly, recreate
+the temporary output directory named by `write_verilog` or by `write_sdf`
+and `write_spef`.
+
+Synthesis, post-route netlist export and SDF extraction check each
+destination before launch and again before replacement. They refuse
+read-only files and special files such as FIFOs, replace a symlink itself
+and limit a regular file's permissions to the bits allowed by both the old
+file and the tool's output. A lock on the output directory covers the last
+check and the replacement, so overlapping runs cannot widen each other's
+permissions.
+
 From a clean checkout, with the gf180mcu PDK installed (same PDK-pinning
 convention as `sim/` -- see `sim/README.md`'s "PDK variant" and
 `sim/harness/README.md`'s "Prerequisites"; `sim/pdk.json` pins
@@ -166,6 +186,12 @@ Back-annotated SDF extraction (requires OpenROAD on `PATH`, same
 ```bash
 python3 flow/sdf_tmds_encoder.py
 ```
+
+Extraction keeps its private DEF in `flow/build/` and stages the SDF and
+SPEF together under `flow/tmds_encoder/sta/`, so scratch can be on another
+filesystem. It requires both files to be nonempty before replacing either.
+One lock covers both renames. If the SPEF rename fails, the driver
+restores the prior SDF or removes the new one on a first run.
 
 Multi-corner static timing analysis (requires OpenROAD/OpenSTA on `PATH`,
 same `openroad/orfs` Docker image as P&R; requires the routed DEF and the

@@ -18,6 +18,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     dc_testbench,
+    fake_ngspice,
     fake_pdk,
     load_testbench,
     make_point,
@@ -376,7 +377,7 @@ class ManifestGridResolverTests(unittest.TestCase):
 
         with (
             mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
-            mock.patch.object(runner_mod, "ngspice_version", return_value="ngspice-47"),
+            mock.patch.object(runner_mod, "find_ngspice", return_value=fake_ngspice()),
             mock.patch.object(runner_mod, "run_grid", side_effect=fake_run_grid),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(io.StringIO()),

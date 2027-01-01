@@ -521,6 +521,13 @@ def publish_def(run_def: Path) -> None:
         staged.unlink(missing_ok=True)
 
 
+def require_output(output: Path, destination: Path) -> None:
+    """Refuse OpenROAD's success unless it wrote ``output``, staged for ``destination``."""
+    problem = synth.output_problem(output)
+    if problem:
+        raise PnrError(f"openroad reported success but {destination} {problem}")
+
+
 def openroad_failed(
     returncode: int, log_text: str, log_path: Path, *, check_bracketed: bool = True
 ) -> bool:
@@ -659,7 +666,7 @@ def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_
     FINAL_GDS.parent.mkdir(parents=True, exist_ok=True)
     try:
         top_only.write(str(FINAL_GDS))
-    except OSError as exc:
+    except RuntimeError as exc:
         raise PnrError(f"could not write merged GDS '{FINAL_GDS}': {exc}") from exc
     log_path.write_text(
         "[INFO] All LEF cells have matching GDS/OAS cells\n"
@@ -735,13 +742,11 @@ def main() -> int:
     print(f"Place-and-routing {TOP} ...")
     try:
         returncode, log_text = run_openroad(script, log_path)
+        if openroad_failed(returncode, log_text, log_path, check_bracketed=False):
+            return 1
+        require_output(run_def, FINAL_DEF)
     except PnrError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    if openroad_failed(returncode, log_text, log_path, check_bracketed=False):
-        return 1
-    if not run_def.is_file():
-        print(f"ERROR: openroad reported success but {run_def} was not written", file=sys.stderr)
         return 1
     def_sha256 = synth.sha256(run_def)
     publish_def(run_def)
@@ -758,9 +763,6 @@ def main() -> int:
         klayout_version = merge_gds(run_def, tech_lef, sc_lef, cell_gds, gds_log)
     except PnrError as exc:
         print(f"ERROR: GDS merge failed: {exc}", file=sys.stderr)
-        return 1
-    if not FINAL_GDS.is_file():
-        print(f"ERROR: merge_gds reported success but {FINAL_GDS} was not written", file=sys.stderr)
         return 1
     print(f"OK: merged GDS written to {FINAL_GDS} (see {gds_log})")
 

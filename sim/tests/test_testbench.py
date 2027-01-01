@@ -116,6 +116,96 @@ class TestbenchTransientValidationTests(unittest.TestCase):
                     )
                 self.assertIn(repr(conflict), str(caught.exception))
 
+    def test_each_time_on_a_tran_line_is_converted_once(self):
+        settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
+        lines = ["tran 2e-12 20e-9 0 20e-12", "op", "TrAn\t2p 20n 1n 20p uic"]
+        with mock.patch.object(
+            tb_mod, "_tran_seconds", wraps=tb_mod._tran_seconds
+        ) as convert:
+            per_rate_testbench(self, transient=settings, analyses=lines, analyses_by_rate={})
+        self.assertEqual(
+            [call.args[0] for call in convert.call_args_list],
+            ["2e-12", "20e-9", "0", "20e-12", "2p", "20n", "1n", "20p"],
+        )
+        # Without a declared maximum step, nothing past the stop time is read.
+        with mock.patch.object(
+            tb_mod, "_tran_seconds", wraps=tb_mod._tran_seconds
+        ) as convert:
+            per_rate_testbench(self)
+        self.assertEqual(
+            [call.args[0] for call in convert.call_args_list],
+            ["2e-12", "20e-9", "2e-12", "5e-9"],
+        )
+
+    def test_an_analysis_entry_holding_a_line_break_is_rejected(self):
+        """Issue #2051: the timing checks read an entry as one command, so a
+        second ``tran`` behind a line break ran unchecked -- and was the run
+        the measurements read -- while the record showed the first one's
+        times. Two entries were already held to the declared times."""
+        settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
+        declared = "tran 2e-12 20e-9 0 20e-12"
+        finer = "tran 2e-12 20e-9 0 5e-12"
+        with self.assertRaisesRegex(ValueError, "tmax_s"):
+            per_rate_testbench(
+                self, transient=settings, analyses=[declared, finer], analyses_by_rate={}
+            )
+        for label, brk in (("LF", "\n"), ("CR", "\r"), ("CRLF", "\r\n")):
+            joined = declared + brk + finer
+            behind_op = "op" + brk + finer
+            twice = declared + brk + declared
+            for where, entry, fields in (
+                ("analyses[0]", joined, {"analyses": [joined]}),
+                # A second command behind one that is not a transient.
+                ("analyses[1]", behind_op, {"analyses": [declared, behind_op]}),
+                ("analyses_by_rate[742.5]", joined, {"analyses_by_rate": {"742.5": joined}}),
+                # The declared command twice, or ending in a break, is not one line.
+                ("analyses[0]", twice, {"analyses": [twice]}),
+                ("analyses[0]", declared + brk, {"analyses": [declared + brk]}),
+            ):
+                fields = {"analyses": [declared], "analyses_by_rate": {}, **fields}
+                with self.subTest(line_break=label, where=where, entry=entry):
+                    with self.assertRaises(ValueError) as caught:
+                        per_rate_testbench(self, transient=settings, **fields)
+                    message = str(caught.exception)
+                    self.assertRegex(message, r"^/.*/exp/testbench/tb\.json: ")
+                    self.assertIn(f"{where!r} entry {entry!r} holds a line break", message)
+                    # The refusal itself stays one line for the ``--list`` row.
+                    self.assertFalse(tb_mod.has_line_break(message))
+
+    def test_a_bench_with_no_rate_axis_is_held_to_one_command_per_entry(self):
+        for analyses, where in (
+            (["op\ntran 1n 10n"], "analyses[0]"),
+            (["op", "dc vin 0 1 0.1\rop"], "analyses[1]"),
+        ):
+            with self.subTest(analyses=analyses):
+                with self.assertRaisesRegex(ValueError, "holds a line break") as caught:
+                    load_testbench(
+                        self,
+                        {"netlist": "frag.spice", "measure": {"x": "v(x)"}, "analyses": analyses},
+                    )
+                self.assertIn(f"tb.json: {where!r} entry ", str(caught.exception))
+
+    def test_separate_commands_and_a_continued_raw_card_stay_valid(self):
+        """The one-line rule is on analysis entries only: several commands
+        as separate entries, tabs and SPICE suffixes inside one, and a raw
+        ``meas`` card continued over two lines all load and reach the deck
+        as written."""
+        card = "TRIG v(x) VAL=0.1 RISE=1\n+ TARG v(x) VAL=0.9 RISE=1"
+        lines = ["op", "tran 2e-12 20e-9 0 20e-12", "TrAn\t2p\t20n 1n 20p"]
+        tb = per_rate_testbench(
+            self,
+            transient={"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12},
+            analyses=lines,
+            analyses_by_rate={},
+            measure={"trise": card},
+        )
+        self.assertEqual(tb.analyses, tuple(lines))
+        deck = runner_mod.compose_deck(tb, fake_pdk(), make_point(rate_mbps=742.5))
+        control = deck[deck.index(".control\n") :]
+        for line in (*lines, f"meas tran m_trise {card}"):
+            self.assertIn(f"\n  {line}\n", control)
+        self.assertEqual(control.lower().count("\n  tran"), 2)
+
     def test_maximum_step_hidden_from_ngspice_by_a_comment_is_rejected(self):
         settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tmax_s": 20e-12}
         for start in (";", "$", ";0", "uic"):
@@ -241,10 +331,259 @@ class FiniteNumberTests(unittest.TestCase):
                     load_with(temperatures_c=value)
 
 
+class DuplicateKeyTests(unittest.TestCase):
+    """Issue #2031: a key an object of the manifest repeats is refused while
+    the file is decoded, naming the manifest and the key. ``json.loads`` kept
+    only the last member, so two ``min`` lines in one check loaded as one
+    limit, whichever came last, and every check after loading read the one
+    surviving entry: nothing downstream could see the repeat. Every case is
+    raw JSON, since ``json.dumps`` cannot write a repeat. ``test_cli.py``
+    covers the refusal through ``--list``, the path CI gates on."""
+
+    FIELDS = ("measure", "params", "checks", "transient")
+    REFUSAL = r"tb\.json: object repeats key '%s' -- combine the entries into one$"
+
+    def _assert_refused(self, text: str, key: str) -> None:
+        with self.assertRaisesRegex(ValueError, self.REFUSAL % key):
+            load_testbench(self, text)
+
+    @staticmethod
+    def _member(key: str, value: object) -> str:
+        return f"{json.dumps(key)}: {json.dumps(value)}"
+
+    def test_two_floors_in_one_check_are_refused_in_either_order(self):
+        """The issue's reproduction: which of two ``min`` lines came last in
+        a copy of ``cml-driver-eye-mask``'s manifest flipped 90 archived
+        readings between PASS and six failures."""
+        for order in ('"min": 0.2, "min": 0.9', '"min": 0.9, "min": 0.2'):
+            with self.subTest(order=order):
+                self._assert_refused(
+                    '{"netlist": "frag.spice", "measure": {"margin": "v(out)"}, '
+                    '"checks": {"margin": {%s}}}' % order,
+                    "min",
+                )
+
+    def test_a_repeat_in_any_object_of_the_manifest_is_refused(self):
+        """From the top level to a rate map two objects down, the refusal is
+        the same and names the repeated key."""
+        self._assert_refused(
+            '{"netlist": "frag.spice", "netlist": "frag.spice", "measure": {"vout": "v(out)"}}',
+            "netlist",
+        )
+        base = '{"netlist": "frag.spice", "measure": {"vout": "v(out)"}, %s}'
+        repeated = {
+            "measure": ('"measure": {"vout": "v(out)", "vout": "v(cm)"}', "vout"),
+            "a top-level field written twice": (
+                '"measure": {"vcm": "v(cm)"}',
+                "measure",
+            ),
+            "params": ('"params": {"iload": "10u", "iload": "20u"}', "iload"),
+            "a check": ('"checks": {"vout": {"min": 0}, "vout": {"max": 1}}', "vout"),
+            "transient": (
+                '"transient": {"tstep_s": 2e-12, "tstop_s": 20e-9, "tstop_s": 99e-9}',
+                "tstop_s",
+            ),
+            "transient.tstop_s_by_rate": (
+                '"transient": {"tstep_s": 2e-12, "tstop_s": 20e-9, '
+                '"tstop_s_by_rate": {"742.5": 5e-9, "742.5": 9e-9}}',
+                "742.5",
+            ),
+            "analyses_by_rate": (
+                '"analyses_by_rate": {"742.5": "tran 2e-12 5e-9", "742.5": "tran 2e-12 9e-9"}',
+                "742.5",
+            ),
+            "transitions.levels": (
+                '"transitions": {"levels": {"lo": "v(a)", "lo": "v(b)"}, "edges": {"rise": {}}, '
+                '"signals": {"c0": "v(c0)"}}',
+                "lo",
+            ),
+            "crossings.signals": (
+                '"crossings": {"slots": 2, "gate": "v(ck)", "ui": "v(ui)", '
+                '"signals": {"out": "v(out)", "out": "v(cm)"}}',
+                "out",
+            ),
+            "envelope_sweeps": (
+                '"params": {"duty_pct": 50}, '
+                '"envelope_sweeps": {"duty_pct": [50], "duty_pct": [40]}',
+                "duty_pct",
+            ),
+        }
+        for where, (member, key) in repeated.items():
+            with self.subTest(where=where):
+                self._assert_refused(base % member, key)
+
+    def test_an_escaped_spelling_of_the_repeated_key_is_refused(self):
+        """``json`` decodes an escape before the object is built, so
+        ``\\u006din`` is ``min`` to the rule, whichever side of the repeat it
+        is written on."""
+        check = (
+            '{"netlist": "frag.spice", "measure": {"vout": "v(out)"}, '
+            '"checks": {"vout": {%s}}}'
+        )
+        spellings = (
+            ('"min": 0.2', '"\\u006din": 0.9', "min"),
+            ('"\\u006din": 0.2', '"min": 0.9', "min"),
+            ('"m\\u0069n": 0.2', '"mi\\u006e": 0.9', "min"),
+            ('"\\u006d\\u0069\\u006e": 0.2', '"min": 0.9', "min"),
+            ('"description": "a"', '"\\u0064escription": "b"', "description"),
+        )
+        for first, second, key in spellings:
+            with self.subTest(first=first, second=second):
+                self._assert_refused(check % f"{first}, {second}", key)
+
+    def test_the_same_key_in_two_objects_loads(self):
+        """Uniqueness is scoped to the one object: ``min`` under every
+        check, ``description`` at three depths, ``vout`` as a parameter, a
+        measurement and a check, and ``742.5`` in two rate maps is a legal
+        manifest, each member kept where it was written."""
+        tb = load_testbench(
+            self,
+            '{"description": "top", "netlist": "frag.spice", "params": {"vout": "1"},'
+            ' "measure": {"vcm": "v(cm)", "vout": "v(out)"},'
+            ' "checks": {"vout": {"min": 0, "description": "single-ended"},'
+            '  "vcm": {"description": "common mode", "min": 1}},'
+            ' "rates_mbps": [742.5, 270.0], "analyses": ["tran 2e-12 20e-9"],'
+            ' "analyses_by_rate": {"742.5": "tran 2e-12 5e-9"},'
+            ' "transient": {"tstep_s": 2e-12, "tstop_s": 20e-9,'
+            '  "tstop_s_by_rate": {"742.5": 5e-9}}}',
+        )
+        self.assertEqual(tb.description, "top")
+        self.assertEqual(tb.params, {"vout": "1"})
+        self.assertEqual(tb.measure, {"vcm": "v(cm)", "vout": "v(out)"})
+        self.assertEqual(
+            tb.checks,
+            {
+                "vout": {"min": 0, "description": "single-ended"},
+                "vcm": {"description": "common mode", "min": 1},
+            },
+        )
+        self.assertEqual(list(tb.checks), ["vout", "vcm"])
+        self.assertEqual(tb.analyses_by_rate, {742.5: "tran 2e-12 5e-9"})
+        self.assertEqual(tb.transient["tstop_s_by_rate"], {"742.5": 5e-9})
+
+    def test_an_array_of_unique_pairs_loads_and_a_repeated_name_is_refused(self):
+        """``dict()`` accepted a JSON array of pairs for ``measure``,
+        ``checks`` and ``transient``, and kept the last of a repeated name as
+        silently as a repeated object member. The unique array still loads;
+        the repeated one meets the same refusal."""
+        measure = ', "measure": {"vout": "v(out)"}'
+        transient = measure + ', "rates_mbps": [742.5], "analyses": ["tran 2e-12 20e-9"]'
+        for field, before, pairs, again in (
+            ("measure", "", [["vout", "v(out)"], ["vcm", "v(cm)"]], ["vout", "v(cm)"]),
+            ("checks", measure, [["vout", {"min": 0}], ["vcm", {"max": 1}]], ["vout", {"max": 1}]),
+            ("transient", transient, [["tstep_s", 2e-12], ["tstop_s", 20e-9]], ["tstop_s", 20e-9]),
+        ):
+            def text(members: list) -> str:
+                return '{"netlist": "frag.spice"%s, "%s": %s}' % (
+                    before,
+                    field,
+                    json.dumps(members),
+                )
+
+            with self.subTest(field=field, members="unique"):
+                self.assertEqual(getattr(load_testbench(self, text(pairs)), field), dict(pairs))
+            with self.subTest(field=field, members="repeated"):
+                self._assert_refused(text([*pairs, again]), again[0])
+
+    def test_params_stays_an_object(self):
+        """A ``params`` that is not an object never loaded -- its entries
+        were read with ``.items()``. The refusal names the manifest and the
+        field now instead of surfacing as an ``AttributeError``."""
+        for value, kind in (
+            ('[["iload", "10u"]]', "list"),
+            ('["10u"]', "list"),
+            ("null", "NoneType"),
+            ('"10u"', "str"),
+            ("5", "int"),
+        ):
+            with self.subTest(params=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf"tb\.json: 'params' must be a map of parameter -> value, not {kind}$",
+                ):
+                    load_testbench(
+                        self,
+                        '{"netlist": "frag.spice", "measure": {"vout": "v(out)"}, '
+                        '"params": %s}' % value,
+                    )
+
+    def test_every_member_of_the_shipped_manifests_is_refused_when_doubled(self):
+        """Each member of the four fields in every shipped manifest, written
+        twice in place. The refusal comes while the file is decoded, before
+        the netlist the manifest names is looked for, so the bench's own
+        netlist and DUT are never read: the doubled text is handed to the
+        loader in place of its read of the file."""
+        bench = make_temp_dir(self) / "exp" / "testbench"
+        bench.mkdir(parents=True)
+        _write_manifest(bench, {"netlist": "frag.spice", "measure": {"vout": "v(out)"}})
+        manifest = bench / tb_mod.MANIFEST_NAME
+        shipped = sorted(SIM_DIR.glob(f"*/{tb_mod.TESTBENCH_DIRNAME}/{tb_mod.MANIFEST_NAME}"))
+        self.assertTrue(shipped)
+        doubled = 0
+        for path in shipped:
+            decoded = json.loads(path.read_text(encoding="utf-8"))
+            written = {key: self._member(key, value) for key, value in decoded.items()}
+            for field in self.FIELDS:
+                entries = decoded.get(field, {})
+                members = [self._member(name, limit) for name, limit in entries.items()]
+                around = ", ".join(member for key, member in written.items() if key != field)
+                for index, name in enumerate(entries):
+                    text = "{%s, %s: {%s}}" % (
+                        around,
+                        json.dumps(field),
+                        ", ".join(
+                            [*members[:index], *members[index : index + 1] * 2, *members[index + 1 :]]
+                        ),
+                    )
+                    with (
+                        self.subTest(bench=path.parent.parent.name, field=field, name=name),
+                        mock.patch.object(tb_mod, "digest_and_text", return_value=("", text)),
+                        self.assertRaises(ValueError) as caught,
+                    ):
+                        tb_mod.load(bench)
+                    self.assertEqual(
+                        str(caught.exception),
+                        f"{manifest}: object repeats key {name!r} -- "
+                        "combine the entries into one",
+                    )
+                    doubled += 1
+        self.assertGreater(doubled, 0)
+
+
 class CheckKeyTests(unittest.TestCase):
     """``validate_checks``: a check holds the grading keys and its metadata,
-    nothing else (issue #1980). ``test_cli.py`` covers the misspelled keys
-    through ``--list``, the path CI gates on."""
+    nothing else (issue #1980), and every limit it sets is a finite number
+    (issue #2038). ``test_cli.py`` covers both through ``--list``, the path
+    CI gates on."""
+
+    #: Every limit a check can set, point limits first.
+    LIMIT_KEYS = (*tb_mod.POINT_CHECKS, *tb_mod.SPREAD_CHECKS)
+
+    #: Values no limit can be, each with what its refusal says it was read as.
+    NOT_A_LIMIT = (
+        (False, "the boolean false"),
+        (True, "the boolean true"),
+        ("50.0", "a string"),
+        ("", "a string"),
+        ([2.0], "an array"),
+        ({"value": 2.0}, "an object"),
+        (float("inf"), "inf"),
+        (float("-inf"), "-inf"),
+        (float("nan"), "nan"),
+        (10**400, "an integer too large for a float"),
+    )
+
+    #: Numbers a limit can be, the edges of the rule included: zero in each
+    #: spelling, the smallest subnormal, and the largest integer and float a
+    #: float can hold.
+    A_LIMIT = (0, 0.0, -0.0, 5e-324, -5e-324, -3, 2.5, 1.5e308, 2**1023)
+
+    @staticmethod
+    def _refusal(manifest, key, read_as) -> str:
+        return (
+            f"{manifest}: check 'vout' limit {key!r} must be a finite number, "
+            f"or null to leave it unset, not {read_as}"
+        )
 
     def _load(self, check):
         return load_testbench(
@@ -282,6 +621,158 @@ class CheckKeyTests(unittest.TestCase):
                     ValueError, rf"check 'vout' must be a map of limits, not {kind}$"
                 ):
                     self._load(check)
+
+    def test_a_limit_that_is_not_a_finite_number_is_refused_by_name(self):
+        """Issue #2038: Python compares a boolean as 0 or 1, so a limit
+        written ``false`` loaded and a 50 % minimum spread held against a
+        flat 0 % sweep read as met. Each of the four limits is held to
+        ``is_finite_number``, and its refusal names the manifest, the
+        measurement and the limit. One loaded bench serves every case."""
+        tb = self._load({})
+        manifest = tb.directory / tb_mod.MANIFEST_NAME
+        for key in self.LIMIT_KEYS:
+            for value, read_as in self.NOT_A_LIMIT:
+                with self.subTest(key=key, value=repr(value)[:12]):
+                    self.assertIs(tb_mod.is_finite_number(value), False)
+                    with self.assertRaises(ValueError) as caught:
+                        tb_mod.validate_checks(replace(tb, checks={"vout": {key: value}}))
+                    self.assertEqual(
+                        str(caught.exception), self._refusal(manifest, key, read_as)
+                    )
+
+    def test_a_bad_limit_is_found_behind_valid_ones_and_after_the_key_check(self):
+        tb = self._load({})
+        manifest = tb.directory / tb_mod.MANIFEST_NAME
+        # The first bad limit in report order is the one named, whatever
+        # order the manifest wrote them in and whatever sits beside it.
+        check = {"min_spread_pct": False, "description": "d", "max": True, "min": 0}
+        with self.assertRaises(ValueError) as caught:
+            tb_mod.validate_checks(replace(tb, checks={"ok": {"max": 1.0}, "vout": check}))
+        self.assertEqual(
+            str(caught.exception), self._refusal(manifest, "max", "the boolean true")
+        )
+        # A misspelled key is still reported first: its value is never read.
+        with self.assertRaisesRegex(ValueError, r"check 'vout' has unknown key\(s\) 'Max' -- "):
+            tb_mod.validate_checks(replace(tb, checks={"vout": {"Max": True, "min": False}}))
+        # A description grades nothing and is not held to the number rule.
+        tb_mod.validate_checks(replace(tb, checks={"vout": {"max": 1, "description": True}}))
+
+    def test_every_finite_number_is_a_limit_and_a_null_one_stays_unset(self):
+        tb = self._load({})
+        for key in self.LIMIT_KEYS:
+            for value in (*self.A_LIMIT, None):
+                with self.subTest(key=key, value=repr(value)[:12]):
+                    check = {key: value, "description": "kept"}
+                    edited = replace(tb, checks={"vout": check})
+                    tb_mod.validate_checks(edited)
+                    # Nothing is converted or dropped: the check is as written.
+                    self.assertEqual(
+                        list(edited.checks["vout"].items()),
+                        [(key, value), ("description", "kept")],
+                    )
+                    self.assertIs(type(edited.checks["vout"][key]), type(value))
+                    # Zero is a limit; only null leaves one unset.
+                    configured = tb_mod.configured_limits(check, self.LIMIT_KEYS)
+                    self.assertEqual(list(configured), [] if value is None else [key])
+                    if value is not None:
+                        self.assertIs(configured[key], value)
+
+    def test_configured_limits_keep_the_order_of_the_kinds_asked_for(self):
+        check = {"min_spread_pct": 0, "max": 0.0, "description": "d", "min": None}
+        self.assertEqual(
+            list(tb_mod.configured_limits(check, self.LIMIT_KEYS).items()),
+            [("max", 0.0), ("min_spread_pct", 0)],
+        )
+        self.assertEqual(tb_mod.configured_limits(check, tb_mod.POINT_CHECKS), {"max": 0.0})
+        self.assertEqual(
+            tb_mod.configured_limits(check, tb_mod.SPREAD_CHECKS), {"min_spread_pct": 0}
+        )
+        self.assertEqual(tb_mod.configured_limits({}, self.LIMIT_KEYS), {})
+
+    def _load_literal(self, key: str, literal: str):
+        """The manifest whose ``vout`` check sets ``key`` to the JSON text
+        ``literal``, and what the real loader makes of it."""
+        directory = make_temp_dir(self) / "exp" / tb_mod.TESTBENCH_DIRNAME
+        directory.mkdir(parents=True)
+        manifest = _write_manifest(
+            directory,
+            {
+                "netlist": "frag.spice",
+                "measure": {"vout": "v(out)"},
+                "checks": {"vout": {key: "LIMIT", "description": "output level"}},
+            },
+        )
+        text = manifest.read_text()
+        self.assertEqual(text.count('"LIMIT"'), 1)
+        manifest.write_text(text.replace('"LIMIT"', literal))
+        return manifest, lambda: tb_mod.load(directory)
+
+    def test_the_loader_applies_the_rule_to_the_manifest_text(self):
+        """The literals as an author writes them: ``json`` decodes an
+        out-of-range number to an infinity and accepts ``NaN``, and an
+        integer literal has no size limit a float shares."""
+        refused = {
+            "false": "the boolean false",
+            "true": "the boolean true",
+            '"50.0"': "a string",
+            "1e999": "inf",
+            "-1e999": "-inf",
+            "NaN": "nan",
+            "1" + "0" * 400: "an integer too large for a float",
+        }
+        kept = {"0": 0, "0.0": 0.0, "5e-324": 5e-324, "50.0": 50.0, "-3": -3, "null": None}
+        for key in self.LIMIT_KEYS:
+            for literal, read_as in refused.items():
+                with self.subTest(key=key, literal=literal[:8]):
+                    manifest, load = self._load_literal(key, literal)
+                    with self.assertRaises(ValueError) as caught:
+                        load()
+                    self.assertEqual(
+                        str(caught.exception), self._refusal(manifest, key, read_as)
+                    )
+            for literal, value in kept.items():
+                with self.subTest(key=key, literal=literal):
+                    _, load = self._load_literal(key, literal)
+                    check = load().checks["vout"]
+                    self.assertEqual(check, {key: value, "description": "output level"})
+                    self.assertIs(type(check[key]), type(value))
+
+
+class LoadForCommandTests(unittest.TestCase):
+    """``load_for_command``: the loader for a command that reports a refused
+    manifest as one line (``sim/run_envelope.py``, ``sim/pex/gen_requests.py``).
+    The refusal stays a ``ValueError`` with the loader's own text, under a
+    type the command can catch without catching every other ``ValueError``."""
+
+    MANIFEST = {"netlist": "frag.spice", "measure": {"vout": "v(out)"}}
+
+    def test_a_valid_bench_loads_as_the_loader_loads_it(self):
+        _, bench, _ = _experiment(self)
+        _write_manifest(bench, {**self.MANIFEST, "checks": {"vout": {"max": 2}}})
+        self.assertEqual(tb_mod.load_for_command(bench), tb_mod.load(bench))
+
+    def test_the_options_reach_the_loader(self):
+        with mock.patch.object(tb_mod, "load", return_value="tb") as load:
+            self.assertEqual(tb_mod.load_for_command("d", dut="x.spice", solver_method="gear"), "tb")
+        load.assert_called_once_with("d", dut="x.spice", solver_method="gear")
+
+    def test_a_refused_manifest_keeps_the_loader_text_under_its_own_type(self):
+        _, bench, _ = _experiment(self)
+        manifest = _write_manifest(bench, {**self.MANIFEST, "checks": {"vout": {"max": True}}})
+        with self.assertRaises(ValueError) as plain:
+            tb_mod.load(bench)
+        self.assertNotIsInstance(plain.exception, tb_mod.ManifestRefused)
+        with self.assertRaises(tb_mod.ManifestRefused) as refused:
+            tb_mod.load_for_command(bench)
+        self.assertIsInstance(refused.exception, ValueError)
+        self.assertEqual(str(refused.exception), str(plain.exception))
+        self.assertTrue(str(refused.exception).startswith(f"{manifest}: check 'vout' limit 'max' "))
+        self.assertIsInstance(refused.exception.__cause__, ValueError)
+
+    def test_an_error_that_is_not_a_refusal_is_left_alone(self):
+        missing = make_temp_dir(self) / "no-such-bench"
+        with self.assertRaises(FileNotFoundError):
+            tb_mod.load_for_command(missing)
 
 
 class TestbenchNetlistTextTests(unittest.TestCase):
@@ -492,6 +983,41 @@ class PerRateTransientWindowTests(unittest.TestCase):
                 transient={"tstep_s": 2e-12, "tstop_s": 20e-9},
             )
 
+    def test_each_window_map_rejects_a_repeated_numeric_rate(self):
+        # The other map agrees with the last entry, so silently overwriting
+        # the first would let the shorter window pass the timing checks.
+        for first, last in (("270", "270.0"), ("270.0", "270")):
+            both_lines = {first: DEFAULT_TRAN_LINE, last: SHORT_TRAN_LINE}
+            both_stops = {first: 20e-9, last: 5e-9}
+            for field, lines, stops in (
+                ("analyses_by_rate", both_lines, {last: 5e-9}),
+                ("transient.tstop_s_by_rate", {last: SHORT_TRAN_LINE}, both_stops),
+            ):
+                with self.subTest(field=field, first=first):
+                    settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tstop_s_by_rate": stops}
+                    with self.assertRaises(ValueError) as caught:
+                        self._tb(analyses_by_rate=lines, transient=settings)
+                    self.assertIn(
+                        f"tb.json: {field!r} has duplicate rate 270 Mbps", str(caught.exception)
+                    )
+
+    def test_rate_spellings_can_differ_across_window_maps(self):
+        for line_key, stop_key in (("270", "270.0"), ("270.0", "270")):
+            with self.subTest(line_key=line_key):
+                settings = {
+                    "tstep_s": 2e-12, "tstop_s": 20e-9,
+                    "tstop_s_by_rate": {stop_key: "5e-9"},
+                }
+                tb = self._tb(analyses_by_rate={line_key: SHORT_TRAN_LINE}, transient=settings)
+                self.assertIn(f"  {SHORT_TRAN_LINE}", self._deck(tb, 270.0))
+                self.assertEqual(tb.provenance()["transient"], settings)
+
+    def test_per_rate_fields_must_be_maps(self):
+        with self.assertRaisesRegex(ValueError, "'analyses_by_rate' must be a map"):
+            self._tb(analyses_by_rate=[])
+        with self.assertRaisesRegex(ValueError, r"'transient\.tstop_s_by_rate' must be a map"):
+            self._tb(transient={"tstep_s": 2e-12, "tstop_s": 20e-9, "tstop_s_by_rate": None})
+
     def _with_tmax(self, default="20e-12", mapped="20e-12", **overrides):
         return self._tb(
             transient={
@@ -534,6 +1060,25 @@ class PerRateTransientWindowTests(unittest.TestCase):
         ):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 self._with_tmax(**{key: value})
+
+    def test_invalid_tolerances_are_rejected_at_load(self):
+        invalid = (True, False, None, [], {}, float("nan"), float("inf"), float("-inf"), 10**400)
+        for key in tb_mod.TRAN_TOLERANCES:
+            for value in invalid:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(
+                    ValueError, rf"tb\.json: 'transient\.{key}'"
+                ):
+                    self._with_tmax(**{key: value})
+
+    def test_optional_tolerances_keep_spice_strings_and_option_order(self):
+        tb = self._with_tmax(vntol=1e-6, reltol="1u")
+        options = [line for line in self._deck(tb, 742.5) if line.startswith(".options ")]
+        self.assertEqual(
+            options, [".options reltol='1u'", ".options vntol=1e-06", ".options noinit"]
+        )
+        record = {"grid": {"rates_mbps": tb.rates_mbps}, "testbench": tb.provenance()}
+        settings = report_mod._operating_point_lines(record)[-1]
+        self.assertIn("reltol=1u abstol=n/a vntol=1.000000e-06", settings)
 
     def test_orphan_rate_key_is_rejected(self):
         with self.assertRaises(ValueError):

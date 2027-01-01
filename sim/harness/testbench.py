@@ -93,6 +93,12 @@ cross-checked against ``transient`` exactly as the default line is
 (``validate_transient``): a mapped line's ``tstop`` must equal that rate's
 ``tstop_s_by_rate`` entry (falling back to ``tstop_s``), so the record's
 captured solver settings keep describing the deck that actually ran.
+
+Every ``analyses`` entry and every ``analyses_by_rate`` value is one command
+line (issue #2051): an entry holding a line feed or a carriage return is
+refused on every bench, so a second command cannot ride behind the one the
+cross-check reads. A bench running several commands lists them as separate
+``analyses`` entries.
 """
 
 from __future__ import annotations
@@ -135,6 +141,9 @@ FORBIDDEN_DIRECTIVES = (*FORBIDDEN_DUT_DIRECTIVES, ".include")
 #: ``tran tstep tstop [tstart [tmax]]``. The start time is not recorded.
 TRAN_TIME_TOKENS = {"tstep_s": 1, "tstop_s": 2, "tmax_s": 4}
 
+#: Optional transient tolerances in deck and record order.
+TRAN_TOLERANCES = ("reltol", "abstol", "vntol")
+
 #: The limits a ``checks`` entry can set, each mapped to the strict comparison
 #: ``violates(observed, limit)``, in the order a failure of each is reported.
 #: A point check is held against every reading of the measurement; a spread
@@ -155,6 +164,24 @@ SPREAD_CHECKS: dict[str, Callable[[float, float], bool]] = {
 
 #: Keys a ``checks`` entry may carry that grade nothing.
 CHECK_METADATA_KEYS = ("description",)
+
+
+def configured_limits(spec: dict, kinds: Iterable[str]) -> dict[str, object]:
+    """The limits of ``kinds`` that one ``checks`` entry sets, by key and in
+    the order ``kinds`` gives them. A key the entry maps to ``null`` is an
+    unset limit, like a key it leaves out.
+
+    The one selection of a check's limits (issue #2038): ``validate_checks``
+    holds every value it returns to :func:`is_finite_number`, and the grader
+    and the ``klt sim`` limits projection take theirs from it too, so a
+    value they compare or emit is one the loader vouched for. The grader's
+    point limits, its spread limits and the projection each used to filter
+    ``is not None`` for themselves, with no check on what remained: a limit
+    written ``false`` passed all three, and Python compares it as zero, so
+    a 50 % minimum spread held against a flat 0 % sweep read as met.
+    """
+    return {kind: spec[kind] for kind in kinds if spec.get(kind) is not None}
+
 
 #: The ngspice transient integration methods ``--solver-method`` may select,
 #: each rendered as one ``.options method=<m>`` line: the trapezoidal rule
@@ -192,6 +219,33 @@ class SpiceInputs:
 
     netlist: SpiceInput
     dut: SpiceInput | None = None
+
+
+#: What a directly included file is to its bench (``DirectInclude.role``),
+#: as the envelope body's provenance lines and ``verify``'s problems name it.
+DUT_ROLE = "DUT"
+FRAGMENT_ROLE = "testbench"
+
+
+@dataclass(frozen=True)
+class DirectInclude:
+    """One file a netlist generated for a bench ``.include``s directly, as
+    one read found it: what the file is to the bench (``role``), where it
+    is, and the SHA-256 of its bytes."""
+
+    role: str
+    path: Path
+    sha256: str
+
+    @property
+    def repo_path(self) -> str | None:
+        """The file's path from the checkout root, ``/``-separated -- how a
+        ``klt sim`` report names a file of the checkout -- or ``None`` for a
+        file outside it, which a report can identify by digest alone."""
+        try:
+            return self.path.resolve().relative_to(REPO_ROOT).as_posix()
+        except ValueError:
+            return None
 
 
 @dataclass
@@ -293,6 +347,26 @@ class Testbench:
     @property
     def dut_sha256(self) -> str:
         return "" if self.dut is None else _file_sha256(self.dut)
+
+    def direct_includes(self) -> tuple[DirectInclude, ...]:
+        """The files a netlist generated for this bench ``.include``s
+        directly, in include order: the DUT, when there is one, then the
+        fragment. Each comes with the digest of one read of its bytes, made
+        by this call.
+
+        The one definition of those files (issue #2100). The envelope writer
+        renders its body's provenance lines and ``.include``s from these
+        pairs (``klt_envelope.compose_body``), and ``sim/run_envelope.py
+        verify`` holds the include closure each ``klt sim`` report recorded
+        to them (``klt_envelope.include_problems``). The files whose digests
+        a body cites are therefore the files a report must show its run
+        read, and a file added to one side cannot be left out of the other.
+        """
+        includes = []
+        if self.dut is not None:
+            includes.append(DirectInclude(DUT_ROLE, self.dut, self.dut_sha256))
+        includes.append(DirectInclude(FRAGMENT_ROLE, self.netlist, self.netlist_sha256))
+        return tuple(includes)
 
     @property
     def dut_path(self) -> str:
@@ -408,10 +482,79 @@ def _sweep(values: object, name: str, path: Path) -> tuple:
     return tuple(values)
 
 
+def _rate_map(
+    values: object,
+    name: str,
+    path: Path,
+    parse_value: Callable[[str, object], object] | None = None,
+) -> dict:
+    """Index one window map by Mbps without changing the manifest's spelling.
+
+    A second key such as "270.0" beside "270" would otherwise replace the
+    first window before the analysis and stop time are compared.
+    """
+    if not isinstance(values, dict):
+        raise ValueError(
+            f"{path}: {name!r} must be a map keyed by rate, got {type(values).__name__}"
+        )
+    by_rate = {}
+    for key, value in values.items():
+        rate = float(key)
+        if rate in by_rate:
+            raise ValueError(f"{path}: {name!r} has duplicate rate {rate:g} Mbps")
+        by_rate[rate] = value if parse_value is None else parse_value(key, value)
+    return by_rate
+
+
 def _require(manifest: dict, key: str, path: Path):
     if key not in manifest:
         raise ValueError(f"{path}: missing required key {key!r}")
     return manifest[key]
+
+
+def _unique_object(members: Iterable[tuple[str, object]], path: Path) -> dict:
+    """One JSON object's ``members``, in the order written, as a dictionary
+    that refuses a key the object repeats (issue #2031).
+
+    ``json.loads`` keeps only the last member of a repeated key and says
+    nothing: two ``min`` entries in one check decided which floor graded
+    every reading by their order alone, under a check that still carried
+    its valid name for the checks after loading to pass. The refusal names
+    the file and the key. Uniqueness is scoped to the one object -- ``min``
+    in two checks is two objects' members, and legal.
+    """
+    mapping: dict = {}
+    for key, value in members:
+        if key in mapping:
+            raise ValueError(
+                f"{path}: object repeats key {key!r} -- combine the entries into one"
+            )
+        mapping[key] = value
+    return mapping
+
+
+def _decode_manifest(text: str, path: Path) -> dict:
+    """``json.loads`` of the manifest at ``path``, every object built by
+    :func:`_unique_object`."""
+    def object_pairs(members: list[tuple[str, object]]) -> dict:
+        return _unique_object(members, path)
+
+    return json.loads(text, object_pairs_hook=object_pairs)
+
+
+def _mapping(value: object, path: Path) -> dict:
+    """The object a manifest field names, as the loader reads it.
+
+    A JSON object is used as decoded, every key already distinct. A JSON
+    array of pairs -- which ``dict()`` accepted for ``measure``, ``checks``
+    and ``transient`` -- becomes the dictionary it stands for through the
+    same rule, so a repeated name is refused there too, where ``dict()``
+    silently kept its last pair. Other values fail as they did under
+    ``dict()``.
+    """
+    if isinstance(value, dict):
+        return value
+    return _unique_object(value, path)
 
 
 def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
@@ -569,6 +712,10 @@ def load(
     names (issue #796); ``None`` selects none, and every deck renders as it
     did before the flag existed. A selection the bench cannot honour is a
     load error (``validate_solver_method``).
+
+    A key any object of the manifest repeats is a load error as well,
+    raised while the file is decoded: ``json`` would otherwise keep only the
+    last member (``_unique_object``, issue #2031).
     """
     directory = Path(directory).resolve()
     manifest_path = locate_manifest(directory)
@@ -579,19 +726,21 @@ def load(
     # One read for both the parsed settings and the digest ``provenance``
     # cites (issue #704), so they always describe the same bytes.
     manifest_digest, manifest_text = digest_and_text(manifest_path)
-    manifest = json.loads(manifest_text)
+    manifest = _decode_manifest(manifest_text, manifest_path)
 
     netlist = directory / _require(manifest, "netlist", manifest_path)
     if not netlist.is_file():
         raise FileNotFoundError(f"{manifest_path}: netlist {netlist} does not exist")
 
-    declared = dict(_require(manifest, "measure", manifest_path))
+    declared = _mapping(_require(manifest, "measure", manifest_path), manifest_path)
     if not declared:
         raise ValueError(f"{manifest_path}: 'measure' must define at least one measurement")
     # A 'transitions' block expands to ordinary expression measurements
     # (harness/transitions.py). They come first: the control block evaluates
-    # 'measure' in order, and the manifest's own entries may read them.
-    measure: dict[str, str] = {}
+    # 'measure' in order, and the manifest's own entries may read them. The
+    # decoded objects are the maps the Testbench carries; a fresh one is
+    # built only where the block's entries have to precede the manifest's.
+    measure: dict[str, str] = declared
     if "transitions" in manifest:
         measure = expand_transitions(manifest["transitions"], str(manifest_path))
         clash = sorted(measure.keys() & declared.keys())
@@ -600,7 +749,7 @@ def load(
                 f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
                 "that the 'transitions' block expands to"
             )
-    measure.update(declared)
+        measure.update(declared)
     # A 'crossings' block (harness/crossings.py) reads only node vectors and
     # its own entries, so it follows the manifest's measurements.
     if "crossings" in manifest:
@@ -622,6 +771,13 @@ def load(
     dut_value = dut if dut is not None else manifest.get("dut")
     dut_path = resolve_dut(dut_value, directory) if dut_value else None
 
+    params = manifest.get("params", {})
+    if not isinstance(params, dict):
+        raise ValueError(
+            f"{manifest_path}: 'params' must be a map of parameter -> value, not "
+            f"{type(params).__name__}"
+        )
+
     tb = Testbench(
         directory=directory,
         name=manifest.get("name", directory.parent.name),
@@ -639,17 +795,16 @@ def load(
         supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
         analyses=tuple(manifest.get("analyses", ("op",))),
-        analyses_by_rate={
-            float(rate): line
-            for rate, line in manifest.get("analyses_by_rate", {}).items()
-        },
+        analyses_by_rate=_rate_map(
+            manifest.get("analyses_by_rate", {}), "analyses_by_rate", manifest_path
+        ),
         measure=measure,
-        params={k: v for k, v in manifest.get("params", {}).items()},
-        checks=dict(manifest.get("checks", {})),
+        params=params,
+        checks=_mapping(manifest.get("checks", {}), manifest_path),
         options=tuple(manifest.get("options", ())),
         solver_method=solver_method or "",
         rates_mbps=tuple(float(r) for r in manifest.get("rates_mbps", ())),
-        transient=dict(manifest.get("transient", {})),
+        transient=_mapping(manifest.get("transient", {}), manifest_path),
         manifest_digest=manifest_digest,
     )
     # An omitted 'temperatures_c' keeps the dataclass default.
@@ -669,8 +824,32 @@ def load(
     return tb
 
 
+class ManifestRefused(ValueError):
+    """A testbench :func:`load` refused, as :func:`load_for_command` raises
+    it. The text is the loader's own, which names the manifest."""
+
+
+def load_for_command(
+    directory: str | Path, dut: str | Path | None = None, solver_method: str | None = None
+) -> Testbench:
+    """:func:`load` for a command that reports a refused manifest as one
+    line instead of a traceback (``sim/run_envelope.py``,
+    ``sim/pex/gen_requests.py``).
+
+    The loader's ``ValueError`` is re-raised as :class:`ManifestRefused`
+    with the same text, so the command's boundary can catch the refusal
+    alone: any other ``ValueError`` it meets is a defect and keeps its
+    traceback. It is still a ``ValueError`` to a caller below the boundary.
+    """
+    try:
+        return load(directory, dut=dut, solver_method=solver_method)
+    except ValueError as exc:
+        raise ManifestRefused(str(exc)) from exc
+
+
 def validate_checks(tb: Testbench) -> None:
-    """Refuse a ``checks`` entry holding a key nothing grades.
+    """Refuse a ``checks`` entry holding a key nothing grades, or a limit
+    that is not a number.
 
     Every reader takes a check's limits by key (``POINT_CHECKS``,
     ``SPREAD_CHECKS``), so a misspelled one -- ``"max "``,
@@ -679,21 +858,66 @@ def validate_checks(tb: Testbench) -> None:
     request alike, and a reading beyond it would pass (issue #1980). Prose
     goes in a ``CHECK_METADATA_KEYS`` field. A key mapped to ``null`` stays
     an unset limit.
+
+    Every limit a check does set (:func:`configured_limits`) is a finite
+    number (:func:`is_finite_number`), zero and the smallest subnormal
+    included, and stays the ``int`` or ``float`` the manifest wrote. A
+    boolean would be compared as 0 or 1 -- ``"min_spread_pct": false`` let a
+    flat sweep pass, and ``"max": true`` is a ceiling of 1 -- a quoted
+    number would raise inside the grader after the grid had run, and an
+    out-of-range literal would reach a ``klt sim`` request as ``Infinity``
+    (issue #2038).
     """
-    allowed = (*POINT_CHECKS, *SPREAD_CHECKS, *CHECK_METADATA_KEYS)
+    manifest_path = tb.directory / MANIFEST_NAME
+    limit_keys = (*POINT_CHECKS, *SPREAD_CHECKS)
+    allowed = (*limit_keys, *CHECK_METADATA_KEYS)
     for name, spec in tb.checks.items():
         if not isinstance(spec, dict):
             raise ValueError(
-                f"{tb.directory / MANIFEST_NAME}: check {name!r} must be a map of "
+                f"{manifest_path}: check {name!r} must be a map of "
                 f"limits, not {type(spec).__name__}"
             )
         unknown = [key for key in spec if key not in allowed]
         if unknown:
             raise ValueError(
-                f"{tb.directory / MANIFEST_NAME}: check {name!r} has unknown key(s) "
+                f"{manifest_path}: check {name!r} has unknown key(s) "
                 f"{', '.join(map(repr, unknown))} -- a check holds only "
                 f"{', '.join(allowed)}, and a misspelled limit would grade nothing"
             )
+        for key, limit in configured_limits(spec, limit_keys).items():
+            if not is_finite_number(limit):
+                raise ValueError(
+                    f"{manifest_path}: check {name!r} limit {key!r} must be a finite "
+                    f"number, or null to leave it unset, not {_read_as(limit)}"
+                )
+
+
+def _read_as(value: object) -> str:
+    """What a decoded manifest value that is not a finite number was read
+    as, for a refusal. ``json`` decodes an out-of-range literal such as
+    ``1e999`` to an infinity, so that is what the author is shown; an
+    integer too large for a float is named rather than quoted, because its
+    literal runs to hundreds of digits."""
+    if isinstance(value, bool):
+        return f"the boolean {json.dumps(value)}"
+    if isinstance(value, float):
+        return repr(value)  # inf, -inf or nan
+    if isinstance(value, int):
+        return "an integer too large for a float"
+    kinds = {str: "a string", list: "an array", dict: "an object"}
+    return kinds.get(type(value), type(value).__name__)
+
+
+def has_line_break(text: str) -> bool:
+    """Whether ``text`` holds a line feed or a carriage return.
+
+    The one-line rule for text the harness emits as a single control-block
+    command: ngspice ends a command at a line feed and drops a carriage
+    return, so either one changes what runs. A manifest's analysis entries
+    (``validate_transient``) and the ``klt sim`` expression measurements
+    (``request_inputs``) are both held to it.
+    """
+    return "\n" in text or "\r" in text
 
 
 def normalize_newlines(text: str, source: str | Path) -> str:
@@ -752,6 +976,28 @@ def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     return problems
 
 
+def read_checked_netlist(path: Path, *, dut: bool) -> str:
+    """Read and validate one netlist, returning the text that passed the scan.
+
+    Only a DUT may include subordinate netlists. Both kinds must use LF or
+    CRLF so the scan sees the same cards as ngspice.
+    """
+    text = _read_netlist(path)
+    if dut:
+        forbidden = FORBIDDEN_DUT_DIRECTIVES
+        rule = "a DUT netlist must hold subcircuit definitions only, no"
+    else:
+        forbidden = FORBIDDEN_DIRECTIVES
+        rule = "netlist fragments must not contain"
+    problems = _offending_directives(text, forbidden)
+    if problems:
+        raise ValueError(
+            f"{path}: {rule} {', '.join(forbidden)} -- the harness supplies the "
+            "models, corner libs, temperature and control block:\n" + "\n".join(problems)
+        )
+    return text
+
+
 def validate_dut(tb: Testbench) -> None:
     """Reject a DUT netlist that would take the deck over.
 
@@ -761,15 +1007,8 @@ def validate_dut(tb: Testbench) -> None:
     packaging mistake it is. ``.include`` *is* allowed here -- an extracted
     netlist legitimately pulls in sub-netlists.
     """
-    if tb.dut is None:
-        return
-    problems = _offending_directives(_read_netlist(tb.dut), FORBIDDEN_DUT_DIRECTIVES)
-    if problems:
-        raise ValueError(
-            f"{tb.dut}: a DUT netlist must hold subcircuit definitions only, no "
-            f"{', '.join(FORBIDDEN_DUT_DIRECTIVES)} -- the harness supplies the "
-            "models, corner libs, temperature and control block:\n" + "\n".join(problems)
-        )
+    if tb.dut is not None:
+        read_checked_netlist(tb.dut, dut=True)
 
 
 def validate_netlist(tb: Testbench) -> str:
@@ -784,15 +1023,7 @@ def validate_netlist(tb: Testbench) -> str:
     so an edit landing between the two reads cannot hand the renderer a
     directive this check never saw (issue #689).
     """
-    text = _read_netlist(tb.netlist)
-    problems = _offending_directives(text, FORBIDDEN_DIRECTIVES)
-    if problems:
-        raise ValueError(
-            f"{tb.netlist}: netlist fragments must not contain "
-            f"{', '.join(FORBIDDEN_DIRECTIVES)} -- the harness supplies the models, "
-            "corner libs, temperature and control block:\n" + "\n".join(problems)
-        )
-    return text
+    return read_checked_netlist(tb.netlist, dut=False)
 
 
 def validate_transient(tb: Testbench) -> None:
@@ -809,6 +1040,9 @@ def validate_transient(tb: Testbench) -> None:
     (falling back to ``tstop_s``), and every mapped rate must be one the
     manifest actually declares -- an orphaned or mistyped rate key would
     otherwise silently fall back to the default window at run time.
+
+    Each entry is one command line, with or without ``transient`` settings
+    (``_validate_one_line``): the cross-check reads an entry as one command.
     """
     if tb.analyses_by_rate and not tb.rates_mbps:
         raise ValueError(
@@ -824,6 +1058,10 @@ def validate_transient(tb: Testbench) -> None:
             "solver settings with no declared operating point, are both errors) -- "
             f"got rates_mbps={list(tb.rates_mbps)!r} transient={tb.transient!r}"
         )
+    for index, entry in enumerate(tb.analyses):
+        _validate_one_line(tb, f"analyses[{index}]", entry)
+    for rate, entry in tb.analyses_by_rate.items():
+        _validate_one_line(tb, f"analyses_by_rate[{rate:g}]", entry)
     if not tb.transient:
         return
     missing = [key for key in TRAN_TIME_TOKENS if key != "tmax_s" and key not in tb.transient]
@@ -832,6 +1070,17 @@ def validate_transient(tb: Testbench) -> None:
             f"{tb.directory / MANIFEST_NAME}: 'transient' is missing required key(s) "
             f"{missing} (see sim/harness/testbench.py's module docstring)"
         )
+
+    # ngspice can ignore a boolean option and still exit successfully (#2040).
+    for key in TRAN_TOLERANCES:
+        if key not in tb.transient:
+            continue
+        value = tb.transient[key]
+        if not isinstance(value, str) and not is_finite_number(value):
+            raise ValueError(
+                f"{tb.directory / MANIFEST_NAME}: 'transient.{key}' must be a finite "
+                f"number or SPICE string, got {value!r}"
+            )
 
     def declared_seconds(key: str, value: object) -> float:
         # Keep numeric strings and the original rate keys intact for provenance.
@@ -849,17 +1098,12 @@ def validate_transient(tb: Testbench) -> None:
         for key in TRAN_TIME_TOKENS if key in tb.transient
     }
     _validate_tran_lines(tb, tb.analyses, "analyses", times)
-    tstop_by_rate_raw = tb.transient.get("tstop_s_by_rate", {})
-    if not isinstance(tstop_by_rate_raw, dict):
-        raise ValueError(
-            f"{tb.directory / MANIFEST_NAME}: 'transient.tstop_s_by_rate' must be a "
-            "map of rate -> tstop (seconds), not "
-            f"{type(tstop_by_rate_raw).__name__}"
-        )
-    tstop_by_rate = {
-        float(rate): declared_seconds(f"tstop_s_by_rate[{rate}]", value)
-        for rate, value in tstop_by_rate_raw.items()
-    }
+    tstop_by_rate = _rate_map(
+        tb.transient.get("tstop_s_by_rate", {}),
+        "transient.tstop_s_by_rate",
+        tb.directory / MANIFEST_NAME,
+        parse_value=lambda key, value: declared_seconds(f"tstop_s_by_rate[{key}]", value),
+    )
     for rate in sorted(tb.analyses_by_rate.keys() | tstop_by_rate.keys()):
         _validate_rate_declared(tb, rate)
         line = tb.analyses_by_rate.get(rate)
@@ -875,6 +1119,26 @@ def validate_transient(tb: Testbench) -> None:
             (line,),
             f"analyses_by_rate[{rate:g}]",
             dict(times, tstop_s=tstop_by_rate.get(rate, times["tstop_s"])),
+        )
+
+
+def _validate_one_line(tb: Testbench, where: str, entry: str) -> None:
+    """Refuse an analysis entry that is more than one command line.
+
+    The deck carries each entry verbatim, so a line feed inside one starts a
+    second command there. The checks on a ``tran`` command split the entry
+    on whitespace and read its first command only: a second ``tran`` behind
+    a line break ran unchecked, and the results measured were its own
+    (issue #2051). A carriage return is refused with it (``has_line_break``).
+    Only a string can carry either one into the deck, so nothing else is
+    judged here.
+    """
+    if isinstance(entry, str) and has_line_break(entry):
+        raise ValueError(
+            f"{tb.directory / MANIFEST_NAME}: {where!r} entry {entry!r} holds a line "
+            "break -- the checks read an entry as one command line, so text after "
+            "the break would reach ngspice unchecked. Give each command its own "
+            "'analyses' entry; an 'analyses_by_rate' entry takes one command"
         )
 
 
@@ -920,11 +1184,14 @@ def _validate_tran_lines(
             "no 'tran ...' line to apply them to"
         )
     for line, tokens in tran_lines:
+        # The line's arguments as seconds, each converted once, in order.
+        seconds: list[float] = []
         for key, expected in times.items():
             index = TRAN_TIME_TOKENS[key]
             try:
                 # Earlier arguments must be times too: ngspice ignores all after a ';'.
-                actual = [_tran_seconds(tokens[i]) for i in range(1, index + 1)][-1]
+                seconds += map(_tran_seconds, tokens[len(seconds) + 1 : index + 1])
+                actual = seconds[index - 1]
             except (IndexError, ValueError) as exc:
                 raise ValueError(
                     f"{manifest_path}: 'transient.{key}' requires finite times through "

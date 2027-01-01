@@ -107,9 +107,10 @@ python3 sim/cml-driver-duty-eye/compare_realmux.py "$id"
 
 `compare_realmux.py` checks the report against its request's grid, reports
 each duty slice's binding corner and margin, and exits 1 when a point is
-missing, duplicated or unmeasured. The realmux corner matched to each 50%
-control is read by the same rule: if it is unmeasured, or lacks a finite
-`dj_ui_*` reading for a load, the command names it, leaves it out of the
-pair count and exits 1. `verify` additionally grades row 4: a
-valid result above 0.15 UI would leave it failing and would be filed as a
-design finding, as #816 was.
+missing, duplicated or unmeasured. Each 50% control needs exactly one
+270 Mbps realmux corner at the same process, temperature and supply.
+That corner must be measured and have a finite `dj_ui_*` reading for each
+load. If either check fails, the command names the affected point, excludes
+it from the pair count and both maxima on every load, and exits 1.
+`verify` also grades row 4. A valid result above 0.15 UI would leave it
+failing and would be filed as a design finding, as #816 was.

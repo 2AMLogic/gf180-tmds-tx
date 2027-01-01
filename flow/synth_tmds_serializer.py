@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -96,40 +97,33 @@ def main() -> int:
     when, rid = enc.new_record_id(git and git["short"])
     for directory in (REPORTS_DIR, RECORDS_DIR, NETLIST_PATH.parent):
         directory.mkdir(parents=True, exist_ok=True)
-    paths = {ext: REPORTS_DIR / f"{rid}.synth.{ext}" for ext in ("ys", "constr", "log")}
-    paths["constr"].write_text(enc.build_constr_file())
-    paths["ys"].write_text(
-        enc.build_yosys_script(
-            rtl_source=RTL_SOURCE,
-            top=TOP,
-            abc_target_ps=ABC_TARGET_PS,
-            netlist_path=NETLIST_PATH,
-            timing_liberty=timing,
-            nominal_liberty=nominal,
-            constr_path=paths["constr"],
-        )
-    )
-
-    returncode, log = enc.run_yosys(["-s", str(paths["ys"])], paths["log"])
-    if returncode != 0 or not NETLIST_PATH.is_file():
-        print(f"ERROR: yosys exited {returncode} -- see {paths['log']}", file=sys.stderr)
-        return 1
-
     try:
-        counts = enc.cell_counts(NETLIST_PATH)
-        enc.assert_fully_mapped(counts)
-        warnings = enc.explained_warnings(log)
-    except enc.SynthError as exc:
+        allowed = enc.output_permissions(NETLIST_PATH)
+        with tempfile.TemporaryDirectory(dir=NETLIST_PATH.parent) as tmp:
+            netlist = Path(tmp) / NETLIST_PATH.name
+            counts, log = enc.synthesize(
+                REPORTS_DIR / f"{rid}.synth.ys",
+                inline=False,
+                rtl_source=RTL_SOURCE,
+                top=TOP,
+                abc_target_ps=ABC_TARGET_PS,
+                netlist_path=netlist,
+                timing_liberty=timing,
+                nominal_liberty=nominal,
+            )
+            warnings = enc.explained_warnings(log)
+            flops, latches = sequential_counts(counts)
+            if latches:
+                raise enc.SynthError(f"latches in the netlist: {latches}")
+            areas = re.findall(r"Chip area for module '\\" + TOP + r"': ([0-9.]+)", log)
+            if not areas:
+                raise enc.SynthError("no chip area in the Yosys log")
+            netlist_sha256 = enc.sha256(netlist)
+            enc.publish_output(netlist, NETLIST_PATH, allowed)
+    except (enc.SynthError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    flops, latches = sequential_counts(counts)
-    if latches:
-        print(f"ERROR: latches in the netlist: {latches}", file=sys.stderr)
-        return 1
-    areas = re.findall(r"Chip area for module '\\" + TOP + r"': ([0-9.]+)", log)
-    if not areas:
-        print("ERROR: no chip area in the Yosys log", file=sys.stderr)
-        return 1
+
     total = sum(counts.values())
     print(f"OK: {total} cells, {sum(flops.values())} flip-flops, 0 latches, area {areas[-1]} um^2")
 
@@ -163,7 +157,7 @@ def main() -> int:
   - `flow/synth_tmds_serializer.py`: `{enc.sha256(Path(__file__))}`
   - `flow/synth_tmds_encoder.py`: `{enc.sha256(Path(enc.__file__))}`
   - `{timing.name}`: `{enc.sha256(timing)}`
-  - netlist written: `{enc.sha256(NETLIST_PATH)}`
+  - netlist written: `{netlist_sha256}`
 - **Tool versions**: `{enc.yosys_version()}`; PDK `{pdk.variant}`, open_pdks `{pdk.version}`.
 - **Warnings** (every distinct `Warning:` line in the log, Yosys's and ABC's; one with no
   explanation here fails the run):
