@@ -45,7 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, RID, SHA, WHEN, touch  # noqa: E402
+from _fixtures import PDK, RID, SHA, WHEN, tcl_path, touch  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
 
@@ -55,7 +55,7 @@ GDS_LOG = Path(f"flow/tmds_encoder/reports/{RID}.gds_merge.log")
 
 def render(metrics=None) -> str:
     return pnr.render_record(
-        RID, WHEN, PDK, {} if metrics is None else metrics, False, "0123456789", GDS_LOG
+        RID, WHEN, PDK, {} if metrics is None else metrics, False, "0123456789", GDS_LOG, "0" * 64
     )
 
 
@@ -68,7 +68,9 @@ def prose(text: str) -> str:
 def sample_tcl() -> str:
     """`build_tcl` over paths that are only ever interpolated, never opened."""
     d = Path("/nonexistent/pdk")
-    return pnr.build_tcl(d / "tech.tlef", d / "sc.lef", d / "setup.lib", d / "nominal.lib", d / "in.v")
+    return pnr.build_tcl(
+        d / "tech.tlef", d / "sc.lef", d / "setup.lib", d / "nominal.lib", d / "in.v", d / "out.def"
+    )
 
 
 class RecordTimingDescriptionTest(unittest.TestCase):
@@ -166,7 +168,7 @@ class SkipGdsRecordTest(unittest.TestCase):
         self.merge = mock.Mock(side_effect=lambda *args: touch(self.final_gds))
 
         def route(script, log_path):
-            touch(self.final_def)
+            touch(tcl_path(script, "write_def"))
             return 0, self.LOG_TEXT
 
         self.launch = mock.Mock(side_effect=route)

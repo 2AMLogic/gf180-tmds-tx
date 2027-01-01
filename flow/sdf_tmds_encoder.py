@@ -80,7 +80,9 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -180,7 +182,13 @@ def main() -> int:
     log_path = REPORTS_DIR / f"{rid}.sta.log"
 
     STA_DIR.mkdir(parents=True, exist_ok=True)
-    script = build_tcl(tech_lef, sc_lef, liberty, pnr.FINAL_DEF)
+    # A P&R run in this checkout can replace FINAL_DEF at any time, so hash and
+    # extract a copy in a directory no other run writes to.
+    pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    run_def = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR)) / pnr.FINAL_DEF.name
+    shutil.copyfile(pnr.FINAL_DEF, run_def)
+    def_sha256 = synth.sha256(run_def)
+    script = build_tcl(tech_lef, sc_lef, liberty, run_def)
     print(f"Extracting parasitics and back-annotated SDF for {TOP} ...")
     returncode, log_text = pnr.run_openroad(script, log_path)
     if pnr.openroad_failed(returncode, log_text, log_path):
@@ -203,7 +211,15 @@ def main() -> int:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(
-                rid, when, pdk, worst_delay, net_counts, pnr.openroad_version(log_text), dirty, sha
+                rid,
+                when,
+                pdk,
+                worst_delay,
+                net_counts,
+                pnr.openroad_version(log_text),
+                dirty,
+                sha,
+                def_sha256,
             ),
         )
         if status:
@@ -212,7 +228,9 @@ def main() -> int:
     return 0
 
 
-def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha) -> str:
+def render_record(
+    rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha, def_sha256
+) -> str:
     routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
     return f"""\
 # Record {rid}
@@ -232,8 +250,9 @@ def render_record(rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirt
   found, not to render a setup/hold pass/fail verdict -- that is issue #83's
   (STA) job, not this one's.
 - **P&R revision cited**: routed DEF `{routed_def}` -- SHA-256
-  `{synth.sha256(pnr.FINAL_DEF)}`.
-  Match it against the SHA-256 in a P&R record's "Routed DEF" link to find
+  `{def_sha256}`.
+  The OpenSTA script reads this run's own copy of it, under `flow/build/`.
+  Match the hash against the SHA-256 in a P&R record's "Routed DEF" link to find
   the run that wrote this DEF.
 - **Tool versions**:
   - OpenROAD/OpenSTA: `{or_version}` (run via the `openroad/orfs:latest`

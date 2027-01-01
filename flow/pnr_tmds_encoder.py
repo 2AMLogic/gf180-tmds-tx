@@ -160,8 +160,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -388,7 +390,12 @@ set_load {synth.OUTPUT_LOAD_PF} [all_outputs]"""
 
 
 def build_tcl(
-    tech_lef: Path, sc_lef: Path, setup_liberty: Path, nominal_liberty: Path, pnr_input: Path
+    tech_lef: Path,
+    sc_lef: Path,
+    setup_liberty: Path,
+    nominal_liberty: Path,
+    pnr_input: Path,
+    routed_def: Path,
 ) -> str:
     return f"""\
 read_lef {tech_lef}
@@ -456,7 +463,7 @@ detailed_route -output_drc {BUILD_DIR}/route_drc.rpt -output_maze {BUILD_DIR}/ma
 
 filler_placement {STD_CELL_LIB}__fill_*
 
-write_def {FINAL_DEF}
+write_def {routed_def}
 write_verilog {BUILD_DIR}/tmds_encoder.pnr.v
 write_db {BUILD_DIR}/tmds_encoder.odb
 
@@ -693,14 +700,20 @@ def main() -> int:
     when, rid = synth.new_record_id()
     log_path = REPORTS_DIR / f"{rid}.pnr.log"
 
-    script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input)
+    # Another run in this checkout can replace FINAL_DEF at any time, so this
+    # run's DEF is hashed and merged from a directory no other run writes to.
+    run_def = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=BUILD_DIR)) / FINAL_DEF.name
+    script = build_tcl(tech_lef, sc_lef, setup_liberty, nominal_liberty, pnr_input, run_def)
     print(f"Place-and-routing {TOP} ...")
     returncode, log_text = run_openroad(script, log_path)
     if openroad_failed(returncode, log_text, log_path, check_bracketed=False):
         return 1
-    if not FINAL_DEF.is_file():
-        print(f"ERROR: openroad reported success but {FINAL_DEF} was not written", file=sys.stderr)
+    if not run_def.is_file():
+        print(f"ERROR: openroad reported success but {run_def} was not written", file=sys.stderr)
         return 1
+    def_sha256 = synth.sha256(run_def)
+    FINAL_DEF.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(run_def, FINAL_DEF)
 
     metrics = parse_utilization(log_text)
     print(f"OK: routed DEF written to {FINAL_DEF} ({metrics})")
@@ -710,7 +723,7 @@ def main() -> int:
         print("OK: GDS merge skipped (--skip-gds); no evidence record written")
     else:
         try:
-            merge_gds(FINAL_DEF, tech_lef, sc_lef, cell_gds, gds_log)
+            merge_gds(run_def, tech_lef, sc_lef, cell_gds, gds_log)
         except PnrError as exc:
             print(f"ERROR: GDS merge failed: {exc}", file=sys.stderr)
             return 1
@@ -723,7 +736,7 @@ def main() -> int:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(
-                rid, when, pdk, metrics, dirty, sha, gds_log
+                rid, when, pdk, metrics, dirty, sha, gds_log, def_sha256
             ),
         )
         if status:
@@ -733,7 +746,7 @@ def main() -> int:
 
 
 def render_record(
-    rid, when, pdk, metrics, dirty, sha, gds_log
+    rid, when, pdk, metrics, dirty, sha, gds_log, def_sha256
 ) -> str:
     netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
     return f"""\
@@ -797,7 +810,7 @@ def render_record(
 - **Reproducibility**: working tree {synth.working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - Netlist (input, unmodified): `{netlist}`
-  - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def` -- SHA-256 `{synth.sha256(FINAL_DEF)}`
+  - Routed DEF: `flow/tmds_encoder/pnr/tmds_encoder.def` -- SHA-256 `{def_sha256}`
   - Merged GDS: `layout/gds/tmds_encoder.gds`
   - OpenROAD script: `flow/tmds_encoder/reports/{rid}.pnr.tcl`
   - Full OpenROAD log: `flow/tmds_encoder/reports/{rid}.pnr.log`

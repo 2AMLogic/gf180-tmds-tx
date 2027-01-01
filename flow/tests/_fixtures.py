@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -43,6 +44,12 @@ def slice_between(text: str, start_marker: str, end_marker: str) -> str:
     """`text` from `start_marker` up to (excluding) the next `end_marker`."""
     start = text.index(start_marker)
     return text[start : text.index(end_marker, start)]
+
+
+def tcl_path(script: str, command: str) -> Path:
+    """The file the one ``command`` line of an OpenROAD script names."""
+    (path,) = re.findall(rf"(?m)^{command} (\S+)$", script)
+    return Path(path)
 
 
 def touch(path: Path) -> Path:
