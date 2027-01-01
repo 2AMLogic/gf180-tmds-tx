@@ -218,6 +218,46 @@ SUPPLY_PARAM = "vdd_val"
 RATE_PARAM = "rate_val"
 TEMP_PARAM = "temp_c"
 
+# ngspice can stop reading a name at punctuation (vdd_val-extra sets
+# vdd_val), and a .param line can assign several names. Allow '=' in a
+# value only as part of a comparison operator (==, !=, <=, >=).
+_PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PARAM_VALUE = re.compile(r"(?:[^\s=]|[ \t]|[!<>=]=)+")
+
+
+def _checked_manifest_params(
+    tb: Testbench, error: type[BaseException], *, omit_temp: bool = False
+) -> list[tuple[str, str | float]]:
+    """Return one assignment per manifest entry, preserving spelling and order.
+
+    SPICE ignores case and surrounding whitespace. Reserve all three names
+    even on rateless grids, reporting conflicts in supply, rate, temperature
+    order. PEX omits the temperature parameter entirely.
+    """
+    entries = []
+    names = set()
+    for key, value in tb.params.items():
+        name = key.strip(" \t")
+        if not _PARAM_NAME.fullmatch(name):
+            raise error(f"{tb.name}: manifest 'params' key {key!r} must be a single SPICE identifier")
+        name = name.lower()
+        if omit_temp and name == TEMP_PARAM:
+            continue
+        if type(value) not in (int, float) and (
+            not isinstance(value, str) or not _PARAM_VALUE.fullmatch(value.strip(" \t"))
+        ):
+            raise error(
+                f"{tb.name}: manifest 'params' entry {key!r} must contain one assignment on one line"
+            )
+        names.add(name)
+        entries.append((key, value))
+    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
+        if name in names:
+            raise error(
+                f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
+            )
+    return entries
+
 
 def _rate_note(rate_mbps: float | None) -> str:
     """The ``rate=`` field of a composer's header comment."""
@@ -225,7 +265,12 @@ def _rate_note(rate_mbps: float | None) -> str:
 
 
 def _param_lines(
-    tb: Testbench, *, vdd: float, temp_c: float | None, rate_mbps: float | None
+    tb: Testbench,
+    *,
+    vdd: float,
+    temp_c: float | None,
+    rate_mbps: float | None,
+    error: type[BaseException] = ValueError,
 ) -> list[str]:
     """The ``.param`` block: the supply and temperature values, the optional
     rate parameter, then the testbench's own declared params.
@@ -246,9 +291,7 @@ def _param_lines(
         # sweeping both spec rows (as sim/smoke-cml-pair does) gets a
         # ratio-style reference matching whichever row this point belongs to.
         lines.append(f".param {RATE_PARAM}={rate_mbps!r}")
-    for key, value in tb.params.items():
-        if temp_c is None and key == TEMP_PARAM:
-            continue
+    for key, value in _checked_manifest_params(tb, error, omit_temp=temp_c is None):
         lines.append(f".param {key}={value}")
     return lines
 

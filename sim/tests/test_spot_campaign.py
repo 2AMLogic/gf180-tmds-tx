@@ -575,6 +575,20 @@ class RunTests(CampaignCase):
         self.assertIn("process: missing MOS corners fs, sf", out)
         self.assertEqual(self.grid_calls, 0)
 
+    def test_run_refuses_a_manifest_supply_override_without_a_receipt(self):
+        manifest = self.root / "sim" / EXPERIMENT / "testbench" / "tb.json"
+        manifest.write_text(json.dumps({**MANIFEST, "params": {"VDD_VAL": 3.3}}))
+        simulated = CompletedProcess([], 0, stdout="m_vout = 1.0\n", stderr="")
+        with (
+            patch.object(runner, "run_grid", real_run_grid),
+            patch.object(runner.subprocess, "run", return_value=simulated) as ngspice,
+        ):
+            code, out = self.run_campaign(None, "-j", "1")
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("already defines the swept parameter 'vdd_val'", out)
+        ngspice.assert_not_called()
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
     def test_run_refuses_to_write_a_receipt_if_the_dut_changes(self):
         bench = self.root / "sim" / EXPERIMENT / "testbench"
         (bench / "tb.json").write_text(json.dumps({**MANIFEST, "dut": "dut.spice"}))

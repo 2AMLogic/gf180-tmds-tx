@@ -302,7 +302,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
             log_dir=log_dir,
             pdk_version=pdk_version,
         )
-    except NgspiceMissing as exc:
+    except (NgspiceMissing, ValueError) as exc:
         raise CampaignError(str(exc)) from exc
     wall = time.monotonic() - wall_start
 

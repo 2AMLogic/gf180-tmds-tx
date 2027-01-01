@@ -551,17 +551,18 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(klt.grid_problems(reports, tb), [])
         self.assertIn("rate 270.0: 0 reports, expected exactly 1", klt.grid_problems(reports[:1], tb))
 
-    def test_swept_parameter_names_may_not_collide_with_manifest_params(self):
+    def test_standalone_request_checks_swept_params_in_supply_rate_temperature_order(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
-        for name in (klt.SUPPLY_PARAM, klt.RATE_PARAM, klt.TEMP_PARAM):
-            tb.params[name] = 1.0
-            try:
-                with self.subTest(param=name), self.assertRaisesRegex(
-                    klt.EnvelopeError, f"already defines the swept parameter {name!r}"
-                ):
-                    _render(tb)
-            finally:
-                del tb.params[name]
+        grid = klt.resolve_envelope_grid(tb)
+        params = dict(tb.params)
+        for key in ("temp_c", "RaTe_VaL", " VDD_VAL "):
+            params[key] = 1.0
+            with self.subTest(param=key), self.assertRaisesRegex(
+                klt.EnvelopeError, f"already defines the swept parameter {key.strip().lower()!r}"
+            ):
+                klt.build_request(
+                    replace(tb, params=params), grid, "b.spice", analysis=klt.analysis_of(tb)
+                )
 
 
 class AnalysisSelectionTests(unittest.TestCase):

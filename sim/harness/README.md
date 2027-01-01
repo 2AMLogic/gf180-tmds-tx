@@ -442,6 +442,19 @@ every corner to 27 °C. The harness hands the fragment:
 | `temp_c` | temperature for this PVT point (also applied via `.temp`) |
 | `rate_val` | bit rate in Mbps/lane for this point *(only when `rates_mbps` is declared)* |
 
+Each entry in the manifest's `params` map supplies one SPICE assignment.
+Use an ASCII letter or underscore first, then letters, digits or underscores.
+ngspice reads `vdd_val-extra` and `vdd_val.extra` as `vdd_val`, so the harness
+rejects both. Values can be numbers or single-line expressions such as
+`10u` and `{2*rate_val}`. Comparisons such as `>=` are allowed. Put each
+additional assignment in its own entry.
+
+The harness reserves `vdd_val`, `rate_val` and `temp_c` even on a grid
+without a rate axis. A second declaration can change the stimulus while
+leaving the corner label unchanged. The check ignores case and surrounding
+spaces or tabs, so `VDD_VAL` conflicts and `vdd_val_extra` is allowed. PEX
+takes temperature from the request and omits any `temp_c` entry from the body.
+
 ### Measurements: `let` expressions and threshold-crossing (`TRIG`) measurements
 
 Each `measure` entry becomes, by default, `let m_<name> = <expr>` followed by

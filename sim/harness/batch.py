@@ -63,7 +63,6 @@ from .pdk import GF180_NGSPICE_INIT, Pdk
 from .request_inputs import (
     BatchError,
     _parse_analysis,
-    _refuse_swept_params,
     tag_measurements,
     translate_measurements,
 )
@@ -75,6 +74,7 @@ from .runner import (
     PointResult,
     PreparedDut,
     PreparedOptions,
+    _checked_manifest_params,
     _options_and_include_lines,
     _param_lines,
     _pdk_include_line,
@@ -688,7 +688,9 @@ def compose_swept_body(
         "* swept in the request JSON (corners.process / temperature_c / params) over this one",
         "* body; the .param lines below are the defaults each corner overrides with alterparam.",
     ]
-    lines += _param_lines(tb, vdd=nominal_vdd, temp_c=temp_c, rate_mbps=rate_mbps)
+    lines += _param_lines(
+        tb, vdd=nominal_vdd, temp_c=temp_c, rate_mbps=rate_mbps, error=BatchError
+    )
     lines.append(_pdk_include_line(pdk))
     lines += _options_and_include_lines(options, dut.lines, tb.netlist)
     return "\n".join(lines) + "\n"
@@ -730,7 +732,7 @@ def build_swept_request(
     resumes lost shards -- and ``max_concurrent_jobs`` bounds how many of
     those jobs are in flight at once when given.
     """
-    _refuse_swept_params(tb, BatchError)
+    _checked_manifest_params(tb, BatchError)
     if axes is None:
         axes = swept_axes(points)
     if analysis is None:

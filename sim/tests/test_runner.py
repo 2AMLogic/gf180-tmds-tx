@@ -602,6 +602,65 @@ def _envelope_body(tb: tb_mod.Testbench) -> str:
     return body
 
 
+class SweptParameterTests(unittest.TestCase):
+    def _assert_rejected(self, params, reason):
+        tb, _ = dut_testbench(self, **SOLVER_METHOD_TRANSIENT, params=params)
+        pdk, point = fake_pdk(), make_point(vdd=2.97, rate_mbps=742.5)
+        for render, args, error in (
+            (runner_mod.compose_deck, (pdk, point), ValueError),
+            (batch_mod.compose_swept_body, (pdk, [point]), batch_mod.BatchError),
+            (batch_mod.build_swept_request, (pdk, [point], "b.spice"), batch_mod.BatchError),
+            (batch_mod.dry_run_swept_text, (pdk, [point]), batch_mod.BatchError),
+            (_envelope_body, (), envelope_mod.EnvelopeError),
+        ):
+            with self.subTest(params=params, path=render.__name__):
+                with self.assertRaises(error) as caught:
+                    render(tb, *args)
+                self.assertEqual(str(caught.exception), f"{tb.name}: manifest 'params' {reason}")
+
+    def test_manifest_cannot_override_a_point_in_any_deck_or_request(self):
+        for key in (
+            "vdd_val", "rate_val", "temp_c", "VDD_VAL", "RaTe_VaL", " TEMP_C ", " rate_val ",
+        ):
+            name = key.strip().lower()
+            self._assert_rejected({key: 3.3}, f"already defines the swept parameter {name!r}")
+
+    def test_each_key_must_be_one_spice_identifier(self):
+        # ngspice reads both vdd_val-extra and vdd_val.extra as vdd_val.
+        for key in ("vdd_val-extra", "vdd_val.extra", "rate_val x", "iload\n", "1x", " "):
+            self._assert_rejected({key: 3.2}, f"key {key!r} must be a single SPICE identifier")
+
+    def test_values_cannot_add_assignments_or_directives(self):
+        for value in (
+            "10u VDD_VAL=3.2", "10u,rate_val = 270", "{2*rate_val} other=1",
+            "10u\n.param temp_c=85", "10u\r.temp 85", "10u\n.temp 85", " ", ["10u"],
+        ):
+            self._assert_rejected(
+                {"iload": value}, "entry 'iload' must contain one assignment on one line"
+            )
+
+    def test_unrelated_params_keep_their_spelling_values_and_order(self):
+        params = {
+            " VDD_VAL_extra ": "10u", "Temp_C_Extra": 85, "my_rate_val": "{2*rate_val}",
+            "load2": "{rate_val >= 270 ? 10u : 20u}",
+        }
+        tb, _ = dut_testbench(self, **SOLVER_METHOD_TRANSIENT, params=params)
+        pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
+        batch_mod.dry_run_swept_text(tb, pdk, [point])
+        for body in (
+            runner_mod.compose_deck(tb, pdk, point),
+            batch_mod.compose_swept_body(tb, pdk, [point]),
+            _envelope_body(tb),
+        ):
+            self.assertIn(
+                ".param  VDD_VAL_extra =10u\n"
+                ".param Temp_C_Extra=85\n"
+                ".param my_rate_val={2*rate_val}\n"
+                ".param load2={rate_val >= 270 ? 10u : 20u}\n",
+                body,
+            )
+
+
 class SolverMethodOptionTests(unittest.TestCase):
     """Issue #796: ``--solver-method`` opts a run into ngspice's ``trap`` or
     ``gear`` transient integration through the one shared
