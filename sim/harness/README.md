@@ -221,7 +221,15 @@ minting a record:
 The `--backend batch` record leg (`batch._measurements`, issue #406) goes
 through the same translator and tagger: each request carries the three
 forms for the kind of its analysis and the `limits` of every `checks`
-entry, with no `spec_row` tags. A corner that violates a limit therefore
+entry, with no `spec_row` tags. All three builders reach them through one
+function, `request_inputs.request_measurements`, which refuses an `expr`
+entry `klt sim` would reject at submission: a name that is not a letter or
+underscore followed by letters, digits or underscores, or an expression
+holding a line feed or a carriage return. The batch leg holds every
+`measure` entry to both rules before translating it, raw `TRIG` entries
+included. The envelope and PEX writers check the `expr` entries only,
+because the pinned `klt sim` validates a request with a continued `.meas`
+card or a digit-leading `.meas` name. A corner that violates a limit therefore
 completes as a `fail` corner; `batch.swept_results` keeps that point as a
 graded result (the harness's `evaluate_results` turns it into a `fail`
 record), and an `error` or `inconclusive` corner is an error point.
@@ -335,13 +343,13 @@ a complete worked example):
 }
 ```
 
-`rates_mbps` and `transient` must be declared together — a rate axis with no
-solver-settings provenance, or solver settings with no declared operating
-point, are both load errors at manifest-load time
-(`sim/harness/testbench.py`'s `validate_transient`), which also
-cross-checks that `transient.tstep_s`/`tstop_s` actually match the `tran`
-line in `analyses` (a drifted-apart pair is exactly the kind of mistake that
-silently invalidates a "the eye is open" claim).
+`rates_mbps` and `transient` must be declared together. At load time,
+`validate_transient` checks every `tran` command in `analyses` and
+`analyses_by_rate` against the times the record will show. The first two
+arguments must match `tstep_s` and `tstop_s`. A per-rate command uses that
+rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
+the start time as the third argument and the matching maximum step as the
+fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
 `options` (optional) is a list of raw ngspice option strings, each emitted as
 its own `.options <entry>` line ahead of the tolerances `transient` declares.
@@ -470,6 +478,13 @@ leaving the corner label unchanged. The check ignores case and surrounding
 spaces or tabs, so `VDD_VAL` conflicts and `vdd_val_extra` is allowed. PEX
 takes temperature from the request and omits any `temp_c` entry from the body.
 
+The same comparison runs between entries. ngspice reads `cmetal_outp` and
+`CMETAL_OUTP` as one parameter and keeps the last assignment, so the order
+of two such keys in a manifest, including one written outside this repo,
+would decide the deck's value while the corner labels stayed the same. Keep
+one assignment per parameter under one spelling; the harness refuses a
+repeated name and reports both spellings.
+
 ### Measurements: `let` expressions and threshold-crossing (`TRIG`) measurements
 
 Each `measure` entry becomes, by default, `let m_<name> = <expr>` followed by
@@ -568,6 +583,12 @@ an amplitude-scaled copy of a waveform reports the same times.
 | `max_spread_pct` | the grid | `(max−min)/\|mean\|` must stay under the limit |
 | `min_spread_pct` | the grid | must *exceed* it — asserts the sweep really moved |
 
+A check holds these keys and an optional `description`, nothing else. Limits
+are read by key, so a misspelled one (`"max "`, `"min_spread_pc"`) would grade
+nothing and the measurement would pass without it; the manifest is refused
+when it loads instead, naming the measurement and quoting the key. A key set
+to `null` is an unset limit.
+
 `min_spread_pct` is a harness-integrity check: if `.temp` or a `.lib` section
 silently failed to apply, a strongly PVT-sensitive measurement would come back
 flat, and this catches that instead of reporting a suspiciously perfect result.
@@ -635,8 +656,13 @@ whose **Links** cite the manifest and whose "Stored evidence" table lists name,
 size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
 or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
 before simulating; a broker failure after the grid exits 3 with the staged
-bytes kept and no manifest or record written. `--no-write` debugging runs
-touch neither the store nor the evidence tree. Layout and rules:
+bytes kept and no manifest or record written.
+
+Before upload, the harness requires exactly one `<corner-id>.log` per
+requested point and no other `*.log` files. If a retry finds extra logs
+from a failed run, it exits 3 and keeps the files in the stage directory
+for inspection. `--no-write` debugging runs touch neither the store nor
+the evidence tree. See the layout and rules in
 `manifests/artifacts/README.md`.
 
 ## Spot campaigns (`sim/run_spot_campaign.py`)

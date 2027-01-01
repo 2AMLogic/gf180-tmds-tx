@@ -13,7 +13,7 @@ import functools
 import re
 
 from .runner import _is_raw_meas_expr
-from .testbench import Testbench
+from .testbench import POINT_CHECKS, Testbench
 
 
 class BatchError(RuntimeError):
@@ -126,12 +126,12 @@ def translate_measurements(
 
     ``kind`` is the analysis kind every ``.meas`` card is emitted for.
     Omitted, it is the bench's own default analysis (:func:`analysis_of`),
-    as the PEX caller wants. The batch record leg
-    (``batch._measurements``) and the signoff envelope
+    as the PEX caller wants. The batch record leg and the signoff envelope
     (``klt_envelope.build_request``, issue #1720) have already selected
     the kind their request runs -- a per-rate override may differ from the
     default -- and pass that, so the cards and the request's ``analysis``
-    cannot disagree.
+    cannot disagree. All three reach this through
+    :func:`request_measurements`.
     """
     if kind is None:
         kind, _args = analysis_of(tb)
@@ -244,7 +244,7 @@ def limits_of(check: dict) -> dict | None:
     keys compare corners with each other and have no per-corner meaning, so
     ``klt sim`` cannot grade them (``grid_problems`` re-applies them to the
     collected report). ``None`` when the entry carries neither bound."""
-    limits = {key: check[key] for key in ("min", "max") if check.get(key) is not None}
+    limits = {key: check[key] for key in POINT_CHECKS if check.get(key) is not None}
     return limits or None
 
 
@@ -294,3 +294,64 @@ def tag_measurements(
             tagged["spec_row"] = spec_rows[entry["name"]]
         out.append(tagged)
     return out
+
+
+#: The name ``klt sim`` accepts for an ``expr`` measurement. It is emitted
+#: as an ngspice vector name (``let <name> = ...``) and read back from the
+#: log under it, so no dots and no leading digit.
+_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _check_shape(tb, name: str, expr: str) -> None:
+    """Refuse a measurement ``klt sim`` cannot take as an ``expr`` entry: a
+    name that is not an ngspice vector name, or an expression holding a line
+    feed or a carriage return, either of which would split its one ``let``
+    line into a second control command."""
+    if not _NAME_RE.fullmatch(name):
+        raise EnvelopeError(
+            f"{tb.name}: measurement name {name!r} is not a valid klt sim name"
+        )
+    if "\n" in expr or "\r" in expr:
+        raise EnvelopeError(f"{tb.name}: measurement {name!r}: expression must be one line")
+
+
+def request_measurements(
+    tb: Testbench,
+    kind: str | None = None,
+    *,
+    node_rewrites: tuple[tuple[str, str], ...] = (),
+    spec_rows: dict[str, str] | None = None,
+    check_cards: bool = True,
+) -> list[dict]:
+    """``tb``'s ``measure`` map as the graded ``measurements`` of a ``klt
+    sim`` request: translated (:func:`translate_measurements`, for ``kind``
+    and through ``node_rewrites``), held to the name and one-line rules
+    (:func:`_check_shape`), then tagged with each entry's ``limits`` and
+    ``spec_rows`` (:func:`tag_measurements`).
+
+    The one measurements step of every request builder (issue #1960), so a
+    name or an expression ``klt sim`` would refuse at submission is refused
+    here, before a request is written or submitted. The PEX generator and
+    the item 5 envelope writer used to call the translator and the tagger
+    themselves and wrote such a request.
+
+    Every translated ``expr`` entry is checked, as emitted: ``klt sim``
+    applies both rules to that form. ``check_cards`` (the default) also
+    holds every ``measure`` entry to them before it is translated, raw
+    cards and ``PARAM`` formulas included -- the batch record leg's rule.
+    The envelope and PEX writers pass ``False``: the pinned ``klt sim``
+    (0.10.0) validates a request carrying a continued raw card or a
+    digit-leading ``.meas`` name, and a bench written that way stays
+    expressible there.
+
+    Every refusal -- these and the translator's and tagger's own -- is an
+    :class:`EnvelopeError`, the :class:`BatchError` the batch leg catches.
+    """
+    if check_cards:
+        for name, expr in tb.measure.items():
+            _check_shape(tb, name, expr)
+    entries = translate_measurements(tb, node_rewrites=node_rewrites, kind=kind)
+    for entry in entries:
+        if "expr" in entry:
+            _check_shape(tb, entry["name"], entry["expr"])
+    return tag_measurements(entries, tb, spec_rows)

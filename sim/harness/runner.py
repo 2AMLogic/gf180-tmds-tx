@@ -213,10 +213,12 @@ def run_wrdata_deck(
 #: Harness parameters a ``klt sim`` request sweeps per corner
 #: (``corners.params`` / ``corners.temperature_param``). Defined beside the
 #: emitter so the ``.param`` names a deck declares and the request and report
-#: keys that bind to them share one spelling.
+#: keys that bind to them share one spelling. ``SWEPT_PARAMS`` is the same
+#: three in the order a conflict with a manifest's own ``params`` is reported.
 SUPPLY_PARAM = "vdd_val"
 RATE_PARAM = "rate_val"
 TEMP_PARAM = "temp_c"
+SWEPT_PARAMS = (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM)
 
 # ngspice can stop reading a name at punctuation (vdd_val-extra sets
 # vdd_val), and a .param line can assign several names. Allow '=' in a
@@ -227,15 +229,18 @@ _PARAM_VALUE = re.compile(r"(?:[^\s=]|[ \t]|[!<>=]=)+")
 
 def _checked_manifest_params(
     tb: Testbench, error: type[BaseException], *, omit_temp: bool = False
-) -> list[tuple[str, str | float]]:
+) -> Iterable[tuple[str, str | float]]:
     """Return one assignment per manifest entry, preserving spelling and order.
 
-    SPICE ignores case and surrounding whitespace. Reserve all three names
-    even on rateless grids, reporting conflicts in supply, rate, temperature
-    order. PEX omits the temperature parameter entirely.
+    SPICE ignores case and surrounding whitespace, so two entries whose names
+    differ only that way are one parameter assigned twice and the deck would
+    keep whichever came last: refuse the pair, naming both spellings. The
+    three swept names are reserved even on rateless grids and are reported
+    as swept, not as repeats, in supply, rate, temperature order. PEX omits
+    the temperature parameter entirely, so a repeated ``temp_c`` is skipped
+    before any comparison.
     """
-    entries = []
-    names = set()
+    entries: dict[str, tuple[str, str | float]] = {}
     for key, value in tb.params.items():
         name = key.strip(" \t")
         if not _PARAM_NAME.fullmatch(name):
@@ -249,14 +254,18 @@ def _checked_manifest_params(
             raise error(
                 f"{tb.name}: manifest 'params' entry {key!r} must contain one assignment on one line"
             )
-        names.add(name)
-        entries.append((key, value))
-    for name in (SUPPLY_PARAM, RATE_PARAM, TEMP_PARAM):
-        if name in names:
+        if name in entries and name not in SWEPT_PARAMS:
+            raise error(
+                f"{tb.name}: manifest 'params' assigns {name!r} twice: "
+                f"{entries[name][0]!r} and {key!r} (SPICE ignores case and surrounding whitespace)"
+            )
+        entries[name] = (key, value)
+    for name in SWEPT_PARAMS:
+        if name in entries:
             raise error(
                 f"{tb.name}: manifest 'params' already defines the swept parameter {name!r}"
             )
-    return entries
+    return entries.values()
 
 
 def _rate_note(rate_mbps: float | None) -> str:

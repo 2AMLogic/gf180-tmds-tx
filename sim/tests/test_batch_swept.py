@@ -41,13 +41,17 @@ from _harness_fixtures import (  # noqa: E402
     NAMED_SOURCES,
     counted_byte_reads,
     counted_sources_reads,
+    dc_testbench,
     dut_testbench,
     fake_pdk,
+    frozen_clock,
     grid_of,
+    install_fake_klt,
     make_point,
     make_temp_dir,
     metadata_pdk,
     per_rate_testbench,
+    run_cli,
     transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
@@ -127,6 +131,8 @@ if mode == "extra":
     entries.append(entry("tt", 27.0, {"vdd_val": 1.0, "temp_c": 27.0}))
 if mode == "drop":
     entries.pop(0)
+if mode == "dup":
+    entries.append(entries[0])
 if mode == "noidentity":
     entries[0].pop("process")
     entries[0].pop("temperature_c")
@@ -814,7 +820,7 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertIn("klt sim kept its shard map under", str(caught.exception))
 
     def test_a_whole_request_refused_for_capacity_is_resubmitted_then_stops_the_leg(self):
-        self.set_modes({"swept": [REFUSED] * 4})
+        self.set_modes({"swept": REFUSED})
         with self.assertRaises(batch_mod.CapacityRefused) as caught:
             self.run_leg(log_dir=self.tmp / "logs")
         self.assertEqual(self.submits(), 4)
@@ -825,6 +831,22 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         log = (self.tmp / "logs" / "swept.no-report.log").read_text()
         self.assertEqual(log.count('"code": "batch_no_capacity"'), 4)
         self.assertIn("=== resubmit 3 of 3 after capacity refusal [batch_no_capacity] ===\n", log)
+
+    def test_a_later_refusal_counts_the_requested_points_earlier_requests_measured(self):
+        tb = per_rate_testbench(self)
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        for mode, measured in (
+            ("ok", 3), ("fail", 3), ("missing", 2), ("error", 2), ("drop", 2), ("extra", 3), ("dup", 3),
+        ):
+            with self.subTest(first_request=mode):
+                self.set_modes({"swept-1": mode, "swept-2": REFUSED})
+                with self.assertRaises(batch_mod.CapacityRefused) as caught:
+                    self.run_leg(tb=tb, points=points)
+                self.assertIn(
+                    f"{measured} of 6 points measured, {6 - measured} not measured "
+                    "(1 request refused for capacity)",
+                    str(caught.exception),
+                )
 
     def test_a_request_refused_once_then_launched_records_normally(self):
         self.set_modes({"swept": [REFUSED, "ok"]})
@@ -1046,6 +1068,57 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         request = json.loads(next(self.tmp.glob("**/swept-1.request.json")).read_text())
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
 
+    def test_retry_rejects_leftover_logs_before_upload(self):
+        """A failed leg leaves no Markdown to reserve its record ID (#1982)."""
+        install_fake_klt(self, self.tmp / "bin")
+        for mode, leftover in (("drop", "ff_27c_3.30v.log"), ("jsonerr", "swept.no-report.log")):
+            tb = dc_testbench(self)
+            root = tb.experiment_dir.parent
+            args = [
+                str(tb.directory), "--backend", "batch", "--temps", "27",
+                "--supply-tol", "0", "--subset-reason", self.REASON, "--corners", "tt",
+            ]
+            err = io.StringIO()
+            with (
+                self.subTest(mode=mode),
+                frozen_clock(),
+                mock.patch.object(cli_mod, "find_pdk", return_value=fake_pdk()),
+                mock.patch.object(cli_mod, "REPO_ROOT", root),
+                mock.patch.object(cli_mod, "WORK_DIR", root / "work"),
+                mock.patch.object(batch_mod, "KLT", str(self.klt)),
+                mock.patch.object(evidence_store_mod, "STAGE_ROOT", root / "stage"),
+                mock.patch.object(evidence_store_mod, "preflight"),
+                mock.patch.object(evidence_store_mod, "subprocess", wraps=subprocess) as uploader,
+                contextlib.redirect_stderr(err),
+            ):
+                self.set_modes({"swept": mode})
+                code, _ = run_cli(cli_mod.main, [*args, "ff"])
+                self.assertEqual(code, cli_mod.EXIT_SIM_ERROR, err.getvalue())
+                [stale] = (root / "stage").rglob("*.log")
+                self.assertEqual(stale.name, leftover)
+                original = stale.read_bytes()
+
+                self.set_modes({})
+                code, out = run_cli(cli_mod.main, args)
+                self.assertIn("summary (1/1 points ok", out)
+                self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, err.getvalue())
+                self.assertIn(str(stale.parent), err.getvalue())
+                uploader.run.assert_not_called()
+                self.assertEqual(stale.read_bytes(), original)
+                self.assertTrue((stale.parent / "tt_27c_3.30v.log").is_file())
+                self.assertFalse((root / "manifests").exists())
+                self.assertFalse((tb.experiment_dir / report_mod.SNAPSHOT_DIR).exists())
+                self.assertFalse((tb.experiment_dir / report_mod.RECORDS_DIR).exists())
+
+                # With the leftover set aside, the same point stores once.
+                stale.rename(root / leftover)
+                code, _ = run_cli(cli_mod.main, args)
+                self.assertEqual(code, cli_mod.EXIT_OK, err.getvalue())
+                uploader.run.assert_called_once()
+                [manifest] = (root / "manifests").rglob("*.manifest.json")
+                [entry] = json.loads(manifest.read_text())["entries"]
+                self.assertEqual(Path(entry["name"]).name, "tt_27c_3.30v.log")
+
     def test_an_incomplete_leg_exits_nonzero_and_writes_nothing(self):
         self._assert_incomplete_leg(("--subset-reason", self.REASON), "stage")
 
@@ -1085,14 +1158,28 @@ class SweptCliTests(StubKlt, unittest.TestCase):
             self.assertIn(f'"shard_map": "{shard_map}"', log)
 
     def test_a_refused_leg_exits_nonzero_and_writes_nothing(self):
-        self.set_modes({"swept-1": [REFUSED] * 4})
+        self.set_modes({"swept-1": REFUSED})
         run = self.cli("--subset-reason", self.REASON)
         self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
         self.assertIn("error: batch leg stopped on a fleet capacity refusal: the swept request was still refused after 3 resubmits [batch_no_capacity]", run["err"])
+        self.assertIn("0 of 6 points measured, 6 not measured (1 request refused for capacity)", run["err"])
         self.assertIn("nothing recorded", run["err"])
         self.assertIsNone(run["record"])
         self.assertEqual(self.submits("swept-1"), 4)
         self.assertEqual(self.submits("swept-2"), 0)
+
+    def test_a_leg_refused_at_a_later_request_reports_the_points_already_measured(self):
+        self.set_modes({"swept-2": REFUSED})
+        run = self.cli("--subset-reason", self.REASON)
+        self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+        self.assertIn("error: batch leg stopped on a fleet capacity refusal: the swept request was still refused after 3 resubmits [batch_no_capacity]", run["err"])
+        self.assertIn("3 of 6 points measured, 3 not measured (1 request refused for capacity)", run["err"])
+        self.assertIn("nothing recorded", run["err"])
+        self.assertIsNone(run["record"])
+        self.assertFalse(run["snapshotted"])
+        self.assertFalse(run["stored"])
+        self.assertEqual(self.submits("swept-1"), 1)
+        self.assertEqual(self.submits("swept-2"), 4)
 
     def test_a_limit_failure_records_a_fail_record(self):
         # The stub's ``fail`` verdicts complete every measurement at 1e-13,
