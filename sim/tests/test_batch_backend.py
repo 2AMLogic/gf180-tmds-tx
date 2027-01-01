@@ -1532,16 +1532,18 @@ class GridPreparationTests(unittest.TestCase):
     body of a request. No PDK, no klt: ``SOURCES`` and the DUT are files in a
     temporary directory and the submit is the in-process canned report.
 
-    The bench is the committed ``cml-driver-eye-mask``: 90 points over two
-    rates, whose 270.0 Mbps window repeats the default's text, so the grid
-    renders once and parses the default and the one window that differs.
+    Only the tests that call :meth:`eye_mask` read the committed
+    ``cml-driver-eye-mask``: 90 points over two rates, whose 270.0 Mbps
+    window repeats the default's text, so the grid renders once and parses
+    the default and the one window that differs. Every other test builds its
+    own bench and does not depend on that one loading.
     """
 
-    def setUp(self):
-        self.tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
-        self.grid = grid_of(self.tb)
-        self.rates = list(dict.fromkeys(p.rate_mbps for p in self.grid))
-        self.assertEqual(len(self.grid), 90)
+    def eye_mask(self, **overrides):
+        """A fresh load of the committed ``cml-driver-eye-mask`` and its
+        grid under ``overrides`` (the whole grid when there are none)."""
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        return tb, grid_of(tb, **overrides)
 
     @contextlib.contextmanager
     def rendered_kinds(self):
@@ -1561,14 +1563,16 @@ class GridPreparationTests(unittest.TestCase):
         return batch_mod._analysis_groups(points, batch_mod._preflight(tb, points).analyses)
 
     def test_the_preview_renders_once_and_parses_the_default_and_one_window(self):
-        self.assertEqual(self.rates, [742.5, 270.0])
+        tb, grid = self.eye_mask()
+        self.assertEqual(len(grid), 90)
+        self.assertEqual(list(dict.fromkeys(p.rate_mbps for p in grid)), [742.5, 270.0])
         with (
             self.rendered_kinds() as seen,
             parsed_lists() as parsed,
             mock.patch.object(batch_mod, "_prepare_options") as options,
             mock.patch.object(batch_mod, "compose_swept_body") as compose,
         ):
-            text = batch_mod.dry_run_swept_text(self.tb, fake_pdk(), self.grid, stage_model_inputs=True)[0]
+            text = batch_mod.dry_run_swept_text(tb, fake_pdk(), grid, stage_model_inputs=True)[0]
         options.assert_not_called()
         compose.assert_not_called()
         self.assertEqual(seen, ["tran"])
@@ -1576,7 +1580,7 @@ class GridPreparationTests(unittest.TestCase):
         # (the 270.0 Mbps override repeats the default text, issue #718);
         # the 90 points parse nothing themselves (93 before), and each rate
         # still gets its own window's request.
-        self.assertEqual(parsed, [self.tb.analyses, self.tb.analyses_for_rate(742.5)])
+        self.assertEqual(parsed, [tb.analyses, tb.analyses_for_rate(742.5)])
         self.assertEqual(text.count("# request "), 2)
 
     def test_the_submission_renders_once_and_writes_the_previews_documents(self):
@@ -1584,8 +1588,9 @@ class GridPreparationTests(unittest.TestCase):
         promise; the submission keeps it, file for file, and each request
         file holds exactly the preview's own document (the CLI previews with
         the same job bound the leg submits with)."""
+        tb, grid = self.eye_mask()
         text = batch_mod.dry_run_swept_text(
-            self.tb, fake_pdk(), self.grid, stage_model_inputs=True, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
+            tb, fake_pdk(), grid, stage_model_inputs=True, max_concurrent_jobs=batch_mod.MAX_IN_FLIGHT
         )[0]
         workdir = make_temp_dir(self) / "work"
         with (
@@ -1594,16 +1599,16 @@ class GridPreparationTests(unittest.TestCase):
             parsed_lists() as parsed,
             mock.patch.object(batch_mod, "swept_axes", wraps=batch_mod.swept_axes) as validated,
         ):
-            results = batch_mod.run_swept(self.tb, fake_pdk(), self.grid, workdir, stage_model_inputs=True)
+            results = batch_mod.run_swept(tb, fake_pdk(), grid, workdir, stage_model_inputs=True)
         # Each submitted group is validated once, for its body and request both.
         self.assertEqual(
             [c.args for c in validated.call_args_list],
-            [(group,) for _, group in self.groups(self.tb, self.grid)],
+            [(group,) for _, group in self.groups(tb, grid)],
         )
         self.assertEqual(seen, ["tran"])
-        self.assertEqual(parsed, [self.tb.analyses, self.tb.analyses_for_rate(742.5)])
-        self.assertEqual([r.status for r in results], ["ok"] * len(self.grid))
-        groups = {analysis: group for analysis, group in self.groups(self.tb, self.grid)}
+        self.assertEqual(parsed, [tb.analyses, tb.analyses_for_rate(742.5)])
+        self.assertEqual([r.status for r in results], ["ok"] * len(grid))
+        groups = {analysis: group for analysis, group in self.groups(tb, grid)}
         documents = {}
         for chunk in text.split("# request ")[1:]:
             heading, _, document = chunk.partition("\n")
@@ -1622,7 +1627,7 @@ class GridPreparationTests(unittest.TestCase):
             self.assertTrue(written.is_file(), f"{netlist} missing beside its request")
             analysis = (request["analysis"]["kind"], request["analysis"]["args"])
             self.assertEqual(
-                written.read_text(), batch_mod.compose_swept_body(self.tb, fake_pdk(), groups[analysis])
+                written.read_text(), batch_mod.compose_swept_body(tb, fake_pdk(), groups[analysis])
             )
 
     def test_each_request_takes_the_shared_measurements_and_its_rates_own_analysis(self):
@@ -1819,8 +1824,9 @@ class GridPreparationTests(unittest.TestCase):
 
     def test_the_preview_needs_no_version_lookup(self):
         pdk = metadata_pdk(self, NAMED_SOURCES)
+        tb, grid = self.eye_mask()
         with counted_sources_reads() as reads:
-            text = batch_mod.dry_run_swept_text(self.tb, pdk, self.grid)[0]
+            text = batch_mod.dry_run_swept_text(tb, pdk, grid)[0]
         self.assertEqual(reads, [])
         self.assertEqual(text.count("# request "), 2)
         self.assertNotIn("pdk=gf180mcuD@", text)
@@ -1840,12 +1846,12 @@ class GridPreparationTests(unittest.TestCase):
 
     def test_a_later_leg_observes_a_changed_sources_file(self):
         pdk = metadata_pdk(self, NAMED_SOURCES)
-        points = grid_of(self.tb, corners=["tt"], temperatures_c=[27.0])
+        tb, points = self.eye_mask(corners=["tt"], temperatures_c=[27.0])
 
         def leg(expect_reads: int) -> dict[str, str]:
             workdir = make_temp_dir(self) / "work"
             with swept_submit(), counted_sources_reads() as reads:
-                batch_mod.run_swept(self.tb, pdk, points, workdir)
+                batch_mod.run_swept(tb, pdk, points, workdir)
             self.assertEqual(len(reads), expect_reads)
             return {p.name: p.read_text() for p in workdir.glob("*.body.spice")}
 
