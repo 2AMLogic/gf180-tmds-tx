@@ -34,7 +34,7 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 if str(SIM_DIR) not in sys.path:
     sys.path.insert(0, str(SIM_DIR))
 
-from compare_records import Results, load_record, parse_results  # noqa: E402
+from compare_records import Results, is_error, load_record, parse_results  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
@@ -292,7 +292,7 @@ def clamp_cv_readings() -> tuple[dict[str, dict[str, float]], dict[str, Results]
         path = SIM_DIR / "esd-diode-clamp-cv" / "records" / f"{record_id}.md"
         tables[record_id] = _, rows, statuses = parse_results(load_record(path))
         for corner, row in rows.items():
-            if not statuses[corner].startswith("ERROR"):
+            if not is_error(statuses[corner]):
                 readings.setdefault(corner, row)
     return readings, tables
 

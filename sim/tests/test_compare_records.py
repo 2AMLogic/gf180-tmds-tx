@@ -70,6 +70,22 @@ def _pair(stem: str, table: list[tuple]) -> tuple[cmp_mod.Results, cmp_mod.Resul
     return cmp_mod.parse_results(a), cmp_mod.parse_results(b)
 
 
+def _verdict_pair(table: list[tuple]) -> tuple[cmp_mod.Results, cmp_mod.Results]:
+    """Two records with the same finite readings at every corner, whose verdict
+    cells are ``table``'s ``(corner, baseline verdict, candidate verdict)``."""
+    a = _record(
+        "20260109-000000-abcdef9",
+        "schematic",
+        [(corner, "0.5", "3.05", verdict) for corner, verdict, _ in table],
+    )
+    b = _record(
+        "20260110-000000-abcdefa",
+        "extracted",
+        [(corner, "0.5", "3.05", verdict) for corner, _, verdict in table],
+    )
+    return cmp_mod.parse_results(a), cmp_mod.parse_results(b)
+
+
 def _row(rows: list[dict], measurement: str) -> dict:
     return {row["measurement"]: row for row in rows}[measurement]
 
@@ -429,6 +445,81 @@ class CompareTests(unittest.TestCase):
         self.assertIn("- candidate `b` — netlist provenance: extracted", text)
 
 
+class VerdictChangeTests(unittest.TestCase):
+    """The verdict list reports a changed outcome. The message after ``ERROR``
+    says why a point produced no result; a different reason is not a different
+    outcome."""
+
+    NO_REPORT = "ERROR — klt sim exit 1, no JSON report: }"
+    REFUSED = "ERROR — klt sim exit 1, no JSON report: [batch_no_capacity] launch failed (exit 75)"
+    LOW_SWING = "FAIL — swing min=0.4 (got 0.38)"
+    HIGH_VCM = "FAIL — vcm max=3.3 (got 3.31)"
+
+    def test_bare_and_annotated_errors_are_one_outcome(self):
+        for cell in ("ERROR", "ERROR —", self.NO_REPORT, self.REFUSED):
+            self.assertTrue(cmp_mod.is_error(cell), cell)
+        for cell in (None, "", "PASS", "FAIL", self.LOW_SWING, "FAIL — ERROR_rate max=0 (got 1)"):
+            self.assertFalse(cmp_mod.is_error(cell), cell)
+
+    def test_point_that_errored_in_both_records_is_not_a_change(self):
+        a, b = _verdict_pair(
+            [
+                ("ff_-40c_3.63v", "ERROR", self.NO_REPORT),
+                ("ss_125c_2.97v", self.NO_REPORT, self.REFUSED),
+                ("tt_27c_3.30v", self.REFUSED, "ERROR"),
+            ]
+        )
+        for baseline, candidate in ((a, b), (b, a)):
+            with self.subTest(baseline=baseline[2]["ss_125c_2.97v"]):
+                rows, _, verdicts = cmp_mod.compare(baseline, candidate)
+                self.assertEqual(verdicts, [])
+                # The readings in those rows are still compared.
+                for row in rows:
+                    self.assertEqual((row["pairs"], row["shared"]), (3, 3), row["measurement"])
+        # ...and each record still says which points errored, and why.
+        self.assertEqual(a[2]["ss_125c_2.97v"], self.NO_REPORT)
+        self.assertEqual(b[2]["ss_125c_2.97v"], self.REFUSED)
+
+    def test_change_into_or_out_of_error_keeps_its_diagnostic_in_corner_order(self):
+        a, b = _verdict_pair(
+            [
+                ("tt_27c_3.30v", self.LOW_SWING, "ERROR"),
+                ("ss_125c_2.97v", "PASS", self.REFUSED),
+                ("sf_27c_3.30v", self.REFUSED, self.NO_REPORT),
+                ("ff_-40c_3.63v", self.NO_REPORT, "PASS"),
+            ]
+        )
+        _, _, verdicts = cmp_mod.compare(a, b)
+        self.assertEqual(
+            verdicts,
+            [
+                f"ff_-40c_3.63v: {self.NO_REPORT} -> PASS",
+                f"ss_125c_2.97v: PASS -> {self.REFUSED}",
+                f"tt_27c_3.30v: {self.LOW_SWING} -> ERROR",
+            ],
+        )
+
+    def test_different_failed_limits_are_a_change(self):
+        a, b = _verdict_pair(
+            [
+                ("ss_125c_2.97v", self.LOW_SWING, self.HIGH_VCM),
+                ("tt_27c_3.30v", self.LOW_SWING, self.LOW_SWING),
+            ]
+        )
+        _, _, verdicts = cmp_mod.compare(a, b)
+        self.assertEqual(verdicts, [f"ss_125c_2.97v: {self.LOW_SWING} -> {self.HIGH_VCM}"])
+
+    def test_missing_verdict_is_reported_beside_an_error(self):
+        a, b = _verdict_pair([("tt_27c_3.30v", self.NO_REPORT, self.REFUSED)])
+        unstated = (*b[:2], {})
+        _, _, verdicts = cmp_mod.compare(a, unstated)
+        self.assertEqual(verdicts, [f"tt_27c_3.30v: {self.NO_REPORT} -> ?"])
+        _, _, verdicts = cmp_mod.compare(unstated, a)
+        self.assertEqual(verdicts, [f"tt_27c_3.30v: ? -> {self.NO_REPORT}"])
+        _, _, verdicts = cmp_mod.compare(unstated, unstated)
+        self.assertEqual(verdicts, [])
+
+
 class MainTests(unittest.TestCase):
     A = "20260101-000000-abcdef1"
     B = "20260102-000000-abcdef2"
@@ -502,6 +593,10 @@ class CommittedRecordTests(unittest.TestCase):
 
     BASELINE = "20260819-053140-72b44e8"
     CANDIDATE = "20261221-071332-d655221"
+    #: The 45-point grid run that superseded ``CANDIDATE``, and the points the
+    #: batch fleet refused in it that ``CANDIDATE`` had not completed either.
+    GRID = "20261221-183056-1363542"
+    ERRORED_IN_BOTH = ["fs_27c_2.97v", "fs_27c_3.63v", "ss_27c_2.97v"]
 
     def test_partial_clamp_cv_record_reports_25_of_45_pairs(self):
         code, out = run_cli(
@@ -523,6 +618,46 @@ class CommittedRecordTests(unittest.TestCase):
         for line in rows:
             self.assertIn(" | 25/45 | ", line)
         self.assertIn("Per-corner verdict changes: none", out)
+
+    def test_clamp_cv_points_that_errored_in_both_runs_are_not_verdict_changes(self):
+        """26 verdict cells differ between the 25/45 record and the grid run,
+        but at three of those points neither run produced a result: only the
+        diagnostic differs, so 23 outcomes changed."""
+        baseline, candidate = (
+            cmp_mod.parse_results(
+                cmp_mod.load_record(cmp_mod.record_path("esd-diode-clamp-cv", record_id))
+            )
+            for record_id in (self.CANDIDATE, self.GRID)
+        )
+        before, after = baseline[2], candidate[2]
+        differing = sorted(corner for corner in before if before[corner] != after[corner])
+        self.assertEqual(len(differing), 26)
+
+        rows, unmatched, verdicts = cmp_mod.compare(baseline, candidate)
+        self.assertEqual(unmatched, [])
+        self.assertEqual(
+            [(row["pairs"], row["shared"], row["abs"]["delta"]) for row in rows],
+            [(19, 45, 0.0)] * 8,
+        )
+        self.assertEqual(
+            [entry.partition(": ")[0] for entry in verdicts],
+            [corner for corner in differing if corner not in self.ERRORED_IN_BOTH],
+        )
+        self.assertEqual(len(verdicts), 23)
+        completed = [entry for entry in verdicts if entry.endswith(" -> PASS")]
+        refused = [entry for entry in verdicts if ": PASS -> ERROR — " in entry]
+        self.assertEqual((len(completed), len(refused)), (17, 6))
+        for entry in completed:
+            self.assertIn(": ERROR — klt sim exit 1, no JSON report: } -> PASS", entry)
+        for entry in refused:
+            self.assertIn("[batch_no_capacity]", entry)
+        # Both records still identify the three points as errored, each with
+        # its own diagnostic.
+        for corner in self.ERRORED_IN_BOTH:
+            with self.subTest(corner=corner):
+                self.assertEqual(before[corner], "ERROR — klt sim exit 1, no JSON report: }")
+                self.assertTrue(cmp_mod.is_error(after[corner]))
+                self.assertIn("[batch_no_capacity]", after[corner])
 
 
 class RecordPathTests(unittest.TestCase):
