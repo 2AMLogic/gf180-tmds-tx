@@ -488,6 +488,25 @@ class TranslationFormTests(unittest.TestCase):
         matcher.finditer.assert_not_called()
         matcher.sub.assert_not_called()
 
+    def test_forward_reference_and_literal_probe_share_one_scan(self):
+        tb = SimpleNamespace(name="b", measure={"diff": "m_a - v(m_a) + m_a", "a": "v(in)"})
+        for rewrites in ((), (("tail", "out"),)):
+            with self.subTest(rewrites=rewrites), mock.patch.object(
+                request_inputs, "_REF_OR_PROBE_RE", wraps=request_inputs._REF_OR_PROBE_RE
+            ) as matcher:
+                entries = klt.translate_measurements(tb, node_rewrites=rewrites)
+                self.assertEqual(entries, [
+                    {"name": "a", "expr": "v(in)"},
+                    {"name": "diff", "expr": "a - v(m_a) + a"},
+                ])
+                matcher.sub.assert_called_once()
+                matcher.finditer.assert_not_called()
+
+    def test_node_rewrite_cannot_hide_an_unknown_reference(self):
+        tb = SimpleNamespace(name="b", measure={"scaled": "m_missing+1"})
+        with self.assertRaisesRegex(klt.EnvelopeError, "references unknown .*'missing'"):
+            klt.translate_measurements(tb, node_rewrites=(("m_missing", "gain"),))
+
     def test_node_rewrite_can_introduce_measurement_prefix(self):
         tb = SimpleNamespace(name="b", measure={"scaled": "tail+1", "probe": "v(tail)"})
         entries = klt.translate_measurements(tb, node_rewrites=(("tail", "m_gain"),))
@@ -612,6 +631,23 @@ class SharedMeasurementCheckTests(unittest.TestCase):
     @staticmethod
     def bench(measure: dict[str, str]) -> SimpleNamespace:
         return SimpleNamespace(name="unit-bench", measure=measure, checks={})
+
+    def test_untagged_requests_return_fresh_entries_without_copying(self):
+        tb = self.bench({"a": "v(in)"})
+        with mock.patch.object(
+            request_inputs, "tag_measurements", wraps=klt.tag_measurements
+        ) as tag:
+            first = request_inputs.request_measurements(tb)
+            first[0]["expr"] = "changed"
+            second = request_inputs.request_measurements(tb, spec_rows={})
+        self.assertEqual(second, [{"name": "a", "expr": "v(in)"}])
+        tag.assert_not_called()
+        self.assertIsNot(klt.tag_measurements(second, tb)[0], second[0])
+
+    def test_spec_row_without_checks_is_still_refused(self):
+        tb = self.bench({"a": "v(in)"})
+        with self.assertRaisesRegex(klt.EnvelopeError, "spec row tag on unchecked measurement 'a'"):
+            request_inputs.request_measurements(tb, spec_rows={"a": "1"})
 
     def test_an_expr_entry_klt_sim_would_refuse_is_refused_whoever_asks(self):
         for measure, message in (
