@@ -382,6 +382,77 @@ class FieldParsingTests(unittest.TestCase):
             ("Links", 1, "- Raw logs: `sim/x/corners/<id>/`\ndeeper"),
         )
 
+    def test_a_field_block_keeps_its_header_line_and_its_blank_lines(self):
+        """``field_blocks`` is the boundary scan under ``parse_fields``: a
+        field's block is the line its header is on and its lines, stripped,
+        the inline text first -- a blank or whitespace-only line kept as
+        ``""`` where it fell -- up to the next top-level line. A line outside
+        every field is in no block, however it is indented."""
+        text = "\n".join([
+            "# Record",
+            "",
+            "- **Record ID**: first  ",
+            "- **Result**:",
+            "",
+            "  | corner-id | vout | pass/fail |",
+            "  |---|---|---|",
+            "   ",
+            "  Spread across the grid:",
+            "",
+            "## A note",
+            "",
+            "  | corner-id | vout | pass/fail |",
+            "- **Links**: see logs",
+        ])
+        blocks, duplicates = evidence_lint.field_blocks(text)
+        self.assertEqual(duplicates, [])
+        self.assertEqual(list(blocks), ["Record ID", "Result", "Links"])
+        self.assertEqual(blocks["Record ID"], (3, ["first"]))
+        self.assertEqual(
+            blocks["Result"],
+            (
+                4,
+                [
+                    "",
+                    "",
+                    "| corner-id | vout | pass/fail |",
+                    "|---|---|---|",
+                    "",
+                    "Spread across the grid:",
+                    "",
+                ],
+            ),
+        )
+        self.assertEqual(blocks["Links"], (14, ["see logs"]))
+        fields, _ = evidence_lint.parse_fields(text)
+        self.assertEqual(
+            (fields["Result"].line, fields["Result"].value),
+            (4, "| corner-id | vout | pass/fail |\n|---|---|---|\nSpread across the grid:"),
+        )
+
+    def test_a_repeated_field_has_no_block_of_its_own(self):
+        """Each repeat is reported, in order, and its lines join no block:
+        the first occurrence keeps its header line and its own lines."""
+        text = "\n".join([
+            "- **Claim**: first claim",
+            "  - first continuation",
+            "- **Claim**: second claim",
+            "  - second continuation",
+            "- **Links**: see logs",
+            "- **Claim**: third claim",
+            "- **Links**: again",
+            "  - third continuation",
+        ])
+        blocks, duplicates = evidence_lint.field_blocks(text)
+        self.assertEqual(duplicates, ["Claim", "Claim", "Links"])
+        self.assertEqual(
+            blocks,
+            {
+                "Claim": (1, ["first claim", "- first continuation"]),
+                "Links": (5, ["see logs"]),
+            },
+        )
+
     def test_a_field_carries_its_name_line_and_value_only(self):
         """The raw inline text and continuation lines stay in the parser: a
         returned field is its name, its header line and the value assembled

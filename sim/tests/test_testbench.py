@@ -492,6 +492,41 @@ class PerRateTransientWindowTests(unittest.TestCase):
                 transient={"tstep_s": 2e-12, "tstop_s": 20e-9},
             )
 
+    def test_each_window_map_rejects_a_repeated_numeric_rate(self):
+        # The other map agrees with the last entry, so silently overwriting
+        # the first would let the shorter window pass the timing checks.
+        for first, last in (("270", "270.0"), ("270.0", "270")):
+            both_lines = {first: DEFAULT_TRAN_LINE, last: SHORT_TRAN_LINE}
+            both_stops = {first: 20e-9, last: 5e-9}
+            for field, lines, stops in (
+                ("analyses_by_rate", both_lines, {last: 5e-9}),
+                ("transient.tstop_s_by_rate", {last: SHORT_TRAN_LINE}, both_stops),
+            ):
+                with self.subTest(field=field, first=first):
+                    settings = {"tstep_s": 2e-12, "tstop_s": 20e-9, "tstop_s_by_rate": stops}
+                    with self.assertRaises(ValueError) as caught:
+                        self._tb(analyses_by_rate=lines, transient=settings)
+                    self.assertIn(
+                        f"tb.json: {field!r} has duplicate rate 270 Mbps", str(caught.exception)
+                    )
+
+    def test_rate_spellings_can_differ_across_window_maps(self):
+        for line_key, stop_key in (("270", "270.0"), ("270.0", "270")):
+            with self.subTest(line_key=line_key):
+                settings = {
+                    "tstep_s": 2e-12, "tstop_s": 20e-9,
+                    "tstop_s_by_rate": {stop_key: "5e-9"},
+                }
+                tb = self._tb(analyses_by_rate={line_key: SHORT_TRAN_LINE}, transient=settings)
+                self.assertIn(f"  {SHORT_TRAN_LINE}", self._deck(tb, 270.0))
+                self.assertEqual(tb.provenance()["transient"], settings)
+
+    def test_per_rate_fields_must_be_maps(self):
+        with self.assertRaisesRegex(ValueError, "'analyses_by_rate' must be a map"):
+            self._tb(analyses_by_rate=[])
+        with self.assertRaisesRegex(ValueError, r"'transient\.tstop_s_by_rate' must be a map"):
+            self._tb(transient={"tstep_s": 2e-12, "tstop_s": 20e-9, "tstop_s_by_rate": None})
+
     def _with_tmax(self, default="20e-12", mapped="20e-12", **overrides):
         return self._tb(
             transient={

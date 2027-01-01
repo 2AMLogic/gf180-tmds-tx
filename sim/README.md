@@ -473,8 +473,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
 - **Record differences.** A batch record carries `environment.backend:
   batch`, a `batch job` line per corner, and the ngspice version the runner
   reported (not this host's). A corner's `batch job` is the shard job that
-  ran it, read from the corner's artifacts path in the report (klt keeps each
-  job's units under `<outdir>/<job id>/`); a corner nothing attributes lists
+  ran it, read from the corner's artifacts path in the report: klt keeps each
+  job's units under `<outdir>/<job id>/<unit>/`, and only that job directory
+  is read, so where the scratch tree sits never changes the job a corner
+  cites. A corner nothing attributes lists
   every job the receipt names. One log per corner holds the submit
   transcripts, that corner's report entry and the fleet's job ids; the whole
   report stays in `report.json` under the scratch output directory.
@@ -715,7 +717,10 @@ record's author, not the harness:
   record was wrong). `sim/compare_records.py <experiment> <baseline-id>
   <candidate-id>` computes the worst absolute and relative per-corner delta
   for every shared measurement, plus any verdict change, so the comparison
-  is machine-computed rather than transcribed by eye. A point that errored in
+  is machine-computed rather than transcribed by eye. It reads each record's
+  measurements from the per-corner table under its **Result** field and from
+  nowhere else: a table in a free-text note is not compared, even one that
+  repeats the `corner-id` heading to quote a few corners. A point that errored in
   both records is not a verdict change, whatever message each run left: the
   records keep their own diagnostics. Each row also carries
   a `pairs` count — shared corners with a finite number in both records, over all

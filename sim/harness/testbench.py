@@ -411,6 +411,30 @@ def _sweep(values: object, name: str, path: Path) -> tuple:
     return tuple(values)
 
 
+def _rate_map(
+    values: object,
+    name: str,
+    path: Path,
+    parse_value: Callable[[str, object], object] | None = None,
+) -> dict:
+    """Index one window map by Mbps without changing the manifest's spelling.
+
+    A second key such as "270.0" beside "270" would otherwise replace the
+    first window before the analysis and stop time are compared.
+    """
+    if not isinstance(values, dict):
+        raise ValueError(
+            f"{path}: {name!r} must be a map keyed by rate, got {type(values).__name__}"
+        )
+    by_rate = {}
+    for key, value in values.items():
+        rate = float(key)
+        if rate in by_rate:
+            raise ValueError(f"{path}: {name!r} has duplicate rate {rate:g} Mbps")
+        by_rate[rate] = value if parse_value is None else parse_value(key, value)
+    return by_rate
+
+
 def _require(manifest: dict, key: str, path: Path):
     if key not in manifest:
         raise ValueError(f"{path}: missing required key {key!r}")
@@ -642,10 +666,9 @@ def load(
         supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
         analyses=tuple(manifest.get("analyses", ("op",))),
-        analyses_by_rate={
-            float(rate): line
-            for rate, line in manifest.get("analyses_by_rate", {}).items()
-        },
+        analyses_by_rate=_rate_map(
+            manifest.get("analyses_by_rate", {}), "analyses_by_rate", manifest_path
+        ),
         measure=measure,
         params={k: v for k, v in manifest.get("params", {}).items()},
         checks=dict(manifest.get("checks", {})),
@@ -863,17 +886,12 @@ def validate_transient(tb: Testbench) -> None:
         for key in TRAN_TIME_TOKENS if key in tb.transient
     }
     _validate_tran_lines(tb, tb.analyses, "analyses", times)
-    tstop_by_rate_raw = tb.transient.get("tstop_s_by_rate", {})
-    if not isinstance(tstop_by_rate_raw, dict):
-        raise ValueError(
-            f"{tb.directory / MANIFEST_NAME}: 'transient.tstop_s_by_rate' must be a "
-            "map of rate -> tstop (seconds), not "
-            f"{type(tstop_by_rate_raw).__name__}"
-        )
-    tstop_by_rate = {
-        float(rate): declared_seconds(f"tstop_s_by_rate[{rate}]", value)
-        for rate, value in tstop_by_rate_raw.items()
-    }
+    tstop_by_rate = _rate_map(
+        tb.transient.get("tstop_s_by_rate", {}),
+        "transient.tstop_s_by_rate",
+        tb.directory / MANIFEST_NAME,
+        parse_value=lambda key, value: declared_seconds(f"tstop_s_by_rate[{key}]", value),
+    )
     for rate in sorted(tb.analyses_by_rate.keys() | tstop_by_rate.keys()):
         _validate_rate_declared(tb, rate)
         line = tb.analyses_by_rate.get(rate)
