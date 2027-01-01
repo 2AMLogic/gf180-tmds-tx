@@ -62,7 +62,9 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   enumerates every resized instance by name in the record), and records
   SHA-256 digests of all three inputs so "the exact netlist revision" is
   verifiable rather than a
-  filename. Every constraint assumption that shapes the verdict is stated
+  filename -- the digests of the one copy of each that the run read (see
+  "Finding the run that wrote an input"). Every constraint assumption that
+  shapes the verdict is stated
   in the module docstring, in the generated SDC, and in the evidence
   record. See that docstring for why the record reports two verdicts
   (register-to-register, and whole-design including the input-port paths).
@@ -195,6 +197,48 @@ writes one evidence record covering all of them. `--no-record` runs the
 analysis and the per-run logs without minting a record, for iterating on
 constraints. Fails loudly if the routed DEF does not realize the committed
 netlist, rather than silently timing a stale layout.
+
+Each run copies the netlist, the routed DEF and the SPEF once to its own
+directory under `flow/build/`. The netlist/DEF check, all ten passes and the
+hashes in the record read those copies, so a synthesis, P&R or extraction run
+that replaces a shared file partway through cannot put two layouts in one
+record. The saved OpenSTA scripts name the copies: to replay one elsewhere,
+put files with the record's hashes at its `read_def` and `read_spef` paths.
+
+### Finding the run that wrote an input
+
+An STA record gives the SHA-256 of its netlist, routed DEF and SPEF and names
+no upstream run. Each upstream driver prints the hash of the file it wrote in
+its own record, taken before the file reaches the shared path:
+
+| Input | Written by | Hash is in that record's |
+|---|---|---|
+| `netlist/tmds_encoder.synth.v` | `synth_tmds_encoder.py` | "Netlist" link |
+| `pnr/tmds_encoder.def` | `pnr_tmds_encoder.py` | "Routed DEF" link |
+| `sta/tmds_encoder.spef` | `sdf_tmds_encoder.py` | "SPEF" link |
+
+Search `tmds_encoder/records/` for the hash. The P&R record's "OpenROAD
+script" link is the timing configuration that produced the layout. An SDF
+record also gives the hash of the DEF it extracted ("P&R revision cited"), so
+the DEF and SPEF in an STA record can be checked to belong together.
+
+P&R records written before issue #1965, and synthesis and SDF records written
+before issue #2150, print no hash. The committed netlist, DEF and SPEF come
+from three such runs. STA record `20260817-110611-37e197a` is the link: it
+printed each file's hash beside the ID of the run that wrote it.
+
+| Input | SHA-256 | Record of the run that wrote it |
+|---|---|---|
+| netlist | `dea60b1b9d296a9467c60f9174737167b0ec160332e9b2f7745252ef09a719a6` | `20260817-105547-049c240` |
+| routed DEF | `5a887d9a2bdcc15699340192b7568f41dcc01909b4f707e6110ecfbec502c890` | `20260817-105608-049c240` |
+| SPEF | `e4c394358b7dc448186a6f1dcf6d39b850117feb41bc64bea0db98f761cd1e1e` | `20260817-105709-049c240` |
+
+That record's three IDs were constants in the driver, so on their own they
+do not prove which files it read. Two other sources agree with them here.
+Commit `09827ceb` is the last to change any of the three files, and it added
+those three records and no other synthesis, P&R or SDF record. The SPEF's
+own `*DATE` header, 10:57:09 on August 17, 2026, is the SDF record's
+timestamp.
 
 **Item 7 digital (post-layout functional verification).** Run the SDF
 simulation from the repository root with the gf180mcuD PDK and the

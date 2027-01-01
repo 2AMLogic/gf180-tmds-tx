@@ -18,6 +18,12 @@ Committed by the upstream drivers, plus the gf180mcu PDK and OpenROAD on
 The routed DEF must realize that netlist; `assert_def_matches_netlist`
 fails the run otherwise rather than silently timing a stale layout.
 
+An upstream driver can replace any of the three while this one runs, so a run
+copies them once to its own directory under `flow/build/` and reads only the
+copies: for that check, for every OpenSTA pass and for the SHA-256 the record
+gives each. To find the run that wrote a file, see "Finding the run that wrote
+an input" in `flow/README.md`.
+
 ## Invocation
 
     python3 flow/sta_tmds_encoder.py [--no-record]
@@ -65,7 +71,9 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -75,7 +83,7 @@ if not __package__:  # launched by file path
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record, DRIVING_CELL, OUTPUT_LOAD_PF)
 from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses lef_paths, STD_CELL_LIB, run_openroad, openroad_failed, openroad_version)
-from flow import sdf_tmds_encoder as sdf  # noqa: E402  (reuses SPEF_PATH)
+from flow import sdf_tmds_encoder as sdf  # noqa: E402  (reuses SPEF_PATH, RCX_RC_CORNER)
 
 TOP = "tmds_encoder"
 
@@ -84,11 +92,6 @@ STA_DIR = OUT_DIR / "sta"
 REPORTS_DIR = OUT_DIR / "reports"
 
 SDC = STA_DIR / f"{TOP}.sdc"
-
-# Upstream evidence records this analysis is run against (cited in the record).
-SYNTH_RECORD_ID = "20260817-105547-049c240"  # issue #115, four-stage (DR-0009) gate-level netlist
-PNR_RECORD_ID = "20260817-105608-049c240"  # issue #115, CTS/setup+hold-repaired routed DEF (four-stage)
-SPEF_RECORD_ID = "20260817-105709-049c240"  # issue #115, post-CTS extracted parasitics (four-stage)
 
 # Every 3.3 V corner the vendored gf180mcu_fd_sc_mcu9t5v0 library ships.
 CORNERS: dict[str, str] = {
@@ -295,13 +298,32 @@ set_clock_uncertainty 0.0000 [get_clocks clk]
 """
 
 
-def build_tcl(tech_lef: Path, sc_lef: Path, liberty: Path, sdc: Path) -> str:
+def copy_inputs(rid: str) -> tuple[Path, Path, Path]:
+    """This run's own copies of the netlist, the routed DEF and the SPEF.
+
+    Each is one shared path per checkout, and its upstream driver can replace
+    it while this one runs. That driver publishes with a single rename, so a
+    copy is one complete revision. The netlist/DEF check, every pass and the
+    record's hashes read the copies, so no record mixes two layouts.
+    """
+    pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR))
+    sources = (synth.NETLIST_PATH, pnr.FINAL_DEF, sdf.SPEF_PATH)
+    copies = tuple(run_dir / source.name for source in sources)
+    for source, copy in zip(sources, copies):
+        shutil.copyfile(source, copy)
+    return copies
+
+
+def build_tcl(
+    tech_lef: Path, sc_lef: Path, liberty: Path, routed_def: Path, spef: Path, sdc: Path
+) -> str:
     return f"""\
 read_lef {tech_lef}
 read_lef {sc_lef}
 read_liberty {liberty}
-read_def {pnr.FINAL_DEF}
-read_spef {sdf.SPEF_PATH}
+read_def {routed_def}
+read_spef {spef}
 read_sdc {sdc}
 
 puts "=== SETUP_WORST ==="
@@ -459,14 +481,17 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    when, rid = synth.new_record_id()
     try:
+        netlist, routed_def, spef = copy_inputs(rid)
+        input_sha256 = tuple(synth.sha256(path) for path in (netlist, routed_def, spef))
         (
             instance_count,
             physical_only_count,
             timing_inserted_count,
             resized_instances,
-        ) = assert_def_matches_netlist(synth.NETLIST_PATH, pnr.FINAL_DEF)
-    except StaError as exc:
+        ) = assert_def_matches_netlist(netlist, routed_def)
+    except (StaError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(
@@ -478,7 +503,6 @@ def main() -> int:
     for line in resized_instances:
         print(f"  resized by repair_timing: {line}")
 
-    when, rid = synth.new_record_id()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     STA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -497,7 +521,8 @@ def main() -> int:
             print(f"STA: corner {corner}, target {target} ({freq_mhz:g} MHz) ...")
             try:
                 returncode, log_text = pnr.run_openroad(
-                    build_tcl(tech_lef, sc_lef, liberties[corner], sdc_path), log_path
+                    build_tcl(tech_lef, sc_lef, liberties[corner], routed_def, spef, sdc_path),
+                    log_path,
                 )
             except pnr.PnrError as exc:
                 print(f"ERROR: {exc}", file=sys.stderr)
@@ -536,6 +561,7 @@ def main() -> int:
                 resized_instances,
                 dirty,
                 sha,
+                input_sha256,
             ),
         )
         if status:
@@ -601,7 +627,11 @@ def render_record(
     resized_instances: list[str],
     dirty,
     sha,
+    input_sha256: tuple[str, str, str],
 ) -> str:
+    """The record of one run. ``input_sha256`` holds the hashes of the run's own
+    copies of the netlist, the routed DEF and the SPEF, in that order."""
+    netlist_sha256, def_sha256, spef_sha256 = input_sha256
     netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
     routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
     spef = Path(os.path.relpath(sdf.SPEF_PATH, REPO_ROOT)).as_posix()
@@ -620,28 +650,18 @@ def render_record(
 # Record {rid}
 
 - **Record ID**: {rid}
-- **Claim**: Static timing analysis (setup **and** hold) has been re-run
-  (issue #115, following #83's record `20260816-172539-930e864`, #100's
-  `20260817-001614-064d550` and #110's DR-0008 record
-  `20260817-012556-7d9130d`) on the four-stage gate-level netlist issue
-  #115 produced -- `rtl/tmds_encoder.v` is the four-stage pipeline
-  `spec/tmds-tx.md` DR-0009 specifies (S1 popcount/threshold, S2
-  parallel-prefix transition-minimized word, S3 accumulator-independent
-  DC-balance candidates, S4 decision + accumulator recurrence) -- as
-  physically realized by issue #115's own routed layout with issue #115's
-  own re-extracted post-route parasitics back-annotated. It times that
-  **one fixed layout** -- nothing is re-synthesized, re-placed or re-routed
-  here -- at all five 3.3 V liberty corners the `{pnr.STD_CELL_LIB}`
-  library ships, at both of `spec/tmds-tx.md` §2's pixel-clock rates. The
-  timing configuration that produced the layout is the upstream P&R run's
-  saved OpenROAD script, cited under "Netlist revision analyzed" and not
-  restated here. Addresses #65 item 5 (full corner verification vs. the
-  ratified spec) on the digital partition, and supplies the measurement
-  DR-0007 (which resolved DR-0003's open item to "an architecture change is
-  needed"), DR-0008 (the first such change) and DR-0009 (this one) require
-  -- this record specifically measures whether DR-0009 closed the 720p60
-  setup violations DR-0008's own record still had at `ss_125C_3v00` and
-  `ss_n40C_3v00`.
+- **Claim**: Static timing analysis (setup **and** hold) has been run on the
+  `{TOP}` gate-level netlist as physically realized by the routed DEF, with
+  the extracted post-route parasitics (SPEF) back-annotated. The three files
+  are identified by SHA-256 under "Netlist revision analyzed"; this record
+  does not name the RTL revision or the upstream runs they came from. It
+  times that **one fixed layout** -- nothing is re-synthesized, re-placed or
+  re-routed here -- at all five 3.3 V liberty corners the
+  `{pnr.STD_CELL_LIB}` library ships, at both of `spec/tmds-tx.md` §2's
+  pixel-clock rates. The timing configuration that produced the layout is
+  the upstream P&R run's saved OpenROAD script, reached through "Netlist
+  revision analyzed" and not restated here. Addresses #65 item 5 (full
+  corner verification vs. the ratified spec) on the digital partition.
 - **Verdict (setup, 720p60 target, 74.25 MHz)**: {
     _setup_verdict(len(setup_720), len(by_target["720p60"]))}
 - **Verdict (setup, 480p fallback, 27.000 MHz)**: {
@@ -656,17 +676,22 @@ def render_record(
   This is exact rather than extrapolated -- nothing is re-synthesized between
   constraints, so path delays are constraint-independent and `period - slack` is
   the true critical-path requirement.
-- **Netlist revision analyzed** (the exact revision, verified, not just cited):
-  - Netlist: `{netlist}`, issue #115's four-stage
-    (DR-0009), timing-driven synthesis evidence record `{SYNTH_RECORD_ID}` --
-    SHA-256 `{synth.sha256(synth.NETLIST_PATH)}`
-  - Routed DEF: `{routed_def}`, issue #115's CTS/timing-repair
-    record `{PNR_RECORD_ID}` -- SHA-256 `{synth.sha256(pnr.FINAL_DEF)}`. The timing
+- **Netlist revision analyzed** (the three files this run read, each
+  identified by the SHA-256 of this run's own copy under `flow/build/`; the
+  netlist/DEF check below and every OpenSTA script read those copies, never
+  the shared paths):
+  - Netlist: `{netlist}` -- SHA-256 `{netlist_sha256}`
+  - Routed DEF: `{routed_def}` -- SHA-256 `{def_sha256}`. The timing
     configuration that produced it -- corners, clock constraints, clock-tree
-    synthesis, repair passes -- is in that run's saved OpenROAD script,
-    `flow/tmds_encoder/reports/{PNR_RECORD_ID}.pnr.tcl`, not restated here.
-  - Parasitics (SPEF): `{spef}`, issue #115's
-    post-CTS extraction record `{SPEF_RECORD_ID}` -- SHA-256 `{synth.sha256(sdf.SPEF_PATH)}`
+    synthesis, repair passes -- is in the saved OpenROAD script of the P&R
+    run that wrote it (the "OpenROAD script" link of that run's record), not
+    restated here.
+  - Parasitics (SPEF): `{spef}` -- SHA-256 `{spef_sha256}`
+  - To find the run that wrote a file, match its hash against the SHA-256 in
+    a synthesis record's "Netlist" link, a P&R record's "Routed DEF" link or
+    an SDF record's "SPEF" link. A record written before its driver printed
+    that hash has none: see "Finding the run that wrote an input" in
+    `flow/README.md`.
   - Netlist/DEF consistency **checked mechanically**, not assumed: all
     {instance_count} netlist instances are present in the routed DEF with matching
     cell *functions*; the DEF's only additional components are the
@@ -691,8 +716,8 @@ def render_record(
 {chr(10).join(f"  - `{c}` -- {d}" for c, d in CORNERS.items())}
 - **Corner reconciliation** (carried over from #85's own test plan, which asked
   its successor to confirm the SDF corner matches this analysis's): reconciled,
-  no mismatch. The re-extracted SDF/SPEF (issue #115, record `{SPEF_RECORD_ID}`)
-  were built at `tt_025C_3v30`, one of the five corners analyzed here; the other
+  no mismatch. `flow/sdf_tmds_encoder.py` builds the SDF and SPEF at
+  `{pnr.STD_CELL_CORNER}`, one of the five corners analyzed here; the other
   four re-time the same extracted parasitics against a different liberty corner
   (see "Known limitations" 2).
 - **Constraints applied** (`flow/tmds_encoder/sta/{TOP}.sdc`, generated by the
@@ -744,22 +769,19 @@ def render_record(
    at a corner P&R did not repair against would not have been fixed by
    `repair_timing`; it would still be caught and reported here, since this
    driver re-checks hold at every corner.
-2. **One RC corner, five liberty corners.** The post-CTS re-extraction (issue
-   #115, record `{SPEF_RECORD_ID}`) used the gf180 platform's typical
-   (`FuncRCtyp`) RCX deck only, same as every earlier extraction in this
-   chain; this analysis reuses that single SPEF at all five liberty
-   corners. #85 established that post-route net delays on this die round to
-   0.000 ns at 3-decimal precision, so the liberty corner dominates -- but
-   this is an approximation, and re-extraction per RC corner is the right
-   thing to do once interconnect matters.
+2. **One RC corner, five liberty corners.** `flow/sdf_tmds_encoder.py`
+   extracts with the gf180 platform's typical (`{sdf.RCX_RC_CORNER}`) RCX
+   deck only, and this analysis reuses the one SPEF it read at all five
+   liberty corners. #85 established that post-route net delays on this die
+   round to 0.000 ns at 3-decimal precision, so the liberty corner dominates
+   -- but this is an approximation, and re-extraction per RC corner is the
+   right thing to do once interconnect matters.
 3. **Timing-driven synthesis maps against one worst-case corner's liberty, not
    an on-chip-variation-derated multi-corner target.** Issue #100's
    `flow/synth_tmds_encoder.py` targets ABC's `-D` delay constraint using the
    `ss_125C_3v00` liberty specifically (per #83's own record, the worst setup
-   corner of the five checked) rather than a formal multi-corner sign-off flow;
-   issue #115 reuses this unchanged for the four-stage RTL, with the ABC
-   delay target now corrected for sequential overhead (DR-0009). This is
-   disclosed reasoning, not an unstated assumption (see that script's
+   corner of the five checked) rather than a formal multi-corner sign-off flow.
+   This is disclosed reasoning, not an unstated assumption (see that script's
    docstring), and this record's own multi-corner re-check is exactly the
    verification step that confirms (or does not confirm) it actually
    worked -- see the Results tables above for the corner-by-corner outcome.
