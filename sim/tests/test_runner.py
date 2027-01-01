@@ -988,7 +988,8 @@ class LocalPointResultTests(unittest.TestCase):
 
     _TIMEOUT_S = 5
     _VOUT = "m_vout = 6.9043645202e-01\n"
-    _COMPLETE = _VOUT + "m_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+    _IDD_VIN = "m_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+    _COMPLETE = _VOUT + _IDD_VIN
     _ALL_MEASURED = {"vout": 0.69043645202, "idd": -0.0012345678901, "vin": 3.3}
     _ONLY_VOUT = {"vout": 0.69043645202}
     _REST_MISSING = ["idd", "vin"]
@@ -1078,6 +1079,60 @@ class LocalPointResultTests(unittest.TestCase):
         self._assert_result(
             self._replay(
                 stdout="m_vout = 6.9043645202e-01\x0cm_idd = -1.2345678901e-03\nm_vin = 3.3\n"
+            ),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
+    def test_a_value_that_is_not_one_finite_number_is_a_missing_measurement(self):
+        # Issue #1943: the value is the whole field, never a numeric prefix
+        # of it. A complex pair -- an ``ac`` expression that kept both parts,
+        # whose real part a prefix read would grade -- a truncated exponent
+        # and an overflow to infinity each leave ``vout`` missing.
+        for value in (
+            "6.9043645202e-01,2.1484754900e-12",
+            "6.9043645202e-01, 2.1484754900e-12",
+            "1e-",
+            "1e999",
+            "-1e999",
+        ):
+            with self.subTest(value=value):
+                self._assert_result(
+                    self._replay(stdout=f"m_vout = {value}\n" + self._IDD_VIN),
+                    status="failed",
+                    measurements={"idd": -0.0012345678901, "vin": 3.3},
+                    missing=["vout"],
+                    message="ngspice exit 0, no measurements parsed",
+                )
+
+    def test_a_threshold_measurement_line_is_read_up_to_its_first_space(self):
+        # ngspice's ``meas`` prints whitespace-separated ``targ=``/``trig=``
+        # fields after the value; the value field ends at the first space.
+        self._assert_result(
+            self._replay(
+                stdout=(
+                    "m_vout              =  6.9043645202e-01"
+                    " targ=  1.500000e-09 trig=  7.000000e-10\n"
+                    + self._IDD_VIN
+                )
+            ),
+            status="ok",
+            measurements=self._ALL_MEASURED,
+            missing=[],
+            message="",
+        )
+
+    def test_the_last_valid_reading_of_a_name_is_the_one_kept(self):
+        # A name printed again takes the later value; a later line that is
+        # not a reading does not replace the valid one before it.
+        self._assert_result(
+            self._replay(
+                stdout="m_vout = 1.0\n"
+                + self._COMPLETE
+                + "m_vout = 6.9043645202e-01,2.0\n"
+                + "m_vout = 1e-\n"
             ),
             status="ok",
             measurements=self._ALL_MEASURED,

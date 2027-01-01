@@ -447,7 +447,11 @@ every corner to 27 °C. The harness hands the fragment:
 Each `measure` entry becomes, by default, `let m_<name> = <expr>` followed by
 `print` inside the control block, so the expression must reduce to a
 **scalar**: fine for `op`; for `tran`/`ac` reduce with `vecmax()`, `mean()`,
-etc.
+etc. The scalar is one finite real number, and the runner reads the whole
+printed value: an `ac` expression that keeps both parts (`-i(vpad)` where
+`imag(i(vpad))` was meant) prints a `re,im` pair, which is reported as a
+missing measurement and fails the point. It is never graded on its real
+part.
 
 A `measure` entry whose value starts with `TRIG ` (case-insensitive) is
 instead emitted as a raw ngspice `meas tran m_<name> <value>`
