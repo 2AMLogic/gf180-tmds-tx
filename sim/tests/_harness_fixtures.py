@@ -72,6 +72,22 @@ def make_temp_dir(case: unittest.TestCase) -> Path:
     return Path(tmp.name).resolve()
 
 
+def _write_manifest(bench: Path, manifest: dict, netlist_body: str = "* fragment\n") -> Path:
+    """Write ``manifest`` and its netlist fragment into ``bench``; return the
+    manifest path. The caller creates the directory.
+
+    Every fixture's ``frag.spice`` and ``tb.json`` are written here, so the
+    file layout and the manifest's serialization change in one place. The
+    fragment is always ``frag.spice``, whatever ``netlist`` the manifest
+    names: a manifest naming a file that is not there is how the
+    missing-netlist cases are built.
+    """
+    (bench / "frag.spice").write_text(netlist_body)
+    manifest_path = bench / tb_mod.MANIFEST_NAME
+    manifest_path.write_text(json.dumps(manifest))
+    return manifest_path
+
+
 def load_testbench(
     case: unittest.TestCase, manifest: dict, netlist_body: str = "* fragment\n"
 ) -> tb_mod.Testbench:
@@ -88,18 +104,8 @@ def load_testbench(
     """
     directory = make_temp_dir(case) / "exp" / "testbench"
     directory.mkdir(parents=True)
-    (directory / "frag.spice").write_text(netlist_body)
-    (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
+    _write_manifest(directory, manifest, netlist_body)
     return tb_mod.load(directory)
-
-
-def _write_manifest(bench: Path, manifest: dict) -> Path:
-    """Write ``manifest`` and its netlist fragment into ``bench``; return the
-    manifest path. The caller creates the directory."""
-    (bench / "frag.spice").write_text("* fragment\n")
-    manifest_path = bench / tb_mod.MANIFEST_NAME
-    manifest_path.write_text(json.dumps(manifest))
-    return manifest_path
 
 
 def _experiment(case: unittest.TestCase, name: str = "exp") -> tuple[Path, Path, Path]:
@@ -234,9 +240,8 @@ def dut_testbench(
     manifest.update(extra)
     directory = make_temp_dir(case) / "exp" / "testbench"
     directory.mkdir(parents=True)
-    (directory / "frag.spice").write_text("* fragment\n")
+    _write_manifest(directory, manifest)
     (directory / DUT_NAME).write_text(dut_body)
-    (directory / tb_mod.MANIFEST_NAME).write_text(json.dumps(manifest))
     return tb_mod.load(directory), directory / DUT_NAME
 
 
