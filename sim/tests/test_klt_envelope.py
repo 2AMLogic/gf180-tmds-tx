@@ -14,10 +14,11 @@ committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
 must still pass ``grid_problems``, so a bench edit or a failing report
 breaks the build until a fresh envelope is minted and cited. Each citation
-is read as the file the manifest names (issue #1904), and a rate slice's
-saved request must have run the analysis its bench resolves now (issue
-#2033). The tests pass the commands printed by ``write`` to real shells and
-check that the arguments still name the record just written (issue #2063).
+is read as the file the manifest names (issue #1904). A whole grid or
+rate slice can pass only with the analysis its bench resolves now (issues
+#2098 and #2033). The tests pass the commands printed by ``write`` to real
+shells and check that the arguments still name the record just written
+(issue #2063).
 """
 
 from __future__ import annotations
@@ -1773,9 +1774,14 @@ class NonNumericLimitEnvelopeTests(unittest.TestCase):
         manifest.write_text(json.dumps(data))
         envelopes = bench.parent / "envelopes"
         envelopes.mkdir()
-        flat = _synthetic_report(_TB_BY_NAME[self.SLUG], readings={"ui_ref": 1.3468e-9})
+        tb = _TB_BY_NAME[self.SLUG]
+        flat = _synthetic_report(tb, readings={"ui_ref": 1.3468e-9})
         (envelopes / "r.json").write_text(json.dumps(flat))
-        (envelopes / "r.request.json").write_text("{}")
+        # A spread limit is not in the request, so it matches for any ``limit``.
+        _body, request = klt.render_envelope(
+            tb, envelopes / "r.body.spice", spec_rows=run_envelope.spec_row_tags(tb)
+        )
+        (envelopes / "r.request.json").write_text(json.dumps(request))
         before = sorted(path.name for path in envelopes.iterdir())
 
         outcome: dict = {"manifest": manifest, "corners": len(flat["corners"]), "graded": []}
@@ -2189,6 +2195,55 @@ class CitedEnvelopeTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(klt.EnvelopeError, r"sim/bb/envelopes/4\.jsno"):
             run_envelope.cited_reports(manifest, "bb")
+
+    def test_verify_checks_the_saved_analysis_of_a_whole_grid_report(self):
+        """The 61 ns driver-eye report used to pass even when the bench
+        stopped at 40 ns or the request had no analysis (issue #2098)."""
+        slug = "cml-driver-eye"
+        root = make_temp_dir(self)
+        manifest = root / run_envelope.MANIFEST
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps(self.manifest))
+        (report,) = run_envelope.cited_reports(self.manifest, slug)
+        for directory in ("testbench", "envelopes"):
+            shutil.copytree(SIM_DIR / slug / directory, root / "sim" / slug / directory)
+
+        def verify_both(saved, expected):
+            for ids in ([], [report.stem]):
+                with (
+                    self.subTest(ids=ids, saved=saved, expected=expected),
+                    mock.patch.object(run_envelope, "REPO_ROOT", root),
+                    mock.patch.object(run_envelope, "SIM_DIR", root / "sim"),
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code, out = run_cli(run_envelope.main, ["verify", slug, *ids])
+                    self.assertNotIn("rate slice", out)
+                    if saved == expected:
+                        self.assertEqual((code, err.getvalue()), (0, ""))
+                        self.assertIn("PASS:", out)
+                    else:
+                        self.assertEqual(code, 2)
+                        self.assertNotIn("PASS", out)
+                        self.assertEqual(
+                            err.getvalue(),
+                            f"error: {report.stem}: the saved request's analysis is"
+                            f" {json.dumps(saved)}, but {slug} resolves {json.dumps(expected)}\n",
+                        )
+
+        request_path = (root / report).with_suffix(".request.json")
+        request = json.loads(request_path.read_text())
+        saved = request.pop("analysis")
+        verify_both(saved, saved)
+
+        # Move both the transient declaration and the analysis line together.
+        bench = root / "sim" / slug / "testbench" / "tb.json"
+        original = bench.read_text()
+        bench.write_text(original.replace("61e-9", "40e-9"))
+        verify_both(saved, {"kind": "tran", "args": "10e-12 40e-9 0 20e-12"})
+
+        bench.write_text(original)
+        request_path.write_text(json.dumps(request))
+        verify_both(None, saved)
 
     def test_verify_refuses_a_mistyped_citation_instead_of_reading_its_neighbour(self):
         """Issue #1904: each cited report in turn is misspelled in memory --
