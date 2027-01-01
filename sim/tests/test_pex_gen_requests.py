@@ -443,7 +443,9 @@ class SharedBuilderTests(unittest.TestCase):
         self.assertEqual(request["netlist"], UNIT_BODY)
 
     def test_offline_generation_pins_models_and_key_order(self):
-        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        """Pinned on each emitted request, the files a PEX run reads: a
+        single rate slice that selects other models fails under its own
+        filename."""
         misleading_env = {
             "GF180_PDK_PATH": "/tmp/wrong-pdk/gf180mcuC",
             "PDK_ROOT": "/tmp/wrong-pdk",
@@ -452,53 +454,58 @@ class SharedBuilderTests(unittest.TestCase):
         with mock.patch.dict(os.environ, misleading_env), mock.patch.object(
             pdk_mod, "find_pdk", side_effect=AssertionError("must stay offline")
         ):
-            request = gen._build_request(
-                tb, corners_mod.resolve_grid(tb), UNIT_BODY, []
-            )
             generated = gen.generate_all()
-        self.assertEqual(
-            list(request),
-            [
-                "netlist",
-                "engine",
-                "backend",
-                "models",
-                "corners",
-                "analysis",
-                "measurements",
-                "options",
-                "batch",
-            ],
-        )
-        self.assertEqual(list(request["models"]), ["pdk", "lib", "param_file"])
-        self.assertEqual(
-            request["models"],
-            {
-                "pdk": "gf180mcuD",
-                "lib": "libs.tech/ngspice/sm141064.ngspice",
-                "param_file": "libs.tech/ngspice/design.ngspice",
-            },
-        )
-        self.assertEqual(
-            list(request["corners"]), ["process", "temperature_c", "params"]
-        )
-        self.assertEqual(request["corners"]["temperature_c"], [-40.0, 27.0, 125.0])
-        self.assertEqual(
-            list(request["options"]), ["timeout_s", "keep_artifacts", "ngspice_init"]
-        )
-        self.assertEqual(
-            list(request["batch"]), ["capacity_wait_s", "max_units_per_job"]
-        )
-        json_files = {p: text for p, text in generated.items() if p.suffix == ".json"}
-        self.assertEqual(len(json_files), 3)
-        for path, text in json_files.items():
-            self.assertEqual(list(json.loads(text)), list(request), path.name)
-            body_path = path.parent / json.loads(text)["netlist"]
-            self.assertEqual(body_path.stem, path.stem)
-            self.assertTrue(
-                generated[body_path].startswith(f"* {path.stem} -- "),
-                f"{body_path.name} header must match its filename",
-            )
+        requests = {
+            path: json.loads(text)
+            for path, text in generated.items()
+            if path.suffix == ".json"
+        }
+        self.assertEqual(len(requests), 3)
+        for path, request in requests.items():
+            with self.subTest(path.name):
+                self.assertEqual(
+                    list(request),
+                    [
+                        "netlist",
+                        "engine",
+                        "backend",
+                        "models",
+                        "corners",
+                        "analysis",
+                        "measurements",
+                        "options",
+                        "batch",
+                    ],
+                )
+                self.assertEqual(
+                    list(request["models"]), ["pdk", "lib", "param_file"]
+                )
+                self.assertEqual(
+                    request["models"],
+                    {
+                        "pdk": "gf180mcuD",
+                        "lib": "libs.tech/ngspice/sm141064.ngspice",
+                        "param_file": "libs.tech/ngspice/design.ngspice",
+                    },
+                )
+                self.assertEqual(
+                    list(request["corners"]), ["process", "temperature_c", "params"]
+                )
+                self.assertEqual(
+                    list(request["options"]),
+                    ["timeout_s", "keep_artifacts", "ngspice_init"],
+                )
+                self.assertEqual(
+                    list(request["batch"]), ["capacity_wait_s", "max_units_per_job"]
+                )
+                body_path = path.parent / request["netlist"]
+                self.assertEqual(body_path.stem, path.stem)
+                self.assertTrue(
+                    generated[body_path].startswith(f"* {path.stem} -- "),
+                    f"{body_path.name} header must match its filename",
+                )
+        eye = requests[gen.REQUESTS_DIR / "cml-driver-eye.json"]
+        self.assertEqual(eye["corners"]["temperature_c"], [-40.0, 27.0, 125.0])
 
 
 class FragmentReadTests(unittest.TestCase):
