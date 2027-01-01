@@ -123,7 +123,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
+if not __package__:  # launched by file path
+    sys.path.insert(0, str(REPO_ROOT))
 
 from sim.harness import report as _report  # noqa: E402
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402

@@ -77,7 +77,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
+if not __package__:  # launched by file path
+    sys.path.insert(0, str(REPO_ROOT))
 
 from flow.synth_tmds_encoder import (  # noqa: E402
     SEQUENTIAL_OVERHEAD_NS,

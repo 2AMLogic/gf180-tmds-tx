@@ -29,7 +29,8 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
+if not __package__:  # launched by file path
+    sys.path.insert(0, str(REPO_ROOT))
 
 from flow import synth_tmds_encoder as enc  # noqa: E402
 from flow.serializer_rate_feasibility import CLK_HALF_MHZ

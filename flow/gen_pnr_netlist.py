@@ -51,7 +51,8 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
+if not __package__:  # launched by file path
+    sys.path.insert(0, str(REPO_ROOT))
 
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Vendor Verilog models and test clock for the `tmds_encoder` SDF run.
 
 `flow/klt_fv_tmds_encoder.py` re-runs the *exact same, unmodified* cocotb
@@ -89,11 +88,9 @@ one's.
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
 
 from sim.harness.pdk import Pdk  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses netlist_instances)

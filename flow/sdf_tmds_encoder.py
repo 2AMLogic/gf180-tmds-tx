@@ -84,7 +84,8 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
+if not __package__:  # launched by file path
+    sys.path.insert(0, str(REPO_ROOT))
 
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses new_record_id, write_flow_record)
