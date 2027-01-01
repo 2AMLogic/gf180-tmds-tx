@@ -532,8 +532,10 @@ def write_dbu_corrected_lyt(src_lyt: Path, dst_lyt: Path, database_microns: int)
     dst_lyt.write_text(fixed)
 
 
-def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_path: Path) -> None:
-    """DEF->GDS merge, in-process via the `klayout` PyPI package's
+def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_path: Path) -> str:
+    """Merge the DEF into GDS and return the KLayout version used.
+
+    Runs in-process via the `klayout` PyPI package's
     `klayout.db` module (never a `klayout` subprocess) -- ported from
     OpenROAD-flow-scripts' `flow/util/def2stream.py`, the same source
     `klt place-and-route`'s own in-process merge step was ported from. See
@@ -630,6 +632,7 @@ def merge_gds(def_path: Path, tech_lef: Path, sc_lef: Path, cell_gds: Path, log_
         "[INFO] All LEF cells have matching GDS/OAS cells\n"
         f"[INFO] wrote {FINAL_GDS} (dbu={top_only.dbu}, corrected tech file: {corrected_lyt})\n"
     )
+    return kdb.__version__
 
 
 def parse_utilization(log_text: str) -> dict[str, str]:
@@ -663,7 +666,6 @@ def main() -> int:
         "record claims a merged GDS, so none is written)",
     )
     args = parser.parse_args()
-    args.no_record = args.no_record or args.skip_gds
 
     try:
         pdk = find_pdk()
@@ -705,25 +707,28 @@ def main() -> int:
     metrics = parse_utilization(log_text)
     print(f"OK: routed DEF written to {FINAL_DEF} ({metrics})")
 
-    gds_log = REPORTS_DIR / f"{rid}.gds_merge.log"
     if args.skip_gds:
         print("OK: GDS merge skipped (--skip-gds); no evidence record written")
-    else:
-        try:
-            merge_gds(FINAL_DEF, tech_lef, sc_lef, cell_gds, gds_log)
-        except PnrError as exc:
-            print(f"ERROR: GDS merge failed: {exc}", file=sys.stderr)
-            return 1
-        if not FINAL_GDS.is_file():
-            print(f"ERROR: merge_gds reported success but {FINAL_GDS} was not written", file=sys.stderr)
-            return 1
-        print(f"OK: merged GDS written to {FINAL_GDS} (see {gds_log})")
+        return 0
+
+    gds_log = REPORTS_DIR / f"{rid}.gds_merge.log"
+    try:
+        klayout_version = merge_gds(FINAL_DEF, tech_lef, sc_lef, cell_gds, gds_log)
+    except PnrError as exc:
+        print(f"ERROR: GDS merge failed: {exc}", file=sys.stderr)
+        return 1
+    if not FINAL_GDS.is_file():
+        print(f"ERROR: merge_gds reported success but {FINAL_GDS} was not written", file=sys.stderr)
+        return 1
+    print(f"OK: merged GDS written to {FINAL_GDS} (see {gds_log})")
 
     if not args.no_record:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(
-                rid, when, pdk, metrics, dirty, sha, gds_log
+                rid, when, pdk, metrics, dirty, sha, gds_log,
+                or_version=openroad_version(log_text),
+                klayout_version=klayout_version,
             ),
         )
         if status:
@@ -733,7 +738,7 @@ def main() -> int:
 
 
 def render_record(
-    rid, when, pdk, metrics, dirty, sha, gds_log
+    rid, when, pdk, metrics, dirty, sha, gds_log, *, or_version: str, klayout_version: str
 ) -> str:
     netlist = Path(os.path.relpath(synth.NETLIST_PATH, REPO_ROOT)).as_posix()
     return f"""\
@@ -752,10 +757,10 @@ def render_record(
   actually closed is `flow/sta_tmds_encoder.py`'s job, re-run against this
   record's DEF, and is not claimed by this record.
 - **Tool versions**:
-  - OpenROAD: `26Q3-1278-g4421880472` (run via the `openroad/orfs:latest`
+  - OpenROAD: `{or_version}` (run via the `openroad/orfs:latest`
     Docker image -- see `flow/README.md`'s "Pinned toolchain")
   - `klayout` PyPI package (`klayout.db`, GDS merge step only, in-process --
-    never a `klayout` subprocess): `0.30.10`
+    never a `klayout` subprocess): `{klayout_version}`
   - gf180mcu PDK: variant `{pdk.variant}`, open_pdks `{pdk.version}` (via {pdk.source})
 - **P&R configuration**:
   - Site: `{SITE}` (9-track, matching `{STD_CELL_LIB}`)
