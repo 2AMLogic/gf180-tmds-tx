@@ -150,11 +150,20 @@ def load_experiment(experiment: str) -> Testbench:
         raise CampaignError(f"cannot load testbench sim/{experiment}: {exc}") from exc
 
 
+def _distinct_points(grid: corners_mod.ResolvedGrid) -> list[corners_mod.PvtPoint]:
+    """The grid's points in order, or the campaign's refusal when two would
+    write one ``<corner-id>.log``: nothing is launched, written or recorded."""
+    try:
+        return grid.points_with_distinct_logs()
+    except corners_mod.LogNameCollision as exc:
+        raise CampaignError(str(exc)) from exc
+
+
 def default_grid(tb: Testbench) -> list[corners_mod.PvtPoint]:
     """The testbench's own mandated matrix: its corners, temperatures, supply
     rails and, when it declares them, rates -- the grid ``run_corners.py``
     runs for it with no axis override."""
-    return list(corners_mod.resolve_grid(tb).points)
+    return _distinct_points(corners_mod.resolve_grid(tb))
 
 
 def pinned_pdk() -> Pdk:
@@ -218,7 +227,7 @@ def _log_inventory(
     """
     logs = sorted(log_dir.glob("*.log"))
     found = {log.name for log in logs}
-    expected = {f"{point.corner_id}.log" for point in points}
+    expected = {point.log_name for point in points}
     # Repeated corner IDs share a filename but still count as separate points.
     if len(logs) == len(points) and found == expected:
         return logs, None
@@ -245,7 +254,7 @@ def run_on_spot(experiment: str, out_rel: str, jobs: int, timeout_s: int) -> int
     tb = load_experiment(experiment)
     pdk = pinned_pdk()
     grid = corners_mod.resolve_grid(tb)
-    points = list(grid.points)
+    points = _distinct_points(grid)
     conformance = report.matrix_conformance(tb, points)
     if not conformance["full"]:
         raise CampaignError(

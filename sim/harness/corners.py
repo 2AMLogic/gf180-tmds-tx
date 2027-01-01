@@ -219,6 +219,20 @@ class PvtPoint:
             return base
         return f"{base}_{_format_rate_token(self.rate_mbps)}"
 
+    @property
+    def log_name(self) -> str:
+        """``<corner-id>.log``: the one name of this point's raw log.
+
+        Every writer of a point's log name calls this -- the local runner's
+        log path, the batch backend's result and the Spot campaign's
+        inventory -- so none can spell it differently from the others. The
+        name carries the corner id's precision, not the point's: two points
+        whose axes differ only where the id rounds (3.2967 V and 3.3 V both
+        print ``3.30v``) share a name, which is what
+        :meth:`ResolvedGrid.points_with_distinct_logs` refuses.
+        """
+        return f"{self.corner_id}.log"
+
     def as_dict(self) -> dict:
         record = {
             "corner": self.corner.name,
@@ -267,6 +281,21 @@ def build_grid(
     return points
 
 
+class LogNameCollision(ValueError):
+    """Two or more points of one grid would write the same raw log, so a
+    runner refused the grid before simulating any point of it."""
+
+
+def _describe_point(point: PvtPoint) -> str:
+    """A point's axes as asked, to every digit the user gave them -- ``tt
+    27.00001c 3.3v`` -- so two points whose ids agree show where they differ
+    (or that they are the same point twice)."""
+    text = f"{point.corner.name} {point.temp_c!r}c {point.vdd!r}v"
+    if point.rate_mbps is not None:
+        text += f" {point.rate_mbps!r}mbps"
+    return text
+
+
 @dataclass(frozen=True)
 class ResolvedGrid:
     """Resolved manifest-plus-override PVT (x rate) axes and ordered points."""
@@ -286,6 +315,35 @@ class ResolvedGrid:
             f"{len(self.corners)} process corners x"
             f" {len(self.temperatures_c)} temperatures x {len(self.supplies)} supplies"
         )
+
+    def points_with_distinct_logs(self) -> list[PvtPoint]:
+        """The grid's points in grid order, once no two would write one log.
+
+        The grid runners' conversion of the grid: every point writes
+        ``PvtPoint.log_name``, so a grid holding one name twice would have
+        its second point's log overwrite its first -- one transcript behind
+        two readings, and a record that passes on it. The id's precision
+        makes that reachable by a tight ``--supply-tol`` (3.2967, 3.3 and
+        3.3033 V are all ``3.30v``) or by axis values that differ only past
+        the id's digits; an exact repeat of an axis value does it too. Such
+        a grid is refused here, naming the first repeated log name and the
+        points that share it, before any point is simulated, previewed or
+        recorded -- a ``--no-write`` debug run's scratch decks collide the
+        same way. The resolver itself stays permissive: the envelope and PEX
+        generators resolve a grid and never write its logs.
+        """
+        by_name: dict[str, list[PvtPoint]] = {}
+        for point in self.points:
+            by_name.setdefault(point.log_name, []).append(point)
+        for name, sharing in by_name.items():
+            if len(sharing) > 1:
+                raise LogNameCollision(
+                    f"{len(sharing)} grid points would write one log, {name}: "
+                    + ", ".join(_describe_point(point) for point in sharing)
+                    + ". A corner id prints each axis at a fixed precision, so"
+                    " give these points values that spell distinct corner ids."
+                )
+        return list(self.points)
 
 
 def resolve_grid(
