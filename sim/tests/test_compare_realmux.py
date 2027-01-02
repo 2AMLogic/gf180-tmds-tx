@@ -37,6 +37,8 @@ from _harness_fixtures import (  # noqa: E402
     load_script,
     make_temp_dir,
     repeat_corner_status,
+    section_edits,
+    with_process_entry,
 )
 from harness import klt_envelope as klt  # noqa: E402
 from harness.corners import CORNERS, RequestCornerError  # noqa: E402
@@ -126,35 +128,8 @@ def _grid(
     return request, points
 
 
-def _section_edits(name: str) -> dict[str, dict]:
-    """What a process entry named ``name`` can carry beside its name in
-    place of that corner's sections: another corner's whole bundle, one
-    diode section, the list reversed, no list (issue #2107's four edits)."""
-    own = list(CORNERS[name].sections)
-    other = CORNERS["tt" if name != "tt" else "ss"]
-    diode = next(i for i, section in enumerate(own) if section.startswith("diode_"))
-    swapped = list(own)
-    swapped[diode] = "diode_ss" if own[diode] == "diode_typical" else "diode_typical"
-    return {
-        "another corner's bundle": {"sections": list(other.sections)},
-        "one diode section": {"sections": swapped},
-        "reversed": {"sections": own[::-1]},
-        "omitted": {},
-    }
-
-
-def _resent(request: dict, name: str, entry: dict) -> dict:
-    """A copy of ``request`` whose process entry ``name`` keeps its name and
-    its place and carries ``entry``'s keys instead of its own."""
-    doctored = copy.deepcopy(request)
-    processes = doctored["corners"]["process"]
-    index = [process["name"] for process in processes].index(name)
-    processes[index] = {"name": name, **entry}
-    return doctored
-
-
 def _section_error(name: str, entry: dict) -> str:
-    """The comparator's whole stderr for :func:`_resent`'s request: the
+    """The comparator's whole stderr for :func:`with_process_entry`'s request: the
     corner, the sections sent and the harness's. Spelled out, not taken
     from the reader under test."""
     return (
@@ -273,9 +248,9 @@ class ExpectedPointsTests(unittest.TestCase):
         request, points = _grid()
         self.assertEqual(cmp_mod.expected_points(request), set(points))
         for name in ("tt", "ss"):
-            for label, entry in _section_edits(name).items():
+            for label, entry in section_edits(name).items():
                 with self.subTest(corner=name, case=label):
-                    doctored = _resent(request, name, entry)
+                    doctored = with_process_entry(request, name, entry)
                     self.assertEqual(
                         [process["name"] for process in doctored["corners"]["process"]],
                         [process["name"] for process in request["corners"]["process"]],
@@ -306,7 +281,9 @@ class ExpectedPointsTests(unittest.TestCase):
         request["corners"]["params"]["duty_pct"] = []
         self.assertEqual(cmp_mod.expected_points(request), set())
         with self.assertRaises(RequestCornerError):
-            cmp_mod.expected_points(_resent(request, "ss", {"sections": list(CORNERS["tt"].sections)}))
+            cmp_mod.expected_points(
+                with_process_entry(request, "ss", {"sections": list(CORNERS["tt"].sections)})
+            )
         with self.assertRaises(RequestCornerError):
             cmp_mod.expected_points({**request, "_explicit_points": []})
 
@@ -831,15 +808,15 @@ class CliTests(unittest.TestCase):
         as_sent = self.request
         edits = 0
         for name in ("tt", "ss"):
-            for label, entry in _section_edits(name).items():
+            for label, entry in section_edits(name).items():
                 with self.subTest(corner=name, case=label):
-                    self.request = _resent(as_sent, name, entry)
+                    self.request = with_process_entry(as_sent, name, entry)
                     self._collect(_report(corners), reference)
                     self.assertEqual(self._main(self.RECORD_ID), (1, "", _section_error(name, entry)))
                     edits += 1
         self.assertEqual(edits, 2 * 4)
         # The issue's own case, word for word.
-        self.request = _resent(as_sent, "ss", {"sections": list(CORNERS["tt"].sections)})
+        self.request = with_process_entry(as_sent, "ss", {"sections": list(CORNERS["tt"].sections)})
         self._collect(_report(corners), reference)
         self.assertEqual(
             self._main(self.RECORD_ID)[2],
@@ -1225,14 +1202,18 @@ class CommittedEnvelopeTests(unittest.TestCase):
             "process_sections": list(CORNERS["tt"].sections),
         }
         cases = [
-            (f"{name}: {label}", _resent(request, name, entry), _section_error(name, entry))
+            (
+                f"{name}: {label}",
+                with_process_entry(request, name, entry),
+                _section_error(name, entry),
+            )
             for name in ARCHIVED_REQUESTS[FULL_GRID_ID][0]
-            for label, entry in _section_edits(name).items()
+            for label, entry in section_edits(name).items()
         ]
         self.assertEqual(len(cases), 5 * 4)
         # A bad sweep must not mask the process error in either command.
         typical = {"sections": list(CORNERS["tt"].sections)}
-        repeated = _resent(request, "ss", typical)
+        repeated = with_process_entry(request, "ss", typical)
         for column in repeated["corners"]["params"].values():
             column.append(column[0])
         cases += [

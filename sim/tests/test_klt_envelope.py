@@ -75,7 +75,9 @@ from _harness_fixtures import (  # noqa: E402
     recorded_closure,
     repeat_corner_status,
     run_cli,
+    section_edits,
     transient_testbench,
+    with_process_entry,
 )
 from harness import batch as batch_mod  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
@@ -3703,35 +3705,8 @@ class SavedAnalysisTests(unittest.TestCase):
         self.assertEqual({path: path.read_bytes() for path in archived}, archived)
 
 
-def _section_cases(name: str) -> dict[str, dict]:
-    """What a saved process entry named ``name`` can carry beside its name
-    in place of that corner's sections -- issue #2107's four edits: another
-    corner's whole bundle, one diode section, the list reversed, no list."""
-    own = list(CORNERS[name].sections)
-    other = CORNERS["tt" if name != "tt" else "ss"]
-    diode = next(i for i, section in enumerate(own) if section.startswith("diode_"))
-    swapped = list(own)
-    swapped[diode] = "diode_ss" if own[diode] == "diode_typical" else "diode_typical"
-    return {
-        "another corner's bundle": {"sections": list(other.sections)},
-        "one diode section": {"sections": swapped},
-        "reversed": {"sections": own[::-1]},
-        "omitted": {},
-    }
-
-
-def _resent(request: dict, name: str, entry: dict) -> dict:
-    """A copy of ``request`` whose process entry ``name`` keeps its name and
-    its place and carries ``entry``'s keys instead of its own."""
-    doctored = copy.deepcopy(request)
-    processes = doctored["corners"]["process"]
-    index = [process["name"] for process in processes].index(name)
-    processes[index] = {"name": name, **entry}
-    return doctored
-
-
 def _section_problem(record_id: str, name: str, entry: dict) -> str:
-    """The one problem ``verify`` lists for :func:`_resent`'s request: the
+    """The one problem ``verify`` lists for :func:`with_process_entry`'s request: the
     ID, the corner, and the sections sent against the harness's."""
     return (
         f"{record_id}: the saved request's corner {name!r} sends sections"
@@ -3806,9 +3781,9 @@ class ProcessProblemTests(unittest.TestCase):
         for tb, rate, request in self.rendered():
             grid = klt.resolve_envelope_grid(tb, rate)
             for corner in grid.corners:
-                for label, entry in _section_cases(corner.name).items():
+                for label, entry in section_edits(corner.name).items():
                     with self.subTest(bench=tb.name, rate=rate, corner=corner.name, case=label):
-                        doctored = _resent(request, corner.name, entry)
+                        doctored = with_process_entry(request, corner.name, entry)
                         self.assertEqual(
                             [process["name"] for process in doctored["corners"]["process"]],
                             [process["name"] for process in request["corners"]["process"]],
@@ -3971,7 +3946,7 @@ class VerifySavedProcessTests(unittest.TestCase):
                 summary = self.passing(slug, record_ids)
                 for path in paths:
                     with self.subTest(bench=slug, mode=mode, record=self.record_id(path)):
-                        doctored = _resent(json.loads(path.read_text()), "ss", entry)
+                        doctored = with_process_entry(json.loads(path.read_text()), "ss", entry)
                         code, out, err = self.verify(slug, record_ids, {path: doctored})
                         problem = _section_problem(self.record_id(path), "ss", entry)
                         self.assertEqual((code, err), (1, ""))
@@ -4184,10 +4159,10 @@ class VerifySavedProcessTests(unittest.TestCase):
         request = json.loads(path.read_text())
         summary = self.passing(self.REALMUX, [record_id])
         for name in ("ss", "tt"):
-            for label, entry in _section_cases(name).items():
+            for label, entry in section_edits(name).items():
                 with self.subTest(corner=name, case=label):
                     code, out, err = self.verify(
-                        self.REALMUX, [record_id], {path: _resent(request, name, entry)}
+                        self.REALMUX, [record_id], {path: with_process_entry(request, name, entry)}
                     )
                     self.assertEqual((code, err), (1, ""))
                     self.assertEqual(
@@ -4203,11 +4178,11 @@ class VerifySavedProcessTests(unittest.TestCase):
         paths = self.requests[self.MASK]
         self.assertEqual(len(paths), 2, "one cited slice per rate")
         entries = {
-            paths[0]: ("ff", _section_cases("ff")["one diode section"]),
-            paths[1]: ("sf", _section_cases("sf")["omitted"]),
+            paths[0]: ("ff", section_edits("ff")["one diode section"]),
+            paths[1]: ("sf", section_edits("sf")["omitted"]),
         }
         resaved = {
-            path: _resent(json.loads(path.read_text()), name, entry)
+            path: with_process_entry(json.loads(path.read_text()), name, entry)
             for path, (name, entry) in entries.items()
         }
         problems = [
@@ -4229,7 +4204,7 @@ class VerifySavedProcessTests(unittest.TestCase):
         path = self.requests[self.MASK][-1]
         record_id = self.record_id(path)
         entry = {"sections": list(CORNERS["tt"].sections)}
-        request = _resent(json.loads(path.read_text()), "ss", entry)
+        request = with_process_entry(json.loads(path.read_text()), "ss", entry)
         card = next(m for m in request["measurements"] if m["name"] == "ui_ref")
         card["spice"] += " TD=1n"
 
@@ -4341,7 +4316,7 @@ class VerifySavedProcessTests(unittest.TestCase):
             as_saved[1].splitlines()[-2:],
             ["PROBLEM: klt sim status 'fail', not 'pass'", self.FAIL.format(1).rstrip("\n")],
         )
-        typical = _resent(request, "ss", {"sections": list(CORNERS["tt"].sections)})
+        typical = with_process_entry(request, "ss", {"sections": list(CORNERS["tt"].sections)})
         uneven = copy.deepcopy(request)
         uneven["corners"]["params"]["rate_val"].pop()
         for label, saved in (
@@ -4358,7 +4333,7 @@ class VerifySavedProcessTests(unittest.TestCase):
         separate evidence: a passing grid that fails both lists both, and
         only a failing grid stands in for the request's problem."""
         entry = {"sections": list(CORNERS["tt"].sections)}
-        typical = _resent(_verification_request(_TB_BY_NAME["cml-driver-eye"]), "ss", entry)
+        typical = with_process_entry(_verification_request(_TB_BY_NAME["cml-driver-eye"]), "ss", entry)
         for status, last in (
             ("pass", _section_problem("r", "ss", entry)),
             ("fail", "klt sim status 'fail', not 'pass'"),

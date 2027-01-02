@@ -23,6 +23,7 @@ from _harness_fixtures import (  # noqa: E402
     fake_pdk,
     load_testbench,
     make_point,
+    section_edits,
     transient_testbench,
 )
 from harness import batch as batch_mod  # noqa: E402
@@ -640,16 +641,7 @@ class RequestCornerTests(unittest.TestCase):
         self.assertEqual(len(set(bundles)), len(bundles), "two corners share one bundle")
         for name, corner in corners_mod.CORNERS.items():
             own = list(corner.sections)
-            other = corners_mod.CORNERS["tt" if name != "tt" else "ss"]
-            diode = own.index("diode_typical") if "diode_typical" in own else own.index(
-                f"diode_{name}"
-            )
-            swapped = list(own)
-            swapped[diode] = "diode_ss" if own[diode] == "diode_typical" else "diode_typical"
-            cases = {
-                "another corner's bundle": list(other.sections),
-                "one diode section": swapped,
-                "reversed": own[::-1],
+            malformed = {
                 "two families exchanged": [own[1], own[0], *own[2:]],
                 "shortened": own[:-1],
                 "extended": [*own, own[-1]],
@@ -667,19 +659,20 @@ class RequestCornerTests(unittest.TestCase):
                     own[0], *({"lib": "other.ngspice", "section": s} for s in own[1:])
                 ],
             }
-            for label, sections in cases.items():
+            # "omitted" has no ``sections`` key; "null" sends one holding None.
+            cases = section_edits(name) | {
+                label: {"sections": sections} for label, sections in malformed.items()
+            }
+            self.assertEqual(len(cases), 4 + len(malformed))
+            for label, entry in cases.items():
                 with self.subTest(corner=name, sections=label):
+                    sections = entry.get("sections")
                     self.assertNotEqual(sections, own)
                     self.assertEqual(
-                        self.refusal([{"name": name, "sections": sections}]),
+                        self.refusal([{"name": name, **entry}]),
                         f"corner {name!r} sends sections {sections!r},"
                         f" not the harness's {own!r}",
                     )
-            with self.subTest(corner=name, sections="omitted"):
-                self.assertEqual(
-                    self.refusal([{"name": name}]),
-                    f"corner {name!r} sends sections None, not the harness's {own!r}",
-                )
 
     def test_the_first_offending_entry_is_the_one_named(self):
         typical, fast, slow = self.entries(["tt", "ff", "ss"])
