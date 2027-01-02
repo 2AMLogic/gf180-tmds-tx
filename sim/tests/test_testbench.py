@@ -38,6 +38,29 @@ from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
 
+class ManifestLineListTests(unittest.TestCase):
+    def _load(self, **fields):
+        return load_testbench(
+            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}, **fields}
+        )
+
+    def test_omitted_and_empty_lists(self):
+        default = self._load()
+        self.assertEqual(default.analyses, ("op",))
+        self.assertEqual(default.options, ())
+        empty = self._load(analyses=[], options=[])
+        self.assertEqual(empty.analyses, ())
+        self.assertEqual(empty.options, ())
+
+    def test_each_field_requires_a_list_of_strings(self):
+        for field, line in (("analyses", "op"), ("options", "method=gear")):
+            for value in (line, None, {line: True}, [line, 1], [line, None], [[line]]):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaises(ValueError) as caught:
+                        self._load(**{field: value})
+                    self.assertIn(f"tb.json: '{field}' must be a list", str(caught.exception))
+
+
 class TestbenchTransientValidationTests(unittest.TestCase):
     def test_rates_without_transient_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -190,10 +213,8 @@ class TestbenchTransientValidationTests(unittest.TestCase):
                 self.assertIn(f"tb.json: {where!r} entry ", str(caught.exception))
 
     def test_separate_commands_and_a_continued_raw_card_stay_valid(self):
-        """The one-line rule is on analysis entries only: several commands
-        as separate entries, tabs and SPICE suffixes inside one, and a raw
-        ``meas`` card continued over two lines all load and reach the deck
-        as written."""
+        """Separate commands, tabs and SPICE suffixes within a command, and
+        a raw ``meas`` card continued over two lines reach the deck as written."""
         card = "TRIG v(x) VAL=0.1 RISE=1\n+ TARG v(x) VAL=0.9 RISE=1"
         lines = ["op", "tran 2e-12 20e-9 0 20e-12", "TrAn\t2p\t20n 1n 20p"]
         tb = per_rate_testbench(

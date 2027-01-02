@@ -517,6 +517,35 @@ def _sweep(values: object, name: str, path: Path, *, allow_empty: bool = False) 
     return tuple(values)
 
 
+def _line_list(values: object, name: str, path: Path) -> tuple[str, ...]:
+    """Check the JSON shape before a bare string can turn into single characters.
+
+    The analysis and solver validators check line boundaries on the resulting
+    entries, including those of a directly constructed testbench.
+    """
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise ValueError(f"{path}: {name!r} must be a list of single-line strings")
+    return tuple(values)
+
+
+def _validate_one_line(tb: Testbench, name: str, key: int | str, entry: str) -> None:
+    """An extra line can change the analysis or solver behind the record."""
+    if not isinstance(entry, str) or not has_line_break(entry):
+        return
+    where = f"{name}[{key}]"
+    prefix = f"{tb.directory / MANIFEST_NAME}: {where!r} entry {entry!r} holds a line break"
+    if name == "options":
+        raise ValueError(
+            f"{prefix} -- the solver method depends on card order. "
+            "Give each .options card its own 'options' entry"
+        )
+    raise ValueError(
+        f"{prefix} -- the checks read an entry as one command line, so text after "
+        "the break would reach ngspice unchecked. Give each command its own "
+        "'analyses' entry; an 'analyses_by_rate' entry takes one command"
+    )
+
+
 def _rates(values: object, path: Path) -> tuple[float, ...]:
     """The manifest's ``rates_mbps`` axis as floats, in the order written.
 
@@ -759,19 +788,21 @@ def _runs_tran(tb: Testbench) -> bool:
 
 
 def validate_solver_method(tb: Testbench) -> None:
-    """Refuse a ``--solver-method`` selection this testbench cannot honour.
+    """Check option card boundaries and any ``--solver-method`` selection.
 
     ``load`` calls this, and so does ``runner._prepare_options`` -- the one
     place every deck, batch body and envelope body's option lines come from
     -- so a ``Testbench`` built directly meets the same refusals, before any
-    point runs or any byte is written. Three rules:
+    point runs or any byte is written. Each entry must be a single card
+    for ``_manifest_method`` to apply ngspice's precedence rules. When the
+    flag is given:
 
     * the value is one of ``SOLVER_METHODS``;
     * the flag and the manifest never both select the method;
     * the testbench runs a ``tran`` analysis to which the selection applies.
-
-    Nothing selected -- the default -- is always valid.
     """
+    for index, entry in enumerate(tb.options):
+        _validate_one_line(tb, "options", index, entry)
     if not tb.solver_method:
         return
     manifest_path = tb.directory / MANIFEST_NAME
@@ -857,20 +888,22 @@ def load(
         nominal_supply_v=float(manifest.get("nominal_supply_v", DEFAULT_NOMINAL_SUPPLY_V)),
         supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
-        analyses=tuple(manifest.get("analyses", ("op",))),
         analyses_by_rate=_rate_map(
             manifest.get("analyses_by_rate", {}), "analyses_by_rate", manifest_path
         ),
         measure=measure,
         params=params,
         checks=_mapping(manifest.get("checks", {}), manifest_path),
-        options=tuple(manifest.get("options", ())),
         solver_method=solver_method or "",
         rates_mbps=_rates(manifest.get("rates_mbps", []), manifest_path),
         transient=_mapping(manifest.get("transient", {}), manifest_path),
         manifest_digest=manifest_digest,
     )
-    # An omitted 'temperatures_c' keeps the dataclass default.
+    # Omitted lists keep their dataclass defaults.
+    if "analyses" in manifest:
+        tb.analyses = _line_list(manifest["analyses"], "analyses", manifest_path)
+    if "options" in manifest:
+        tb.options = _line_list(manifest["options"], "options", manifest_path)
     if "temperatures_c" in manifest:
         tb.temperatures_c = tuple(
             float(t) for t in _sweep(manifest["temperatures_c"], "temperatures_c", manifest_path)
@@ -1050,13 +1083,11 @@ def _read_as(value: object) -> str:
 def has_line_break(text: str) -> bool:
     """Whether ``text`` holds a line feed or a carriage return.
 
-    The one-line rule for text the harness emits as a single control-block
-    command: ngspice ends a command at a line feed and drops a carriage
-    return, so either one changes what runs. A manifest's analysis entries
-    (``validate_transient``) and the ``klt sim`` expression measurements
-    (``request_inputs``) are both held to it, and so is a manifest's
-    ``measure`` map but for a raw card's ``+`` continuation
-    (``_validate_measure_lines``).
+    ngspice starts a new line at a line feed and drops a carriage return.
+    Either can change what runs for an analysis command, an option card,
+    a ``measure`` entry or a ``klt sim`` expression measurement. The one
+    break any of them may hold is a raw ``TRIG`` card's ``+`` continuation
+    in ``measure`` (``_validate_measure_lines``).
     """
     return "\n" in text or "\r" in text
 
@@ -1200,9 +1231,9 @@ def validate_transient(tb: Testbench) -> None:
             f"got rates_mbps={list(tb.rates_mbps)!r} transient={tb.transient!r}"
         )
     for index, entry in enumerate(tb.analyses):
-        _validate_one_line(tb, f"analyses[{index}]", entry)
+        _validate_one_line(tb, "analyses", index, entry)
     for rate, entry in tb.analyses_by_rate.items():
-        _validate_one_line(tb, f"analyses_by_rate[{rate:g}]", entry)
+        _validate_one_line(tb, "analyses_by_rate", f"{rate:g}", entry)
     if not tb.transient:
         return
     missing = [key for key in TRAN_TIME_TOKENS if key != "tmax_s" and key not in tb.transient]
@@ -1260,26 +1291,6 @@ def validate_transient(tb: Testbench) -> None:
             (line,),
             f"analyses_by_rate[{rate:g}]",
             dict(times, tstop_s=tstop_by_rate.get(rate, times["tstop_s"])),
-        )
-
-
-def _validate_one_line(tb: Testbench, where: str, entry: str) -> None:
-    """Refuse an analysis entry that is more than one command line.
-
-    The deck carries each entry verbatim, so a line feed inside one starts a
-    second command there. The checks on a ``tran`` command split the entry
-    on whitespace and read its first command only: a second ``tran`` behind
-    a line break ran unchecked, and the results measured were its own
-    (issue #2051). A carriage return is refused with it (``has_line_break``).
-    Only a string can carry either one into the deck, so nothing else is
-    judged here.
-    """
-    if isinstance(entry, str) and has_line_break(entry):
-        raise ValueError(
-            f"{tb.directory / MANIFEST_NAME}: {where!r} entry {entry!r} holds a line "
-            "break -- the checks read an entry as one command line, so text after "
-            "the break would reach ngspice unchecked. Give each command its own "
-            "'analyses' entry; an 'analyses_by_rate' entry takes one command"
         )
 
 
