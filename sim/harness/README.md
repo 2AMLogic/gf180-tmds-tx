@@ -235,7 +235,8 @@ minting a record:
   body is rendered from — must have exactly one closure entry naming its
   repo path, with scope `repo` and the digest of the bench's file now. A
   file outside the checkout has no path in a report and is matched by an
-  `external` entry with its digest. Entry order and the other entries (the
+  `external` entry with its digest. Only a batch record leg accepts that form
+  for a Git-ignored file as well. Entry order and the other entries (the
   body, anything the DUT includes) are not compared. A missing or different
   entry is a problem naming the record and the input, and the exit code is
   1. Only the bench's own two files are read. A report whose fragment or DUT

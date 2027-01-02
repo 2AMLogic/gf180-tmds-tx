@@ -28,6 +28,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -50,6 +51,7 @@ from _harness_fixtures import (  # noqa: E402
     fake_pdk,
     frozen_clock,
     grid_of,
+    init_git_repo,
     install_fake_klt,
     logged_commands,
     make_point,
@@ -1426,6 +1428,70 @@ class SweptCliTests(StubKlt, unittest.TestCase):
                 self.assertEqual(control["code"], cli_mod.EXIT_OK, control["err"])
                 self.assertIn("summary (90/90 points ok", control["out"])
                 self.assertEqual(control["stored"], not args)
+
+    @unittest.skipUnless((SIM_DIR.parent / ".git").exists(), "needs a Git checkout")
+    def test_a_git_ignored_dut_copy_is_matched_by_digest_unless_it_is_named(self):
+        """klt 0.10.10 and later record a file Git ignores as ``external``
+        with no path; 0.10.0 names it like any other checkout file."""
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        reply = json.loads((tb.experiment_dir / "envelopes" / "20261221-172854-912c5fd.json").read_text())
+        body, tracked, fragment = reply["environment"]["netlist_closure"]
+        scratch = SIM_DIR / ".work"
+        scratch.mkdir(exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(directory.cleanup)
+        copy = Path(directory.name) / "frozen.spice"
+        shutil.copyfile(tb.dut, copy)
+        path = copy.relative_to(SIM_DIR.parent).as_posix()
+
+        named = {**tracked, "path": path}
+        external = {"path": None, "scope": "external", "sha256": tracked["sha256"]}
+        wrong = {"sha256": "0" * 64}
+        grid = ("--corners", "mos", "--temps", "-40", "27", "125")
+        frozen = ("--dut", path)
+        cases = (
+            ("external", frozen, [external, fragment], None),
+            ("named", frozen, [named, fragment], None),
+            ("external, wrong digest", frozen, [{**external, **wrong}, fragment], f"DUT {path}"),
+            ("missing", frozen, [fragment], f"DUT {path}"),
+            ("named, wrong digest", frozen, [external, {**named, **wrong}, fragment], f"DUT {path}"),
+            ("named twice", frozen, [named, named, fragment], f"DUT {path}"),
+            ("tracked DUT as external", (), [external, fragment], f"DUT {tracked['path']}"),
+            (
+                "tracked fragment as external", frozen,
+                [external, {**external, "sha256": fragment["sha256"]}],
+                f"testbench {fragment['path']}",
+            ),
+        )
+        for (label, dut, entries, problem), mode in itertools.product(cases, ((), ("--no-write",))):
+            altered = {
+                **reply, "environment": {**reply["environment"], "netlist_closure": [body, *entries]}
+            }
+            with self.subTest(closure=label, mode=mode):
+                run = self._replay(tb, [altered], *grid, *dut, *mode)
+                if problem is None:
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    self.assertIn("summary (90/90 points ok", run["out"])
+                    self.assertEqual(run["stored"], not mode)
+                else:
+                    self._assert_input_refused(run, problem)
+
+    def test_only_a_file_git_ignores_may_go_unnamed(self):
+        root, git = init_git_repo(self)
+        (root / ".gitignore").write_text("scratch/\n")
+        (root / "scratch").mkdir()
+        files = {
+            "tracked.spice": False, "untracked.spice": False,
+            "scratch/forced.spice": False, "scratch/frozen.spice": True,
+        }
+        for name in files:
+            (root / name).write_text("* dut\n")
+        git("add", "--force", "tracked.spice", "scratch/forced.spice")
+        with mock.patch.object(batch_mod, "REPO_ROOT", root):
+            self.assertEqual({name: batch_mod._git_ignored(root / name) for name in files}, files)
+            # Without an answer from Git, the exact path is still required.
+            with mock.patch.object(batch_mod, "_git", return_value=None):
+                self.assertFalse(batch_mod._git_ignored(root / "scratch/frozen.spice"))
 
     def test_a_restored_edit_to_an_external_fragment_stops_a_leg_without_a_dut(self):
         tb = dc_testbench(self)

@@ -482,8 +482,9 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   each completed report's `environment.netlist_closure` against those
   digests before reading the points. Each checkout file needs exactly one
   entry with its repo path and scope `repo`. Files outside the checkout
-  match by digest with scope `external`. Other dependencies may appear in
-  any order. A missing or mismatched input, malformed list or
+  match by digest with scope `external`. So does a Git-ignored file, such as
+  a frozen DUT copy under `sim/.work/`, unless an entry names its path; then
+  the repo rule applies. Other dependencies may appear in any order. A missing or mismatched input, malformed list or
   `netlist_closure_error` stops the leg with exit 2 before progress or
   recording, including with `--no-write`. Older batch reports with neither
   field remain readable, but cannot establish which bytes ran. Envelope

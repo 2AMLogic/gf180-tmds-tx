@@ -249,11 +249,14 @@ FRAGMENT_ROLE = "testbench"
 class DirectInclude:
     """One file a netlist generated for a bench ``.include``s directly, as
     one read found it: what the file is to the bench (``role``), where it
-    is, and the SHA-256 of its bytes."""
+    is, and the SHA-256 of its bytes. A batch leg also sets ``ignored`` for a
+    file Git ignores, which a ``klt sim`` report may leave unnamed
+    (``batch.include_problems``)."""
 
     role: str
     path: Path
     sha256: str
+    ignored: bool = False
 
     @property
     def repo_path(self) -> str | None:

@@ -56,11 +56,13 @@ import shlex
 import subprocess
 from collections import defaultdict
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from types import MappingProxyType
 
+from . import REPO_ROOT
 from .corners import CORNERS, Corner, PvtPoint
+from .evidence_lint import _git
 from .pdk import GF180_NGSPICE_INIT, Pdk
 from .request_inputs import (
     BatchError,
@@ -1015,7 +1017,8 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
 
 #: The ``scope`` of an ``environment.netlist_closure`` entry (klayout-tools
 #: ``docs/cli/sim.md``): a file of the checkout is placed by its path from
-#: the root, any other file carries no path and is known by its digest.
+#: the root. Any other file, and by default one Git ignores, carries no path
+#: and is known by its digest.
 CLOSURE_REPO = "repo"
 CLOSURE_EXTERNAL = "external"
 
@@ -1041,7 +1044,10 @@ def include_problems(
       path is a problem whatever it says, since two entries cannot both
       describe the one file the run opened;
     - a file outside the checkout, which a report gives no path, by an
-      ``external`` entry carrying its digest.
+      ``external`` entry carrying its digest;
+    - a Git-ignored file of the checkout (``DirectInclude.ignored``, set only
+      by a batch leg) by either form, since klt releases differ: the first
+      rule applies if any entry names its path, otherwise the second.
 
     Entry order is not compared and other entries are not problems: the
     closure starts with the body and lists whatever the DUT includes in
@@ -1056,26 +1062,26 @@ def include_problems(
     problems = []
     for include in includes:
         path = include.repo_path
+        named = [] if path is None else [e for e in entries or () if e.get("path") == path]
         subject = f"{record_id}: {include.role} {path or include.path}"
         if entries is None:
             problems.append(
                 f"{subject}: the report has no environment.netlist_closure list,"
                 f" so nothing shows its run read sha256 {include.sha256}"
             )
-        elif path is None:
+        elif path is None or (include.ignored and not named):
             if not any(
                 entry.get("path", "") is None  # present and null, as klt sim writes it
                 and entry.get("scope") == CLOSURE_EXTERNAL
                 and entry.get("sha256") == include.sha256
                 for entry in entries
             ):
+                kind = "file outside the checkout" if path is None else "Git-ignored file"
                 problems.append(
                     f"{subject}: no {CLOSURE_EXTERNAL!r} environment.netlist_closure entry"
-                    f" has sha256 {include.sha256}, the digest of this file outside the"
-                    " checkout"
+                    f" has sha256 {include.sha256}, the digest of this {kind}"
                 )
         else:
-            named = [entry for entry in entries if entry.get("path") == path]
             if len(named) != 1:
                 problems.append(
                     f"{subject}: {len(named)} environment.netlist_closure entries name"
@@ -1399,9 +1405,17 @@ def _assemble_swept(
     return [by_id[p.corner_id] for p in points]
 
 
+def _git_ignored(path: Path) -> bool:
+    """Whether Git ignores ``path``, a resolved file of the checkout, by the
+    rule ``klt sim`` applies: a tracked file never is, and neither is one Git
+    cannot answer for."""
+    result = _git(REPO_ROOT, "check-ignore", "-q", "--", str(path))
+    return result is not None and result.returncode == 0
+
+
 def _prepare_includes(tb: Testbench, dut: PreparedDut) -> tuple[DirectInclude, ...]:
     """The direct includes every reply of a leg is held to, from one read of
-    the fragment.
+    the fragment, each checkout file marked when Git ignores it.
 
     That read must still hold the text ``load`` validated, read by the same
     rule. Otherwise an edit made before it and undone during the run would
@@ -1420,7 +1434,13 @@ def _prepare_includes(tb: Testbench, dut: PreparedDut) -> tuple[DirectInclude, .
         raise BatchError(f"{changed}\n{exc}") from exc
     if text != tb.netlist_text:
         raise BatchError(changed)
-    return tb.direct_includes(dut_sha256=dut.sha256, netlist_sha256=netlist_sha256)
+    return tuple(
+        replace(
+            include,
+            ignored=include.repo_path is not None and _git_ignored(include.path.resolve()),
+        )
+        for include in tb.direct_includes(dut_sha256=dut.sha256, netlist_sha256=netlist_sha256)
+    )
 
 
 def run_swept(
