@@ -26,6 +26,10 @@ archived report, doctored in memory (issue #2100).
 A report names each corner's process and none of the model sections that
 ran, so ``verify`` also holds a saved request to the bench's process
 corners, each with its own sections (issue #2107).
+The rows ``verify`` prints and ``klt signoff`` counts come from the report's
+summaries, so each graded check must be summarised once under its own limits
+and row tag (issue #2194): ``summaries_mismatch`` and ``verify`` are held to
+summaries retagged, repeated and dropped in memory.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     PASTE_SHELLS,
+    REPEATED_STATUSES,
     RecordIdAllocationMixin,
     assert_envelope_regenerates,
     counted_byte_reads,
@@ -65,6 +70,7 @@ from _harness_fixtures import (  # noqa: E402
     options_testbench,
     pasted_argv,
     recorded_closure,
+    repeat_corner_status,
     run_cli,
     transient_testbench,
 )
@@ -73,6 +79,7 @@ from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
+from harness.batch import include_problems  # noqa: E402
 from harness.corners import CORNERS, resolve_corners, resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb, validate_transient  # noqa: E402
@@ -120,15 +127,22 @@ def _default_reading(limits: dict | None) -> float:
     return 1.0
 
 
+#: The closure's first entry, the body, which no check reads.
+BODY_ENTRY = {"path": "sim/exp/envelopes/r.body.spice", "scope": "repo", "sha256": "0" * 64}
+
+
 def _synthetic_report(tb, rate=None, *, status="pass", readings=None):
     """A report shaped like ``klt sim``'s for ``tb``'s grid (or rate slice),
     every measurement passing. The UI tracks the rate (so the spread checks
     on ``ui_ref`` and on ``ui_tr``, the UI the row-5 ratios are normalised
     by, hold); everything else reads :func:`_default_reading`, which
     ``readings`` -- a fixed value per measurement name -- replaces at every
-    corner, the UI included."""
+    corner, the UI included. Each summary carries its check's limits and,
+    as ``klt sim`` echoes it from the request, the bench's row tag."""
+    tags = run_envelope.spec_row_tags(tb)
     summary = [
         {"name": name, "status": "pass", "limits": klt.limits_of(tb.checks.get(name) or {})}
+        | ({"spec_row": tags[name]} if name in tags else {})
         for name in tb.measure
     ]
     fixed = {m["name"]: _default_reading(m["limits"]) for m in summary}
@@ -158,7 +172,7 @@ def _synthetic_report(tb, rate=None, *, status="pass", readings=None):
         )
     return {
         "schema_version": 2,
-        "environment": {"netlist_closure": recorded_closure(tb.dut, tb.netlist)},
+        "environment": {"netlist_closure": [BODY_ENTRY, *recorded_closure(tb.dut, tb.netlist)]},
         "status": status,
         "corner_count": len(corners),
         "passed": len(corners),
@@ -1512,8 +1526,6 @@ def _closure_faults(include, other):
         ("path in another case", put(path=path.upper()), _unproven(0)),
         ("placed by digest alone", put(path=None, scope="external"), _unproven(0)),
         ("no path", drop("path"), _unproven(0)),
-        ("entry is its path, not an object",
-         lambda entries, at: entries.__setitem__(at, path), _unproven(0)),
         ("entry repeated",
          lambda entries, at: entries.append(dict(entries[at])), _unproven(2)),
         ("a second entry with another digest",
@@ -1536,7 +1548,7 @@ def _closure_faults(include, other):
 
 
 class IncludeClosureTests(unittest.TestCase):
-    """``klt.include_problems`` (issue #2100): a report shows that its run
+    """``include_problems`` (issue #2100): a report shows that its run
     read the bench's DUT and fragment only when the include closure it
     recorded holds each of them once, by path, with scope ``repo`` and the
     digest of the bench's file. Every archived report is a fixture; each is
@@ -1560,7 +1572,7 @@ class IncludeClosureTests(unittest.TestCase):
 
     @staticmethod
     def problems(record_id, closure, includes):
-        return klt.include_problems(
+        return include_problems(
             record_id, {"environment": {"netlist_closure": closure}}, includes
         )
 
@@ -1643,7 +1655,18 @@ class IncludeClosureTests(unittest.TestCase):
                             [subject + problem for problem in problems],
                         )
                         rejected += 1
-        self.assertEqual(rejected, len(self.current) * 2 * 20)
+        self.assertEqual(rejected, len(self.current) * 2 * 19)
+
+    def test_a_non_object_invalidates_the_closure_at_its_original_index(self):
+        for slug, record_id, includes, closure in self.current:
+            for at, entry in enumerate(closure):
+                with self.subTest(bench=slug, record=record_id, index=at):
+                    altered = list(closure)
+                    altered[at] = entry["path"]
+                    self.assertEqual(
+                        self.problems(record_id, altered, includes),
+                        [f"{record_id}: environment.netlist_closure[{at}] must be an object"],
+                    )
 
     def test_a_report_with_no_closure_list_proves_neither_input(self):
         slug, record_id, includes, closure = self.current[0]
@@ -1666,7 +1689,7 @@ class IncludeClosureTests(unittest.TestCase):
              {"environment": {"netlist_closure_error": "include not found: x.spice"}}),
         ):
             with self.subTest(report=label):
-                self.assertEqual(klt.include_problems(record_id, report, includes), expected)
+                self.assertEqual(include_problems(record_id, report, includes), expected)
         with self.subTest(report="empty closure"):
             self.assertEqual(
                 self.problems(record_id, [], includes),
@@ -1678,31 +1701,37 @@ class IncludeClosureTests(unittest.TestCase):
 
     def test_an_input_outside_the_checkout_is_known_by_its_digest(self):
         """A report gives such a file no path (``{"path": null, "scope":
-        "external"}``), so the digest is all there is to hold it to."""
+        "external"}``), so its digest is held to its place after the body."""
         tb, dut = dut_testbench(self)
         includes = tb.direct_includes()
         self.assertEqual([i.repo_path for i in includes], [None, None])
-        recorded = recorded_closure(dut, tb.netlist)
-        self.assertEqual([(e["path"], e["scope"]) for e in recorded], [(None, "external")] * 2)
-        body = {"path": "sim/exp/envelopes/r.body.spice", "scope": "repo", "sha256": ZEROS}
-        for label, closure in (
-            ("as recorded", recorded),
-            ("behind the body", [body] + recorded),
-            ("reversed", recorded[::-1]),
-        ):
+        files = recorded_closure(dut, tb.netlist)
+        self.assertEqual([(e["path"], e["scope"]) for e in files], [(None, "external")] * 2)
+        recorded = [BODY_ENTRY, *files]
+        nested = {"path": None, "scope": "external", "sha256": ZEROS}
+        for label, closure in (("as recorded", recorded), ("a nested include", recorded + [nested])):
             with self.subTest(closure=label):
                 self.assertEqual(self.problems("r", closure, includes), [])
 
-        def missing(include):
+        def missing(include, at):
             return (
-                f"r: {include.role} {include.path}: no 'external' environment.netlist_closure"
-                f" entry has sha256 {include.sha256}, the digest of this file outside the"
-                " checkout"
+                f"r: {include.role} {include.path}: environment.netlist_closure[{at}] is not an"
+                f" 'external' entry with sha256 {include.sha256}, the digest of this file"
+                " outside the checkout"
             )
 
-        for at, include in enumerate(includes):
+        both = [missing(include, at) for at, include in enumerate(includes, 1)]
+        for label, closure in (
+            ("without the body", files), ("inputs swapped", [BODY_ENTRY, *files[::-1]]),
+        ):
+            with self.subTest(closure=label):
+                self.assertEqual(self.problems("r", closure, includes), both)
+
+        for at, include in enumerate(includes, 1):
             for label, edit in (
-                ("entry removed", lambda entries, at: entries.pop(at)),
+                # The bytes the bench holds, reached through the changed file.
+                ("expected bytes only in a nested include",
+                 lambda entries, at: entries.append(entries[at]) or entries.__setitem__(at, nested)),
                 ("another digest", lambda entries, at: entries[at].update(sha256=ZEROS)),
                 ("null digest", lambda entries, at: entries[at].update(sha256=None)),
                 ("named by its host path",
@@ -1714,24 +1743,23 @@ class IncludeClosureTests(unittest.TestCase):
                 altered = copy.deepcopy(recorded)
                 edit(altered, at)
                 with self.subTest(input=include.role, fault=label):
-                    self.assertEqual(self.problems("r", altered, includes), [missing(include)])
+                    self.assertEqual(self.problems("r", altered, includes), [missing(include, at)])
         # A bench with no DUT includes its fragment alone.
         alone = options_testbench(self)
         (only,) = alone.direct_includes()
         self.assertEqual(only.role, "testbench")
-        self.assertEqual(self.problems("r", recorded_closure(alone.netlist), (only,)), [])
-        # With no path to tell two files apart, equal bytes are one input:
-        # both fixtures write the same fragment, so the closure recorded for
-        # the first bench vouches for the second's as well.
+        alone_closure = [BODY_ENTRY, *recorded_closure(alone.netlist)]
+        self.assertEqual(self.problems("r", alone_closure, (only,)), [])
+        # Both fixtures write the same fragment, but the first bench's body
+        # includes its DUT where this one includes the fragment.
         self.assertEqual(only.sha256, includes[1].sha256)
-        self.assertEqual(self.problems("r", recorded, (only,)), [])
+        self.assertEqual(self.problems("r", recorded, (only,)), [missing(only, 1)])
         alone.netlist.write_text("* another fragment\n")
         (rewritten,) = alone.direct_includes()
-        self.assertEqual(self.problems("r", recorded, (rewritten,)), [missing(rewritten)])
+        self.assertEqual(self.problems("r", alone_closure, (rewritten,)), [missing(rewritten, 1)])
 
-    def test_the_check_opens_nothing(self):
-        """A path in the report is compared, never read: the closure here
-        names files that exist, and the check still reaches none of them."""
+    def test_the_check_neither_opens_nor_resolves_paths(self):
+        """Use the captured paths even when the live files have moved."""
         slug, record_id, includes, closure = self.current[0]
         decoys = [
             {"path": "signoff/manifest.json", "scope": "repo", "sha256": ZEROS},
@@ -1742,6 +1770,7 @@ class IncludeClosureTests(unittest.TestCase):
             raise AssertionError("include_problems opened a file")
 
         with (
+            mock.patch.object(Path, "resolve", side_effect=AssertionError("resolved a path")),
             mock.patch.object(Path, "read_text", no_read),
             mock.patch.object(Path, "read_bytes", no_read),
             mock.patch.object(Path, "open", no_read),
@@ -1780,6 +1809,19 @@ class DirectIncludeTests(unittest.TestCase):
         self.assertEqual(again[0].sha256, hashlib.sha256(dut.read_bytes()).hexdigest())
         self.assertNotEqual(again[0].sha256, includes[0].sha256)
         self.assertEqual(again[1], includes[1])
+
+    def test_retargeting_a_symlink_changes_only_the_next_capture(self):
+        tb = options_testbench(self)
+        external = tb.netlist.rename(tb.netlist.with_name("external.spice"))
+        tracked = _ALL_TB_BY_NAME["pad-cap-budget"].netlist
+        tb.netlist.symlink_to(tracked)
+        (first,) = tb.direct_includes()
+        tb.netlist.unlink()
+        tb.netlist.symlink_to(external)
+        (second,) = tb.direct_includes()
+        self.assertEqual(first.path, tracked)
+        self.assertEqual(first.repo_path, tracked.relative_to(REPO).as_posix())
+        self.assertEqual((second.path, second.repo_path), (external, None))
 
     def test_a_file_of_the_checkout_has_the_path_a_report_names_it_by(self):
         for slug, tb in _ALL_TB_BY_NAME.items():
@@ -1833,7 +1875,10 @@ class VerifyIncludeClosureTests(unittest.TestCase):
         """``verify`` on ``tb``'s bench with each report or request in ``served``
         read in place of its file. Returns the exit code, stdout, stderr and
         every path read through ``Path``, in order."""
-        served = {path: json.dumps(data) for path, data in (served or {}).items()}
+        served = {
+            path: data if isinstance(data, str) else json.dumps(data)
+            for path, data in (served or {}).items()
+        }
         real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
         reads = []
 
@@ -1948,6 +1993,26 @@ class VerifyIncludeClosureTests(unittest.TestCase):
             self.assertEqual(reads.count(path), 1)
             self.assertEqual(reads.count(path.with_suffix(".request.json")), 1)
         self.assertEqual(reads.count(run_envelope.ANALOG_SPEC), 1)
+
+    def test_repeated_report_or_request_key_stops_both_modes_before_grading(self):
+        tb = _TB_BY_NAME[self.EYE]
+        (report,) = self.cited(self.EYE)
+        request = report.with_suffix(".request.json")
+
+        def refused(path, key, text):
+            for ids in ([], [report.stem]):
+                with self.subTest(ids=ids, path=path):
+                    code, out, err, reads = self.verify(tb, ids, {path: text})
+                    self.assertEqual(reads.count(path), 1)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn(f"{path}: object repeats key {key!r}", err)
+
+        original = report.read_text()
+        for pair in REPEATED_STATUSES:
+            with self.subTest(statuses=pair):
+                refused(report, "status", repeat_corner_status(original, pair))
+        repeated = request.read_text().replace('"analysis":', '"analysis": {}, "analysis":', 1)
+        refused(request, "analysis", repeated)
 
     def test_the_cited_driver_eye_report_is_refused_on_both_modes(self):
         tb = _TB_BY_NAME[self.EYE]
@@ -2905,6 +2970,375 @@ class VerifySavedMeasurementsTests(unittest.TestCase):
         self.assertEqual(lines, ["PROBLEM: klt sim status 'error', not 'pass'", self.FAIL])
 
 
+def _retagged(summary: dict, row: str | None) -> dict:
+    """``summary`` carrying ``row`` as its ``spec_row``, or none for ``None``."""
+    untagged = {key: value for key, value in summary.items() if key != "spec_row"}
+    return untagged if row is None else {**untagged, "spec_row": row}
+
+
+class SummariesMismatchTests(unittest.TestCase):
+    """``klt.summaries_mismatch`` (issue #2194): a report's summaries held to
+    the graded entries of a measurement list by name, limits and row tag.
+    Each graded name must be summarised once; order is not compared, and a
+    summary of an ungraded measurement is read only if it claims a grade."""
+
+    SLUG = "cml-driver-eye-realmux"
+
+    def setUp(self):
+        tb = _TB_BY_NAME[self.SLUG]
+        self.definitions = klt.envelope_measurements(tb, "tran", run_envelope.spec_row_tags(tb))
+        self.summaries = _synthetic_report(tb)["measurements"]
+        #: The graded names in the order the comparison walks them.
+        self.graded = sorted(d["name"] for d in self.definitions if "limits" in d)
+        self.ungraded = next(d["name"] for d in self.definitions if "limits" not in d)
+
+    def index(self, name):
+        (at,) = [i for i, m in enumerate(self.summaries) if m["name"] == name]
+        return at
+
+    def mismatch(self, edit=None):
+        """The comparison after ``edit`` altered a copy of the summaries."""
+        summaries = copy.deepcopy(self.summaries)
+        if edit:
+            edit(summaries)
+        return klt.summaries_mismatch(summaries, self.definitions)
+
+    def entry(self, name, bench):
+        """The mismatch for a summary of ``name`` found where the bench's
+        graded entry is ``bench``'s: positions count in name order."""
+        return f"entry {self.graded.index(bench) + 1} is {name!r} where the bench has {bench!r}"
+
+    def test_the_bench_fixture_grades_both_rows_and_leaves_some_measures_ungraded(self):
+        rows = {d["name"]: d.get("spec_row") for d in self.definitions}
+        self.assertEqual((rows["dj_ui_c2"], rows["trise_ui_c2"]), ("4", "5"))
+        self.assertIsNone(rows[self.ungraded])
+        self.assertIn("xbrk_c0", self.graded)
+        self.assertIsNone(rows["xbrk_c0"], "a bounded check no row claims")
+
+    def test_summaries_of_the_bench_match_in_any_order(self):
+        self.assertIsNone(self.mismatch())
+        self.assertIsNone(self.mismatch(list.reverse))
+        self.assertIsNone(self.mismatch(lambda summaries: summaries.sort(key=lambda m: m["name"])))
+
+    def test_a_rise_time_tagged_as_jitter_is_refused(self):
+        """The issue's case: two ``spec_row`` strings exchanged, nothing else."""
+        jitter, rise = self.index("dj_ui_c2"), self.index("trise_ui_c2")
+
+        def swapped(summaries):
+            summaries[jitter]["spec_row"], summaries[rise]["spec_row"] = "5", "4"
+
+        self.assertEqual(self.mismatch(swapped), "measurement 'dj_ui_c2' differs in spec_row")
+
+    def test_a_changed_tag_or_bound_of_a_graded_check_is_refused(self):
+        for label, name, edit, keys in (
+            ("another row", "swing_c0", lambda m: m.update(spec_row="2"), "spec_row"),
+            ("row as a number", "swing_c0", lambda m: m.update(spec_row=1), "spec_row"),
+            ("tag dropped", "swing_c0", lambda m: m.pop("spec_row"), "spec_row"),
+            ("tag null", "swing_c0", lambda m: m.update(spec_row=None), "spec_row"),
+            ("tag on a check no row claims", "xbrk_c0", lambda m: m.update(spec_row="5"), "spec_row"),
+            ("relaxed bound", "dj_ui_c0", lambda m: m.update(limits={"max": 0.25}), "limits"),
+            ("boolean bound", "trise_ui_c0", lambda m: m["limits"].update(min=False), "limits"),
+            ("second bound", "dj_ui_c0", lambda m: m["limits"].update(min=0.0), "limits"),
+            ("no bounds", "dj_ui_c0", lambda m: m.update(limits=None), "limits"),
+            ("neither", "dj_ui_c0",
+             lambda m: (m.update(limits=None), m.pop("spec_row")), "limits, spec_row"),
+        ):
+            at = self.index(name)
+            with self.subTest(label):
+                self.assertEqual(
+                    self.mismatch(lambda summaries, at=at, edit=edit: edit(summaries[at])),
+                    f"measurement {name!r} differs in {keys}",
+                )
+
+    def test_one_number_in_two_spellings_is_one_bound(self):
+        at = self.index("trise_ui_c0")
+        self.assertIsNone(self.mismatch(lambda summaries: summaries[at]["limits"].update(min=0)))
+
+    def test_a_second_summary_of_a_graded_name_is_refused_whatever_it_carries(self):
+        """The table's old name lookup kept the later of two summaries, so
+        a wrongly tagged one ahead of it was dropped unseen."""
+        at = self.index("dj_ui_c2")
+        following = self.graded[self.graded.index("dj_ui_c2") + 1]
+        repeated = self.entry("dj_ui_c2", following)
+        for label, offset, extra, expected in (
+            ("wrong row first", 0, {"spec_row": "5"}, "measurement 'dj_ui_c2' differs in spec_row"),
+            ("wrong row last", 1, {"spec_row": "5"}, repeated),
+            ("the same summary twice", 1, {}, repeated),
+            ("no grade first", 0, {"spec_row": None, "limits": None},
+             "measurement 'dj_ui_c2' differs in limits, spec_row"),
+            ("no grade last", 1, {"spec_row": None, "limits": None}, repeated),
+        ):
+            def doubled(summaries, offset=offset, extra=extra):
+                summaries.insert(at + offset, {**summaries[at], **extra})
+
+            with self.subTest(label):
+                self.assertEqual(self.mismatch(doubled), expected)
+
+    def test_a_graded_check_with_no_summary_is_refused(self):
+        count = len(self.graded)
+        last = self.graded[-1]
+        following = self.graded[self.graded.index("dj_ui_c2") + 1]
+        self.assertEqual(
+            self.mismatch(lambda summaries: summaries.pop(self.index("dj_ui_c2"))),
+            self.entry(following, "dj_ui_c2"),
+        )
+        self.assertEqual(
+            self.mismatch(lambda summaries: summaries.pop(self.index(last))),
+            f"{count - 1} measurements where the bench has {count}",
+        )
+        for summaries in (None, [], {}, "dj_ui_c2"):
+            with self.subTest(summaries=summaries):
+                self.assertEqual(
+                    klt.summaries_mismatch(summaries, self.definitions),
+                    f"0 measurements where the bench has {count}",
+                )
+
+    def test_an_ungraded_summary_is_read_only_if_it_claims_a_grade(self):
+        at = self.index(self.ungraded)
+        following = next(name for name in self.graded if name > self.ungraded)
+        claimed = self.entry(self.ungraded, following)
+        for label, edit, expected in (
+            ("as reported", lambda summaries: None, None),
+            ("dropped", lambda summaries: summaries.pop(at), None),
+            ("repeated", lambda summaries: summaries.append(dict(summaries[at])), None),
+            ("tag null", lambda summaries: summaries[at].update(spec_row=None), None),
+            ("tagged", lambda summaries: summaries[at].update(spec_row="4"), claimed),
+            ("bounded", lambda summaries: summaries[at].update(limits={"max": 1.0}), claimed),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.mismatch(edit), expected)
+
+    def test_an_entry_that_is_no_summary_of_a_named_measurement_cannot_stop_the_check(self):
+        first = self.graded[0]
+        for label, extra, expected in (
+            ("not an object", ["dj_ui_c2", None, 7], None),
+            ("no name, no grade", [{"status": "pass"}], None),
+            ("a number for a name, tagged", [{"name": 7, "spec_row": "4"}],
+             f"entry 1 is 7 where the bench has {first!r}"),
+            ("a list for a name, bounded", [{"name": ["x"], "limits": {"max": 1.0}}],
+             f"entry 1 is ['x'] where the bench has {first!r}"),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.mismatch(lambda summaries, extra=extra: summaries.extend(extra)), expected)
+
+    def test_an_untagged_list_is_held_to_its_limits_alone(self):
+        untagged = [_retagged(d, None) for d in self.definitions]
+        self.assertEqual(
+            klt.summaries_mismatch(self.summaries, untagged),
+            f"measurement {self.graded[0]!r} differs in spec_row",
+        )
+        summaries = [_retagged(m, None) for m in self.summaries]
+        self.assertIsNone(klt.summaries_mismatch(summaries, untagged))
+
+    def test_every_archived_report_summarises_its_own_request(self):
+        """What ``klt sim`` writes is what the comparison accepts: the
+        reports that failed their grid included."""
+        records = 0
+        for slug, record_id, path in _archived_reports():
+            request = json.loads(path.with_suffix(".request.json").read_text())
+            report = json.loads(path.read_text())
+            with self.subTest(bench=slug, record=record_id):
+                self.assertIsNone(
+                    klt.summaries_mismatch(report["measurements"], request["measurements"])
+                )
+            records += 1
+        self.assertTrue(records)
+
+    def test_every_exchange_of_two_rows_in_a_cited_report_is_refused(self):
+        """Each pair of bounded summaries of every cited report that stand
+        under different rows, a check no row claims included, with their
+        tags exchanged: the first of the two in name order is named."""
+        manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
+        for citation in manifest["evidence"]["5.analog"]:
+            path = REPO / citation["file"]
+            definitions = json.loads(path.with_suffix(".request.json").read_text())["measurements"]
+            summaries = json.loads(path.read_text())["measurements"]
+            bounded = [i for i, m in enumerate(summaries) if m.get("limits")]
+            exchanged, accepted = 0, []
+            for a, b in itertools.combinations(bounded, 2):
+                rows = summaries[a].get("spec_row"), summaries[b].get("spec_row")
+                if rows[0] == rows[1]:
+                    continue
+                doctored = list(summaries)
+                doctored[a] = _retagged(summaries[a], rows[1])
+                doctored[b] = _retagged(summaries[b], rows[0])
+                names = sorted((summaries[a]["name"], summaries[b]["name"]))
+                exchanged += 1
+                if (
+                    klt.summaries_mismatch(doctored, definitions)
+                    != f"measurement {names[0]!r} differs in spec_row"
+                ):
+                    accepted.append(names)
+            with self.subTest(citation=citation["file"], exchanged=exchanged):
+                self.assertEqual(accepted, [])
+                # A report that grades two rows has tags to exchange.
+                if len(citation["rows"]) > 1:
+                    self.assertGreater(exchanged, 0)
+
+
+class VerifyReportSummaryTests(unittest.TestCase):
+    """``verify`` end to end (issue #2194) over cited reports whose summaries
+    are retagged, repeated or rebounded in memory, by citation and by record
+    ID. The request and all 90 corners stay as committed, so every other
+    check passes: the report is refused by ID with the mismatch, below the
+    table of what it claims. No archived file is written."""
+
+    SLUG = "cml-driver-eye-realmux"
+    MASK = "cml-driver-eye-mask"
+    PASS = "PASS: whole-grid envelope passes klt sim and every harness check"
+    FAIL = "FAIL: 1 problem(s); do not cite this envelope"
+
+    #: Doctored files are served through ``Path.read_text``.
+    verify = VerifyIncludeClosureTests.verify
+
+    def setUp(self):
+        self.manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
+        (cited,) = run_envelope.cited_reports(self.manifest, self.SLUG)
+        self.path = REPO / cited
+        self.tb = _TB_BY_NAME[self.SLUG]
+        self.report = json.loads(self.path.read_text())
+        self.modes = (("citation", []), ("record ID", [self.path.stem]))
+
+    def doctored(self):
+        """A copy of the cited report and the position of each summary."""
+        report = copy.deepcopy(self.report)
+        return report, {m["name"]: i for i, m in enumerate(report["measurements"])}
+
+    def refused(self, detail, record_id=None):
+        problem = (
+            f"PROBLEM: {record_id or self.path.stem}: the report's graded summaries, in name"
+            f" order, are not the bench's: {detail}"
+        )
+        return [problem, self.FAIL]
+
+    @staticmethod
+    def table(out):
+        """``(row, measurement, worst)`` per printed table line."""
+        lines = out.splitlines()
+        header = next(i for i, line in enumerate(lines) if line.split()[:2] == ["row", "measurement"])
+        end = next(i for i, line in enumerate(lines) if line.startswith(("PROBLEM", "PASS")))
+        rows = []
+        for line in lines[header + 1 : end]:
+            row, name, rest = line.split(None, 2)
+            rows.append((row, name, rest.rsplit("}", 1)[1].split()[0]))
+        return rows
+
+    def test_a_rise_time_tagged_as_jitter_is_refused_on_both_modes(self):
+        """The issue's case. The committed report is the control."""
+        report, at = self.doctored()
+        jitter, rise = (report["measurements"][at[name]] for name in ("dj_ui_c2", "trise_ui_c2"))
+        self.assertEqual((jitter["spec_row"], rise["spec_row"]), ("4", "5"))
+        worst = rise["worst_case"]["value"]
+        self.assertGreater(worst, jitter["limits"]["max"], "a reading row 4 would not allow")
+        jitter["spec_row"], rise["spec_row"] = "5", "4"
+        for mode, ids in self.modes:
+            with self.subTest(mode=mode):
+                code, out, err, _ = self.verify(self.tb, ids)
+                self.assertEqual((code, err, out.splitlines()[-1]), (0, "", self.PASS))
+                committed = self.table(out)
+                self.assertIn(("5", "trise_ui_c2", str(worst)), committed)
+
+                code, out, err, _ = self.verify(self.tb, ids, {self.path: report})
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    out.splitlines()[-2:], self.refused("measurement 'dj_ui_c2' differs in spec_row")
+                )
+                # The table still shows each summary under the row it claims.
+                shown = self.table(out)
+                self.assertIn(("4", "trise_ui_c2", str(worst)), shown)
+                self.assertEqual(sorted(shown), sorted(
+                    ({"dj_ui_c2": "5", "trise_ui_c2": "4"}.get(name, row), name, value)
+                    for row, name, value in committed
+                ))
+
+    def test_a_second_jitter_summary_is_printed_and_refused_on_both_modes(self):
+        graded = sorted(m["name"] for m in self.report["measurements"] if m["limits"])
+        position = graded.index("dj_ui_c2") + 2
+        self.assertEqual(graded[position - 1], "dj_ui_cmis")
+        for label, offset, detail in (
+            ("wrong row first", 0, "measurement 'dj_ui_c2' differs in spec_row"),
+            ("wrong row last", 1, f"entry {position} is 'dj_ui_c2' where the bench has 'dj_ui_cmis'"),
+        ):
+            report, at = self.doctored()
+            summaries = report["measurements"]
+            summaries.insert(at["dj_ui_c2"] + offset, {**summaries[at["dj_ui_c2"]], "spec_row": "5"})
+            for mode, ids in self.modes:
+                with self.subTest(label, mode=mode):
+                    code, out, err, _ = self.verify(self.tb, ids, {self.path: report})
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertEqual(out.splitlines()[-2:], self.refused(detail))
+                    # Neither summary is dropped from the table for the other.
+                    self.assertEqual(
+                        [row for row, name, _ in self.table(out) if name == "dj_ui_c2"], ["4", "5"]
+                    )
+
+    def test_a_summary_bound_the_bench_does_not_set_is_refused(self):
+        report, at = self.doctored()
+        report["measurements"][at["dj_ui_c2"]]["limits"] = {"max": 0.25}
+        for mode, ids in self.modes:
+            with self.subTest(mode=mode):
+                code, out, err, _ = self.verify(self.tb, ids, {self.path: report})
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    out.splitlines()[-2:], self.refused("measurement 'dj_ui_c2' differs in limits")
+                )
+
+    def test_a_request_that_is_not_the_bench_s_is_named_first_and_alone(self):
+        """A request and a report that agree with each other and not with
+        the bench: the summaries are read once the request is the bench's."""
+        report, at = self.doctored()
+        report["measurements"][at["dj_ui_c2"]]["spec_row"] = "5"
+        request_path = self.path.with_suffix(".request.json")
+        request = json.loads(request_path.read_text())
+        next(m for m in request["measurements"] if m["name"] == "dj_ui_c2")["spec_row"] = "5"
+        self.assertIsNone(klt.summaries_mismatch(report["measurements"], request["measurements"]))
+        problem = (
+            f"PROBLEM: {self.path.stem}: the saved request's measurements are not"
+            " the bench's: measurement 'dj_ui_c2' differs in spec_row"
+        )
+        for mode, ids in self.modes:
+            with self.subTest(mode=mode):
+                code, out, err, _ = self.verify(
+                    self.tb, ids, {self.path: report, request_path: request}
+                )
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    [line for line in out.splitlines() if line.startswith(("PROBLEM", "FAIL"))],
+                    [problem, self.FAIL],
+                )
+
+    def test_a_failing_grid_keeps_its_own_diagnostics(self):
+        report, at = self.doctored()
+        report["measurements"][at["dj_ui_c2"]]["spec_row"] = "5"
+        report["status"] = "fail"
+        for mode, ids in self.modes:
+            with self.subTest(mode=mode):
+                code, out, err, _ = self.verify(self.tb, ids, {self.path: report})
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    [line for line in out.splitlines() if line.startswith(("PROBLEM", "FAIL"))],
+                    ["PROBLEM: klt sim status 'fail', not 'pass'", self.FAIL],
+                )
+
+    def test_only_the_rate_slice_with_the_retagged_summary_is_named(self):
+        tb = _TB_BY_NAME[self.MASK]
+        paths = [REPO / path for path in run_envelope.cited_reports(self.manifest, self.MASK)]
+        self.assertEqual(len(paths), len(tb.rates_mbps), "one cited slice per rate")
+        second = json.loads(paths[1].read_text())
+        tagged = next(m for m in second["measurements"] if m.get("spec_row"))
+        tagged["spec_row"] = "4"
+        for mode, ids in (("citations", []), ("record IDs", [path.stem for path in paths])):
+            with self.subTest(mode=mode):
+                code, out, err, _ = self.verify(tb, ids, {paths[1]: second})
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    [line for line in out.splitlines() if line.startswith(("PROBLEM", "FAIL"))],
+                    self.refused(
+                        f"measurement {tagged['name']!r} differs in spec_row", paths[1].stem
+                    ),
+                )
+
+
 class RepeatedRateEnvelopeTests(unittest.TestCase):
     """Issue #2042: both envelope commands load the bench through the shared
     loader, so a manifest that writes a rate twice is refused before a
@@ -3775,7 +4209,13 @@ class CitedEnvelopeTests(unittest.TestCase):
                 path = REPO / cited
                 request = json.loads(path.with_suffix(".request.json").read_text())
                 rate = run_envelope._slice_of(tb, request, path.stem)
-                reports.append((rate, json.loads(path.read_text())))
+                report = json.loads(path.read_text())
+                reports.append((rate, report))
+                # Issue #2194: the tags the grader counts are the request's.
+                self.assertIsNone(
+                    klt.summaries_mismatch(report["measurements"], request["measurements"]),
+                    cited,
+                )
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
 
     def test_verify_refuses_a_cited_report_once_the_bench_changes_a_probe(self):
@@ -3968,7 +4408,7 @@ class CitedEnvelopeTests(unittest.TestCase):
 
             with self.subTest(bench=slug, citation=citation["file"], check="bench inputs"):
                 includes = load_tb(SIM_DIR / slug).direct_includes()
-                self.assertEqual(klt.include_problems(report_path.stem, report, includes), [])
+                self.assertEqual(include_problems(report_path.stem, report, includes), [])
 
             with self.subTest(bench=slug, citation=citation["file"], check="body pin"):
                 body_path = report_path.with_suffix(".body.spice")

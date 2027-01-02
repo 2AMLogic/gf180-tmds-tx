@@ -219,15 +219,11 @@ def main() -> int:
     STA_DIR.mkdir(parents=True, exist_ok=True)
     try:
         allowed = [synth.output_permissions(path) for path in (SDF_PATH, SPEF_PATH)]
+        (run_def,) = pnr.copy_inputs(rid, pnr.FINAL_DEF)
+        def_sha256 = synth.sha256(run_def)
     except OSError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    # A P&R run in this checkout can replace FINAL_DEF at any time, so hash and
-    # extract a copy in a directory no other run writes to.
-    pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    run_def = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR)) / pnr.FINAL_DEF.name
-    shutil.copyfile(pnr.FINAL_DEF, run_def)
-    def_sha256 = synth.sha256(run_def)
 
     # Renames must stay on the destination filesystem. Scratch can be a
     # separate mount, so only the private DEF belongs there.

@@ -36,6 +36,7 @@ for _dir in (SIM_DIR, SIM_DIR / "tests"):
 
 from _harness_fixtures import assert_envelope_regenerates, clamp_cv_readings  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
+from harness.batch import include_problems  # noqa: E402
 from harness.testbench import load  # noqa: E402
 
 EXPERIMENT = SIM_DIR / "pad-cap-budget"
@@ -176,7 +177,7 @@ class EnvelopeTests(unittest.TestCase):
         when the DUT moves; the digests the run recorded do not."""
         includes = self.tb.direct_includes()
         self.assertEqual([i.role for i in includes], ["DUT", "testbench"])
-        self.assertEqual(klt.include_problems(ENVELOPE_ID, self.report, includes), [])
+        self.assertEqual(include_problems(ENVELOPE_ID, self.report, includes), [])
 
     def test_a_pad_with_another_capacitor_is_not_the_pad_the_report_measured(self):
         """Issue #2100, replayed without a simulator: the report was taken
@@ -191,7 +192,7 @@ class EnvelopeTests(unittest.TestCase):
         edited = replace(dut, sha256=hashlib.sha256(loaded).hexdigest())
         self.assertNotEqual(edited.sha256, dut.sha256)
         self.assertEqual(
-            klt.include_problems(ENVELOPE_ID, self.report, (edited, fragment)),
+            include_problems(ENVELOPE_ID, self.report, (edited, fragment)),
             [
                 f"{ENVELOPE_ID}: DUT sim/pad-cap-budget/testbench/pad_cap_dut.spice:"
                 f" environment.netlist_closure records sha256 {dut.sha256!r},"

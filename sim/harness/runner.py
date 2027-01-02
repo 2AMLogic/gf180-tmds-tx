@@ -111,7 +111,6 @@ the 90-point eye grid, now one, or two when the logs are staged apart.
 
 from __future__ import annotations
 
-import hashlib
 import math
 import os
 import re
@@ -555,10 +554,9 @@ def _prepare_dut(tb: Testbench) -> PreparedDut:
     path, so publication still compares this digest with a fresh capture of
     the DUT (``report.dut_digest_drift``).
     """
-    data = validate_dut(tb)
-    if data is None:
+    digest = validate_dut(tb)
+    if digest is None:
         return PreparedDut((), "")
-    digest = hashlib.sha256(data).hexdigest()
     return PreparedDut(
         (
             f"* provenance: {tb.dut_provenance_class}  sha256 {digest}",

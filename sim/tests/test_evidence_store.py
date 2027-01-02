@@ -266,6 +266,19 @@ class StoreRunTests(ManifestLintMixin, StoreCase):
         fake_klt_fault(self.klt, "bad-entry", None)
         self.assertEqual(len(self.store()["entries"]), 2)
 
+    def test_trailing_newline_in_digest_is_refused_before_comparing_logs(self):
+        def append_newline(doc):
+            entry = doc["entries"][0]
+            entry["sha256"] += "\n"
+            entry["uri"] += "\n"
+            return json.dumps(doc)
+
+        with self.manifest_rewritten(append_newline):
+            self.assert_refused_with_nothing_published(
+                r"entries\[0\]: sha256 must be 64 lowercase hex digits"
+            )
+        self.assertEqual(len(self.store()["entries"]), 2)
+
     def test_a_receipt_cannot_swap_equal_size_logs(self):
         """Issue #2118: both logs are 8 bytes, so with only the names checked
         a receipt that cites each under the other's name published a PASS

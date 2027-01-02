@@ -32,7 +32,12 @@ for _dir in (SIM_DIR, TESTS_DIR):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
-from _harness_fixtures import load_script, make_temp_dir  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    REPEATED_STATUSES,
+    load_script,
+    make_temp_dir,
+    repeat_corner_status,
+)
 from harness import klt_envelope as klt  # noqa: E402
 from harness.corners import CORNERS, RequestCornerError  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
@@ -702,6 +707,31 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn(f"no such envelope: {self.duty / f'{self.RECORD_ID}.json'}", err)
 
+    def test_missing_request_exits_one_without_a_table(self):
+        (self.duty / f"{self.RECORD_ID}.json").write_text("{}")
+        path = self.duty / f"{self.RECORD_ID}.request.json"
+        self.assertEqual(self._main(self.RECORD_ID), (1, "", f"error: no such request: {path}\n"))
+
+    def test_repeated_key_in_either_report_or_the_duty_request_stops_before_the_table(self):
+        self._collect(_report(_grid_corners(self.points)))
+        for path in (
+            self.duty / f"{self.RECORD_ID}.json",
+            self.realmux / f"{cmp_mod.DEFAULT_REALMUX_ID}.json",
+        ):
+            original = path.read_text()
+            for statuses in REPEATED_STATUSES:
+                with self.subTest(path=path, statuses=statuses):
+                    path.write_text(repeat_corner_status(original, statuses))
+                    code, out, err = self._main(self.RECORD_ID)
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertIn(f"{path}: object repeats key 'status'", err)
+            path.write_text(original)
+        request = self.duty / f"{self.RECORD_ID}.request.json"
+        request.write_text('{"analysis": {}, "analysis": {}, ' + request.read_text()[1:])
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(f"{request}: object repeats key 'analysis'", err)
+
     def test_complete_envelope_exits_zero_and_names_its_binding_corner(self):
         corners = _grid_corners(self.points)
         corners[1]["measurements"][-1]["value"] = 0.1
@@ -1070,11 +1100,10 @@ class CommittedEnvelopeTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        request = cmp_mod.load_request(FULL_GRID_ID)
-        cls.report = cmp_mod.load_report(cmp_mod.DUTY_ENVELOPES, FULL_GRID_ID)
-        cls.realmux = cmp_mod.load_report(cmp_mod.REALMUX_ENVELOPES, cmp_mod.DEFAULT_REALMUX_ID)
+        cls.report, cls.request = klt.read_saved_pair(cmp_mod.DUTY_ENVELOPES / f"{FULL_GRID_ID}.json")
+        cls.realmux = klt.read_saved_json(cmp_mod.REALMUX_ENVELOPES / f"{cmp_mod.DEFAULT_REALMUX_ID}.json")
         cls.corners, cls.problems = cmp_mod.check_coverage(
-            cls.report, cmp_mod.expected_points(request), request["measurements"]
+            cls.report, cmp_mod.expected_points(cls.request), cls.request["measurements"]
         )
 
     def test_report_covers_the_request_exactly_once_and_passes_the_bench_checks(self):
@@ -1104,7 +1133,7 @@ class CommittedEnvelopeTests(unittest.TestCase):
         alone: a subset is read as sent, and all three still exit 0."""
         for record_id, (processes, points) in ARCHIVED_REQUESTS.items():
             with self.subTest(record=record_id):
-                request = cmp_mod.load_request(record_id)
+                request = klt.read_saved_json(cmp_mod.DUTY_ENVELOPES / f"{record_id}.request.json")
                 self.assertNotIn("_explicit_points", request)
                 self.assertEqual(
                     [(p["name"], p["sections"]) for p in request["corners"]["process"]],
@@ -1124,7 +1153,7 @@ class CommittedEnvelopeTests(unittest.TestCase):
         through one function, so they refuse it in the same words. Doctored
         in memory: the archive is append-only evidence."""
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
-        request = cmp_mod.load_request(FULL_GRID_ID)
+        request = self.request
         path = cmp_mod.DUTY_ENVELOPES / f"{FULL_GRID_ID}.request.json"
         archived = path.read_bytes()
         self.assertEqual(klt.process_problems(request, tb, FULL_GRID_ID), [])
@@ -1156,7 +1185,7 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 self.assertEqual(
                     klt.process_problems(saved, tb, FULL_GRID_ID), [f"{FULL_GRID_ID}: {refusal}"]
                 )
-                with mock.patch.object(cmp_mod, "load_request", return_value=saved):
+                with mock.patch.object(klt, "read_saved_pair", return_value=(self.report, saved)):
                     self.assertEqual(_run(FULL_GRID_ID), (1, "", error))
         self.assertEqual(path.read_bytes(), archived)
 

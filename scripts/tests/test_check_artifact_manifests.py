@@ -118,6 +118,28 @@ class CheckerTests(unittest.TestCase):
         ).problems
         self.assertTrue(any("storage location" in p for p in problems), problems)
 
+    def test_unescaped_manifest_needs_only_one_decode(self):
+        path = self.root / "x.manifest.json"
+        path.write_text(self.manifest(entry()), encoding="utf-8")
+        with mock.patch.object(json, "loads", wraps=json.loads) as loads:
+            read = checker.read_manifest(path)
+        self.assertEqual(read.problems, [])
+        loads.assert_called_once()
+
+    def test_storage_scan_respects_json_string_boundaries(self):
+        rel = "manifests/artifacts/x.manifest.json"
+        # The escaped quote precedes the encoded URL in the same key.
+        key = 'see "https://broker.example.invalid"'
+        text = self.manifest(entry(), **{key: None}).replace("https:", r"\u0068ttps:")
+        self.assertEqual(self.commit({rel: text}).problems, [f"{rel}: {LOCATION_NAMED}"])
+
+        for label, note in (
+            ("literal backslash", r"\u00733://bucket"),
+            ("split prefix", ["https:", "//broker.example.invalid"]),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.commit({rel: self.manifest(entry(), note=note)}).problems, [])
+
     def test_a_storage_location_inside_the_artifact_key_is_rejected(self):
         """Issue #2138: a ``uri`` that starts ``artifact:`` and ends in the
         entry's own sha256 satisfies the entry check whatever lies between.
@@ -333,6 +355,16 @@ class CheckerTests(unittest.TestCase):
             }
         ).problems
         self.assertTrue(any("also committed at elsewhere/copy.log" in p for p in problems), problems)
+
+    def test_trailing_newline_in_digest_cannot_hide_a_committed_copy(self):
+        """The URI still matches the digest, but the extra newline would
+        make the lookup miss the tracked log's computed digest (#2202)."""
+        rel = "manifests/artifacts/x.manifest.json"
+        receipt = entry(sha256=SHA + "\n", uri=entry()["uri"] + "\n")
+        self.stage({rel: self.manifest(receipt), "elsewhere/copy.log": PAYLOAD})
+        lines, status, _ = self.cli()
+        self.assertIn(f"{rel}: entries[0]: sha256 must be 64 lowercase hex digits", lines)
+        self.assertEqual(status, 1)
 
     def assert_copies_in_git_order(self, *paths: str) -> None:
         manifest = "manifests/artifacts/x.manifest.json"
