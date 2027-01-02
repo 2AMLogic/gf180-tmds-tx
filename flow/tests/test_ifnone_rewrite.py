@@ -19,9 +19,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from flow import gate_level_sim_tmds_encoder as gl  # noqa: E402
+from flow import pnr_tmds_encoder  # noqa: E402
+from flow.verilog import CELL_PREFIX, STD_CELL_LIB  # noqa: E402
 
-LIB = gl.synth.STD_CELL_LIB
-PREFIX = gl.synth.CELL_PREFIX
+LIB = STD_CELL_LIB
+PREFIX = CELL_PREFIX
 
 
 def guarded(cell: str, body: str = "") -> str:
@@ -171,7 +173,7 @@ class CellSelectionTests(unittest.TestCase):
                     self.filtered(top, inv_body=f"  {PREFIX}absent_1 {declaration}\n")
             with self.subTest(declaration=declaration, result="mapping"):
                 self.assertEqual(
-                    gl.pnr.netlist_instances(
+                    pnr_tmds_encoder.netlist_instances(
                         f"{PREFIX}inv_1 #(.WIDTH(2)) u0 (); {PREFIX}buf_1 {declaration}"
                     ),
                     {"u0": PREFIX + "inv_1", "u1": PREFIX + "buf_1"},
