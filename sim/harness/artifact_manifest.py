@@ -21,6 +21,8 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
+from .provenance import RepeatedKeyError, decode_json
+
 SCHEMA_VERSION = 1
 REQUIRED = ("sha256", "size", "kind", "producer", "uri")
 OPTIONAL = ("name", "media_type")
@@ -88,10 +90,12 @@ class ManifestRead(NamedTuple):
     """What :func:`read_manifest` found in one manifest file."""
 
     #: Whole-file problems in report order: unreadable, names a storage
-    #: location, not a schema-version-1 manifest of one or more entries.
+    #: location, repeats a key within one object, not a schema-version-1
+    #: manifest of one or more entries.
     file_problems: list[str]
     #: ``(entry, its problems)`` in file order. Empty unless the file parsed
-    #: as a manifest; an entry is usable only when its problem list is empty.
+    #: as a manifest with every key written once in its object; an entry is
+    #: usable only when its problem list is empty.
     entries: list[tuple[object, list[str]]]
 
     @property
@@ -112,8 +116,9 @@ def names_storage_location(text: str) -> bool:
 
     Each string is searched as it decodes, so a location the file spells with
     escapes (``s3:\\/\\/``, ``\\u00733://``) is still one. The strings come
-    from the text rather than the parsed value, which would have dropped a
-    key that a later duplicate shadows. ``text`` must already have parsed.
+    from the text rather than a parsed value: an object that repeats a key
+    has none (:func:`read_manifest` refuses it), and a location under either
+    member is still reported. ``text`` must already have parsed as JSON.
     """
     return any(
         STORAGE_LOCATION_RE.search(json.loads(token))
@@ -125,19 +130,32 @@ def read_manifest(path: Path) -> ManifestRead:
     """Read the manifest at ``path`` and check it, entry by entry.
 
     Checks the file (readable UTF-8 JSON), its strings (no bucket, URL or
-    ARN: :func:`names_storage_location`), its schema and every entry
-    (:func:`entry_problems`). The file is never rewritten: what the writer
-    publishes is the text ``klt`` left. Messages carry no path: each caller
-    says which manifest it read.
+    ARN: :func:`names_storage_location`), its objects (no key written twice
+    in one: :func:`~.provenance.decode_json`, issue #2165), its schema and
+    every entry (:func:`entry_problems`). The file is never rewritten: what
+    the writer publishes is the text ``klt`` left. Messages carry no path:
+    each caller says which manifest it read.
     """
+    repeat = None
     try:
         text = path.read_text(encoding="utf-8")
-        manifest = json.loads(text)
+        try:
+            manifest = decode_json(text)
+        except RepeatedKeyError as exc:
+            # The decode stopped where the repeat was found. The string scan
+            # below needs the whole text to be JSON, so parse the rest first.
+            repeat = exc
+            json.loads(text)
     except (OSError, ValueError) as exc:
         return ManifestRead([f"unreadable manifest: {exc}"], [])
     file_problems = []
     if names_storage_location(text):
         file_problems.append("names a storage location (s3://, http(s):// or arn:aws:)")
+    if repeat is not None:
+        # Which member counts is each reader's own choice (``json`` keeps the
+        # last, SQLite's ``json_extract`` the first), so no entry is usable.
+        file_problems.append(str(repeat))
+        return ManifestRead(file_problems, [])
     if (
         not isinstance(manifest, dict)
         or manifest.get("schema_version") != SCHEMA_VERSION

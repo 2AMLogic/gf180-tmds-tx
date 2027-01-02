@@ -900,6 +900,14 @@ class CliStoredManifestTests(unittest.TestCase):
                 "artifact:https://broker.example.invalid/objects/",
                 "names a storage location (s3://, http(s):// or arn:aws:)",
             ),
+            # Issue #2165: a second ``name`` ahead of the entry's own. ``json``
+            # kept the last, so the run was recorded as a PASS under a
+            # manifest in which a first-member reader finds another log name.
+            (
+                "repeat-key",
+                '"name": "sim/exp/corners/elsewhere/tt_27c_3.30v.log"',
+                "checks reject: object repeats key 'name'",
+            ),
         ):
             with self.subTest(problem=problem):
                 fake_klt_fault(self.klt, fault, value)

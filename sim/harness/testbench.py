@@ -139,7 +139,7 @@ from .corners import (
 from .crossings import expand as expand_crossings
 from .crossings import expand_input_pairs
 from .crossings import slot_checks as crossing_slot_checks
-from .provenance import digest_and_text
+from .provenance import RepeatedKeyError, decode_json, digest_and_text, unique_object
 from .transitions import expand as expand_transitions
 
 MANIFEST_NAME = "tb.json"
@@ -571,34 +571,20 @@ def _require(manifest: dict, key: str, path: Path):
     return manifest[key]
 
 
-def _unique_object(members: Iterable[tuple[str, object]], path: Path) -> dict:
-    """One JSON object's ``members``, in the order written, as a dictionary
-    that refuses a key the object repeats (issue #2031).
-
-    ``json.loads`` keeps only the last member of a repeated key and says
-    nothing: two ``min`` entries in one check decided which floor graded
-    every reading by their order alone, under a check that still carried
-    its valid name for the checks after loading to pass. The refusal names
-    the file and the key. Uniqueness is scoped to the one object -- ``min``
-    in two checks is two objects' members, and legal.
-    """
-    mapping: dict = {}
-    for key, value in members:
-        if key in mapping:
-            raise ValueError(
-                f"{path}: object repeats key {key!r} -- combine the entries into one"
-            )
-        mapping[key] = value
-    return mapping
+def _repeated_key(repeat: RepeatedKeyError, path: Path) -> ValueError:
+    """The loader's refusal of ``repeat`` (issue #2031): the manifest at
+    ``path``, the key, and what its author does about it."""
+    return ValueError(f"{path}: {repeat} -- combine the entries into one")
 
 
 def _decode_manifest(text: str, path: Path) -> dict:
-    """``json.loads`` of the manifest at ``path``, every object built by
-    :func:`_unique_object`."""
-    def object_pairs(members: list[tuple[str, object]]) -> dict:
-        return _unique_object(members, path)
-
-    return json.loads(text, object_pairs_hook=object_pairs)
+    """The manifest at ``path`` as :func:`~.provenance.decode_json` reads
+    it: a key any of its objects repeats is refused, not resolved to the
+    last member as ``json.loads`` would."""
+    try:
+        return decode_json(text)
+    except RepeatedKeyError as repeat:
+        raise _repeated_key(repeat, path) from None
 
 
 def _mapping(value: object, path: Path) -> dict:
@@ -613,7 +599,10 @@ def _mapping(value: object, path: Path) -> dict:
     """
     if isinstance(value, dict):
         return value
-    return _unique_object(value, path)
+    try:
+        return unique_object(value)
+    except RepeatedKeyError as repeat:
+        raise _repeated_key(repeat, path) from None
 
 
 def _measurements(manifest: dict, path: Path) -> dict[str, str]:
@@ -864,7 +853,7 @@ def load(
 
     A key any object of the manifest repeats is a load error as well,
     raised while the file is decoded: ``json`` would otherwise keep only the
-    last member (``_unique_object``, issue #2031).
+    last member (``provenance.unique_object``, issue #2031).
     """
     directory = Path(directory).resolve()
     manifest_path = locate_manifest(directory)

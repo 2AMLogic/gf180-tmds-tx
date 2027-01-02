@@ -11,6 +11,14 @@ git. One manifest per simulation run:
   `sim/<bench>/corners/<record-id>/<corner-id>.log`. `sim/check_records.py`
   runs the corner-id grammar and the Operating point rate cross-check over
   these names.
+- **One member per key**: no object in a manifest writes a key twice. JSON
+  leaves a repeated key to the reader (Python's `json` keeps the last member,
+  SQLite's `json_extract` the first), so an entry with two `name` members
+  named one log differently to each while every check passed. The writer,
+  `sim/check_records.py` and `scripts/check_artifact_manifests.py` decode a
+  manifest with one function (`decode_json` in `sim/harness/provenance.py`)
+  and reject such a file, whichever member comes last and however a key is
+  escaped. The same key in two entries is two objects' members.
 - **URIs** are logical `artifact:<key>` only; no bucket, endpoint or broker URL
   appears anywhere in the repo. `scripts/check_artifact_manifests.py` (lint
   step 8) rejects anything else, rejects a malformed entry, and fails if a

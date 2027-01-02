@@ -12,6 +12,8 @@ For every tracked ``manifests/artifacts/*.manifest.json``:
 - the manifest is ``{"schema_version": 1, "entries": [...]}`` and every entry
   carries exactly the ``klt artifact`` fields (sha256, size, kind, producer,
   uri, optional name / media_type) with the right shapes;
+- no object in the manifest writes a key twice: which member such a key has
+  depends on the reader, so none of the file's entries is checked further;
 - every ``uri`` is a logical ``artifact:<key>`` whose last path segment is the
   entry's sha256 -- nothing that names a storage location;
 - no stored object's bytes are also committed: no tracked file sits at an
