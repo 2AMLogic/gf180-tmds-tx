@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from dataclasses import dataclass
 from functools import cached_property
@@ -42,6 +43,10 @@ from harness.evidence_lint import field_blocks  # noqa: E402
 from harness.report import _fmt  # noqa: E402
 
 Results = tuple[list[str], dict[str, dict[str, float]], dict[str, str]]
+
+#: What separates two cells of a markdown table row: a pipe with no backslash
+#: before it. ``\|`` is a pipe in the cell's own text.
+_CELL_BREAK = re.compile(r"(?<!\\)\|")
 
 
 class RecordError(RuntimeError):
@@ -89,6 +94,9 @@ def parse_results(record: Record) -> Results:
     the verdict. Repeating any label in a header raises ``RecordError``.
     A row missing a measurement cell is skipped. An empty cell counts as
     a measurement with value NaN, so the corner and verdict are retained.
+    A pipe written ``\\|`` is part of its cell. A row with more cells than
+    its header accounts for raises ``RecordError``: a bare pipe has split one
+    of its cells, and every cell after that one is out of its column.
 
     A corner-id names one point, and its row states that point's readings
     and its verdict together. A second row for an id already read is refused
@@ -114,15 +122,16 @@ def parse_results(record: Record) -> Results:
             # that follows the per-corner one) would be parsed as corners.
             verdict_at = None
             continue
-        # Only the first cell decides whether a row is wanted; the rest of a
-        # row from any other table is never split.
-        # Remove only the table borders. Adjacent pipes delimit empty cells.
-        first, pipe, rest = stripped.removeprefix("|").removesuffix("|").partition("|")
+        # Drop only the table borders: the pipe the line starts with and, if
+        # there is one, the pipe it ends with. Adjacent pipes delimit an empty
+        # cell.
+        first, *row = _CELL_BREAK.split(stripped)[1:]
+        if row and not row[-1]:
+            row.pop()
         first = first.strip()
         is_header = first == "corner-id"
         if not is_header and (verdict_at is None or set(first) <= {"-", ":"}):
             continue
-        row = rest.split("|") if pipe else []
         if is_header:
             columns = {}
             for index, cell in enumerate(row):
@@ -139,6 +148,13 @@ def parse_results(record: Record) -> Results:
             width = max(columns.values(), default=-1) + 1
             continue
         corner = first.strip("`")
+        # One cell per measurement and one verdict, named by the header or not.
+        if len(row) > len(columns) + 1:
+            raise RecordError(
+                f"{record.path}: the row for corner-id {corner!r} has more cells than"
+                " the per-corner result table's header names"
+                r" (write a pipe inside a cell as \| or &#124;)"
+            )
         if len(row) < width:
             continue
         if corner in values:

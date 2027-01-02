@@ -355,6 +355,69 @@ class ParseTests(unittest.TestCase):
         )
         self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
 
+    def test_escaped_pipe_stays_in_its_cell_wherever_the_verdict_column_is(self):
+        """``\\|`` is a pipe in a cell's text, not the end of the cell. Split
+        there, a verdict ahead of a reading pushed every later reading under
+        its neighbour's name, and one behind them lost its second half."""
+        names = ["swing", "vcm"]
+        verdict = r"FAIL — swing min=0.4 (got 0.38) \| vcm max=3.05 (got 3.06)"
+        points = {"ss_125c_2.97v": (["0.38", "3.06"], verdict), "tt_27c_3.30v": (["0.5", ""], "PASS")}
+        for at in range(len(names) + 1):
+            with self.subTest(verdict_column=at):
+                record = _table_with_verdict_at(at, names, points)
+                parsed, values, verdicts = cmp_mod.parse_results(record)
+                self.assertEqual(parsed, names)
+                self.assertEqual(values["ss_125c_2.97v"], {"swing": 0.38, "vcm": 3.06})
+                self.assertEqual(values["tt_27c_3.30v"]["swing"], 0.5)
+                self.assertTrue(math.isnan(values["tt_27c_3.30v"]["vcm"]))
+                self.assertEqual(verdicts, {"ss_125c_2.97v": verdict, "tt_27c_3.30v": "PASS"})
+
+    def test_escaped_pipe_does_not_stand_in_for_a_missing_cell(self):
+        """A row whose verdict holds an escaped pipe and which lacks a
+        measurement cell is short, though it has as many pipes as a full one."""
+        record = _result_record(
+            "| corner-id | pass/fail | swing | vcm |",
+            "|---|---|---|---|",
+            r"| `ss_125c_2.97v` | FAIL — a \| b | 3.06 |",
+            "| `tt_27c_3.30v` | PASS | 0.5 | 3.05 |",
+        )
+        _, values, verdicts = cmp_mod.parse_results(record)
+        self.assertEqual(values, {"tt_27c_3.30v": {"swing": 0.5, "vcm": 3.05}})
+        self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
+
+    def test_row_with_more_cells_than_the_header_is_an_error(self):
+        """A bare pipe inside a cell makes two cells of it, and nothing in the
+        row says which: past it, no cell can be read by its column's label. A
+        header without ``pass/fail`` still leaves room for one verdict."""
+        tables = {
+            "verdict last": (
+                "| corner-id | swing | vcm | pass/fail |",
+                "| `ss_125c_2.97v` | 0.38 | 3.06 | FAIL — a | b |",
+            ),
+            "verdict beside the corner-id": (
+                "| corner-id | pass/fail | swing | vcm |",
+                "| `ss_125c_2.97v` | FAIL — a | b | 0.38 | 3.06 |",
+            ),
+            "verdict not in the header": (
+                "| corner-id | swing | vcm |",
+                "| `ss_125c_2.97v` | 0.38 | 3.06 | FAIL — a | b |",
+            ),
+            "no closing border": (
+                "| corner-id | swing | vcm | pass/fail",
+                "| `ss_125c_2.97v` | 0.38 | 3.06 | FAIL — a | b",
+            ),
+        }
+        for where, (header, row) in tables.items():
+            with self.subTest(where=where):
+                with self.assertRaises(cmp_mod.RecordError) as caught:
+                    cmp_mod.parse_results(_result_record(header, "|---|---|---|---|", row))
+                self.assertEqual(
+                    str(caught.exception),
+                    "result.md: the row for corner-id 'ss_125c_2.97v' has more cells than"
+                    " the per-corner result table's header names"
+                    r" (write a pipe inside a cell as \| or &#124;)",
+                )
+
     def test_header_naming_a_column_twice_is_an_error_whichever_comes_first(self):
         """A label names one column of its table. Of two ``pass/fail``
         columns the first used to be the verdict, and of two columns for one
@@ -1306,6 +1369,47 @@ class RearrangedMuxColumnTests(unittest.TestCase):
                 )
                 with mock.patch.object(cmp_mod, "SIM_DIR", records.parents[1]):
                     self.assertEqual(run_cli(cmp_mod.main, argv), (0, committed))
+
+    def test_pipe_in_the_failing_verdict_never_shifts_a_reading(self):
+        """The extracted record's one ``FAIL`` names two limits. With a pipe
+        between them and the verdict column beside the corner-id,
+        ``trise_ui_c2`` used to be read from ``tfall_fix_c2``'s cell, with
+        6/6 pairs and exit 0. Escaped, the pipe is the verdict's own text
+        and the report is the committed one in either position; bare, it
+        splits the row, which is refused in either position."""
+        argv = (self.EXPERIMENT, self.BASELINE, self.CANDIDATE, "--measurements", "trise_ui_c2")
+        code, committed = run_cli(cmp_mod.main, argv)
+        self.assertEqual(code, 0)
+        self.assertEqual(committed.count(self.FAIL), 1)
+        records = self._records()
+        edited = records / f"{self.CANDIDATE}.md"
+        refusal = (
+            f"error: {edited}: the row for corner-id {self.CORNER!r} has more cells than"
+            " the per-corner result table's header names"
+            r" (write a pipe inside a cell as \| or &#124;)" "\n"
+        )
+        escaped = self.FAIL.replace(";", r" \|")
+        bare = self.FAIL.replace(";", " |")
+        outcomes = {
+            escaped: (0, committed.replace(self.FAIL, escaped), ""),
+            bare: (1, "", refusal),
+        }
+        for verdict, expected in outcomes.items():
+            for beside_the_id in (False, True):
+                for record_id in (self.BASELINE, self.CANDIDATE):
+                    source = cmp_mod.record_path(self.EXPERIMENT, record_id)
+                    lines, start, table = _per_corner_table(source.read_text())
+                    for cells in table:
+                        cells[-1] = cells[-1].replace(self.FAIL, verdict)
+                        if beside_the_id:
+                            cells.insert(1, cells.pop())
+                    (records / source.name).write_text(_with_per_corner_table(lines, start, table))
+                self.assertEqual(edited.read_text().count(verdict), 1)
+                err = io.StringIO()
+                with self.subTest(verdict=verdict, beside_the_id=beside_the_id), mock.patch.object(
+                    cmp_mod, "SIM_DIR", records.parents[1]
+                ), contextlib.redirect_stderr(err):
+                    self.assertEqual((*run_cli(cmp_mod.main, argv), err.getvalue()), expected)
 
     def test_schematic_column_copied_into_the_extracted_record_is_refused(self):
         """Beside the extracted record's own column, the schematic record's

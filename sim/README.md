@@ -765,9 +765,13 @@ record's author, not the harness:
   hand-written tables. The remaining columns hold measurements. An empty
   measurement cell (`||`), even at the end of a row, leaves the corner
   in the comparison with that reading unavailable. The script skips rows
-  that lack a measurement cell altogether. If a header repeats any label,
-  including `corner-id`, the script exits 1 and names the file and the
-  label. A `corner-id` has one row in that table. A second row for the same
+  that lack a measurement cell altogether. Write a pipe inside a cell as
+  `\|` or `&#124;` (the harness writes `&#124;`): a bare one splits the
+  cell, and a row with more cells than its header accounts for stops the
+  comparison (exit 1, naming the file and the id), because the readings
+  after the split are no longer under their own labels. If a header repeats
+  any label, including `corner-id`, the script exits 1 and names the file
+  and the label. A `corner-id` has one row in that table. A second row for the same
   id, even an identical copy, stops the comparison (exit 1, naming the file
   and the id), because either row's position would otherwise decide which readings
   and which verdict are reported. The harness writes one row per point, so
