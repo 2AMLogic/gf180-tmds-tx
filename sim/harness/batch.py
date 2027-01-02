@@ -64,6 +64,7 @@ from . import REPO_ROOT
 from .corners import CORNERS, MAX_BASENAME_BYTES, Corner, PvtPoint
 from .evidence_lint import _git
 from .pdk import GF180_NGSPICE_INIT, Pdk
+from .provenance import RepeatedKeyError, decode_json
 from .request_inputs import (
     BatchError,
     _parse_analysis,
@@ -460,8 +461,9 @@ def _stderr_error(stderr: str) -> tuple[str, str] | None:
 
 
 def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] | None) -> str:
-    """The diagnosis for a ``klt sim`` run that printed no JSON report: the
-    exit status and the reason klt gave on stderr -- a JSON error envelope's
+    """The diagnosis for a ``klt sim`` run without a usable JSON report: the
+    exit status and the repeated key on stdout, if any. Otherwise use the
+    reason klt gave on stderr -- a JSON error envelope's
     ``error.message`` (where a ``batch backend failed: ...`` fault lands),
     prefixed ``[error.code]`` when klt classified the fault (issue #807),
     else the last stderr line, else ``no output`` when klt said nothing."""
@@ -953,7 +955,7 @@ def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
 
 @dataclass(frozen=True)
 class _SweptSubmission:
-    """Final report or stderr diagnostic and the retry state for one swept request."""
+    """Final report or diagnostic and the retry state for one swept request."""
 
     report: dict | None
     unrun: list[_UnrunCorner]
@@ -992,11 +994,18 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
         proc, _transcript = _exec_klt(request_path, out_dir, klt=klt, resume=resume)
         attempts.append((separator, proc))
         separator = ""
+        error = None
         try:
-            report = json.loads(proc.stdout)
+            report = decode_json(proc.stdout)
+        except RepeatedKeyError as exc:
+            # Even the decision to resume depends on the report. Keep the
+            # raw reply in the no-report log before raising the diagnostic.
+            report = None
+            error = ("", f"stdout: {exc}")
         except ValueError:
             report = None
-        error = None if isinstance(report, dict) else _stderr_error(proc.stderr)
+        if not isinstance(report, dict) and error is None:
+            error = _stderr_error(proc.stderr)
         code = error[0] if error and not proc.stdout.strip() else ""
         refusal = code if code in CAPACITY_REFUSAL_CODES else ""
         if isinstance(report, dict):

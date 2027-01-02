@@ -44,6 +44,21 @@ from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 from harness.pdk import Pdk  # noqa: E402
 
+#: Raw members of a single report corner. A dict would lose the first status.
+REPEATED_STATUSES = (
+    '"status": "error", "status": "pass"',
+    '"status": "pass", "status": "error"',
+    '"status": "pass", "status": "pass"',
+    r'"stat\u0075s": "error", "status": "pass"',
+)
+
+
+def repeat_corner_status(text: str, pair: str) -> str:
+    """Replace the first passing corner's status, leaving the report summary alone."""
+    status = '"status": "pass"'
+    start = text.index(status, text.index('"corners": ['))
+    return text[:start] + pair + text[start + len(status):]
+
 
 def load_script(path: Path, alias: str) -> ModuleType:
     """Load a fresh script module, registering its alias before dataclasses resolve it."""

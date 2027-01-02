@@ -63,6 +63,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     PASTE_SHELLS,
+    REPEATED_STATUSES,
     RecordIdAllocationMixin,
     assert_envelope_regenerates,
     counted_byte_reads,
@@ -72,6 +73,7 @@ from _harness_fixtures import (  # noqa: E402
     options_testbench,
     pasted_argv,
     recorded_closure,
+    repeat_corner_status,
     run_cli,
     transient_testbench,
 )
@@ -1857,14 +1859,18 @@ class DirectIncludeTests(unittest.TestCase):
 
 @contextlib.contextmanager
 def _served_reads(served=None):
-    """Serve each path in ``served`` as the JSON of the data given for it,
-    in place of its file, to ``Path.read_text`` and ``Path.read_bytes``
-    alike. Every other path is read from disk. Yields every path read by
-    either method, in order: a file adds one entry each time it is read,
-    as text or as bytes (issue #2213). A fixture that watched text reads
-    alone missed a report or request read as bytes, and one that counted
-    binary reads still handed them the archived file, not the doctored one."""
-    texts = {path: json.dumps(data) for path, data in (served or {}).items()}
+    """Serve each path in ``served`` in place of its file, to
+    ``Path.read_text`` and ``Path.read_bytes`` alike: a string as written,
+    any other data as its JSON. Every other path is read from disk. Yields
+    every path read by either method, in order: a file adds one entry each
+    time it is read, as text or as bytes (issue #2213). A fixture that
+    watched text reads alone missed a report or request read as bytes, and
+    one that counted binary reads still handed them the archived file, not
+    the doctored one."""
+    texts = {
+        path: data if isinstance(data, str) else json.dumps(data)
+        for path, data in (served or {}).items()
+    }
     real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
     reads = []
 
@@ -1904,6 +1910,14 @@ class ServedReadsTests(unittest.TestCase):
         self.assertEqual((json.loads(text), json.loads(raw)), (data, data))
         self.assertEqual(on_disk, (b'"as archived"', '"as archived"'))
         self.assertEqual(reads, [doctored, doctored, untouched, untouched])
+
+    def test_a_string_is_served_as_written(self):
+        """Text no decoded data can stand for, such as a repeated key."""
+        path = make_temp_dir(self) / "report.json"
+        repeated = '{"status": "pass", "status": "fail"}'
+        with _served_reads({path: repeated}) as reads:
+            self.assertEqual((path.read_text(), path.read_bytes()), (repeated, repeated.encode()))
+        self.assertEqual(reads, [path, path])
 
 
 class VerifyIncludeClosureTests(unittest.TestCase):
@@ -2028,6 +2042,26 @@ class VerifyIncludeClosureTests(unittest.TestCase):
             self.assertEqual(reads.count(path), 1)
             self.assertEqual(reads.count(path.with_suffix(".request.json")), 1)
         self.assertEqual(reads.count(run_envelope.ANALOG_SPEC), 1)
+
+    def test_repeated_report_or_request_key_stops_both_modes_before_grading(self):
+        tb = _TB_BY_NAME[self.EYE]
+        (report,) = self.cited(self.EYE)
+        request = report.with_suffix(".request.json")
+
+        def refused(path, key, text):
+            for ids in ([], [report.stem]):
+                with self.subTest(ids=ids, path=path):
+                    code, out, err, reads = self.verify(tb, ids, {path: text})
+                    self.assertEqual(reads.count(path), 1)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn(f"{path}: object repeats key {key!r}", err)
+
+        original = report.read_text()
+        for pair in REPEATED_STATUSES:
+            with self.subTest(statuses=pair):
+                refused(report, "status", repeat_corner_status(original, pair))
+        repeated = request.read_text().replace('"analysis":', '"analysis": {}, "analysis":', 1)
+        refused(request, "analysis", repeated)
 
     def test_the_cited_driver_eye_report_is_refused_on_both_modes(self):
         tb = _TB_BY_NAME[self.EYE]

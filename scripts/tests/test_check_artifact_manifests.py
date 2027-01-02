@@ -118,6 +118,28 @@ class CheckerTests(unittest.TestCase):
         ).problems
         self.assertTrue(any("storage location" in p for p in problems), problems)
 
+    def test_unescaped_manifest_needs_only_one_decode(self):
+        path = self.root / "x.manifest.json"
+        path.write_text(self.manifest(entry()), encoding="utf-8")
+        with mock.patch.object(json, "loads", wraps=json.loads) as loads:
+            read = checker.read_manifest(path)
+        self.assertEqual(read.problems, [])
+        loads.assert_called_once()
+
+    def test_storage_scan_respects_json_string_boundaries(self):
+        rel = "manifests/artifacts/x.manifest.json"
+        # The escaped quote precedes the encoded URL in the same key.
+        key = 'see "https://broker.example.invalid"'
+        text = self.manifest(entry(), **{key: None}).replace("https:", r"\u0068ttps:")
+        self.assertEqual(self.commit({rel: text}).problems, [f"{rel}: {LOCATION_NAMED}"])
+
+        for label, note in (
+            ("literal backslash", r"\u00733://bucket"),
+            ("split prefix", ["https:", "//broker.example.invalid"]),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.commit({rel: self.manifest(entry(), note=note)}).problems, [])
+
     def test_a_storage_location_inside_the_artifact_key_is_rejected(self):
         """Issue #2138: a ``uri`` that starts ``artifact:`` and ends in the
         entry's own sha256 satisfies the entry check whatever lies between.

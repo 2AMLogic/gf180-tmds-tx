@@ -3,9 +3,9 @@
 Shared by the testbench manifest loader, the publication's input snapshot and
 the extracted-netlist DUT translators in ``layout/scripts``.
 
-Also the one JSON decoder for a file whose members are evidence
-(:func:`decode_json`): a testbench manifest, and a stored-evidence manifest
-as the writer, the manifest lint and the record lint each read it.
+The shared JSON decoder (:func:`decode_json`) checks testbench and
+stored-evidence manifests, batch replies and saved simulation reports
+and requests.
 """
 
 from __future__ import annotations
