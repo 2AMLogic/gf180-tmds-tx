@@ -584,7 +584,10 @@ Two selections are refused at manifest load, before any point runs (exit 3):
   Choose one source for the selection. When using manifest options, ngspice
   uses the first valid method assignment on a single card. A later card
   with a valid assignment supersedes it. Each manifest entry is a separate
-  card, and the included netlists follow those cards.
+  card, and the included netlists follow those cards. Text after `;` or `//`
+  is a comment and selects nothing. `$` starts a comment only at the start of
+  the entry or after whitespace or a comma: `reltol=1e-5$ method=gear` selects
+  Gear, `reltol=1e-5 $ method=gear` does not.
 - **The bench runs no `tran` analysis.** The flag selects the integrator
   used for a transient analysis.
 

@@ -783,10 +783,16 @@ def locate_manifest(path: str | Path, *, prefer_nested: bool = True) -> Path | N
 
 
 # Read raw .options as separate flags or name=value pairs. Quoted values can
-# contain spaces, commas and comment markers.
-_OPTION_WORD = r'(?:"[^"]*"|(?:(?!//)[^\s,=;$"])+)'
+# contain spaces, commas and comment markers. Outside quotes ngspice starts a
+# comment at ``;`` or ``//`` anywhere, but at ``$`` only when it opens the
+# entry or follows whitespace or a comma: an attached ``$`` is part of its
+# word. One attached to a closing quote stays in the option's text, so writing
+# the next option after a space cannot turn it into a comment.
+_OPTION_COMMENT = r"(?:;|//|(?<![^\s,])\$)"
+_OPTION_WORD = rf"""(?:"[^"]*"|'[^']*'|(?:(?!{_OPTION_COMMENT})[^\s,="'])+)"""
 _OPTION = re.compile(
-    rf"(?P<comment>//|[;$])|(?P<name>{_OPTION_WORD})(?:\s*=\s*(?P<value>{_OPTION_WORD}))?"
+    rf"(?P<comment>{_OPTION_COMMENT})"
+    rf"|(?P<name>{_OPTION_WORD})(?:\s*=\s*(?P<value>{_OPTION_WORD}))?\$*"
 )
 
 
