@@ -76,11 +76,12 @@ def sdf_request() -> dict:
 
 
 def run(klt: str, name: str, request: dict, env: dict) -> int:
-    BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    request_path = BUILD_DIR / f"fv_{name}.request.json"
-    request_path.write_text(json.dumps(request, indent=2) + "\n")
+    # Each leg gets its own artifact directory: the envelope names its results
+    # XML and logs by hash, so a shared one lets the second leg replace the first's.
+    outdir = BUILD_DIR / f"fv_{name}"
     proc = subprocess.run(
-        [klt, "functional-verification", str(request_path), "--format", "json"],
+        [klt, "functional-verification", "-", "--outdir", str(outdir), "--format", "json"],
+        input=json.dumps(request),
         capture_output=True,
         text=True,
         env=env,
