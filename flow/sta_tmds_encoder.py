@@ -15,14 +15,11 @@ Committed by the upstream drivers, plus the gf180mcu PDK and OpenROAD on
   flow/tmds_encoder/pnr/tmds_encoder.def           routed DEF
   flow/tmds_encoder/sta/tmds_encoder.spef          post-route parasitics
 
-The routed DEF must realize that netlist; `assert_def_matches_netlist`
-fails the run otherwise rather than silently timing a stale layout.
-
-An upstream driver can replace any of the three while this one runs, so a run
-copies them once to its own directory under `flow/build/` and reads only the
-copies: for that check, for every OpenSTA pass and for the SHA-256 the record
-gives each. To find the run that wrote a file, see "Finding the run that wrote
-an input" in `flow/README.md`.
+Each run copies the three inputs once under `flow/build/` and uses those
+copies for `assert_def_matches_netlist`, every OpenSTA pass and the recorded
+hashes. The driver stops if the DEF fails the netlist check. It does not
+check whether the SPEF was extracted from that DEF. See "Finding the run
+that wrote an input" in `flow/README.md` for how to check the pair.
 
 ## Invocation
 
@@ -301,10 +298,9 @@ set_clock_uncertainty 0.0000 [get_clocks clk]
 def copy_inputs(rid: str) -> tuple[Path, Path, Path]:
     """This run's own copies of the netlist, the routed DEF and the SPEF.
 
-    Each is one shared path per checkout, and its upstream driver can replace
-    it while this one runs. That driver publishes with a single rename, so a
-    copy is one complete revision. The netlist/DEF check, every pass and the
-    record's hashes read the copies, so no record mixes two layouts.
+    Upstream drivers publish each file by rename, so each copy captures one
+    complete revision. The three copies are independent. A new DEF can be
+    available while the SPEF still describes the previous layout.
     """
     pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR))
@@ -653,12 +649,12 @@ def render_record(
 - **Claim**: Static timing analysis (setup **and** hold) has been run on the
   `{TOP}` gate-level netlist as physically realized by the routed DEF, with
   the extracted post-route parasitics (SPEF) back-annotated. The three files
-  are identified by SHA-256 under "Netlist revision analyzed"; this record
-  does not name the RTL revision or the upstream runs they came from. It
-  times that **one fixed layout** -- nothing is re-synthesized, re-placed or
-  re-routed here -- at all five 3.3 V liberty corners the
-  `{pnr.STD_CELL_LIB}` library ships, at both of `spec/tmds-tx.md` §2's
-  pixel-clock rates. The timing configuration that produced the layout is
+  are identified by SHA-256 under "Netlist revision analyzed". This record
+  does not name the RTL revision or the upstream runs they came from.
+  OpenSTA times **one fixed layout** (the routed DEF) with the same SPEF
+  at all five 3.3 V liberty corners the `{pnr.STD_CELL_LIB}` library ships,
+  at both of `spec/tmds-tx.md` §2's pixel-clock rates.
+  The timing configuration that produced the layout is
   the upstream P&R run's saved OpenROAD script, reached through "Netlist
   revision analyzed" and not restated here. Addresses #65 item 5 (full
   corner verification vs. the ratified spec) on the digital partition.
@@ -689,9 +685,11 @@ def render_record(
   - Parasitics (SPEF): `{spef}` -- SHA-256 `{spef_sha256}`
   - To find the run that wrote a file, match its hash against the SHA-256 in
     a synthesis record's "Netlist" link, a P&R record's "Routed DEF" link or
-    an SDF record's "SPEF" link. A record written before its driver printed
-    that hash has none: see "Finding the run that wrote an input" in
-    `flow/README.md`.
+    an SDF record's "SPEF" link. For older records without hashes, see
+    "Finding the run that wrote an input" in `flow/README.md`.
+  - The driver does not check whether the SPEF was extracted from this DEF.
+    Compare the DEF hash above with "P&R revision cited" in the SDF record
+    that matches the SPEF hash.
   - Netlist/DEF consistency **checked mechanically**, not assumed: all
     {instance_count} netlist instances are present in the routed DEF with matching
     cell *functions*; the DEF's only additional components are the

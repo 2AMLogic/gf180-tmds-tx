@@ -157,6 +157,12 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
             self.provenance, r'match its hash against .*? P&R record\'s "Routed DEF" link'
         )
 
+    def test_record_explains_how_to_check_the_spef_against_the_def(self):
+        spef = slice_between(self.provenance, "- Parasitics (SPEF):", "- Netlist/DEF")
+        self.assertIn("does not check whether the SPEF was extracted from this DEF", spef)
+        self.assertIn('SDF record\'s "SPEF" link', spef)
+        self.assertIn('"P&R revision cited"', spef)
+
     def test_record_cites_each_input_at_its_relocated_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             netlist, spef = Path(tmp) / "relocated.v", Path(tmp) / "relocated.spef"

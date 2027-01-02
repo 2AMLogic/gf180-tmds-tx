@@ -60,12 +60,9 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   drive-strength-only difference, because `pnr_tmds_encoder.py` now runs
   `repair_timing -setup`, but still rejects any change of logic function and
   enumerates every resized instance by name in the record), and records
-  SHA-256 digests of all three inputs so "the exact netlist revision" is
-  verifiable rather than a
-  filename -- the digests of the one copy of each that the run read (see
-  "Finding the run that wrote an input"). Every constraint assumption that
-  shapes the verdict is stated
-  in the module docstring, in the generated SDC, and in the evidence
+  the SHA-256 of each input copy the run read (see "Finding the run that
+  wrote an input"). Every constraint assumption that shapes the verdict is
+  stated in the module docstring, in the generated SDC, and in the evidence
   record. See that docstring for why the record reports two verdicts
   (register-to-register, and whole-design including the input-port paths).
 - `klt_fv_tmds_encoder.py` -- produces the graded item 7 digital evidence
@@ -195,15 +192,18 @@ python3 flow/sta_tmds_encoder.py
 Runs ten OpenSTA passes (five liberty corners x two pixel-clock targets) and
 writes one evidence record covering all of them. `--no-record` runs the
 analysis and the per-run logs without minting a record, for iterating on
-constraints. Fails loudly if the routed DEF does not realize the committed
-netlist, rather than silently timing a stale layout.
+constraints. The driver stops if the routed DEF fails the netlist check.
 
 Each run copies the netlist, the routed DEF and the SPEF once to its own
-directory under `flow/build/`. The netlist/DEF check, all ten passes and the
-hashes in the record read those copies, so a synthesis, P&R or extraction run
-that replaces a shared file partway through cannot put two layouts in one
-record. The saved OpenSTA scripts name the copies: to replay one elsewhere,
-put files with the record's hashes at its `read_def` and `read_spef` paths.
+directory under `flow/build/`. The netlist/DEF check and the recorded hashes
+use these copies. All ten passes read the same DEF and SPEF even if another
+run replaces the shared files between passes. To replay a saved OpenSTA
+script elsewhere, put files with the record's hashes at its `read_def` and
+`read_spef` paths.
+
+The driver copies each file separately and does not check whether the SPEF
+was extracted from the copied DEF. For example, running STA after P&R but
+before re-extraction can pair a new DEF with the previous layout's SPEF.
 
 ### Finding the run that wrote an input
 
@@ -218,9 +218,11 @@ its own record, taken before the file reaches the shared path:
 | `sta/tmds_encoder.spef` | `sdf_tmds_encoder.py` | "SPEF" link |
 
 Search `tmds_encoder/records/` for the hash. The P&R record's "OpenROAD
-script" link is the timing configuration that produced the layout. An SDF
-record also gives the hash of the DEF it extracted ("P&R revision cited"), so
-the DEF and SPEF in an STA record can be checked to belong together.
+script" link gives the timing configuration that produced the layout.
+To check the DEF and SPEF pairing, find the SDF record whose "SPEF" hash
+matches the STA record. Compare the DEF hash under "P&R revision cited"
+in that SDF record with the STA record's "Routed DEF" hash. If they differ,
+re-extract the parasitics from the intended DEF and rerun STA.
 
 P&R records written before issue #1965, and synthesis and SDF records written
 before issue #2150, print no hash. The committed netlist, DEF and SPEF come
