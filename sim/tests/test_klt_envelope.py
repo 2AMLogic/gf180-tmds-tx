@@ -2547,6 +2547,50 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         self.assertIn("fleet jobs none,", summary)
         self.assertTrue(summary.endswith("worker PDK unreported"), summary)
 
+    def test_unreadable_pdk_metadata_reads_as_unreported_and_keeps_the_diagnostic(self):
+        """A surviving receipt whose PDK metadata is not the mapping, or the
+        text, a worker reports says nothing about that worker's PDK. It must
+        not cost the run its lost-shard diagnostic (issue #2147): the exit
+        code alone is 1 for a crash as well, so the output is what is held."""
+        stamped = {"job_id": "job-a", "worker_environment": {"pdk": {"stamp_text": "stamp-a"}}}
+        for label, worker_environment in (
+            ("worker_environment is text", "unavailable"),
+            ("worker_environment is a list", [{"pdk": {"stamp_text": "stamp-b"}}]),
+            ("pdk is text", {"pdk": "unavailable"}),
+            ("pdk is a list", {"pdk": ["stamp-b"]}),
+            ("stamp_text is a number", {"pdk": {"stamp_text": 7}}),
+            ("stamp_text is a list", {"pdk": {"stamp_text": ["stamp-b"]}}),
+            ("stamp_text is empty", {"pdk": {"stamp_text": ""}}),
+            ("stamp_text is null", {"pdk": {"stamp_text": None}}),
+            ("stamp_text is absent", {"pdk": {}}),
+            ("pdk is null", {"pdk": None}),
+            ("worker_environment is null", None),
+        ):
+            with self.subTest(label):
+                unreadable = {"job_id": "job-b", "worker_environment": worker_environment}
+                # The unreadable receipt first: the IDs keep the receipts'
+                # order, the stamps are sorted.
+                code, out = self.verify([unreadable, None, stamped])
+                self.assertEqual(code, 1)
+                summary = out.splitlines()[0]
+                self.assertIn("fleet jobs job-b, job-a,", summary)
+                self.assertTrue(summary.endswith("worker PDK stamp-a, unreported"), summary)
+                self.assertIn("PROBLEM:", out)
+                self.assertIn("(shard never returned)", out)
+                self.assertTrue(out.splitlines()[-1].startswith("FAIL:"), out)
+
+    def test_stamps_are_sorted_and_distinct_while_job_ids_keep_receipt_order(self):
+        def receipt(job_id, stamp):
+            return {"job_id": job_id, "worker_environment": {"pdk": {"stamp_text": stamp}}}
+
+        fleet = [receipt("job-c", "stamp-b"), {"job_id": "job-a"}, None,
+                 receipt("job-b", "stamp-a"), receipt("job-d", "stamp-b"), {"job_id": "job-e"}]
+        code, out = self.verify(fleet)
+        self.assertEqual(code, 1)
+        summary = out.splitlines()[0]
+        self.assertIn("fleet jobs job-c, job-a, job-b, job-d, job-e,", summary)
+        self.assertTrue(summary.endswith("worker PDK stamp-a, stamp-b, unreported"), summary)
+
     def test_engine_host_and_version_are_independent_of_receipts(self):
         """A missing receipt says nothing about where ngspice ran (issue #2094)."""
         for fields, expected in (
