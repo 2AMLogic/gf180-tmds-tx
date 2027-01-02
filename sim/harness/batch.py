@@ -970,6 +970,9 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
     #942; the resume stays set on any later resubmit, so the shards already
     finished are harvested, not rerun. ``unrun`` pairs each corner that never
     ran in the final report with its matched codes, or is empty without a report.
+    A decoded report is held only while something reads it: the one a resume
+    replaces is released before the resume is submitted, so it is not kept
+    through a submit's capacity wait (issue #2201).
     """
     resubmits = 0
     resume = False
@@ -992,6 +995,8 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
                 break
             resume = True
             separator = f"=== resume after {len(unrun)} corner(s) that never ran ===\n"
+            # Released before a submit that may wait for capacity (issue #2201).
+            del report, unrun
         elif refusal and resubmits < CAPACITY_RESUBMITS:
             resubmits += 1
             separator = (
@@ -1327,7 +1332,9 @@ def run_swept(
     composed once and its request submitted once
     (:func:`_submit_swept`), ``jobs`` bounding the shard jobs klt keeps in
     flight. Each corner of a completed request becomes a result under the
-    record path's rules (:func:`swept_results`) and gets its log written.
+    record path's rules (:func:`swept_results`) and gets its log written; its
+    report is released then, before the next request is submitted (issue
+    #2201).
     Once all requests have returned, :func:`assemble` checks each report
     against its own request. Only then does ``on_result`` fire per point
     in the original grid order.
@@ -1376,6 +1383,8 @@ def run_swept(
                 names = _reply_log_names((r.point for r in group_results), stem)
                 _write_swept_logs(names, submission.attempts, report, log_dir)
                 completed.append((group, group_results))
+                # Released before the next request's submit (issue #2201).
+                del submission, report
                 continue
             # An incomplete request can never yield results. A bad echo must
             # not prevent logging the other corners or reporting the lost shard.

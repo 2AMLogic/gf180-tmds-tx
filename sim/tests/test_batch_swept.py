@@ -29,6 +29,7 @@ import stat
 import subprocess
 import sys
 import unittest
+import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -476,6 +477,37 @@ class StubKlt:
         with mock.patch.object(batch_mod, "_exec_klt", side_effect=record):
             yield seen
 
+    @contextlib.contextmanager
+    def live_decoded_reports(self):
+        """Every report decoded while open is a ``dict`` subclass the caller
+        can weakly reference, however the leg stores it: ``decoded`` holds the
+        weak references and ``alive`` the count still alive before each
+        launch, in launch order (issue #2201)."""
+        decoded, alive = [], []
+
+        class Report(dict):
+            pass
+
+        def loads(text):
+            report = json.loads(text)
+            if isinstance(report, dict):
+                report = Report(report)
+                decoded.append(weakref.ref(report))
+            return report
+
+        launch = batch_mod._exec_klt
+
+        def count_then_launch(*args, **kwargs):
+            alive.append(sum(ref() is not None for ref in decoded))
+            return launch(*args, **kwargs)
+
+        with (
+            mock.patch.object(batch_mod, "json", wraps=json) as tracked,
+            mock.patch.object(batch_mod, "_exec_klt", side_effect=count_then_launch),
+        ):
+            tracked.loads.side_effect = loads
+            yield decoded, alive
+
 
 class SweptLegTests(StubKlt, unittest.TestCase):
     """``run_swept`` against the stub: what comes back is a record's points."""
@@ -904,6 +936,29 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         results = self.run_leg()
         self.assertEqual(self.submits(), 2)
         self.assertEqual([r.status for r in results], ["ok"] * 24)
+
+    def test_a_decoded_report_is_released_before_the_next_launch(self):
+        """Issue #2201: once nothing more is read from a decoded report it is
+        dropped before the next ``klt sim`` starts -- the one the resume of a
+        lost shard replaces, and a finished request's before the next
+        request's submit -- so no report of an earlier submit is held through
+        a capacity wait. Each report decoded is weakly referenced, and the
+        ones still alive are counted before every launch."""
+        per_rate = per_rate_testbench(self)
+        for name, tb, points, modes in (
+            ("one request", self.tb, self.points, {"swept": LOST}),
+            ("two requests", per_rate, grid_of(per_rate, corners=["tt"], temperatures_c=[27.0]),
+             {"swept-1": LOST, "swept-2": LOST}),
+        ):
+            with self.subTest(leg=name):
+                self.set_modes(modes)
+                with self.live_decoded_reports() as (decoded, alive):
+                    results = self.run_leg(tb=tb, points=points, log_dir=self.tmp / "logs" / name)
+                launches = 2 * len(modes)
+                self.assertEqual([r.status for r in results], ["ok"] * len(points))
+                self.assertEqual(len(decoded), launches)
+                self.assertEqual(alive, [0] * launches)
+                self.assertEqual(sum(ref() is not None for ref in decoded), 0)
 
     def test_a_shard_still_unrun_after_the_resume_stops_the_leg_with_its_logs_kept(self):
         self.set_modes({"swept": LOST_FOREVER})
