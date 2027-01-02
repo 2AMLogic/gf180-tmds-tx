@@ -2311,22 +2311,48 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
                         self.assertEqual(Path(missing.exception.filename), directory / f"{record_id}.json")
                 (directory / f"{record_id}.json").write_text("collected\n")
 
-    def test_printed_verify_checks_the_probe_saved_under_the_literal_id(self):
-        """Both grids pass, but only base$TRIAL used a different probe."""
+    def _collect(self, tb, record_id, *, status="pass"):
+        """Write a request, supply its synthetic report and return the printed verify command."""
+        with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+            code, out = run_cli(run_envelope.main, ["write", tb.experiment, f"--record-id={record_id}"])
+        self.assertEqual(code, 0, out)
+        report = tb.experiment_dir / "envelopes" / f"{record_id}.json"
+        report.write_text(json.dumps(_synthetic_report(tb, status=status)))
+        return out.splitlines()[-1].removeprefix("then: ")
+
+    def test_printed_verify_grades_option_like_ids_instead_of_the_manifest(self):
+        """Issue #2214: argparse consumed ``--``, leaving verify to grade a passing citation."""
         slug = "cml-driver-eye"
         tb = _bench_in(self.root, slug)
-        directory = tb.experiment_dir / "envelopes"
+        self._collect(tb, "cited")
+        directory = f"sim/{slug}/envelopes"
+        manifest = self.root / run_envelope.MANIFEST
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps({"evidence": {"5.analog": [{"file": f"{directory}/cited.json"}]}}))
+        with mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+            code, out = run_cli(run_envelope.main, ["verify", slug])
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"{directory}/cited.json: status pass", out)
 
-        def collect(record_id, source):
-            with mock.patch.object(run_envelope, "load_testbench", return_value=source):
-                code, out = run_cli(run_envelope.main, ["write", slug, "--record-id", record_id])
-            self.assertEqual(code, 0, out)
-            (directory / f"{record_id}.json").write_text(json.dumps(_synthetic_report(source)))
-            return out.splitlines()[-1].removeprefix("then: ")
+        for record_id in ("--", "--help", "-$TRIAL"):
+            command = self._collect(tb, record_id, status="fail")
+            for shell in PASTE_SHELLS:
+                with (
+                    self.subTest(record_id=record_id, shell=shell),
+                    mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+                ):
+                    argv = pasted_argv(shell, command, self.root)
+                    code, out = run_cli(run_envelope.main, argv[2:])
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(f"{directory}/{record_id}.json: status fail", out)
+                    self.assertNotIn("cited.json", out)
 
+    def test_printed_verify_checks_the_probe_saved_under_the_literal_id(self):
+        """Both grids pass, but only base$TRIAL used a different probe."""
+        tb = _bench_in(self.root, "cml-driver-eye")
         probe = tb.measure["swing_c0"].replace("outp_c0", "vd_c0")
-        current = collect("base", tb)
-        stale = collect("base$TRIAL", replace(tb, measure={**tb.measure, "swing_c0": probe}))
+        current = self._collect(tb, "base")
+        stale = self._collect(replace(tb, measure={**tb.measure, "swing_c0": probe}), "base$TRIAL")
         for shell in PASTE_SHELLS:
             with self.subTest(shell=shell), mock.patch.object(run_envelope, "load_testbench", return_value=tb):
                 code, out = run_cli(run_envelope.main, pasted_argv(shell, current, self.root)[2:])

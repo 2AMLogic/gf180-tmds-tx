@@ -56,7 +56,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
 import sys
 from pathlib import Path
 
@@ -70,6 +69,7 @@ from harness.batch import (  # noqa: E402
     fleet_receipts,
     format_engine_version,
     include_problems,
+    printed_record_command,
     printed_sim_command,
     worker_pdk,
 )
@@ -198,7 +198,7 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     if sliced and len(rates) != len(tb.rates_mbps):
         print(f"verify {slug} with the record IDs for all declared rates")
     else:
-        verify = shlex.join(["python3", "sim/run_envelope.py", "verify", slug, *ids])
+        verify = printed_record_command("sim/run_envelope.py", "verify", slug, *ids)
         print(f"then: {verify}")
     return 0
 

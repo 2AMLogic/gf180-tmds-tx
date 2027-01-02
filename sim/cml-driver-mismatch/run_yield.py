@@ -68,7 +68,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
 import subprocess
 import sys
 from collections import Counter
@@ -241,8 +240,8 @@ def cmd_write(record_id: str | None, n: int) -> int:
             os.path.relpath(WORK_DIR / record_id / stem, REPO_ROOT),
         )
         print(f"  {command} {outputs}")
-    derive = shlex.join(
-        ["python3", "sim/cml-driver-mismatch/run_yield.py", "derive", record_id, "--n", str(n)]
+    derive = batch.printed_record_command(
+        "sim/cml-driver-mismatch/run_yield.py", "derive", record_id, options=("--n", str(n))
     )
     print(f"  {derive}")
     return 0
