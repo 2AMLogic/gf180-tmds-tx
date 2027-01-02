@@ -54,6 +54,7 @@ from _harness_fixtures import (  # noqa: E402
 )
 from harness import (  # noqa: E402
     HARNESS_VERSION,
+    artifact_manifest,
     batch as batch_mod,
     cli as cli_mod,
     corners as corners_mod,
@@ -156,6 +157,31 @@ class LogInventoryTests(unittest.TestCase):
         log.touch()
 
         self.assertEqual(evidence_store._log_inventory(log_dir, [point, point]), ([log], []))
+
+
+class PublicSafeRuleTests(unittest.TestCase):
+    """Issue #2138: the envelope and the stored-evidence manifests each kept
+    a storage-location pattern, and the manifests' had fallen behind."""
+
+    def test_the_envelope_rule_is_the_manifest_rule_plus_the_account_id(self):
+        envelope, manifest = spot_campaign.PUBLIC_SAFE_RE, artifact_manifest.STORAGE_LOCATION_RE
+        # Built from the one spelling, so a change to it reaches both.
+        self.assertIn(artifact_manifest.STORAGE_LOCATION, envelope.pattern)
+        for location in (
+            "s3://bucket/key",
+            "S3://bucket/key",
+            "http://broker.example.invalid:14351/objects",
+            "HTTPS://broker.example.invalid/objects",
+            "arn:aws:s3:::bucket",
+        ):
+            with self.subTest(location=location):
+                self.assertIsNotNone(manifest.search(location))
+                self.assertIsNotNone(envelope.search(location))
+        # A manifest lists sizes and digests; only an envelope could name
+        # who pays.
+        account = "x/221082181346/y"
+        self.assertIsNotNone(envelope.search(account))
+        self.assertIsNone(manifest.search(account))
 
 
 class CampaignCase(unittest.TestCase):
@@ -2238,16 +2264,25 @@ class RecordTests(CampaignCase):
         mismatched URI used to be recorded as a PASS; a missing size raised
         an uncaught ``KeyError`` while the record was rendered."""
         collected = self.finished()
-        for edit, problem in (
+        for fault, value, problem in (
             (
-                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                "bad-entry",
+                json.dumps({"uri": "artifact:evidence/o__r/" + "0" * 64}),
                 "entries[0]: uri key does not end in the entry's sha256",
             ),
-            ({"size": None}, "entries[0]: missing size"),
+            ("bad-entry", json.dumps({"size": None}), "entries[0]: missing size"),
+            # Issue #2138: every key ends in the right digest and names the
+            # broker, which the manifest check took for a logical key.
+            (
+                "uri-prefix",
+                "artifact:https://broker.example.invalid/objects/",
+                "names a storage location (s3://, http(s):// or arn:aws:)",
+            ),
         ):
             with self.subTest(problem=problem):
-                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                fake_klt_fault(self.klt, fault, value)
                 code, out = self.record(collected)
+                fake_klt_fault(self.klt, fault, None)
                 self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
                 self.assertIn(problem, out)
                 self.assertFalse((self.root / "manifests").exists())
@@ -2255,7 +2290,6 @@ class RecordTests(CampaignCase):
                     self.assertFalse((self.root / "sim" / EXPERIMENT / kind).exists(), kind)
                 staged = evidence_store.STAGE_ROOT.glob(f"{EXPERIMENT}/*/*.log")
                 self.assertCountEqual([log.stem for log in staged], GRID)
-        fake_klt_fault(self.klt, "bad-entry", None)
         code, out = self.record(collected)
         self.assertEqual(code, spot_campaign.EXIT_OK, out)
         record_id = self.record_id()
@@ -2293,12 +2327,21 @@ class RecordTests(CampaignCase):
     def test_record_refuses_an_envelope_naming_a_storage_location(self):
         collected = self.finished()
         run = json.loads((collected / "run.json").read_text())
-        run["image_id"] = "s3://some-bucket/should-not-be-named"
-        (collected / "run.json").write_text(json.dumps(run))
-        code, out = self.record(collected)
-        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
-        self.assertIn("the job envelope names", out)
-        self.assert_nothing_written()
+        for location in (
+            "s3://some-bucket/should-not-be-named",
+            "https://broker.example.invalid/should-not-be-named",
+            "arn:aws:s3:::some-bucket/should-not-be-named",
+            # In any letter case, as the manifests' rule reads it (#2138).
+            "S3://some-bucket/should-not-be-named",
+            "HTTP://broker.example.invalid/should-not-be-named",
+        ):
+            with self.subTest(location=location):
+                run["image_id"] = location
+                (collected / "run.json").write_text(json.dumps(run))
+                code, out = self.record(collected)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+                self.assertIn("the job envelope names", out)
+                self.assert_nothing_written()
 
     def test_record_refuses_an_envelope_naming_an_account_id(self):
         collected = self.finished()

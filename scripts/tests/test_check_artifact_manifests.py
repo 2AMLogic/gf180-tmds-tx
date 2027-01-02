@@ -28,6 +28,7 @@ NEAR_MISS = b"* ngspice log."
 ABSENT_SHA = hashlib.sha256(b"stored only").hexdigest()
 UNTRACKED_NAME = "sim/bench/corners/20260101-000000-abcdef0/ss_125c_3.30v.log"
 ELSEWHERE_MATCH = f"stored object (sha256 {SHA[:12]}...) is also committed at elsewhere/copy.log"
+LOCATION_NAMED = "names a storage location (s3://, http(s):// or arn:aws:)"
 
 
 def entry(**overrides) -> dict:
@@ -117,6 +118,45 @@ class CheckerTests(unittest.TestCase):
         ).problems
         self.assertTrue(any("storage location" in p for p in problems), problems)
 
+    def test_a_storage_location_inside_the_artifact_key_is_rejected(self):
+        """Issue #2138: a ``uri`` that starts ``artifact:`` and ends in the
+        entry's own sha256 satisfies the entry check whatever lies between.
+        A broker URL there passed the whole manifest, and so did a bucket
+        or ARN in another letter case or spelled with JSON escapes."""
+        rel = "manifests/artifacts/x.manifest.json"
+
+        def keyed(location: str) -> str:
+            return self.manifest(entry(uri=f"artifact:{location}/{SHA}"))
+
+        https, bucket = keyed("https://broker.example.invalid/objects"), keyed("s3://bucket/o")
+        shadowed = self.manifest(entry(), note="NOTE").replace(
+            '"note": "NOTE"', '"note": "s3:\\/\\/bucket", "note": "kept"'
+        )
+        self.assertEqual(json.loads(shadowed)["note"], "kept")
+        for label, text in (
+            ("https", https),
+            ("http", keyed("http://broker.example.invalid:14351/objects")),
+            ("mixed-case https", keyed("HTTPS://broker.example.invalid/objects")),
+            ("mixed-case s3", keyed("S3://bucket/o")),
+            ("mixed-case arn", keyed("Arn:AWS:s3:::bucket/o")),
+            ("escaped slashes, https", https.replace("/", "\\/")),
+            ("escaped slashes, s3", bucket.replace("/", "\\/")),
+            ("escaped letter", bucket.replace("s3:", "\\u00733:")),
+            ("a key that a later duplicate shadows", shadowed),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.commit({rel: text}).problems, [f"{rel}: {LOCATION_NAMED}"])
+                self.assertEqual(self.cli()[1], 1)
+        # A logical key stays one however its slashes are written, and a
+        # scheme's name alone is not a location.
+        for label, text in (
+            ("escaped slashes", self.manifest(entry()).replace("/", "\\/")),
+            ("no scheme", self.manifest(entry(media_type="text/x-https+s3; arn=aws"))),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.commit({rel: text}).problems, [])
+                self.assertEqual(self.cli()[1], 0)
+
     def test_uri_key_must_end_in_sha(self):
         problems = self.commit(
             {
@@ -150,7 +190,7 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(
             problems,
             [
-                f"{manifest}: names a storage location (s3:// or arn:aws:)",
+                f"{manifest}: {LOCATION_NAMED}",
                 f"{manifest}: entries[0]: bytes are committed at {NAME} as well as stored",
                 f"{manifest}: entries[0]: {ELSEWHERE_MATCH}",
                 f"{manifest}: entries[1]: size must be a positive integer",
@@ -186,8 +226,7 @@ class CheckerTests(unittest.TestCase):
             [
                 f"manifests/artifacts/c.manifest.json: {schema}",
                 f"manifests/artifacts/d.manifest.json: {schema}",
-                "manifests/artifacts/e.manifest.json: names a storage location "
-                "(s3:// or arn:aws:)",
+                f"manifests/artifacts/e.manifest.json: {LOCATION_NAMED}",
                 f"manifests/artifacts/e.manifest.json: {schema}",
             ],
         )

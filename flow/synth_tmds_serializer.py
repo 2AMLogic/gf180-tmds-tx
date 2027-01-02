@@ -111,6 +111,7 @@ def main() -> int:
                 timing_liberty=timing,
                 nominal_liberty=nominal,
             )
+            warnings = enc.explained_warnings(log)
             flops, latches = sequential_counts(counts)
             if latches:
                 raise enc.SynthError(f"latches in the netlist: {latches}")
@@ -132,7 +133,6 @@ def main() -> int:
     def listing(items: dict[str, int]) -> str:
         return "\n".join(f"  - `{c}`: {n}" for c, n in sorted(items.items()))
 
-    warnings = enc.extract_warnings(log)
     record = f"""\
 # Record {rid}
 
@@ -159,11 +159,9 @@ def main() -> int:
   - `{timing.name}`: `{enc.sha256(timing)}`
   - netlist written: `{netlist_sha256}`
 - **Tool versions**: `{enc.yosys_version()}`; PDK `{pdk.variant}`, open_pdks `{pdk.version}`.
-- **Warnings** (every distinct `Warning:` line in the log):
-{chr(10).join(f"  - `{w}`" for w in warnings) or "  - none"}
-  - "used but has no driver" on `clk_half` / `ser[*]`: each is the `Q` of a mapped flip-flop,
-    whose port directions Yosys's `check` does not know (the same quirk the encoder records).
-    ABC's notes concern the library's multi-output cells and the flip-flop-free logic cone.
+- **Warnings** (every distinct `Warning:` line in the log, Yosys's and ABC's; one with no
+  explanation here fails the run):
+{chr(10).join(f"  - `{w}` -- {why}" for w, why in warnings.items()) or "  - none"}
 - **Reproducibility**: working tree {"DIRTY (the source hashes above identify what ran)" if git["dirty"] else "clean"} at commit `{git["commit"]}`.
 - **Reports**: `flow/tmds_serializer/reports/{rid}.synth.{{ys,constr,log}}`
 - **Timestamp / author**: {when:%Y-%m-%d %H:%M:%S UTC}, `flow/synth_tmds_serializer.py` (agent-run)

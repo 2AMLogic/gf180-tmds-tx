@@ -9,7 +9,8 @@ a collected whole-grid envelope owes that row (issue #825) is computed here
 instead of transcribed -- across 45 PVT points and four loads a hand-copied
 delta table cannot be checked by its reader.
 
-Check coverage against the saved request first. Each process x temperature
+Require 270 Mbps throughout the saved duty request before checking the
+report against the requested grid. Each process x temperature
 x (supply, rate, duty) point must occur exactly once and supply a finite
 value for every requested measurement, and for each load's ``dj_ui_*`` and
 ``grid_dj_ui_*`` whether or not the request names them: both tables are
@@ -138,8 +139,8 @@ def values_of(corner: dict, names: Iterable[str]) -> tuple[dict[str, object], li
 
 
 def expected_points(request: dict) -> set[Point]:
-    """The grid the request declares: its process and temperature axes over
-    the aligned ``(supply, rate, duty)`` combinations."""
+    """Expand the aligned (supply, duty) pairs at the bench's fixed rate
+    over all requested processes and temperatures."""
     corners = request["corners"]
     params = corners["params"]
     supplies = params["vdd_val"]
@@ -152,12 +153,18 @@ def expected_points(request: dict) -> set[Point]:
             "request columns have different lengths: "
             f"vdd_val={len(supplies)}, rate_val={len(rates)}, duty_pct={len(duties)}"
         )
+    for rate in rates:
+        if rate != RATE_MBPS:
+            raise CompareError(f"request rate_val={rate!r} Mbps, expected {RATE_MBPS:g} Mbps")
 
     processes = (process["name"] for process in corners["process"])
     temperatures = map(float, corners["temperature_c"])
-    combinations = zip(map(float, supplies), map(float, rates), map(float, duties))
+    combinations = zip(map(float, supplies), map(float, duties))
     grid = itertools.product(processes, temperatures, combinations)
-    return {(process, temperature, *combination) for process, temperature, combination in grid}
+    return {
+        (process, temperature, supply, RATE_MBPS, duty)
+        for process, temperature, (supply, duty) in grid
+    }
 
 
 def check_coverage(

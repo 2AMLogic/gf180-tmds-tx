@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for how the encoder STA record describes its upstream P&R run
-(issue #488).
+(issues #488, #2150).
 
 Stdlib ``unittest``, no PDK, no ``klt``, no ``openroad`` -- run by
 ``python3 -m unittest discover -s flow/tests`` locally and by CI's PDK-free
@@ -14,11 +14,18 @@ first limitation said "single P&R corner" and named only ``tt_025C_3v30``,
 "the corner its own liberty uses". The saved P&R Tcl declares both
 ``ss_125C_3v00`` and ``tt_025C_3v30`` and loads a Liberty file for each.
 Following #469 (the P&R driver's own record), the STA record must restate
-none of the upstream recipe: it cites that Tcl by the upstream
-``PNR_RECORD_ID``, says plainly that one fixed layout is timed at five
-liberty corners and both pixel clocks, and keeps the single-RC-corner caveat
-and the measured verdicts. The archived evidence records are append-only:
-the replayed record is compared against the archived one, never written.
+none of the upstream recipe: it sends the reader to the saved script of the
+P&R run that wrote the routed DEF, says plainly that one fixed layout is
+timed at five liberty corners and both pixel clocks, and keeps the
+single-RC-corner caveat and the measured verdicts. The archived evidence
+records are append-only: the replayed record is compared against the archived
+one, never written.
+
+The record used to name that P&R run, and the synthesis and extraction runs,
+by three record IDs fixed in the driver, so it named the same runs whichever
+files it read (issue #2150). It must identify the netlist, the routed DEF and
+the SPEF by SHA-256 and name no run but its own. ``test_sta_inputs.py`` covers
+which bytes those hashes are taken from.
 """
 
 from __future__ import annotations
@@ -38,7 +45,7 @@ RECORDS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "records"
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, WHEN, prose, slice_between  # noqa: E402
+from _fixtures import INPUT_SHA256, PDK, RECORD_ID_RE, WHEN, prose, slice_between  # noqa: E402
 from flow import pnr_tmds_encoder as pnr  # noqa: E402
 from flow import sdf_tmds_encoder as sdf  # noqa: E402
 from flow import sta_tmds_encoder as sta  # noqa: E402
@@ -46,7 +53,10 @@ from flow import synth_tmds_encoder as synth  # noqa: E402
 
 ARCHIVED_STA_ID = "20260817-110611-37e197a"
 ARCHIVED_RECORD = RECORDS_DIR / f"{ARCHIVED_STA_ID}.md"
-UPSTREAM_TCL = f"flow/tmds_encoder/reports/{sta.PNR_RECORD_ID}.pnr.tcl"
+#: The P&R run that wrote the committed routed DEF. Its record predates the
+#: "Routed DEF" hash, so the flow guide's table is what links the two.
+COMMITTED_DEF_PNR_ID = "20260817-105608-049c240"
+UPSTREAM_TCL = f"flow/tmds_encoder/reports/{COMMITTED_DEF_PNR_ID}.pnr.tcl"
 
 
 #: The two counts of the upstream P&R corners that contradicted each other.
@@ -101,6 +111,7 @@ def render() -> str:
         resized,
         False,
         "0123456789",
+        INPUT_SHA256,
     )
 
 
@@ -121,41 +132,56 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
             cls.text, "Netlist revision analyzed", "Tool versions"
         )
 
-    def test_cites_the_upstream_pnr_tcl_by_its_record_id(self):
-        cited = set(re.findall(r"flow/tmds_encoder/reports/\S+\.pnr\.tcl", self.raw))
-        self.assertEqual(cited, {UPSTREAM_TCL})
-        self.assertTrue(
-            (REPO_ROOT / UPSTREAM_TCL).is_file(), f"{UPSTREAM_TCL} is not committed"
+    def test_identifies_each_input_by_its_hash_and_names_no_other_run(self):
+        netlist, routed_def, spef = INPUT_SHA256
+        for label, sha256 in (
+            ("Netlist", netlist),
+            ("Routed DEF", routed_def),
+            ("Parasitics (SPEF)", spef),
+        ):
+            (line,) = [
+                line for line in self.raw.splitlines() if line.startswith(f"  - {label}: ")
+            ]
+            self.assertIn(f" -- SHA-256 `{sha256}`", line)
+            self.assertEqual(self.raw.count(sha256), 1)
+        self.assertEqual(set(RECORD_ID_RE.findall(self.raw)), {ARCHIVED_STA_ID})
+        self.assertEqual(re.findall(r"\S+\.pnr\.tcl", self.raw), [])
+
+    def test_sends_the_reader_to_the_pnr_script_where_the_routed_def_is(self):
+        routed_def = slice_between(self.provenance, "- Routed DEF:", "- Parasitics (SPEF):")
+        self.assertRegex(
+            routed_def, r"timing configuration that produced it .*? is in the saved OpenROAD script"
+        )
+        self.assertIn('the "OpenROAD script" link of that run\'s record', routed_def)
+        self.assertRegex(
+            self.provenance, r'match its hash against .*? P&R record\'s "Routed DEF" link'
         )
 
-    def test_cites_it_where_the_routed_def_is(self):
-        self.assertIn(f"record {sta.PNR_RECORD_ID}", self.provenance)
-        self.assertIn(UPSTREAM_TCL, self.provenance)
+    def test_record_explains_how_to_check_the_spef_against_the_def(self):
+        spef = slice_between(self.provenance, "- Parasitics (SPEF):", "- Netlist/DEF")
+        self.assertIn("does not check whether the SPEF was extracted from this DEF", spef)
+        self.assertIn('SDF record\'s "SPEF" link', spef)
+        self.assertIn('"P&R revision cited"', spef)
 
-    def test_record_cites_and_hashes_the_relocated_synthesis_output(self):
+    def test_record_cites_each_input_at_its_relocated_path(self):
         with tempfile.TemporaryDirectory() as tmp:
-            netlist = Path(tmp) / "relocated.v"
-            netlist.write_bytes(synth.NETLIST_PATH.read_bytes() + b"\n// relocated copy\n")
-            with mock.patch.object(synth, "NETLIST_PATH", netlist):
+            netlist, spef = Path(tmp) / "relocated.v", Path(tmp) / "relocated.spef"
+            # The originals stay in place: a hardcoded path still resolves.
+            netlist.write_bytes(synth.NETLIST_PATH.read_bytes())
+            with (
+                mock.patch.object(synth, "NETLIST_PATH", netlist),
+                mock.patch.object(sdf, "SPEF_PATH", spef),
+            ):
                 text = render()
-            citation = Path(os.path.relpath(netlist, REPO_ROOT)).as_posix()
-            self.assertIn(f"Netlist: `{citation}`", text)
-            self.assertIn(f"SHA-256 `{synth.sha256(netlist)}`", text)
-            self.assertIn(f"Netlist (input, unmodified): `{citation}`", text)
+        for label, link, path in (
+            ("Netlist", "Netlist", netlist),
+            ("Parasitics (SPEF)", "Parasitics", spef),
+        ):
+            citation = Path(os.path.relpath(path, REPO_ROOT)).as_posix()
+            self.assertIn(f"{label}: `{citation}` -- SHA-256", text)
+            self.assertIn(f"{link} (input, unmodified): `{citation}`", text)
 
-    def test_record_cites_and_hashes_the_relocated_spef(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            # The original SPEF stays in place: a hardcoded path still resolves.
-            spef = Path(tmp) / "relocated.spef"
-            spef.write_bytes(sdf.SPEF_PATH.read_bytes() + b"\n// relocated copy\n")
-            with mock.patch.object(sdf, "SPEF_PATH", spef):
-                text = render()
-            citation = Path(os.path.relpath(spef, REPO_ROOT)).as_posix()
-            self.assertIn(f"Parasitics (SPEF): `{citation}`", text)
-            self.assertIn(f"SHA-256 `{synth.sha256(spef)}`", text)
-            self.assertIn(f"Parasitics (input, unmodified): `{citation}`", text)
-
-    def test_cited_tcl_is_the_timing_configuration(self):
+    def test_committed_def_s_pnr_script_is_the_timing_configuration(self):
         tcl = (REPO_ROOT / UPSTREAM_TCL).read_text()
         corners = re.search(r"(?m)^define_corners (.+)$", tcl)
         self.assertIsNotNone(corners, "the cited Tcl declares no corners")
@@ -178,7 +204,7 @@ class UpstreamRunDescriptionTest(unittest.TestCase):
 
     def test_claim_points_to_the_cited_tcl_instead_of_the_upstream_recipe(self):
         self.assertIn("Netlist revision analyzed", self.claim)
-        self.assertNotIn(UPSTREAM_TCL, self.claim)
+        self.assertNotRegex(self.claim, r"\.pnr\.tcl")
 
     def test_record_gives_no_count_of_the_upstream_pnr_corners(self):
         for stale in CONFLICTING_COUNTS:

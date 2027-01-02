@@ -149,15 +149,13 @@ python3 sim/run_corners.py smoke-cml-pair --corners tt --temps -40 125   # a sub
 python3 sim/run_corners.py smoke-cml-pair --rates 742.5   # target rate only (needs --subset-reason or --no-write)
 ```
 
-**Subsets need a reason.** `sim/README.md` requires every record's *Corner
-matrix run* field to be the full mandated matrix "unless the record states why
-a subset was used". The runner enforces that: if the grid you asked for is
-missing a mandated temperature, a mandated supply, any of the five MOS
-corners (`tt`/`ff`/`ss`/`fs`/`sf`), or (for a testbench with a declared rate
-axis) a mandated rate, it refuses to write a record unless you supply
-`--subset-reason '<why>'` (which is copied verbatim into the record), or pass
-`--no-write` because you are only debugging. The refusal and the record both
-name what is missing — for the process axis, each absent corner:
+**Subsets need a reason.** `sim/README.md` requires a justification for any
+recorded grid missing a mandated temperature, supply, MOS corner
+(`tt`/`ff`/`ss`/`fs`/`sf`) or declared rate. Supply a nonblank string through
+`--subset-reason '<why>'` or the manifest's `subset_reason`. The runner checks
+the selected reason before simulation and copies it verbatim into the record.
+Use `--no-write` for debugging. Both the refusal and the record list the gaps,
+including each missing MOS corner.
 
 ```
 error: this run is a subset of the PVT matrix CLAUDE.md mandates:
@@ -220,8 +218,15 @@ minting a record:
   shares), every `checks` bound becomes `limits`, and each graded check is
   tagged with its DR-0013 row. Run the request on the batch fleet with
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
-  `verify <experiment> <ID>`. For the eye mask, pass both record IDs together
-  to check UI spread across rates, or omit the IDs to check the cited pair.
+  `verify <experiment> <ID>`. Before a whole grid or rate slice can pass,
+  `verify` checks the saved analysis against the bench's effective window.
+  Both `verify` and `write` pass that analysis kind to
+  `klt_envelope.envelope_measurements`. Even if the grid passes, any change
+  in formula, limit, row tag or order fails verification. Submission options
+  may differ.
+  For the eye mask, pass both record IDs together to check UI spread across
+  rates, or omit the IDs to check the cited pair.
+
   `verify` also requires proof that the run read the bench's own inputs
   (`include_problems`, #2100). The body names its DUT and fragment by path,
   so its digest does not change when one of them does. The report's
@@ -235,6 +240,7 @@ minting a record:
   entry is a problem naming the record and the input, and the exit code is
   1. Only the bench's own two files are read. A report whose fragment or DUT
   has since changed fails here and needs a fresh run.
+
   A bench can declare additional envelope axes, for example
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
@@ -421,12 +427,15 @@ rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
 the start time as the third argument and the matching maximum step as the
 fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
-Each `analyses` entry and each `analyses_by_rate` value is one command line,
-on a bench with or without `transient`. An entry holding a line feed or a
-carriage return is a load error naming the manifest and the entry: `--list`
-marks the bench `!!` and a run or a `--dry-run` preview exits 3 before any
-point runs. To run several commands, give each its own `analyses` entry; an
-`analyses_by_rate` value takes one command.
+`analyses` and `options` are optional JSON arrays of single-line strings.
+Omitting them gives `["op"]` and `[]` respectively. An explicit empty array
+stays empty. Give each command its own `analyses` entry. Each
+`analyses_by_rate` value also takes one command line.
+
+A bare string in place of an array or a line feed or carriage return in
+any of these entries is a load error naming the manifest and field.
+`--list` marks the bench `!!` and a run or a `--dry-run` preview exits 3
+before any point runs.
 
 Each numeric rate may appear only once in `analyses_by_rate` and once in
 `transient.tstop_s_by_rate`. You can use `"270"` in one map and `"270.0"`
@@ -438,8 +447,11 @@ number or a SPICE string such as `"1u"`. The harness leaves strings for
 ngspice to interpret. To leave a tolerance unset, omit the key. A boolean
 or `null` fails at load time with the manifest path and the field name.
 
-`options` (optional) is a list of raw ngspice option strings, each emitted as
-its own `.options <entry>` line ahead of the tolerances `transient` declares.
+Each raw ngspice `options` entry supplies one `.options <entry>` line ahead
+of the tolerances `transient` declares. Card boundaries affect precedence.
+`["method=gear method=trap"]` selects Gear on one card.
+`["method=gear", "method=trap"]` selects trapezoidal on the second card.
+
 On top of whatever a manifest declares, the harness always appends
 **`.options noinit`** (issue #305), which suppresses ngspice's
 operating-point node table — one line per node, and on a post-layout-extracted
@@ -590,6 +602,13 @@ repeated name and reports both spellings.
 
 ### Measurements: `let` expressions and threshold-crossing (`TRIG`) measurements
 
+ngspice ignores case in measurement names. Choose distinct names across
+`transitions`, `input_pairs`, `measure` and `crossings`. For example, an
+explicit `TRISE_C2` would overwrite the generated `trise_c2` in the driver
+eye bench. The loader reports the conflicting names before a run. Rename
+one declaration and update its references, including any `m_<name>`
+expressions and `checks` entries.
+
 Each `measure` entry becomes, by default, `let m_<name> = <expr>` followed by
 `print` inside the control block, so the expression must reduce to a
 **scalar**: fine for `op`; for `tran`/`ac` reduce with `vecmax()`, `mean()`,
@@ -728,6 +747,21 @@ window and reports the peak-to-peak edge displacement from the bit grid and
 the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
 ordinary `measure` expressions. `harness/crossings.py` documents the block
 and every name it expands to.
+
+The count `xn_X` covers the whole window, but the shortest pulse `xmin_X`
+uses only the first `slots` crossings. In issue #2085, cutting the search
+from 26 slots to 2 left the hand-written maxima at 26. The bench passed
+with a reported shortest pulse of 2.958 UI when the shortest pulse in
+the window was 0.959 UI.
+
+Set `"check_slots": true` to keep the limit in sync with the search depth.
+The loader adds `xn_X: {"max": <slots>}` for each signal in order, ahead
+of the manifest's other checks. An entry for the same `xn_X` keeps its
+other limits and description. For example, `sim/final-mux-stdcell` sets
+`"min": 13` on its same-edge negative control. The loader rejects an
+explicit `max` on any derived check, even `null`. The option defaults to
+`false`, so `sim/final-mux-stdcell-skew` can report counts without grading
+them.
 
 ### Complementary inputs: the `input_pairs` block
 

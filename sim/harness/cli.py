@@ -285,11 +285,9 @@ def run(args: argparse.Namespace) -> int:
 
     batch = args.backend == "batch"
     if args.dry_run and not batch:
-        print("error: --dry-run is only meaningful with --backend batch", file=sys.stderr)
-        return EXIT_ENVIRONMENT
+        raise ValueError("--dry-run is only meaningful with --backend batch")
     if args.stage_models and not batch:
-        print("error: --stage-models is only meaningful with --backend batch", file=sys.stderr)
-        return EXIT_ENVIRONMENT
+        raise ValueError("--stage-models is only meaningful with --backend batch")
 
     grid = corners_mod.resolve_grid(
         tb,
@@ -300,14 +298,15 @@ def run(args: argparse.Namespace) -> int:
         supply_tolerance=args.supply_tol,
         rates_mbps=args.rates,
     )
+    points = grid.points_with_distinct_logs()
+
     try:
-        points = grid.points_with_distinct_logs()
         pdk = find_pdk()
         # The batch runner reports its own ngspice version; none runs here.
         # A local run looks ngspice up once: the executable that answers with
         # its version here is the one every point launches (issue #2064).
         engine = None if batch else runner.find_ngspice()
-    except (corners_mod.LogNameCollision, PdkConfigError, PdkNotFound, NgspiceMissing) as exc:
+    except (PdkConfigError, PdkNotFound, NgspiceMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ENVIRONMENT
     ngspice = "pending (batch runner)" if engine is None else engine.version
@@ -340,7 +339,6 @@ def run(args: argparse.Namespace) -> int:
         print(f"# {count}; nothing submitted", file=sys.stderr)
         return EXIT_OK
 
-    subset_reason = args.subset_reason or tb.subset_reason
     conformance = None
     if not args.no_write:
         # sim/README.md: an evidence record must cover the full mandated PVT
@@ -348,15 +346,14 @@ def run(args: argparse.Namespace) -> int:
         # subset was used. Refuse to record a thin run without that
         # justification rather than quietly banking weak evidence.
         conformance = report.matrix_conformance(tb, points)
-        if not conformance["full"] and not subset_reason:
-            print(
-                "error: this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - "
+        reason = args.subset_reason or tb.subset_reason
+        if not conformance["full"] and not (isinstance(reason, str) and reason.strip()):
+            raise ValueError(
+                "this run is a subset of the PVT matrix CLAUDE.md mandates:\n  - "
                 + "\n  - ".join(conformance["missing"])
                 + "\nRecord it with --subset-reason '<why>', or re-run the full matrix,"
-                "\nor use --no-write if this is just a debugging run.",
-                file=sys.stderr,
+                "\nor use --no-write if this is just a debugging run."
             )
-            return EXIT_ENVIRONMENT
 
         # Raw logs are stored through the artifact broker, never committed.
         # Fail before simulating if that is impossible (no option commits
@@ -479,7 +476,7 @@ def run(args: argparse.Namespace) -> int:
             claim=args.claim,
             supersedes=args.supersedes,
             statistical_convention=args.statistical_convention,
-            subset_reason=subset_reason,
+            subset_reason=reason,
             backend=args.backend,
             conformance=conformance,
             testbench_provenance=tb.provenance(inputs=inputs),

@@ -184,49 +184,49 @@ async def test_divider_duty_cycle_and_phase_alignment(dut):
                     f"{t_bit} ps) -- the divider is not clocked by clk_bit"
                 )
 
+            # Each logged edge is a level change, so the levels alternate and
+            # this one assertion is the whole claim: equal high and low times
+            # (50% duty) and a period of two clk_bit periods (divide-by-two).
             intervals = [b[0] - a[0] for a, b in zip(edges, edges[1:])]
             assert set(intervals) == {t_bit}, (
                 f"{label}: clk_half half-periods {sorted(set(intervals))} ps are not "
-                f"all exactly one clk_bit period ({t_bit} ps) -- duty is not 50%"
-            )
-
-            highs = [b[0] - a[0] for a, b in zip(edges, edges[1:]) if a[1] == 1]
-            lows = [b[0] - a[0] for a, b in zip(edges, edges[1:]) if a[1] == 0]
-            assert highs and lows, f"{label}: divider did not produce both levels"
-            assert sum(highs) / len(highs) == sum(lows) / len(lows), (
-                f"{label}: mean high {sum(highs) / len(highs)} ps != mean low "
-                f"{sum(lows) / len(lows)} ps"
-            )
-
-            periods = [b[0] - a[0] for a, b in zip(edges, edges[2:])]
-            assert set(periods) == {2 * t_bit}, (
-                f"{label}: clk_half period {sorted(set(periods))} ps is not "
-                f"2 x clk_bit ({2 * t_bit} ps) -- this is not a divide-by-two"
+                f"all exactly one clk_bit period ({t_bit} ps) -- this is not a "
+                "50% duty divide-by-two"
             )
 
             dut._log.info(
                 "%s: divider OK -- %d edges, all on clk_bit rising edges, "
-                "high=%d ps low=%d ps period=%d ps",
+                "every half-period %d ps",
                 label,
                 len(edges),
-                highs[0],
-                lows[0],
-                periods[0],
+                intervals[0],
             )
         finally:
             clocks.stop()
 
 
+#: Longest wait for `ser` to read 0b11 in the reset test, in `clk_half`
+#: periods: ten characters. Both sources get there within three.
+SER_ONES_LIMIT = 50
+
+#: `clk_bit` edges over which the reset test reads `clk_half` with `rst` held:
+#: two full periods of a divider that kept running.
+RESET_HOLD_EDGES = 4
+
+
 @cocotb.test()
 async def test_reset_forces_known_state(dut):
-    """Reset clears the serialized output, with no clk_half edge in between.
+    """Reset clears `ser` with no clk_half edge in between and holds clk_half low.
 
     The datapath's reset is asynchronous-assert by necessity -- asserting
     `rst` stops `clk_half`, so a synchronous reset in that domain could never
     take effect (see rtl/tmds_serializer.v's "Reset" header section). This
     test is what makes that claim checkable rather than merely asserted: it
-    raises `rst` mid-period and reads `ser` back before any further
-    `clk_half` edge can occur.
+    raises `rst` mid-period, with both `ser` bits high, and reads `ser` back
+    before any further `clk_half` edge can occur. It then reads `clk_half`
+    after each of four `clk_bit` edges: `rst` goes up while `clk_half` is
+    high, so a divider that ignores it is low after the first edge too, and
+    only the later ones tell the two apart.
     """
     label, t_bit = OPERATING_POINTS[0]
     clocks = ClockPair(dut, t_bit)
@@ -234,13 +234,24 @@ async def test_reset_forces_known_state(dut):
     try:
         await reset_dut(dut)
 
+        # Fixed inputs, not random ones, so `ser` is known to reach 0b11 and
+        # the reset has both bits to clear. The external word is all ones. The
+        # encoder sends 0xFF as 0x200 or 0x0FF, and 0x0FF is four 0b11 words;
+        # the blanking character still in flight ends on one as well.
         dut.de.value = 1
-        for _ in range(6):
-            dut.data.value = random.randrange(256)
-            await RisingEdge(dut.clk_pix)
+        dut.data.value = 0xFF
+        dut.ext_tmds.value = 0x3FF
+        for _ in range(SER_ONES_LIMIT):
+            await RisingEdge(dut.clk_half)
+            await Timer(READ_DELAY_PS, unit="ps")
+            if int(dut.ser.value) == 0b11:
+                break
+        else:
+            raise AssertionError(
+                f"{label}: ser never read 0b11 in {SER_ONES_LIMIT} clk_half periods of "
+                "all-ones data -- there is no nonzero output for the reset to clear"
+            )
 
-        await RisingEdge(dut.clk_half)
-        await Timer(READ_DELAY_PS, unit="ps")
         dut.rst.value = 1
         await Timer(READ_DELAY_PS, unit="ps")
         assert int(dut.ser.value) == 0, (
@@ -248,12 +259,13 @@ async def test_reset_forces_known_state(dut):
             "no intervening clk_half edge -- the datapath reset is not taking effect"
         )
 
-        await RisingEdge(dut.clk_bit)
-        await Timer(READ_DELAY_PS, unit="ps")
-        assert int(dut.clk_half.value) == 0, (
-            f"{label}: clk_half = 1 one clk_bit edge after rst -- the divider's "
-            "synchronous reset is not taking effect"
-        )
+        for edge in range(1, RESET_HOLD_EDGES + 1):
+            await RisingEdge(dut.clk_bit)
+            await Timer(READ_DELAY_PS, unit="ps")
+            assert int(dut.clk_half.value) == 0, (
+                f"{label}: clk_half = 1 after clk_bit edge {edge} of {RESET_HOLD_EDGES} "
+                "with rst held -- the divider's synchronous reset is not holding it low"
+            )
     finally:
         clocks.stop()
 
