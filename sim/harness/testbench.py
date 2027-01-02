@@ -1222,13 +1222,13 @@ def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     return problems
 
 
-def read_checked_netlist(path: Path, *, dut: bool) -> str:
-    """Read and validate one netlist, returning the text that passed the scan.
+def _checked_netlist(path: Path, *, dut: bool) -> tuple[str, str]:
+    """Return the digest of the raw bytes and the text checked, from one read.
 
     Only a DUT may include subordinate netlists. Both kinds must use LF or
     CRLF so the scan sees the same cards as ngspice.
     """
-    _, text = digest_and_netlist(path)
+    digest, text = digest_and_netlist(path)
     if dut:
         forbidden = FORBIDDEN_DUT_DIRECTIVES
         rule = "a DUT netlist must hold subcircuit definitions only, no"
@@ -1241,11 +1241,17 @@ def read_checked_netlist(path: Path, *, dut: bool) -> str:
             f"{path}: {rule} {', '.join(forbidden)} -- the harness supplies the "
             "models, corner libs, temperature and control block:\n" + "\n".join(problems)
         )
+    return digest, text
+
+
+def read_checked_netlist(path: Path, *, dut: bool) -> str:
+    """Read and validate one netlist, returning the text that passed the scan."""
+    _, text = _checked_netlist(path, dut=dut)
     return text
 
 
-def validate_dut(tb: Testbench) -> None:
-    """Reject a DUT netlist that would take the deck over.
+def validate_dut(tb: Testbench) -> str | None:
+    """Return the SHA-256 of the checked DUT bytes, or ``None`` for a bench without a DUT.
 
     An xschem export ends in ``.end``; ``.include``-ing that verbatim would
     truncate every generated deck right after the DUT, and the missing
@@ -1253,8 +1259,10 @@ def validate_dut(tb: Testbench) -> None:
     packaging mistake it is. ``.include`` *is* allowed here -- an extracted
     netlist legitimately pulls in sub-netlists.
     """
-    if tb.dut is not None:
-        read_checked_netlist(tb.dut, dut=True)
+    if tb.dut is None:
+        return None
+    digest, _ = _checked_netlist(tb.dut, dut=True)
+    return digest
 
 
 def validate_netlist(tb: Testbench) -> str:

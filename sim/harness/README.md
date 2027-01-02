@@ -578,12 +578,16 @@ subcircuit definitions ahead of the testbench. A DUT may include subordinate
 netlists. Use `--dut` to swap in a schematic or extracted netlist.
 
 Every generated deck and batch body carries a `* provenance:` comment naming
-the DUT's class and sha256 above the include. A local or batch grid reads and
-hashes the DUT once per run and stamps that one digest on every point; a
-standalone deck, body or point reads it itself. The simulators still open the
-included file by path, so the harness compares that stamp with a fresh capture
-of the DUT. On a mismatch, the corner CLI refuses to write a record and a Spot
-campaign refuses to write `results.json` (issue #710).
+the DUT's class and sha256 above the include. The DUT can change after the
+testbench loads. For each nonempty local or batch grid, the harness reads the
+DUT once, checks it again for forbidden directives such as `.temp`, and hashes
+those same bytes, including any CRLF line endings. Every point carries that
+digest. A standalone deck, body or point makes the same check on its own read.
+
+The simulators open the included file by path, so the harness compares that
+digest with a fresh capture of the DUT before publication. On a mismatch,
+the corner CLI refuses to write a record and a Spot campaign refuses to write
+`results.json` (issue #710).
 
 The testbench fragment is included by path as well. The same capture is held
 to the fragment text the loader validated, and both runners refuse a fragment
@@ -591,11 +595,13 @@ that changed during the run the same way, naming the file and exiting 3
 (issue #1940). That comparison is of decoded text: an edit to line endings
 alone, or one restored before the capture, passes it. A `--no-write` run and a
 `--dry-run` preview publish nothing and skip these publication checks.
+A `--no-write` run still checks the DUT at grid preparation; a batch
+`--dry-run` skips that step too.
 A batch leg, `--no-write` included, makes the same text comparison on the
-read it hashes before the first request, then checks the input digests in
-each reply. An edit restored before the grid finished is therefore refused
-with exit 2 whether it landed before that read or after it, unless the reply
-carries no input digests.
+fragment read it hashes before the first request, then checks the input
+digests in each reply. An edit restored before the grid finished is therefore
+refused with exit 2 whether it landed before that read or after it, unless the
+reply carries no input digests.
 
 `subset_reason` (optional) pre-declares why this experiment's grid is a
 deliberate subset of the mandated matrix — for a testbench that sweeps an

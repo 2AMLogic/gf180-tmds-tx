@@ -2426,7 +2426,7 @@ class LocalGridDutPreparationTests(unittest.TestCase):
         original = hashlib.sha256(self.dut.read_bytes()).hexdigest()
         _, first, reads = self.counted_grid_run(jobs=2)
         self.assertEqual(len(reads), 1)
-        self.dut.write_text(".subckt dut_under_test\n* edited\n.ends\n")
+        self.dut.write_bytes(b".subckt dut_under_test\r\n* edited\r\n.ends\r\n")
         results, second, reads = self.counted_grid_run(jobs=2)
         # Read again for the new grid, which now cites the edited bytes.
         self.assertEqual(len(reads), 1)
@@ -2437,6 +2437,25 @@ class LocalGridDutPreparationTests(unittest.TestCase):
             self.assertIn(f"* provenance: schematic  sha256 {edited}", deck)
         self.assertEqual({r.dut_sha256 for r in results}, {edited})
         self.assertNotEqual(second, first)
+
+    def test_later_grid_rejects_a_dut_temperature_before_launch(self):
+        self.counted_grid_run(jobs=2)
+        self.dut.write_text(".subckt dut_under_test\n.ends\n.temp 27\n")
+        with self.assertRaises(ValueError) as loaded:
+            tb_mod.load(self.tb.directory)
+        self.assertIn(str(self.dut), str(loaded.exception))
+        self.assertIn("line 3: .temp 27", str(loaded.exception))
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                workdir = make_temp_dir(self)
+                with (
+                    stubbed_ngspice(self, workdir, [], self.TRANSCRIPT),
+                    counted_byte_reads(self.dut) as reads,
+                    self.assertRaises(ValueError) as refused,
+                ):
+                    runner_mod.run_grid(self.tb, fake_pdk(), self.points, workdir, jobs=jobs)
+                self.assertEqual(reads, [self.dut])
+                self.assertEqual(str(refused.exception), str(loaded.exception))
 
     def test_prepared_lines_preserve_an_extracted_duts_class_path_and_digest(self):
         """The tracked post-layout pad-ring DUT renders exactly as before the
