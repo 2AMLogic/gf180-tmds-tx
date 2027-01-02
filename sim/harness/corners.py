@@ -142,6 +142,63 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
     return list(resolved.values())
 
 
+class RequestCornerError(ValueError):
+    """A ``klt sim`` request's ``corners.process`` cannot be read as harness
+    corners: an entry names none, or does not send its named corner's model
+    sections."""
+
+
+def request_corners(processes: object) -> list[Corner]:
+    """A ``klt sim`` request's ``corners.process`` entries as the harness
+    corners they send, in request order.
+
+    ``klt sim`` loads the ``.lib`` sections an entry lists and labels every
+    result of that entry with its ``name``; the report carries the name and
+    none of the sections. An entry therefore stands for the named
+    :data:`CORNERS` bundle only when its ``sections`` are exactly that
+    corner's, in order -- the order is part of a corner (module docstring).
+    Read by name alone, the typical bundle sent as ``ss`` is graded as the
+    slow corner.
+
+    The one reader of that rule, for the PEX request tests (issue #1938) and
+    for ``sim/run_envelope.py verify`` (issue #2107). It refuses, as
+    :class:`RequestCornerError`, the first entry that is not a ``{"name",
+    "sections"}`` object, names no harness corner, or lists any sections but
+    that corner's -- another corner's, a reordered or shortened list, none,
+    or a section read from its own library (``klt sim``'s ``{"lib",
+    "section"}`` form). The message says what the request sends and never
+    which request, so each caller prefixes the one it read.
+
+    A corner sent twice is returned twice and one never sent is absent:
+    which corners a request owes is its caller's grid to compare.
+    """
+    if not isinstance(processes, list):
+        raise RequestCornerError(
+            f"corners.process is {processes!r}, not a list of named section bundles"
+        )
+    sent: list[Corner] = []
+    for entry in processes:
+        if not isinstance(entry, dict):
+            raise RequestCornerError(
+                f"corners.process entry {entry!r} is not a named section bundle"
+            )
+        name = entry.get("name")
+        corner = CORNERS.get(name) if isinstance(name, str) else None
+        if corner is None:
+            raise RequestCornerError(
+                f"corners.process names {name!r}, which is not a harness corner"
+                f" (known corners: {', '.join(sorted(CORNERS))})"
+            )
+        sections = entry.get("sections")
+        if sections != list(corner.sections):
+            raise RequestCornerError(
+                f"corner {corner.name!r} sends sections {sections!r},"
+                f" not the harness's {list(corner.sections)!r}"
+            )
+        sent.append(corner)
+    return sent
+
+
 def supply_points(
     nominal_v: float = DEFAULT_NOMINAL_SUPPLY_V,
     tolerance: float = DEFAULT_SUPPLY_TOLERANCE,
