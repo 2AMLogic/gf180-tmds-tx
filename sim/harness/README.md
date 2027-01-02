@@ -246,13 +246,14 @@ minting a record:
   repo path, with scope `repo` and the digest of the bench's file now. A
   file outside the checkout has no path in a report and is matched by an
   `external` entry with its digest. That entry must sit at the file's own
-  place in the list: the body comes first, then the files it includes in
-  order, then anything they include. Only a batch record leg accepts that form
-  for a Git-ignored file as well. The order of named entries and the other
-  entries (the body, anything the DUT includes) are not compared. A missing
-  or different entry is a problem naming the record and the input, and the
-  exit code is 1. Only the bench's own two files are read. A report whose
-  fragment or DUT has since changed fails here and needs a fresh run.
+  position. The body comes first, then its direct includes in order, then
+  their dependencies. Only a batch record leg accepts that form for a
+  Git-ignored file as well. Envelope verification accepts named
+  entries in any order. Every entry must be a JSON object, including the
+  body and nested dependencies. The verifier identifies a malformed entry
+  by index and a missing or different input by name. Either fails with
+  exit 1. Only the bench's own two files are read. A report whose fragment
+  or DUT has since changed fails here and needs a fresh run.
 
   A bench can declare additional envelope axes, for example
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
@@ -313,8 +314,11 @@ to the `build_mc_request` layout, and `run_swept` builds the record from
 the returned corners. This replaced the earlier one-request-per-point form
 once an extracted-DUT leg had recorded through it (`tmds-final-mux-eye`
 record `20261227-222348-5b5d448`).
-For each completed reply, `batch.swept_results` checks the reported inputs
-with `batch.include_problems` before constructing points (#2163). All rate
+
+For each completed reply, `batch.swept_results` calls `batch.include_problems`
+with `require_named_positions=True` before constructing points (#2163).
+This checks that the body included each input directly, since a nested
+file can have the expected path and digest. All rate
 windows share one `Testbench.direct_includes` capture, which reuses the DUT
 digest from the body's provenance comment. The body, Git ignore check and
 reply checks all use the paths resolved before hashing. A later symlink

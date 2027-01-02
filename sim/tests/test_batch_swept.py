@@ -1283,9 +1283,9 @@ def dataclasses_replace_checks(tb, checks):
     return dataclasses.replace(tb, checks=checks)
 
 
-def run_closure(request_path, *, ships_pdk=True):
-    """The ``environment.netlist_closure`` klt records for a submitted body
-    whose files it cannot name: the body, the files it includes in order,
+def run_closure(request_path, *, ships_pdk=True, ignored=False):
+    """The ``environment.netlist_closure`` klt records for a submitted body:
+    the body, the files it includes in order,
     then the files those include. An include left to the worker follows them
     all with no digest. klt 0.10.0, 0.10.14 and 0.10.19 agree on this order."""
     files = [request_path.with_name(json.loads(request_path.read_text())["netlist"])]
@@ -1299,9 +1299,11 @@ def run_closure(request_path, *, ships_pdk=True):
                 )
             elif path not in files:
                 files.append(path)
-    return [
-        {**entry, "path": None, "scope": "external"} for entry in recorded_closure(*files)
-    ] + left_to_worker
+    entries = recorded_closure(*files)
+    if ignored:
+        for entry in entries:
+            entry.update(path=None, scope="external")
+    return entries + left_to_worker
 
 
 class SweptCliTests(StubKlt, unittest.TestCase):
@@ -1449,13 +1451,13 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         request = json.loads(next(self.tmp.glob("**/swept-1.request.json")).read_text())
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
 
-    def _replay(self, tb, replies, *args):
+    def _replay(self, tb, replies, *args, pdk=None):
         processes = [
             (subprocess.CompletedProcess(["klt", "sim"], 0, json.dumps(report), ""), "")
             for report in replies
         ]
         with mock.patch.object(batch_mod, "_exec_klt", side_effect=processes):
-            return self.cli(*args, tb=tb)
+            return self.cli(*args, tb=tb, pdk=pdk)
 
     def _assert_input_refused(self, run, problem):
         self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
@@ -1566,6 +1568,62 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertEqual(tb.netlist.read_bytes(), original)
         self._assert_input_refused(run, f"testbench {tb.netlist}")
 
+    def test_a_named_dut_must_be_included_directly_by_the_body(self):
+        """A wrapper can change the circuit while still including the exact
+        DUT selected for a different run. Only the wrapper's run can pass."""
+        fixture, dut = dut_testbench(self)
+        directory = tempfile.TemporaryDirectory(dir=SIM_DIR.parent)
+        self.addCleanup(directory.cleanup)
+        tb = tb_mod.load(shutil.copytree(fixture.directory, Path(directory.name) / "testbench"))
+        wrapper = tb.directory / "wrapper.spice"
+        wrapper.write_text(f'.include "{dut.name}"\n.param extra_load=0.01p\n')
+        pdk = metadata_pdk(self)
+        pdk.design_include.parent.mkdir(parents=True)
+        pdk.design_include.write_text("* design\n")
+        launch = batch_mod._exec_klt
+
+        def submit(request_path, *args, **kwargs):
+            proc, transcript = launch(request_path, *args, **kwargs)
+            report = json.loads(proc.stdout)
+            report["environment"]["netlist_closure"] = run_closure(request_path, ships_pdk=ships_pdk)
+            replies.append(report)
+            proc.stdout = json.dumps(report)
+            return proc, transcript
+
+        for ships_pdk, mode in itertools.product((True, False), ((), ("--no-write",))):
+            with self.subTest(ships_pdk=ships_pdk, mode=mode):
+                args = ("--subset-reason", self.REASON, *mode)
+                replies = []
+                with mock.patch.object(batch_mod, "_exec_klt", side_effect=submit):
+                    control = self.cli(*args, "--dut", str(wrapper), tb=tb, pdk=pdk)
+                self.assertEqual(control["code"], cli_mod.EXIT_OK, control["err"])
+                self.assertEqual(control["stored"], not mode)
+                run = self._replay(tb, replies, *args, pdk=pdk)
+                self._assert_input_refused(run, f"DUT {tb.dut.relative_to(SIM_DIR.parent)}")
+                self.assertIn(f"environment.netlist_closure[{2 if ships_pdk else 1}]", run["err"])
+
+    def test_a_malformed_entry_cannot_shift_a_nested_fragment_into_place(self):
+        tb, _ = dut_testbench(self)
+        launch = batch_mod._exec_klt
+
+        def submit(request_path, *args, **kwargs):
+            proc, transcript = launch(request_path, *args, **kwargs)
+            report = json.loads(proc.stdout)
+            # Only the nested backup has the expected fragment's digest.
+            entries = run_closure(request_path)
+            entries.insert(2, malformed)
+            report["environment"]["netlist_closure"] = entries
+            proc.stdout = json.dumps(report)
+            return proc, transcript
+
+        for malformed, mode in itertools.product((None, "bad entry"), ((), ("--no-write",))):
+            with (
+                self.subTest(entry=malformed, mode=mode),
+                mock.patch.object(batch_mod, "_exec_klt", side_effect=submit),
+            ):
+                run = self.cli("--subset-reason", self.REASON, *mode, tb=tb)
+                self._assert_input_refused(run, "environment.netlist_closure[2]")
+
     @unittest.skipUnless((SIM_DIR.parent / ".git").exists(), "needs a Git checkout")
     def test_a_nested_backup_cannot_vouch_for_a_changed_unnamed_input(self):
         """The changed file includes a copy of the expected bytes, and is
@@ -1589,7 +1647,9 @@ class SweptCliTests(StubKlt, unittest.TestCase):
                 path.write_text('.include "backup.spice"\n.param extra_load=0.01p\n')
             proc, transcript = launch(request_path, *args, **kwargs)
             report = json.loads(proc.stdout)
-            report["environment"]["netlist_closure"] = run_closure(request_path, ships_pdk=ships_pdk)
+            report["environment"]["netlist_closure"] = run_closure(
+                request_path, ships_pdk=ships_pdk, ignored=parent is not None
+            )
             proc.stdout = json.dumps(report)
             path.write_bytes(original)
             return proc, transcript
@@ -1624,15 +1684,12 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         fixture, _ = dut_testbench(self)
         launch = batch_mod._exec_klt
 
-        def submit(*args, **kwargs):
+        def submit(request_path, *args, **kwargs):
             if edited:
                 path.write_text('.include "backup.spice"\nCextra out 0 2p\n')
-            proc, transcript = launch(*args, **kwargs)
+            proc, transcript = launch(request_path, *args, **kwargs)
             report = json.loads(proc.stdout)
-            files = [tb.dut, tb.netlist]
-            if edited:
-                files.append(backup)
-            report["environment"]["netlist_closure"] = recorded_closure(*files)
+            report["environment"]["netlist_closure"] = run_closure(request_path)
             proc.stdout = json.dumps(report)
             # The original bytes are back before collection in both cases.
             path.unlink()
@@ -1719,6 +1776,8 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         faults = [
             ({"netlist_closure": None}, "netlist_closure"),
             ({"netlist_closure": {}}, "netlist_closure"),
+            ({"netlist_closure": [body, dut, body, fragment]}, fragment["path"]),
+            ({"netlist_closure": [body, dut, fragment, None]}, "netlist_closure[3]"),
             (error, "netlist_closure_error"),
             ({**second["environment"], **error}, "netlist_closure_error"),
         ]

@@ -1032,11 +1032,14 @@ CLOSURE_EXTERNAL = "external"
 
 
 def include_problems(
-    record_id: str, report: dict, includes: Iterable[DirectInclude]
+    record_id: str,
+    report: dict,
+    includes: Iterable[DirectInclude],
+    *,
+    require_named_positions: bool = False,
 ) -> list[str]:
     """Where ``report`` fails to show that its run read the bench's own
-    inputs: one line per defect, each naming ``record_id`` and the input,
-    and none for a report whose run read every one of ``includes``.
+    inputs. Name ``record_id`` and the affected input or malformed entry.
 
     ``Testbench.direct_includes`` captures the expected files and digests
     before a batch leg or when verifying a saved envelope. The body names
@@ -1057,43 +1060,52 @@ def include_problems(
       by a batch leg) by either form, since klt releases differ: the first
       rule applies if any entry names its path, otherwise the second.
 
-    Position is what identifies an unnamed file. klt lists the body, then
-    the files the body includes in order, then anything they include. So a
-    nested file holding the expected bytes cannot vouch for a direct include
-    that changed. ``includes`` is in body order. A leading ``PDK_ROLE`` entry
-    takes a position only if the closure lists its digest there: klt moves an
-    include the worker resolves to the end, without a digest.
-
-    The order of named entries is not compared and other entries are not
-    problems. A report with no closure list proves nothing about either
-    input. Envelope verification always requires the list.
+    klt lists the body, then its direct includes in order, then their
+    dependencies. A leading ``PDK_ROLE`` takes a position only if klt lists
+    its digest there. An include left to the worker comes last, unhashed.
+    An unnamed input is identified by position. A batch reply also needs
+    each named input at its direct position (``require_named_positions``),
+    since a wrapper can include the expected file and change the circuit.
+    Envelope verification accepts named entries in any order.
 
     Nothing is opened here. A path in the report is compared, never read.
     """
     environment = report.get("environment")
     closure = environment.get("netlist_closure") if isinstance(environment, dict) else None
-    entries = [e for e in closure if isinstance(e, dict)] if isinstance(closure, list) else None
+    entries = closure if isinstance(closure, list) else None
+    # Keep every position, including duplicates. Dropping a malformed entry
+    # could promote a nested file to a direct input.
+    positions: dict[str, list[int]] = defaultdict(list)
+    for index, entry in enumerate(entries or ()):
+        if not isinstance(entry, dict):
+            return [f"{record_id}: environment.netlist_closure[{index}] must be an object"]
+        path = entry.get("path")
+        if isinstance(path, str):
+            positions[path].append(index)
+
     problems = []
     inputs = list(includes)
     first = 1  # entry 0 is the body
     if inputs and inputs[0].role == PDK_ROLE:
         pdk = inputs.pop(0)
-        first += any(e.get("sha256") == pdk.sha256 for e in (entries or ())[1:2])
+        if entries and len(entries) > 1 and entries[1].get("sha256") == pdk.sha256:
+            first += 1
     for position, include in enumerate(inputs, first):
         path = include.repo_path
-        named = [] if path is None else [e for e in entries or () if e.get("path") == path]
         subject = f"{record_id}: {include.role} {path or include.path}"
         if entries is None:
             problems.append(
                 f"{subject}: the report has no environment.netlist_closure list,"
                 f" so nothing shows its run read sha256 {include.sha256}"
             )
-        elif path is None or (include.ignored and not named):
-            if not any(
-                entry.get("path", "") is None  # present and null, as klt sim writes it
-                and entry.get("scope") == CLOSURE_EXTERNAL
-                and entry.get("sha256") == include.sha256
-                for entry in entries[position : position + 1]
+            continue
+
+        if path is None or (include.ignored and path not in positions):
+            direct = entries[position] if position < len(entries) else {}
+            if (
+                direct.get("path", "") is not None  # must be present and null
+                or direct.get("scope") != CLOSURE_EXTERNAL
+                or direct.get("sha256") != include.sha256
             ):
                 kind = "file outside the checkout" if path is None else "Git-ignored file"
                 problems.append(
@@ -1102,13 +1114,20 @@ def include_problems(
                     f" the digest of this {kind}"
                 )
         else:
+            named = positions[path]
             if len(named) != 1:
                 problems.append(
                     f"{subject}: {len(named)} environment.netlist_closure entries name"
                     " this path, expected exactly 1"
                 )
                 continue
-            scope, found = named[0].get("scope"), named[0].get("sha256")
+            index = named[0]
+            if require_named_positions and index != position:
+                problems.append(
+                    f"{subject}: expected a direct include at environment.netlist_closure[{position}],"
+                    f" found this path at [{index}]"
+                )
+            scope, found = entries[index].get("scope"), entries[index].get("sha256")
             if scope != CLOSURE_REPO:
                 problems.append(
                     f"{subject}: environment.netlist_closure records scope {scope!r},"
@@ -1266,7 +1285,7 @@ def swept_results(
             f"{stem}: environment.netlist_closure_error: {environment['netlist_closure_error']!r}"
         )
     if includes and "netlist_closure" in environment:
-        problems = include_problems(stem, report, includes)
+        problems = include_problems(stem, report, includes, require_named_positions=True)
         if problems:
             raise BatchError("; ".join(problems))
     dut_sha256 = next((item.sha256 for item in includes if item.role == DUT_ROLE), "")

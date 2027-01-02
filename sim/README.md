@@ -500,11 +500,13 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   entry with its repo path and scope `repo`. Files outside the checkout
   match by digest with scope `external`. So does a Git-ignored file, such as
   a frozen DUT copy under `sim/.work/`, unless an entry names its path.
-  In that case the repo rule applies. A digest match counts only at the
-  file's own place in the list. The order is the body, the PDK design
-  include if klt shipped it, any DUT, then the fragment. A nested include
-  with the same bytes does not count, and other dependencies are not
-  compared. A missing or mismatched input, malformed list or
+  In that case the repo rule applies. Each input must occupy its own
+  position in the list, even when its path and digest match. The order is
+  the body, the PDK design include if klt shipped it, any DUT, then the
+  fragment. Later dependencies are allowed. For example, a wrapper that
+  includes the selected DUT can change the load, so a reply for that
+  wrapper counts only when the wrapper itself was selected. Every entry
+  must be a JSON object. A missing or mismatched input, malformed list or
   `netlist_closure_error` stops the leg with exit 2 before progress or
   recording, including with `--no-write`. Older batch reports with neither
   field remain readable, but cannot establish which bytes ran. Envelope

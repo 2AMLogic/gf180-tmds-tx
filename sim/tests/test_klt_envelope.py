@@ -1517,8 +1517,6 @@ def _closure_faults(include, other):
         ("path in another case", put(path=path.upper()), _unproven(0)),
         ("placed by digest alone", put(path=None, scope="external"), _unproven(0)),
         ("no path", drop("path"), _unproven(0)),
-        ("entry is its path, not an object",
-         lambda entries, at: entries.__setitem__(at, path), _unproven(0)),
         ("entry repeated",
          lambda entries, at: entries.append(dict(entries[at])), _unproven(2)),
         ("a second entry with another digest",
@@ -1648,7 +1646,18 @@ class IncludeClosureTests(unittest.TestCase):
                             [subject + problem for problem in problems],
                         )
                         rejected += 1
-        self.assertEqual(rejected, len(self.current) * 2 * 20)
+        self.assertEqual(rejected, len(self.current) * 2 * 19)
+
+    def test_a_non_object_invalidates_the_closure_at_its_original_index(self):
+        for slug, record_id, includes, closure in self.current:
+            for at, entry in enumerate(closure):
+                with self.subTest(bench=slug, record=record_id, index=at):
+                    altered = list(closure)
+                    altered[at] = entry["path"]
+                    self.assertEqual(
+                        self.problems(record_id, altered, includes),
+                        [f"{record_id}: environment.netlist_closure[{at}] must be an object"],
+                    )
 
     def test_a_report_with_no_closure_list_proves_neither_input(self):
         slug, record_id, includes, closure = self.current[0]
