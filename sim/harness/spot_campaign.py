@@ -692,7 +692,8 @@ def _check_staged_identity(
         raise CampaignError(
             f"the staged arguments {argv!r} are not the campaign results.json records "
             f"(experiment {experiment!r}, out {payload.get('out')!r}, "
-            f"timeout {payload.get('timeout_s')!r}, jobs {payload.get('jobs')!r})"
+            f"timeout {payload.get('timeout_s')!r}, "
+            f"requested_jobs {payload.get('requested_jobs')!r}, jobs {payload.get('jobs')!r})"
         )
     # Compared as paths: a leading ./ or a trailing slash names the same directory.
     if Path(out_rel) != Path(staged_out):
@@ -711,17 +712,20 @@ def _jobs_agree(staged_jobs: int, payload: dict) -> bool:
 
     ``results.json`` records the ``-j`` the run was given (``requested_jobs``);
     the stage must match it exactly, so a dry run that dropped or changed ``-j``
-    is refused. An older payload has only the workers actually used: an
-    explicit ``-j`` must equal them, and with no ``-j`` staged the receipts
-    establish only that the default (at most ``MAX_JOBS``) was in force.
+    is refused. An older payload does not record it. Either way the workers
+    actually used (``jobs``) must be the count that ``-j`` runs: an explicit
+    ``-j`` equals them, above ``MAX_JOBS`` included, and with no ``-j`` staged
+    they are the default, which is at most ``MAX_JOBS`` on any instance. The
+    record prints that count, so a matching request does not excuse it
+    (issue #2209).
     """
-    workers = payload.get("jobs")
     requested = payload.get("requested_jobs")
-    if requested is not None:
-        return type(requested) is int and staged_jobs == requested
-    if staged_jobs:
-        return staged_jobs == workers
-    return type(workers) is int and 0 < workers <= MAX_JOBS
+    if requested is not None and (type(requested) is not int or requested != staged_jobs):
+        return False
+    workers = payload.get("jobs")
+    if type(workers) is not int:
+        return False
+    return workers == staged_jobs if staged_jobs else 0 < workers <= MAX_JOBS
 
 
 def build_envelope(

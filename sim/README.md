@@ -593,6 +593,12 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   run's, the collected shard is the staged job (source tarball sha256), and
   every point has all required measurements. The recorder parses each log
   and checks its measurements against the point in `results.json` before upload.
+  The staged arguments must parse to the campaign `results.json` records: its
+  experiment, output, timeout and `-j`, and the worker count that `-j` runs (a
+  nonzero `-j` exactly, above eight included; otherwise the default, one to
+  eight). A `results.json` that predates the recorded `-j` has only the worker
+  count to check `-j` against, and its record says the arguments are not
+  verified.
   The terminal receipts must confirm the declared output and agree with the
   measurement verdict. That holds for every entry the submitter's
   `group.json` lists for the job, in whatever order it lists them. A
