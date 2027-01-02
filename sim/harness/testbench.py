@@ -89,6 +89,15 @@ times. Each pair's two probes are declared once and ``load`` expands the
 block into expression measurements ahead of the manifest's own ``measure``
 entries (``harness/crossings.py``).
 
+## One command per measurement (issue #2111)
+
+A ``measure`` entry reaches the deck verbatim as one ``let`` or one raw
+``meas`` command. A second ``tran`` behind a line break would replace the
+run described by the record's transient settings. After expanding
+``transitions``, ``input_pairs`` and ``crossings``, ``load`` checks every
+measurement for line breaks. Only ``+`` continuations of a raw ``TRIG``
+card are allowed (``_validate_measure_lines``).
+
 ## Per-rate transient windows (issue #405)
 
 A transient bench whose operating points need different ``.tran`` windows
@@ -215,6 +224,18 @@ def configured_limits(spec: dict, kinds: Iterable[str]) -> dict[str, object]:
 #: instead name the method in its manifest ``options`` -- the flag is for
 #: one that does not (``validate_solver_method``).
 SOLVER_METHODS = ("trap", "gear")
+
+
+def is_raw_measure(expr: str) -> bool:
+    """Is this ``measure`` entry a raw ``meas`` card (starts with ``TRIG``,
+    case-insensitive) rather than a ``let`` vector expression?
+
+    The one classification of a ``measure`` value: the loader's line rule
+    (``_validate_measure_lines``), the deck (``runner._is_raw_meas_expr``)
+    and the ``klt sim`` translation all read it, so an entry is judged as
+    the form it is emitted in.
+    """
+    return expr.strip().upper().startswith("TRIG ")
 
 
 def _file_sha256(path: Path) -> str:
@@ -663,6 +684,8 @@ def _measurements(manifest: dict, path: Path) -> dict[str, str]:
                 if generated:
                     message += f". {generated} are also expanded by the {block!r} block"
         raise ValueError(message)
+    for block, entries in groups.items():
+        _validate_measure_lines(path, block, entries)
 
     leading, *rest = groups.values()
     for group in rest:
@@ -984,6 +1007,82 @@ def load_for_command(
         raise ManifestRefused(str(exc)) from exc
 
 
+#: How a ``measure`` entry may be written, as every refusal of
+#: ``_validate_measure_lines`` ends.
+_MEASURE_LINE_RULE = (
+    "A measurement is one command: write an expression on one line, and continue "
+    "a raw 'TRIG' card only with a line feed followed by '+'"
+)
+
+
+def _measure_line_problem(expr: str) -> str | None:
+    """Why ``expr`` would not reach ngspice as one command, or ``None`` when
+    it would. The text completes "<entry> ..." and is itself one line.
+
+    What ngspice-47 does with each refused form was measured on issue #2111:
+    it ends a command at a line feed, joins a following line that starts
+    with ``+`` (dropping the ``+``) and drops a carriage return wherever it
+    stands. A command of its own is reported ahead of a carriage return.
+    """
+    if not has_line_break(expr):
+        return None
+    if not is_raw_measure(expr):
+        if "\n" in expr:
+            return (
+                "is an expression holding a line break, and ngspice would read the "
+                "text after it as a separate command or, behind a '+', as a "
+                "continuation that drops the '+'"
+            )
+    else:
+        for number, line in enumerate(expr.split("\n")[1:], start=2):
+            if not line.lstrip(" \t").startswith("+"):
+                return (
+                    f"is a raw 'TRIG' card whose line {number} {line!r} does not "
+                    "start with '+' and so is not part of the card: ngspice would "
+                    "run a command there separately"
+                )
+    if "\r" in expr:
+        return (
+            "holds a carriage return, which ngspice drops, joining the text on "
+            "either side of it"
+        )
+    return None
+
+
+def _validate_measure_lines(path: Path, block: str, entries: dict[str, str]) -> None:
+    """Refuse a ``measure`` entry that would reach the deck as more than the
+    one command it is emitted as (issue #2111).
+
+    ``runner._control_commands`` puts each value verbatim behind ``let
+    m_<name> =`` or ``meas tran m_<name>``, after the analysis. A line break
+    inside one therefore started a command of its own there: a second
+    ``tran`` with a finer maximum step than ``transient`` declares ran
+    unchecked by ``validate_transient``, every later measurement read it,
+    and a check the declared run failed was graded as passed against a
+    record showing the declared settings.
+
+    One form of line break is one command and stays: a raw ``TRIG`` card
+    continued by a line feed and a ``+`` (spaces or tabs may precede the
+    ``+``), which ngspice joins into the card. Every line after the first
+    must be such a continuation -- a command behind a valid one is refused
+    too -- and an expression takes none, because ngspice drops the ``+``
+    and evaluates something other than the sum the entry reads as.
+
+    ``block`` is the manifest block ``entries`` come from: ``measure`` itself,
+    or one that expands to measurements, which the one-line diagnostic shown
+    by ``--list`` then names. Only strings can carry a line break.
+    """
+    origin = "" if block == "measure" else f" (expanded from the {block!r} block)"
+    for key, expr in entries.items():
+        problem = _measure_line_problem(expr) if isinstance(expr, str) else None
+        if problem is None:
+            continue
+        raise ValueError(
+            f"{path}: 'measure' entry {key!r}{origin} {problem}. "
+            f"{_MEASURE_LINE_RULE}"
+        )
+
+
 def validate_checks(tb: Testbench) -> None:
     """Refuse a ``checks`` entry holding a key nothing grades, or a limit
     that is not a number.
@@ -1049,8 +1148,10 @@ def has_line_break(text: str) -> bool:
     """Whether ``text`` holds a line feed or a carriage return.
 
     ngspice starts a new line at a line feed and drops a carriage return.
-    Either can change what runs for an analysis command, an option card
-    or a ``klt sim`` expression measurement.
+    Either can change what runs for an analysis command, an option card,
+    a ``measure`` entry or a ``klt sim`` expression measurement. The one
+    break any of them may hold is a raw ``TRIG`` card's ``+`` continuation
+    in ``measure`` (``_validate_measure_lines``).
     """
     return "\n" in text or "\r" in text
 
