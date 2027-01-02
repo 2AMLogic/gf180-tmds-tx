@@ -245,7 +245,12 @@ minting a record:
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
   combination at every PVT and rate. Verification requires complete PVT
-  coverage for each combination. Each corner's `params` may contain only
+  coverage for each combination. Before grading a report, `verify` checks
+  that the requested grid has distinct corner IDs so one result cannot
+  count for several points. The same IDs can recur across duty cycles
+  because the verifier checks coverage separately for each duty cycle.
+
+  Each corner's `params` may contain only
   `vdd_val`, `rate_val`, `temp_c` and the keys in the bench's current
   `envelope_sweeps`. Removing a sweep invalidates reports that still
   override that parameter. Ordinary corner runs use the defaults, and the

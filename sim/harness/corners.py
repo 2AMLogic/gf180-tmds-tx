@@ -383,8 +383,7 @@ def build_grid(
 
 
 class LogNameCollision(ValueError):
-    """Two or more points of one grid would write the same raw log, so a
-    runner refused the grid before simulating any point of it."""
+    """Two or more points of one grid would write the same raw log."""
 
 
 def _describe_point(point: PvtPoint) -> str:
@@ -420,34 +419,28 @@ class ResolvedGrid:
     def points_with_distinct_logs(self) -> list[PvtPoint]:
         """The grid's points in grid order, once no two would write one log.
 
-        The grid runners' conversion of the grid: every point writes
-        ``PvtPoint.log_name``, so a grid holding one name twice would have
-        its second point's log overwrite its first -- one transcript behind
-        two readings, and a record that passes on it. The id's precision
-        makes that reachable by a tight ``--supply-tol`` (3.2967, 3.3 and
-        3.3033 V are all ``3.30v``) or by axis values that differ only past
-        the id's digits; an exact repeat of an axis value does it too. Such
-        a grid is refused here, naming the first log name to repeat in grid
-        order and every point that shares it, before any point is simulated,
-        previewed or recorded -- a ``--no-write`` debug run's scratch decks
-        collide the same way. The resolver itself stays permissive: the
-        envelope and PEX generators resolve a grid and never write its logs.
+        Runners write one log per corner id. A repeated id could overwrite
+        a log or let envelope verification count one result twice. Even
+        distinct values can share an id under a tight ``--supply-tol``
+        (3.2967, 3.3 and 3.3033 V all print as ``3.30v``).
+
+        Report the first log name to repeat in grid order and every point
+        that shares it. Envelope and PEX generation use the full grid
+        without this check.
         """
-        by_name: dict[str, list[PvtPoint]] = {}
-        repeated: str | None = None
+        # log_name adds a fixed suffix, so compare the cached ids directly.
+        seen: set[str] = set()
         for point in self.points:
-            sharing = by_name.setdefault(point.log_name, [])
-            sharing.append(point)
-            if repeated is None and len(sharing) > 1:
-                repeated = point.log_name
-        if repeated is not None:
-            sharing = by_name[repeated]
-            raise LogNameCollision(
-                f"{len(sharing)} grid points would write one log, {repeated}: "
-                + ", ".join(_describe_point(point) for point in sharing)
-                + ". A corner id prints each axis at a fixed precision, so"
-                " give these points values that spell distinct corner ids."
-            )
+            cid = point.corner_id
+            if cid in seen:
+                sharing = [p for p in self.points if p.corner_id == cid]
+                raise LogNameCollision(
+                    f"{len(sharing)} grid points would write one log, {point.log_name}: "
+                    + ", ".join(_describe_point(p) for p in sharing)
+                    + ". A corner id prints each axis at a fixed precision, so"
+                    " give these points values that spell distinct corner ids."
+                )
+            seen.add(cid)
         return list(self.points)
 
 
