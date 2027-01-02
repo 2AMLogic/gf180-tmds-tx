@@ -374,6 +374,27 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
             code, out = run_cli(run_yield.main, argv)
         return code, out, klt_run
 
+    def test_printed_derive_reads_campaigns_named_like_options(self):
+        """Issue #2214: ``derive --help`` exited successfully without checking any samples."""
+        for record_id in ("--", "--help", "--n=1", "-$TRIAL"):
+            code, out = run_cli(run_yield.main, ["write", f"--record-id={record_id}", "--n", "400"])
+            self.assertEqual(code, 0, out)
+            command = out.splitlines()[-1]
+            campaign = f"sim/cml-driver-mismatch/yield/{record_id}"
+            for shell in PASTE_SHELLS:
+                with self.subTest(record_id=record_id, shell=shell):
+                    argv = pasted_argv(shell, command, self.root)
+                    code, out, klt_run = self._derive(argv[2:], 400)
+                    self.assertEqual(code, 0, out)
+                    calls = [call.args[1] for call in klt_run.call_args_list]
+                    self.assertEqual(
+                        [args[1:4] for args in calls if args[0] == "yield-samples"],
+                        [
+                            [f"{campaign}/mc_{corner}.json", "--negative-control", f"{campaign}/negctl_{corner}.json"]
+                            for corner in PROCESS_CORNERS
+                        ],
+                    )
+
     def test_the_printed_derive_command_checks_the_count_write_requested(self):
         """Issue #1931: ``write`` prints ``derive`` with its own ``--n``, so
         following the printed command holds every corner to the count the

@@ -394,6 +394,19 @@ def printed_sim_command(
     )
 
 
+def printed_record_command(
+    script: str, action: str, *names: str, options: Sequence[str] = ()
+) -> str:
+    """Print a shell-safe ``verify`` or ``derive`` command for the written records.
+
+    Shell quoting alone leaves argparse free to consume names like ``--``
+    and ``--help`` (#2214). Both readers join these names with Path, so
+    ``./`` preserves the filename while keeping trailing options active.
+    """
+    paths = [f"./{name}" if name.startswith("-") else name for name in names]
+    return shlex.join(["python3", script, action, *paths, *options])
+
+
 def _exec_klt(
     request_path: Path, out_dir: Path, *, klt: str | None = None, resume: bool = False
 ) -> tuple[subprocess.CompletedProcess, str]:
