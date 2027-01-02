@@ -413,12 +413,15 @@ rate's `tstop_s_by_rate` value when present. If you declare `tmax_s`, give
 the start time as the third argument and the matching maximum step as the
 fourth. The command can use SPICE suffixes such as `2p` for `2e-12` seconds.
 
-Each `analyses` entry and each `analyses_by_rate` value is one command line,
-on a bench with or without `transient`. An entry holding a line feed or a
-carriage return is a load error naming the manifest and the entry: `--list`
-marks the bench `!!` and a run or a `--dry-run` preview exits 3 before any
-point runs. To run several commands, give each its own `analyses` entry; an
-`analyses_by_rate` value takes one command.
+`analyses` and `options` are optional JSON arrays of single-line strings.
+Omitting them gives `["op"]` and `[]` respectively. An explicit empty array
+stays empty. Give each command its own `analyses` entry. Each
+`analyses_by_rate` value also takes one command line.
+
+A bare string in place of an array or a line feed or carriage return in
+any of these entries is a load error naming the manifest and field.
+`--list` marks the bench `!!` and a run or a `--dry-run` preview exits 3
+before any point runs.
 
 Each numeric rate may appear only once in `analyses_by_rate` and once in
 `transient.tstop_s_by_rate`. You can use `"270"` in one map and `"270.0"`
@@ -430,8 +433,11 @@ number or a SPICE string such as `"1u"`. The harness leaves strings for
 ngspice to interpret. To leave a tolerance unset, omit the key. A boolean
 or `null` fails at load time with the manifest path and the field name.
 
-`options` (optional) is a list of raw ngspice option strings, each emitted as
-its own `.options <entry>` line ahead of the tolerances `transient` declares.
+Each raw ngspice `options` entry supplies one `.options <entry>` line ahead
+of the tolerances `transient` declares. Card boundaries affect precedence.
+`["method=gear method=trap"]` selects Gear on one card.
+`["method=gear", "method=trap"]` selects trapezoidal on the second card.
+
 On top of whatever a manifest declares, the harness always appends
 **`.options noinit`** (issue #305), which suppresses ngspice's
 operating-point node table — one line per node, and on a post-layout-extracted
