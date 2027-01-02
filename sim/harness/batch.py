@@ -1437,7 +1437,7 @@ def _prepare_includes(tb: Testbench, dut: PreparedDut) -> tuple[DirectInclude, .
     return tuple(
         replace(
             include,
-            ignored=include.repo_path is not None and _git_ignored(include.path.resolve()),
+            ignored=include.repo_path is not None and _git_ignored(include.path),
         )
         for include in tb.direct_includes(dut_sha256=dut.sha256, netlist_sha256=netlist_sha256)
     )
@@ -1492,6 +1492,11 @@ def run_swept(
     log_dir.mkdir(parents=True, exist_ok=True)
     prepared = _preflight(tb, points)
     options = _prepare_options(tb)
+    # Pin the paths before hashing. The body must include the very targets
+    # Git and the reply checker use, even if a symlink moves mid-leg.
+    tb = replace(
+        tb, dut=tb.dut.resolve() if tb.dut is not None else None, netlist=tb.netlist.resolve()
+    )
     dut = _prepare_dut(tb)
     includes = _prepare_includes(tb, dut)
     if pdk_version is None:

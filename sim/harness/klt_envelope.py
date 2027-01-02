@@ -216,8 +216,8 @@ def swept_params(
 
 
 def _relative_to(path: Path, resolved_dir: Path) -> str:
-    """A portable forward-slash relative path from ``resolved_dir`` to ``path``."""
-    return os.path.relpath(path.resolve(), resolved_dir).replace(os.sep, "/")
+    """A portable relative path between two already resolved paths."""
+    return os.path.relpath(path, resolved_dir).replace(os.sep, "/")
 
 
 def render_envelope(

@@ -1161,6 +1161,24 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual((len(dut), len(fragment)), (1, 1))
         self.assertEqual({r.dut_sha256 for r in results}, {tb.dut_sha256})
 
+    def test_the_body_and_git_use_the_same_targets_for_linked_inputs(self):
+        tb, dut = dut_testbench(self)
+        targets = []
+        for path in (dut, tb.netlist):
+            target = path.rename(path.with_suffix(".original"))
+            path.symlink_to(target)
+            targets.append(target)
+
+        with (
+            mock.patch.object(tb_mod, "REPO_ROOT", tb.directory),
+            mock.patch.object(batch_mod, "_git_ignored", return_value=False) as ignored,
+        ):
+            self.run_leg(tb=tb, points=grid_of(tb))
+        self.assertEqual(ignored.call_args_list, [mock.call(path) for path in targets])
+        body = (self.tmp / "work" / "swept.body.spice").read_text()
+        for target in targets:
+            self.assertIn(f'.include "{target}"', body)
+
     def test_jobs_bound_the_shard_jobs_in_flight(self):
         self.run_leg(jobs=5)
         request = json.loads((self.tmp / "work" / "swept.request.json").read_text())
@@ -1513,6 +1531,47 @@ class SweptCliTests(StubKlt, unittest.TestCase):
             run = self.cli("--subset-reason", self.REASON, tb=tb)
         self.assertEqual(tb.netlist.read_bytes(), original)
         self._assert_input_refused(run, f"testbench {tb.netlist}")
+
+    def test_a_symlink_at_collection_cannot_redirect_the_input_check(self):
+        """A nested include can have the expected bytes while the file
+        directly included by the submitted body has changed."""
+        fixture, _ = dut_testbench(self)
+        launch = batch_mod._exec_klt
+
+        def submit(*args, **kwargs):
+            if edited:
+                path.write_text('.include "backup.spice"\nCextra out 0 2p\n')
+            proc, transcript = launch(*args, **kwargs)
+            report = json.loads(proc.stdout)
+            files = [tb.dut, tb.netlist]
+            if edited:
+                files.append(backup)
+            report["environment"]["netlist_closure"] = recorded_closure(*files)
+            proc.stdout = json.dumps(report)
+            # The original bytes are back before collection in both cases.
+            path.unlink()
+            path.symlink_to(backup)
+            return proc, transcript
+
+        for role, edited, mode in itertools.product(
+            ("DUT", "testbench"), (True, False), ((), ("--no-write",))
+        ):
+            with (
+                self.subTest(role=role, edited=edited, mode=mode),
+                tempfile.TemporaryDirectory(dir=SIM_DIR.parent) as directory,
+                mock.patch.object(batch_mod, "_exec_klt", side_effect=submit),
+            ):
+                tb = tb_mod.load(shutil.copytree(fixture.directory, Path(directory) / "testbench"))
+                path = tb.dut if role == "DUT" else tb.netlist
+                backup = path.with_name("backup.spice")
+                shutil.copyfile(path, backup)
+                run = self.cli("--subset-reason", self.REASON, *mode, tb=tb)
+                if edited:
+                    submitted = path.relative_to(SIM_DIR.parent).as_posix()
+                    self._assert_input_refused(run, f"{role} {submitted}")
+                else:
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    self.assertEqual(run["stored"], not mode)
 
     def test_a_restored_edit_made_before_the_fragment_is_hashed_stops_the_leg(self):
         """The reply and the expected digest both describe the edited bytes,

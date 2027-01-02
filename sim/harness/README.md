@@ -304,7 +304,9 @@ record `20261227-222348-5b5d448`).
 For each completed reply, `batch.swept_results` checks the reported inputs
 with `batch.include_problems` before constructing points (#2163). All rate
 windows share one `Testbench.direct_includes` capture, which reuses the DUT
-digest from the body's provenance comment. See the [batch backend
+digest from the body's provenance comment. The body, Git ignore check and
+reply checks all use the paths resolved before hashing. A later symlink
+change cannot redirect a check to a nested include. See the [batch backend
 contract](../README.md#batch-backend---backend-batch) for legacy replies.
 
 ## Staging the client's model inputs (`--stage-models`)

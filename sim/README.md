@@ -475,16 +475,19 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   recorded). An errored corner, or one that answers fewer measurements than
   the bench declares, is an `error`/`failed` point, so the record's status
   is `error` and never `pass`.
-- **Input files.** Before the first request, the harness hashes the
-  testbench fragment and any DUT once for the whole leg. A fragment whose
-  text is no longer what the loader validated stops the leg there with exit
-  2 and nothing submitted, including with `--no-write`. The harness checks
+- **Input files.** Before the first request, the harness resolves the paths
+  of the testbench fragment and any DUT and hashes each file once. Every
+  request and reply check uses those paths for the whole leg, even if a
+  symlink changes while a job runs. If the fragment text differs from what
+  the loader validated, the harness exits 2 before submitting anything,
+  including with `--no-write`. The harness checks
   each completed report's `environment.netlist_closure` against those
   digests before reading the points. Each checkout file needs exactly one
   entry with its repo path and scope `repo`. Files outside the checkout
   match by digest with scope `external`. So does a Git-ignored file, such as
-  a frozen DUT copy under `sim/.work/`, unless an entry names its path; then
-  the repo rule applies. Other dependencies may appear in any order. A missing or mismatched input, malformed list or
+  a frozen DUT copy under `sim/.work/`, unless an entry names its path.
+  In that case the repo rule applies. Other dependencies may appear in any
+  order. A missing or mismatched input, malformed list or
   `netlist_closure_error` stops the leg with exit 2 before progress or
   recording, including with `--no-write`. Older batch reports with neither
   field remain readable, but cannot establish which bytes ran. Envelope

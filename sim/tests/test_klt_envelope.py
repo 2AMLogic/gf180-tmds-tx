@@ -1718,9 +1718,8 @@ class IncludeClosureTests(unittest.TestCase):
         (rewritten,) = alone.direct_includes()
         self.assertEqual(self.problems("r", recorded, (rewritten,)), [missing(rewritten)])
 
-    def test_the_check_opens_nothing(self):
-        """A path in the report is compared, never read: the closure here
-        names files that exist, and the check still reaches none of them."""
+    def test_the_check_neither_opens_nor_resolves_paths(self):
+        """Use the captured paths even when the live files have moved."""
         slug, record_id, includes, closure = self.current[0]
         decoys = [
             {"path": "signoff/manifest.json", "scope": "repo", "sha256": ZEROS},
@@ -1731,6 +1730,7 @@ class IncludeClosureTests(unittest.TestCase):
             raise AssertionError("include_problems opened a file")
 
         with (
+            mock.patch.object(Path, "resolve", side_effect=AssertionError("resolved a path")),
             mock.patch.object(Path, "read_text", no_read),
             mock.patch.object(Path, "read_bytes", no_read),
             mock.patch.object(Path, "open", no_read),
@@ -1769,6 +1769,19 @@ class DirectIncludeTests(unittest.TestCase):
         self.assertEqual(again[0].sha256, hashlib.sha256(dut.read_bytes()).hexdigest())
         self.assertNotEqual(again[0].sha256, includes[0].sha256)
         self.assertEqual(again[1], includes[1])
+
+    def test_retargeting_a_symlink_changes_only_the_next_capture(self):
+        tb = options_testbench(self)
+        external = tb.netlist.rename(tb.netlist.with_name("external.spice"))
+        tracked = _ALL_TB_BY_NAME["pad-cap-budget"].netlist
+        tb.netlist.symlink_to(tracked)
+        (first,) = tb.direct_includes()
+        tb.netlist.unlink()
+        tb.netlist.symlink_to(external)
+        (second,) = tb.direct_includes()
+        self.assertEqual(first.path, tracked)
+        self.assertEqual(first.repo_path, tracked.relative_to(REPO).as_posix())
+        self.assertEqual((second.path, second.repo_path), (external, None))
 
     def test_a_file_of_the_checkout_has_the_path_a_report_names_it_by(self):
         for slug, tb in _ALL_TB_BY_NAME.items():

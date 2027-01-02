@@ -247,11 +247,10 @@ FRAGMENT_ROLE = "testbench"
 
 @dataclass(frozen=True)
 class DirectInclude:
-    """One file a netlist generated for a bench ``.include``s directly, as
-    one read found it: what the file is to the bench (``role``), where it
-    is, and the SHA-256 of its bytes. A batch leg also sets ``ignored`` for a
-    file Git ignores, which a ``klt sim`` report may leave unnamed
-    (``batch.include_problems``)."""
+    """A direct ``.include`` with its path resolved at capture. Looking it
+    up again could redirect a reply check to a nested dependency after a
+    symlink change. A batch leg also sets ``ignored`` for a file Git ignores,
+    which a ``klt sim`` report may leave unnamed (``batch.include_problems``)."""
 
     role: str
     path: Path
@@ -264,7 +263,7 @@ class DirectInclude:
         ``klt sim`` report names a file of the checkout -- or ``None`` for a
         file outside it, which a report can identify by digest alone."""
         try:
-            return self.path.resolve().relative_to(REPO_ROOT).as_posix()
+            return self.path.relative_to(REPO_ROOT).as_posix()
         except ValueError:
             return None
 
@@ -374,20 +373,22 @@ class Testbench:
     ) -> tuple[DirectInclude, ...]:
         """The DUT, when present, and the fragment in include order.
 
-        Each digest comes from one read. A batch leg supplies both from the
-        reads it already made: the DUT digest its body cites and the digest
-        of the fragment it compared with the validated text.
+        Resolve and hash each file once. A batch leg supplies its already
+        resolved paths and digests from the reads it made for the DUT
+        provenance line and the check against the validated fragment.
         The envelope writer renders these pairs and both report readers
         check them with ``batch.include_problems`` (issues #2100, #2163).
         """
+        def capture(role: str, path: Path, digest: str | None) -> DirectInclude:
+            if digest is None:
+                path = path.resolve()
+                digest = _file_sha256(path)
+            return DirectInclude(role, path, digest)
+
         includes = []
         if self.dut is not None:
-            if dut_sha256 is None:
-                dut_sha256 = self.dut_sha256
-            includes.append(DirectInclude(DUT_ROLE, self.dut, dut_sha256))
-        if netlist_sha256 is None:
-            netlist_sha256 = self.netlist_sha256
-        includes.append(DirectInclude(FRAGMENT_ROLE, self.netlist, netlist_sha256))
+            includes.append(capture(DUT_ROLE, self.dut, dut_sha256))
+        includes.append(capture(FRAGMENT_ROLE, self.netlist, netlist_sha256))
         return tuple(includes)
 
     @property
