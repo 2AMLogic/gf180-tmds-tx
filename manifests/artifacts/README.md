@@ -32,8 +32,12 @@ git. One manifest per simulation run:
   with the reader lint step 8 uses (`sim/harness/artifact_manifest.py`). A
   put that exits 0 with a manifest that check rejects (a `uri` ending in
   another digest, a broker URL inside the key, a missing `size`) publishes
-  nothing: the run exits 3 with the logs still staged. Only the Git checks
-  (no stored bytes committed) wait for lint.
+  nothing: the run exits 3 with the logs still staged. The writer also pairs
+  each sorted entry with the sorted staged log it must name and compares the
+  entry's `size` and `sha256` with that file (one more local read per log), so
+  a receipt whose entries are swapped between two equal-size logs, or that
+  misreports a log, is refused the same way. Only the Git checks (no stored
+  bytes committed) wait for lint.
 - **Checking against the store**: `klt artifact verify <manifest>` (needs the
   broker, so CI does not run it).
 - **Spot campaigns**: a record produced by `sim/run_spot_campaign.py` (the
