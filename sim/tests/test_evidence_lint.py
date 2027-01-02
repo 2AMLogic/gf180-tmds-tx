@@ -189,22 +189,11 @@ def outside_git():
 
 @contextlib.contextmanager
 def count_record_id_scans():
-    """Tally every text the lint scans for record ids.
-
-    Swaps ``RECORD_ID_IN_TEXT_RE`` in the lint module for a stand-in whose
-    ``findall`` counts the call and answers with the real pattern's, and
-    yields a ``list`` of the scanned values, complete once the block exits.
-    """
-    pattern = evidence_lint.RECORD_ID_IN_TEXT_RE
-    scans: list = []
-
-    class Counting:
-        def findall(self, value: str) -> list:
-            scans.append(value)
-            return pattern.findall(value)
-
-    with mock.patch.object(evidence_lint, "RECORD_ID_IN_TEXT_RE", Counting()):
-        yield scans
+    """Track Supersedes scans separately from filename checks."""
+    with mock.patch.object(
+        evidence_lint, "RECORD_ID_RE", wraps=evidence_lint.RECORD_ID_RE
+    ) as record_id_re:
+        yield record_id_re.findall
 
 
 @contextlib.contextmanager
@@ -329,7 +318,13 @@ class RecordIdTests(unittest.TestCase):
         self.assertIsNone(evidence_lint.validate_record_id(RECORD_ID))
 
     def test_a_malformed_id_is_rejected(self):
-        for bad in ("2026731-112754-861c7a8", "20260731-112754", "20260731-112754-ZZZ"):
+        for bad in (
+            "2026731-112754-861c7a8",
+            "20260731-112754",
+            "20260731-112754-ZZZ",
+            RECORD_ID + ".md",
+            RECORD_ID + "\n",
+        ):
             with self.subTest(record_id=bad):
                 self.assertIsNotNone(evidence_lint.validate_record_id(bad))
 
@@ -655,9 +650,15 @@ class RecordCheckTests(unittest.TestCase):
         self.assertTrue(any("which has no record" in p for p in problems), problems)
 
     def test_supersedes_accepts_a_record_in_the_same_experiment(self):
-        paths = write_experiment(self.root, text=valid_record(Supersedes=OLDER_ID))
-        paths += write_experiment(self.root, record_id=OLDER_ID)
-        self.assertEqual(self.check(paths), [])
+        paths = write_experiment(self.root, record_id=OLDER_ID)
+        for value in (
+            OLDER_ID,
+            f"Replaces _{OLDER_ID}_.",
+            f"See [baseline](../records/{OLDER_ID}.md)",
+        ):
+            with self.subTest(value=value):
+                head = write_experiment(self.root, text=valid_record(Supersedes=value))
+                self.assertEqual(self.check(paths + head), [])
 
     def test_supersedes_none_forms_are_accepted_without_a_record_id_scan(self):
         for value in ("(none)", "(none -- first record for this claim)", "N/A", "none"):
@@ -666,7 +667,7 @@ class RecordCheckTests(unittest.TestCase):
                 paths = write_experiment(root, text=valid_record(Supersedes=value))
                 with count_record_id_scans() as scans:
                     self.assertEqual(self.check(paths, root), [])
-                self.assertEqual(scans, [])
+                scans.assert_not_called()
 
     def test_a_missing_or_blank_supersedes_is_the_required_field_checks_alone(self):
         """A record with no **Supersedes** field, or a blank one, gets the
@@ -682,7 +683,7 @@ class RecordCheckTests(unittest.TestCase):
                 paths = write_experiment(root, text=valid_record(Supersedes=value))
                 with count_record_id_scans() as scans:
                     self.assertEqual(self.check(paths, root), [f"{record}: {message}"])
-                self.assertEqual(scans, [])
+                scans.assert_not_called()
 
     def test_supersedes_prose_with_no_record_id_is_rejected(self):
         paths = write_experiment(self.root, text=valid_record(Supersedes="the earlier run"))
@@ -720,6 +721,35 @@ class RecordCheckTests(unittest.TestCase):
             problems,
         )
 
+    def test_a_mistyped_supersedes_cannot_hide_a_partial_head(self):
+        base_id = "20260730-000000-0000000"
+        logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(36))
+        paths = write_experiment(self.root, record_id=base_id, logs=logs)
+        paths += write_experiment(
+            self.root,
+            record_id=OLDER_ID,
+            text=valid_record(OLDER_ID, Supersedes=base_id),
+            logs=logs[:6],
+        )
+
+        def check_chain(reference: str) -> list[str]:
+            head = write_experiment(
+                self.root, text=valid_record(Supersedes=reference), logs=logs[:6]
+            )
+            return self.check(paths + head)
+
+        for typo in (f"1{OLDER_ID}", f"{OLDER_ID}x"):
+            with self.subTest(typo=typo):
+                problems = check_chain(typo)
+                self.assertEqual(len(problems), 2, problems)
+                self.assertIn(
+                    f"corners/{OLDER_ID}/ holds 6 log(s), fewer than its "
+                    f"Supersedes predecessor {base_id} (36 log(s))",
+                    problems[0],
+                )
+                self.assertIn("**Supersedes** names no <record-id>", problems[1])
+        self.assertEqual(check_chain(OLDER_ID), [])
+
     def test_a_mixed_supersedes_list_is_scanned_once(self):
         """A head whose **Supersedes** names itself, a missing record and two
         real predecessors has that value scanned for record ids once per
@@ -742,7 +772,10 @@ class RecordCheckTests(unittest.TestCase):
             logs=logs(8),
         )
         paths += write_experiment(self.root, record_id=second_id, logs=logs(2))
-        supersedes = f"{RECORD_ID} {missing_id} {OLDER_ID} {second_id} {missing_id}"
+        # A typo before the first complete predecessor must not displace it.
+        supersedes = (
+            f"{RECORD_ID} {missing_id} {second_id}x {OLDER_ID} {second_id} {missing_id}"
+        )
         paths += write_experiment(
             self.root, text=valid_record(Supersedes=supersedes), logs=logs(4)
         )
@@ -759,7 +792,7 @@ class RecordCheckTests(unittest.TestCase):
             f"{OLDER_ID} (8 log(s))",
             problems[3],
         )
-        self.assertEqual(scans, [base_id, supersedes])
+        self.assertEqual(scans.call_args_list, [mock.call(base_id), mock.call(supersedes)])
 
     def test_a_head_record_with_at_least_as_many_logs_as_its_predecessor_passes(self):
         predecessor_logs = tuple(f"pt{i}_27c_3.30v.log" for i in range(12))
