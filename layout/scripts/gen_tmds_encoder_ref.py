@@ -104,18 +104,14 @@ import re
 import sys
 from pathlib import Path
 
-from _dut_translator_cli import TranslationError, iter_subckt_headers
+from _dut_translator_cli import REPO_ROOT, TranslationError, iter_subckt_headers
+
+if not __package__:  # launched by file path
+    sys.path.insert(0, str(REPO_ROOT))
+
+from flow.verilog import CELL_PREFIX, iter_named_instances  # noqa: E402
 
 _PORT_RE = re.compile(r"^\s*(?:input|output|inout)\s+(?:\[(\d+):(\d+)\])?\s*(\w+)\s*;", re.MULTILINE)
-# One instance card, in OpenROAD's `write_verilog` layout (the post-P&R netlist):
-#   ` <celltype> <inst> (.A(n),\n    .Z(m));`  /  ` <celltype> <inst> ();`
-# `\).*?\);` is non-greedy and `);` only ever terminates the card: a connection
-# ends `),` or `)\n`, never `);`.
-_INSTANCE_RE = re.compile(
-    r"^\s*(gf180mcu_fd_sc_mcu9t5v0__\w+)\s+(\S+)\s*\((.*?)\);",
-    re.MULTILINE | re.DOTALL,
-)
-_CONN_RE = re.compile(r"\.(\w+)\((.*?)\)")
 
 POWER_PINS = ("VDD", "VSS")  # each power pin ties to a module-level net of the same name
 
@@ -136,12 +132,10 @@ def parse_ports(text: str) -> list[str]:
 
 def parse_instances(text: str) -> list[tuple[str, str, dict[str, str]]]:
     """[(cell_type, instance_name, {pin: net}), ...] in file order."""
-    out = []
-    for instance in _INSTANCE_RE.finditer(text):
-        start, end = instance.span(3)
-        conns = {conn[1]: conn[2] for conn in _CONN_RE.finditer(text, start, end)}
-        out.append((instance[1], instance[2], conns))
-    return out
+    return [
+        (cell, name, {pin["name"]: pin["net"] for pin in pins})
+        for cell, name, pins in iter_named_instances(text)
+    ]
 
 
 def parse_subckt_headers(text: str) -> dict[str, list[str]]:
@@ -149,7 +143,7 @@ def parse_subckt_headers(text: str) -> dict[str, list[str]]:
     return {
         name: pins
         for name, pins in iter_subckt_headers(text)
-        if name.startswith("gf180mcu_fd_sc_mcu9t5v0__")
+        if name.startswith(CELL_PREFIX)
     }
 
 

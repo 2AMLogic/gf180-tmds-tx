@@ -47,6 +47,24 @@ def run_gen(headers: Path, out: Path, *options: str) -> None:
 
 
 class ParseInstancesTest(unittest.TestCase):
+    def test_commented_cell_does_not_change_the_routed_instances(self):
+        text = PNR_NETLIST.read_text()
+        example = "/* unused\n gf180mcu_fd_sc_mcu9t5v0__dffq_1 spare (.Q(clk));\n*/\n"
+        self.assertEqual(gen.parse_instances(example + text), gen.parse_instances(text))
+
+    def test_comments_between_tokens_and_after_pins_are_whitespace(self):
+        cell = "gf180mcu_fd_sc_mcu9t5v0__Cell"
+        instances = gen.parse_instances(
+            f" {cell}/* gate */first (.A(\\a/*b ), // .A(fake));\n"
+            "    .Z/* output */(out) /* .Z(fake) */);\n"
+        )
+        self.assertEqual(instances, [(cell, "first", {"A": "\\a/*b", "Z": "out"})])
+
+    def test_parameter_override_is_outside_the_named_pins(self):
+        cell = "gf180mcu_fd_sc_mcu9t5v0__Cell"
+        text = f'{cell} #(.DELAY(1), .NAME("/*")) live (.Q(clk));'
+        self.assertEqual(gen.parse_instances(text), [(cell, "live", {"Q": "clk"})])
+
     def test_connections_stay_with_their_instance_and_last_pin_value_wins(self):
         cell = "gf180mcu_fd_sc_mcu9t5v0__Cell"
         instances = gen.parse_instances(

@@ -131,6 +131,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if not __package__:  # launched by file path
     sys.path.insert(0, str(REPO_ROOT))
 
+from flow.verilog import CELL_PREFIX, STD_CELL_LIB  # noqa: E402
 from sim.harness import report as _report  # noqa: E402
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
@@ -142,13 +143,10 @@ NETLIST_PATH = OUT_DIR / "netlist" / "tmds_encoder.synth.v"
 REPORTS_DIR = OUT_DIR / "reports"
 RECORDS_DIR = OUT_DIR / "records"
 
-# Standard-cell library, per spec/tmds-tx.md DR-0003 (the 3.3 V corner family).
-STD_CELL_LIB = "gf180mcu_fd_sc_mcu9t5v0"
 STD_CELL_CORNER = "tt_025C_3v30"  # 3.3 V nominal corner -- still the corner
 # DR-0003 names for the synthesized domain generally; reported in the record
 # for provenance, but no longer the corner ABC's delay-driven mapping itself
 # runs against -- see TIMING_CORNER below.
-CELL_PREFIX = f"{STD_CELL_LIB}__"
 
 # Issue #100: timing-driven mapping. See this module's docstring
 # "Timing-driven mapping" section for the full rationale.
