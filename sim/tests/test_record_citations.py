@@ -76,6 +76,74 @@ class CitationParsingTests(unittest.TestCase):
         cited = crc.cited_records("sim/cml-driver-eye/corners/x/records/y.md")
         self.assertEqual(cited, set())
 
+    def test_a_longer_path_does_not_cite_the_record(self) -> None:
+        """The regression issue #2124 exists for.
+
+        The match used to end at `.md` whatever came next, so a path that
+        only starts with a record's was read as the record.
+        """
+        forms = ("[the record](../{})", "`{}`", "bare prose {} on its own")
+        for suffix in (".bak", "x", "-old", "/notes", "~", ".md5", "_v2", "/", "%20"):
+            for form in forms:
+                text = form.format(EYE_RECORD + suffix)
+                with self.subTest(text=text):
+                    self.assertEqual(crc.cited_records(text), set())
+
+    def test_what_follows_a_path_ends_the_citation(self) -> None:
+        """Syntax and punctuation after `.md` are not part of the filename."""
+        tails = (
+            "",
+            "\n",
+            ".",
+            "...",
+            ". Next sentence.",
+            ", which",
+            "; see",
+            ": 63 points",
+            "!",
+            "?",
+            "…",
+            "—the full grid",
+            "–",
+            "#results",
+            "#L12-L20",
+            "#appendix.md",
+            "?plain=1",
+            "?plain=1#L12",
+            "?diff=notes.md",
+            ":12",
+            ":12:3",
+            "|",
+            " | pass |",
+            "</code>",
+            ">",
+            "**",
+            "'s",
+            '"',
+            ").",
+            "].",
+            ".)",
+        )
+        for tail in tails:
+            with self.subTest(tail=tail):
+                self.assertEqual(crc.cited_records(EYE_RECORD + tail), {EYE_RECORD})
+
+    def test_adjacent_paths_are_told_apart(self) -> None:
+        """A separator with no space around it still ends the path before it."""
+        for separator in ("|", ",", ";", "—", "<br>"):
+            with self.subTest(separator=separator):
+                text = f"|{EYE_RECORD}{separator}{MISMATCH_RECORD}|"
+                self.assertEqual(
+                    crc.cited_records(text), {EYE_RECORD, MISMATCH_RECORD}
+                )
+                text = f"|{EYE_RECORD}{separator}notes.md|"
+                self.assertEqual(crc.cited_records(text), {EYE_RECORD})
+
+    def test_a_link_label_counts_independently_of_its_target(self) -> None:
+        """Presence is judged per mention, not per link."""
+        cited = crc.cited_records(f"[`{EYE_RECORD}`](../{EYE_RECORD}.bak)")
+        self.assertEqual(cited, {EYE_RECORD})
+
 
 class CoverageCheckTests(unittest.TestCase):
     def _seed_repo(self, records: list[str], report_body: str) -> Path:
@@ -220,6 +288,26 @@ class CoverageCheckTests(unittest.TestCase):
         _, uncited, dangling = crc.check(root)
         self.assertEqual(uncited, [])
         self.assertEqual(dangling, [typo])
+
+    def test_link_to_a_backup_of_a_record_leaves_it_uncited(self) -> None:
+        """Issue #2124 through the inventory, as lint step 7 runs it.
+
+        The only mention of the Monte Carlo record points at a backup that
+        does not exist. The lookup added for #1983 could not catch this: the
+        matcher had already trimmed the path back to the record's own.
+        """
+        body = f"cites [one](../{EYE_RECORD}) and [two](../{MISMATCH_RECORD}.bak).\n"
+        root = self._seed_repo([EYE_RECORD, MISMATCH_RECORD], body)
+        records, uncited, dangling = crc.check(root)
+        self.assertEqual(records, [EYE_RECORD, MISMATCH_RECORD])
+        self.assertEqual(uncited, [MISMATCH_RECORD])
+        self.assertEqual(dangling, [])
+        for argv in ([], ["--list"]):
+            with self.subTest(argv=argv), mock.patch.object(crc, "REPO_ROOT", root):
+                code, out = run_cli(crc.main, argv)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"not cited by {crc.REPORT}: {MISMATCH_RECORD}", out)
+                self.assertIn("1 uncited record(s), 0 dangling citation(s)", out)
 
     def test_missing_report_is_an_error_not_a_silent_pass(self) -> None:
         root = self._seed_repo([EYE_RECORD], "placeholder\n")

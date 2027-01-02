@@ -135,11 +135,12 @@ from .corners import (
     DEFAULT_NOMINAL_SUPPLY_V,
     DEFAULT_SUPPLY_TOLERANCE,
     DEFAULT_TEMPERATURES_C,
+    supply_points,
 )
 from .crossings import expand as expand_crossings
 from .crossings import expand_input_pairs
 from .crossings import slot_checks as crossing_slot_checks
-from .provenance import digest_and_text
+from .provenance import RepeatedKeyError, decode_json, digest_and_text, unique_object
 from .transitions import expand as expand_transitions
 
 MANIFEST_NAME = "tb.json"
@@ -480,6 +481,21 @@ def is_finite_number(value: object) -> bool:
         return False
 
 
+def finite_float(value: object, *, field: str = "value") -> float:
+    """Read a finite number or numeric string for a supply or declared time.
+
+    Only strings get converted before the number check. Converting a JSON
+    boolean first would turn it into a valid-looking 0.0 or 1.0.
+    """
+    try:
+        number = float(value) if isinstance(value, str) else value
+    except ValueError:
+        number = None
+    if not is_finite_number(number):
+        raise ValueError(f"{field} must be a finite number, got {value!r}")
+    return float(number)
+
+
 def _sweep(values: object, name: str, path: Path, *, allow_empty: bool = False) -> tuple:
     """Validate a list of distinct finite numbers, preserving order and types.
 
@@ -571,34 +587,20 @@ def _require(manifest: dict, key: str, path: Path):
     return manifest[key]
 
 
-def _unique_object(members: Iterable[tuple[str, object]], path: Path) -> dict:
-    """One JSON object's ``members``, in the order written, as a dictionary
-    that refuses a key the object repeats (issue #2031).
-
-    ``json.loads`` keeps only the last member of a repeated key and says
-    nothing: two ``min`` entries in one check decided which floor graded
-    every reading by their order alone, under a check that still carried
-    its valid name for the checks after loading to pass. The refusal names
-    the file and the key. Uniqueness is scoped to the one object -- ``min``
-    in two checks is two objects' members, and legal.
-    """
-    mapping: dict = {}
-    for key, value in members:
-        if key in mapping:
-            raise ValueError(
-                f"{path}: object repeats key {key!r} -- combine the entries into one"
-            )
-        mapping[key] = value
-    return mapping
+def _repeated_key(repeat: RepeatedKeyError, path: Path) -> ValueError:
+    """The loader's refusal of ``repeat`` (issue #2031): the manifest at
+    ``path``, the key, and what its author does about it."""
+    return ValueError(f"{path}: {repeat} -- combine the entries into one")
 
 
 def _decode_manifest(text: str, path: Path) -> dict:
-    """``json.loads`` of the manifest at ``path``, every object built by
-    :func:`_unique_object`."""
-    def object_pairs(members: list[tuple[str, object]]) -> dict:
-        return _unique_object(members, path)
-
-    return json.loads(text, object_pairs_hook=object_pairs)
+    """The manifest at ``path`` as :func:`~.provenance.decode_json` reads
+    it: a key any of its objects repeats is refused, not resolved to the
+    last member as ``json.loads`` would."""
+    try:
+        return decode_json(text)
+    except RepeatedKeyError as repeat:
+        raise _repeated_key(repeat, path) from None
 
 
 def _mapping(value: object, path: Path) -> dict:
@@ -613,7 +615,10 @@ def _mapping(value: object, path: Path) -> dict:
     """
     if isinstance(value, dict):
         return value
-    return _unique_object(value, path)
+    try:
+        return unique_object(value)
+    except RepeatedKeyError as repeat:
+        raise _repeated_key(repeat, path) from None
 
 
 def _measurements(manifest: dict, path: Path) -> dict[str, str]:
@@ -864,7 +869,7 @@ def load(
 
     A key any object of the manifest repeats is a load error as well,
     raised while the file is decoded: ``json`` would otherwise keep only the
-    last member (``_unique_object``, issue #2031).
+    last member (``provenance.unique_object``, issue #2031).
     """
     directory = Path(directory).resolve()
     manifest_path = locate_manifest(directory)
@@ -896,6 +901,10 @@ def load(
             f"{type(params).__name__}"
         )
 
+    supply = {
+        key: finite_float(manifest[key], field=f"{manifest_path}: {key!r}")
+        for key in ("nominal_supply_v", "supply_tolerance") if key in manifest
+    }
     tb = Testbench(
         directory=directory,
         name=manifest.get("name", directory.parent.name),
@@ -909,8 +918,6 @@ def load(
         # text is copied verbatim into the record: sim/README.md wants the
         # justification *on the record*, not merely in a shell history.
         subset_reason=manifest.get("subset_reason", ""),
-        nominal_supply_v=float(manifest.get("nominal_supply_v", DEFAULT_NOMINAL_SUPPLY_V)),
-        supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
         analyses_by_rate=_rate_map(
             manifest.get("analyses_by_rate", {}), "analyses_by_rate", manifest_path
@@ -924,7 +931,15 @@ def load(
         rates_mbps=_rates(manifest.get("rates_mbps", []), manifest_path),
         transient=_mapping(manifest.get("transient", {}), manifest_path),
         manifest_digest=manifest_digest,
+        **supply,
     )
+    # Check explicit settings with the bench's defaults even when a later
+    # CLI override would mask a rail that overflows (issue #2145).
+    if supply:
+        try:
+            supply_points(tb.nominal_supply_v, tb.supply_tolerance)
+        except ValueError as exc:
+            raise ValueError(f"{manifest_path}: {exc}") from exc
     # Omitted lists keep their dataclass defaults.
     if "analyses" in manifest:
         tb.analyses = _line_list(manifest["analyses"], "analyses", manifest_path)
@@ -1204,14 +1219,7 @@ def validate_transient(tb: Testbench) -> None:
 
     def declared_seconds(key: str, value: object) -> float:
         # Keep numeric strings and the original rate keys intact for provenance.
-        if isinstance(value, str):
-            value = float(value)
-        if not is_finite_number(value):
-            raise ValueError(
-                f"{tb.directory / MANIFEST_NAME}: 'transient.{key}' must be finite seconds, "
-                f"got {value!r}"
-            )
-        return value
+        return finite_float(value, field=f"{tb.directory / MANIFEST_NAME}: 'transient.{key}'")
 
     times = {
         key: declared_seconds(key, tb.transient[key])

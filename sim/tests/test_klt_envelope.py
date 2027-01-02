@@ -406,6 +406,12 @@ class DutySweepTests(unittest.TestCase):
         self.assertRegex(problems[0], r"^duty_pct=45: .*3\.304")
         self.assertRegex(problems[1], r"^duty_pct=55: .*3\.296")
 
+    def test_a_grid_collision_is_reported_once_across_all_duties(self):
+        tb, report = self._single_point_per_duty()
+        problems = klt.grid_problems([(None, report)], replace(tb, supply_tolerance=0.001))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("3 grid points would write one log, tt_27c_3.30v_270mbps.log", problems[0])
+
     def test_one_duty_corner_cannot_add_an_undeclared_axis(self):
         tb, report = self._single_point_per_duty()
         corner = report["corners"][2]
@@ -1307,6 +1313,28 @@ class ReportPointTests(unittest.TestCase):
 
 
 class GridProblemTests(unittest.TestCase):
+    def test_coinciding_supply_rails_cannot_share_report_rows(self):
+        """Three rails round to 3.3 V. Neither one row per ID nor one per
+        requested point can establish which rail each reading covers."""
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        single = replace(eye, supply_tolerance=0)
+        coincident = replace(eye, supply_tolerance=1e-7)
+        nominal = _synthetic_report(single)
+        with mock.patch.object(klt, "evaluate_results", wraps=evaluate_results) as grade:
+            self.assertEqual(klt.grid_problems([(None, nominal)], single), [])
+            grade.assert_called_once()
+            self.assertEqual(len(grade.call_args.args[1]), 30)
+
+        for report in (nominal, _synthetic_report(coincident)):
+            with self.subTest(rows=len(report["corners"])):
+                with mock.patch.object(klt, "evaluate_results") as grade:
+                    problems = klt.grid_problems([(None, report)], coincident)
+                    grade.assert_not_called()
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(
+                    "3 grid points would write one log, tt_-40c_3.30v_742p5mbps.log", problems[0]
+                )
+
     def test_rounded_corner_id_cannot_hide_a_different_operating_point(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         points = list(klt.resolve_envelope_grid(tb).points)

@@ -57,6 +57,17 @@ class ManifestLineListTests(unittest.TestCase):
                         self._load(**{field: value})
                     self.assertIn(f"tb.json: '{field}' must be a list", str(caught.exception))
 
+    def test_explicit_supply_and_line_lists_are_checked_independently(self):
+        fields = {
+            "nominal_supply_v": "3.2", "supply_tolerance": 0,
+            "analyses": ["op"], "options": ["reltol=1e-5"],
+        }
+        for field, invalid in (
+            ("analyses", "op"), ("options", "reltol=1e-5"), ("supply_tolerance", 1e308),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"'{field}'"):
+                self._load(**{**fields, field: invalid})
+
 
 class TestbenchTransientValidationTests(unittest.TestCase):
     def test_rates_without_transient_is_rejected(self):
@@ -590,6 +601,33 @@ class FiniteNumberTests(unittest.TestCase):
                     ValueError, "'duty_pct' sweep needs a nonempty list of distinct finite"
                 ):
                     load_with(bad)
+
+    def test_supply_fields_refuse_booleans_and_unusable_numbers_before_conversion(self):
+        manifest = {"netlist": "frag.spice", "measure": {"x": "v(x)"}}
+        invalid = (
+            True, False, None, [], {}, "", "3V", "NaN", "-1e999",
+            float("inf"), float("-inf"), float("nan"), 10**400,
+        )
+        for key in ("nominal_supply_v", "supply_tolerance"):
+            for value in invalid:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(
+                    ValueError, rf"tb\.json: '{key}'.*finite"
+                ):
+                    load_testbench(self, {**manifest, key: value})
+
+    def test_supply_strings_are_floats_and_only_the_rails_are_rounded(self):
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice", "measure": {"x": "v(x)"},
+                "nominal_supply_v": "3.1234567", "supply_tolerance": "7.5e-2",
+            },
+        )
+        self.assertEqual(tb.provenance()["nominal_supply_v"], 3.1234567)
+        self.assertEqual(tb.provenance()["supply_tolerance"], 0.075)
+        grid = corners_mod.resolve_grid(tb)
+        # Rounding the nominal before applying the tolerance gives 2.889198.
+        self.assertEqual(grid.supplies, (2.889197, 3.123457, 3.357716))
 
     def test_the_loader_holds_temperatures_to_the_sweep_rule(self):
         """Issue #1993: ``temperatures_c`` meets the sweep check before it is
@@ -1433,6 +1471,7 @@ class PerRateTransientWindowTests(unittest.TestCase):
             ("tstep_s", float("nan")),
             ("tstop_s", float("inf")),
             ("tstop_s_by_rate", {"742.5": "NaN"}),
+            ("tstop_s_by_rate", {"742.5": "5ns"}),
             ("tmax_s", float("nan")),
         ):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):

@@ -188,6 +188,25 @@ class CornerIdRateAxisTests(unittest.TestCase):
 
 
 class ManifestGridResolverTests(unittest.TestCase):
+    def test_finite_nonpositive_tolerance_keeps_one_rounded_rail(self):
+        for tolerance in (0.0, -0.1, -1e308):
+            with self.subTest(tolerance=tolerance):
+                self.assertEqual(corners_mod.supply_points(3.12345678, tolerance), [3.123457])
+
+    def test_overflow_depends_on_the_combination_of_manifest_and_override(self):
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice", "measure": {"x": "v(x)"},
+                "nominal_supply_v": 1.7e308, "supply_tolerance": 0,
+            },
+        )
+        self.assertEqual(corners_mod.resolve_grid(tb).supplies, (1.7e308,))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            corners_mod.resolve_grid(tb, supply_tolerance=0.1)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            corners_mod.resolve_grid(tb, supply_tolerance=float("-inf"))
+
     def test_resolve_grid_uses_manifest_defaults_with_rate_axis(self):
         tb = transient_testbench(self)
         grid = corners_mod.resolve_grid(tb)
@@ -673,6 +692,116 @@ class RequestCornerTests(unittest.TestCase):
                 self.assertEqual(
                     self.refusal(processes),
                     f"corners.process is {processes!r}, not a list of named section bundles",
+                )
+
+
+class SavedRequestProcessTests(unittest.TestCase):
+    """``saved_request_processes`` (issues #2107, #2184): the process names a
+    saved request runs, for a reader that has a report's names and none of
+    its sections. ``run_envelope.py verify`` and the duty bench's
+    ``compare_realmux.py`` both take the names from here, so what it refuses
+    is what neither can pair with another corner's readings."""
+
+    OVERRIDE = "the saved request overrides corners.process with _explicit_points"
+
+    @staticmethod
+    def request(names, **keys) -> dict:
+        """A saved request sending ``names``' bundles, with ``keys`` beside
+        its ``corners``."""
+        return {"corners": {"process": RequestCornerTests.entries(names)}, **keys}
+
+    def refusal(self, request) -> corners_mod.RequestCornerError:
+        with self.assertRaises(corners_mod.RequestCornerError) as refused:
+            corners_mod.saved_request_processes(request)
+        return refused.exception
+
+    def test_names_come_back_in_request_order_for_any_subset(self):
+        """A nominal run sends ``tt`` alone: which corners are owed is the
+        caller's to count, so a subset is read as sent."""
+        for names in (["tt"], ["ss"], ["sf", "tt", "ss"], ["mos"], ["full"]):
+            with self.subTest(names=names):
+                expected = [corner.name for corner in corners_mod.resolve_corners(names)]
+                request = self.request(names)
+                self.assertEqual(corners_mod.saved_request_processes(request), expected)
+                request["corners"]["process"].reverse()
+                self.assertEqual(corners_mod.saved_request_processes(request), expected[::-1])
+        self.assertEqual(corners_mod.saved_request_processes({"corners": {"process": []}}), [])
+
+    def test_a_name_sent_twice_is_returned_twice(self):
+        request = self.request(["ss", "tt"])
+        request["corners"]["process"].append(request["corners"]["process"][0])
+        self.assertEqual(corners_mod.saved_request_processes(request), ["ss", "tt", "ss"])
+
+    def test_keys_beside_the_process_axis_do_not_decide_the_names(self):
+        request = self.request(["tt", "ss"], netlist="body.spice", backend="batch")
+        request["corners"].update(temperature_c=[27.0], params={"vdd_val": [3.3]})
+        self.assertEqual(corners_mod.saved_request_processes(request), ["tt", "ss"])
+
+    def test_only_null_explicit_points_leave_the_declared_axis_in_effect(self):
+        """``klt sim`` runs the worker points whenever the field is non-null,
+        an empty list included, so every such value is an override."""
+        self.assertEqual(
+            corners_mod.saved_request_processes(self.request(["tt", "ss"], _explicit_points=None)),
+            ["tt", "ss"],
+        )
+        worker = {
+            "process": "ss",
+            "temperature_c": 125,
+            "params": {"temp_c": 125, "vdd_val": 2.97, "rate_val": 270},
+            "process_sections": list(corners_mod.CORNERS["tt"].sections),
+        }
+        for points in ([worker], [], {}, False, 0, "", "ss"):
+            with self.subTest(points=points):
+                refused = self.refusal(self.request(["tt", "ss"], _explicit_points=points))
+                self.assertEqual(str(refused), self.OVERRIDE)
+
+    def test_an_override_is_named_whatever_the_process_axis_sends(self):
+        """The worker points run instead of the axis, so the axis is not
+        what to report."""
+        doctored = self.request(["tt", "ss"], _explicit_points=[])
+        doctored["corners"]["process"][1]["sections"] = doctored["corners"]["process"][0]["sections"]
+        for request in (doctored, {"_explicit_points": []}, {"corners": None, "_explicit_points": {}}):
+            with self.subTest(request=request):
+                self.assertEqual(str(self.refusal(request)), self.OVERRIDE)
+
+    def test_a_refused_axis_is_the_saved_requests_in_the_entry_readers_words(self):
+        """Every refusal of ``request_corners`` passes through under one
+        prefix, with the entry reader's error as its cause."""
+        typical, slow = RequestCornerTests.entries(["tt", "ss"])
+        for label, processes in (
+            ("typical sections as ss", [typical, {**slow, "sections": typical["sections"]}]),
+            ("reordered sections", [{**slow, "sections": slow["sections"][::-1]}]),
+            ("no sections", [{"name": "ss"}]),
+            ("no harness corner", [{"name": "slow", "sections": slow["sections"]}]),
+            ("a bare section name", [typical, "ss"]),
+            ("a mapping", {"ss": slow["sections"]}),
+        ):
+            with self.subTest(processes=label):
+                with self.assertRaises(corners_mod.RequestCornerError) as entry_refused:
+                    corners_mod.request_corners(processes)
+                refused = self.refusal({"corners": {"process": processes}})
+                self.assertEqual(str(refused), f"the saved request's {entry_refused.exception}")
+                self.assertIsInstance(refused.__cause__, corners_mod.RequestCornerError)
+                self.assertEqual(str(refused.__cause__), str(entry_refused.exception))
+        refused = self.refusal(
+            {"corners": {"process": [typical, {**slow, "sections": typical["sections"]}]}}
+        )
+        self.assertEqual(
+            str(refused),
+            f"the saved request's corner 'ss' sends sections {typical['sections']!r},"
+            f" not the harness's {slow['sections']!r}",
+        )
+
+    def test_a_request_without_a_process_axis_is_refused_not_a_crash(self):
+        for request in (
+            {}, {"corners": None}, {"corners": []}, {"corners": {}},
+            {"corners": {"process": None}}, {"_explicit_points": None}, None, [], "request", 0,
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(
+                    str(self.refusal(request)),
+                    "the saved request's corners.process is None,"
+                    " not a list of named section bundles",
                 )
 
 

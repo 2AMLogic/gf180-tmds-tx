@@ -7,7 +7,9 @@ The control a collected duty-eye envelope owes the realmux bench, and the
 per-duty response its README reports, are computed rather than transcribed
 (issue #825), so the thing computing them needs its own tests: a table that
 mis-pairs a control, reports the last corner of a slice as its worst, or
-declares 12 of 180 expected points is worse than no table. The last class
+declares 12 of 180 expected points is worse than no table. So is one that
+pairs a control with the realmux corner of its name when the saved request
+sent another corner's models under that name (issue #2184). The last class
 holds the committed full-grid envelope to the claims the bench's README
 makes from it.
 """
@@ -32,10 +34,20 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import load_script, make_temp_dir  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
+from harness.corners import CORNERS, RequestCornerError  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
 #: The whole-grid duty envelope the bench README reports from.
 FULL_GRID_ID = "20261221-161307-63b4402"
+#: Every archived duty record: the process names its saved request sends and
+#: the points it declares. The two nominal runs send ``tt`` alone.
+ARCHIVED_REQUESTS = {
+    "20261221-161045-9c4f639": (["tt"], 4),
+    FULL_GRID_ID: (["tt", "ff", "ss", "fs", "sf"], 180),
+    "20261221-161308-63b4402": (["tt"], 4),
+}
+#: What the shared reader says of a request that overrides its grid.
+OVERRIDE_ERROR = "error: the saved request overrides corners.process with _explicit_points\n"
 
 cmp_mod = load_script(
     SIM_DIR / "cml-driver-duty-eye" / "compare_realmux.py", "compare_realmux_under_test"
@@ -81,11 +93,15 @@ def _grid(
     temperatures: tuple[float, ...] = (27.0, -40.0),
     combinations: tuple[tuple[float, float, float], ...] = ((3.3, 270.0, 50.0), (3.3, 270.0, 45.0)),
 ) -> tuple[dict, list[cmp_mod.Point]]:
-    """Build the request and its points independently from the same combinations."""
+    """Build the request and its points independently from the same
+    combinations. Each process sends its harness corner's own sections, as
+    every request the comparator reads must."""
     names = [f"{prefix}_{load}" for load in cmp_mod.LOADS for prefix in ("dj_ui", "grid_dj_ui")]
     request = {
         "corners": {
-            "process": [{"name": name, "sections": [name]} for name in processes],
+            "process": [
+                {"name": name, "sections": list(CORNERS[name].sections)} for name in processes
+            ],
             "temperature_c": list(temperatures),
             "params": {
                 "vdd_val": [c[0] for c in combinations],
@@ -102,6 +118,51 @@ def _grid(
         for combination in combinations
     ]
     return request, points
+
+
+def _section_edits(name: str) -> dict[str, dict]:
+    """What a process entry named ``name`` can carry beside its name in
+    place of that corner's sections: another corner's whole bundle, one
+    diode section, the list reversed, no list (issue #2107's four edits)."""
+    own = list(CORNERS[name].sections)
+    other = CORNERS["tt" if name != "tt" else "ss"]
+    diode = next(i for i, section in enumerate(own) if section.startswith("diode_"))
+    swapped = list(own)
+    swapped[diode] = "diode_ss" if own[diode] == "diode_typical" else "diode_typical"
+    return {
+        "another corner's bundle": {"sections": list(other.sections)},
+        "one diode section": {"sections": swapped},
+        "reversed": {"sections": own[::-1]},
+        "omitted": {},
+    }
+
+
+def _resent(request: dict, name: str, entry: dict) -> dict:
+    """A copy of ``request`` whose process entry ``name`` keeps its name and
+    its place and carries ``entry``'s keys instead of its own."""
+    doctored = copy.deepcopy(request)
+    processes = doctored["corners"]["process"]
+    index = [process["name"] for process in processes].index(name)
+    processes[index] = {"name": name, **entry}
+    return doctored
+
+
+def _section_error(name: str, entry: dict) -> str:
+    """The comparator's whole stderr for :func:`_resent`'s request: the
+    corner, the sections sent and the harness's. Spelled out, not taken
+    from the reader under test."""
+    return (
+        f"error: the saved request's corner {name!r} sends sections"
+        f" {entry.get('sections')!r}, not the harness's {list(CORNERS[name].sections)!r}\n"
+    )
+
+
+def _run(*argv: str) -> tuple[int, str, str]:
+    """The comparator's exit code, stdout and stderr for ``argv``."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cmp_mod.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
 
 
 def _report(corners: list[dict], status: str = "pass") -> dict:
@@ -186,6 +247,57 @@ class ExpectedPointsTests(unittest.TestCase):
         corners = request["corners"]
         corners["params"] = dict(reversed(corners["params"].items()))
         self.assertEqual(cmp_mod.expected_points(request), set(points))
+
+    def test_any_subset_of_the_harness_corners_is_expanded_as_sent(self):
+        """The nominal run sends ``tt`` alone. Which corners a bench owes is
+        counted by ``run_envelope.py verify``, not here."""
+        for processes in (("tt",), ("ss",), ("sf", "tt"), ("res_ss", "bjt_ff", "ss")):
+            with self.subTest(processes=processes):
+                request, points = _grid(processes=processes)
+                self.assertEqual(cmp_mod.expected_points(request), set(points))
+
+    def test_a_name_is_a_process_only_with_its_own_sections(self):
+        """Issue #2184: with the typical bundle sent as ``ss`` this returned
+        the slow corner's points, and every one of them was in the report."""
+        request, points = _grid()
+        self.assertEqual(cmp_mod.expected_points(request), set(points))
+        for name in ("tt", "ss"):
+            for label, entry in _section_edits(name).items():
+                with self.subTest(corner=name, case=label):
+                    doctored = _resent(request, name, entry)
+                    self.assertEqual(
+                        [process["name"] for process in doctored["corners"]["process"]],
+                        [process["name"] for process in request["corners"]["process"]],
+                    )
+                    with self.assertRaises(RequestCornerError) as refused:
+                        cmp_mod.expected_points(doctored)
+                    self.assertEqual(f"error: {refused.exception}\n", _section_error(name, entry))
+
+    def test_a_process_that_is_no_harness_corner_has_no_points(self):
+        """A custom duty request supplies the named bundles or is refused:
+        a name of its own stands for no realmux corner."""
+        request, _ = _grid(processes=("tt",))
+        slow = list(CORNERS["ss"].sections)
+        for entry in (
+            {"name": "slow", "sections": slow},
+            {"name": "typical", "sections": ["typical"]},
+            "ss",
+        ):
+            with self.subTest(entry=entry):
+                request["corners"]["process"] = [entry]
+                with self.assertRaises(RequestCornerError):
+                    cmp_mod.expected_points(request)
+
+    def test_an_empty_grid_is_still_held_to_its_sections_and_its_override(self):
+        """An empty column expands to no points before any rate is read;
+        the process axis is read ahead of that."""
+        request, _ = _grid()
+        request["corners"]["params"]["duty_pct"] = []
+        self.assertEqual(cmp_mod.expected_points(request), set())
+        with self.assertRaises(RequestCornerError):
+            cmp_mod.expected_points(_resent(request, "ss", {"sections": list(CORNERS["tt"].sections)}))
+        with self.assertRaises(RequestCornerError):
+            cmp_mod.expected_points({**request, "_explicit_points": []})
 
 
 class ValuesOfTests(unittest.TestCase):
@@ -583,10 +695,7 @@ class CliTests(unittest.TestCase):
         return {row[0]: row[1:] for row in rows if row and row[0] in cmp_mod.LOADS}
 
     def _main(self, *argv: str) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cmp_mod.main(list(argv))
-        return code, out.getvalue(), err.getvalue()
+        return _run(*argv)
 
     def test_missing_envelope_exits_one_without_a_table(self):
         code, out, err = self._main(self.RECORD_ID)
@@ -622,6 +731,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("corners.params row 3 repeats row 1", err)
 
+    def test_short_extra_column_is_refused_before_either_table(self):
+        self.request["corners"]["params"]["extra"] = [1]
+        self._collect(_report(_grid_corners(self.points)))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("extra=1", err)
+        self.assertIn("duty_pct=2", err)
+
     def test_uneven_request_columns_exit_one_without_a_table(self):
         # Supply exactly the observations a truncating zip would accept.
         corners = _grid_corners(self.points)
@@ -650,6 +767,90 @@ class CliTests(unittest.TestCase):
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn("742.5 Mbps", err)
                 self.assertIn("270 Mbps", err)
+
+    def test_sections_of_another_corner_exit_one_before_either_table(self):
+        """Issue #2184. The report is the one that passes; only the saved
+        request changes, and it still names ``tt`` and ``ss``. Typical
+        sections sent as ``ss`` were paired with the realmux slow corner."""
+        corners, reference = self._two_controls()
+        self._collect(_report(corners), reference)
+        passing = self._main(self.RECORD_ID)
+        self.assertEqual((passing[0], passing[2]), (0, ""))
+        self.assertIn("50 % controls", passing[1])
+        as_sent = self.request
+        edits = 0
+        for name in ("tt", "ss"):
+            for label, entry in _section_edits(name).items():
+                with self.subTest(corner=name, case=label):
+                    self.request = _resent(as_sent, name, entry)
+                    self._collect(_report(corners), reference)
+                    self.assertEqual(self._main(self.RECORD_ID), (1, "", _section_error(name, entry)))
+                    edits += 1
+        self.assertEqual(edits, 2 * 4)
+        # The issue's own case, word for word.
+        self.request = _resent(as_sent, "ss", {"sections": list(CORNERS["tt"].sections)})
+        self._collect(_report(corners), reference)
+        self.assertEqual(
+            self._main(self.RECORD_ID)[2],
+            "error: the saved request's corner 'ss' sends sections ['typical', 'res_typical',"
+            " 'bjt_typical', 'diode_typical', 'moscap_typical', 'mimcap_typical'], not the"
+            " harness's ['ss', 'res_ss', 'bjt_ss', 'diode_ss', 'moscap_ss', 'mimcap_ss']\n",
+        )
+        self.request = as_sent
+        self._collect(_report(corners), reference)
+        self.assertEqual(self._main(self.RECORD_ID), passing)
+
+    def test_explicit_points_exit_one_before_either_table_and_null_is_no_override(self):
+        """The declared axis keeps each corner's own sections; the worker
+        point alone selects typical models for ``ss``. ``klt sim`` runs the
+        points for any non-null value, an empty list included."""
+        corners, reference = self._two_controls()
+        self._collect(_report(corners), reference)
+        passing = self._main(self.RECORD_ID)
+        self.assertEqual((passing[0], passing[2]), (0, ""))
+        self.request["_explicit_points"] = None
+        self._collect(_report(corners), reference)
+        self.assertEqual(self._main(self.RECORD_ID), passing)
+        worker = {
+            "process": "ss",
+            "temperature_c": 27.0,
+            "params": {"temp_c": 27.0, "vdd_val": 3.3, "rate_val": 270.0, "duty_pct": 50.0},
+            "process_sections": list(CORNERS["tt"].sections),
+        }
+        for points in ([worker], [], {}, False, 0, ""):
+            with self.subTest(points=points):
+                self.request["_explicit_points"] = points
+                self._collect(_report(corners), reference)
+                self.assertEqual(self._main(self.RECORD_ID), (1, "", OVERRIDE_ERROR))
+
+    def test_request_naming_no_harness_corner_or_no_process_exits_one_not_a_crash(self):
+        corners, reference = self._two_controls()
+        typical, slow = self.request["corners"]["process"]
+        known = ", ".join(sorted(CORNERS))
+        cases = {
+            "a name of its own": (
+                [typical, {**slow, "name": "slow"}],
+                "error: the saved request's corners.process names 'slow', which is not a"
+                f" harness corner (known corners: {known})\n",
+            ),
+            "bare section names": (
+                ["tt", "ss"],
+                "error: the saved request's corners.process entry 'tt' is not a named section bundle\n",
+            ),
+            "no process axis": (
+                None,
+                "error: the saved request's corners.process is None, not a list of named"
+                " section bundles\n",
+            ),
+        }
+        for label, (processes, error) in cases.items():
+            with self.subTest(case=label):
+                if processes is None:
+                    del self.request["corners"]["process"]
+                else:
+                    self.request["corners"]["process"] = processes
+                self._collect(_report(corners), reference)
+                self.assertEqual(self._main(self.RECORD_ID), (1, "", error))
 
     def test_rate_changed_only_in_the_report_fails_coverage(self):
         corners = _grid_corners(self.points)
@@ -897,6 +1098,67 @@ class CommittedEnvelopeTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cmp_mod.main([FULL_GRID_ID]), 0)
         self.assertEqual(values_of.call_count, 180 + 45)
+
+    def test_every_archived_request_sends_its_own_sections_and_still_compares(self):
+        """The whole grid's five corners and the two nominal runs' ``tt``
+        alone: a subset is read as sent, and all three still exit 0."""
+        for record_id, (processes, points) in ARCHIVED_REQUESTS.items():
+            with self.subTest(record=record_id):
+                request = cmp_mod.load_request(record_id)
+                self.assertNotIn("_explicit_points", request)
+                self.assertEqual(
+                    [(p["name"], p["sections"]) for p in request["corners"]["process"]],
+                    [(name, list(CORNERS[name].sections)) for name in processes],
+                )
+                self.assertEqual(len(cmp_mod.expected_points(request)), points)
+                code, out, err = _run(record_id)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(f"request declares {points} points", out)
+                self.assertNotIn("PROBLEM", out)
+
+    def test_doctored_archived_request_is_refused_in_the_verifiers_words(self):
+        """Issue #2184 on the cited record: with typical sections saved as
+        ``ss`` and the report untouched, the comparison still declared 180
+        points and 45 pairs per load and exited 0, while ``run_envelope.py
+        verify`` refused the same request (issue #2107). Both now read it
+        through one function, so they refuse it in the same words. Doctored
+        in memory: the archive is append-only evidence."""
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        request = cmp_mod.load_request(FULL_GRID_ID)
+        path = cmp_mod.DUTY_ENVELOPES / f"{FULL_GRID_ID}.request.json"
+        archived = path.read_bytes()
+        self.assertEqual(klt.process_problems(request, tb, FULL_GRID_ID), [])
+        worker = {
+            "process": "ss",
+            "temperature_c": 125,
+            "params": {"temp_c": 125, "vdd_val": 2.97, "rate_val": 270, "duty_pct": 50},
+            "process_sections": list(CORNERS["tt"].sections),
+        }
+        cases = [
+            (f"{name}: {label}", _resent(request, name, entry), _section_error(name, entry))
+            for name in ARCHIVED_REQUESTS[FULL_GRID_ID][0]
+            for label, entry in _section_edits(name).items()
+        ]
+        self.assertEqual(len(cases), 5 * 4)
+        # A bad sweep must not mask the process error in either command.
+        typical = {"sections": list(CORNERS["tt"].sections)}
+        repeated = _resent(request, "ss", typical)
+        for column in repeated["corners"]["params"].values():
+            column.append(column[0])
+        cases += [
+            ("wrong sections and repeated row", repeated, _section_error("ss", typical)),
+            ("worker point", {**request, "_explicit_points": [worker]}, OVERRIDE_ERROR),
+            ("empty override", {**request, "_explicit_points": []}, OVERRIDE_ERROR),
+        ]
+        for label, saved, error in cases:
+            with self.subTest(case=label):
+                refusal = error.removeprefix("error: ").rstrip("\n")
+                self.assertEqual(
+                    klt.process_problems(saved, tb, FULL_GRID_ID), [f"{FULL_GRID_ID}: {refusal}"]
+                )
+                with mock.patch.object(cmp_mod, "load_request", return_value=saved):
+                    self.assertEqual(_run(FULL_GRID_ID), (1, "", error))
+        self.assertEqual(path.read_bytes(), archived)
 
     def test_every_slice_carries_the_clock_duty_term_that_only_the_ideal_grid_sees(self):
         rows = cmp_mod.duty_rows(self.corners)

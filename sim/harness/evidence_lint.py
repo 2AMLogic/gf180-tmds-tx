@@ -75,7 +75,6 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import importlib.util
-import json
 import os
 import re
 import subprocess
@@ -84,6 +83,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import REPO_ROOT
+from .provenance import decode_json
 
 # Loaded by file path, not by putting scripts/ on sys.path: this module is
 # imported as a library (the flow/ drivers reach it), and a path entry added
@@ -125,12 +125,10 @@ REQUIRED_FIELDS: tuple[str, ...] = (
     "Supersedes",
 )
 
-#: ``<YYYYMMDD>-<HHMMSS>-<short-git-sha>``, ungrouped and unanchored.
-_RECORD_ID_PATTERN = r"\d{8}-\d{6}-[0-9a-f]{7,40}"
-#: A whole string of that shape (a record filename, a CLI argument).
-RECORD_ID_RE = re.compile(rf"^{_RECORD_ID_PATTERN}$")
-#: The same shape, found inside free text (used to read a Supersedes value).
-RECORD_ID_IN_TEXT_RE = re.compile(_RECORD_ID_PATTERN)
+#: In Supersedes prose, reject IDs embedded in longer alphanumeric tokens
+#: but allow Markdown delimiters such as underscores. Use fullmatch for
+#: a standalone filename stem or CLI argument.
+RECORD_ID_RE = re.compile(r"(?<![A-Za-z0-9])\d{8}-\d{6}-[0-9a-f]{7,40}(?![A-Za-z0-9])")
 
 #: A top-level record field: ``- **Name**: value``. Nested bullets (two-space
 #: indented) are continuation of the field above, not new fields.
@@ -365,7 +363,7 @@ def parse_fields(text: str) -> tuple[dict, list[str]]:
 
 def validate_record_id(record_id: str) -> str | None:
     """``None`` if ``record_id`` is well formed, else why it is not."""
-    if not RECORD_ID_RE.match(record_id):
+    if not RECORD_ID_RE.fullmatch(record_id):
         return (
             f"{record_id!r} is not a <YYYYMMDD>-<HHMMSS>-<short-git-sha> record id"
         )
@@ -554,7 +552,7 @@ def _check_supersedes(
 
     path = experiment.records[record_id]
     problems = checked.problems
-    references = RECORD_ID_IN_TEXT_RE.findall(supersedes.value)
+    references = RECORD_ID_RE.findall(supersedes.value)
     if not references:
         problems.append(
             Problem(
@@ -656,6 +654,11 @@ def _read_manifest(
     the path the logs would have had on disk -- so the corner-id grammar and
     the Operating point cross-check apply to them unchanged. Each path
     contributes one log in first-seen order, even if an entry repeats.
+
+    An entry has one name: a manifest in which any object writes a key
+    twice is unreadable (``provenance.decode_json``, issue #2165). ``json``
+    would keep the last ``name`` and another reader the first, so the two
+    would count different logs from the same file.
     """
     parsed = ParsedManifest()
     slug = experiment.slug
@@ -674,7 +677,7 @@ def _read_manifest(
         path = root / cited
         if through_symlink(path, root):
             raise ValueError("manifest path goes through a symlink")
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest = decode_json(path.read_text(encoding="utf-8"))
         for entry in manifest["entries"]:
             name = entry["name"]
             if (

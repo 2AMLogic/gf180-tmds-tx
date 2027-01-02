@@ -170,7 +170,8 @@ sim/
 > solver's progress trace, one per accepted internal step. No netlist
 > directive suppresses these lines (verified on ngspice-47; `noinit` touches
 > only the node table), so the write site through which raw ngspice text
-> reaches a log -- `harness/runner.py`'s local backend, `run_point` -- drops
+> reaches a log -- `harness/runner.py`'s local backend, the one simulation
+> `run_grid` and `run_point` share -- drops
 > them at write time through `runner.filter_progress_trace`. They carry no
 > measurement and nothing in the tree reads them; every other line (`m_*`,
 > warnings, `No. of Data Rows`) is preserved byte for byte -- on issue
@@ -360,6 +361,16 @@ single-threaded. ngspice applies a working-directory `.spiceinit` before it
 opens the deck — the same `set` inside the deck's `.control` block is too
 late for model binding — so a local run needs no `~/.spiceinit` on the host
 (measured on ngspice-47, issue #415).
+
+Code that calls `runner.run_point` directly gets the same startup: a work
+directory with no `.spiceinit` is given the PDK's before ngspice launches
+there (issue #2181). ngspice reads the first startup file it finds — the
+working directory's, and `~/.spiceinit` only where there is none — so a
+point in a fresh directory runs on those two settings alone, on any host:
+personal defaults in a home `.spiceinit` do not reach it (measured on
+ngspice-47). To run a point on other settings, put a `.spiceinit` in its
+work directory first. `run_point` leaves one that is already there as it
+is; `run_grid` and the diagnostics replace theirs on every run.
 
 A run looks `ngspice` up on `PATH` once, from the directory it was invoked
 in, and launches that executable by absolute path for every point. The
@@ -657,6 +668,10 @@ It fails on:
   In a checkout, the index must hold a nonempty regular file. An untracked
   file, a `git add -N` placeholder or a symlink supplies no logs. The checker
   reports the path without opening the manifest;
+- a cited manifest in which one JSON object writes a key twice. Which member
+  counts is the reader's choice, so an entry with two `name` members would
+  name one log differently to each reader. The checker picks neither: the
+  manifest is unreadable and supplies no logs;
 - a record with a `<rate>` token in any log name and a missing or empty
   **Operating point** or **Transient settings** field.
 - a mismatch between the rates in **Operating point** and those in the log
@@ -691,7 +706,9 @@ enforces the other direction — **every tracked `sim/<slug>/records/*.md`
 must be cited by `measurements/characterization.md`**, and every record path
 that document cites must resolve to one of those tracked records with its
 file on disk. A cited record that was never staged fails the check: the link
-would not survive a checkout (issue #1983).
+would not survive a checkout (issue #1983). A citation is the record's whole
+path: `<record>.md.bak` or `<record>.md/notes` is another file and does not
+cite `<record>.md` (issue #2124).
 
 This exists because the failure is real, not hypothetical (issue #142).
 `sim/cml-driver-mismatch/records/20260815-044555-9e8a33a.md` — the Monte

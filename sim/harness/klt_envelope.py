@@ -60,7 +60,7 @@ import itertools
 import math
 import os
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from .batch import (
@@ -73,13 +73,14 @@ from .batch import (
     swept_point,
 )
 from .corners import (
+    LogNameCollision,
     PvtPoint,
     RequestCornerError,
     ResolvedGrid,
-    request_corners,
     request_param_rows,
     resolve_corners,
     resolve_grid,
+    saved_request_processes,
 )
 from .pdk import (
     DEFAULT_VARIANT,
@@ -546,7 +547,7 @@ def report_points(corners: list[dict], tb: Testbench) -> list[PointResult]:
 
 
 def _report_grid(
-    status: str | None, corners: list[dict], tb: Testbench, expected: tuple[PvtPoint, ...]
+    status: str | None, corners: list[dict], tb: Testbench, expected: Sequence[PvtPoint]
 ) -> tuple[list[str], tuple[PointResult, ...]]:
     """Map corner rows onto exactly the grid their request declared.
 
@@ -606,27 +607,30 @@ def process_problems(request: object, tb: Testbench, record_id: str) -> list[str
     A report names the process of each corner and none of the model sections
     that ran, and :func:`grid_problems` maps that name back onto the harness
     corner (``batch.swept_point``). The request is the only record of the
-    sections, so it is read through the harness's one reader
-    (``corners.request_corners``, the check the PEX requests are held to):
+    sections, so it is read through the harness's one reader of a saved
+    request (``corners.saved_request_processes``, which holds each entry to
+    ``corners.request_corners``, the check the PEX requests are held to):
     the typical bundle sent as ``ss`` is refused by ID with both section
     lists, instead of its readings being graded as the slow corner's (issue
-    #2107). The corners sent are then counted against
+    #2107). So is a non-null ``_explicit_points``, whose worker points run
+    in place of the declared grid with model sections of their own; envelope
+    writers never use it. The duty bench's ``compare_realmux.py`` reads its
+    request through the same function (issue #2184).
+
+    What stays here is the count. The corners sent are held against
     ``resolve_corners(tb.corners)`` -- every request of a bench, a rate
     slice included, sweeps the whole process axis -- so one the request
     repeats, omits or adds is named too. Order is not compared: the grid
     check places each point by its own coordinates.
     """
-    # klt sim replaces the expanded grid with worker points carrying their
-    # own process_sections whenever this field is non-null. Envelope writers
-    # never use it, so the declared process axis must stand on its own.
-    if isinstance(request, dict) and request.get("_explicit_points") is not None:
-        return [f"{record_id}: the saved request overrides corners.process with _explicit_points"]
-    block = request.get("corners") if isinstance(request, dict) else None
-    if not isinstance(block, dict):
-        block = {}
     try:
-        sent = Counter(corner.name for corner in request_corners(block.get("process")))
-        request_param_rows(block.get("params"))
+        sent = Counter(saved_request_processes(request))
+    except RequestCornerError as exc:
+        return [f"{record_id}: {exc}"]
+    # Reading the process axis established that the corners object exists.
+    assert isinstance(request, dict)
+    try:
+        request_param_rows(request["corners"].get("params"))
     except RequestCornerError as exc:
         return [f"{record_id}: the saved request's {exc}"]
     expected = Counter(corner.name for corner in resolve_corners(tb.corners))
@@ -657,13 +661,15 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
             problems.append(f"unexpected report rate {rate!r}")
             continue
         try:
-            expected_points = resolve_envelope_grid(tb, rate).points
+            # Coverage matches by id within each parameter slice. The same
+            # ids can recur across slices, but must be unique in the grid.
+            expected_points = resolve_envelope_grid(tb, rate).points_with_distinct_logs()
             status = report.get("status")
             for label, rows in _parameter_slices(report.get("corners") or [], tb):
                 errors, ordered = _report_grid(status, rows, tb, expected_points)
                 problems.extend(label + error for error in errors)
                 points.extend(ordered)
-        except EnvelopeError as exc:
+        except (EnvelopeError, LogNameCollision) as exc:
             problems.append(str(exc))
     if problems:
         return problems

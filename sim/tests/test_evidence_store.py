@@ -36,7 +36,8 @@ from _harness_fixtures import (  # noqa: E402
     install_fake_klt,
     make_temp_dir,
 )
-from harness import evidence_lint, evidence_store  # noqa: E402
+from harness import artifact_manifest, evidence_lint, evidence_store, provenance  # noqa: E402
+from harness import testbench as tb_mod  # noqa: E402
 from test_evidence_lint import (  # noqa: E402
     OLDER_ID,
     RECORD_ID,
@@ -44,6 +45,52 @@ from test_evidence_lint import (  # noqa: E402
     count_record_reads,
     valid_record,
     write_experiment,
+)
+
+
+def _name_twice(stray_first: bool):
+    """Rewrite: the first entry also carries the second entry's ``name``,
+    ahead of its own or after it."""
+
+    def rewrite(doc: dict) -> str:
+        own, stray = (json.dumps(entry["name"]) for entry in doc["entries"])
+        first, last = (stray, own) if stray_first else (own, stray)
+        return json.dumps(doc).replace(
+            f'"name": {own}', f'"name": {first}, "name": {last}', 1
+        )
+
+    return rewrite
+
+
+def _entries_twice(doc: dict) -> str:
+    """Rewrite: a one-entry ``entries`` ahead of the manifest's own."""
+    return json.dumps(doc).replace(
+        '"entries": ', f'"entries": {json.dumps(doc["entries"][:1])}, "entries": ', 1
+    )
+
+
+def _producer_tool_twice(doc: dict) -> str:
+    """Rewrite: another ``tool`` ahead of the first entry's own."""
+    tool = f'"tool": {json.dumps(doc["entries"][0]["producer"]["tool"])}'
+    return json.dumps(doc).replace(tool, f'"tool": "elsewhere", {tool}', 1)
+
+
+#: Issue #2165: one object of a stored-evidence manifest writes a key twice.
+#: ``(label, rewrite of the manifest's parsed JSON, the repeated key)``.
+#: ``json.loads`` keeps the last member, so in every case but "after its
+#: own" it reads the manifest ``klt`` meant. A reader that keeps the first
+#: (SQLite's ``json_extract``) reads another manifest in the same bytes:
+#: one log name or one entry fewer, or another producer.
+REPEATED_KEYS = (
+    ("a second name, ahead of its own", _name_twice(stray_first=True), "name"),
+    ("a second name, after its own", _name_twice(stray_first=False), "name"),
+    ("the root entries", _entries_twice, "entries"),
+    ("a producer key", _producer_tool_twice, "tool"),
+    (
+        "an escaped spelling",
+        lambda doc: _name_twice(stray_first=True)(doc).replace('"name"', '"n\\u0061me"', 1),
+        "name",
+    ),
 )
 
 
@@ -422,6 +469,31 @@ class StoreRunTests(ManifestLintMixin, StoreCase):
             with self.subTest(label), self.manifest_rewritten(rewrite):
                 self.assert_refused_with_nothing_published(problem)
 
+    def test_a_put_whose_manifest_repeats_a_key_publishes_nothing(self):
+        """Issue #2165: ``klt`` exits 0 and every entry is well formed as
+        ``json.loads`` reads it, but one object writes a key twice. With a
+        second ``name`` ahead of its own, the run published a manifest in
+        which Python read two log names and SQLite one."""
+        for label, rewrite, key in REPEATED_KEYS:
+            with self.subTest(label), self.manifest_rewritten(rewrite):
+                self.assert_refused_with_nothing_published(
+                    f"checks reject: object repeats key '{key}'; nothing published"
+                )
+        # The rule is per object. Both entries of an intact manifest carry
+        # the same keys, and it is published as the bytes klt wrote.
+        written = []
+
+        def keep(doc):
+            written.append(json.dumps(doc))
+            return written[-1]
+
+        with self.manifest_rewritten(keep):
+            stored = self.store()
+        first, second = stored["entries"]
+        self.assertEqual(first.keys(), second.keys())
+        self.assertEqual(first["producer"].keys(), second["producer"].keys())
+        self.assertEqual((self.root / stored["manifest"]).read_text(), written[-1])
+
     def test_a_refusal_spells_out_the_first_problems_and_counts_the_rest(self):
         def rewrite(doc):
             for entry in doc["entries"]:
@@ -580,6 +652,28 @@ class SharedPathContractTests(StoreCase):
             )
             self.assertEqual(parsed.problems, [])
             self.assertEqual(parsed.logs, ["ss_-40c_2.97v.log", "tt_27c_3.30v.log"])
+
+
+class SharedDecoderTests(unittest.TestCase):
+    """One decoder behind every reader of a JSON file whose members are
+    evidence (issue #2165): ``provenance.decode_json``."""
+
+    def test_the_manifest_readers_and_the_testbench_loader_share_it(self):
+        for reader in (artifact_manifest, evidence_lint, tb_mod):
+            with self.subTest(reader=reader.__name__):
+                self.assertIs(reader.decode_json, provenance.decode_json)
+
+    def test_it_decodes_as_json_does_and_refuses_a_repeat_within_one_object(self):
+        text = '{"b": 1, "a": {"b": 2}, "c": [{"b": 3}, {"b": 4}]}'
+        self.assertEqual(provenance.decode_json(text), json.loads(text))
+        self.assertEqual(list(provenance.decode_json(text)), ["b", "a", "c"])
+        for repeated in ('{"b": 1, "b": 1}', '[{"a": {"b": 1, "\\u0062": 2}}]'):
+            with self.subTest(repeated), self.assertRaisesRegex(
+                provenance.RepeatedKeyError, "^object repeats key 'b'$"
+            ):
+                provenance.decode_json(repeated)
+        # Each reader's ``except ValueError`` already reports it.
+        self.assertTrue(issubclass(provenance.RepeatedKeyError, ValueError))
 
 
 class PreflightTests(StoreCase):
@@ -768,6 +862,29 @@ class ManifestBackedLintTests(ManifestLintMixin, unittest.TestCase):
         self.assertEqual([p.path for p in problems], [rel])
         self.assertIn(f"duplicate entry name {repeated!r}", problems[0].message)
 
+    def test_a_manifest_that_repeats_a_key_in_one_object_is_unreadable(self):
+        """Issue #2165: the record lint read the last ``name`` of an entry
+        that wrote two, so a second name ahead of the entry's own passed
+        with two logs counted where a first-member reader counts one. The
+        order no longer matters, nor which object repeats."""
+        rel = self.write_manifest()
+        path = self.root / rel
+        doc = json.loads(path.read_text())
+        for entry in doc["entries"]:
+            entry["producer"] = {"tool": "klt"}
+        for label, rewrite, key in REPEATED_KEYS:
+            with self.subTest(label):
+                path.write_text(rewrite(doc))
+                problems = self.lint(self.record_citing(rel))
+                self.assertEqual([p.path for p in problems], [rel], problems)
+                self.assertEqual(
+                    problems[0].message,
+                    f"unreadable stored-evidence manifest: object repeats key {key!r}",
+                )
+        # The same keys in two entries are two objects' members.
+        path.write_text(json.dumps(doc))
+        self.assertEqual(self.lint(self.record_citing(rel)), [])
+
     def test_committed_predecessor_logs_outrank_its_manifest_in_the_head_count(self):
         """A predecessor with committed logs *and* a manifest is reported
         itself, but its head is held against the committed logs."""
@@ -912,6 +1029,69 @@ class AppendOnlyManifestTests(StoreCase):
         problems, skip = evidence_lint.check_append_only(self.root, "HEAD")
         self.assertIsNone(skip)
         self.assertEqual([p.path for p in problems], [rel])
+
+
+class RepeatedKeyCommandTests(ManifestLintMixin, StoreCase):
+    """Issue #2165 at the two commands lint runs over committed evidence.
+
+    ``sim/check_records.py`` and ``scripts/check_artifact_manifests.py`` each
+    decode a cited manifest themselves. Both exited 0 on a manifest whose
+    entry wrote a second ``name`` ahead of its own.
+    """
+
+    needs_git = True
+
+    #: Command -> its argv after the interpreter, ``--root`` excepted.
+    COMMANDS = {
+        "check_records": [
+            str(SIM_DIR / "check_records.py"), "--base-ref", "HEAD", "--require-append-only",
+        ],
+        "check_artifact_manifests": [
+            str(SIM_DIR.parent / "scripts" / "check_artifact_manifests.py"),
+        ],
+    }
+
+    def run_commands(self) -> dict[str, tuple[int, list[str]]]:
+        """Each command's exit status and the problem lines it printed for
+        ``manifests/``, over the fixture as staged. The lines tell a
+        reported problem from a crash, which also exits 1."""
+        self.git("add", "-A")
+        results = {}
+        for name, argv in self.COMMANDS.items():
+            done = subprocess.run(
+                [sys.executable, *argv, "--root", str(self.root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            reported = [ln for ln in done.stdout.splitlines() if ln.startswith("manifests/")]
+            results[name] = (done.returncode, reported)
+        return results
+
+    def test_both_commands_fail_a_manifest_that_repeats_a_key(self):
+        self.git("commit", "--quiet", "--allow-empty", "-m", "base")
+        rel = self.store()["manifest"]
+        write_experiment(self.root, slug="bench", text=self.record_citing(rel), logs=())
+        path = self.root / rel
+        written = path.read_text()
+        passing = {"check_records": (0, []), "check_artifact_manifests": (0, [])}
+        self.assertEqual(self.run_commands(), passing)
+        for label, rewrite, key in REPEATED_KEYS:
+            with self.subTest(label):
+                path.write_text(rewrite(json.loads(written)))
+                repeat = f"object repeats key {key!r}"
+                self.assertEqual(
+                    self.run_commands(),
+                    {
+                        "check_records": (
+                            1, [f"{rel}: unreadable stored-evidence manifest: {repeat}"]
+                        ),
+                        "check_artifact_manifests": (1, [f"{rel}: {repeat}"]),
+                    },
+                )
+        # The manifest klt wrote passes both again once it is put back.
+        path.write_text(written)
+        self.assertEqual(self.run_commands(), passing)
 
 
 class RenderTests(unittest.TestCase):
