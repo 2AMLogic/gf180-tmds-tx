@@ -3029,6 +3029,9 @@ class VerifySavedMeasurementsTests(unittest.TestCase):
         def shortened(_record_id, request):
             request["measurements"].pop()
 
+        def lengthened(_record_id, request):
+            request["measurements"].append(dict(request["measurements"][-1]))
+
         def emptied(_record_id, request):
             del request["measurements"]
 
@@ -3038,6 +3041,7 @@ class VerifySavedMeasurementsTests(unittest.TestCase):
         for saved, detail in (
             (swapped, f"entry 1 is {second!r} where the bench has {first!r}"),
             (shortened, f"{count - 1} measurements where the bench has {count}"),
+            (lengthened, f"{count + 1} measurements where the bench has {count}"),
             (emptied, "the request has no measurements list"),
         ):
             with self.subTest(saved=saved.__name__):
