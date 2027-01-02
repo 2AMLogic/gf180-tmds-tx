@@ -846,6 +846,25 @@ class SolverMethodOptionTests(unittest.TestCase):
             ("trap", [], "", ".option method=gear", "trap"),
             (None, ["reltol=1e-5 method=trap", "method=gear method=trap"], "", "", "gear"),
             (None, ["method=gear", "method=trap reltol=1e-5"], "", "", "trap"),
+            # An attached ``$`` belongs to its word; one that opens the entry
+            # or follows whitespace or a comma starts a comment (#2242).
+            (None, ["reltol=1e-5$ method=gear"], "", "", "gear"),
+            (None, ['reltol="1e-5"$ method=gear'], "", "", "gear"),
+            (None, ["reltol=1e-5 $ method=gear"], "", "", None),
+            (None, ["reltol=1e-5,$ method=gear"], "", "", None),
+            (None, ["reltol=1e-5\t$ method=gear"], "", "", None),
+            (None, ["$ method=gear"], "", "", None),
+            (None, ["method=gear$note"], "", "", None),
+            (None, ["method=gear $note"], "", "", "gear"),
+            (None, ["method=gear,$note"], "", "", "gear"),
+            (None, ["method=gear\t$note"], "", "", "gear"),
+            # ``;`` and ``//`` start a comment even when attached.
+            (None, ["reltol=1e-5$;method=gear"], "", "", None),
+            (None, ["reltol=1e-5$//method=gear"], "", "", None),
+            # Markers inside double quotes, and a single-quoted expression.
+            (None, ['reltol="1e-5 $ ; // x" method=gear'], "", "", "gear"),
+            (None, ["reltol='2 * 500n' gmin=1e-13$ method=gear"], "", "", "gear"),
+            (None, ["reltol='2 * 500n' gmin=1e-13 $ method=gear"], "", "", None),
         ):
             tb = self._bench(
                 analyses=[analysis], transient={"tstep_s": 1e-9, "tstop_s": 4e-9},
@@ -853,7 +872,7 @@ class SolverMethodOptionTests(unittest.TestCase):
             )
             tb.netlist.write_text(f"V1 in 0 1\nR1 in out 1k\nC1 out 0 1p\n{bench_option}\n")
             tb = tb_mod.load(tb.directory, solver_method=selected)
-            self.assertEqual(tb.provenance()["solver_method"], expected)
+            self.assertEqual(tb.provenance().get("solver_method"), expected)
             local = runner_mod.compose_deck(tb, pdk, point)
             control = f".control\n{analysis}\noption\nquit\n.endc\n.end\n"
             for path, deck in (
@@ -938,6 +957,7 @@ class SolverMethodOptionTests(unittest.TestCase):
         for options in (
             ["method=trap"], ["method=gear"], [" Method = Gear "],
             ["gmin=1e-13", "method trap"], ["reltol=1e-5 METHOD=trap abstol=1e-12"],
+            ["reltol=1e-5$ method=gear"],
         ):
             with self.subTest(options=options):
                 plain = self._bench(options=options)
@@ -1040,6 +1060,10 @@ class SolverMethodOptionTests(unittest.TestCase):
             (["method=gear", "method=trap"], "trap"),
             (['reltol=1e-5, Method = "GEAR"'], "gear"),
             (["reltol=1e-5 ; method=gear", "xmethod=trap"], ""),
+            (["reltol=1e-5$ method=gear"], "gear"),
+            (["reltol=1e-5 $ method=gear"], ""),
+            (["method=gear$note"], ""),
+            (["method=gear $note"], "gear"),
         ):
             with self.subTest(options=options):
                 self.assertEqual(self._bench(options=options).effective_solver_method, expected)

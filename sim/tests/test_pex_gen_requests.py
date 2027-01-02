@@ -834,6 +834,25 @@ class OptionPreparationTests(unittest.TestCase):
             ".options gmin = 1e-13 ,  Method=Gear ; damped",
             "gear",
         ),
+        # Issue #2242: ``$`` starts a comment only at the start of the entry
+        # or after whitespace or a comma. An attached one is part of its word.
+        ("reltol=1e-5$ method=gear", ".options method=gear", "gear"),
+        ('reltol="1e-5"$ method=gear', ".options method=gear", "gear"),
+        ("reltol=1e-5 $ method=gear", None, ""),
+        ("reltol=1e-5,$ method=gear", None, ""),
+        ("reltol=1e-5\t$ method=gear", None, ""),
+        ("reltol=1e-5 method=gear$note", ".options method=gear$note", ""),
+        ("reltol=1e-5 method=gear $note", ".options method=gear", "gear"),
+        ("method=gear$note", ".options method=gear$note", ""),
+        ("method=gear $note", ".options method=gear $note", "gear"),
+        # A quoted value is one word, whatever spaces or markers it holds.
+        ('reltol="1e-5 $ ; // x" method=gear', ".options method=gear", "gear"),
+        (
+            "reltol='2 * 500n' gmin=1e-13$ method=gear",
+            ".options gmin=1e-13$ method=gear",
+            "gear",
+        ),
+        ("reltol='2 * 500n' gmin=1e-13 $ method=gear", ".options gmin=1e-13", ""),
     )
 
     def _bodies_with_options(self, slug: str, options: tuple[str, ...]):
@@ -909,6 +928,21 @@ class OptionPreparationTests(unittest.TestCase):
         for body, request in pairs:
             with self.subTest(body=request["netlist"]):
                 self.assertEqual(_emitted_options(body), expected)
+
+    def test_a_quoted_transient_reltol_leaves_nothing_in_any_body(self):
+        """A ``transient.reltol`` string is emitted as ``reltol='2 * 500n'``.
+        The whole value goes with the setting, so each body is the one the
+        shipped manifest gives (issue #2242)."""
+        for slug in (self.EYE, self.MASK):
+            _tb, plain = self._bodies_with_options(slug, ())
+            tb = tb_mod.load(SIM_DIR / slug)
+            tb.transient = {**tb.transient, "reltol": "2 * 500n"}
+            _files, pairs = _generate_for(slug, tb)
+            with self.subTest(bench=slug):
+                self.assertEqual(
+                    [(req["netlist"], _emitted_options(body)) for body, req in pairs],
+                    plain,
+                )
 
     def test_a_setting_sharing_a_card_with_reltol_reaches_every_body(self):
         """Issue #1939: each entry of ``SHARED_CARDS`` adds exactly its own
