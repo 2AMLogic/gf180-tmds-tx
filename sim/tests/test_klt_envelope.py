@@ -2832,10 +2832,10 @@ class RepeatedRateEnvelopeTests(unittest.TestCase):
     SLUG = "cml-driver-eye"
 
     def _commands(self, rates: list[float]) -> dict:
-        """Both commands on a copy of the committed bench declaring
-        ``rates``, with a synthetic passing 90-point report for the original grid
-        saved as record ``r``. Returns what each returned or raised, how
-        many points ``verify`` graded and the files ``write`` left."""
+        """Run both commands on a copy of the bench declaring ``rates``.
+        Record ``r`` pairs a synthetic passing 90-point report with the
+        request for the original grid, even when the copy repeats a rate.
+        Return the command results, point count graded and files written."""
         root = make_temp_dir(self)
         bench = root / "sim" / self.SLUG / "testbench"
         shutil.copytree(SIM_DIR / self.SLUG / "testbench", bench)
@@ -2853,6 +2853,10 @@ class RepeatedRateEnvelopeTests(unittest.TestCase):
         outcome: dict = {"corners": len(report["corners"]), "graded": None}
 
         def grade(tb, points):
+            self.assertIsNone(outcome["graded"], "the grid was graded more than once")
+            self.assertCountEqual(
+                (result.point for result in points), klt.resolve_envelope_grid(committed).points
+            )
             outcome["graded"] = len(points)
             return evaluate_results(tb, points)
 
