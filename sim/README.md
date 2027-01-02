@@ -475,8 +475,9 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   map and the transcripts. If a corner's coordinates cannot identify a
   point, the summary uses klt's corner ID and the transcript goes in
   `<request>.unmapped-<n>.log`, where `n` counts entries in the final
-  report starting at 1. Submit the leg again when the fleet has capacity. The
-  receipt lookup is the `--resume` contract klt documents in
+  report starting at 1. Any reply corner whose own log name would exceed
+  255 bytes is logged there too. Submit the leg again when the fleet has
+  capacity. The receipt lookup is the `--resume` contract klt documents in
   `docs/cli/sim.md` as of `0.10.11.dev396+gade847473ac6`, the client that
   produced the #942 evidence. The harness does not check the client's
   version, so confirm that contract on an older klt before relying on this
