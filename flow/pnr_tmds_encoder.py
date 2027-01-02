@@ -534,14 +534,20 @@ def require_output(output: Path, destination: Path) -> None:
         raise PnrError(f"openroad reported success but {destination} {problem}")
 
 
+def openroad_error(returncode: int, log_text: str, *, check_bracketed: bool = True) -> bool:
+    """Whether OpenROAD exited nonzero or its log has an error marker.
+
+    Markers count anywhere in a line: ``run_openroad`` appends stderr to stdout
+    without a separator. SDF and STA also reject ``[ERROR``. P&R skips that check.
+    """
+    return returncode != 0 or "Error:" in log_text or (check_bracketed and "[ERROR" in log_text)
+
+
 def openroad_failed(
     returncode: int, log_text: str, log_path: Path, *, check_bracketed: bool = True
 ) -> bool:
-    """Report a nonzero exit or ``Error:`` in the OpenROAD log.
-
-    SDF and STA also reject ``[ERROR`` anywhere in the log. P&R skips that check.
-    """
-    if returncode != 0 or "Error:" in log_text or (check_bracketed and "[ERROR" in log_text):
+    """Print a diagnostic and return true if ``openroad_error`` rejects the run."""
+    if openroad_error(returncode, log_text, check_bracketed=check_bracketed):
         print(f"ERROR: openroad exited {returncode} -- see {log_path}", file=sys.stderr)
         return True
     return False
