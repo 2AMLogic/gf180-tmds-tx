@@ -863,7 +863,7 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual(record["status"], "pass")
         # The verdict is the harness's own: the stub's 1e-13 values are below
         # whatever the bench checks, so let a check say so.
-        tb = dataclasses_replace_checks(self.tb, {"vout": {"min": 1.0}})
+        tb = dataclasses.replace(self.tb, checks={"vout": {"min": 1.0}})
         results = self.run_leg(tb=tb, points=grid_of(tb, corners=["tt", "ff"], temperatures_c=[-40.0, 27.0]))
         record = self.record(results, tb=tb)
         self.assertEqual((record["status"], record["grid"]["points_ok"]), ("fail", 24))
@@ -1331,13 +1331,6 @@ class JobOfCornerTests(unittest.TestCase):
                 self.assertEqual(batch_mod._job_of_corner({"corner_id": "x", "artifacts": artifacts}, known), "")
         self.assertEqual(batch_mod._job_of_corner({"corner_id": "x"}, known), "")
         self.assertEqual(batch_mod._job_of_corner({"artifacts": {"log": path}}, set()), "")
-
-
-def dataclasses_replace_checks(tb, checks):
-    """``tb`` with its ``checks`` replaced (a frozen dataclass)."""
-    import dataclasses
-
-    return dataclasses.replace(tb, checks=checks)
 
 
 def run_closure(request_path, *, ships_pdk=True, ignored=False):
