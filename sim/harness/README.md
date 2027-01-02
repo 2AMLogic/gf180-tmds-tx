@@ -302,6 +302,15 @@ graded result (the harness's `evaluate_results` turns it into a `fail`
 record), and an `error` or `inconclusive` corner is an error point.
 Grid-level spread checks stay with the harness.
 
+`provenance.decode_json` rejects a repeated key in any object of a batch
+reply, saved report or saved request (#2169). This includes two `status`
+entries in one corner even if the values agree or one key uses a JSON
+escape. The batch runner exits 2 before resuming or publishing the run
+and keeps the raw reply in
+`<stem>.no-report.log`. For saved files, `run_envelope.py verify` exits 2
+and `compare_realmux.py` exits 1 before printing a comparison. Each error
+names the source and the key.
+
 A record leg (`run_corners.py --backend batch`, issue #910) uses
 `batch.run_swept` to submit one request per analysis. For each request,
 `batch.compose_swept_body` writes one circuit body with nominal parameter

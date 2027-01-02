@@ -56,6 +56,7 @@ pairs the body was rendered from (``Testbench.direct_includes``, issue
 
 from __future__ import annotations
 
+import errno
 import itertools
 import math
 import os
@@ -89,6 +90,7 @@ from .pdk import (
     GF180_NGSPICE_MODEL_LIB,
     PINNED_PDK,
 )
+from .provenance import RepeatedKeyError, decode_json
 from .report import evaluate_results
 from .request_inputs import (
     BatchError,
@@ -154,6 +156,22 @@ TRANSIENT_WINDOWS = {
         742.5: ("tran 20e-12 205e-9 0 40e-12", "tran 20e-12 300e-9 0 40e-12"),
     },
 }
+
+
+def read_saved_json(path: Path) -> dict:
+    """Read a saved report or request, naming the file and any repeated key."""
+    if not path.is_file():
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+    try:
+        return decode_json(path.read_text())
+    except RepeatedKeyError as exc:
+        raise EnvelopeError(f"{path}: {exc}") from exc
+
+
+def read_saved_pair(report_path: Path) -> tuple[dict, dict]:
+    """Read the named report and its sibling request once each, in that order."""
+    return read_saved_json(report_path), read_saved_json(report_path.with_suffix(".request.json"))
+
 
 def _resolve_analysis(tb: Testbench, rate: float | None) -> tuple[tuple[str, str], bool]:
     """Return the effective analysis and whether it differs from the declaration."""

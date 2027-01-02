@@ -264,7 +264,7 @@ def _read_report(
     """Print one report's summary and graded rows. Return the rate, report
     and any problems with the saved corners and measurements.
     All checks share the request decoded here."""
-    report = json.loads(path.read_text())
+    report, request = klt_envelope.read_saved_pair(path)
     engine = format_engine_version(engine_version_from_report(report)) or "ngspice version unreported"
     host = (report.get("environment") or {}).get("engine_host")
     if host == "worker":
@@ -281,7 +281,6 @@ def _read_report(
             job_ids.append(str(receipt["job_id"]))
         stamp = worker_pdk(receipt).get("stamp_text")
         stamps.add(stamp if isinstance(stamp, str) and stamp else "unreported")
-    request = json.loads(path.with_suffix(".request.json").read_text())
     rate = _slice_of(tb, request, path.stem)
     print(
         f"{path.relative_to(REPO_ROOT)}: status {report.get('status')},"

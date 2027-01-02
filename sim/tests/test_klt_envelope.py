@@ -56,6 +56,7 @@ for _dir in (SIM_DIR, TESTS_DIR):
 
 from _harness_fixtures import (  # noqa: E402
     PASTE_SHELLS,
+    REPEATED_STATUSES,
     RecordIdAllocationMixin,
     assert_envelope_regenerates,
     counted_byte_reads,
@@ -65,6 +66,7 @@ from _harness_fixtures import (  # noqa: E402
     options_testbench,
     pasted_argv,
     recorded_closure,
+    repeat_corner_status,
     run_cli,
     transient_testbench,
 )
@@ -1833,7 +1835,10 @@ class VerifyIncludeClosureTests(unittest.TestCase):
         """``verify`` on ``tb``'s bench with each report or request in ``served``
         read in place of its file. Returns the exit code, stdout, stderr and
         every path read through ``Path``, in order."""
-        served = {path: json.dumps(data) for path, data in (served or {}).items()}
+        served = {
+            path: data if isinstance(data, str) else json.dumps(data)
+            for path, data in (served or {}).items()
+        }
         real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
         reads = []
 
@@ -1948,6 +1953,26 @@ class VerifyIncludeClosureTests(unittest.TestCase):
             self.assertEqual(reads.count(path), 1)
             self.assertEqual(reads.count(path.with_suffix(".request.json")), 1)
         self.assertEqual(reads.count(run_envelope.ANALOG_SPEC), 1)
+
+    def test_repeated_report_or_request_key_stops_both_modes_before_grading(self):
+        tb = _TB_BY_NAME[self.EYE]
+        (report,) = self.cited(self.EYE)
+        request = report.with_suffix(".request.json")
+
+        def refused(path, key, text):
+            for ids in ([], [report.stem]):
+                with self.subTest(ids=ids, path=path):
+                    code, out, err, reads = self.verify(tb, ids, {path: text})
+                    self.assertEqual(reads.count(path), 1)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn(f"{path}: object repeats key {key!r}", err)
+
+        original = report.read_text()
+        for pair in REPEATED_STATUSES:
+            with self.subTest(statuses=pair):
+                refused(report, "status", repeat_corner_status(original, pair))
+        repeated = request.read_text().replace('"analysis":', '"analysis": {}, "analysis":', 1)
+        refused(request, "analysis", repeated)
 
     def test_the_cited_driver_eye_report_is_refused_on_both_modes(self):
         tb = _TB_BY_NAME[self.EYE]

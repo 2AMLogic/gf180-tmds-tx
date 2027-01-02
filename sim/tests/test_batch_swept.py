@@ -43,6 +43,7 @@ from _harness_fixtures import (  # noqa: E402
     NAMED_SOURCES,
     PASTE_DIRECTORIES,
     PASTE_SHELLS,
+    REPEATED_STATUSES,
     counted_byte_reads,
     counted_sources_reads,
     dc_testbench,
@@ -1415,6 +1416,33 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         deltas, unmatched, _ = compare(results(baseline["record"]), candidate)
         self.assertEqual(unmatched, [])
         self.assertEqual([(d["pairs"], d["shared"]) for d in deltas], [(89, 90)] * len(tb.measure))
+
+    def test_repeated_status_stops_before_resume_or_publication_and_keeps_stdout(self):
+        # Even a resumable lost shard and a capacity code cannot justify
+        # another submit when the reply itself is ambiguous.
+        for statuses in REPEATED_STATUSES:
+            stdout = (
+                '{"corners": [{' + statuses + ', "diagnostics": [{"code": "lost_shard"}]}],'
+                ' "environment": {"remote": {"resumable": true}}}\n'
+            )
+            stderr = '{"error": {"code": "batch_no_capacity", "message": "full"}}\n'
+            proc = subprocess.CompletedProcess(["klt", "sim"], 0, stdout, stderr)
+            scratch = make_temp_dir(self)
+            with (
+                self.subTest(statuses=statuses),
+                mock.patch.object(batch_mod, "_exec_klt", return_value=(proc, "")) as submit,
+            ):
+                run = self.cli("--subset-reason", self.REASON, scratch=scratch)
+                submit.assert_called_once()
+                self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR)
+                self.assertIn("stdout: object repeats key 'status'", run["err"])
+                self.assertNotIn("summary (", run["out"])
+                self.assertFalse(run["stored"])
+                self.assertFalse(run["snapshotted"])
+                self.assertIsNone(run["record"])
+                [log] = scratch.rglob("*.log")
+                self.assertEqual(log.name, "swept-1.no-report.log")
+                self.assertIn(f"--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}", log.read_text())
 
     def test_crossed_replies_stop_the_leg_before_progress_or_publication(self):
         # Together the two reports still cover every point exactly once.
