@@ -61,6 +61,7 @@ from _harness_fixtures import (  # noqa: E402
     run_cli,
     transient_testbench,
 )
+from compare_records import Record, compare, parse_results  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
@@ -138,8 +139,9 @@ if mode == "lost-unmapped":
     entries[-1]["params"]["vdd_val"] = 10**400
 if mode == "fail":
     entries[0] = entry(*units[0], status="fail", diagnostics=[{"code": "limit_failed", "message": "vswing below min"}])
-if mode == "error":
-    entries[0] = entry(*units[0], status="error", drop=names, diagnostics=[{"code": "ngspice_error", "message": "unknown subcircuit"}])
+if mode == "error" or mode.startswith("error:"):
+    message = mode.partition(":")[2] or "unknown subcircuit"
+    entries[0] = entry(*units[0], status="error", drop=names, diagnostics=[{"code": "ngspice_error", "message": message}])
 if mode == "missing":
     entries[0] = entry(*units[0], drop=names[:1])
 if mode == "extra":
@@ -1527,6 +1529,35 @@ class SweptCliTests(StubKlt, unittest.TestCase):
                     self._assert_input_refused(run, problem)
                     self.assertIn("swept-2", run["err"])
                     self.assertEqual(point.call_count, len(first["corners"]))
+
+    def test_multiline_diagnostic_stays_in_one_result_cell(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        grid = ("--corners", "mos", "--temps", "-40", "27", "125")
+
+        def results(record):
+            text = report_mod.render_record(record, tb.experiment)
+            return parse_results(Record(self.tmp / "eye.md", text))
+
+        baseline = self.cli(*grid, tb=tb, scratch=self.tmp / "baseline")
+        message = "unknown subcircuit | X1\ncheck include"
+        self.set_modes({"swept": "error:" + message})
+        run = self.cli(*grid, tb=tb)
+        self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+        record = run["record"]
+        self.assertEqual(record["grid"]["points_ok"], 89)
+        candidate = results(record)
+        names, rows, verdicts = candidate
+        self.assertEqual(names, list(tb.measure))
+        self.assertEqual(list(rows), [point["corner_id"] for point in record["points"]])
+        first = record["points"][0]
+        self.assertEqual(verdicts[first["corner_id"]], "ERROR — unknown subcircuit &#124; X1 check include")
+        self.assertEqual(first["message"], message)
+        self.assertIn(message, run["out"])
+        self.assertIn(json.dumps(message), (run["stored_logs"] / first["log"]).read_text())
+
+        deltas, unmatched, _ = compare(results(baseline["record"]), candidate)
+        self.assertEqual(unmatched, [])
+        self.assertEqual([(d["pairs"], d["shared"]) for d in deltas], [(89, 90)] * len(tb.measure))
 
     def test_crossed_replies_stop_the_leg_before_progress_or_publication(self):
         # Together the two reports still cover every point exactly once.

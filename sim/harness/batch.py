@@ -325,18 +325,28 @@ def apply_schematic_signoff_settings(request: dict) -> None:
     request["netlist_source"] = "schematic"
 
 
+def worker_pdk(receipt: dict) -> dict:
+    """The ``worker_environment.pdk`` mapping of one job's receipt (klt
+    ``docs/cli/sim.md``, worker receipt fields), or ``{}`` when the receipt
+    has none: an older receipt, or a worker environment or PDK block that is
+    absent, null or not a mapping. The one walk of that path, so the record
+    and ``verify`` agree on which receipts say nothing about the worker's PDK.
+    """
+    worker_env = receipt.get("worker_environment")
+    pdk = worker_env.get("pdk") if isinstance(worker_env, dict) else None
+    return pdk if isinstance(pdk, dict) else {}
+
+
 def _models_staged_from_receipt(receipt: dict) -> bool | None:
     """The worker-reported model-staging state of one job's receipt.
 
     Read from the receipt's ``worker_environment.pdk.models_staged``
-    (klt ``docs/cli/sim.md``, worker receipt fields): ``True`` = the worker ran
-    the submitted model closure, ``False`` = its own image PDK. Anything else
-    -- an older receipt, a missing or non-boolean field, an unavailable worker
-    environment -- is ``None`` (unknown), never a guess.
+    (:func:`worker_pdk`): ``True`` = the worker ran the submitted model
+    closure, ``False`` = its own image PDK. Anything else -- an older receipt,
+    a missing or non-boolean field, an unavailable worker environment -- is
+    ``None`` (unknown), never a guess.
     """
-    worker_env = receipt.get("worker_environment")
-    pdk = worker_env.get("pdk") if isinstance(worker_env, dict) else None
-    staged = pdk.get("models_staged") if isinstance(pdk, dict) else None
+    staged = worker_pdk(receipt).get("models_staged")
     return staged if isinstance(staged, bool) else None
 
 

@@ -148,7 +148,7 @@ def is_error(verdict: str | None) -> bool:
 
 
 def record_path(experiment: str, record_id: str) -> Path:
-    if not _RECORD_ID_RE.match(record_id):
+    if not _RECORD_ID_RE.fullmatch(record_id):
         raise RecordError(f"{record_id!r} is not a <YYYYMMDD>-<HHMMSS>-<sha> record id")
     path = SIM_DIR / experiment / "records" / f"{record_id}.md"
     if not path.exists():

@@ -66,6 +66,7 @@ from harness.batch import (  # noqa: E402
     format_engine_version,
     include_problems,
     printed_sim_command,
+    worker_pdk,
 )
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
 from harness.testbench import ManifestRefused  # noqa: E402
@@ -272,10 +273,14 @@ def _read_report(
         location = "locally"
     else:
         location = "(host unreported)"
-    receipts = fleet_receipts(report)
-    job_ids = [str(r["job_id"]) for r in receipts if r.get("job_id")]
-    workers = [r.get("worker_environment") or {} for r in receipts]
-    stamps = sorted({(w.get("pdk") or {}).get("stamp_text") or "unreported" for w in workers})
+    # A surviving receipt whose PDK metadata is missing or malformed reads as
+    # "unreported"; it must not stop the run's own diagnostics (issue #2147).
+    job_ids, stamps = [], set()
+    for receipt in fleet_receipts(report):
+        if receipt.get("job_id"):
+            job_ids.append(str(receipt["job_id"]))
+        stamp = worker_pdk(receipt).get("stamp_text")
+        stamps.add(stamp if isinstance(stamp, str) and stamp else "unreported")
     request = json.loads(path.with_suffix(".request.json").read_text())
     rate = _slice_of(tb, request, path.stem)
     print(
@@ -284,7 +289,7 @@ def _read_report(
         f" {report.get('failed')} failed, {report.get('errored')} errored),"
         f" fleet jobs {', '.join(job_ids) or 'none'},"
         f" {engine} {location},"
-        f" worker PDK {', '.join(stamps) or 'unreported'}"
+        f" worker PDK {', '.join(sorted(stamps)) or 'unreported'}"
     )
     # A failed whole-grid run still needs its rows and grid diagnostics,
     # even if the request lacks an analysis.

@@ -9,6 +9,17 @@ a collected whole-grid envelope owes that row (issue #825) is computed here
 instead of transcribed -- across 45 PVT points and four loads a hand-copied
 delta table cannot be checked by its reader.
 
+A report names the process of each corner and none of the model sections
+that ran, so the saved duty request must first show that each name stands
+for its own models (issue #2184): every ``corners.process`` entry names a
+harness corner and sends that corner's ``.lib`` sections in order, and no
+``_explicit_points`` replaces the declared grid. The typical sections sent
+as ``ss`` would otherwise be paired with the realmux bench's slow corner.
+The request may send any subset of the harness corners -- a nominal run
+sends ``tt`` alone -- but each under its own bundle. The reader is the
+harness's ``corners.saved_request_processes``, the one ``sim/run_envelope.py
+verify`` holds a saved request to.
+
 Require 270 Mbps throughout the saved duty request before checking the
 report against the requested grid. Each process x temperature
 x (supply, rate, duty) point must occur exactly once and supply a finite
@@ -32,8 +43,9 @@ What is then reported, per duty slice:
   anywhere in the slice;
 - per load, the largest ``|duty - realmux|`` over the matched 50 % points.
 
-Read-only: envelopes are append-only evidence. stdlib only. The 0.15 UI limit
-is reported here, not graded; ``sim/run_envelope.py verify`` grades it.
+Read-only: envelopes are append-only evidence. stdlib and the harness's
+corner definitions only. The 0.15 UI limit is reported here, not graded;
+``sim/run_envelope.py verify`` grades it.
 """
 
 from __future__ import annotations
@@ -48,8 +60,14 @@ from collections.abc import Iterable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+SIM_DIR = REPO_ROOT / "sim"
+if str(SIM_DIR) not in sys.path:
+    sys.path.insert(0, str(SIM_DIR))
+
+from harness.corners import RequestCornerError, saved_request_processes  # noqa: E402
+
 DUTY_ENVELOPES = Path(__file__).resolve().parent / "envelopes"
-REALMUX_ENVELOPES = REPO_ROOT / "sim" / "cml-driver-eye-realmux" / "envelopes"
+REALMUX_ENVELOPES = SIM_DIR / "cml-driver-eye-realmux" / "envelopes"
 
 LOADS = ("c0", "c1", "c2", "cmis")
 CONTROL_DUTY_PCT = 50.0
@@ -140,7 +158,13 @@ def values_of(corner: dict, names: Iterable[str]) -> tuple[dict[str, object], li
 
 def expected_points(request: dict) -> set[Point]:
     """Expand the aligned (supply, duty) pairs at the bench's fixed rate
-    over all requested processes and temperatures."""
+    over all requested processes and temperatures.
+
+    The processes are the names ``saved_request_processes`` returns, so a
+    request that does not run each named corner's own model sections is a
+    ``RequestCornerError`` here, whatever else it declares, and no point of
+    it is expected."""
+    processes = saved_request_processes(request)
     corners = request["corners"]
     params = corners["params"]
     supplies = params["vdd_val"]
@@ -157,7 +181,6 @@ def expected_points(request: dict) -> set[Point]:
         if rate != RATE_MBPS:
             raise CompareError(f"request rate_val={rate!r} Mbps, expected {RATE_MBPS:g} Mbps")
 
-    processes = (process["name"] for process in corners["process"])
     temperatures = map(float, corners["temperature_c"])
     combinations = zip(map(float, supplies), map(float, duties))
     grid = itertools.product(processes, temperatures, combinations)
@@ -363,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         request = load_request(args.record_id)
         expected = expected_points(request)
         realmux = load_report(REALMUX_ENVELOPES, args.realmux)
-    except CompareError as exc:
+    except (CompareError, RequestCornerError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
