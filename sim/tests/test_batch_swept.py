@@ -23,11 +23,13 @@ import dataclasses
 import io
 import itertools
 import json
+import re
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -50,6 +52,7 @@ from _harness_fixtures import (  # noqa: E402
     fake_pdk,
     frozen_clock,
     grid_of,
+    init_git_repo,
     install_fake_klt,
     logged_commands,
     make_point,
@@ -57,6 +60,7 @@ from _harness_fixtures import (  # noqa: E402
     metadata_pdk,
     pasted_argv,
     per_rate_testbench,
+    recorded_closure,
     run_cli,
     transient_testbench,
 )
@@ -204,6 +208,9 @@ else:
     with open(os.path.join(out_dir, "batch-complete.json"), "w") as fh:
         json.dump({"schema_version": 1, "corners": [e["corner_id"] for e in entries]}, fh)
 report = {"status": status, "corners": entries, "environment": {"engine_version": "46", "remote": remote}}
+if mode == "lost-unmapped":
+    # Even a closure error must leave the lost-shard diagnosis and logs intact.
+    report["environment"]["netlist_closure_error"] = "incomplete run"
 print(json.dumps(report))
 sys.exit(0 if status == "pass" else (3 if status == "fail" else 4))
 '''
@@ -710,6 +717,13 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertTrue(all(r.engine_version == "47" and r.seconds == 72.6 for r in results))
         self.assertEqual(batch_mod.assemble(points, results), results)
 
+    def test_standalone_replay_does_not_read_or_stamp_the_live_bench(self):
+        tb, _, report = self.fleet_report(["a", "b", "c"])
+        report["environment"]["netlist_closure"] = recorded_closure(tb.dut, tb.netlist)
+        with mock.patch.object(Path, "open", side_effect=AssertionError("opened a file")):
+            results = batch_mod.swept_results(report, tb)
+        self.assertEqual({r.dut_sha256 for r in results}, {""})
+
     def test_a_job_named_above_the_output_directory_claims_no_corner(self):
         """Three workers of eight corners each, and the run's output sits
         under a directory named like one of them. Each corner keeps the job
@@ -1151,6 +1165,33 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertIs(request["options"]["stage_model_inputs"], True)
         self.assertIn(".param rate_val=742.5", (self.tmp / "work" / "swept.body.spice").read_text())
 
+    def test_both_requests_share_one_read_of_each_input_even_for_legacy_replies(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        with counted_byte_reads(tb.dut) as dut, counted_byte_reads(tb.netlist) as fragment:
+            results = self.run_leg(tb=tb, points=points)
+        self.assertEqual((self.submits("swept-1"), self.submits("swept-2")), (1, 1))
+        self.assertEqual((len(dut), len(fragment)), (1, 1))
+        self.assertEqual({r.dut_sha256 for r in results}, {tb.dut_sha256})
+
+    def test_the_body_and_git_use_the_same_targets_for_linked_inputs(self):
+        tb, dut = dut_testbench(self)
+        targets = []
+        for path in (dut, tb.netlist):
+            target = path.rename(path.with_suffix(".original"))
+            path.symlink_to(target)
+            targets.append(target)
+
+        with (
+            mock.patch.object(tb_mod, "REPO_ROOT", tb.directory),
+            mock.patch.object(batch_mod, "_git_ignored", return_value=False) as ignored,
+        ):
+            self.run_leg(tb=tb, points=grid_of(tb))
+        self.assertEqual(ignored.call_args_list, [mock.call(path) for path in targets])
+        body = (self.tmp / "work" / "swept.body.spice").read_text()
+        for target in targets:
+            self.assertIn(f'.include "{target}"', body)
+
     def test_jobs_bound_the_shard_jobs_in_flight(self):
         self.run_leg(jobs=5)
         request = json.loads((self.tmp / "work" / "swept.request.json").read_text())
@@ -1240,6 +1281,29 @@ def dataclasses_replace_checks(tb, checks):
     import dataclasses
 
     return dataclasses.replace(tb, checks=checks)
+
+
+def run_closure(request_path, *, ships_pdk=True, ignored=False):
+    """The ``environment.netlist_closure`` klt records for a submitted body:
+    the body, the files it includes in order,
+    then the files those include. An include left to the worker follows them
+    all with no digest. klt 0.10.0, 0.10.14 and 0.10.19 agree on this order."""
+    files = [request_path.with_name(json.loads(request_path.read_text())["netlist"])]
+    left_to_worker = []
+    for file in files:  # grows during the walk, which makes it breadth first
+        for target in re.findall(r'^\.include "(.+)"$', file.read_text(), re.MULTILINE):
+            path = file.parent / target
+            if "libs.tech" in path.parts and not (ships_pdk and path.is_file()):
+                left_to_worker.append(
+                    {"target": target, "sha256": None, "unhashed_reason": "env_var"}
+                )
+            elif path not in files:
+                files.append(path)
+    entries = recorded_closure(*files)
+    if ignored:
+        for entry in entries:
+            entry.update(path=None, scope="external")
+    return entries + left_to_worker
 
 
 class SweptCliTests(StubKlt, unittest.TestCase):
@@ -1386,6 +1450,355 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertEqual(run["out"].count("ok   "), 6)
         request = json.loads(next(self.tmp.glob("**/swept-1.request.json")).read_text())
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
+
+    def _replay(self, tb, replies, *args, pdk=None):
+        processes = [
+            (subprocess.CompletedProcess(["klt", "sim"], 0, json.dumps(report), ""), "")
+            for report in replies
+        ]
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=processes):
+            return self.cli(*args, tb=tb, pdk=pdk)
+
+    def _assert_input_refused(self, run, problem):
+        self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+        self.assertIn(problem, run["err"])
+        self.assertNotIn("ok   ", run["out"])
+        self.assertNotIn("summary (", run["out"])
+        self.assertFalse(run["stored"])
+        self.assertFalse(run["snapshotted"])
+        self.assertIsNone(run["record"])
+
+    def test_schematic_eye_reply_cannot_stand_in_for_the_extracted_assembly(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        archive = tb.experiment_dir / "envelopes" / "20261221-172854-912c5fd.json"
+        reply = json.loads(archive.read_text())
+        assembly = "layout/sim/gf180_tmds_pad_ring_assembly_dut.spice"
+        grid = ("--stage-models", "--corners", "mos", "--temps", "-40", "27", "125")
+        for args in ((), ("--no-write",)):
+            with self.subTest(args=args):
+                run = self._replay(tb, [reply], *grid, *args, "--dut", assembly)
+                self._assert_input_refused(run, f"DUT {assembly}")
+                control = self._replay(tb, [reply], *grid, *args)
+                self.assertEqual(control["code"], cli_mod.EXIT_OK, control["err"])
+                self.assertIn("summary (90/90 points ok", control["out"])
+                self.assertEqual(control["stored"], not args)
+
+    @unittest.skipUnless((SIM_DIR.parent / ".git").exists(), "needs a Git checkout")
+    def test_a_git_ignored_dut_copy_is_matched_by_digest_unless_it_is_named(self):
+        """klt 0.10.10 and later record a file Git ignores as ``external``
+        with no path; 0.10.0 names it like any other checkout file."""
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        reply = json.loads((tb.experiment_dir / "envelopes" / "20261221-172854-912c5fd.json").read_text())
+        body, tracked, fragment = reply["environment"]["netlist_closure"]
+        scratch = SIM_DIR / ".work"
+        scratch.mkdir(exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(directory.cleanup)
+        copy = Path(directory.name) / "frozen.spice"
+        shutil.copyfile(tb.dut, copy)
+        path = copy.relative_to(SIM_DIR.parent).as_posix()
+
+        named = {**tracked, "path": path}
+        external = {"path": None, "scope": "external", "sha256": tracked["sha256"]}
+        wrong = {"sha256": "0" * 64}
+        grid = ("--corners", "mos", "--temps", "-40", "27", "125")
+        frozen = ("--dut", path)
+        cases = (
+            ("external", frozen, [external, fragment], None),
+            ("named", frozen, [named, fragment], None),
+            ("external, wrong digest", frozen, [{**external, **wrong}, fragment], f"DUT {path}"),
+            ("missing", frozen, [fragment], f"DUT {path}"),
+            ("named, wrong digest", frozen, [external, {**named, **wrong}, fragment], f"DUT {path}"),
+            ("named twice", frozen, [named, named, fragment], f"DUT {path}"),
+            ("tracked DUT as external", (), [external, fragment], f"DUT {tracked['path']}"),
+            (
+                "tracked fragment as external", frozen,
+                [external, {**external, "sha256": fragment["sha256"]}],
+                f"testbench {fragment['path']}",
+            ),
+        )
+        for (label, dut, entries, problem), mode in itertools.product(cases, ((), ("--no-write",))):
+            altered = {
+                **reply, "environment": {**reply["environment"], "netlist_closure": [body, *entries]}
+            }
+            with self.subTest(closure=label, mode=mode):
+                run = self._replay(tb, [altered], *grid, *dut, *mode)
+                if problem is None:
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    self.assertIn("summary (90/90 points ok", run["out"])
+                    self.assertEqual(run["stored"], not mode)
+                else:
+                    self._assert_input_refused(run, problem)
+
+    def test_only_a_file_git_ignores_may_go_unnamed(self):
+        root, git = init_git_repo(self)
+        (root / ".gitignore").write_text("scratch/\n")
+        (root / "scratch").mkdir()
+        files = {
+            "tracked.spice": False, "untracked.spice": False,
+            "scratch/forced.spice": False, "scratch/frozen.spice": True,
+        }
+        for name in files:
+            (root / name).write_text("* dut\n")
+        git("add", "--force", "tracked.spice", "scratch/forced.spice")
+        with mock.patch.object(batch_mod, "REPO_ROOT", root):
+            self.assertEqual({name: batch_mod._git_ignored(root / name) for name in files}, files)
+            # Without an answer from Git, the exact path is still required.
+            with mock.patch.object(batch_mod, "_git", return_value=None):
+                self.assertFalse(batch_mod._git_ignored(root / "scratch/frozen.spice"))
+
+    def test_a_restored_edit_to_an_external_fragment_stops_a_leg_without_a_dut(self):
+        tb = dc_testbench(self)
+        original = tb.netlist.read_bytes()
+        launch = batch_mod._exec_klt
+
+        def submit(request_path, *args, **kwargs):
+            try:
+                tb.netlist.write_bytes(original + b"\nCextra out 0 2p\n")
+                proc, transcript = launch(request_path, *args, **kwargs)
+                report = json.loads(proc.stdout)
+                report["environment"]["netlist_closure"] = run_closure(request_path)
+                proc.stdout = json.dumps(report)
+                return proc, transcript
+            finally:
+                tb.netlist.write_bytes(original)
+
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=submit):
+            run = self.cli("--subset-reason", self.REASON, tb=tb)
+        self.assertEqual(tb.netlist.read_bytes(), original)
+        self._assert_input_refused(run, f"testbench {tb.netlist}")
+
+    def test_a_named_dut_must_be_included_directly_by_the_body(self):
+        """A wrapper can change the circuit while still including the exact
+        DUT selected for a different run. Only the wrapper's run can pass."""
+        fixture, dut = dut_testbench(self)
+        directory = tempfile.TemporaryDirectory(dir=SIM_DIR.parent)
+        self.addCleanup(directory.cleanup)
+        tb = tb_mod.load(shutil.copytree(fixture.directory, Path(directory.name) / "testbench"))
+        wrapper = tb.directory / "wrapper.spice"
+        wrapper.write_text(f'.include "{dut.name}"\n.param extra_load=0.01p\n')
+        pdk = metadata_pdk(self)
+        pdk.design_include.parent.mkdir(parents=True)
+        pdk.design_include.write_text("* design\n")
+        launch = batch_mod._exec_klt
+
+        def submit(request_path, *args, **kwargs):
+            proc, transcript = launch(request_path, *args, **kwargs)
+            report = json.loads(proc.stdout)
+            report["environment"]["netlist_closure"] = run_closure(request_path, ships_pdk=ships_pdk)
+            replies.append(report)
+            proc.stdout = json.dumps(report)
+            return proc, transcript
+
+        for ships_pdk, mode in itertools.product((True, False), ((), ("--no-write",))):
+            with self.subTest(ships_pdk=ships_pdk, mode=mode):
+                args = ("--subset-reason", self.REASON, *mode)
+                replies = []
+                with mock.patch.object(batch_mod, "_exec_klt", side_effect=submit):
+                    control = self.cli(*args, "--dut", str(wrapper), tb=tb, pdk=pdk)
+                self.assertEqual(control["code"], cli_mod.EXIT_OK, control["err"])
+                self.assertEqual(control["stored"], not mode)
+                run = self._replay(tb, replies, *args, pdk=pdk)
+                self._assert_input_refused(run, f"DUT {tb.dut.relative_to(SIM_DIR.parent)}")
+                self.assertIn(f"environment.netlist_closure[{2 if ships_pdk else 1}]", run["err"])
+
+    def test_a_malformed_entry_cannot_shift_a_nested_fragment_into_place(self):
+        tb, _ = dut_testbench(self)
+        launch = batch_mod._exec_klt
+
+        def submit(request_path, *args, **kwargs):
+            proc, transcript = launch(request_path, *args, **kwargs)
+            report = json.loads(proc.stdout)
+            # Only the nested backup has the expected fragment's digest.
+            entries = run_closure(request_path)
+            entries.insert(2, malformed)
+            report["environment"]["netlist_closure"] = entries
+            proc.stdout = json.dumps(report)
+            return proc, transcript
+
+        for malformed, mode in itertools.product((None, "bad entry"), ((), ("--no-write",))):
+            with (
+                self.subTest(entry=malformed, mode=mode),
+                mock.patch.object(batch_mod, "_exec_klt", side_effect=submit),
+            ):
+                run = self.cli("--subset-reason", self.REASON, *mode, tb=tb)
+                self._assert_input_refused(run, "environment.netlist_closure[2]")
+
+    @unittest.skipUnless((SIM_DIR.parent / ".git").exists(), "needs a Git checkout")
+    def test_a_nested_backup_cannot_vouch_for_a_changed_unnamed_input(self):
+        """The changed file includes a copy of the expected bytes, and is
+        restored by copy before collection. The DUT's own nested include is
+        not a problem, whether or not klt ships the PDK include."""
+        with_dut, _ = dut_testbench(
+            self, dut_body='.include "cell.spice"\n.subckt dut_under_test\n.ends\n'
+        )
+        (with_dut.directory / "cell.spice").write_text("* cell\n")
+        pdk = metadata_pdk(self)
+        pdk.design_include.parent.mkdir(parents=True)
+        pdk.design_include.write_text("* design\n")
+        ignored = SIM_DIR / ".work"
+        ignored.mkdir(exist_ok=True)
+        launch = batch_mod._exec_klt
+
+        def submit(request_path, *args, **kwargs):
+            original = path.read_bytes()
+            if edited:
+                path.with_name("backup.spice").write_bytes(original)
+                path.write_text('.include "backup.spice"\n.param extra_load=0.01p\n')
+            proc, transcript = launch(request_path, *args, **kwargs)
+            report = json.loads(proc.stdout)
+            report["environment"]["netlist_closure"] = run_closure(
+                request_path, ships_pdk=ships_pdk, ignored=parent is not None
+            )
+            proc.stdout = json.dumps(report)
+            path.write_bytes(original)
+            return proc, transcript
+
+        benches = ((with_dut, "DUT"), (with_dut, "testbench"), (dc_testbench(self), "testbench"))
+        for (fixture, role), parent, ships_pdk, edited, mode in itertools.product(
+            benches, (None, ignored), (True, False), (True, False), ((), ("--no-write",))
+        ):
+            with (
+                self.subTest(
+                    role=role, dut=fixture is with_dut, ignored=parent is not None,
+                    ships_pdk=ships_pdk, edited=edited, mode=mode,
+                ),
+                tempfile.TemporaryDirectory(dir=parent) as directory,
+                mock.patch.object(batch_mod, "_exec_klt", side_effect=submit),
+            ):
+                tb = tb_mod.load(
+                    shutil.copytree(fixture.directory, Path(directory).resolve() / "testbench")
+                )
+                path = tb.dut if role == "DUT" else tb.netlist
+                run = self.cli("--subset-reason", self.REASON, *mode, tb=tb, pdk=pdk)
+                if edited:
+                    self._assert_input_refused(run, f"{role} ")
+                    self.assertIn("environment.netlist_closure[", run["err"])
+                else:
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    self.assertEqual(run["stored"], not mode)
+
+    def test_a_symlink_at_collection_cannot_redirect_the_input_check(self):
+        """A nested include can have the expected bytes while the file
+        directly included by the submitted body has changed."""
+        fixture, _ = dut_testbench(self)
+        launch = batch_mod._exec_klt
+
+        def submit(request_path, *args, **kwargs):
+            if edited:
+                path.write_text('.include "backup.spice"\nCextra out 0 2p\n')
+            proc, transcript = launch(request_path, *args, **kwargs)
+            report = json.loads(proc.stdout)
+            report["environment"]["netlist_closure"] = run_closure(request_path)
+            proc.stdout = json.dumps(report)
+            # The original bytes are back before collection in both cases.
+            path.unlink()
+            path.symlink_to(backup)
+            return proc, transcript
+
+        for role, edited, mode in itertools.product(
+            ("DUT", "testbench"), (True, False), ((), ("--no-write",))
+        ):
+            with (
+                self.subTest(role=role, edited=edited, mode=mode),
+                tempfile.TemporaryDirectory(dir=SIM_DIR.parent) as directory,
+                mock.patch.object(batch_mod, "_exec_klt", side_effect=submit),
+            ):
+                tb = tb_mod.load(shutil.copytree(fixture.directory, Path(directory) / "testbench"))
+                path = tb.dut if role == "DUT" else tb.netlist
+                backup = path.with_name("backup.spice")
+                shutil.copyfile(path, backup)
+                run = self.cli("--subset-reason", self.REASON, *mode, tb=tb)
+                if edited:
+                    submitted = path.relative_to(SIM_DIR.parent).as_posix()
+                    self._assert_input_refused(run, f"{role} {submitted}")
+                else:
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    self.assertEqual(run["stored"], not mode)
+
+    def test_a_restored_edit_made_before_the_fragment_is_hashed_stops_the_leg(self):
+        """The reply and the expected digest both describe the edited bytes,
+        and publication would compare the restored file with the loaded text."""
+        tb = dc_testbench(self)
+        original = b"* fragment\nV1 out 0 1\nR1 out 0 1k\n"
+        tb.netlist.write_bytes(original)
+        prepare, launch = batch_mod._prepare_dut, batch_mod._exec_klt
+
+        edits = {
+            "added card": original + b"Cextra out 0 2p\n",
+            # ngspice drops a lone CR and joins the cards on either side of it.
+            "joined cards": original.replace(b"1\nR1", b"1\rR1"),
+            "undecodable": original + b"* \xff\n",
+        }
+
+        def submit_then_restore(request_path, *args, **kwargs):
+            proc, transcript = launch(request_path, *args, **kwargs)
+            report = json.loads(proc.stdout)
+            report["environment"]["netlist_closure"] = run_closure(request_path)
+            proc.stdout = json.dumps(report)
+            tb.netlist.write_bytes(original)
+            return proc, transcript
+
+        for (edit, edited), args in itertools.product(
+            edits.items(), (("--subset-reason", self.REASON), ("--no-write",))
+        ):
+            def edit_then_prepare(bench, edited=edited):
+                tb.netlist.write_bytes(edited)
+                return prepare(bench)
+
+            with (
+                self.subTest(edit=edit, args=args),
+                mock.patch.object(batch_mod, "_prepare_dut", side_effect=edit_then_prepare),
+                mock.patch.object(batch_mod, "_exec_klt", side_effect=submit_then_restore) as submit,
+            ):
+                tb.netlist.write_bytes(original)
+                run = self.cli(*args, tb=tb)
+                self._assert_input_refused(run, f"the testbench netlist {tb.netlist} changed")
+                submit.assert_not_called()
+
+    def test_only_the_second_eye_mask_reply_has_bad_inputs(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        archives = tb.experiment_dir / "envelopes"
+        first, second = [
+            json.loads((archives / f"{record_id}.json").read_text())
+            for record_id in ("20261221-165706-62f5951", "20261221-165707-62f5951")
+        ]
+        # Keep the tt, 27 C rows for each rate, with the captured files intact.
+        for report in (first, second):
+            report["corners"] = [
+                row for row in report["corners"]
+                if row["process"] == "tt" and row["temperature_c"] == 27
+            ]
+
+        env = dict(second["environment"])
+        body, dut, fragment = env.pop("netlist_closure")
+        error = {"netlist_closure_error": "include not found"}
+        faults = [
+            ({"netlist_closure": None}, "netlist_closure"),
+            ({"netlist_closure": {}}, "netlist_closure"),
+            ({"netlist_closure": [body, dut, body, fragment]}, fragment["path"]),
+            ({"netlist_closure": [body, dut, fragment, None]}, "netlist_closure[3]"),
+            (error, "netlist_closure_error"),
+            ({**second["environment"], **error}, "netlist_closure_error"),
+        ]
+        for entry, other in ((dut, fragment), (fragment, dut)):
+            for bad in (
+                [], [entry, entry], [{**entry, "scope": "external"}], [{**entry, "sha256": "0" * 64}],
+            ):
+                faults.append(({"netlist_closure": [body, other, *bad]}, entry["path"]))
+        for args in (("--subset-reason", self.REASON), ("--no-write",)):
+            control = self._replay(tb, [first, second], *args)
+            self.assertEqual(control["code"], cli_mod.EXIT_OK, control["err"])
+            for fields, problem in faults:
+                altered = {**second, "environment": {**env, **fields}}
+                with (
+                    self.subTest(args=args, fields=fields),
+                    mock.patch.object(batch_mod, "PointResult", wraps=batch_mod.PointResult) as point,
+                ):
+                    run = self._replay(tb, [first, altered], *args)
+                    self._assert_input_refused(run, problem)
+                    self.assertIn("swept-2", run["err"])
+                    self.assertEqual(point.call_count, len(first["corners"]))
 
     def test_multiline_diagnostic_stays_in_one_result_cell(self):
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye")

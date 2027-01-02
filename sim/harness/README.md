@@ -238,18 +238,22 @@ minting a record:
   rates, or omit the IDs to check the cited pair.
 
   `verify` also requires proof that the run read the bench's own inputs
-  (`include_problems`, #2100). The body names its DUT and fragment by path,
+  (`batch.include_problems`, #2100). The body names its DUT and fragment by path,
   so its digest does not change when one of them does. The report's
   `environment.netlist_closure` records the digest of each file the run
   captured. Each file `Testbench.direct_includes` returns — the pairs the
   body is rendered from — must have exactly one closure entry naming its
   repo path, with scope `repo` and the digest of the bench's file now. A
   file outside the checkout has no path in a report and is matched by an
-  `external` entry with its digest. Entry order and the other entries (the
-  body, anything the DUT includes) are not compared. A missing or different
-  entry is a problem naming the record and the input, and the exit code is
-  1. Only the bench's own two files are read. A report whose fragment or DUT
-  has since changed fails here and needs a fresh run.
+  `external` entry with its digest. That entry must sit at the file's own
+  position. The body comes first, then its direct includes in order, then
+  their dependencies. Only a batch record leg accepts that form for a
+  Git-ignored file as well. Envelope verification accepts named
+  entries in any order. Every entry must be a JSON object, including the
+  body and nested dependencies. The verifier identifies a malformed entry
+  by index and a missing or different input by name. Either fails with
+  exit 1. Only the bench's own two files are read. A report whose fragment
+  or DUT has since changed fails here and needs a fresh run.
 
   A bench can declare additional envelope axes, for example
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
@@ -310,7 +314,16 @@ to the `build_mc_request` layout, and `run_swept` builds the record from
 the returned corners. This replaced the earlier one-request-per-point form
 once an extracted-DUT leg had recorded through it (`tmds-final-mux-eye`
 record `20261227-222348-5b5d448`).
-`sim/README.md`'s batch backend section documents its contract.
+
+For each completed reply, `batch.swept_results` calls `batch.include_problems`
+with `require_named_positions=True` before constructing points (#2163).
+This checks that the body included each input directly, since a nested
+file can have the expected path and digest. All rate
+windows share one `Testbench.direct_includes` capture, which reuses the DUT
+digest from the body's provenance comment. The body, Git ignore check and
+reply checks all use the paths resolved before hashing. A later symlink
+change cannot redirect a check to a nested include. See the [batch backend
+contract](../README.md#batch-backend---backend-batch) for legacy replies.
 
 ## Staging the client's model inputs (`--stage-models`)
 
@@ -562,7 +575,12 @@ to the fragment text the loader validated, and both runners refuse a fragment
 that changed during the run the same way, naming the file and exiting 3
 (issue #1940). That comparison is of decoded text: an edit to line endings
 alone, or one restored before the capture, passes it. A `--no-write` run and a
-`--dry-run` preview publish nothing and make neither check.
+`--dry-run` preview publish nothing and skip these publication checks.
+A batch leg, `--no-write` included, makes the same text comparison on the
+read it hashes before the first request, then checks the input digests in
+each reply. An edit restored before the grid finished is therefore refused
+with exit 2 whether it landed before that read or after it, unless the reply
+carries no input digests.
 
 `subset_reason` (optional) pre-declares why this experiment's grid is a
 deliberate subset of the mandated matrix — for a testbench that sweeps an

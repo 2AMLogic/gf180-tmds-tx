@@ -73,6 +73,7 @@ from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
+from harness.batch import include_problems  # noqa: E402
 from harness.corners import CORNERS, resolve_corners, resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb, validate_transient  # noqa: E402
@@ -120,6 +121,10 @@ def _default_reading(limits: dict | None) -> float:
     return 1.0
 
 
+#: The closure's first entry, the body, which no check reads.
+BODY_ENTRY = {"path": "sim/exp/envelopes/r.body.spice", "scope": "repo", "sha256": "0" * 64}
+
+
 def _synthetic_report(tb, rate=None, *, status="pass", readings=None):
     """A report shaped like ``klt sim``'s for ``tb``'s grid (or rate slice),
     every measurement passing. The UI tracks the rate (so the spread checks
@@ -158,7 +163,7 @@ def _synthetic_report(tb, rate=None, *, status="pass", readings=None):
         )
     return {
         "schema_version": 2,
-        "environment": {"netlist_closure": recorded_closure(tb.dut, tb.netlist)},
+        "environment": {"netlist_closure": [BODY_ENTRY, *recorded_closure(tb.dut, tb.netlist)]},
         "status": status,
         "corner_count": len(corners),
         "passed": len(corners),
@@ -1512,8 +1517,6 @@ def _closure_faults(include, other):
         ("path in another case", put(path=path.upper()), _unproven(0)),
         ("placed by digest alone", put(path=None, scope="external"), _unproven(0)),
         ("no path", drop("path"), _unproven(0)),
-        ("entry is its path, not an object",
-         lambda entries, at: entries.__setitem__(at, path), _unproven(0)),
         ("entry repeated",
          lambda entries, at: entries.append(dict(entries[at])), _unproven(2)),
         ("a second entry with another digest",
@@ -1536,7 +1539,7 @@ def _closure_faults(include, other):
 
 
 class IncludeClosureTests(unittest.TestCase):
-    """``klt.include_problems`` (issue #2100): a report shows that its run
+    """``include_problems`` (issue #2100): a report shows that its run
     read the bench's DUT and fragment only when the include closure it
     recorded holds each of them once, by path, with scope ``repo`` and the
     digest of the bench's file. Every archived report is a fixture; each is
@@ -1560,7 +1563,7 @@ class IncludeClosureTests(unittest.TestCase):
 
     @staticmethod
     def problems(record_id, closure, includes):
-        return klt.include_problems(
+        return include_problems(
             record_id, {"environment": {"netlist_closure": closure}}, includes
         )
 
@@ -1643,7 +1646,18 @@ class IncludeClosureTests(unittest.TestCase):
                             [subject + problem for problem in problems],
                         )
                         rejected += 1
-        self.assertEqual(rejected, len(self.current) * 2 * 20)
+        self.assertEqual(rejected, len(self.current) * 2 * 19)
+
+    def test_a_non_object_invalidates_the_closure_at_its_original_index(self):
+        for slug, record_id, includes, closure in self.current:
+            for at, entry in enumerate(closure):
+                with self.subTest(bench=slug, record=record_id, index=at):
+                    altered = list(closure)
+                    altered[at] = entry["path"]
+                    self.assertEqual(
+                        self.problems(record_id, altered, includes),
+                        [f"{record_id}: environment.netlist_closure[{at}] must be an object"],
+                    )
 
     def test_a_report_with_no_closure_list_proves_neither_input(self):
         slug, record_id, includes, closure = self.current[0]
@@ -1666,7 +1680,7 @@ class IncludeClosureTests(unittest.TestCase):
              {"environment": {"netlist_closure_error": "include not found: x.spice"}}),
         ):
             with self.subTest(report=label):
-                self.assertEqual(klt.include_problems(record_id, report, includes), expected)
+                self.assertEqual(include_problems(record_id, report, includes), expected)
         with self.subTest(report="empty closure"):
             self.assertEqual(
                 self.problems(record_id, [], includes),
@@ -1678,31 +1692,37 @@ class IncludeClosureTests(unittest.TestCase):
 
     def test_an_input_outside_the_checkout_is_known_by_its_digest(self):
         """A report gives such a file no path (``{"path": null, "scope":
-        "external"}``), so the digest is all there is to hold it to."""
+        "external"}``), so its digest is held to its place after the body."""
         tb, dut = dut_testbench(self)
         includes = tb.direct_includes()
         self.assertEqual([i.repo_path for i in includes], [None, None])
-        recorded = recorded_closure(dut, tb.netlist)
-        self.assertEqual([(e["path"], e["scope"]) for e in recorded], [(None, "external")] * 2)
-        body = {"path": "sim/exp/envelopes/r.body.spice", "scope": "repo", "sha256": ZEROS}
-        for label, closure in (
-            ("as recorded", recorded),
-            ("behind the body", [body] + recorded),
-            ("reversed", recorded[::-1]),
-        ):
+        files = recorded_closure(dut, tb.netlist)
+        self.assertEqual([(e["path"], e["scope"]) for e in files], [(None, "external")] * 2)
+        recorded = [BODY_ENTRY, *files]
+        nested = {"path": None, "scope": "external", "sha256": ZEROS}
+        for label, closure in (("as recorded", recorded), ("a nested include", recorded + [nested])):
             with self.subTest(closure=label):
                 self.assertEqual(self.problems("r", closure, includes), [])
 
-        def missing(include):
+        def missing(include, at):
             return (
-                f"r: {include.role} {include.path}: no 'external' environment.netlist_closure"
-                f" entry has sha256 {include.sha256}, the digest of this file outside the"
-                " checkout"
+                f"r: {include.role} {include.path}: environment.netlist_closure[{at}] is not an"
+                f" 'external' entry with sha256 {include.sha256}, the digest of this file"
+                " outside the checkout"
             )
 
-        for at, include in enumerate(includes):
+        both = [missing(include, at) for at, include in enumerate(includes, 1)]
+        for label, closure in (
+            ("without the body", files), ("inputs swapped", [BODY_ENTRY, *files[::-1]]),
+        ):
+            with self.subTest(closure=label):
+                self.assertEqual(self.problems("r", closure, includes), both)
+
+        for at, include in enumerate(includes, 1):
             for label, edit in (
-                ("entry removed", lambda entries, at: entries.pop(at)),
+                # The bytes the bench holds, reached through the changed file.
+                ("expected bytes only in a nested include",
+                 lambda entries, at: entries.append(entries[at]) or entries.__setitem__(at, nested)),
                 ("another digest", lambda entries, at: entries[at].update(sha256=ZEROS)),
                 ("null digest", lambda entries, at: entries[at].update(sha256=None)),
                 ("named by its host path",
@@ -1714,24 +1734,23 @@ class IncludeClosureTests(unittest.TestCase):
                 altered = copy.deepcopy(recorded)
                 edit(altered, at)
                 with self.subTest(input=include.role, fault=label):
-                    self.assertEqual(self.problems("r", altered, includes), [missing(include)])
+                    self.assertEqual(self.problems("r", altered, includes), [missing(include, at)])
         # A bench with no DUT includes its fragment alone.
         alone = options_testbench(self)
         (only,) = alone.direct_includes()
         self.assertEqual(only.role, "testbench")
-        self.assertEqual(self.problems("r", recorded_closure(alone.netlist), (only,)), [])
-        # With no path to tell two files apart, equal bytes are one input:
-        # both fixtures write the same fragment, so the closure recorded for
-        # the first bench vouches for the second's as well.
+        alone_closure = [BODY_ENTRY, *recorded_closure(alone.netlist)]
+        self.assertEqual(self.problems("r", alone_closure, (only,)), [])
+        # Both fixtures write the same fragment, but the first bench's body
+        # includes its DUT where this one includes the fragment.
         self.assertEqual(only.sha256, includes[1].sha256)
-        self.assertEqual(self.problems("r", recorded, (only,)), [])
+        self.assertEqual(self.problems("r", recorded, (only,)), [missing(only, 1)])
         alone.netlist.write_text("* another fragment\n")
         (rewritten,) = alone.direct_includes()
-        self.assertEqual(self.problems("r", recorded, (rewritten,)), [missing(rewritten)])
+        self.assertEqual(self.problems("r", alone_closure, (rewritten,)), [missing(rewritten, 1)])
 
-    def test_the_check_opens_nothing(self):
-        """A path in the report is compared, never read: the closure here
-        names files that exist, and the check still reaches none of them."""
+    def test_the_check_neither_opens_nor_resolves_paths(self):
+        """Use the captured paths even when the live files have moved."""
         slug, record_id, includes, closure = self.current[0]
         decoys = [
             {"path": "signoff/manifest.json", "scope": "repo", "sha256": ZEROS},
@@ -1742,6 +1761,7 @@ class IncludeClosureTests(unittest.TestCase):
             raise AssertionError("include_problems opened a file")
 
         with (
+            mock.patch.object(Path, "resolve", side_effect=AssertionError("resolved a path")),
             mock.patch.object(Path, "read_text", no_read),
             mock.patch.object(Path, "read_bytes", no_read),
             mock.patch.object(Path, "open", no_read),
@@ -1780,6 +1800,19 @@ class DirectIncludeTests(unittest.TestCase):
         self.assertEqual(again[0].sha256, hashlib.sha256(dut.read_bytes()).hexdigest())
         self.assertNotEqual(again[0].sha256, includes[0].sha256)
         self.assertEqual(again[1], includes[1])
+
+    def test_retargeting_a_symlink_changes_only_the_next_capture(self):
+        tb = options_testbench(self)
+        external = tb.netlist.rename(tb.netlist.with_name("external.spice"))
+        tracked = _ALL_TB_BY_NAME["pad-cap-budget"].netlist
+        tb.netlist.symlink_to(tracked)
+        (first,) = tb.direct_includes()
+        tb.netlist.unlink()
+        tb.netlist.symlink_to(external)
+        (second,) = tb.direct_includes()
+        self.assertEqual(first.path, tracked)
+        self.assertEqual(first.repo_path, tracked.relative_to(REPO).as_posix())
+        self.assertEqual((second.path, second.repo_path), (external, None))
 
     def test_a_file_of_the_checkout_has_the_path_a_report_names_it_by(self):
         for slug, tb in _ALL_TB_BY_NAME.items():
@@ -3968,7 +4001,7 @@ class CitedEnvelopeTests(unittest.TestCase):
 
             with self.subTest(bench=slug, citation=citation["file"], check="bench inputs"):
                 includes = load_tb(SIM_DIR / slug).direct_includes()
-                self.assertEqual(klt.include_problems(report_path.stem, report, includes), [])
+                self.assertEqual(include_problems(report_path.stem, report, includes), [])
 
             with self.subTest(bench=slug, citation=citation["file"], check="body pin"):
                 body_path = report_path.with_suffix(".body.spice")

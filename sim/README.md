@@ -489,6 +489,28 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   recorded). An errored corner, or one that answers fewer measurements than
   the bench declares, is an `error`/`failed` point, so the record's status
   is `error` and never `pass`.
+- **Input files.** Before the first request, the harness resolves the paths
+  of the testbench fragment and any DUT and hashes each file once. Every
+  request and reply check uses those paths for the whole leg, even if a
+  symlink changes while a job runs. If the fragment text differs from what
+  the loader validated, the harness exits 2 before submitting anything,
+  including with `--no-write`. The harness checks
+  each completed report's `environment.netlist_closure` against those
+  digests before reading the points. Each checkout file needs exactly one
+  entry with its repo path and scope `repo`. Files outside the checkout
+  match by digest with scope `external`. So does a Git-ignored file, such as
+  a frozen DUT copy under `sim/.work/`, unless an entry names its path.
+  In that case the repo rule applies. Each input must occupy its own
+  position in the list, even when its path and digest match. The order is
+  the body, the PDK design include if klt shipped it, any DUT, then the
+  fragment. Later dependencies are allowed. For example, a wrapper that
+  includes the selected DUT can change the load, so a reply for that
+  wrapper counts only when the wrapper itself was selected. Every entry
+  must be a JSON object. A missing or mismatched input, malformed list or
+  `netlist_closure_error` stops the leg with exit 2 before progress or
+  recording, including with `--no-write`. Older batch reports with neither
+  field remain readable, but cannot establish which bytes ran. Envelope
+  verification always requires the list.
 - **Receipt identity.** A corner is recorded under the point its receipt
   names: every corner of a swept report echoes its `process`,
   `temperature_c` and `params` (`vdd_val`, `rate_val`), so all four of a
