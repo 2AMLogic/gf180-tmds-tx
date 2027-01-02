@@ -92,15 +92,14 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+from flow.verilog import CELL_PREFIX, STD_CELL_LIB, instance_declarations  # noqa: E402
 from sim.harness.pdk import Pdk  # noqa: E402
-from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses instance_declarations)
-from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB/CELL_PREFIX)
 
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "gate_level_sim"
 
 CLOCK_PERIOD_NS = 50  # see this module's docstring, "Test clock period"
 
-_GUARD_PREFIX = synth.CELL_PREFIX.upper()
+_GUARD_PREFIX = CELL_PREFIX.upper()
 _GUARD_BLOCK_RE = re.compile(
     rf"^`ifndef ({re.escape(_GUARD_PREFIX)}\w+_V)\n.*?\n`endif // \1\n",
     re.MULTILINE | re.DOTALL,
@@ -116,12 +115,12 @@ class GateLevelSimError(RuntimeError):
 
 
 def guard_for(cell_type: str) -> str:
-    return f"{_GUARD_PREFIX}{cell_type[len(synth.CELL_PREFIX):].upper()}_V"
+    return f"{_GUARD_PREFIX}{cell_type[len(CELL_PREFIX):].upper()}_V"
 
 
 def _instantiated_types(text: str) -> set[str]:
     """Collect types directly because modules in one guard can reuse instance names."""
-    return {cell for cell, _ in pnr.instance_declarations(text)}
+    return {cell for cell, _ in instance_declarations(text)}
 
 
 def transitive_closure(used_types: set[str], blocks: dict[str, str]) -> list[str]:
@@ -170,9 +169,7 @@ def dedupe_module_paths(block_text: str) -> str:
 
 
 def build_filtered_library(pdk: Pdk, netlist_text: str) -> Path:
-    lib_path = (
-        pdk.path / "libs.ref" / synth.STD_CELL_LIB / "verilog" / f"{synth.STD_CELL_LIB}.v"
-    )
+    lib_path = pdk.path / "libs.ref" / STD_CELL_LIB / "verilog" / f"{STD_CELL_LIB}.v"
     if not lib_path.is_file():
         raise GateLevelSimError(f"expected gf180mcu vendor Verilog library not found: {lib_path}")
 
@@ -192,7 +189,7 @@ def build_filtered_library(pdk: Pdk, netlist_text: str) -> Path:
         total_rewritten += n
 
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = BUILD_DIR / f"{synth.STD_CELL_LIB}.gate_level_filtered.v"
+    out_path = BUILD_DIR / f"{STD_CELL_LIB}.gate_level_filtered.v"
     out_path.write_text("\n".join(out_blocks))
     print(
         f"Filtered vendor library: {len(needed)} of {len(blocks)} cell blocks compiled "
@@ -203,7 +200,7 @@ def build_filtered_library(pdk: Pdk, netlist_text: str) -> Path:
 
 
 def primitives_path(pdk: Pdk) -> Path:
-    p = pdk.path / "libs.ref" / synth.STD_CELL_LIB / "verilog" / "primitives.v"
+    p = pdk.path / "libs.ref" / STD_CELL_LIB / "verilog" / "primitives.v"
     if not p.is_file():
         raise GateLevelSimError(f"expected gf180mcu vendor primitives.v not found: {p}")
     return p
