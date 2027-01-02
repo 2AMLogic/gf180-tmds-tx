@@ -143,10 +143,7 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
 
 
 class RequestCornerError(ValueError):
-    """A ``klt sim`` request's ``corners.process`` cannot be read as harness
-    corners: an entry names none, or does not send its named corner's model
-    sections -- or, for a saved request, ``_explicit_points`` replaces the
-    axis altogether."""
+    """A ``klt sim`` request overrides its grid or has invalid processes or sweep rows."""
 
 
 def request_corners(processes: object) -> list[Corner]:
@@ -240,6 +237,46 @@ def saved_request_processes(request: object) -> list[str]:
     except RequestCornerError as exc:
         raise RequestCornerError(f"the saved request's {exc}") from exc
     return [corner.name for corner in sent]
+
+
+def request_param_rows(params: object, *names: str) -> list[tuple[float, ...]]:
+    """Read aligned ``corners.params`` rows in the caller's column order.
+
+    All columns must align, even when a caller reads only some of them.
+    Check uniqueness on the requested coordinates (all columns by default)
+    before expanding into a set, which would hide a duplicate (#2187).
+    Individual values can repeat. Rows count from one.
+    """
+    # testbench imports the default axes from this module.
+    from .testbench import is_finite_number
+
+    if not isinstance(params, dict) or not params:
+        raise RequestCornerError("corners.params must contain sweep columns")
+    for name, column in params.items():
+        if not isinstance(column, list):
+            raise RequestCornerError(f"corners.params.{name} must be a list")
+    if len({len(column) for column in params.values()}) != 1:
+        sizes = ", ".join(f"{name}={len(column)}" for name, column in params.items())
+        raise RequestCornerError(f"corners.params columns have different lengths: {sizes}")
+    names = names or tuple(params)
+    try:
+        columns = [params[name] for name in names]
+    except KeyError as exc:
+        raise RequestCornerError(f"corners.params is missing {exc}") from exc
+    if not columns[0]:
+        raise RequestCornerError("corners.params contains no rows")
+
+    first: dict[tuple[float, ...], int] = {}
+    for index, row in enumerate(zip(*columns), start=1):
+        if not all(is_finite_number(value) for value in row):
+            raise RequestCornerError(f"corners.params row {index} must contain finite numbers")
+        if row in first:
+            values = ", ".join(f"{name}={value}" for name, value in zip(names, row))
+            raise RequestCornerError(
+                f"corners.params row {index} repeats row {first[row]} ({values})"
+            )
+        first[row] = index
+    return list(first)
 
 
 def supply_points(

@@ -117,12 +117,15 @@ custom duty request may send any subset of the harness corners, as the
 nominal runs send `tt` alone, but each under its own bundle. Only `verify`
 requires all five.
 
-The command then requires 270 Mbps at every requested duty. If any
-requested rate differs, it names both rates and exits 1 before printing
-either table. It checks each reported point, including its rate, against
-the request and exits 1 for missing, unexpected, duplicated or unmeasured
-points. With complete coverage it reports each duty slice's binding
-corner and margin.
+All `corners.params` columns must have the same length. Each combination
+of supply, rate and duty must be unique, and every rate must be 270 Mbps.
+If a combination repeats, the command names both rows, counting from one.
+If a rate differs, it names both rates. Either error or an uneven column
+makes the command exit 1 before printing either table.
+It checks each reported point, including its rate, against the request
+and exits 1 for missing, unexpected, duplicated or unmeasured points.
+With complete coverage it reports each duty slice's binding corner and
+margin.
 
 Each 50% control needs exactly one 270 Mbps realmux corner at the same
 process, temperature and supply. That corner must be measured and have a

@@ -1263,12 +1263,9 @@ def _units(request: dict) -> list[corners_mod.PvtPoint]:
     ``run_envelope.py verify`` holds a saved request to (issue #2107); the
     expansion below stays this module's own."""
     corners = request["corners"]
-    params = corners["params"]
-    if len(params["vdd_val"]) != len(params["rate_val"]):
-        raise AssertionError("corners.params columns differ in length")
-    rows = list(zip(params["vdd_val"], params["rate_val"]))
     try:
         processes = corners_mod.request_corners(corners["process"])
+        rows = corners_mod.request_param_rows(corners["params"], "vdd_val", "rate_val")
     except corners_mod.RequestCornerError as exc:
         raise AssertionError(f"request over {request['netlist']}: {exc}") from exc
     return [
@@ -1485,6 +1482,16 @@ class SweptRequestTests(unittest.TestCase):
                     self.assertEqual(units, expected)
             total += len(units)
         self.assertEqual(total, 180)
+
+    def test_repeated_pair_is_refused_before_expanding_the_request(self):
+        stem = "cml-driver-eye-mask_270mbps"
+        request = json.loads(gen.generate_all()[gen.REQUESTS_DIR / f"{stem}.json"])
+        for column in request["corners"]["params"].values():
+            column.append(column[1])
+        with self.assertRaises(AssertionError) as ctx:
+            _units(request)
+        self.assertIn(f"bodies/{stem}.spice", str(ctx.exception))
+        self.assertIn("corners.params row 4 repeats row 2", str(ctx.exception))
 
     def test_sections_of_another_corner_are_reported_by_request_and_corner(self):
         """A process entry is more than its name: the typical diode section

@@ -127,6 +127,8 @@ sim/
 > and fragment (#2100). Before the grid can pass, the saved request must
 > send each process corner once with its own model sections (#2107) and
 > match the bench's current formulas, limits and row tags in order (#2065).
+> Its `corners.params` columns must have equal lengths and form distinct
+> rows (#2187). A rate can repeat across supplies or duties.
 > For a rate-sliced bench, pass all record IDs together, or omit them to
 > check the manifest citations.
 > A report that fails `verify`
