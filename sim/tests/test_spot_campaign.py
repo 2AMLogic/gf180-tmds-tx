@@ -2260,6 +2260,15 @@ class RecordTests(CampaignCase):
                 "entries[0]: uri key does not end in the entry's sha256",
             ),
             ("bad-entry", json.dumps({"size": None}), "entries[0]: missing size"),
+            # Issue #2118: a well-formed entry that is not about the staged log.
+            ("bad-entry", json.dumps({"size": 1}), "reports size 1 and sha256"),
+            (
+                "bad-entry",
+                json.dumps(
+                    {"sha256": "0" * 64, "uri": "artifact:evidence/o__r/" + "0" * 64}
+                ),
+                "and sha256 000000000000... but the staged log",
+            ),
             # Issue #2138: every key ends in the right digest and names the
             # broker, which the manifest check took for a logical key.
             (

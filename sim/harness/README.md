@@ -149,15 +149,13 @@ python3 sim/run_corners.py smoke-cml-pair --corners tt --temps -40 125   # a sub
 python3 sim/run_corners.py smoke-cml-pair --rates 742.5   # target rate only (needs --subset-reason or --no-write)
 ```
 
-**Subsets need a reason.** `sim/README.md` requires every record's *Corner
-matrix run* field to be the full mandated matrix "unless the record states why
-a subset was used". The runner enforces that: if the grid you asked for is
-missing a mandated temperature, a mandated supply, any of the five MOS
-corners (`tt`/`ff`/`ss`/`fs`/`sf`), or (for a testbench with a declared rate
-axis) a mandated rate, it refuses to write a record unless you supply
-`--subset-reason '<why>'` (which is copied verbatim into the record), or pass
-`--no-write` because you are only debugging. The refusal and the record both
-name what is missing — for the process axis, each absent corner:
+**Subsets need a reason.** `sim/README.md` requires a justification for any
+recorded grid missing a mandated temperature, supply, MOS corner
+(`tt`/`ff`/`ss`/`fs`/`sf`) or declared rate. Supply a nonblank string through
+`--subset-reason '<why>'` or the manifest's `subset_reason`. The runner checks
+the selected reason before simulation and copies it verbatim into the record.
+Use `--no-write` for debugging. Both the refusal and the record list the gaps,
+including each missing MOS corner.
 
 ```
 error: this run is a subset of the PVT matrix CLAUDE.md mandates:
@@ -859,7 +857,9 @@ size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
 or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
 before simulating; a broker failure after the grid exits 3 with the staged
 bytes kept and no manifest or record written. So does a put that exits 0 but
-leaves a manifest the committed-manifest lint would reject: the writer and
+leaves a manifest the committed-manifest lint would reject, or one whose
+entries do not describe the staged logs (each name, size and sha256 is
+compared with the staged log it must name): the writer and
 `scripts/check_artifact_manifests.py` read it with one function
 (`sim/harness/artifact_manifest.py`).
 

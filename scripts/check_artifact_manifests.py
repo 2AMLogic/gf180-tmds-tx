@@ -25,14 +25,13 @@ For every tracked ``manifests/artifacts/*.manifest.json``:
 Every check that reads only the manifest is
 ``sim/harness/artifact_manifest.py``'s ``read_manifest``, which the writer
 (``sim/harness/evidence_store.py``) applies to a manifest before publishing
-it. The checks against the Git index -- no stored object's bytes committed --
-are made here.
+it, and both hash a file with that module's one streaming read. The checks
+against the Git index -- no stored object's bytes committed -- are made here.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 import subprocess
 import sys
@@ -44,17 +43,13 @@ from git_tracked import tracked_files
 # Resolved from this file, not --root or the working directory.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sim"))
 
-# ``entry_problems`` stays importable from this module.
-from harness.artifact_manifest import entry_problems, read_manifest  # noqa: E402, F401
+# ``entry_problems`` and ``sha256_of`` stay importable from this module.
+from harness.artifact_manifest import (  # noqa: E402, F401
+    entry_problems,
+    read_manifest,
+    sha256_of,
+)
 from harness.evidence_lint import MANIFEST_PATH_RE  # noqa: E402
-
-
-def sha256_of(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 class CheckResult(NamedTuple):
