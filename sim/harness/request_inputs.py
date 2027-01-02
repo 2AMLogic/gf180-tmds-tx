@@ -148,20 +148,31 @@ def translate_measurements(
         for old, new in node_rewrites
     )
 
-    def rewrite(expr: str) -> str:
-        """One harness ``measure`` expression -> a ``klt sim`` expression:
-        the node rewrites in table order, then ``m_<name>`` -> ``<name>``.
-        The harness prefixes every measurement vector with ``m_``; a ``klt
-        sim`` measurement is declared under its bare name, and both a later
-        ``.meas ... PARAM`` card and a later ``expr`` reference results by
-        that bare name (``m_<name>`` errors as an unknown vector) -- the
-        fixture results recorded on klayout-tools#371. Probe arguments
-        remain literal node or source names."""
+    def rewrite(expr: str) -> tuple[str, set[str]]:
+        """Apply node rewrites in order, then strip the harness prefix.
+
+        Both PARAM cards and control-block expressions read earlier results
+        by bare name. Collect those names as we substitute them.
+        """
+        mapped = expr
         for pattern, _old, new in patterns:
-            expr = pattern.sub(new, expr)
-        if "m_" not in expr:
-            return expr
-        return _REF_OR_PROBE_RE.sub(lambda m: m["probe"] or m["name"], expr)
+            mapped = pattern.sub(new, mapped)
+
+        deps: set[str] = set()
+
+        def bare_name(match: re.Match[str]) -> str:
+            name = match["name"]
+            if name is None:
+                return match[0]  # Keep the whole probe, including any m_ nodes.
+            deps.add(name)
+            return name
+
+        rewritten = _REF_OR_PROBE_RE.sub(bare_name, mapped) if "m_" in mapped else mapped
+        # A PEX rewrite can introduce or hide an m_ reference. Dependencies
+        # always come from the original formula.
+        if mapped != expr:
+            deps = measurement_refs(expr)
+        return rewritten, deps
 
     entries: list[dict] = []
     raw_names: set[str] = set()
@@ -170,15 +181,14 @@ def translate_measurements(
             entries.append({"name": name, "spice": f".meas {kind} {name} {expr}"})
             raw_names.add(name)
 
-    # The control-block expressions still awaiting emission, in declared
-    # order, each with its m_ references parsed once. A formula over raw-card
-    # results alone is emitted here as a PARAM card and never enters the
-    # map, so the map's keys are exactly the names an expression can read.
-    pending: dict[str, set[str]] = {}
+    # Only control-block expressions enter this map, in declared order.
+    # Once PARAM selection is done we only iterate the dependencies, so
+    # keep a compact tuple beside each rewritten formula until emission.
+    pending: dict[str, tuple[str, tuple[str, ...]]] = {}
     for name, expr in tb.measure.items():
         if name in raw_names:
             continue
-        deps = measurement_refs(expr)
+        rewritten, deps = rewrite(expr)
         unknown = [dep for dep in deps if dep not in tb.measure]
         if unknown:
             raise EnvelopeError(
@@ -186,15 +196,14 @@ def translate_measurements(
                 f"measurement(s) {sorted(unknown)}"
             )
         if deps and deps <= raw_names:
-            rewritten = rewrite(expr)
             entries.append({"name": name, "spice": f".meas {kind} {name} PARAM='{rewritten}'"})
         else:
-            pending[name] = deps
+            pending[name] = rewritten, tuple(deps)
 
     # All references are known, so a dependency outside pending is a raw or
     # PARAM card result. A control-block expression cannot read either.
-    for name, deps in pending.items():
-        unreadable = sorted(dep for dep in deps if dep not in pending)
+    for name, (_rewritten, refs) in pending.items():
+        unreadable = sorted(dep for dep in refs if dep not in pending)
         if unreadable:
             raise EnvelopeError(
                 f"{tb.name}: measurement {name!r} depends on {unreadable} "
@@ -206,16 +215,15 @@ def translate_measurements(
 
     # Topological order over the pending expressions, stable: declared order
     # wherever it already satisfies the dependencies. The two checks above
-    # leave every pending reference pointing at another pending name, so the
-    # parsed references are the dependency set as they stand. An expression
-    # is ready exactly when none of its dependencies remain in the map: the
-    # one deletion per emission is what makes it visible to the rest of its
-    # round and drops it from every later one.
+    # leave every pending reference pointing at another pending name. An
+    # expression is ready as soon as none of its dependencies remain in
+    # the map, including those emitted earlier in the same round.
     while pending:
         names = list(pending)
         for name in names:
-            if pending.keys().isdisjoint(pending[name]):
-                entries.append({"name": name, "expr": rewrite(tb.measure[name])})
+            rewritten, refs = pending[name]
+            if pending.keys().isdisjoint(refs):
+                entries.append({"name": name, "expr": rewritten})
                 del pending[name]
         if len(pending) == len(names):
             raise EnvelopeError(
@@ -353,4 +361,7 @@ def request_measurements(
     for entry in entries:
         if "expr" in entry:
             _check_shape(tb, entry["name"], entry["expr"])
+    if not tb.checks and not spec_rows:
+        # Translation already produced fresh entries for this request.
+        return entries
     return tag_measurements(entries, tb, spec_rows)
