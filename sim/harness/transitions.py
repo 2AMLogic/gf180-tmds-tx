@@ -215,7 +215,7 @@ def expand(block: object, where: str) -> dict[str, str]:
     """
     if not isinstance(block, dict):
         raise ValueError(f"{where}: 'transitions' must be an object")
-    unknown = sorted(set(block) - _BLOCK_KEYS)
+    unknown = sorted(block.keys() - _BLOCK_KEYS)
     if unknown:
         raise ValueError(f"{where}: 'transitions' has unknown key(s) {unknown}")
 
@@ -239,7 +239,7 @@ def expand(block: object, where: str) -> dict[str, str]:
     if reference is not None:
         reference = _operand(reference, "reference", where)
     edges = block["edges"]
-    stray = sorted(set(edges) - set(EDGES))
+    stray = sorted(edges.keys() - EDGES)
     if stray:
         raise ValueError(
             f"{where}: 'transitions.edges' has unknown edge(s) {stray}; "
@@ -247,7 +247,7 @@ def expand(block: object, where: str) -> dict[str, str]:
         )
     windows: dict[str, str] = {}
     for edge, spec in edges.items():
-        if not isinstance(spec, dict) or set(spec) != _EDGE_KEYS:
+        if not isinstance(spec, dict) or spec.keys() != _EDGE_KEYS:
             raise ValueError(
                 f"{where}: 'transitions.edges.{edge}' needs exactly the keys "
                 f"{sorted(_EDGE_KEYS)}"
