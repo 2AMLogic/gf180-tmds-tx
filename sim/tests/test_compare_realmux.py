@@ -263,8 +263,8 @@ class ExpectedPointsTests(unittest.TestCase):
                 self.assertEqual(cmp_mod.expected_points(request), set(points))
 
     def test_supported_temperature_strings_preserve_a_subset(self):
-        request, points = _grid(processes=("tt",), temperatures=(27.0, -12.5))
-        request["corners"]["temperature_c"] = ["27", "-12.5"]
+        request, points = _grid(processes=("tt",), temperatures=(27.0, -12.5, 0.5, 0.125))
+        request["corners"]["temperature_c"] = ["27", "-12.5", "+.5", "1.25e-1"]
         self.assertEqual(cmp_mod.expected_points(request), set(points))
 
     def test_a_name_is_a_process_only_with_its_own_sections(self):
@@ -1191,6 +1191,8 @@ class CommittedEnvelopeTests(unittest.TestCase):
         for temperatures in (
             [-40, 27, 125, 125], [-40, 27, 125, "27"], [False], [None], ["nan"],
             [-40, "27.0", 125], [-40, 27, "125e0"], [float("inf")], [10**400], [], "125", None,
+            [-40, 27, "125\n"], [-40, 27, "125\t"], [-40, 27, "1_25"], [-40, 27, "１２５"],
+            [" -12.5"], ["-12.5\n"], ["-1_2.5"],
         ):
             with self.subTest(temperatures=temperatures):
                 request["corners"]["temperature_c"] = temperatures

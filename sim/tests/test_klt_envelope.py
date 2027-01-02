@@ -3988,6 +3988,23 @@ class VerifySavedProcessTests(unittest.TestCase):
                         self.assertIn(field, out.removeprefix(summary))
                         self.assertTrue(out.endswith(self.FAIL.format(1)), out)
 
+    def test_unrunnable_temperature_strings_fail_by_record_in_both_modes(self):
+        # Python reads each as 125, but klt passes the original string to ngspice.
+        for slug in ("cml-driver-eye", self.MASK):
+            path = self.requests[slug][-1]
+            request = json.loads(path.read_text())
+            prefix = f"PROBLEM: {self.record_id(path)}: the saved request's corners.temperature_c"
+            for mode, ids in self.modes(slug):
+                summary = self.passing(slug, ids)
+                for value in ("125\n", "125\t", "1_25", "１２５"):
+                    with self.subTest(bench=slug, mode=mode, temperature=value):
+                        request["corners"]["temperature_c"][-1] = value
+                        code, out, err = self.verify(slug, ids, {path: request})
+                        self.assertEqual((code, err), (1, ""))
+                        self.assertTrue(out.startswith(summary + prefix), out)
+                        self.assertIn(repr(value), out.removeprefix(summary))
+                        self.assertTrue(out.endswith(self.FAIL.format(1)), out)
+
     def test_slice_reports_missing_and_unexpected_coordinates_in_both_modes(self):
         path = self.requests[self.MASK][-1]
         for axis, replacement, differences in (

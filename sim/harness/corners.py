@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -247,9 +248,14 @@ def saved_request_processes(request: object) -> list[str]:
     return [corner.name for corner in sent]
 
 
+_TEMPERATURE_TOKEN = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+
+
 def request_temperatures(values: object) -> tuple[float, ...]:
     """Read the temperatures before a set of points can hide a repeat.
 
+    klt writes the original string into the ngspice deck. Check the whole
+    token before float() can accept whitespace, underscores or non-ASCII digits.
     Compare numeric values so that 27 and "27" describe one coordinate.
     For integral temperatures, klt 0.10.0 builds the corner ID by calling
     int() on the original value, which accepts "27" but fails on "27.0".
@@ -261,6 +267,8 @@ def request_temperatures(values: object) -> tuple[float, ...]:
         raise RequestCornerError(f"{field} must be a nonempty list")
     temperatures = []
     for value in values:
+        if isinstance(value, str) and not _TEMPERATURE_TOKEN.fullmatch(value):
+            raise RequestCornerError(f"{field} contains {value!r}, expected a single ASCII decimal")
         try:
             temperature = finite_float(value, field=field)
         except ValueError as exc:

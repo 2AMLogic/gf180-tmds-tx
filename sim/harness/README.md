@@ -302,9 +302,12 @@ minting a record:
 
   Both `verify` and `cml-driver-duty-eye/compare_realmux.py` use
   `corners.request_temperatures` to reject invalid or repeated temperatures
-  before expanding a grid. For an integral temperature, use a JSON number
-  such as `27.0` or an integer string such as `"27"`. Pinned `klt` calls
-  `int()` on that value when forming the corner ID, so `"27.0"` fails.
+  before expanding a grid. A temperature string must be a single ASCII
+  decimal such as `"-12.5"`. Pinned `klt` writes the original string into
+  the ngspice deck, where whitespace and digit separators can break the
+  run. For an integral temperature, use a JSON number such as `27.0` or
+  an integer string such as `"27"`. `klt` calls `int()` on that value when
+  forming the corner ID, so `"27.0"` fails.
   The comparator expands the requested subset,
   so a nominal `tt`-only request still compares and typical sections sent
   as `ss` exit 1 before either table (#2184).
