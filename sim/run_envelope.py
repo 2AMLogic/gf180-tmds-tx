@@ -43,6 +43,9 @@ that is not a ``.json`` report is an error, never a pointer to the report
 beside it. Before a whole grid can pass, its saved request must specify
 the analysis the bench resolves now. For a sliced bench, ``verify`` checks
 and displays the analysis for each rate. A mismatch names both analyses.
+Each saved request must also send every process corner once with its
+model sections in order. A non-null ``_explicit_points`` would replace
+that grid, so ``harness.klt_envelope.process_problems`` rejects it.
 """
 
 from __future__ import annotations
@@ -252,7 +255,10 @@ def _print_rows(report: dict, tb) -> None:
             )
 
 
-def _read_report(tb, path: Path) -> tuple[float | None, dict]:
+def _read_report(tb, path: Path) -> tuple[float | None, dict, dict]:
+    """Print one report's summary and graded rows. Returns the rate of its
+    saved request, the report, and that request, decoded once for all
+    three of its readers here and in :func:`cmd_verify`."""
     report = json.loads(path.read_text())
     engine = format_engine_version(engine_version_from_report(report)) or "ngspice version unreported"
     host = (report.get("environment") or {}).get("engine_host")
@@ -287,7 +293,7 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict]:
         if rate is not None:
             print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
     _print_rows(report, tb)
-    return rate, report
+    return rate, report, request
 
 
 def cited_reports(manifest: dict, slug: str) -> list[Path]:
@@ -313,21 +319,30 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
     must show that its run read the bench's DUT and fragment
     (``klt_envelope.include_problems``) and the set must pass the grid
     check. Both kinds of problem are listed together, after the per-report
-    summaries, so an incomplete run keeps its receipts and diagnostics."""
+    summaries, so an incomplete run keeps its receipts and diagnostics. A
+    set that passes the grid check is also held to its saved requests
+    (``klt_envelope.process_problems``)."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
     else:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
-    reports = [_read_report(tb, path) for path in paths]
+    reports, unsent = [], []
+    for path in paths:
+        rate, report, request = _read_report(tb, path)
+        reports.append((rate, report))
+        unsent += klt_envelope.process_problems(request, tb, path.stem)
     # One read of each file the bench selects, whatever the number of reports.
     includes = tb.direct_includes()
     problems = [
         problem
         for path, (_rate, report) in zip(paths, reports)
         for problem in klt_envelope.include_problems(path.stem, report, includes)
-    ] + klt_envelope.grid_problems(reports, tb)
+    ]
+    # A failing grid keeps its own diagnostics. One that would pass is held
+    # to the model sections its request sent under each process name.
+    problems += klt_envelope.grid_problems(reports, tb) or unsent
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:
