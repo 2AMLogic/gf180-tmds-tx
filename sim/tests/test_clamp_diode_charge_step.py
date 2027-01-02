@@ -315,6 +315,9 @@ class CommandLineTests(unittest.TestCase):
                 status, _, err = self._main("--ngspice", str(engine), *CASE)
                 self.assertEqual((status, err), (0, ""))
                 self.assertEqual(seen.read_bytes(), b"set wnflag=1\nset num_threads=1\n")
+                # The diagnostic owns its case directory: the rerun replaces
+                # what is left there (issue #2181).
+                seen.with_name(".spiceinit").write_bytes(b"set num_threads=4\n")
 
     def test_a_zero_exit_rerun_without_a_fresh_sweep_is_exit_3(self):
         engine = self._engine(self.root / "ngspice", _wrdata(_sweep()))
