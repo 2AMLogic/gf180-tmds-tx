@@ -2062,6 +2062,31 @@ class LocalGridDutPreparationTests(unittest.TestCase):
                     self.assertIn(f"* provenance: schematic  sha256 {digest}", deck)
                     self.assertIn(f'.include "{self.dut}"', deck)
 
+    def test_relative_workdir_launches_the_generated_deck(self):
+        # Repeating the workdir from the child's cwd can silently select a
+        # stale deck while the result cites the intended DUT (issue #2191).
+        root = make_temp_dir(self)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(root)
+        pdk = fake_pdk()
+        for jobs in (None, 1, 2):
+            points = self.points[:1] if jobs is None else self.points
+            expected = standalone_decks(self.tb, pdk, points)
+            for stale in (False, True):
+                with self.subTest(jobs=jobs, stale=stale):
+                    workdir = Path(f"eye {jobs} {'stale' if stale else 'fresh'}")
+                    if stale:
+                        nested = workdir / workdir
+                        nested.mkdir(parents=True)
+                        for point in points:
+                            (nested / f"{point.corner_id}.spice").write_text("* stale deck\n")
+                    with stubbed_ngspice(self, workdir, points, self.TRANSCRIPT) as decks:
+                        if jobs is None:
+                            runner_mod.run_point(self.tb, pdk, points[0], workdir)
+                        else:
+                            runner_mod.run_grid(self.tb, pdk, points, workdir, jobs=jobs)
+                    self.assertEqual(decks, expected)
+
     def test_every_point_is_handed_the_grids_one_preparation(self):
         handed = []
         run_point = runner_mod.run_point
