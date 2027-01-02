@@ -612,11 +612,40 @@ class WrapperTests(unittest.TestCase):
 class TestbenchProbeTests(unittest.TestCase):
     """`v(xmux_m.<node>)` measurements resolve against this wrapper."""
 
+    def _probed_nodes(self, measure: dict[str, str]) -> list[str]:
+        """Every `xmux_m.<node>` in either argument of a `v(...)` call."""
+        nodes = set()
+        for name, expr in measure.items():
+            # ngspice starts an inline comment at `$ `, `;` or `//`, so a
+            # probe written after one would be counted but never measured.
+            self.assertNotRegex(expr, r"\$|;|//", f"{name}: inline comment")
+            for args in re.findall(r"\bv\s*\(([^)]*)\)", expr.lower()):
+                for arg in args.split(","):
+                    instance, _, node = arg.strip().partition(".")
+                    if instance == "xmux_m":
+                        nodes.add(node)
+        return sorted(nodes)
+
+    def test_probes_are_read_from_both_arguments_of_a_voltage_call(self):
+        for expr, nodes in (
+            ("vecmax(v(outp_m,xmux_m.outp)*v(win))", ["outp"]),
+            ("vecmax(V( XMUX_M.SA , xmux_m.tail ))", ["sa", "tail"]),
+            ("TRIG v(xmux_m.sa) VAL=0 RISE=1 TARG v(d0p) VAL=0 RISE=1", ["sa"]),
+            ("vecmax(v(outp_m,outn_m))", []),
+        ):
+            with self.subTest(expr=expr):
+                self.assertEqual(self._probed_nodes({"m": expr}), nodes)
+
+    def test_an_inline_comment_is_refused(self):
+        for comment in ("$ v(xmux_m.tail)", "; v(xmux_m.tail)", "// v(xmux_m.tail)"):
+            with self.subTest(comment=comment):
+                with self.assertRaisesRegex(AssertionError, "inline comment"):
+                    self._probed_nodes({"m": f"vecmax(v(xmux_m.sa)) {comment}"})
+
     def test_every_tb_probe_node_is_a_wrapper_internal_node(self):
         # Read the probes out of the loaded measurements, not the manifest
         # text: a node named only in a description is not measured.
-        expressions = " ".join(tb_mod.load(TB_JSON).measure.values()).lower()
-        probes = sorted(set(re.findall(r"\bv\(xmux_m\.([^)]+)\)", expressions)))
+        probes = self._probed_nodes(tb_mod.load(TB_JSON).measure)
         self.assertEqual(probes, ["sa", "tail"])
 
         text = DUT.read_text()
