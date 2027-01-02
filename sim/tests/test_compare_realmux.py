@@ -758,6 +758,21 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"PROBLEM: missing point {cmp_mod.point_of(dropped)}", out)
         self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
 
+    def test_repeated_process_cannot_collapse_into_a_nominal_subset(self):
+        processes = self.request["corners"]["process"]
+        processes.append(processes[0])
+        self._collect(_report(_grid_corners(self.points)))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("process corner 'tt': 2 entries in the saved request, expected exactly 1", err)
+
+    def test_aligned_extra_sweep_cannot_disappear_from_the_comparison(self):
+        self.request["corners"]["params"]["rterm"] = [50, 27]
+        self._collect(_report(_grid_corners(self.points)))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("corners.params: unexpected column 'rterm'", err)
+
     def test_repeated_request_row_exits_one_before_either_table(self):
         # The report covers both distinct rows. A set would hide the third.
         for column in self.request["corners"]["params"].values():

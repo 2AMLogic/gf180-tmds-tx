@@ -589,6 +589,18 @@ def _coordinate_differences(expected: Iterable, saved: Iterable):
         yield "unexpected", value
 
 
+def process_count_problems(processes: list[str], required: Iterable[str] | None = None) -> list[str]:
+    """Require each declared process once, or each selected name once for a subset."""
+    sent = Counter(processes)
+    expected = dict.fromkeys(sent if required is None else required, 1)
+    for name in sent:
+        expected.setdefault(name, 0)
+    return [
+        f"process corner {name!r}: {sent[name]} entries in the saved request, expected exactly {count}"
+        for name, count in expected.items() if sent[name] != count
+    ]
+
+
 def process_problems(
     request: object, tb: Testbench, grid: ResolvedGrid, record_id: str,
     *, rows: list[tuple[float, ...]] | None = None,
@@ -613,7 +625,7 @@ def process_problems(
     For a sliced bench, reuse the rows already checked to select the rate.
     """
     try:
-        sent = Counter(saved_request_processes(request))
+        processes = saved_request_processes(request)
         assert isinstance(request, dict)
         corners = request["corners"]
         temperatures = request_temperatures(corners.get("temperature_c"))
@@ -626,13 +638,8 @@ def process_problems(
             rows = request_param_rows(params)
         except RequestCornerError as exc:
             return [f"{prefix} {exc}"]
-    expected = Counter(corner.name for corner in grid.corners)
-    problems = [
-        f"{record_id}: process corner {name!r}: {sent[name]} entries in the saved"
-        f" request, expected exactly {expected[name]}"
-        for name in dict.fromkeys((*expected, *sent))
-        if sent[name] != expected[name]
-    ]
+    required = (corner.name for corner in grid.corners)
+    problems = [f"{record_id}: {problem}" for problem in process_count_problems(processes, required)]
     for kind, temperature in _coordinate_differences(grid.temperatures_c, temperatures):
         problems.append(f"{prefix} corners.temperature_c: {kind} {temperature}")
 

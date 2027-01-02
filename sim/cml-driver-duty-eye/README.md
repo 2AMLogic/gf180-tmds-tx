@@ -113,18 +113,19 @@ null. Otherwise the command names the corner with both section lists, or
 the override, and exits 1 before printing either table: typical sections
 sent as `ss` would be compared with the realmux slow corner (#2184). The
 reader is `corners.saved_request_processes`, the one `verify` uses. A
-custom duty request may send any subset of the harness corners, as the
-nominal runs send `tt` alone, but each under its own bundle. Only `verify`
-requires all five. Both commands require `corners.temperature_param` to
-be `temp_c` and a nonempty list of distinct finite temperatures.
-The comparator accepts a single nominal temperature
-such as 27 °C, while `verify` requires every temperature in the bench grid.
+custom duty request may select any subset of the harness corners, each
+exactly once. The nominal runs select `tt` alone. Only `verify` requires
+all five. Both commands require `corners.temperature_param` to be `temp_c`
+and a nonempty list of distinct finite temperatures. The comparator
+accepts a single nominal temperature such as 27 °C, while `verify`
+requires every temperature in the bench grid.
 Declare a subset directly in the process, temperature and parameter lists.
 Both commands reject `exclude` rules and extra axes such as a
 `corners.options` sweep.
 
-All `corners.params` columns must have the same length. Each combination
-of supply, rate and duty must be unique, and every rate must be 270 Mbps.
+`corners.params` must contain exactly the three columns `vdd_val`,
+`rate_val` and `duty_pct`, all of the same length. Each combination of
+supply, rate and duty must be unique, and every rate must be 270 Mbps.
 If a combination repeats, the command names both rows, counting from one.
 If a rate differs, it names both rates. Either error or an uneven column
 makes the command exit 1 before printing either table.
