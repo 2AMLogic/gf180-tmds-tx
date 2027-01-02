@@ -68,9 +68,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -295,22 +293,6 @@ set_clock_uncertainty 0.0000 [get_clocks clk]
 """
 
 
-def copy_inputs(rid: str) -> tuple[Path, Path, Path]:
-    """This run's own copies of the netlist, the routed DEF and the SPEF.
-
-    Upstream drivers publish each file by rename, so each copy captures one
-    complete revision. The three copies are independent. A new DEF can be
-    available while the SPEF still describes the previous layout.
-    """
-    pnr.BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=pnr.BUILD_DIR))
-    sources = (synth.NETLIST_PATH, pnr.FINAL_DEF, sdf.SPEF_PATH)
-    copies = tuple(run_dir / source.name for source in sources)
-    for source, copy in zip(sources, copies):
-        shutil.copyfile(source, copy)
-    return copies
-
-
 def build_tcl(
     tech_lef: Path, sc_lef: Path, liberty: Path, routed_def: Path, spef: Path, sdc: Path
 ) -> str:
@@ -462,7 +444,8 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    for required in (synth.NETLIST_PATH, pnr.FINAL_DEF, sdf.SPEF_PATH):
+    inputs = (synth.NETLIST_PATH, pnr.FINAL_DEF, sdf.SPEF_PATH)
+    for required in inputs:
         if not required.is_file():
             print(
                 f"ERROR: required input not found at {required} -- run the upstream "
@@ -479,7 +462,7 @@ def main() -> int:
 
     when, rid = synth.new_record_id()
     try:
-        netlist, routed_def, spef = copy_inputs(rid)
+        netlist, routed_def, spef = pnr.copy_inputs(rid, *inputs)
         input_sha256 = tuple(synth.sha256(path) for path in (netlist, routed_def, spef))
         (
             instance_count,
