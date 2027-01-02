@@ -261,7 +261,7 @@ class CrossingSlotCheckTests(unittest.TestCase):
     """
 
     BENCH = SIM_DIR / "final-mux-stdcell" / "testbench"
-    #: Crossing counts of the bench's one archived point
+    #: Crossing counts from the bench's first archived run
     #: (``records/20261225-210017-102dd54.md``): twelve ideal edges on each
     #: pad copy, 22 on the same-edge negative control.
     ARCHIVED = {"xn_c0": 12, "xn_c1": 12, "xn_c2": 12, "xn_se": 22}

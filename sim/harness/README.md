@@ -714,22 +714,66 @@ the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
 ordinary `measure` expressions. `harness/crossings.py` documents the block
 and every name it expands to.
 
-The count `xn_X` covers the whole window; the shortest pulse `xmin_X` covers
-only the first `slots` crossings. A signal with more crossings than slots
-therefore reports a shortest pulse from part of its window. Set
-`"check_slots": true` in the block to grade that (issue #2085): the loader
-then adds one ordinary check per signal, `xn_X: {"max": <slots>}`, in signal
-order, ahead of the manifest's own checks. The limit is read from `slots`, so
-shortening the search tightens it in the same edit — hand-written maxima did
-not, and a 26-slot search cut to 2 kept passing on a 2.958 UI figure that was
-the first interval of a window whose shortest pulse is 0.959 UI.
+The count `xn_X` covers the whole window, but the shortest pulse `xmin_X`
+uses only the first `slots` crossings. In issue #2085, cutting the search
+from 26 slots to 2 left the hand-written maxima at 26. The bench passed
+with a reported shortest pulse of 2.958 UI when the shortest pulse in
+the window was 0.959 UI.
 
-A `checks` entry for the same `xn_X` keeps its other limits and its own
-description (`sim/final-mux-stdcell` holds its same-edge negative control to
-`"min": 13` this way) and is refused if it sets `max`, `null` included. The
-option defaults to off: without it the block adds no check, and a bench whose
-counts are reported and not graded (`sim/final-mux-stdcell-skew`) leaves it
-out.
+Set `"check_slots": true` to keep the limit in sync with the search depth.
+The loader adds `xn_X: {"max": <slots>}` for each signal in order, ahead
+of the manifest's other checks. An entry for the same `xn_X` keeps its
+other limits and description. For example, `sim/final-mux-stdcell` sets
+`"min": 13` on its same-edge negative control. The loader rejects an
+explicit `max` on any derived check, even `null`. The option defaults to
+`false`, so `sim/final-mux-stdcell-skew` can report counts without grading
+them.
+
+### Complementary inputs: the `input_pairs` block
+
+The skew of a complementary pair is one formula over both legs, and written
+out it names each leg eleven times. `input_pairs` (issue #2086) declares each
+pair's two probes once and expands, ahead of the manifest's own `measure`
+entries, to the formulas `sim/final-mux-stdcell` and
+`sim/final-mux-stdcell-skew` used to spell out per pair:
+
+```json
+"input_pairs": {
+  "gate": "v(gin)",
+  "supply": "v(vdd)",
+  "per_leg": true,
+  "pairs": {
+    "d0": {"p": "v(d0p_c1)", "n": "v(d0n_c1)"},
+    "ck": {"p": "v(ckp_c1)", "n": "v(ckn_c1)"}
+  }
+}
+```
+
+`gate` is 0 outside the analysis window and 1 inside it, and the threshold is
+half of `supply`'s maximum. For each pair tag `X`:
+
+| Name | What it is |
+|---|---|
+| `skr_X` | mean time of the P leg's rising crossings minus mean time of the N leg's falling ones |
+| `skf_X` | mean time of the P leg's falling crossings minus mean time of the N leg's rising ones |
+
+`"per_leg": true` (optional) also reports each leg on its own, before every
+skew. A leg `L` is its pair's tag followed by `p` or `n`:
+
+| Name | What it is |
+|---|---|
+| `vhi_L`, `vlo_L` | the leg's highest and lowest value inside the window |
+| `nr_L`, `nf_L` | its rising and falling crossings inside the window |
+| `tr_L`, `tf_L` | mean 10–90 % rise and fall time against the supply |
+
+A skew is a difference of two means, so it is the pair's skew only while both
+legs make the same number of those crossings inside the window.
+
+Each probe is one node vector, `v(<node>)`, and the block names each node
+once: a pair whose leg names the gate, the supply or a leg of another pair is
+a load error. A name the block expands to cannot also be a `measure` entry.
+`harness/crossings.py` holds the formulas, and `sim/tests/test_crossings.py`
+runs them on pulse pairs with a programmed skew (no PDK).
 
 ## What a run writes
 
