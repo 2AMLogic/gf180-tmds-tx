@@ -21,7 +21,11 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
   720p60 negative control. Current record:
   `tmds_serializer/records/20261225-140706-96055957.md`. Needs `openroad` and the PDK:
   `python3 flow/synth_tmds_serializer.py`, commit, then
-  `python3 flow/sta_tmds_serializer.py`.
+  `python3 flow/sta_tmds_serializer.py`. All 30 sessions use one copy of the
+  netlist under `flow/build/`. To replay a saved script elsewhere, put a
+  netlist with the timing record's SHA-256 at its `read_verilog` path.
+  To find the RTL hash, match that netlist hash to the "netlist written"
+  entry in a synthesis record under `tmds_serializer/records/`.
 - `pnr_tmds_encoder.py` -- OpenROAD place-and-route driver for the netlist
   `synth_tmds_encoder.py` produced (issue #84). Before writing the OpenROAD
   input, it checks that every top-level assignment is a recognized bit-select

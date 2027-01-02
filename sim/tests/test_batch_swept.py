@@ -19,6 +19,7 @@ keyed by request stem, and its submits are counted there too.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import itertools
 import json
@@ -512,7 +513,7 @@ class StubKlt:
 
         with (
             mock.patch.object(batch_mod, "decode_json", track_report),
-            mock.patch.object(batch_mod, "_exec_klt", side_effect=count_then_launch),
+            mock.patch.object(batch_mod, "_exec_klt", count_then_launch),
         ):
             yield decoded, alive
 
