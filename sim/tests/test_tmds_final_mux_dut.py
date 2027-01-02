@@ -45,8 +45,8 @@ The DUT is deliberately *not* a drop-in for `sim/tmds-final-mux-eye`, whose
 `tb.json` consumes the composite `layout/sim/tmds_output_stage_dut.spice`.
 What that testbench does constrain is node naming: its `v(xmux_m.sa)` /
 `v(xmux_m.tail)` measurements only resolve if those stay wrapper-internal
-nodes of unchanged name, which `TestbenchProbeTests` below asserts by reading
-the probes out of `tb.json` rather than hard-coding them.
+nodes of unchanged name, which `TestbenchProbeTests` below asserts against the
+measurement expressions the harness loads from `tb.json`.
 """
 
 from __future__ import annotations
@@ -74,8 +74,10 @@ from _dut_netlist import (  # noqa: E402
     _value,
     assert_junction_geometry_present,
     assert_terminals_and_params_preserved,
+    subckt_pins,
     xcore_pin_map,
 )
+from _harness_fixtures import tb_mod  # noqa: E402
 
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -158,17 +160,6 @@ def _schematic_pins() -> list[str]:
         f"no '**.subckt tmds_final_mux' line in {SCHEMATIC} -- xschem writes the "
         "boundary commented; see this function's docstring"
     )
-    return match.group("pins").split()
-
-
-def _wrapper_pins() -> list[str]:
-    """The DUT's outer `.subckt tmds_final_mux` pins (not the renamed inner)."""
-    match = re.search(
-        r"^\.subckt\s+tmds_final_mux\s+(?P<pins>.*)$",
-        DUT.read_text(),
-        re.IGNORECASE | re.MULTILINE,
-    )
-    assert match is not None, "the DUT defines no outer .subckt tmds_final_mux"
     return match.group("pins").split()
 
 
@@ -581,7 +572,7 @@ class WrapperTests(unittest.TestCase):
     def test_wrapper_pin_order_matches_the_schematic(self):
         schematic = _schematic_pins()
         self.assertEqual(schematic, EXPECTED_WRAPPER_PINS)
-        self.assertEqual(_wrapper_pins(), schematic)
+        self.assertEqual(subckt_pins(self.text, "tmds_final_mux"), schematic)
 
     def test_core_instantiation_ties_the_body_net_to_vss(self):
         mapping = xcore_pin_map(self, self.text, "tmds_final_mux_extracted")
@@ -599,7 +590,7 @@ class WrapperTests(unittest.TestCase):
 
     def test_promoted_internal_nodes_stay_internal(self):
         mapping = xcore_pin_map(self, self.text, "tmds_final_mux_extracted")
-        wrapper = _wrapper_pins()
+        wrapper = subckt_pins(self.text, "tmds_final_mux")
         promoted = [p for p in mapping if p not in wrapper and p != "vsubs"]
         self.assertEqual(promoted, ["IBIAS", "SA", "SB", "TAIL", "TOP"])
         for pin in promoted:
@@ -621,16 +612,45 @@ class WrapperTests(unittest.TestCase):
 class TestbenchProbeTests(unittest.TestCase):
     """`v(xmux_m.<node>)` measurements resolve against this wrapper."""
 
+    def _probed_nodes(self, measure: dict[str, str]) -> list[str]:
+        """Every `xmux_m.<node>` in either argument of a `v(...)` call."""
+        nodes = set()
+        for name, expr in measure.items():
+            # ngspice starts an inline comment at `$ `, `;` or `//`, so a
+            # probe written after one would be counted but never measured.
+            self.assertNotRegex(expr, r"\$|;|//", f"{name}: inline comment")
+            for args in re.findall(r"\bv\s*\(([^)]*)\)", expr.lower()):
+                for arg in args.split(","):
+                    instance, _, node = arg.strip().partition(".")
+                    if instance == "xmux_m":
+                        nodes.add(node)
+        return sorted(nodes)
+
+    def test_probes_are_read_from_both_arguments_of_a_voltage_call(self):
+        for expr, nodes in (
+            ("vecmax(v(outp_m,xmux_m.outp)*v(win))", ["outp"]),
+            ("vecmax(V( XMUX_M.SA , xmux_m.tail ))", ["sa", "tail"]),
+            ("TRIG v(xmux_m.sa) VAL=0 RISE=1 TARG v(d0p) VAL=0 RISE=1", ["sa"]),
+            ("vecmax(v(outp_m,outn_m))", []),
+        ):
+            with self.subTest(expr=expr):
+                self.assertEqual(self._probed_nodes({"m": expr}), nodes)
+
+    def test_an_inline_comment_is_refused(self):
+        for comment in ("$ v(xmux_m.tail)", "; v(xmux_m.tail)", "// v(xmux_m.tail)"):
+            with self.subTest(comment=comment):
+                with self.assertRaisesRegex(AssertionError, "inline comment"):
+                    self._probed_nodes({"m": f"vecmax(v(xmux_m.sa)) {comment}"})
+
     def test_every_tb_probe_node_is_a_wrapper_internal_node(self):
-        # Read the probes out of tb.json rather than hard-coding them, so
-        # adding a probe there tells you whether this DUT supports it.
-        probes = sorted(
-            set(re.findall(r"\bxmux_m\.([a-z0-9_]+)\b", TB_JSON.read_text()))
-        )
+        # Read the probes out of the loaded measurements, not the manifest
+        # text: a node named only in a description is not measured.
+        probes = self._probed_nodes(tb_mod.load(TB_JSON).measure)
         self.assertEqual(probes, ["sa", "tail"])
 
-        mapping = xcore_pin_map(self, DUT.read_text(), "tmds_final_mux_extracted")
-        wrapper = {p.lower() for p in _wrapper_pins()}
+        text = DUT.read_text()
+        mapping = xcore_pin_map(self, text, "tmds_final_mux_extracted")
+        wrapper = {p.lower() for p in subckt_pins(text, "tmds_final_mux")}
         nodes = {net.lower() for net in mapping.values()}
         for probe in probes:
             # The node exists inside the wrapper...
