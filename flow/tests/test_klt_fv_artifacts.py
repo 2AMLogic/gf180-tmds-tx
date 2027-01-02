@@ -8,8 +8,8 @@ Stdlib ``unittest``, no PDK, no real ``klt`` -- run by
 
 Each envelope names its results XML and logs by SHA-256. Both legs used to
 write them at one path, so the SDF leg replaced the files the zero-delay
-envelope cites. A stub ``klt`` stands in here: it reads the request from
-stdin, writes one artifact under ``--outdir`` and reports its hash.
+envelope cites. A stub ``klt`` reads the request from stdin, writes one
+artifact under ``--outdir`` and reports its path relative to ``--base-dir``.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("verb", choices=["functional-verification"])
 parser.add_argument("request", choices=["-"])
+parser.add_argument("--base-dir", type=Path, required=True)
 parser.add_argument("--outdir", type=Path, required=True)
 parser.add_argument("--format", choices=["json"], required=True)
 args = parser.parse_args()
@@ -45,10 +46,11 @@ request = json.load(sys.stdin)
 args.outdir.mkdir(parents=True, exist_ok=True)
 results = args.outdir / "results_icarus.xml"
 results.write_text(json.dumps(request))
+relative = results.relative_to(args.base_dir)
 digest = hashlib.sha256(results.read_bytes()).hexdigest()
 print(json.dumps({{
     "status": "pass", "passed_count": 1, "test_count": 1, "request": request,
-    "environment": {{"results_xml": {{"path": str(results), "sha256": digest}}}},
+    "environment": {{"results_xml": {{"path": str(relative), "sha256": digest}}}},
 }}))
 """
 
@@ -67,6 +69,7 @@ class SeparateArtifactsTest(unittest.TestCase):
                 "sdf": fv._request([root / "pnr.v"], root / "typ.sdf"),
             }
             with (
+                mock.patch.object(fv, "REPO_ROOT", root),
                 mock.patch.object(fv, "BUILD_DIR", build),
                 mock.patch.object(fv, "FLOW_DIR", out),
                 contextlib.redirect_stdout(io.StringIO()),
@@ -79,7 +82,7 @@ class SeparateArtifactsTest(unittest.TestCase):
                     envelope = json.loads((out / f"klt_fv_{name}.json").read_text())
                     self.assertEqual(envelope["request"], request)
                     cited = envelope["environment"]["results_xml"]
-                    actual = hashlib.sha256(Path(cited["path"]).read_bytes()).hexdigest()
+                    actual = hashlib.sha256((root / cited["path"]).read_bytes()).hexdigest()
                     self.assertEqual(actual, cited["sha256"])
             self.assertEqual(list(build.rglob("*.request.json")), [])
 

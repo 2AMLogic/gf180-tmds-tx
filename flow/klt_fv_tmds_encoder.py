@@ -76,11 +76,16 @@ def sdf_request() -> dict:
 
 
 def run(klt: str, name: str, request: dict, env: dict) -> int:
-    # Each leg gets its own artifact directory: the envelope names its results
-    # XML and logs by hash, so a shared one lets the second leg replace the first's.
+    # Keep the XML and logs each envelope cites by hash in separate directories.
     outdir = BUILD_DIR / f"fv_{name}"
+    # With stdin, klt otherwise derives the report paths from the caller's cwd.
     proc = subprocess.run(
-        [klt, "functional-verification", "-", "--outdir", str(outdir), "--format", "json"],
+        [
+            klt, "functional-verification", "-",
+            "--base-dir", str(REPO_ROOT),
+            "--outdir", str(outdir),
+            "--format", "json",
+        ],
         input=json.dumps(request),
         capture_output=True,
         text=True,
