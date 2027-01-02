@@ -1194,24 +1194,25 @@ def digest_and_netlist(path: Path) -> tuple[str, str]:
         return hashlib.sha256(data).hexdigest(), normalize_newlines(stream.read(), path)
 
 
+_DIRECTIVE = re.compile(r"\.(?:inc|lib|temp\b|\S*)", re.IGNORECASE)
+
+
 def directive_token(line: str) -> str | None:
     """Return the leading SPICE directive, if any, in lowercase.
 
     ngspice recognizes includes and libraries by their ``.inc`` and ``.lib``
-    prefixes. Other directives match whole tokens so ``.ends`` stays distinct
-    from ``.end``.
+    prefixes and accepts attached temperature arguments such as ``.temp=27``
+    and ``.temp-40``. Other directives match whole tokens so ``.ends`` stays
+    distinct from ``.end``.
     """
     # A fragment's UTF-8 BOM can land mid-body when PEX inlines it.
     # Ignore it only for recognition, leaving the original card intact.
     line = line.lstrip().removeprefix("\ufeff").lstrip()
-    if not line.startswith("."):
+    match = _DIRECTIVE.match(line)
+    if match is None:
         return None
-    token = line.split(maxsplit=1)[0].lower()
-    if token.startswith(".inc"):
-        return ".include"
-    if token.startswith(".lib"):
-        return ".lib"
-    return token
+    token = match.group().lower()
+    return ".include" if token == ".inc" else token
 
 
 def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
