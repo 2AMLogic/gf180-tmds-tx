@@ -75,7 +75,7 @@ if str(PEX_DIR) not in sys.path:
     sys.path.insert(0, str(PEX_DIR))
 
 import gen_requests as gen  # noqa: E402
-from _harness_fixtures import grid_of, make_temp_dir  # noqa: E402
+from _harness_fixtures import grid_of, make_temp_dir, request_units  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import klt_envelope as envelope_mod  # noqa: E402
@@ -1249,33 +1249,6 @@ def _rates_analysis(tb: tb_mod.Testbench, rate: float) -> dict:
     return {"kind": kind, "args": args}
 
 
-def _units(request: dict) -> list[corners_mod.PvtPoint]:
-    """A request's units as harness points, comparable with ``grid_of``'s,
-    in ``klt sim``'s documented expansion order: process, then temperature,
-    then the zipped ``corners.params`` row.
-
-    A point carries its process as the harness's named corner, so a process
-    entry stands for that corner only once its ``sections`` -- the ordered
-    model sections the request actually sends -- are checked to be that
-    corner's (issue #1938). Compared by name alone, a request sending
-    another corner's diode section under ``ss`` still equals the grid. The
-    check is the harness's ``corners.request_corners``, the reader
-    ``run_envelope.py verify`` holds a saved request to (issue #2107); the
-    expansion below stays this module's own."""
-    corners = request["corners"]
-    try:
-        processes = corners_mod.request_corners(corners["process"])
-        rows = corners_mod.request_param_rows(corners["params"], "vdd_val", "rate_val")
-    except corners_mod.RequestCornerError as exc:
-        raise AssertionError(f"request over {request['netlist']}: {exc}") from exc
-    return [
-        corners_mod.PvtPoint(corner=corner, temp_c=temp, vdd=vdd, rate_mbps=rate)
-        for corner in processes
-        for temp in corners["temperature_c"]
-        for vdd, rate in rows
-    ]
-
-
 class SweptRequestTests(unittest.TestCase):
     """Issue #838: one request and one body per bench, the request sweeping
     supply and rate over that body with a zipped ``corners.params`` axis --
@@ -1376,7 +1349,7 @@ class SweptRequestTests(unittest.TestCase):
                     request = json.loads(files[request_path])
                     self.assertEqual(request["netlist"], f"bodies/{stem}.spice")
                     self.assertEqual(request["corners"]["params"], self.PARAMS[stem])
-                    units += len(_units(request))
+                    units += len(request_units(request))
                     body = files[body_path]
                     lines = body.splitlines()
                     self.assertTrue(lines[0].startswith(f"* {stem} -- "), lines[0])
@@ -1469,7 +1442,7 @@ class SweptRequestTests(unittest.TestCase):
                         self.assertEqual(
                             request["analysis"], _rates_analysis(tb, rate)
                         )
-                expansion = _units(request)
+                expansion = request_units(request)
                 with self.subTest(request=stem):
                     body = files[(gen.REQUESTS_DIR / "bodies") / f"{stem}.spice"]
                     self.assertIn(f"= {len(expansion)} units", body)
@@ -1489,7 +1462,7 @@ class SweptRequestTests(unittest.TestCase):
         for column in request["corners"]["params"].values():
             column.append(column[1])
         with self.assertRaises(AssertionError) as ctx:
-            _units(request)
+            request_units(request)
         self.assertIn(f"bodies/{stem}.spice", str(ctx.exception))
         self.assertIn("corners.params row 4 repeats row 2", str(ctx.exception))
 
@@ -1517,7 +1490,7 @@ class SweptRequestTests(unittest.TestCase):
                 index = [process["name"] for process in processes].index("ss")
                 processes[index] = {"name": "ss", **sent}
                 with self.assertRaises(AssertionError) as ctx:
-                    _units(request)
+                    request_units(request)
                 self.assertIn(f"bodies/{stem}.spice", str(ctx.exception))
                 self.assertIn("corner 'ss'", str(ctx.exception))
 
@@ -1638,7 +1611,7 @@ class SweptRequestTests(unittest.TestCase):
                 )
                 self.assertEqual(_body_defaults(body), (tb.nominal_supply_v, rate))
         self.assertCountEqual(
-            [unit for _body, request in pairs for unit in _units(request)],
+            [unit for _body, request in pairs for unit in request_units(request)],
             grid_of(tb),
         )
 
@@ -1654,7 +1627,7 @@ class SweptRequestTests(unittest.TestCase):
         )
         ((_body, request),) = pairs
         self.assertEqual(request["analysis"], _rates_analysis(tb, tb.rates_mbps[0]))
-        self.assertEqual(_units(request), grid_of(tb))
+        self.assertEqual(request_units(request), grid_of(tb))
 
 
 class GradedLimitsTests(unittest.TestCase):
@@ -2017,7 +1990,7 @@ class SavedRunTests(unittest.TestCase):
         """The units per leg of the documented run command: every request
         its two arguments select in ``run``, the second one a glob."""
         return sum(
-            len(_units(json.loads(path.read_text())))
+            len(request_units(json.loads(path.read_text())))
             for pattern in ("cml-driver-eye.json", "cml-driver-eye-mask_*.json")
             for path in run.glob(pattern)
         )

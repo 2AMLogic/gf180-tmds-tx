@@ -285,6 +285,32 @@ def grid_of(tb: tb_mod.Testbench, **overrides) -> list[corners_mod.PvtPoint]:
     return list(corners_mod.resolve_grid(tb, **overrides).points)
 
 
+def request_units(request: dict, *, rated: bool = True) -> list[corners_mod.PvtPoint]:
+    """Expand a request in ``klt sim`` order for comparison with ``grid_of``.
+
+    Check the ordered model sections before trusting a process name. A
+    report echoes ``ss`` even if the request sent ``diode_typical`` (#1938,
+    #2241). The bench determines whether the aligned rows must include
+    a rate, so a missing or unexpected rate cannot change the grid silently.
+    """
+    corners = request["corners"]
+    params = corners.get("params")
+    names = ("vdd_val", "rate_val") if rated else ("vdd_val",)
+    try:
+        processes = corners_mod.request_corners(corners.get("process"))
+        rows = corners_mod.request_param_rows(params, *names)
+        if not rated and "rate_val" in params:
+            raise corners_mod.RequestCornerError("corners.params has an unexpected 'rate_val'")
+    except corners_mod.RequestCornerError as exc:
+        raise AssertionError(f"request over {request['netlist']}: {exc}") from exc
+    return [
+        corners_mod.PvtPoint(corner, temp, *row)
+        for corner in processes
+        for temp in corners["temperature_c"]
+        for row in rows
+    ]
+
+
 def make_point(
     corner: str = "tt",
     temp_c: float = 27.0,
