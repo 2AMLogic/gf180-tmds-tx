@@ -66,6 +66,44 @@ def _result_record(*lines: str) -> cmp_mod.Record:
     )
 
 
+def _table_with_verdict_at(
+    at: int, names: list[str], points: dict[str, tuple[list[str], str]]
+) -> cmp_mod.Record:
+    """A record whose per-corner table holds ``points`` -- ``{corner-id:
+    (cells, verdict)}``, a cell per name in ``names`` -- with the
+    ``pass/fail`` column the ``at``-th after the corner-id."""
+
+    def line(first: str, cells: list[str], verdict: str) -> str:
+        return "| " + " | ".join([first, *cells[:at], verdict, *cells[at:]]) + " |"
+
+    return _result_record(
+        line("corner-id", names, "pass/fail"),
+        "|---|" + "---|" * (len(names) + 1),
+        *(line(f"`{corner}`", cells, verdict) for corner, (cells, verdict) in points.items()),
+    )
+
+
+def _per_corner_table(text: str) -> tuple[list[str], int, list[list[str]]]:
+    """A harness-written record's lines, the index of the one its per-corner
+    table starts on, and that table's lines as cells: the header row's, the
+    rule's and each corner's row's, the corner-id's cell first."""
+    lines = text.splitlines(True)
+    start = next(i for i, line in enumerate(lines) if line.startswith("  | corner-id |"))
+    table = []
+    for line in lines[start:]:
+        if not line.startswith("  |"):
+            break
+        table.append(line.rstrip("\n").removeprefix("  |").removesuffix("|").split("|"))
+    return lines, start, table
+
+
+def _with_per_corner_table(lines: list[str], start: int, table: list[list[str]]) -> str:
+    """The record ``_per_corner_table`` split, with ``table`` -- as many
+    lines of cells as it returned -- in the per-corner table's place."""
+    rows = ["  |" + "|".join(cells) + "|\n" for cells in table]
+    return "".join(lines[:start] + rows + lines[start + len(table) :])
+
+
 def _note_table(indent: str = "") -> str:
     """A table under the per-corner table's own heading, with one of
     ``RECORD_TEMPLATE``'s two measurements: a corner the records built here
@@ -217,6 +255,255 @@ class ParseTests(unittest.TestCase):
         _, values, verdicts = cmp_mod.parse_results(record)
         self.assertEqual(list(values), ["ss_125c_2.97v", "tt_27c_3.30v"])
         self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
+
+    def test_verdict_is_read_from_the_pass_fail_column_wherever_the_header_puts_it(self):
+        """``pass/fail`` names the verdict column. With that column -- its
+        label and every row's cell -- anywhere in the table, the readings
+        and verdicts are the ones read with it last, where the harness
+        writes it. Taken from a fixed last place, a verdict beside the
+        corner-id was read as the first measurement, every reading after it
+        went under its neighbour's name and the last one became the verdict."""
+        names = ["swing", "vcm", "idd"]
+        points = {
+            "tt_27c_3.30v": (["0.5", "3.05", "0.0104578"], "PASS"),
+            "ss_125c_2.97v": (["0.38", "3.06", "0.0103532"], "FAIL — swing min=0.4 (got 0.38)"),
+        }
+        expected = (
+            names,
+            {
+                "tt_27c_3.30v": {"swing": 0.5, "vcm": 3.05, "idd": 0.0104578},
+                "ss_125c_2.97v": {"swing": 0.38, "vcm": 3.06, "idd": 0.0103532},
+            },
+            {"tt_27c_3.30v": "PASS", "ss_125c_2.97v": "FAIL — swing min=0.4 (got 0.38)"},
+        )
+        for at in range(len(names) + 1):
+            with self.subTest(verdict_column=at):
+                record = _table_with_verdict_at(at, names, points)
+                self.assertEqual(cmp_mod.parse_results(record), expected)
+
+    def test_empty_last_measurement_keeps_the_corner_when_the_verdict_moves(self):
+        """The last two pipes in a row can enclose an empty measurement."""
+        baseline = _result_record(
+            "|corner-id|swing|vcm|pass/fail|",
+            "|---|---|---|---|",
+            "|tt|0.5|3.05|PASS|",
+            "|ss|0.41||PASS|",
+            "||0.52|3.06|PASS|",  # no corner-id
+        )
+        moved = _result_record(
+            "|corner-id|pass/fail|swing|vcm|",
+            "|---|---|---|---|",
+            "|tt|PASS|0.5|3.05|",
+            "|ss|FAIL|0.38||",
+            "|ff|PASS|0.52|",  # genuinely short
+        )
+        candidate = cmp_mod.parse_results(moved)
+        _, values, _ = candidate
+        self.assertEqual(set(values), {"tt", "ss"})
+        self.assertTrue(math.isnan(values["ss"]["vcm"]))
+        rows, unmatched, verdicts = cmp_mod.compare(cmp_mod.parse_results(baseline), candidate)
+        self.assertEqual(unmatched, [])
+        self.assertEqual(verdicts, ["ss: PASS -> FAIL"])
+        self.assertEqual(
+            [(row["measurement"], row["pairs"], row["shared"]) for row in rows],
+            [("swing", 2, 2), ("vcm", 1, 2)],
+        )
+        self.assertAlmostEqual(_row(rows, "swing")["abs"]["delta"], -0.03)
+
+    def test_row_missing_a_cell_is_skipped_wherever_the_verdict_column_is(self):
+        """Only a verdict the header puts last can be left off a row. With
+        ``pass/fail`` anywhere else, a row one cell short has lost a cell the
+        header names, and nothing says which: it is not a point."""
+        tables = {
+            "| corner-id | pass/fail | swing | vcm |": (
+                "| `ff_-40c_3.63v` | PASS | 0.52 |",
+                "| `ss_125c_2.97v` | 0.48 | 3.06 |",
+                "| `tt_27c_3.30v` | PASS | 0.5 | 3.05 |",
+            ),
+            "| corner-id | swing | pass/fail | vcm |": (
+                "| `ff_-40c_3.63v` | 0.52 | PASS |",
+                "| `ss_125c_2.97v` | 0.48 | 3.06 |",
+                "| `tt_27c_3.30v` | 0.5 | PASS | 3.05 |",
+            ),
+        }
+        for header, rows in tables.items():
+            with self.subTest(header=header):
+                record = _result_record(header, "|---|---|---|---|", *rows)
+                names, values, verdicts = cmp_mod.parse_results(record)
+                self.assertEqual(names, ["swing", "vcm"])
+                self.assertEqual(values, {"tt_27c_3.30v": {"swing": 0.5, "vcm": 3.05}})
+                self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
+
+    def test_header_without_a_pass_fail_column_leaves_the_verdict_after_its_last_cell(self):
+        """A header naming no verdict column names measurements only: a cell
+        after the last of them is still the row's verdict, and a row with
+        none is a point without one."""
+        record = _result_record(
+            "| corner-id | swing | vcm |",
+            "|---|---|---|",
+            "| `tt_27c_3.30v` | 0.5 | 3.05 | PASS |",
+            "| `ss_125c_2.97v` | 0.48 | 3.06 |",
+        )
+        names, values, verdicts = cmp_mod.parse_results(record)
+        self.assertEqual(names, ["swing", "vcm"])
+        self.assertEqual(
+            values,
+            {
+                "tt_27c_3.30v": {"swing": 0.5, "vcm": 3.05},
+                "ss_125c_2.97v": {"swing": 0.48, "vcm": 3.06},
+            },
+        )
+        self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
+
+    def test_escaped_pipe_stays_in_its_cell_wherever_the_verdict_column_is(self):
+        """``\\|`` is a pipe in a cell's text, not the end of the cell. Split
+        there, a verdict ahead of a reading pushed every later reading under
+        its neighbour's name, and one behind them lost its second half."""
+        names = ["swing", "vcm"]
+        verdict = r"FAIL — swing min=0.4 (got 0.38) \| vcm max=3.05 (got 3.06)"
+        points = {"ss_125c_2.97v": (["0.38", "3.06"], verdict), "tt_27c_3.30v": (["0.5", ""], "PASS")}
+        for at in range(len(names) + 1):
+            with self.subTest(verdict_column=at):
+                record = _table_with_verdict_at(at, names, points)
+                parsed, values, verdicts = cmp_mod.parse_results(record)
+                self.assertEqual(parsed, names)
+                self.assertEqual(values["ss_125c_2.97v"], {"swing": 0.38, "vcm": 3.06})
+                self.assertEqual(values["tt_27c_3.30v"]["swing"], 0.5)
+                self.assertTrue(math.isnan(values["tt_27c_3.30v"]["vcm"]))
+                self.assertEqual(verdicts, {"ss_125c_2.97v": verdict, "tt_27c_3.30v": "PASS"})
+
+    def test_escaped_pipe_does_not_stand_in_for_a_missing_cell(self):
+        """A row whose verdict holds an escaped pipe and which lacks a
+        measurement cell is short, though it has as many pipes as a full one."""
+        record = _result_record(
+            "| corner-id | pass/fail | swing | vcm |",
+            "|---|---|---|---|",
+            r"| `ss_125c_2.97v` | FAIL — a \| b | 3.06 |",
+            "| `tt_27c_3.30v` | PASS | 0.5 | 3.05 |",
+        )
+        _, values, verdicts = cmp_mod.parse_results(record)
+        self.assertEqual(values, {"tt_27c_3.30v": {"swing": 0.5, "vcm": 3.05}})
+        self.assertEqual(verdicts, {"tt_27c_3.30v": "PASS"})
+
+    def test_row_with_more_cells_than_the_header_is_an_error(self):
+        """A bare pipe inside a cell makes two cells of it, and nothing in the
+        row says which: past it, no cell can be read by its column's label. A
+        header without ``pass/fail`` still leaves room for one verdict."""
+        tables = {
+            "verdict last": (
+                "| corner-id | swing | vcm | pass/fail |",
+                "| `ss_125c_2.97v` | 0.38 | 3.06 | FAIL — a | b |",
+            ),
+            "verdict beside the corner-id": (
+                "| corner-id | pass/fail | swing | vcm |",
+                "| `ss_125c_2.97v` | FAIL — a | b | 0.38 | 3.06 |",
+            ),
+            "verdict not in the header": (
+                "| corner-id | swing | vcm |",
+                "| `ss_125c_2.97v` | 0.38 | 3.06 | FAIL — a | b |",
+            ),
+            "no closing border": (
+                "| corner-id | swing | vcm | pass/fail",
+                "| `ss_125c_2.97v` | 0.38 | 3.06 | FAIL — a | b",
+            ),
+        }
+        for where, (header, row) in tables.items():
+            with self.subTest(where=where):
+                with self.assertRaises(cmp_mod.RecordError) as caught:
+                    cmp_mod.parse_results(_result_record(header, "|---|---|---|---|", row))
+                self.assertEqual(
+                    str(caught.exception),
+                    "result.md: the row for corner-id 'ss_125c_2.97v' has more cells than"
+                    " the per-corner result table's header names"
+                    r" (write a pipe inside a cell as \| or &#124;)",
+                )
+
+    def test_header_naming_a_column_twice_is_an_error_whichever_comes_first(self):
+        """A label names one column of its table. Of two ``pass/fail``
+        columns the first used to be the verdict, and of two columns for one
+        measurement the last used to be the reading, so a column copied from
+        another run could replace a FAIL with a PASS, or a failing reading
+        with a passing one, by where it was put; now neither order is read."""
+        tables = {
+            "copied corner first": (
+                "corner-id",
+                "| corner-id | corner-id | swing | pass/fail |",
+                "| `tt_27c_3.30v` | `ss_125c_2.97v` | 0.38 | FAIL |",
+            ),
+            "copied corner second": (
+                "corner-id",
+                "| corner-id | corner-id | swing | pass/fail |",
+                "| `ss_125c_2.97v` | `tt_27c_3.30v` | 0.38 | FAIL |",
+            ),
+            "passing verdict first": (
+                "pass/fail",
+                "| corner-id | swing | pass/fail | pass/fail |",
+                "| `ss_125c_2.97v` | 0.38 | PASS | FAIL — swing min=0.4 (got 0.38) |",
+            ),
+            "passing verdict last": (
+                "pass/fail",
+                "| corner-id | swing | pass/fail | pass/fail |",
+                "| `ss_125c_2.97v` | 0.38 | FAIL — swing min=0.4 (got 0.38) | PASS |",
+            ),
+            "verdicts either side of the reading": (
+                "pass/fail",
+                "| corner-id | pass/fail | swing | pass/fail |",
+                "| `ss_125c_2.97v` | PASS | 0.38 | FAIL — swing min=0.4 (got 0.38) |",
+            ),
+            "passing reading first": (
+                "swing",
+                "| corner-id | swing | swing | pass/fail |",
+                "| `ss_125c_2.97v` | 0.41 | 0.38 | FAIL — swing min=0.4 (got 0.38) |",
+            ),
+            "passing reading last": (
+                "swing",
+                "| corner-id | swing | swing | pass/fail |",
+                "| `ss_125c_2.97v` | 0.38 | 0.41 | FAIL — swing min=0.4 (got 0.38) |",
+            ),
+            "identical copy": (
+                "swing",
+                "| corner-id | swing | pass/fail | swing |",
+                "| `ss_125c_2.97v` | 0.38 | FAIL — swing min=0.4 (got 0.38) | 0.38 |",
+            ),
+        }
+        for where, (label, header, row) in tables.items():
+            with self.subTest(where=where):
+                record = _result_record(header, "|---|---|---|---|", row)
+                with self.assertRaises(cmp_mod.RecordError) as caught:
+                    cmp_mod.parse_results(record)
+                self.assertEqual(
+                    str(caught.exception),
+                    f"result.md: column {label!r} is named more than once"
+                    " in a per-corner result table header",
+                )
+
+    def test_label_repeated_across_tables_or_outside_the_field_is_not_a_repeat(self):
+        """The one-column rule is per header. A second table under **Result**
+        names its own columns, the first table's labels among them, and a
+        table outside the field is not read, whatever its header repeats."""
+        record = _result_record(
+            "| corner-id | swing | pass/fail |",
+            "|---|---|---|",
+            "| `tt_27c_3.30v` | 0.5 | PASS |",
+            "",
+            "| corner-id | pass/fail | swing |",
+            "|---|---|---|",
+            "| `ss_125c_2.97v` | FAIL | 0.38 |",
+        )
+        expected = (
+            ["swing"],
+            {"tt_27c_3.30v": {"swing": 0.5}, "ss_125c_2.97v": {"swing": 0.38}},
+            {"tt_27c_3.30v": "PASS", "ss_125c_2.97v": "FAIL"},
+        )
+        self.assertEqual(cmp_mod.parse_results(record), expected)
+        note = (
+            "\n## Comparison to the previous run\n\n"
+            "| corner-id | swing | swing | pass/fail | pass/fail |\n"
+            "|---|---|---|---|---|\n"
+            "| `ff_-40c_3.63v` | 0.52 | 0.9 | PASS | FAIL |\n"
+        )
+        noted = cmp_mod.Record(path=record.path, text=record.text + note)
+        self.assertEqual(cmp_mod.parse_results(noted), expected)
 
     def test_second_row_for_a_corner_is_an_error_wherever_it_sits(self):
         """A corner-id has one row. Whichever of two rows came last used to
@@ -1018,6 +1305,155 @@ class RepeatedMuxCornerTests(unittest.TestCase):
                     f"error: {edited}: corner-id {self.CORNER!r} has more than one row"
                     " in the per-corner result table\n",
                 )
+
+
+class RearrangedMuxColumnTests(unittest.TestCase):
+    """The real-mux pair of ``RepeatedMuxCornerTests``, with a column of the
+    per-corner table moved or copied instead of a row.
+
+    Both records' ``pass/fail`` column moved beside the corner-id used to be
+    read as the first of the 105 measurements, and each measurement as the
+    column before it: ``trise_ui_c2``, in UI, took ``tfall_fix_c2``'s
+    seconds, and the verdicts compared were the two records' ``icell_dc``
+    readings, which agree -- so the worst rise-time delta moved to another
+    corner and the one changed verdict was not reported, still with 6/6
+    pairs throughout.
+
+    The archive is append-only and is only read here: each rearranged table
+    is written to a copy in a temporary directory.
+    """
+
+    EXPERIMENT = RepeatedMuxCornerTests.EXPERIMENT
+    BASELINE = RepeatedMuxCornerTests.BASELINE
+    CANDIDATE = RepeatedMuxCornerTests.CANDIDATE
+    CORNER = RepeatedMuxCornerTests.CORNER
+    FAIL = "FAIL — trise_ui_c2 max=0.2 (got 0.20341); tfall_ui_c2 max=0.2 (got 0.20341)"
+
+    def _records(self) -> Path:
+        """An empty ``records`` directory for copies of the pair, under a
+        temporary stand-in for ``sim/``."""
+        records = make_temp_dir(self) / self.EXPERIMENT / "records"
+        records.mkdir(parents=True)
+        return records
+
+    def test_verdict_column_moved_beside_the_corner_id_compares_the_same(self):
+        records = self._records()
+        for record_id, verdict in ((self.BASELINE, "PASS"), (self.CANDIDATE, self.FAIL)):
+            source = cmp_mod.record_path(self.EXPERIMENT, record_id)
+            lines, start, table = _per_corner_table(source.read_text())
+            self.assertEqual(len(table), 8, record_id)  # header, rule, six corners
+            for cells in table:
+                self.assertEqual(len(cells), 107, record_id)  # no cell was split
+                cells.insert(1, cells.pop())
+            moved = _with_per_corner_table(lines, start, table)
+            self.assertIn("\n  | corner-id | pass/fail | ", moved)
+            self.assertIn(f"\n  | `{self.CORNER}` | {verdict} | ", moved)
+            # Nothing but the header row and the six corners' rows differs:
+            # the rule's cells are all alike, and no other table is touched.
+            changed = [a for a, b in zip(lines, moved.splitlines(True)) if a != b]
+            self.assertEqual(changed, lines[start : start + 1] + lines[start + 2 : start + 8])
+            (records / source.name).write_text(moved)
+
+        for measurements in ((), ("--measurements", "trise_ui_c2")):
+            argv = (self.EXPERIMENT, self.BASELINE, self.CANDIDATE, *measurements)
+            with self.subTest(argv=argv):
+                code, committed = run_cli(cmp_mod.main, argv)
+                self.assertEqual(code, 0)
+                self.assertIn(
+                    "| `trise_ui_c2` | 6/6 | 0.197366 | 0.20341 | 0.006044 | 3.06233 | "
+                    f"`{self.CORNER}` |",
+                    committed,
+                )
+                self.assertIn(
+                    f"Per-corner verdict changes: {self.CORNER}: PASS -> {self.FAIL}\n", committed
+                )
+                with mock.patch.object(cmp_mod, "SIM_DIR", records.parents[1]):
+                    self.assertEqual(run_cli(cmp_mod.main, argv), (0, committed))
+
+    def test_pipe_in_the_failing_verdict_never_shifts_a_reading(self):
+        """The extracted record's one ``FAIL`` names two limits. With a pipe
+        between them and the verdict column beside the corner-id,
+        ``trise_ui_c2`` used to be read from ``tfall_fix_c2``'s cell, with
+        6/6 pairs and exit 0. Escaped, the pipe is the verdict's own text
+        and the report is the committed one in either position; bare, it
+        splits the row, which is refused in either position."""
+        argv = (self.EXPERIMENT, self.BASELINE, self.CANDIDATE, "--measurements", "trise_ui_c2")
+        code, committed = run_cli(cmp_mod.main, argv)
+        self.assertEqual(code, 0)
+        self.assertEqual(committed.count(self.FAIL), 1)
+        records = self._records()
+        edited = records / f"{self.CANDIDATE}.md"
+        refusal = (
+            f"error: {edited}: the row for corner-id {self.CORNER!r} has more cells than"
+            " the per-corner result table's header names"
+            r" (write a pipe inside a cell as \| or &#124;)" "\n"
+        )
+        escaped = self.FAIL.replace(";", r" \|")
+        bare = self.FAIL.replace(";", " |")
+        outcomes = {
+            escaped: (0, committed.replace(self.FAIL, escaped), ""),
+            bare: (1, "", refusal),
+        }
+        for verdict, expected in outcomes.items():
+            for beside_the_id in (False, True):
+                for record_id in (self.BASELINE, self.CANDIDATE):
+                    source = cmp_mod.record_path(self.EXPERIMENT, record_id)
+                    lines, start, table = _per_corner_table(source.read_text())
+                    for cells in table:
+                        cells[-1] = cells[-1].replace(self.FAIL, verdict)
+                        if beside_the_id:
+                            cells.insert(1, cells.pop())
+                    (records / source.name).write_text(_with_per_corner_table(lines, start, table))
+                self.assertEqual(edited.read_text().count(verdict), 1)
+                err = io.StringIO()
+                with self.subTest(verdict=verdict, beside_the_id=beside_the_id), mock.patch.object(
+                    cmp_mod, "SIM_DIR", records.parents[1]
+                ), contextlib.redirect_stderr(err):
+                    self.assertEqual((*run_cli(cmp_mod.main, argv), err.getvalue()), expected)
+
+    def test_schematic_column_copied_into_the_extracted_record_is_refused(self):
+        """Beside the extracted record's own column, the schematic record's
+        ``pass/fail`` column used to hide the changed verdict when it came
+        first, and its ``trise_ui_c2`` column to zero the worst delta when
+        it came last. Both tables list the six corners in the same order, so
+        a column is copied cell for cell."""
+        argv = (self.EXPERIMENT, self.BASELINE, self.CANDIDATE)
+        baseline = cmp_mod.record_path(self.EXPERIMENT, self.BASELINE).read_text()
+        candidate = cmp_mod.record_path(self.EXPERIMENT, self.CANDIDATE).read_text()
+        _, _, schematic = _per_corner_table(baseline)
+        lines, start, extracted = _per_corner_table(candidate)
+        self.assertEqual([cells[0] for cells in schematic], [cells[0] for cells in extracted])
+        self.assertEqual(schematic[0], extracted[0])
+        labels = [cell.strip() for cell in extracted[0]]
+        corner = [cells[0].strip() for cells in extracted].index(f"`{self.CORNER}`")
+
+        records = self._records()
+        (records / f"{self.BASELINE}.md").write_text(baseline)
+        edited = records / f"{self.CANDIDATE}.md"
+        # What the two records hold under each label at the corner whose
+        # verdict changed: the copy and the column it is put beside disagree.
+        differing = {"pass/fail": ("PASS", self.FAIL), "trise_ui_c2": ("0.197366", "0.20341")}
+        for label, cells_at_corner in differing.items():
+            at = labels.index(label)
+            self.assertEqual(
+                (schematic[corner][at].strip(), extracted[corner][at].strip()), cells_at_corner
+            )
+            for where, beside in (("first", at), ("last", at + 1)):
+                table = [
+                    [*own[:beside], copied[at], *own[beside:]]
+                    for own, copied in zip(extracted, schematic)
+                ]
+                edited.write_text(_with_per_corner_table(lines, start, table))
+                err = io.StringIO()
+                with self.subTest(label=label, schematic_copy=where), mock.patch.object(
+                    cmp_mod, "SIM_DIR", records.parents[1]
+                ), contextlib.redirect_stderr(err):
+                    self.assertEqual(run_cli(cmp_mod.main, argv), (1, ""))
+                    self.assertEqual(
+                        err.getvalue(),
+                        f"error: {edited}: column {label!r} is named more than once"
+                        " in a per-corner result table header\n",
+                    )
 
 
 class RecordPathTests(unittest.TestCase):

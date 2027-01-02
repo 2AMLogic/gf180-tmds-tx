@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from dataclasses import dataclass
 from functools import cached_property
@@ -42,6 +43,10 @@ from harness.evidence_lint import field_blocks  # noqa: E402
 from harness.report import _fmt  # noqa: E402
 
 Results = tuple[list[str], dict[str, dict[str, float]], dict[str, str]]
+
+#: What separates two cells of a markdown table row: a pipe with no backslash
+#: before it. ``\|`` is a pipe in the cell's own text.
+_CELL_BREAK = re.compile(r"(?<!\\)\|")
 
 
 class RecordError(RuntimeError):
@@ -83,16 +88,31 @@ def parse_results(record: Record) -> Results:
     corners under the same heading, and those rows are the note's, not the
     record's measurements.
 
+    After the leading ``corner-id``, ``pass/fail`` names the verdict column
+    wherever it appears and the remaining labels name measurements. If the
+    header omits ``pass/fail``, the cell after the last measurement holds
+    the verdict. Repeating any label in a header raises ``RecordError``.
+    A row missing a measurement cell is skipped. An empty cell counts as
+    a measurement with value NaN, so the corner and verdict are retained.
+    A pipe written ``\\|`` is part of its cell. A row with more cells than
+    its header accounts for raises ``RecordError``: a bare pipe has split one
+    of its cells, and every cell after that one is out of its column.
+
     A corner-id names one point, and its row states that point's readings
     and its verdict together. A second row for an id already read is refused
     with a ``RecordError`` -- an identical copy included -- because keeping
     either row would let the order the rows were written in decide which
     readings and which verdict are compared.
     """
-    names: list[str] = []
     values: dict[str, dict[str, float]] = {}
     verdicts: dict[str, str] = {}
-    in_table = False
+    # The table being read, as its own header row lays it out: each
+    # measurement's place among the cells after the corner-id, the verdict's
+    # place (None outside a table) and how many cells a row needs to hold
+    # every measurement.
+    columns: dict[str, int] = {}
+    verdict_at: int | None = None
+    width = 0
 
     # A table row is a line of its own, so the header's inline text is not one.
     for stripped in record.fields.get("Result", [])[1:]:
@@ -100,22 +120,42 @@ def parse_results(record: Record) -> Results:
             # A markdown table is contiguous: the first non-row line ends it.
             # Without this the record's *other* tables (the spread summary
             # that follows the per-corner one) would be parsed as corners.
-            in_table = False
+            verdict_at = None
             continue
-        # Only the first cell decides whether a row is wanted; the rest of a
-        # row from any other table is never split.
-        first, pipe, rest = stripped.strip("|").partition("|")
+        # Drop only the table borders: the pipe the line starts with and, if
+        # there is one, the pipe it ends with. Adjacent pipes delimit an empty
+        # cell.
+        first, *row = _CELL_BREAK.split(stripped)[1:]
+        if row and not row[-1]:
+            row.pop()
         first = first.strip()
         is_header = first == "corner-id"
-        if not is_header and (not in_table or set(first) <= {"-", ":"}):
+        if not is_header and (verdict_at is None or set(first) <= {"-", ":"}):
             continue
-        row = rest.split("|") if pipe else []
         if is_header:
-            names = [name for cell in row if (name := cell.strip()) != "pass/fail"]
-            in_table = True
+            columns = {}
+            for index, cell in enumerate(row):
+                label = cell.strip()
+                if label == first or label in columns:
+                    raise RecordError(
+                        f"{record.path}: column {label!r} is named more than once"
+                        " in a per-corner result table header"
+                    )
+                columns[label] = index
+            # Every label but the verdict's is a measurement. A header that
+            # names no verdict column leaves it the place after its last cell.
+            verdict_at = columns.pop("pass/fail", len(row))
+            width = max(columns.values(), default=-1) + 1
             continue
         corner = first.strip("`")
-        if len(row) < len(names):
+        # One cell per measurement and one verdict, named by the header or not.
+        if len(row) > len(columns) + 1:
+            raise RecordError(
+                f"{record.path}: the row for corner-id {corner!r} has more cells than"
+                " the per-corner result table's header names"
+                r" (write a pipe inside a cell as \| or &#124;)"
+            )
+        if len(row) < width:
             continue
         if corner in values:
             raise RecordError(
@@ -123,18 +163,18 @@ def parse_results(record: Record) -> Results:
                 " in the per-corner result table"
             )
         point: dict[str, float] = {}
-        for name, cell in zip(names, row):
+        for name, index in columns.items():
             try:
-                point[name] = float(cell.strip())
+                point[name] = float(row[index].strip())
             except ValueError:
                 point[name] = float("nan")
         values[corner] = point
-        if len(row) > len(names):
-            verdicts[corner] = row[len(names)].strip()
+        if len(row) > verdict_at:
+            verdicts[corner] = row[verdict_at].strip()
 
-    if not names or not values:
+    if not columns or not values:
         raise RecordError(f"{record.path}: no per-corner result table found")
-    return names, values, verdicts
+    return list(columns), values, verdicts
 
 
 def is_error(verdict: str | None) -> bool:

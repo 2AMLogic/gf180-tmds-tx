@@ -770,10 +770,21 @@ record's author, not the harness:
   is machine-computed rather than transcribed by eye. It reads each record's
   measurements from the per-corner table under its **Result** field and from
   nowhere else: a table in a free-text note is not compared, even one that
-  repeats the `corner-id` heading to quote a few corners. A `corner-id` has
-  one row in that table: a record giving one a second row — an identical
-  copy included — is not compared at all (exit 1, naming the file and the
-  id), because either row's position would otherwise decide which readings
+  repeats the `corner-id` heading to quote a few corners. The first column
+  identifies the corner. The `pass/fail` column holds the verdict wherever
+  it appears, last in a harness record or beside `corner-id` in some
+  hand-written tables. The remaining columns hold measurements. An empty
+  measurement cell (`||`), even at the end of a row, leaves the corner
+  in the comparison with that reading unavailable. The script skips rows
+  that lack a measurement cell altogether. Write a pipe inside a cell as
+  `\|` or `&#124;` (the harness writes `&#124;`): a bare one splits the
+  cell, and a row with more cells than its header accounts for stops the
+  comparison (exit 1, naming the file and the id), because the readings
+  after the split are no longer under their own labels. If a header repeats
+  any label, including `corner-id`, the script exits 1 and names the file
+  and the label. A `corner-id` has one row in that table. A second row for the same
+  id, even an identical copy, stops the comparison (exit 1, naming the file
+  and the id), because either row's position would otherwise decide which readings
   and which verdict are reported. The harness writes one row per point, so
   only a hand-written record can need its ids told apart first. A point
   that errored in
