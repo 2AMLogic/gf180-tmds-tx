@@ -154,11 +154,10 @@ def load_experiment(experiment: str) -> Testbench:
 
 
 def _distinct_points(grid: corners_mod.ResolvedGrid) -> list[corners_mod.PvtPoint]:
-    """The grid's points in order, or the campaign's refusal when two would
-    write one ``<corner-id>.log``: nothing is launched, written or recorded."""
+    """Refuse colliding or overlong point filenames before launch or recording."""
     try:
         return grid.points_with_distinct_logs()
-    except corners_mod.LogNameCollision as exc:
+    except corners_mod.PointNameError as exc:
         raise CampaignError(str(exc)) from exc
 
 

@@ -159,7 +159,7 @@ NO_SUPPLY = "nosupply"
 #: The optional trailing bit-rate field this repo adds to the grammar --
 #: `742p5mbps`, `270mbps` (`p` stands in for the decimal point, same
 #: convention as `<supply>`). See `sim/harness/corners.py`'s
-#: `_format_rate_token` and the module docstring above.
+#: `PvtPoint.corner_id` and the module docstring above.
 _RATE_RE = re.compile(r"\d+(?:p\d+)?mbps")
 #: `742.5 Mbps` / `270Mbps` inside a free-text **Operating point** value --
 #: used to cross-check the declared rate(s) against the per-corner logs'

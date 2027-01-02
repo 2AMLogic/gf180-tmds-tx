@@ -51,6 +51,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 from typing import TYPE_CHECKING
 
@@ -69,6 +70,9 @@ DEFAULT_NOMINAL_SUPPLY_V: float = 3.3   # gf180mcu 3.3 V flavor -- DR-0002/DR-00
 #: target/fallback spec rows.
 RATE_TARGET_MBPS = 742.5   # 720p60 target (10:1 TMDS of 74.25 MHz pixel clock)
 RATE_FALLBACK_MBPS = 270.0  # 480p fallback (10:1 TMDS of 27.000 MHz pixel clock)
+
+# The local, batch and Spot runners share the same filename limit.
+MAX_BASENAME_BYTES = 255
 
 
 @dataclass(frozen=True)
@@ -212,6 +216,16 @@ def supply_points(
     ]
 
 
+def format_axis_label(value: float) -> str:
+    """Print temperature and rate labels with ``:g`` precision and no exponent.
+
+    Expand only the rounded text so the corner id and record keep the same
+    six significant digits even when ``:g`` switches to scientific notation.
+    """
+    text = f"{value:g}"
+    return format(Decimal(text), "f") if "e" in text else text
+
+
 def format_corner_id(process: str, temp_c: float, vdd: float) -> str:
     """The rateless ``<process>_<temp>c_<supply>v`` corner id from
     ``sim/README.md``: ``("tt", 27.0, 3.3)`` -> ``tt_27c_3.30v``.
@@ -223,18 +237,7 @@ def format_corner_id(process: str, temp_c: float, vdd: float) -> str:
     rides there: ``tt_mc001``). ``PvtPoint.corner_id`` builds on it and
     appends the optional ``<rate>`` field.
     """
-    return f"{process}_{temp_c:g}c_{vdd:.2f}v"
-
-
-def _format_rate_token(rate_mbps: float) -> str:
-    """``742.5`` -> ``742p5mbps``, ``270.0`` -> ``270mbps``.
-
-    ``p`` stands in for the decimal point (same convention
-    ``PvtPoint.corner_id``'s ``<supply>`` field already uses) so the whole
-    ``<rate>`` field stays a single underscore-free token; ``%g`` drops a
-    trailing ``.0`` so the common integer-Mbps case (``270``) reads plainly.
-    """
-    return f"{rate_mbps:g}".replace(".", "p") + "mbps"
+    return f"{process}_{format_axis_label(temp_c)}c_{vdd:.2f}v"
 
 
 @dataclass(frozen=True)
@@ -274,7 +277,13 @@ class PvtPoint:
         base = format_corner_id(self.corner.name, self.temp_c, self.vdd)
         if self.rate_mbps is None:
             return base
-        return f"{base}_{_format_rate_token(self.rate_mbps)}"
+        rate = format_axis_label(self.rate_mbps).replace(".", "p")
+        return f"{base}_{rate}mbps"
+
+    @property
+    def deck_name(self) -> str:
+        """The local deck's basename, also used to check the grid before dispatch."""
+        return f"{self.corner_id}.spice"
 
     @property
     def log_name(self) -> str:
@@ -339,7 +348,11 @@ def build_grid(
     return points
 
 
-class LogNameCollision(ValueError):
+class PointNameError(ValueError):
+    """The grid cannot give each point a usable deck and log name."""
+
+
+class LogNameCollision(PointNameError):
     """Two or more points of one grid would write the same raw log, so a
     runner refused the grid before simulating any point of it."""
 
@@ -375,7 +388,7 @@ class ResolvedGrid:
         )
 
     def points_with_distinct_logs(self) -> list[PvtPoint]:
-        """The grid's points in grid order, once no two would write one log.
+        """The grid's points in order, once their filenames fit and are distinct.
 
         The grid runners' conversion of the grid: every point writes
         ``PvtPoint.log_name``, so a grid holding one name twice would have
@@ -393,6 +406,14 @@ class ResolvedGrid:
         by_name: dict[str, list[PvtPoint]] = {}
         repeated: str | None = None
         for point in self.points:
+            # The .spice suffix is longer than .log. Check the full basename
+            # here because expanding an exponent can add hundreds of digits.
+            size = len(point.deck_name.encode())
+            if size > MAX_BASENAME_BYTES:
+                raise PointNameError(
+                    f"{_describe_point(point)} needs a {size}-byte .spice filename"
+                    f" after decimal expansion, exceeding the {MAX_BASENAME_BYTES}-byte limit"
+                )
             sharing = by_name.setdefault(point.log_name, [])
             sharing.append(point)
             if repeated is None and len(sharing) > 1:

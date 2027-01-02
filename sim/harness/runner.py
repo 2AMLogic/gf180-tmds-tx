@@ -889,7 +889,7 @@ def run_point(
     workdir.mkdir(parents=True, exist_ok=True)
     log_dir = workdir if log_dir is None else log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
-    deck_path = workdir / f"{point.corner_id}.spice"
+    deck_path = workdir / point.deck_name
     log_path = log_dir / point.log_name
     if options is None:
         options = _prepare_options(tb)

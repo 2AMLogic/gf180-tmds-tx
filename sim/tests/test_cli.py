@@ -47,6 +47,7 @@ from _harness_fixtures import (  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
+from harness import evidence_lint  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
@@ -169,6 +170,33 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertEqual(run["record"]["subset_reason"], "")
         self.assertTrue(run["dispatched"])
         self.assertTrue(run["stored"])
+
+    def test_custom_rate_in_the_record_matches_the_log_token(self):
+        tb = options_testbench(
+            self,
+            rates_mbps=[1e-5, 2e-5],
+            transient={"tstep_s": 2e-12, "tstop_s": 20e-9, "tstop_s_by_rate": {"1e-5": 5e-9}},
+            analyses=["tran 2e-12 20e-9"],
+            analyses_by_rate={"1e-5": "tran 2e-12 5e-9"},
+        )
+        run = self._cli(
+            tb, "--corners", "tt", "--temps", "-0.00001", "--supply-tol", "0",
+            "--rates", "0.00001", "--subset-reason", self.REASON,
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        record = run["record"]
+        [point] = record["points"]
+        self.assertEqual(point["corner_id"], "tt_-0.00001c_3.30v_0p00001mbps")
+        reason, token = evidence_lint._parse_corner_id(point["corner_id"])
+        self.assertEqual((reason, token), (None, "0p00001mbps"))
+        text = report_mod.render_record(record, tb.experiment)
+        self.assertIn("Temperature: -0.00001 °C", text)
+        self.assertIn("Rate: 0.00001 Mbps/lane", text)
+        self.assertIn("rate: missing 0.00002 Mbps/lane", text)
+        self.assertIn("**Operating point**: 0.00001 Mbps/lane (custom)", text)
+        self.assertIn("s@0.00001 Mbps", text)
+        fields, _ = evidence_lint.parse_fields(text)
+        self.assertEqual(evidence_lint._check_operating_point("record", fields, {token}), [])
 
     def test_a_justified_subset_checks_coverage_once_and_keeps_its_reason(self):
         tb = transient_testbench(self)
@@ -385,6 +413,15 @@ class CliLogCollisionTests(unittest.TestCase):
                 with self.subTest(axis=axis, backend=backend, mode=mode):
                     run = self._cli(tb, "--backend", backend, "--corners", "tt", *args, *mode)
                     self.assert_refused_before_anything_ran(run)
+
+    def test_overlong_rate_is_refused_before_batch_preview(self):
+        run = self._cli(
+            transient_testbench(self), "--backend", "batch", "--dry-run", "--rates", "1e-300"
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+        self.assertIn("1e-300mbps", run["err"])
+        self.assertIn("255", run["err"])
+        self.assertFalse(run["previewed"])
 
     def test_the_refusal_names_the_points_that_share_the_log(self):
         """The values are shown as asked, so the user sees where they differ."""

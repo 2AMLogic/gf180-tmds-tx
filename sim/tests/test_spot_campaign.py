@@ -660,6 +660,16 @@ class RunTests(CampaignCase):
         self.assertEqual(self.grid_calls, 0)
         self.assertFalse((self.root / spot_campaign.default_out("neardup")).exists())
 
+    def test_run_refuses_an_overlong_deck_name_before_launch(self):
+        manifest = {**MANIFEST, "name": "longname", "temperatures_c": [-40, 27, 125, 1e-300]}
+        write_testbench(self.root, "longname", manifest)
+        code, out = run_quietly(spot_campaign.main, ["run", "longname"], self.runner_env())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn("1e-300c", out)
+        self.assertIn("255", out)
+        self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / spot_campaign.default_out("longname")).exists())
+
     def test_run_refuses_a_manifest_supply_override_without_a_receipt(self):
         manifest = self.root / "sim" / EXPERIMENT / "testbench" / "tb.json"
         manifest.write_text(json.dumps({**MANIFEST, "params": {"VDD_VAL": 3.3}}))

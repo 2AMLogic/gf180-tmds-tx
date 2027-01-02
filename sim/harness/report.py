@@ -50,6 +50,7 @@ from .corners import (
     RATE_TARGET_MBPS,
     PvtPoint,
     ResolvedGrid,
+    format_axis_label,
     supply_points,
 )
 from . import evidence_store
@@ -479,7 +480,7 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     if missing_temps:
         missing.append(
             "temperature: missing "
-            + ", ".join(f"{t:g} C" for t in sorted(missing_temps))
+            + ", ".join(f"{format_axis_label(t)} C" for t in sorted(missing_temps))
         )
     missing_supplies = required_supplies - supplies
     if missing_supplies:
@@ -498,7 +499,7 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     if missing_rates:
         missing.append(
             "rate: missing "
-            + ", ".join(f"{r:g} Mbps/lane" for r in sorted(missing_rates))
+            + ", ".join(f"{format_axis_label(r)} Mbps/lane" for r in sorted(missing_rates))
         )
 
     return {"full": not missing, "missing": missing}
@@ -902,11 +903,15 @@ def _corner_matrix_lines(record: dict) -> list[str]:
     lines = [
         "- **Corner matrix run**:",
         "  - Process: " + ", ".join(c["name"] for c in grid["corners"]),
-        "  - Temperature: " + ", ".join(f"{t:g} °C" for t in grid["temperatures_c"]),
+        "  - Temperature: "
+        + ", ".join(f"{format_axis_label(t)} °C" for t in grid["temperatures_c"]),
         "  - Supply: " + ", ".join(f"{v:.2f} V" for v in grid["supplies_v"]),
     ]
     if grid["rates_mbps"]:
-        lines.append("  - Rate: " + ", ".join(f"{r:g} Mbps/lane" for r in grid["rates_mbps"]))
+        lines.append(
+            "  - Rate: "
+            + ", ".join(f"{format_axis_label(r)} Mbps/lane" for r in grid["rates_mbps"])
+        )
     axes = "process × temperature × supply" + (" × rate" if grid["rates_mbps"] else "")
     lines.append(
         f"  - {grid['points']} point full-factorial grid ({axes}), {grid['points_ok']} completed"
@@ -952,7 +957,9 @@ def _operating_point_lines(record: dict) -> list[str]:
         method_setting += f" ({source})"
     if not rates:
         return [f"- **Transient settings**: {method_setting}"] if method_setting else []
-    labels = ", ".join(f"{r:g} Mbps/lane ({_operating_point_label(r)})" for r in rates)
+    labels = ", ".join(
+        f"{format_axis_label(r)} Mbps/lane ({_operating_point_label(r)})" for r in rates
+    )
     lines = [f"- **Operating point**: {labels}"]
     t = record["testbench"]["transient"]
     settings = []
@@ -968,7 +975,7 @@ def _operating_point_lines(record: dict) -> list[str]:
     tstop_by_rate = t.get("tstop_s_by_rate") or {}
     if tstop_by_rate:
         per_rate = ", ".join(
-            f"{_fmt(v)}s@{float(rate):g} Mbps"
+            f"{_fmt(v)}s@{format_axis_label(float(rate))} Mbps"
             for rate, v in sorted(tstop_by_rate.items(), key=lambda kv: -float(kv[0]))
         )
         settings.append(f"tstop-per-rate=({per_rate})")
