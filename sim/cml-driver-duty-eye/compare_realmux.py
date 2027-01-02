@@ -12,8 +12,10 @@ delta table cannot be checked by its reader.
 Require 270 Mbps throughout the saved duty request before checking the
 report against the requested grid. Each process x temperature
 x (supply, rate, duty) point must occur exactly once and supply a finite
-value for every requested measurement. A gap, a duplicate or an unmeasured
-corner is a PROBLEM and invalidates the comparison.
+value for every requested measurement, and for each load's ``dj_ui_*`` and
+``grid_dj_ui_*`` whether or not the request names them: both tables are
+computed from those eight. A gap, a duplicate or an unmeasured corner is a
+PROBLEM and invalidates the comparison.
 
 Each 50 % control needs exactly one 270 Mbps realmux corner at the same
 PVT. It must be measured and supply a finite ``dj_ui_*`` for each load.
@@ -58,8 +60,13 @@ ROW4_LIMIT_UI = 0.15
 DEFAULT_REALMUX_ID = "20261124-052136-d358846"
 #: A corner klt sim measured; ``fail`` overran a limit but is still a value.
 MEASURED_STATUSES = ("pass", "fail")
+#: The two DJ readings both tables take from a duty corner, per load: the
+#: clock-referenced ``dj_ui_*`` and the ideal-grid ``grid_dj_ui_*``.
+DJ_NAMES = {load: {"clock": f"dj_ui_{load}", "grid": f"grid_dj_ui_{load}"} for load in LOADS}
+#: Those eight names in load order: what every duty corner must supply.
+TABLE_NAMES = tuple(name for names in DJ_NAMES.values() for name in names.values())
 #: What a control reads from its realmux corner: one ``dj_ui_*`` per load.
-REFERENCE_NAMES = tuple(f"dj_ui_{load}" for load in LOADS)
+REFERENCE_NAMES = tuple(names["clock"] for names in DJ_NAMES.values())
 
 #: ``(process, temperature_c, vdd_val)`` -- what a duty point shares with
 #: its realmux control.
@@ -164,11 +171,14 @@ def check_coverage(
     report: dict, expected: set[Point], requested_measurements: list[dict]
 ) -> tuple[list[MeasuredCorner], list[str]]:
     """Return the points and values in report order, along with any grid,
-    status or measurement problems that prevent their comparison."""
+    status or measurement problems that prevent their comparison. A corner
+    owes each requested measurement, in request order, and then whichever of
+    ``TABLE_NAMES`` the request left out: the tables read those regardless."""
     corners = report.get("corners") or []
     if not expected and not corners:
         return [], ["request and report contain no points to compare"]
     names = [m["name"] for m in requested_measurements]
+    names += [name for name in TABLE_NAMES if name not in names]
     counts = Counter()
     measured = []
     corner_problems = []
@@ -228,9 +238,10 @@ def compare_controls(
             continue
         pairs += 1
         for load, row in rows.items():
-            reference = reference_values[f"dj_ui_{load}"]
-            for column, prefix in (("clock", "dj_ui"), ("grid", "grid_dj_ui")):
-                duty = values[f"{prefix}_{load}"]
+            names = DJ_NAMES[load]
+            reference = reference_values[names["clock"]]
+            for column, name in names.items():
+                duty = values[name]
                 delta = duty - reference
                 worst = row[column]
                 if worst is None or abs(delta) > abs(worst["delta"]):
@@ -250,9 +261,9 @@ def duty_rows(corners: list[MeasuredCorner]) -> dict[float, dict]:
     for point, values in corners:
         row = rows[point[4]]
         row["corners"] += 1
-        for load in LOADS:
-            grid = values[f"grid_dj_ui_{load}"]
-            clock = values[f"dj_ui_{load}"]
+        for load, names in DJ_NAMES.items():
+            grid = values[names["grid"]]
+            clock = values[names["clock"]]
             if grid > row["grid"]:
                 row.update(
                     grid=grid,
@@ -331,7 +342,7 @@ def render(realmux_id: str, controls: dict[str, dict], rows: dict[float, dict]) 
         binding = max(rows.values(), key=lambda row: row["grid"])
         out += [
             "",
-            f"worst: grid_dj_ui_{binding['grid_load']} {_ui(binding['grid'])} UI at"
+            f"worst: {DJ_NAMES[binding['grid_load']]['grid']} {_ui(binding['grid'])} UI at"
             f" {_point(binding['grid_point'])}, {binding['grid_load']} load;"
             f" margin {binding['margin']:.6f} UI",
         ]
