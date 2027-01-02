@@ -668,7 +668,15 @@ FAKE_KLT = textwrap.dedent(
     if os.path.exists(manifest):
         doc = json.load(open(manifest))
     doc["entries"] += entries
-    json.dump(doc, open(manifest, "w"))
+    text = json.dumps(doc)
+    member = fault("repeat-key")
+    if member is not None:
+        # One JSON member, written ahead of the first member with its key,
+        # so a reader that keeps the last still reads this stub's own value.
+        key = member.split(":", 1)[0] + ":"
+        assert key in text, (key, text)
+        text = text.replace(key, member + ", " + key, 1)
+    open(manifest, "w").write(text)
     '''
 )
 
@@ -727,10 +735,13 @@ def fake_klt(path: Path) -> Path:
 #: options), ``fail-on`` (the broker fails on the first file whose name
 #: contains the value), ``bad-entry`` (the put exits 0, but the first entry
 #: it writes takes the fields of the JSON object in the value; a ``null``
-#: removes the field) and ``uri-prefix`` (the put exits 0, but every ``uri``
+#: removes the field), ``uri-prefix`` (the put exits 0, but every ``uri``
 #: is the value followed by the entry's own sha256, in place of the logical
-#: ``artifact:evidence/o__r/``).
-FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on", "bad-entry", "uri-prefix")
+#: ``artifact:evidence/o__r/``) and ``repeat-key`` (the put exits 0, but the
+#: value -- one JSON member, such as ``"name": "x.log"`` -- is also written
+#: ahead of the manifest's first member with that key, which repeats the key
+#: in one object and leaves the member ``json`` keeps, the last, as it was).
+FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on", "bad-entry", "uri-prefix", "repeat-key")
 
 
 def fake_klt_fault(stub: Path, fault: str, value: str | None = "") -> None:

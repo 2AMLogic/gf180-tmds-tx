@@ -75,7 +75,6 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import importlib.util
-import json
 import os
 import re
 import subprocess
@@ -84,6 +83,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import REPO_ROOT
+from .provenance import decode_json
 
 # Loaded by file path, not by putting scripts/ on sys.path: this module is
 # imported as a library (the flow/ drivers reach it), and a path entry added
@@ -654,6 +654,11 @@ def _read_manifest(
     the path the logs would have had on disk -- so the corner-id grammar and
     the Operating point cross-check apply to them unchanged. Each path
     contributes one log in first-seen order, even if an entry repeats.
+
+    An entry has one name: a manifest in which any object writes a key
+    twice is unreadable (``provenance.decode_json``, issue #2165). ``json``
+    would keep the last ``name`` and another reader the first, so the two
+    would count different logs from the same file.
     """
     parsed = ParsedManifest()
     slug = experiment.slug
@@ -672,7 +677,7 @@ def _read_manifest(
         path = root / cited
         if through_symlink(path, root):
             raise ValueError("manifest path goes through a symlink")
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest = decode_json(path.read_text(encoding="utf-8"))
         for entry in manifest["entries"]:
             name = entry["name"]
             if (
