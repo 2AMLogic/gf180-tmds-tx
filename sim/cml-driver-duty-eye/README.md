@@ -105,7 +105,19 @@ python3 sim/run_envelope.py verify cml-driver-duty-eye "$id"
 python3 sim/cml-driver-duty-eye/compare_realmux.py "$id"
 ```
 
-`compare_realmux.py` requires 270 Mbps at every requested duty. If any
+`compare_realmux.py` first reads the saved request's process axis. A
+report names each corner's process and none of the model sections that
+ran, so every `corners.process` entry must name a harness corner and send
+that corner's sections in order, and `_explicit_points` must be absent or
+null. Otherwise the command names the corner with both section lists, or
+the override, and exits 1 before printing either table: typical sections
+sent as `ss` would be compared with the realmux slow corner (#2184). The
+reader is `corners.saved_request_processes`, the one `verify` uses. A
+custom duty request may send any subset of the harness corners, as the
+nominal runs send `tt` alone, but each under its own bundle. Only `verify`
+requires all five.
+
+The command then requires 270 Mbps at every requested duty. If any
 requested rate differs, it names both rates and exits 1 before printing
 either table. It checks each reported point, including its rate, against
 the request and exits 1 for missing, unexpected, duplicated or unmeasured

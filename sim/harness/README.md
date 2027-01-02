@@ -254,11 +254,16 @@ minting a record:
   envelope verifier adds `envelope_sweeps` to the three harness names.
   Since a report identifies each process by name alone, a passing grid
   also requires each saved request to send the bench's process corners
-  once each, in any order. The PEX request tests and
-  `klt_envelope.process_problems` use `corners.request_corners` to check
-  each corner's ordered model sections. The verifier rejects a non-null
-  `_explicit_points` because `klt sim` then uses the worker points' own
-  `process_sections` in place of the declared grid.
+  once each, in any order. The PEX request tests use
+  `corners.request_corners` to check each corner's ordered model sections.
+  `corners.saved_request_processes` applies that check to a saved request
+  and rejects a non-null `_explicit_points`, because `klt sim` then uses
+  the worker points' own `process_sections` in place of the declared grid.
+  It returns the process names in request order to its two readers.
+  `klt_envelope.process_problems` counts them against the bench's corners.
+  `cml-driver-duty-eye/compare_realmux.py` expands them as sent, so a
+  nominal `tt`-only request still compares and typical sections sent as
+  `ss` exit 1 before either table (#2184).
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
