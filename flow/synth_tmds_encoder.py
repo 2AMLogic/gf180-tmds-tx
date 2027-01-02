@@ -116,7 +116,6 @@ import argparse
 import contextlib
 import datetime as _dt
 import fcntl
-import hashlib
 import os
 import re
 import stat
@@ -133,6 +132,7 @@ if not __package__:  # launched by file path
 
 from flow.verilog import CELL_PREFIX, STD_CELL_LIB  # noqa: E402
 from sim.harness import report as _report  # noqa: E402
+from sim.harness.artifact_manifest import sha256_of as sha256  # noqa: E402
 from sim.harness.pdk import Pdk, PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 TOP = "tmds_encoder"
@@ -194,10 +194,6 @@ def liberty_path(pdk: Pdk, corner: str = STD_CELL_CORNER) -> Path:
             "check the PDK install / variant)"
         )
     return path
-
-
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _git(*args: str) -> str:
