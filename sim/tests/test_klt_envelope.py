@@ -406,6 +406,12 @@ class DutySweepTests(unittest.TestCase):
         self.assertRegex(problems[0], r"^duty_pct=45: .*3\.304")
         self.assertRegex(problems[1], r"^duty_pct=55: .*3\.296")
 
+    def test_a_grid_collision_is_reported_once_across_all_duties(self):
+        tb, report = self._single_point_per_duty()
+        problems = klt.grid_problems([(None, report)], replace(tb, supply_tolerance=0.001))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("3 grid points would write one log, tt_27c_3.30v_270mbps.log", problems[0])
+
     def test_one_duty_corner_cannot_add_an_undeclared_axis(self):
         tb, report = self._single_point_per_duty()
         corner = report["corners"][2]
@@ -1307,6 +1313,40 @@ class ReportPointTests(unittest.TestCase):
 
 
 class GridProblemTests(unittest.TestCase):
+    def test_coinciding_supply_rails_cannot_share_report_rows(self):
+        """Three rails round to 3.3 V. Neither one row per ID nor one per
+        requested point can establish which rail each reading covers."""
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        single = replace(eye, supply_tolerance=0)
+        coincident = replace(eye, supply_tolerance=1e-7)
+        nominal = _synthetic_report(single)
+        with mock.patch.object(klt, "evaluate_results", wraps=evaluate_results) as grade:
+            self.assertEqual(klt.grid_problems([(None, nominal)], single), [])
+            grade.assert_called_once()
+            self.assertEqual(len(grade.call_args.args[1]), 30)
+
+        for report in (nominal, _synthetic_report(coincident)):
+            with self.subTest(rows=len(report["corners"])):
+                with mock.patch.object(klt, "evaluate_results") as grade:
+                    problems = klt.grid_problems([(None, report)], coincident)
+                    grade.assert_not_called()
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(
+                    "3 grid points would write one log, tt_-40c_3.30v_742p5mbps.log", problems[0]
+                )
+
+    def test_an_overlong_point_name_is_a_reported_problem(self):
+        """A name too long to write is refused like a repeated one, as a
+        problem naming the limit rather than an uncaught error."""
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        overlong = replace(eye, temperatures_c=(1e-300,))
+        report = _synthetic_report(eye)
+        with mock.patch.object(klt, "evaluate_results") as grade:
+            problems = klt.grid_problems([(None, report)], overlong)
+            grade.assert_not_called()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertRegex(problems[0], r"\.spice filename.*255-byte limit")
+
     def test_rounded_corner_id_cannot_hide_a_different_operating_point(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         points = list(klt.resolve_envelope_grid(tb).points)
@@ -2546,6 +2586,50 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         summary = out.splitlines()[0]
         self.assertIn("fleet jobs none,", summary)
         self.assertTrue(summary.endswith("worker PDK unreported"), summary)
+
+    def test_unreadable_pdk_metadata_reads_as_unreported_and_keeps_the_diagnostic(self):
+        """A surviving receipt whose PDK metadata is not the mapping, or the
+        text, a worker reports says nothing about that worker's PDK. It must
+        not cost the run its lost-shard diagnostic (issue #2147): the exit
+        code alone is 1 for a crash as well, so the output is what is held."""
+        stamped = {"job_id": "job-a", "worker_environment": {"pdk": {"stamp_text": "stamp-a"}}}
+        for label, worker_environment in (
+            ("worker_environment is text", "unavailable"),
+            ("worker_environment is a list", [{"pdk": {"stamp_text": "stamp-b"}}]),
+            ("pdk is text", {"pdk": "unavailable"}),
+            ("pdk is a list", {"pdk": ["stamp-b"]}),
+            ("stamp_text is a number", {"pdk": {"stamp_text": 7}}),
+            ("stamp_text is a list", {"pdk": {"stamp_text": ["stamp-b"]}}),
+            ("stamp_text is empty", {"pdk": {"stamp_text": ""}}),
+            ("stamp_text is null", {"pdk": {"stamp_text": None}}),
+            ("stamp_text is absent", {"pdk": {}}),
+            ("pdk is null", {"pdk": None}),
+            ("worker_environment is null", None),
+        ):
+            with self.subTest(label):
+                unreadable = {"job_id": "job-b", "worker_environment": worker_environment}
+                # The unreadable receipt first: the IDs keep the receipts'
+                # order, the stamps are sorted.
+                code, out = self.verify([unreadable, None, stamped])
+                self.assertEqual(code, 1)
+                summary = out.splitlines()[0]
+                self.assertIn("fleet jobs job-b, job-a,", summary)
+                self.assertTrue(summary.endswith("worker PDK stamp-a, unreported"), summary)
+                self.assertIn("PROBLEM:", out)
+                self.assertIn("(shard never returned)", out)
+                self.assertTrue(out.splitlines()[-1].startswith("FAIL:"), out)
+
+    def test_stamps_are_sorted_and_distinct_while_job_ids_keep_receipt_order(self):
+        def receipt(job_id, stamp):
+            return {"job_id": job_id, "worker_environment": {"pdk": {"stamp_text": stamp}}}
+
+        fleet = [receipt("job-c", "stamp-b"), {"job_id": "job-a"}, None,
+                 receipt("job-b", "stamp-a"), receipt("job-d", "stamp-b"), {"job_id": "job-e"}]
+        code, out = self.verify(fleet)
+        self.assertEqual(code, 1)
+        summary = out.splitlines()[0]
+        self.assertIn("fleet jobs job-c, job-a, job-b, job-d, job-e,", summary)
+        self.assertTrue(summary.endswith("worker PDK stamp-a, stamp-b, unreported"), summary)
 
     def test_engine_host_and_version_are_independent_of_receipts(self):
         """A missing receipt says nothing about where ngspice ran (issue #2094)."""

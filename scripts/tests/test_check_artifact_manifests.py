@@ -142,11 +142,18 @@ class CheckerTests(unittest.TestCase):
             ("escaped slashes, https", https.replace("/", "\\/")),
             ("escaped slashes, s3", bucket.replace("/", "\\/")),
             ("escaped letter", bucket.replace("s3:", "\\u00733:")),
-            ("a key that a later duplicate shadows", shadowed),
         ):
             with self.subTest(label):
                 self.assertEqual(self.commit({rel: text}).problems, [f"{rel}: {LOCATION_NAMED}"])
                 self.assertEqual(self.cli()[1], 1)
+        # The location is named although ``json`` reads the later member, and
+        # so is the repeat that hid it there (issue #2165).
+        with self.subTest("a key that a later duplicate shadows"):
+            self.assertEqual(
+                self.commit({rel: shadowed}).problems,
+                [f"{rel}: {LOCATION_NAMED}", f"{rel}: object repeats key 'note'"],
+            )
+            self.assertEqual(self.cli()[1], 1)
         # A logical key stays one however its slashes are written, and a
         # scheme's name alone is not a location.
         for label, text in (
@@ -156,6 +163,51 @@ class CheckerTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(self.commit({rel: text}).problems, [])
                 self.assertEqual(self.cli()[1], 0)
+
+    def test_a_key_repeated_within_one_object_is_rejected(self):
+        """Issue #2165: ``json.loads`` kept the last of two ``name`` members
+        and every check read that one, so a manifest passed in which a
+        reader that keeps the first finds another log name. Whichever member
+        comes last, and whichever object repeats, the file is rejected."""
+        rel = "manifests/artifacts/x.manifest.json"
+        stored_only = entry(
+            sha256=ABSENT_SHA, uri=f"artifact:evidence/o__r/{ABSENT_SHA}", name=UNTRACKED_NAME
+        )
+        intact = self.manifest(entry(), stored_only)
+        own, stray = (f'"name": {json.dumps(name)}' for name in (NAME, UNTRACKED_NAME))
+        escaped = stray.replace("name", "n\\u0061me", 1)
+        self.assertEqual(json.loads("{%s, %s}" % (escaped, own)), {"name": NAME})
+        for label, text, key in (
+            ("a second name ahead of its own", intact.replace(own, f"{stray}, {own}", 1), "name"),
+            ("a second name after its own", intact.replace(own, f"{own}, {stray}", 1), "name"),
+            ("an escaped spelling", intact.replace(own, f"{escaped}, {own}", 1), "name"),
+            (
+                "the root entries",
+                intact.replace('"entries": ', '"entries": [], "entries": ', 1),
+                "entries",
+            ),
+            (
+                "a producer key",
+                intact.replace('"tool": ', '"tool": "elsewhere", "tool": ', 1),
+                "tool",
+            ),
+        ):
+            with self.subTest(label):
+                self.assertNotEqual(text, intact)
+                self.assertEqual(
+                    self.commit({rel: text}).problems, [f"{rel}: object repeats key {key!r}"]
+                )
+                self.assertEqual(self.cli()[1], 1)
+        # The decode stops at the repeat; text after it that is not JSON is
+        # reported as that, not scanned for locations.
+        broken = intact.replace(own, f"{stray}, {own}", 1)[:-1] + ', "note": "\\q"}'
+        with self.subTest("a repeat ahead of text that is not JSON"):
+            (problem,) = self.commit({rel: broken}).problems
+            self.assertRegex(problem, f"^{rel}: unreadable manifest: Invalid \\\\escape")
+        # The rule is per object: two entries carry the same keys.
+        with self.subTest("the same keys in two entries"):
+            self.assertEqual(self.commit({rel: intact}).problems, [])
+            self.assertEqual(self.cli()[1], 0)
 
     def test_uri_key_must_end_in_sha(self):
         problems = self.commit(

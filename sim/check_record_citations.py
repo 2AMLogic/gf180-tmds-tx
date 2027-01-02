@@ -55,6 +55,11 @@ What is checked
    while the record it cites was never staged passes on the author's
    machine alone (issue #1983).
 
+In both directions a citation is the record's whole path.
+``<record>.md.bak``, ``<record>.md~`` and ``<record>.md/notes`` name other
+files, so a record the report mentions only that way is reported as uncited
+(issue #2124).
+
 What is deliberately NOT checked
 --------------------------------
 - **Whether the citation is in the right place, or says the right thing.**
@@ -97,21 +102,41 @@ REPORT = Path("measurements/characterization.md")
 RECORD_GLOB = ":(glob)sim/*/records/*.md"
 
 # The same shape, as it appears inside the report: as a Markdown link target
-# (``../sim/...``), inside inline code, or in running prose. The character
-# class stops at whitespace and at the delimiters those three forms use, so a
-# link's trailing ``)`` or a code span's backtick is not swallowed into the
-# path. ``*`` is excluded so that prose naming the *glob* -- ``sim/*/records/
-# *.md``, which this file's own docstring and the report both do -- is not
-# mistaken for a citation of a literal file named ``*.md``.
-CITATION_RE = re.compile(r"sim/[^/\s`'\"()\[\]*]+/records/[^/\s`'\"()\[\]*]+\.md")
+# (``../sim/...``), inside inline code, or in running prose. A path component
+# stops at ``/``, at whitespace and at the punctuation those forms wrap a path
+# in, so a link's trailing ``)``, a code span's backtick, a table's ``|`` or
+# an HTML tag's ``<`` is not swallowed into the path. ``*`` is excluded so
+# that prose naming the *glob* -- ``sim/*/records/*.md``, which this file's
+# own docstring and the report both do -- is not mistaken for a citation of a
+# literal file named ``*.md``.
+_DELIMITERS = r"""\s`'"()\[\]*<>|"""
+_PART = rf"[^/{_DELIMITERS}]+"
+
+# Legal inside a filename, but directly after ``.md`` read as what follows a
+# path: an anchor, a query string, a ``:line`` suffix or sentence punctuation
+# (the last three are an ellipsis, an en dash and an em dash).
+_TRAILERS = "#?,:;!…–—"
+
+# The filename has to end where ``.md`` does. Without this the match stopped
+# at the ``.md`` inside ``<record>.md.bak`` and the inventory lookup then saw
+# a valid record, so a link to a backup that was never committed counted as
+# that record's citation (issue #2124). A sentence's closing full stops are
+# allowed for; any other continuation makes it a different, longer path.
+_END = rf"(?=\.*(?:[{_DELIMITERS}{_TRAILERS}]|\Z))"
+
+# The filename is matched lazily so that it ends at the first such boundary:
+# an anchor or query that itself ends in ``.md`` is not part of the path.
+CITATION_RE = re.compile(rf"sim/{_PART}/records/{_PART}?\.md{_END}")
 
 
 def cited_records(report_text: str) -> set[str]:
     """Every ``sim/<slug>/records/<id>.md`` path the report mentions.
 
-    Matched as a plain substring rather than by parsing Markdown links: the
-    report cites records as links (``../sim/...``), as inline code, and in
-    running prose, and a citation is a citation in all three forms.
+    Matched as plain text rather than by parsing Markdown links: the report
+    cites records as links (``../sim/...``), as inline code, and in running
+    prose, and a citation is a citation in all three forms. In each the path
+    has to end at the record's ``.md``; a longer path that merely starts with
+    a record's does not cite it.
     """
     return set(CITATION_RE.findall(report_text))
 

@@ -189,6 +189,12 @@ class CommandLineTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(diagnose.main(), 0)
+                # The diagnostic owns its case directories: the rerun replaces
+                # what is left there (issue #2181).
+                left = sorted(work.glob("*/.spiceinit"))
+                self.assertEqual(len(left), 6)
+                for startup in left:
+                    startup.write_bytes(b"set num_threads=4\n")
                 self.assertEqual(diagnose.main(), 0)  # a rerun over the same directories
 
         self.assertEqual(which.call_args_list, [mock.call("ngspice")] * 2)

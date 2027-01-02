@@ -472,7 +472,6 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     rates = {round(p.rate_mbps, 6) for p in points if p.rate_mbps is not None}
 
     required_temps = {round(t, 6) for t in DEFAULT_TEMPERATURES_C}
-    required_supplies = set(supply_points(tb.nominal_supply_v, DEFAULT_SUPPLY_TOLERANCE))
     required_rates = {round(r, 6) for r in tb.rates_mbps}
 
     missing: list[str] = []
@@ -482,12 +481,22 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
             "temperature: missing "
             + ", ".join(f"{format_axis_label(t)} C" for t in sorted(missing_temps))
         )
-    missing_supplies = required_supplies - supplies
-    if missing_supplies:
+    # The requested grid already has finite rails. The wider reference
+    # range can still overflow, in which case no finite grid can cover it.
+    try:
+        required_supplies = supply_points(tb.nominal_supply_v, DEFAULT_SUPPLY_TOLERANCE)
+    except ValueError:
         missing.append(
-            "supply: missing "
-            + ", ".join(f"{v:.2f} V" for v in sorted(missing_supplies))
+            f"supply: missing ±{DEFAULT_SUPPLY_TOLERANCE:.0%} range "
+            f"(reference rail overflows at {tb.nominal_supply_v} V nominal)"
         )
+    else:
+        missing_supplies = set(required_supplies) - supplies
+        if missing_supplies:
+            missing.append(
+                "supply: missing "
+                + ", ".join(f"{v:.2f} V" for v in sorted(missing_supplies))
+            )
     missing_corners = [name for name in REQUIRED_PROCESS_CORNERS if name not in process]
     if missing_corners:
         missing.append(
@@ -603,7 +612,6 @@ def build_record(
             "points": len(points),
             "points_ok": verdict["n_ok"],
         },
-        "measure": dict(tb.measure),
         "checks": {
             "spec": tb.checks,
             "passed": not verdict["failures"],
@@ -986,7 +994,12 @@ def _operating_point_lines(record: dict) -> list[str]:
 
 
 def _result_lines(record: dict) -> list[str]:
-    measure_names = list(record["measure"])
+    def row(corner: str, cells: Iterable[str], verdict: str) -> str:
+        # The comparison reader splits rows on line breaks and cells on pipes.
+        verdict = " ".join(verdict.splitlines()).replace("|", "&#124;")
+        return f"  | {corner} | {' | '.join(cells)} | {verdict} |"
+
+    measure_names = record["summary"].keys()
     failures_at: dict[str, list[str]] = {}
     for failure in record["checks"]["failures"]:
         failures_at.setdefault(failure["at"], []).append(
@@ -995,7 +1008,7 @@ def _result_lines(record: dict) -> list[str]:
         )
 
     lines = ["- **Result**:", ""]
-    lines.append("  | corner-id | " + " | ".join(measure_names) + " | pass/fail |")
+    lines.append(row("corner-id", measure_names, "pass/fail"))
     lines.append("  |---|" + "---|" * (len(measure_names) + 1))
     for point in record["points"]:
         cells = [_fmt(point["measurements"].get(name)) for name in measure_names]
@@ -1006,7 +1019,7 @@ def _result_lines(record: dict) -> list[str]:
             verdict = "FAIL — " + "; ".join(problems)
         else:
             verdict = "PASS"
-        lines.append(f"  | `{point['corner_id']}` | " + " | ".join(cells) + f" | {verdict} |")
+        lines.append(row(f"`{point['corner_id']}`", cells, verdict))
 
     grid_failures = failures_at.get("grid", [])
     if grid_failures:

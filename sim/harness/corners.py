@@ -49,6 +49,7 @@ grammar is unchanged from the source harness in that case.
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -148,7 +149,8 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
 class RequestCornerError(ValueError):
     """A ``klt sim`` request's ``corners.process`` cannot be read as harness
     corners: an entry names none, or does not send its named corner's model
-    sections."""
+    sections -- or, for a saved request, ``_explicit_points`` replaces the
+    axis altogether."""
 
 
 def request_corners(processes: object) -> list[Corner]:
@@ -163,8 +165,9 @@ def request_corners(processes: object) -> list[Corner]:
     Read by name alone, the typical bundle sent as ``ss`` is graded as the
     slow corner.
 
-    The one reader of that rule, for the PEX request tests (issue #1938) and
-    for ``sim/run_envelope.py verify`` (issue #2107). It refuses, as
+    The one reader of that rule, for the PEX request tests (issue #1938) and,
+    through :func:`saved_request_processes`, for every reader of a saved
+    request (issues #2107, #2184). It refuses, as
     :class:`RequestCornerError`, the first entry that is not a ``{"name",
     "sections"}`` object, names no harness corner, or lists any sections but
     that corner's -- another corner's, a reordered or shortened list, none,
@@ -202,18 +205,65 @@ def request_corners(processes: object) -> list[Corner]:
     return sent
 
 
+def saved_request_processes(request: object) -> list[str]:
+    """The process name of each corner a saved ``klt sim`` request runs, in
+    request order, once the request is shown to send that corner's models.
+
+    A report carries a process name per corner and none of the sections, so
+    whoever maps a report onto its saved request -- ``sim/run_envelope.py
+    verify`` (``klt_envelope.process_problems``, issue #2107) and the duty
+    bench's ``compare_realmux.py`` (issue #2184) -- reads the names here and
+    not from the entries' ``name`` keys. Two things can put other models
+    behind a name, and each is refused as :class:`RequestCornerError`:
+
+    - a non-null ``_explicit_points``. ``klt sim`` then runs those worker
+      points, each with its own ``process_sections``, in place of the grid
+      ``corners`` declares, so nothing read from ``corners.process`` says
+      which models ran. Only ``None`` (or no key) leaves the declared axis
+      in effect: an empty list is an override too.
+    - a ``corners.process`` that :func:`request_corners` refuses. A request
+      with no ``corners`` object, or none with a ``process`` list, is read
+      as ``corners.process`` being ``None``.
+
+    The message says what "the saved request" does and not which one, so a
+    caller reading several prefixes the record it read.
+
+    A name sent twice is returned twice and one never sent is absent. Which
+    corners a request owes stays with its caller: the verifier counts them
+    against the bench's whole process axis, while a comparison over a
+    nominal run's single corner takes the subset as sent.
+    """
+    if isinstance(request, dict) and request.get("_explicit_points") is not None:
+        raise RequestCornerError(
+            "the saved request overrides corners.process with _explicit_points"
+        )
+    block = request.get("corners") if isinstance(request, dict) else None
+    processes = block.get("process") if isinstance(block, dict) else None
+    try:
+        sent = request_corners(processes)
+    except RequestCornerError as exc:
+        raise RequestCornerError(f"the saved request's {exc}") from exc
+    return [corner.name for corner in sent]
+
+
 def supply_points(
     nominal_v: float = DEFAULT_NOMINAL_SUPPLY_V,
     tolerance: float = DEFAULT_SUPPLY_TOLERANCE,
 ) -> list[float]:
-    """Nominal supply and its +/- tolerance rails, low to high."""
-    if tolerance <= 0:
-        return [round(nominal_v, 6)]
-    return [
-        round(nominal_v * (1.0 - tolerance), 6),
-        round(nominal_v, 6),
-        round(nominal_v * (1.0 + tolerance), 6),
-    ]
+    """Nominal supply and its +/- tolerance rails, low to high.
+
+    Two finite inputs can still overflow when multiplied. Check the
+    actual voltages before rounding, including on a preview.
+    """
+    rails = (nominal_v,) if tolerance <= 0 else (
+        nominal_v * (1.0 - tolerance), nominal_v, nominal_v * (1.0 + tolerance)
+    )
+    if not math.isfinite(tolerance) or not all(map(math.isfinite, rails)):
+        raise ValueError(
+            f"'nominal_supply_v'={nominal_v!r} and 'supply_tolerance'={tolerance!r} "
+            "must produce finite supply rails"
+        )
+    return [round(v, 6) for v in rails]
 
 
 def format_axis_label(value: float) -> str:
@@ -353,8 +403,7 @@ class PointNameError(ValueError):
 
 
 class LogNameCollision(PointNameError):
-    """Two or more points of one grid would write the same raw log, so a
-    runner refused the grid before simulating any point of it."""
+    """Two or more points of one grid would write the same raw log."""
 
 
 def _describe_point(point: PvtPoint) -> str:
@@ -390,21 +439,17 @@ class ResolvedGrid:
     def points_with_distinct_logs(self) -> list[PvtPoint]:
         """The grid's points in order, once their filenames fit and are distinct.
 
-        The grid runners' conversion of the grid: every point writes
-        ``PvtPoint.log_name``, so a grid holding one name twice would have
-        its second point's log overwrite its first -- one transcript behind
-        two readings, and a record that passes on it. The id's precision
-        makes that reachable by a tight ``--supply-tol`` (3.2967, 3.3 and
-        3.3033 V are all ``3.30v``) or by axis values that differ only past
-        the id's digits; an exact repeat of an axis value does it too. Such
-        a grid is refused here, naming the first log name to repeat in grid
-        order and every point that shares it, before any point is simulated,
-        previewed or recorded -- a ``--no-write`` debug run's scratch decks
-        collide the same way. The resolver itself stays permissive: the
-        envelope and PEX generators resolve a grid and never write its logs.
+        Runners write one log per corner id. A repeated id could overwrite
+        a log or let envelope verification count one result twice. Even
+        distinct values can share an id under a tight ``--supply-tol``
+        (3.2967, 3.3 and 3.3033 V all print as ``3.30v``).
+
+        Report the first log name to repeat in grid order and every point
+        that shares it. Envelope and PEX generation use the full grid
+        without this check.
         """
-        by_name: dict[str, list[PvtPoint]] = {}
-        repeated: str | None = None
+        # log_name adds a fixed suffix, so compare the cached ids directly.
+        seen: set[str] = set()
         for point in self.points:
             # The .spice suffix is longer than .log. Check the full basename
             # here because expanding an exponent can add hundreds of digits.
@@ -414,18 +459,16 @@ class ResolvedGrid:
                     f"{_describe_point(point)} needs a {size}-byte .spice filename"
                     f" after decimal expansion, exceeding the {MAX_BASENAME_BYTES}-byte limit"
                 )
-            sharing = by_name.setdefault(point.log_name, [])
-            sharing.append(point)
-            if repeated is None and len(sharing) > 1:
-                repeated = point.log_name
-        if repeated is not None:
-            sharing = by_name[repeated]
-            raise LogNameCollision(
-                f"{len(sharing)} grid points would write one log, {repeated}: "
-                + ", ".join(_describe_point(point) for point in sharing)
-                + ". A corner id prints each axis at a fixed precision, so"
-                " give these points values that spell distinct corner ids."
-            )
+            cid = point.corner_id
+            if cid in seen:
+                sharing = [p for p in self.points if p.corner_id == cid]
+                raise LogNameCollision(
+                    f"{len(sharing)} grid points would write one log, {point.log_name}: "
+                    + ", ".join(_describe_point(p) for p in sharing)
+                    + ". A corner id prints each axis at a fixed precision, so"
+                    " give these points values that spell distinct corner ids."
+                )
+            seen.add(cid)
         return list(self.points)
 
 

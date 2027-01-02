@@ -98,6 +98,15 @@ used to return the banner alone and each point launched the bare name from
 the scratch directory, so a ``PATH`` entry relative to the invoking
 directory selected one install for the reported version and another for the
 decks.
+
+A tenth adaptation, added for issue #2181: a standalone ``run_point`` seeds
+its work directory's ``.spiceinit`` too, through the writer ``run_grid``
+uses, and both prepare their directories before the one simulation they
+share (``_simulate_point``). A standalone point used to launch with whatever
+startup the host supplied -- 0 of the 12 clamp C-V capacitances at tt, 27 C,
+3.30 V from the deck a one-point grid read all 12 from -- and every grid
+point re-created its deck and log directories: 181 directory creations for
+the 90-point eye grid, now one, or two when the logs are staged apart.
 """
 
 from __future__ import annotations
@@ -589,8 +598,8 @@ def _options_and_include_lines(
 # already pinned by ``No. of Data Rows`` and the ``targ=``/``trig=`` times
 # on the ``m_*`` lines -- and nothing in the tree reads them (``git grep
 # "Reference value" -- ':!*.log'``: no matches), so the write site through
-# which raw ngspice text reaches a log -- ``run_point`` below -- drops them
-# through ``filter_progress_trace``. The batch backend is deliberately not
+# which raw ngspice text reaches a log -- ``_simulate_point`` below -- drops
+# them through ``filter_progress_trace``. The batch backend is deliberately not
 # covered: its log is a klt CLI wrapper around klt's own JSON report, and
 # raw ngspice text never reaches that write.
 # --------------------------------------------------------------------------
@@ -613,7 +622,7 @@ def filter_progress_trace(text: str, *, keep: bool = False) -> str:
     noinit`` touches only the operating-point node table (issue #305/#317,
     verified on ngspice-47) -- so the write path is the only lever.
 
-    The text returned here is also the text ``run_point`` parses (issue
+    The text returned here is also the text ``_simulate_point`` parses (issue
     #1723): its measurement read and its ngspice-error extraction scan the
     log text, not the raw output, so neither allocates or scans a line the
     log does not hold. That is sound only because a dropped line can be
@@ -792,8 +801,8 @@ class PointResult:
     # unknown (receipt omits it). Always None for a local run.
     models_staged: bool | None = None
     # The DUT digest this point's deck (local) or body (batch) cited in its
-    # provenance comment -- "" for a testbench with no DUT. Both ``run_point``
-    # backends stamp it from the DUT preparation their grid shared (issue
+    # provenance comment -- "" for a testbench with no DUT. Both backends
+    # stamp it from the DUT preparation their grid shared (issue
     # #710), and a publication compares it with its own capture of the DUT
     # (``report.dut_digest_drift``): the simulators open the included file
     # by path, so a digest that no longer matches names a run whose decks
@@ -876,8 +885,9 @@ def run_point(
     the deck's measurements and the error extraction are read from (issue
     #1723): a log holds every line its point's result was parsed from.
 
-    Grid callers supply the control commands, options, PDK version and DUT
-    preparation. A standalone point prepares its own. The result's
+    A caller running several points may hand each the control commands,
+    options, PDK version and DUT preparation it made once, as ``run_grid``
+    hands its workers. A standalone point prepares its own. The result's
     ``dut_sha256`` is the digest the deck cited, whatever the point's
     outcome.
 
@@ -885,16 +895,64 @@ def run_point(
     version passes the absolute path ``find_ngspice`` returned with it. The
     default is the bare name, which the launch looks up on PATH from
     ``workdir``.
+
+    ``workdir`` and ``log_dir`` are created here. A ``workdir`` with no
+    ``.spiceinit`` is given the PDK's (``pdk.GF180_NGSPICE_INIT``), as
+    ``run_grid`` gives its own, so the point binds gf180mcu model bins on any
+    host (issue #2181). ngspice reads the first startup file it finds, so
+    the point then runs on those settings alone: a ``~/.spiceinit`` is not
+    read. A ``.spiceinit`` already in ``workdir`` is left as it is and is
+    the startup the point runs on.
     """
-    workdir.mkdir(parents=True, exist_ok=True)
-    log_dir = workdir if log_dir is None else log_dir
-    log_dir.mkdir(parents=True, exist_ok=True)
-    deck_path = workdir / point.deck_name
-    log_path = log_dir / point.log_name
+    write_local_ngspice_init(workdir, keep_existing=True)
+    log_dir = _prepare_log_dir(workdir, log_dir)
     if options is None:
         options = _prepare_options(tb)
     if dut is None:
         dut = _prepare_dut(tb)
+    return _simulate_point(
+        tb, pdk, point, workdir, log_dir, timeout_s=timeout_s, commands=commands,
+        pdk_version=pdk_version, options=options, dut=dut, ngspice=ngspice,
+    )
+
+
+def _prepare_log_dir(workdir: Path, log_dir: Path | None) -> Path:
+    """The directory the logs land in, created unless it is ``workdir``.
+
+    ``workdir`` is the default. The startup writer has created it by the
+    time either caller gets here.
+    """
+    if log_dir is None:
+        return workdir
+    if log_dir != workdir:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    return log_dir
+
+
+def _simulate_point(
+    tb: Testbench,
+    pdk: Pdk,
+    point: PvtPoint,
+    workdir: Path,
+    log_dir: Path,
+    *,
+    timeout_s: int,
+    commands: ControlCommands | None,
+    pdk_version: str | None,
+    options: PreparedOptions,
+    dut: PreparedDut,
+    ngspice: str,
+) -> PointResult:
+    """Compose one point's deck, launch ngspice on it and read the result.
+
+    The simulation ``run_point`` and every ``run_grid`` worker share (see
+    ``run_point`` for the deck, the log and the result). It creates no
+    directory and writes no startup file: the caller has prepared
+    ``workdir``, its ``.spiceinit`` and ``log_dir`` -- a grid once, before
+    its first worker starts.
+    """
+    deck_path = workdir / point.deck_name
+    log_path = log_dir / point.log_name
     deck_path.write_text(
         compose_deck(tb, pdk, point, commands, pdk_version, options=options, dut=dut)
     )
@@ -973,9 +1031,11 @@ def run_grid(
 ) -> list[PointResult]:
     """Run every PVT point and return the results in grid order.
 
-    Seed the work directory's ``.spiceinit``; an empty grid stops there.
-    Otherwise prepare the shared deck inputs before launching workers. Each
-    worker calls ``on_result``, if supplied, as soon as its point finishes.
+    Seed the work directory's ``.spiceinit``, replacing one already there;
+    an empty grid stops there. Otherwise prepare the shared deck inputs, then
+    ``log_dir`` when it is not the work directory, before launching workers.
+    Each worker calls ``on_result``, if supplied, as soon as its point
+    finishes.
     A caller that also publishes the PDK revision passes the ``pdk_version``
     it captured; otherwise it is read here. One that publishes the engine
     version passes the ``ngspice`` executable it read that version from, and
@@ -990,10 +1050,12 @@ def run_grid(
     dut = _prepare_dut(tb)
     if pdk_version is None:
         pdk_version = pdk.version
+    # Once as well: the workers create no directory (issue #2181).
+    log_dir = _prepare_log_dir(workdir, log_dir)
 
     def run_one(point: PvtPoint) -> PointResult:
-        result = run_point(
-            tb, pdk, point, workdir, timeout_s=timeout_s, log_dir=log_dir,
+        result = _simulate_point(
+            tb, pdk, point, workdir, log_dir, timeout_s=timeout_s,
             commands=commands, pdk_version=pdk_version, options=options, dut=dut,
             ngspice=ngspice,
         )

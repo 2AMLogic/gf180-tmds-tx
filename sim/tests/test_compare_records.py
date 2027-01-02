@@ -1022,8 +1022,11 @@ class RepeatedMuxCornerTests(unittest.TestCase):
 
 class RecordPathTests(unittest.TestCase):
     def test_malformed_record_id_is_rejected(self):
-        with self.assertRaises(cmp_mod.RecordError):
-            cmp_mod.record_path("cml-driver-eye", "not-a-record-id")
+        record_id = "20260101-000000-abcdef1"
+        for bad in ("not-a-record-id", record_id + ".md", record_id + "\n"):
+            with self.subTest(record_id=bad):
+                with self.assertRaisesRegex(cmp_mod.RecordError, "is not a .* record id"):
+                    cmp_mod.record_path("cml-driver-eye", bad)
 
     def test_missing_record_is_reported(self):
         with self.assertRaises(cmp_mod.RecordError):

@@ -636,6 +636,27 @@ class RunTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assertEqual(self.grid_calls, 0)
 
+    def test_run_refuses_a_single_rail_as_a_subset_when_the_reference_range_overflows(self):
+        manifest = {**MANIFEST, "name": "single", "nominal_supply_v": 1.7e308, "supply_tolerance": 0}
+        write_testbench(self.root, "single", manifest)
+        # A rail this high also spells a 309-digit supply label, so the
+        # filename limit refuses the grid first. Lift it to reach the matrix.
+        limit = corners_mod.MAX_BASENAME_BYTES
+        for max_bytes, reasons in (
+            (limit, (f"exceeding the {limit}-byte limit",)),
+            (400, ("subset of the PVT matrix", "supply: missing", "overflow")),
+        ):
+            with (
+                self.subTest(max_bytes=max_bytes),
+                patch.object(corners_mod, "MAX_BASENAME_BYTES", max_bytes),
+            ):
+                code, out = run_quietly(spot_campaign.main, ["run", "single"], self.runner_env())
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                for reason in reasons:
+                    self.assertIn(reason, out)
+                self.assertEqual(self.grid_calls, 0)
+                self.assertFalse((self.root / spot_campaign.default_out("single")).exists())
+
     def test_run_refuses_a_grid_short_of_the_mos_corners(self):
         """Issue #832: three distinct corners on every other mandated axis is
         still a subset, and a campaign has no route to justify one."""
@@ -2285,6 +2306,14 @@ class RecordTests(CampaignCase):
                 "uri-prefix",
                 "artifact:https://broker.example.invalid/objects/",
                 "names a storage location (s3://, http(s):// or arn:aws:)",
+            ),
+            # Issue #2165: a second ``name`` ahead of one entry's own. ``json``
+            # kept the last, so the campaign was recorded under a manifest in
+            # which a first-member reader finds another log name.
+            (
+                "repeat-key",
+                f'"name": "sim/{EXPERIMENT}/corners/elsewhere/{GRID[-1]}.log"',
+                "checks reject: object repeats key 'name'",
             ),
         ):
             with self.subTest(problem=problem):
