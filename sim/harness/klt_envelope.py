@@ -49,13 +49,14 @@ A body names its DUT and fragment by path, and the simulator opens them when
 it runs, so a body that regenerates says nothing about the bytes that run
 read. The report does: ``klt sim`` records the digest of every file of the
 run's include closure (``environment.netlist_closure``).
-:func:`include_problems` holds those digests to the bench's own files -- the
+:func:`~.batch.include_problems` holds those digests to the bench's own files -- the
 pairs the body was rendered from (``Testbench.direct_includes``, issue
 #2100).
 """
 
 from __future__ import annotations
 
+import errno
 import itertools
 import math
 import os
@@ -89,6 +90,7 @@ from .pdk import (
     GF180_NGSPICE_MODEL_LIB,
     PINNED_PDK,
 )
+from .provenance import RepeatedKeyError, decode_json
 from .report import evaluate_results
 from .request_inputs import (
     BatchError,
@@ -114,7 +116,6 @@ from .runner import (
 from .testbench import (
     MANIFEST_NAME,
     TESTBENCH_DIRNAME,
-    DirectInclude,
     Testbench,
     is_finite_number,
 )
@@ -154,6 +155,22 @@ TRANSIENT_WINDOWS = {
         742.5: ("tran 20e-12 205e-9 0 40e-12", "tran 20e-12 300e-9 0 40e-12"),
     },
 }
+
+
+def read_saved_json(path: Path) -> dict:
+    """Read a saved report or request, naming the file and any repeated key."""
+    if not path.is_file():
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+    try:
+        return decode_json(path.read_text())
+    except RepeatedKeyError as exc:
+        raise EnvelopeError(f"{path}: {exc}") from exc
+
+
+def read_saved_pair(report_path: Path) -> tuple[dict, dict]:
+    """Read the named report and its sibling request once each, in that order."""
+    return read_saved_json(report_path), read_saved_json(report_path.with_suffix(".request.json"))
+
 
 def _resolve_analysis(tb: Testbench, rate: float | None) -> tuple[tuple[str, str], bool]:
     """Return the effective analysis and whether it differs from the declaration."""
@@ -218,8 +235,8 @@ def swept_params(
 
 
 def _relative_to(path: Path, resolved_dir: Path) -> str:
-    """A portable forward-slash relative path from ``resolved_dir`` to ``path``."""
-    return os.path.relpath(path.resolve(), resolved_dir).replace(os.sep, "/")
+    """A portable relative path between two already resolved paths."""
+    return os.path.relpath(path, resolved_dir).replace(os.sep, "/")
 
 
 def render_envelope(
@@ -322,7 +339,8 @@ def envelope_measurements(
     One list for both ends of an envelope (issue #2065). :func:`build_request`
     writes it into the request, and ``sim/run_envelope.py verify`` derives it
     again from the bench to hold a saved request to it
-    (:func:`measurements_mismatch`) and to pick the graded rows it prints.
+    (:func:`measurements_mismatch`), then the report's summaries
+    (:func:`summaries_mismatch`), and to pick the graded rows it prints.
 
     It comes from the builders' one step (``request_measurements``, issue
     #1960), which refuses an ``expr`` entry ``klt sim`` would not accept --
@@ -374,6 +392,56 @@ def measurements_mismatch(saved: object, definitions: list[dict]) -> str | None:
     return f"{len(saved)} measurements where the bench has {len(definitions)}"
 
 
+#: What a request's measurement and the report summary of it have in common:
+#: the name, the bounds it is graded by and the spec row it grades.
+GRADED_FIELDS = ("name", "limits", "spec_row")
+
+
+def _graded_entries(entries: object, names: frozenset[str] = frozenset()) -> list[dict]:
+    """The ``entries`` that claim a grade -- those with ``limits`` or a
+    ``spec_row``, and every one named in ``names`` -- each cut down to its
+    :data:`GRADED_FIELDS`, in name order. Entries of one name keep the order
+    they came in. ``null`` is how a report writes a field it does not have
+    (``"limits": null``), so a null field is an absent one."""
+    kept = []
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        fields = {key: entry[key] for key in GRADED_FIELDS if entry.get(key) is not None}
+        name = fields.get("name")
+        if "limits" in fields or "spec_row" in fields or (isinstance(name, str) and name in names):
+            kept.append(fields)
+    return sorted(kept, key=lambda fields: str(fields.get("name")))
+
+
+def summaries_mismatch(summaries: object, definitions: list[dict]) -> str | None:
+    """Where a report's measurement summaries first differ from the graded
+    entries of ``definitions`` -- a request's ``measurements``, the bench's
+    own (:func:`envelope_measurements`) or a saved list already held to
+    them -- or ``None`` when every graded check is summarised once, under
+    its own limits and row.
+
+    ``klt signoff`` derives an envelope's row coverage from the ``spec_row``
+    of each limited summary, and ``verify`` prints each summary's worst case
+    beside the row the report gives it. Neither reads the request, so a
+    report whose rise-time summary carries the jitter row passed every other
+    check with a 0.197 UI reading shown against the 0.15 UI row (issue
+    #2194). The comparison is :func:`measurements_mismatch` over both sides'
+    :func:`_graded_entries`: name, ``limits`` and ``spec_row``, with a
+    boolean never a number.
+
+    Order is not compared; names are, and so is how often each occurs. Every
+    summary of a graded name is kept, so a second one is a difference
+    whichever tag it carries, and so is any other summary with ``limits`` or
+    a ``spec_row``: it would claim a grade the bench does not define. A
+    summary of an ungraded measurement with neither is not read. This holds
+    the summaries only, not the corner readings under them.
+    """
+    expected = _graded_entries(definitions)
+    found = _graded_entries(summaries, frozenset(fields["name"] for fields in expected))
+    return measurements_mismatch(found, expected)
+
+
 def build_request(
     tb: Testbench,
     grid: ResolvedGrid,
@@ -417,94 +485,6 @@ def build_request(
     request["corners"]["temperature_param"] = TEMP_PARAM
     apply_schematic_signoff_settings(request)
     return request
-
-
-#: The ``scope`` of an ``environment.netlist_closure`` entry (klayout-tools
-#: ``docs/cli/sim.md``): a file of the checkout is placed by its path from
-#: the root, any other file carries no path and is known by its digest.
-CLOSURE_REPO = "repo"
-CLOSURE_EXTERNAL = "external"
-
-
-def include_problems(
-    record_id: str, report: dict, includes: Iterable[DirectInclude]
-) -> list[str]:
-    """Where ``report`` fails to show that its run read the bench's own
-    inputs: one line per defect, each naming ``record_id`` and the input,
-    and none for a report whose run read every one of ``includes``.
-
-    ``includes`` are the files the bench selects and their digests now
-    (``Testbench.direct_includes``) -- the pairs its envelope body is
-    rendered from. ``klt sim`` records the include closure of the netlist it
-    ran as ``environment.netlist_closure``: one ``{path, scope, sha256}``
-    entry per file, the digest being of the bytes it captured for the run.
-    The body names the DUT and the fragment by path, so its own digest does
-    not move when one of them does: a grid run while the DUT was edited, and
-    collected after the edit was undone, left a report that passed every
-    other check of ``verify`` for a circuit the bench does not describe
-    (issue #2100).
-
-    Each input must therefore be recorded as the bytes the bench holds:
-
-    - a file of the checkout by exactly one entry naming its path, with
-      scope ``repo`` and the bench file's digest. A second entry for the
-      path is a problem whatever it says, since two entries cannot both
-      describe the one file the run opened;
-    - a file outside the checkout, which a report gives no path, by an
-      ``external`` entry carrying its digest.
-
-    Entry order is not compared and other entries are not problems: the
-    closure starts with the body and lists whatever the DUT includes in
-    turn. A report with no closure list -- one saved before ``klt sim``
-    recorded it, or one whose closure could not be resolved -- proves
-    nothing about either input and needs a fresh run.
-
-    Nothing is opened here. A path in the report is compared, never read.
-    """
-    environment = report.get("environment")
-    closure = environment.get("netlist_closure") if isinstance(environment, dict) else None
-    entries = [e for e in closure if isinstance(e, dict)] if isinstance(closure, list) else None
-    problems = []
-    for include in includes:
-        path = include.repo_path
-        subject = f"{record_id}: {include.role} {path or include.path}"
-        if entries is None:
-            problems.append(
-                f"{subject}: the report has no environment.netlist_closure list,"
-                f" so nothing shows its run read sha256 {include.sha256}"
-            )
-        elif path is None:
-            if not any(
-                entry.get("path", "") is None  # present and null, as klt sim writes it
-                and entry.get("scope") == CLOSURE_EXTERNAL
-                and entry.get("sha256") == include.sha256
-                for entry in entries
-            ):
-                problems.append(
-                    f"{subject}: no {CLOSURE_EXTERNAL!r} environment.netlist_closure entry"
-                    f" has sha256 {include.sha256}, the digest of this file outside the"
-                    " checkout"
-                )
-        else:
-            named = [entry for entry in entries if entry.get("path") == path]
-            if len(named) != 1:
-                problems.append(
-                    f"{subject}: {len(named)} environment.netlist_closure entries name"
-                    " this path, expected exactly 1"
-                )
-                continue
-            scope, found = named[0].get("scope"), named[0].get("sha256")
-            if scope != CLOSURE_REPO:
-                problems.append(
-                    f"{subject}: environment.netlist_closure records scope {scope!r},"
-                    f" not {CLOSURE_REPO!r}"
-                )
-            if found != include.sha256:
-                problems.append(
-                    f"{subject}: environment.netlist_closure records sha256 {found!r},"
-                    f" but the bench's file is sha256 {include.sha256}"
-                )
-    return problems
 
 
 def report_points(corners: list[dict], tb: Testbench) -> list[PointResult]:

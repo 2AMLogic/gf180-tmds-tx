@@ -80,6 +80,7 @@ from . import (
 )
 from .evidence_lint import parse_fields
 from .pdk import Pdk, PdkConfigError, PdkNotFound, find_pinned_pdk
+from .provenance import decode_json
 from .runner import NgspiceMissing, PointResult
 from .testbench import Testbench, load as load_testbench
 
@@ -185,10 +186,10 @@ def pinned_pdk() -> Pdk:
 def image_identity() -> dict:
     """What the instance says it is: the baked image's pin digest and build
     time, the tool versions its bake recorded, and its gf180mcu open_pdks
-    commit. Empty off the fleet (no image manifest)."""
+    commit. Empty if the optional manifest is missing or invalid."""
     try:
-        doc = json.loads(IMAGE_MANIFEST.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        doc = _read_json(IMAGE_MANIFEST, "the image manifest")
+    except CampaignError:
         return {}
     tools = doc.get("tools") if isinstance(doc.get("tools"), dict) else {}
     pdk = doc.get("pdk") if isinstance(doc.get("pdk"), dict) else {}
@@ -212,7 +213,7 @@ def runner_identity() -> dict:
 
 def _read_json(path: Path, what: str) -> dict:
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = decode_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise CampaignError(f"cannot read {what} at {path}: {exc}") from exc
     if not isinstance(doc, dict):

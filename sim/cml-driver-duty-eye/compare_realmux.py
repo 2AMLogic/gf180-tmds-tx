@@ -43,16 +43,14 @@ What is then reported, per duty slice:
   anywhere in the slice;
 - per load, the largest ``|duty - realmux|`` over the matched 50 % points.
 
-Read-only: envelopes are append-only evidence. stdlib and the harness's
-corner definitions only. The 0.15 UI limit is reported here, not graded;
-``sim/run_envelope.py verify`` grades it.
+This read-only comparison uses the stdlib and the simulation harness.
+It reports the 0.15 UI limit. ``sim/run_envelope.py verify`` grades it.
 """
 
 from __future__ import annotations
 
 import argparse
 import itertools
-import json
 import math
 import sys
 from collections import Counter, defaultdict
@@ -64,6 +62,7 @@ SIM_DIR = REPO_ROOT / "sim"
 if str(SIM_DIR) not in sys.path:
     sys.path.insert(0, str(SIM_DIR))
 
+from harness import klt_envelope  # noqa: E402
 from harness.corners import (  # noqa: E402
     RequestCornerError,
     request_param_rows,
@@ -101,20 +100,6 @@ MeasuredCorner = tuple[Point, dict[str, object]]
 
 class CompareError(RuntimeError):
     pass
-
-
-def _load_json(path: Path, kind: str) -> dict:
-    if not path.is_file():
-        raise CompareError(f"no such {kind}: {path}")
-    return json.loads(path.read_text())
-
-
-def load_report(directory: Path, record_id: str) -> dict:
-    return _load_json(directory / f"{record_id}.json", "envelope")
-
-
-def load_request(record_id: str) -> dict:
-    return _load_json(DUTY_ENVELOPES / f"{record_id}.request.json", "request")
 
 
 def point_of(corner: dict) -> Point:
@@ -379,12 +364,17 @@ def main(argv: list[str] | None = None) -> int:
         help="realmux control <record-id> (default: %(default)s)",
     )
     args = parser.parse_args(argv)
+    duty_path = DUTY_ENVELOPES / f"{args.record_id}.json"
+    realmux_path = REALMUX_ENVELOPES / f"{args.realmux}.json"
     try:
-        report = load_report(DUTY_ENVELOPES, args.record_id)
-        request = load_request(args.record_id)
+        report, request = klt_envelope.read_saved_pair(duty_path)
         expected = expected_points(request)
-        realmux = load_report(REALMUX_ENVELOPES, args.realmux)
-    except (CompareError, RequestCornerError) as exc:
+        realmux = klt_envelope.read_saved_json(realmux_path)
+    except FileNotFoundError as exc:
+        kind = "envelope" if Path(exc.filename) in (duty_path, realmux_path) else "request"
+        print(f"error: no such {kind}: {exc.filename}", file=sys.stderr)
+        return 1
+    except (CompareError, RequestCornerError, klt_envelope.EnvelopeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
