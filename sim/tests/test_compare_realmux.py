@@ -242,6 +242,12 @@ class ExpectedPointsTests(unittest.TestCase):
         self.assertEqual(len(expected), 18)
         self.assertEqual(expected, set(points))
 
+    def test_reordered_columns_and_one_rate_and_duty_across_supplies(self):
+        request, points = _grid(combinations=((2.97, 270.0, 50.0), (3.3, 270.0, 50.0)))
+        corners = request["corners"]
+        corners["params"] = dict(reversed(corners["params"].items()))
+        self.assertEqual(cmp_mod.expected_points(request), set(points))
+
     def test_any_subset_of_the_harness_corners_is_expanded_as_sent(self):
         """The nominal run sends ``tt`` alone. Which corners a bench owes is
         counted by ``run_envelope.py verify``, not here."""
@@ -716,6 +722,23 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"PROBLEM: missing point {cmp_mod.point_of(dropped)}", out)
         self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
 
+    def test_repeated_request_row_exits_one_before_either_table(self):
+        # The report covers both distinct rows. A set would hide the third.
+        for column in self.request["corners"]["params"].values():
+            column.append(column[0])
+        self._collect(_report(_grid_corners(self.points)))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("corners.params row 3 repeats row 1", err)
+
+    def test_short_extra_column_is_refused_before_either_table(self):
+        self.request["corners"]["params"]["extra"] = [1]
+        self._collect(_report(_grid_corners(self.points)))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("extra=1", err)
+        self.assertIn("duty_pct=2", err)
+
     def test_uneven_request_columns_exit_one_without_a_table(self):
         # Supply exactly the observations a truncating zip would accept.
         corners = _grid_corners(self.points)
@@ -1117,7 +1140,13 @@ class CommittedEnvelopeTests(unittest.TestCase):
             for label, entry in _section_edits(name).items()
         ]
         self.assertEqual(len(cases), 5 * 4)
+        # A bad sweep must not mask the process error in either command.
+        typical = {"sections": list(CORNERS["tt"].sections)}
+        repeated = _resent(request, "ss", typical)
+        for column in repeated["corners"]["params"].values():
+            column.append(column[0])
         cases += [
+            ("wrong sections and repeated row", repeated, _section_error("ss", typical)),
             ("worker point", {**request, "_explicit_points": [worker]}, OVERRIDE_ERROR),
             ("empty override", {**request, "_explicit_points": []}, OVERRIDE_ERROR),
         ]

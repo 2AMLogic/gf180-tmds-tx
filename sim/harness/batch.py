@@ -61,7 +61,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from . import REPO_ROOT
-from .corners import CORNERS, Corner, PvtPoint
+from .corners import CORNERS, MAX_BASENAME_BYTES, Corner, PvtPoint
 from .evidence_lint import _git
 from .pdk import GF180_NGSPICE_INIT, Pdk
 from .request_inputs import (
@@ -1351,12 +1351,19 @@ def _attempt_transcript(
     return "".join(parts)
 
 
-def _incomplete_log_names(report: dict, stem: str) -> Iterator[str]:
-    """Keep unmappable entries under the request stem and their report
-    position. A raw klt corner id can contain path separators."""
-    for index, entry in enumerate(report["corners"], 1):
-        point = _diagnostic_point(entry)
-        yield point.log_name if point else f"{stem}.unmapped-{index}.log"
+def _reply_log_names(points: Iterable[PvtPoint | None], stem: str) -> Iterator[str]:
+    """One log name per report corner, from the point its echo names.
+
+    The grid check covers only the requested names, and a reply can echo any
+    finite coordinate. A corner that names no point, or one whose log name is
+    too long to write, goes under the request stem and its report position
+    instead. A raw klt corner id can contain path separators.
+    """
+    for index, point in enumerate(points, 1):
+        if point and len(point.log_name.encode()) <= MAX_BASENAME_BYTES:
+            yield point.log_name
+        else:
+            yield f"{stem}.unmapped-{index}.log"
 
 
 def _write_swept_logs(
@@ -1373,8 +1380,7 @@ def _write_swept_logs(
     corner's own entry and the receipt's job ids. The request's full stdout
     report holds every corner; it stays in ``report.json`` under the output
     directory rather than being copied into each corner's log. ``log_names``
-    follows report order, from :func:`swept_results` or, for a leg that
-    never finished, :func:`_incomplete_log_names`. Entries that name one
+    follows report order (:func:`_reply_log_names`). Entries that name one
     point twice share a filename, and the last one's log is what remains.
     """
     remote = _remote_receipt(report)
@@ -1549,12 +1555,14 @@ def run_swept(
             unrun = submission.unrun
             if not unrun:
                 group_results = swept_results(report, tb, includes=includes, stem=stem)
-                _write_swept_logs((r.log for r in group_results), submission.attempts, report, log_dir)
+                names = _reply_log_names((r.point for r in group_results), stem)
+                _write_swept_logs(names, submission.attempts, report, log_dir)
                 completed.append((group, group_results))
                 continue
             # An incomplete request can never yield results. A bad echo must
             # not prevent logging the other corners or reporting the lost shard.
-            _write_swept_logs(_incomplete_log_names(report, stem), submission.attempts, report, log_dir)
+            names = _reply_log_names(map(_diagnostic_point, report["corners"]), stem)
+            _write_swept_logs(names, submission.attempts, report, log_dir)
             raise LegIncomplete(
                 f"batch leg incomplete: {len(unrun)} of this request's {len(group)} unit(s) "
                 f"never ran on the fleet ({_unrun_summary(unrun)}), so nothing may be "

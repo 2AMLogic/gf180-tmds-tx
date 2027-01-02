@@ -62,6 +62,25 @@ def counted_preparations():
         yield prepared
 
 
+@contextlib.contextmanager
+def recorded_mkdirs():
+    """Record the directory of every ``Path.mkdir`` call made inside the
+    block, in call order (issue #2181).
+
+    ``mkdir(parents=True)`` calls itself once more for each missing level, so
+    the record is one entry per directory only where the parent exists.
+    """
+    made = []
+    real_mkdir = Path.mkdir
+
+    def mkdir(directory, *args, **kwargs):
+        made.append(directory)
+        return real_mkdir(directory, *args, **kwargs)
+
+    with mock.patch.object(Path, "mkdir", autospec=True, side_effect=mkdir):
+        yield made
+
+
 class ComposeDeckSaveLineTests(unittest.TestCase):
     """Issue #154: ``compose_deck`` emits an explicit ``.save`` line naming
     only the vectors ``tb.measure``'s expressions actually reference,
@@ -410,7 +429,7 @@ class ProgressTraceFilterTests(unittest.TestCase):
     """Issue #317: the log write path drops ngspice's `` Reference value :
     <float>`` transient solver progress trace. It is not suppressible by any
     netlist directive, so the write site through which raw ngspice text
-    reaches a log -- ``runner.run_point`` (local backend) -- drops them
+    reaches a log -- ``runner._simulate_point`` (local backend) -- drops them
     through ``runner.filter_progress_trace``. The batch backend is
     deliberately uncovered: its log is a klt CLI wrapper around klt's own
     JSON report, and raw ngspice text never reaches that write.
@@ -938,13 +957,13 @@ class SolverMethodOptionTests(unittest.TestCase):
         pdk, point = fake_pdk(), make_point(rate_mbps=742.5)
         workdir = make_temp_dir(self)
         with (
-            mock.patch.object(runner_mod, "run_point") as run_point,
+            mock.patch.object(runner_mod, "_simulate_point") as simulate_point,
             mock.patch.object(batch_mod, "_exec_klt") as submit,
         ):
             for grid in (runner_mod.run_grid, batch_mod.run_swept):
                 with self.subTest(grid=grid.__module__), self.assertRaises(ValueError):
                     grid(tb, pdk, [point], workdir)
-            run_point.assert_not_called()
+            simulate_point.assert_not_called()
             submit.assert_not_called()
         # ``run_grid`` seeds the scratch ``.spiceinit`` before it prepares the
         # options (``write_local_ngspice_init``); no deck or log is ever written.
@@ -1131,6 +1150,136 @@ class LocalGridStartupTests(unittest.TestCase):
         # The host's home directory is never the lever: the startup file is
         # the grid work directory's, and nothing is written under $HOME.
         self.assertEqual(list(home.iterdir()), [])
+
+    def test_a_grid_replaces_a_startup_file_already_in_its_work_directory(self):
+        # The grid owns its work directory (issue #2181): what an earlier run
+        # or an edit left there is not the startup its points launch with.
+        tmp = make_temp_dir(self)
+        (tmp / ".spiceinit").write_text("set num_threads=4\n")
+        results, startup_at_launch = self._run_grid_with_stub_ngspice(
+            tmp, points=[make_point()], jobs=1
+        )
+        self.assertEqual([r.status for r in results], ["ok"])
+        self.assertEqual(startup_at_launch, [self._STARTUP_TEXT])
+
+
+class StandalonePointStartupTests(unittest.TestCase):
+    """Issue #2181: a standalone ``run_point`` gives a work directory that has
+    no ``.spiceinit`` the PDK's, through the writer ``run_grid`` uses, before
+    ngspice launches there -- and leaves one the caller put there as it is.
+
+    A standalone point used to launch with whatever startup the host
+    supplied: at tt, 27 C, 3.30 V the clamp C-V bench read 0 of its 12
+    capacitances standalone and all 12 from the same deck in a one-point
+    grid. No PDK, no ngspice: the subprocess is a stub that records the
+    startup file in its working directory at the moment ngspice would start.
+    """
+
+    _STARTUP = b"set wnflag=1\nset num_threads=1\n"
+    _TRANSCRIPT = "m_swing = 6.9043645202e-01\n"
+
+    def setUp(self):
+        self.tb = load_testbench(
+            self,
+            {"netlist": "frag.spice", "measure": {"swing": "v(a)"}, "analyses": ["op"]},
+        )
+
+    def _launch(self, run, outcome: str = "ok"):
+        """Call ``run`` against a stub ngspice that answers with a complete
+        transcript, or none (``"failed"``), or a timeout. Returns what
+        ``run`` returned and the startup file each launch found in its
+        working directory: its bytes, or ``None`` for no file there."""
+        found = []
+
+        def fake_run(cmd, **kwargs):
+            startup = Path(kwargs["cwd"]) / ".spiceinit"
+            found.append(startup.read_bytes() if startup.is_file() else None)
+            if outcome == "timeout":
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            stdout = "" if outcome == "failed" else self._TRANSCRIPT
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        with mock.patch.object(runner_mod.subprocess, "run", side_effect=fake_run):
+            return run(), found
+
+    def test_a_fresh_work_directory_holds_the_pdk_startup_file_at_launch(self):
+        home = make_temp_dir(self)
+        tmp = make_temp_dir(self)
+        point = make_point()
+        for label, workdir, log_dir in (
+            ("shared", tmp / "shared", None),
+            ("apart", tmp / "decks", tmp / "logs"),
+            ("nested", tmp / "a" / "decks", tmp / "b" / "logs"),
+        ):
+            with self.subTest(logs=label), mock.patch.dict(os.environ, {"HOME": str(home)}):
+                result, found = self._launch(
+                    lambda: runner_mod.run_point(
+                        self.tb, fake_pdk(), point, workdir, log_dir=log_dir
+                    )
+                )
+                self.assertEqual(found, [self._STARTUP])
+                self.assertEqual(result.status, "ok")
+                self.assertTrue((workdir / result.deck).is_file())
+                self.assertTrue(((log_dir or workdir) / result.log).is_file())
+                # The startup file belongs to the launch directory alone.
+                if log_dir is not None:
+                    self.assertEqual([p.name for p in log_dir.iterdir()], [result.log])
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_a_standalone_point_launches_as_a_one_point_grid_does(self):
+        tmp = make_temp_dir(self)
+        point = make_point()
+        launched = {}
+        for label, run in (
+            ("point", lambda d: runner_mod.run_point(self.tb, fake_pdk(), point, d)),
+            ("grid", lambda d: runner_mod.run_grid(self.tb, fake_pdk(), [point], d)[0]),
+        ):
+            workdir = tmp / label
+            result, found = self._launch(lambda: run(workdir))
+            launched[label] = (
+                found,
+                (workdir / result.deck).read_bytes(),
+                (workdir / result.log).read_bytes(),
+                (result.status, result.measurements),
+            )
+        self.assertEqual(launched["point"], launched["grid"])
+        self.assertEqual(launched["point"][0], [self._STARTUP])
+        self.assertEqual(launched["point"][3], ("ok", {"swing": 0.69043645202}))
+
+    def test_a_startup_file_already_in_the_work_directory_survives_every_outcome(self):
+        point = make_point()
+        outcomes = {
+            "ok": ("ok", {"swing": 0.69043645202}),
+            "failed": ("failed", {}),
+            "timeout": ("error", {}),
+        }
+        for theirs in (b"set ngbehavior=hsa\nset num_threads=4\n", b""):
+            for outcome, expected in outcomes.items():
+                with self.subTest(theirs=theirs, outcome=outcome):
+                    workdir = make_temp_dir(self)
+                    (workdir / ".spiceinit").write_bytes(theirs)
+                    result, found = self._launch(
+                        lambda: runner_mod.run_point(
+                            self.tb, fake_pdk(), point, workdir, timeout_s=5
+                        ),
+                        outcome,
+                    )
+                    self.assertEqual(found, [theirs])
+                    self.assertEqual((workdir / ".spiceinit").read_bytes(), theirs)
+                    self.assertEqual((result.status, result.measurements), expected)
+
+    def test_a_dangling_link_at_the_startup_name_is_not_written_through(self):
+        # Created exclusively: whatever holds the name is the caller's, and
+        # nothing is ever written outside the work directory through it.
+        workdir = make_temp_dir(self)
+        elsewhere = make_temp_dir(self) / "target"
+        (workdir / ".spiceinit").symlink_to(elsewhere)
+        result, found = self._launch(
+            lambda: runner_mod.run_point(self.tb, fake_pdk(), make_point(), workdir)
+        )
+        self.assertEqual((result.status, found), ("ok", [None]))
+        self.assertTrue((workdir / ".spiceinit").is_symlink())
+        self.assertFalse(elsewhere.exists())
 
 
 class LocalGridEngineTests(unittest.TestCase):
@@ -1705,7 +1854,7 @@ class LocalGridResultCollectionTests(unittest.TestCase):
         for jobs in (0, 1, 2, 8):
             with (
                 self.subTest(jobs=jobs),
-                mock.patch.object(runner_mod, "run_point") as run_point,
+                mock.patch.object(runner_mod, "_simulate_point") as simulate_point,
             ):
                 callback = mock.Mock()
                 results = runner_mod.run_grid(
@@ -1713,7 +1862,7 @@ class LocalGridResultCollectionTests(unittest.TestCase):
                     jobs=jobs, on_result=callback,
                 )
                 self.assertEqual(results, [])
-                run_point.assert_not_called()
+                simulate_point.assert_not_called()
                 callback.assert_not_called()
 
     def test_empty_grid_prepares_no_commands_or_options(self):
@@ -1786,6 +1935,114 @@ def stubbed_ngspice(case, workdir, points, transcript, outcome=None):
             launched_text, deck.read_text(), f"{deck.name} changed after ngspice was launched on it"
         )
         decks[deck.stem] = launched_text
+
+
+class LocalDirectoryPreparationTests(unittest.TestCase):
+    """Issue #2181: ``run_point`` and ``run_grid`` create the work directory
+    and a log directory that is not the work directory once each, before the
+    simulation they share, and that simulation creates none.
+
+    Every grid point used to create both again, on top of the startup
+    writer's own creation of the work directory, and twice over where the
+    decks and logs shared one: 181 directory creations for the 90-point eye
+    grid. No PDK, no ngspice: the subprocess is a stub answering every point
+    with a transcript, and ``Path.mkdir`` is recorded.
+    """
+
+    TRANSCRIPT = "m_vout = 1.0\n"
+
+    def setUp(self):
+        self.tb = options_testbench(self)
+        self.points = [
+            make_point(corner=c, temp_c=t) for c in ("tt", "ss") for t in (-40.0, 125.0)
+        ]
+
+    def _layouts(self):
+        """Fresh ``(label, workdir, log_dir, created)`` cases: the ``log_dir``
+        argument to pass, and the directories the run is to create, in order.
+        Neither exists yet; their parent does (see ``recorded_mkdirs``)."""
+        for label in ("default", "same", "apart"):
+            root = make_temp_dir(self)
+            workdir, logs = root / "work", root / "logs"
+            if label == "apart":
+                yield label, workdir, logs, [workdir, logs]
+            else:
+                yield label, workdir, None if label == "default" else root / "work", [workdir]
+
+    def test_a_grid_creates_each_directory_and_the_startup_file_once(self):
+        for jobs in (1, 2):
+            for label, workdir, log_dir, created in self._layouts():
+                with (
+                    self.subTest(jobs=jobs, logs=label),
+                    stubbed_ngspice(self, workdir, self.points, self.TRANSCRIPT),
+                    mock.patch.object(
+                        runner_mod,
+                        "write_local_ngspice_init",
+                        wraps=runner_mod.write_local_ngspice_init,
+                    ) as seeded,
+                    recorded_mkdirs() as made,
+                ):
+                    results = runner_mod.run_grid(
+                        self.tb, fake_pdk(), self.points, workdir, jobs=jobs, log_dir=log_dir
+                    )
+                    self.assertEqual(made, created)
+                    self.assertEqual(seeded.call_args_list, [mock.call(workdir)])
+                    self.assertEqual([r.status for r in results], ["ok"] * len(self.points))
+                    self.assertEqual(
+                        sorted(p.name for p in created[-1].glob("*.log")),
+                        sorted(r.log for r in results),
+                    )
+
+    def test_a_standalone_point_creates_each_directory_once(self):
+        point = self.points[0]
+        for label, workdir, log_dir, created in self._layouts():
+            with (
+                self.subTest(logs=label),
+                stubbed_ngspice(self, workdir, [point], self.TRANSCRIPT),
+                recorded_mkdirs() as made,
+            ):
+                result = runner_mod.run_point(
+                    self.tb, fake_pdk(), point, workdir, log_dir=log_dir
+                )
+                self.assertEqual(made, created)
+                self.assertEqual(result.status, "ok")
+                self.assertTrue((created[-1] / result.log).is_file())
+
+    def test_an_empty_grid_seeds_the_startup_file_and_creates_no_log_directory(self):
+        for jobs in (1, 2):
+            root = make_temp_dir(self)
+            workdir, logs = root / "work", root / "logs"
+            with (
+                self.subTest(jobs=jobs),
+                mock.patch.object(runner_mod.subprocess, "run") as ngspice,
+                recorded_mkdirs() as made,
+            ):
+                results = runner_mod.run_grid(
+                    self.tb, fake_pdk(), [], workdir, jobs=jobs, log_dir=logs
+                )
+                self.assertEqual(results, [])
+                ngspice.assert_not_called()
+                self.assertEqual(made, [workdir])
+                self.assertEqual([p.name for p in root.iterdir()], ["work"])
+                self.assertEqual([p.name for p in workdir.iterdir()], [".spiceinit"])
+                self.assertEqual(
+                    (workdir / ".spiceinit").read_text(), "set wnflag=1\nset num_threads=1\n"
+                )
+
+    def test_a_grid_refused_while_preparing_creates_no_log_directory(self):
+        root = make_temp_dir(self)
+        workdir, logs = root / "work", root / "logs"
+        with (
+            mock.patch.object(runner_mod, "_prepare_options", side_effect=ValueError("refused")),
+            mock.patch.object(runner_mod.subprocess, "run") as ngspice,
+            recorded_mkdirs() as made,
+            self.assertRaisesRegex(ValueError, "refused"),
+        ):
+            runner_mod.run_grid(self.tb, fake_pdk(), self.points, workdir, log_dir=logs)
+        ngspice.assert_not_called()
+        self.assertEqual(made, [workdir])
+        self.assertEqual([p.name for p in root.iterdir()], ["work"])
+        self.assertEqual([p.name for p in workdir.iterdir()], [".spiceinit"])
 
 
 class LocalGridCommandPreparationTests(unittest.TestCase):
@@ -2062,18 +2319,43 @@ class LocalGridDutPreparationTests(unittest.TestCase):
                     self.assertIn(f"* provenance: schematic  sha256 {digest}", deck)
                     self.assertIn(f'.include "{self.dut}"', deck)
 
+    def test_relative_workdir_launches_the_generated_deck(self):
+        # Repeating the workdir from the child's cwd can silently select a
+        # stale deck while the result cites the intended DUT (issue #2191).
+        root = make_temp_dir(self)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(root)
+        pdk = fake_pdk()
+        for jobs in (None, 1, 2):
+            points = self.points[:1] if jobs is None else self.points
+            expected = standalone_decks(self.tb, pdk, points)
+            for stale in (False, True):
+                with self.subTest(jobs=jobs, stale=stale):
+                    workdir = Path(f"eye {jobs} {'stale' if stale else 'fresh'}")
+                    if stale:
+                        nested = workdir / workdir
+                        nested.mkdir(parents=True)
+                        for point in points:
+                            (nested / f"{point.corner_id}.spice").write_text("* stale deck\n")
+                    with stubbed_ngspice(self, workdir, points, self.TRANSCRIPT) as decks:
+                        if jobs is None:
+                            runner_mod.run_point(self.tb, pdk, points[0], workdir)
+                        else:
+                            runner_mod.run_grid(self.tb, pdk, points, workdir, jobs=jobs)
+                    self.assertEqual(decks, expected)
+
     def test_every_point_is_handed_the_grids_one_preparation(self):
         handed = []
-        run_point = runner_mod.run_point
+        simulate_point = runner_mod._simulate_point
 
         def spy(tb, pdk, point, workdir, *args, dut, **kwargs):
             handed.append(dut)
-            return run_point(tb, pdk, point, workdir, *args, dut=dut, **kwargs)
+            return simulate_point(tb, pdk, point, workdir, *args, dut=dut, **kwargs)
 
         workdir = make_temp_dir(self)
         with (
             stubbed_ngspice(self, workdir, self.points, self.TRANSCRIPT),
-            mock.patch.object(runner_mod, "run_point", side_effect=spy),
+            mock.patch.object(runner_mod, "_simulate_point", side_effect=spy),
         ):
             results = runner_mod.run_grid(self.tb, fake_pdk(), self.points, workdir, jobs=2)
         self.assertEqual([r.status for r in results], ["ok"] * len(self.points))

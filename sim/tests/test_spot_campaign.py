@@ -636,6 +636,27 @@ class RunTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assertEqual(self.grid_calls, 0)
 
+    def test_run_refuses_a_single_rail_as_a_subset_when_the_reference_range_overflows(self):
+        manifest = {**MANIFEST, "name": "single", "nominal_supply_v": 1.7e308, "supply_tolerance": 0}
+        write_testbench(self.root, "single", manifest)
+        # A rail this high also spells a 309-digit supply label, so the
+        # filename limit refuses the grid first. Lift it to reach the matrix.
+        limit = corners_mod.MAX_BASENAME_BYTES
+        for max_bytes, reasons in (
+            (limit, (f"exceeding the {limit}-byte limit",)),
+            (400, ("subset of the PVT matrix", "supply: missing", "overflow")),
+        ):
+            with (
+                self.subTest(max_bytes=max_bytes),
+                patch.object(corners_mod, "MAX_BASENAME_BYTES", max_bytes),
+            ):
+                code, out = run_quietly(spot_campaign.main, ["run", "single"], self.runner_env())
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                for reason in reasons:
+                    self.assertIn(reason, out)
+                self.assertEqual(self.grid_calls, 0)
+                self.assertFalse((self.root / spot_campaign.default_out("single")).exists())
+
     def test_run_refuses_a_grid_short_of_the_mos_corners(self):
         """Issue #832: three distinct corners on every other mandated axis is
         still a subset, and a campaign has no route to justify one."""
@@ -659,6 +680,16 @@ class RunTests(CampaignCase):
         )
         self.assertEqual(self.grid_calls, 0)
         self.assertFalse((self.root / spot_campaign.default_out("neardup")).exists())
+
+    def test_run_refuses_an_overlong_deck_name_before_launch(self):
+        manifest = {**MANIFEST, "name": "longname", "temperatures_c": [-40, 27, 125, 1e-300]}
+        write_testbench(self.root, "longname", manifest)
+        code, out = run_quietly(spot_campaign.main, ["run", "longname"], self.runner_env())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
+        self.assertIn("1e-300c", out)
+        self.assertIn("255", out)
+        self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / spot_campaign.default_out("longname")).exists())
 
     def test_run_refuses_a_manifest_supply_override_without_a_receipt(self):
         manifest = self.root / "sim" / EXPERIMENT / "testbench" / "tb.json"
@@ -2225,6 +2256,59 @@ class RecordTests(CampaignCase):
         records = sorted((self.root / "sim" / EXPERIMENT / "records").glob("*.md"))
         self.assertEqual(len(records), 2)
         self.assertIn("corrected claim", records[1].read_text())
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_replaying_a_padded_correction_preserves_its_id(self):
+        """Issue #2177: the record keeps the predecessor as it was supplied
+        and the reader strips it, so a retry compared against the raw text
+        missed the record it had just written and published again."""
+        collected = self.finished()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        original_id = self.record_id()
+        bench = self.root / "sim" / EXPERIMENT
+
+        def published() -> dict:
+            paths = [
+                *bench.glob("records/*"),
+                *bench.glob("netlist-snapshots/*"),
+                *self.root.glob("manifests/artifacts/*"),
+            ]
+            return {p: (p.read_bytes(), p.stat().st_ino) for p in paths}
+
+        padded = "  " + original_id
+        for continued in (padded, f"{padded}\n  corrects the claim"):
+            with self.subTest(supersedes=continued):
+                before = published()
+                args = ("--supersedes", continued, "--claim", "corrected claim")
+                code, out = self.record(collected, *args)
+                self.assertEqual(code, spot_campaign.EXIT_OK, out)
+                first = published()
+                self.assertEqual(len(first), len(before) + 4)
+                for _ in range(2):
+                    code, out = self.record(collected, *args)
+                    self.assertEqual(code, spot_campaign.EXIT_OK, out)
+                    self.assertEqual(published(), first)
+                # The record still holds the text as it was supplied.
+                record, = (p for p in set(first) - set(before) if p.suffix == ".md")
+                self.assertIn(f"- **Supersedes**: {continued}\n", record.read_text())
+
+        # The same predecessor spelled another way, or with another claim, is
+        # this publication with different bytes.
+        settled = published()
+        for supersedes, claim in ((original_id, "corrected claim"), (padded, "another claim")):
+            with self.subTest(supersedes=supersedes, claim=claim):
+                code, out = self.record(collected, "--supersedes", supersedes, "--claim", claim)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn("differs from the evidence being published", out)
+                self.assertEqual(published(), settled)
+
+        # A correction of the correction names another predecessor.
+        latest = sorted(bench.glob("records/*.md"))[-1].stem
+        code, out = self.record(collected, "--supersedes", latest, "--claim", "later claim")
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(len(published()), len(settled) + 4)
+        self.assertEqual(len(list(bench.glob("records/*.md"))), 4)
         self.assertEqual(self.lint_evidence(), [])
 
     def test_broker_retry_publishes_one_complete_manifest_and_record(self):

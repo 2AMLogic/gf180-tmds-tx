@@ -127,6 +127,8 @@ sim/
 > and fragment (#2100). Before the grid can pass, the saved request must
 > send each process corner once with its own model sections (#2107) and
 > match the bench's current formulas, limits and row tags in order (#2065).
+> Its `corners.params` columns must have equal lengths and form distinct
+> rows (#2187). A rate can repeat across supplies or duties.
 > For a rate-sliced bench, pass all record IDs together, or omit them to
 > check the manifest citations.
 > A report that fails `verify`
@@ -168,7 +170,8 @@ sim/
 > solver's progress trace, one per accepted internal step. No netlist
 > directive suppresses these lines (verified on ngspice-47; `noinit` touches
 > only the node table), so the write site through which raw ngspice text
-> reaches a log -- `harness/runner.py`'s local backend, `run_point` -- drops
+> reaches a log -- `harness/runner.py`'s local backend, the one simulation
+> `run_grid` and `run_point` share -- drops
 > them at write time through `runner.filter_progress_trace`. They carry no
 > measurement and nothing in the tree reads them; every other line (`m_*`,
 > warnings, `No. of Data Rows`) is preserved byte for byte -- on issue
@@ -359,6 +362,16 @@ opens the deck — the same `set` inside the deck's `.control` block is too
 late for model binding — so a local run needs no `~/.spiceinit` on the host
 (measured on ngspice-47, issue #415).
 
+Code that calls `runner.run_point` directly gets the same startup: a work
+directory with no `.spiceinit` is given the PDK's before ngspice launches
+there (issue #2181). ngspice reads the first startup file it finds — the
+working directory's, and `~/.spiceinit` only where there is none — so a
+point in a fresh directory runs on those two settings alone, on any host:
+personal defaults in a home `.spiceinit` do not reach it (measured on
+ngspice-47). To run a point on other settings, put a `.spiceinit` in its
+work directory first. `run_point` leaves one that is already there as it
+is; `run_grid` and the diagnostics replace theirs on every run.
+
 A run looks `ngspice` up on `PATH` once, from the directory it was invoked
 in, and launches that executable by absolute path for every point. The
 version a record or Spot receipt cites is the banner the same executable
@@ -464,8 +477,9 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   map and the transcripts. If a corner's coordinates cannot identify a
   point, the summary uses klt's corner ID and the transcript goes in
   `<request>.unmapped-<n>.log`, where `n` counts entries in the final
-  report starting at 1. Submit the leg again when the fleet has capacity. The
-  receipt lookup is the `--resume` contract klt documents in
+  report starting at 1. Any reply corner whose own log name would exceed
+  255 bytes is logged there too. Submit the leg again when the fleet has
+  capacity. The receipt lookup is the `--resume` contract klt documents in
   `docs/cli/sim.md` as of `0.10.11.dev396+gade847473ac6`, the client that
   produced the #942 evidence. The harness does not check the client's
   version, so confirm that contract on an older klt before relying on this
@@ -779,10 +793,21 @@ record's author, not the harness:
   is machine-computed rather than transcribed by eye. It reads each record's
   measurements from the per-corner table under its **Result** field and from
   nowhere else: a table in a free-text note is not compared, even one that
-  repeats the `corner-id` heading to quote a few corners. A `corner-id` has
-  one row in that table: a record giving one a second row — an identical
-  copy included — is not compared at all (exit 1, naming the file and the
-  id), because either row's position would otherwise decide which readings
+  repeats the `corner-id` heading to quote a few corners. The first column
+  identifies the corner. The `pass/fail` column holds the verdict wherever
+  it appears, last in a harness record or beside `corner-id` in some
+  hand-written tables. The remaining columns hold measurements. An empty
+  measurement cell (`||`), even at the end of a row, leaves the corner
+  in the comparison with that reading unavailable. The script skips rows
+  that lack a measurement cell altogether. Write a pipe inside a cell as
+  `\|` or `&#124;` (the harness writes `&#124;`): a bare one splits the
+  cell, and a row with more cells than its header accounts for stops the
+  comparison (exit 1, naming the file and the id), because the readings
+  after the split are no longer under their own labels. If a header repeats
+  any label, including `corner-id`, the script exits 1 and names the file
+  and the label. A `corner-id` has one row in that table. A second row for the same
+  id, even an identical copy, stops the comparison (exit 1, naming the file
+  and the id), because either row's position would otherwise decide which readings
   and which verdict are reported. The harness writes one row per point, so
   only a hand-written record can need its ids told apart first. A point
   that errored in

@@ -49,8 +49,10 @@ grammar is unchanged from the source harness in that case.
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 from typing import TYPE_CHECKING
 
@@ -69,6 +71,9 @@ DEFAULT_NOMINAL_SUPPLY_V: float = 3.3   # gf180mcu 3.3 V flavor -- DR-0002/DR-00
 #: target/fallback spec rows.
 RATE_TARGET_MBPS = 742.5   # 720p60 target (10:1 TMDS of 74.25 MHz pixel clock)
 RATE_FALLBACK_MBPS = 270.0  # 480p fallback (10:1 TMDS of 27.000 MHz pixel clock)
+
+# The local, batch and Spot runners share the same filename limit.
+MAX_BASENAME_BYTES = 255
 
 
 @dataclass(frozen=True)
@@ -142,10 +147,7 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
 
 
 class RequestCornerError(ValueError):
-    """A ``klt sim`` request's ``corners.process`` cannot be read as harness
-    corners: an entry names none, or does not send its named corner's model
-    sections -- or, for a saved request, ``_explicit_points`` replaces the
-    axis altogether."""
+    """A ``klt sim`` request overrides its grid or has invalid processes or sweep rows."""
 
 
 def request_corners(processes: object) -> list[Corner]:
@@ -241,18 +243,74 @@ def saved_request_processes(request: object) -> list[str]:
     return [corner.name for corner in sent]
 
 
+def request_param_rows(params: object, *names: str) -> list[tuple[float, ...]]:
+    """Read aligned ``corners.params`` rows in the caller's column order.
+
+    All columns must align, even when a caller reads only some of them.
+    Check uniqueness on the requested coordinates (all columns by default)
+    before expanding into a set, which would hide a duplicate (#2187).
+    Individual values can repeat. Rows count from one.
+    """
+    # testbench imports the default axes from this module.
+    from .testbench import is_finite_number
+
+    if not isinstance(params, dict) or not params:
+        raise RequestCornerError("corners.params must contain sweep columns")
+    for name, column in params.items():
+        if not isinstance(column, list):
+            raise RequestCornerError(f"corners.params.{name} must be a list")
+    if len({len(column) for column in params.values()}) != 1:
+        sizes = ", ".join(f"{name}={len(column)}" for name, column in params.items())
+        raise RequestCornerError(f"corners.params columns have different lengths: {sizes}")
+    names = names or tuple(params)
+    try:
+        columns = [params[name] for name in names]
+    except KeyError as exc:
+        raise RequestCornerError(f"corners.params is missing {exc}") from exc
+    if not columns[0]:
+        raise RequestCornerError("corners.params contains no rows")
+
+    first: dict[tuple[float, ...], int] = {}
+    for index, row in enumerate(zip(*columns), start=1):
+        if not all(is_finite_number(value) for value in row):
+            raise RequestCornerError(f"corners.params row {index} must contain finite numbers")
+        if row in first:
+            values = ", ".join(f"{name}={value}" for name, value in zip(names, row))
+            raise RequestCornerError(
+                f"corners.params row {index} repeats row {first[row]} ({values})"
+            )
+        first[row] = index
+    return list(first)
+
+
 def supply_points(
     nominal_v: float = DEFAULT_NOMINAL_SUPPLY_V,
     tolerance: float = DEFAULT_SUPPLY_TOLERANCE,
 ) -> list[float]:
-    """Nominal supply and its +/- tolerance rails, low to high."""
-    if tolerance <= 0:
-        return [round(nominal_v, 6)]
-    return [
-        round(nominal_v * (1.0 - tolerance), 6),
-        round(nominal_v, 6),
-        round(nominal_v * (1.0 + tolerance), 6),
-    ]
+    """Nominal supply and its +/- tolerance rails, low to high.
+
+    Two finite inputs can still overflow when multiplied. Check the
+    actual voltages before rounding, including on a preview.
+    """
+    rails = (nominal_v,) if tolerance <= 0 else (
+        nominal_v * (1.0 - tolerance), nominal_v, nominal_v * (1.0 + tolerance)
+    )
+    if not math.isfinite(tolerance) or not all(map(math.isfinite, rails)):
+        raise ValueError(
+            f"'nominal_supply_v'={nominal_v!r} and 'supply_tolerance'={tolerance!r} "
+            "must produce finite supply rails"
+        )
+    return [round(v, 6) for v in rails]
+
+
+def format_axis_label(value: float) -> str:
+    """Print temperature and rate labels with ``:g`` precision and no exponent.
+
+    Expand only the rounded text so the corner id and record keep the same
+    six significant digits even when ``:g`` switches to scientific notation.
+    """
+    text = f"{value:g}"
+    return format(Decimal(text), "f") if "e" in text else text
 
 
 def format_corner_id(process: str, temp_c: float, vdd: float) -> str:
@@ -266,18 +324,7 @@ def format_corner_id(process: str, temp_c: float, vdd: float) -> str:
     rides there: ``tt_mc001``). ``PvtPoint.corner_id`` builds on it and
     appends the optional ``<rate>`` field.
     """
-    return f"{process}_{temp_c:g}c_{vdd:.2f}v"
-
-
-def _format_rate_token(rate_mbps: float) -> str:
-    """``742.5`` -> ``742p5mbps``, ``270.0`` -> ``270mbps``.
-
-    ``p`` stands in for the decimal point (same convention
-    ``PvtPoint.corner_id``'s ``<supply>`` field already uses) so the whole
-    ``<rate>`` field stays a single underscore-free token; ``%g`` drops a
-    trailing ``.0`` so the common integer-Mbps case (``270``) reads plainly.
-    """
-    return f"{rate_mbps:g}".replace(".", "p") + "mbps"
+    return f"{process}_{format_axis_label(temp_c)}c_{vdd:.2f}v"
 
 
 @dataclass(frozen=True)
@@ -317,7 +364,13 @@ class PvtPoint:
         base = format_corner_id(self.corner.name, self.temp_c, self.vdd)
         if self.rate_mbps is None:
             return base
-        return f"{base}_{_format_rate_token(self.rate_mbps)}"
+        rate = format_axis_label(self.rate_mbps).replace(".", "p")
+        return f"{base}_{rate}mbps"
+
+    @property
+    def deck_name(self) -> str:
+        """The local deck's basename, also used to check the grid before dispatch."""
+        return f"{self.corner_id}.spice"
 
     @property
     def log_name(self) -> str:
@@ -382,7 +435,11 @@ def build_grid(
     return points
 
 
-class LogNameCollision(ValueError):
+class PointNameError(ValueError):
+    """The grid cannot give each point a usable deck and log name."""
+
+
+class LogNameCollision(PointNameError):
     """Two or more points of one grid would write the same raw log."""
 
 
@@ -417,7 +474,7 @@ class ResolvedGrid:
         )
 
     def points_with_distinct_logs(self) -> list[PvtPoint]:
-        """The grid's points in grid order, once no two would write one log.
+        """The grid's points in order, once their filenames fit and are distinct.
 
         Runners write one log per corner id. A repeated id could overwrite
         a log or let envelope verification count one result twice. Even
@@ -431,6 +488,14 @@ class ResolvedGrid:
         # log_name adds a fixed suffix, so compare the cached ids directly.
         seen: set[str] = set()
         for point in self.points:
+            # The .spice suffix is longer than .log. Check the full basename
+            # here because expanding an exponent can add hundreds of digits.
+            size = len(point.deck_name.encode())
+            if size > MAX_BASENAME_BYTES:
+                raise PointNameError(
+                    f"{_describe_point(point)} needs a {size}-byte .spice filename"
+                    f" after decimal expansion, exceeding the {MAX_BASENAME_BYTES}-byte limit"
+                )
             cid = point.corner_id
             if cid in seen:
                 sharing = [p for p in self.points if p.corner_id == cid]

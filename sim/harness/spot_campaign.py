@@ -154,11 +154,10 @@ def load_experiment(experiment: str) -> Testbench:
 
 
 def _distinct_points(grid: corners_mod.ResolvedGrid) -> list[corners_mod.PvtPoint]:
-    """The grid's points in order, or the campaign's refusal when two would
-    write one ``<corner-id>.log``: nothing is launched, written or recorded."""
+    """Refuse colliding or overlong point filenames before launch or recording."""
     try:
         return grid.points_with_distinct_logs()
-    except corners_mod.LogNameCollision as exc:
+    except corners_mod.PointNameError as exc:
         raise CampaignError(str(exc)) from exc
 
 
@@ -850,6 +849,9 @@ def _campaign_record_id(
     records_dir: Path, started: _dt.datetime, short_sha: str, job_id: str, supersedes: str,
 ) -> str:
     """Reuse this publication's ID on retry, even if the last file already landed."""
+    # Read the predecessor the way a saved record is read, so the text this
+    # command was given matches the line it wrote (issue #2177).
+    pending, _ = parse_fields(report.supersedes_line(supersedes))
 
     def occupied(directory: Path, record_id: str) -> bool:
         record = directory / f"{record_id}.md"
@@ -862,7 +864,7 @@ def _campaign_record_id(
         predecessor = fields.get("Supersedes")
         if predecessor is None:
             raise CampaignError(f"{record} is missing its Supersedes field")
-        return predecessor.value != (supersedes or "(none)")
+        return predecessor.value != pending["Supersedes"].value
 
     return report.allocate_record_id(
         REPO_ROOT, records_dir, when=started, short_sha=short_sha, occupied=occupied,

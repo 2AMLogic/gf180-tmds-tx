@@ -28,6 +28,7 @@ from _harness_fixtures import (  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
+from harness import evidence_lint  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
@@ -47,6 +48,15 @@ class CornerIdRateAxisTests(unittest.TestCase):
         corner = corners_mod.CORNERS["tt"]
         point = corners_mod.PvtPoint(corner=corner, temp_c=-40.0, vdd=2.97, rate_mbps=270.0)
         self.assertEqual(point.corner_id, "tt_-40c_2.97v_270mbps")
+
+    def test_decimal_temperatures_parse_with_and_without_a_rate(self):
+        for temp, label in ((1e-5, "0.00001"), (-1e-5, "-0.00001"), (1234567.0, "1234570")):
+            for rate, token in ((None, None), (270.0, "270mbps"), (742.5, "742p5mbps")):
+                with self.subTest(temp=temp, rate=rate):
+                    point = make_point(temp_c=temp, rate_mbps=rate)
+                    suffix = f"_{token}" if token else ""
+                    self.assertEqual(point.log_name, f"tt_{label}c_3.30v{suffix}.log")
+                    self.assertEqual(evidence_lint._parse_corner_id(point.corner_id), (None, token))
 
     def test_shared_formatter_renders_the_rateless_id(self):
         for process, temp_c, vdd, expected in (
@@ -188,6 +198,25 @@ class CornerIdRateAxisTests(unittest.TestCase):
 
 
 class ManifestGridResolverTests(unittest.TestCase):
+    def test_finite_nonpositive_tolerance_keeps_one_rounded_rail(self):
+        for tolerance in (0.0, -0.1, -1e308):
+            with self.subTest(tolerance=tolerance):
+                self.assertEqual(corners_mod.supply_points(3.12345678, tolerance), [3.123457])
+
+    def test_overflow_depends_on_the_combination_of_manifest_and_override(self):
+        tb = load_testbench(
+            self,
+            {
+                "netlist": "frag.spice", "measure": {"x": "v(x)"},
+                "nominal_supply_v": 1.7e308, "supply_tolerance": 0,
+            },
+        )
+        self.assertEqual(corners_mod.resolve_grid(tb).supplies, (1.7e308,))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            corners_mod.resolve_grid(tb, supply_tolerance=0.1)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            corners_mod.resolve_grid(tb, supply_tolerance=float("-inf"))
+
     def test_resolve_grid_uses_manifest_defaults_with_rate_axis(self):
         tb = transient_testbench(self)
         grid = corners_mod.resolve_grid(tb)
@@ -427,6 +456,23 @@ class LogNameTests(unittest.TestCase):
         points = grid.points_with_distinct_logs()
         self.assertEqual(points, list(grid.points))
         self.assertTrue(all(a is b for a, b in zip(points, grid.points)))
+
+    def test_name_limit_includes_the_longer_deck_suffix(self):
+        tb = dc_testbench(self)
+
+        def grid_at(temp):
+            return corners_mod.resolve_grid(
+                tb, corners=["tt"], temperatures_c=[temp], supply_tolerance=0.0
+            )
+
+        [point] = grid_at(1e-237).points_with_distinct_logs()
+        self.assertEqual(len(point.deck_name.encode()), 255)
+        grid = grid_at(1e-238)
+        [point] = grid.points
+        self.assertEqual(len(point.deck_name.encode()), 256)
+        self.assertEqual(len(point.log_name.encode()), 254)
+        with self.assertRaisesRegex(corners_mod.PointNameError, r"\.spice.*255"):
+            grid.points_with_distinct_logs()
 
     def test_a_tight_supply_tolerance_spells_one_log_for_three_points(self):
         """``--supply-tol .001``: 3.2967, 3.3 and 3.3033 V are all ``3.30v``."""

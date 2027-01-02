@@ -47,6 +47,7 @@ from _harness_fixtures import (  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
+from harness import evidence_lint  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
@@ -170,6 +171,33 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertTrue(run["dispatched"])
         self.assertTrue(run["stored"])
 
+    def test_custom_rate_in_the_record_matches_the_log_token(self):
+        tb = options_testbench(
+            self,
+            rates_mbps=[1e-5, 2e-5],
+            transient={"tstep_s": 2e-12, "tstop_s": 20e-9, "tstop_s_by_rate": {"1e-5": 5e-9}},
+            analyses=["tran 2e-12 20e-9"],
+            analyses_by_rate={"1e-5": "tran 2e-12 5e-9"},
+        )
+        run = self._cli(
+            tb, "--corners", "tt", "--temps", "-0.00001", "--supply-tol", "0",
+            "--rates", "0.00001", "--subset-reason", self.REASON,
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        record = run["record"]
+        [point] = record["points"]
+        self.assertEqual(point["corner_id"], "tt_-0.00001c_3.30v_0p00001mbps")
+        reason, token = evidence_lint._parse_corner_id(point["corner_id"])
+        self.assertEqual((reason, token), (None, "0p00001mbps"))
+        text = report_mod.render_record(record, tb.experiment)
+        self.assertIn("Temperature: -0.00001 °C", text)
+        self.assertIn("Rate: 0.00001 Mbps/lane", text)
+        self.assertIn("rate: missing 0.00002 Mbps/lane", text)
+        self.assertIn("**Operating point**: 0.00001 Mbps/lane (custom)", text)
+        self.assertIn("s@0.00001 Mbps", text)
+        fields, _ = evidence_lint.parse_fields(text)
+        self.assertEqual(evidence_lint._check_operating_point("record", fields, {token}), [])
+
     def test_a_justified_subset_checks_coverage_once_and_keeps_its_reason(self):
         tb = transient_testbench(self)
         run = self._cli(tb, "--corners", "tt", "--temps", "27", "--subset-reason", self.REASON)
@@ -187,6 +215,26 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertEqual(run["record"]["grid"]["points"], 6)
         self.assertTrue(run["dispatched"])
         self.assertTrue(run["stored"])
+
+    def test_a_finite_single_rail_needs_a_reason_when_the_reference_range_overflows(self):
+        tb = options_testbench(self, nominal_supply_v=1.7e308, supply_tolerance=0)
+        gap = "supply: missing ±10% range (reference rail overflows at 1.7e+308 V nominal)"
+        for backend in ("local", "batch"):
+            with self.subTest(backend=backend):
+                args = ("--backend", backend, "--supply", "3.3")
+                refused = self._cli(tb, *args)
+                self.assertEqual(refused["code"], cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn(gap, refused["err"])
+                self.assertFalse(refused["preflighted"])
+                self.assertFalse(refused["dispatched"])
+
+                run = self._cli(tb, *args, "--subset-reason", "single-rail check")
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                self.assertTrue(run["written"])
+                record = run["record"]
+                self.assertEqual(record["grid"]["supplies_v"], [3.3])
+                self.assertEqual(record["subset_reason"], "single-rail check")
+                self.assertEqual(record["matrix"], {"full": False, "missing": [gap]})
 
     def test_a_selection_short_of_the_mos_corners_is_refused_without_a_reason(self):
         """Issue #832: three distinct corner names are not the full matrix.
@@ -385,6 +433,15 @@ class CliLogCollisionTests(unittest.TestCase):
                 with self.subTest(axis=axis, backend=backend, mode=mode):
                     run = self._cli(tb, "--backend", backend, "--corners", "tt", *args, *mode)
                     self.assert_refused_before_anything_ran(run)
+
+    def test_overlong_rate_is_refused_before_batch_preview(self):
+        run = self._cli(
+            transient_testbench(self), "--backend", "batch", "--dry-run", "--rates", "1e-300"
+        )
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT, run["err"])
+        self.assertIn("1e-300mbps", run["err"])
+        self.assertIn("255", run["err"])
+        self.assertFalse(run["previewed"])
 
     def test_the_refusal_names_the_points_that_share_the_log(self):
         """The values are shown as asked, so the user sees where they differ."""
@@ -1528,6 +1585,64 @@ class CliListCheckKeyTests(unittest.TestCase):
                     grid.assert_not_called()
 
 
+class CliSupplyTests(unittest.TestCase):
+    """Issue #2145: a boolean nominal voltage changed every point of a
+    full-size grid, and even finite inputs can overflow a computed rail."""
+
+    PREVIEW = ("--backend", "batch", "--dry-run")
+
+    def test_invalid_supply_marks_the_listing_and_blocks_even_an_overridden_preview(self):
+        exp, bench, manifest = _experiment(self)
+        for key, value in (
+            ("nominal_supply_v", True), ("supply_tolerance", False),
+            ("nominal_supply_v", 1.7e308), ("supply_tolerance", "1e308"),
+        ):
+            with self.subTest(key=key, value=value):
+                _write_manifest(
+                    bench, {"netlist": "frag.spice", "measure": {"x": "v(x)"}, key: value}
+                )
+                with mock.patch.object(cli_mod, "SIM_DIR", exp.parent):
+                    code, listing = run_cli(cli_mod.main, ["--list"])
+                self.assertEqual(code, cli_mod.EXIT_OK)
+                self.assertIn(f"!! {manifest}:", listing)
+                run = run_stubbed_cli(
+                    [str(exp), *self.PREVIEW, "--supply", "3.3", "--supply-tol", "0"],
+                    AssertionError("unexpected dispatch"),
+                )
+                self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn(f"error: {manifest}:", run["err"])
+                self.assertIn(key, run["err"])
+                self.assertIn("finite", run["err"])
+                self.assertEqual(run["out"], "")
+
+    def test_nonfinite_flags_fail_at_argument_parsing(self):
+        parser = cli_mod.build_parser()
+        for flag in ("--supply", "--supply-tol"):
+            for value in ("nan", "inf", "-inf", "1e999", "-1e999"):
+                arg = f"{flag}={value}"
+                with self.subTest(arg=arg), contextlib.redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit) as refused:
+                        parser.parse_args(["final-mux-stdcell", arg])
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn(flag, err.getvalue())
+                    self.assertIn("finite", err.getvalue())
+
+    def test_overflow_after_applying_an_override_stops_before_pdk_lookup(self):
+        exp, _, _ = _experiment(self)
+        for flags in ((), ("--no-write",), ("--backend", "batch"), self.PREVIEW):
+            with (
+                self.subTest(flags=flags),
+                mock.patch.object(cli_mod, "find_pdk", side_effect=AssertionError("PDK lookup")),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                code, out = run_cli(
+                    cli_mod.main, [str(exp), *flags, "--supply-tol=1e308"]
+                )
+                self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn("finite", err.getvalue())
+                self.assertEqual(out, "")
+
+
 class CliMalformedTemperatureTests(unittest.TestCase):
     """Issue #1993: a manifest whose ``temperatures_c`` is not a nonempty list
     of distinct finite numbers is refused by name before a grid is resolved.
@@ -1602,6 +1717,133 @@ class CliMalformedTemperatureTests(unittest.TestCase):
                 self.assertEqual(code, cli_mod.EXIT_OK)
                 self.assertIn(f"  {'bad-temps':<20} !! {refusal}\n", out.getvalue())
                 self.assertIn("\nCorner sets:\n", out.getvalue())
+
+
+class CliHiddenMeasureCommandTests(unittest.TestCase):
+    """Issue #2111: a command behind a line break in a ``measure`` entry ran
+    after the declared analysis. With a 40 ps maximum step declared, a
+    second ``tran`` at 20 ps turned a 535-row run that failed its 700-row
+    minimum into a 1,033-row run that passed, under a record showing 40 ps.
+    Such an entry is refused by manifest, ``measure`` and entry before a
+    grid is resolved: ``--list`` marks the bench ``!!`` for CI, and a run
+    or a batch preview exits 3 with nothing run."""
+
+    TRIG = "TRIG v(out) VAL=0.5 RISE=1"
+    TARG = "TARG v(out) VAL=0.5 FALL=1"
+    FINER = "tran 10e-12 20e-9 0 20e-12"
+    RULE = (
+        "A measurement is one command: write an expression on one line, and "
+        "continue a raw 'TRIG' card only with a line feed followed by '+'"
+    )
+    #: Each ``first`` that ran the second transient, and why it is refused.
+    FALSE_PASSES = {
+        "an expression": (
+            f"0\n  {FINER}\n  let m_first = 0",
+            "is an expression holding a line break, and ngspice would read the text "
+            "after it as a separate command or, behind a '+', as a continuation that "
+            "drops the '+'",
+        ),
+        "a continued raw card": (
+            f"{TRIG}\n+ {TARG}\n  {FINER}",
+            f"is a raw 'TRIG' card whose line 3 {'  ' + FINER!r} does not start with "
+            "'+' and so is not part of the card: ngspice would run a command there "
+            "separately",
+        ),
+    }
+    #: The same two entries without the hidden command.
+    CONTROLS = {"an expression": "0", "a continued raw card": f"{TRIG}\n+ {TARG}"}
+    ONE_POINT = ["--corners", "tt", "--temps", "27", "--supply", "3.3", "--supply-tol", "0"]
+
+    def _bench(self, first: str) -> tuple[Path, Path]:
+        """The issue's bench with ``first`` ahead of the graded row count.
+        Returns the experiment and its manifest."""
+        exp, bench, _ = _experiment(self, name="rc-check")
+        manifest = _write_manifest(
+            bench,
+            {
+                "netlist": "frag.spice",
+                "rates_mbps": [742.5],
+                "transient": {"tstep_s": 10e-12, "tstop_s": 20e-9, "tmax_s": 40e-12},
+                "analyses": ["tran 10e-12 20e-9 0 40e-12"],
+                "measure": {"first": first, "npts": "length(time)"},
+                "checks": {"npts": {"min": 700}},
+            },
+        )
+        return exp, manifest
+
+    def _refusal(self, manifest: Path, problem: str) -> str:
+        return f"{manifest}: 'measure' entry 'first' {problem}. {self.RULE}"
+
+    def test_both_false_passes_exit_3_before_a_point_starts(self):
+        commands = (
+            [*self.ONE_POINT, "--no-write", "--quiet"],
+            [*self.ONE_POINT, "--backend", "batch", "--dry-run"],
+        )
+        for label, (first, problem) in self.FALSE_PASSES.items():
+            exp, manifest = self._bench(first)
+            for extra in commands:
+                with self.subTest(first=label, command=" ".join(extra)):
+                    grid = mock.Mock()
+                    run = run_stubbed_cli([str(exp), *extra], grid)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    # One line, whatever the entry holds.
+                    self.assertEqual(
+                        run["err"].splitlines(), [f"error: {self._refusal(manifest, problem)}"]
+                    )
+                    self.assertEqual(run["out"], "")
+                    grid.assert_not_called()
+
+    def test_list_marks_the_bench_and_keeps_listing(self):
+        for label, (first, problem) in self.FALSE_PASSES.items():
+            with self.subTest(first=label):
+                exp, manifest = self._bench(first)
+                with mock.patch.object(cli_mod, "SIM_DIR", exp.parent):
+                    code, out = run_cli(cli_mod.main, ["--list"])
+                self.assertEqual(code, cli_mod.EXIT_OK)
+                row = f"  {'rc-check':<20} !! {self._refusal(manifest, problem)}"
+                self.assertIn(row, out.splitlines())
+                self.assertEqual(out.count("!!"), 1)
+                self.assertIn("\nCorner sets:\n", out)
+
+    def test_the_controls_still_run_and_fail_the_declared_threshold(self):
+        """Without the hidden command each entry loads as written, the
+        declared run is the one graded, and its 535 rows fail the minimum."""
+        for label, first in self.CONTROLS.items():
+            with self.subTest(first=label):
+                exp, _ = self._bench(first)
+                seen = []
+
+                def grid(tb, pdk, points, workdir, **kwargs):
+                    seen.append(dict(tb.measure))
+                    return [
+                        runner_mod.PointResult(
+                            point=p, status="ok", measurements={"first": 0.0, "npts": 535.0}
+                        )
+                        for p in points
+                    ]
+
+                run = run_stubbed_cli([str(exp), *self.ONE_POINT, "--no-write", "--quiet"], grid)
+                self.assertEqual(run["code"], cli_mod.EXIT_CHECK_FAILED, run["err"])
+                self.assertEqual(seen, [{"first": first, "npts": "length(time)"}])
+                self.assertIn("CHECK FAIL npts min=700 got 535", run["out"])
+                with mock.patch.object(cli_mod, "SIM_DIR", exp.parent):
+                    _, listing = run_cli(cli_mod.main, ["--list"])
+                self.assertNotIn("!!", listing)
+
+    def test_a_batch_preview_keeps_its_own_stricter_rule(self):
+        """The continued card loads, and the batch leg still takes no line
+        break in any entry: its refusal is its own, naming the bench."""
+        exp, _ = self._bench(self.CONTROLS["a continued raw card"])
+        grid = mock.Mock()
+        run = run_stubbed_cli([str(exp), *self.ONE_POINT, "--backend", "batch", "--dry-run"], grid)
+        self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+        self.assertEqual(
+            run["err"], "error: rc-check: measurement 'first': expression must be one line\n"
+        )
+        grid.assert_not_called()
+        exp, _ = self._bench(self.CONTROLS["an expression"])
+        run = run_stubbed_cli([str(exp), *self.ONE_POINT, "--backend", "batch", "--dry-run"], grid)
+        self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
 
 
 class CliDuplicateKeyTests(unittest.TestCase):

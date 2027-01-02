@@ -20,8 +20,8 @@ sends ``tt`` alone -- but each under its own bundle. The reader is the
 harness's ``corners.saved_request_processes``, the one ``sim/run_envelope.py
 verify`` holds a saved request to.
 
-Require 270 Mbps throughout the saved duty request before checking the
-report against the requested grid. Each process x temperature
+Require aligned columns, distinct (supply, rate, duty) rows and 270 Mbps
+in the saved request. In the report, each process x temperature
 x (supply, rate, duty) point must occur exactly once and supply a finite
 value for every requested measurement, and for each load's ``dj_ui_*`` and
 ``grid_dj_ui_*`` whether or not the request names them: both tables are
@@ -64,7 +64,11 @@ SIM_DIR = REPO_ROOT / "sim"
 if str(SIM_DIR) not in sys.path:
     sys.path.insert(0, str(SIM_DIR))
 
-from harness.corners import RequestCornerError, saved_request_processes  # noqa: E402
+from harness.corners import (  # noqa: E402
+    RequestCornerError,
+    request_param_rows,
+    saved_request_processes,
+)
 
 DUTY_ENVELOPES = Path(__file__).resolve().parent / "envelopes"
 REALMUX_ENVELOPES = SIM_DIR / "cml-driver-eye-realmux" / "envelopes"
@@ -166,27 +170,20 @@ def expected_points(request: dict) -> set[Point]:
     it is expected."""
     processes = saved_request_processes(request)
     corners = request["corners"]
-    params = corners["params"]
-    supplies = params["vdd_val"]
-    rates = params["rate_val"]
-    duties = params["duty_pct"]
-    if not supplies or not rates or not duties:
+    params = corners.get("params")
+    names = ("vdd_val", "rate_val", "duty_pct")
+    if isinstance(params, dict) and any(params.get(name) == [] for name in names):
         return set()
-    if not (len(supplies) == len(rates) == len(duties)):
-        raise CompareError(
-            "request columns have different lengths: "
-            f"vdd_val={len(supplies)}, rate_val={len(rates)}, duty_pct={len(duties)}"
-        )
-    for rate in rates:
+    rows = request_param_rows(params, *names)
+    for _, rate, _ in rows:
         if rate != RATE_MBPS:
             raise CompareError(f"request rate_val={rate!r} Mbps, expected {RATE_MBPS:g} Mbps")
 
     temperatures = map(float, corners["temperature_c"])
-    combinations = zip(map(float, supplies), map(float, duties))
-    grid = itertools.product(processes, temperatures, combinations)
+    grid = itertools.product(processes, temperatures, rows)
     return {
-        (process, temperature, supply, RATE_MBPS, duty)
-        for process, temperature, (supply, duty) in grid
+        (process, temperature, float(supply), RATE_MBPS, float(duty))
+        for process, temperature, (supply, _, duty) in grid
     }
 
 

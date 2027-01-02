@@ -130,7 +130,7 @@ def entry(name, temp, p, status="pass", drop=(), diagnostics=()):
             "measurements": [{"name": n, "value": 1.0e-13, "status": status} for n in names if n not in drop]}
 
 entries = [entry(*unit) for unit in units]
-lost_now = mode in ("lostforever", "lost-unmapped") or (mode in ("lost", "interrupted") and not resume)
+lost_now = mode in ("lostforever", "lost-unmapped", "lost-overlong") or (mode in ("lost", "interrupted") and not resume)
 if lost_now:
     code = "batch_job_interrupted" if mode == "interrupted" else "lost_shard"
     for i in range(len(entries) - per_job, len(entries)):
@@ -140,6 +140,8 @@ if mode == "lost-unmapped":
     entries[-per_job].update(corner_id="tt/unit-0", temperature_c=1e999)
     entries[-1]["corner_id"] = "../unit-2"
     entries[-1]["params"]["vdd_val"] = 10**400
+if mode == "lost-overlong":
+    entries[-per_job]["temperature_c"] = 1e-300
 if mode == "fail":
     entries[0] = entry(*units[0], status="fail", diagnostics=[{"code": "limit_failed", "message": "vswing below min"}])
 if mode == "error" or mode.startswith("error:"):
@@ -149,6 +151,8 @@ if mode == "missing":
     entries[0] = entry(*units[0], drop=names[:1])
 if mode == "extra":
     entries.append(entry("tt", 27.0, {"vdd_val": 1.0, "temp_c": 27.0}))
+if mode == "extra-overlong":
+    entries.append(entry("tt", 1e-300, {"vdd_val": 3.3, "rate_val": 270.0, "temp_c": 1e-300}))
 if mode == "drop":
     entries.pop(0)
 if mode == "dup":
@@ -888,6 +892,14 @@ class SweptLegTests(StubKlt, unittest.TestCase):
                     self.assertIn("unknown process corner ''", message)
                 else:
                     self.assertIn("batch grid not fully accounted for", message)
+
+    def test_a_reply_log_keeps_its_point_name_up_to_the_filename_limit(self):
+        fits, overlong = make_point(temp_c=1e-239), make_point(temp_c=1e-240)
+        self.assertEqual([len(p.log_name) for p in (fits, overlong)], [255, 256])
+        self.assertEqual(
+            list(batch_mod._reply_log_names([fits, overlong, None], "swept")),
+            [fits.log_name, "swept.unmapped-2.log", "swept.unmapped-3.log"],
+        )
 
     def test_a_lost_shard_is_resumed_once_and_the_leg_records(self):
         self.set_modes({"swept": LOST})
@@ -1913,6 +1925,38 @@ class SweptCliTests(StubKlt, unittest.TestCase):
             self.assertIn('"code": "lost_shard"', log)
             self.assertIn(f'"shard_map": "{shard_map}"', log)
 
+    def test_failed_resume_keeps_transcripts_when_a_reply_spells_an_overlong_log_name(self):
+        err, log_dir = self._assert_incomplete_leg(
+            ("--subset-reason", self.REASON), "stage", "lost-overlong"
+        )
+        [shard_map] = self.tmp.glob("scratch/work/**/swept-2.out/batch-shards.json")
+        self.assertIn(f"kept its shard map under {shard_map.parent}", err)
+        [unmapped] = log_dir.glob("*unmapped*")
+        self.assertEqual(unmapped.name, "swept-2.unmapped-1.log")
+        log = unmapped.read_text()
+        self.assertIn('"temperature_c": 1e-300', log)
+        self.assertIn('"code": "lost_shard"', log)
+
+    def test_an_extra_reply_row_with_an_overlong_log_name_is_an_unexpected_point(self):
+        for args, scratch_dir in (
+            (("--subset-reason", self.REASON), "stage"), (("--no-write",), "work"),
+        ):
+            with self.subTest(args=args):
+                self.set_modes({"swept-2": "extra-overlong"})
+                scratch = self.tmp / f"scratch-{scratch_dir}"
+                run = self.cli(*args, scratch=scratch)
+                self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+                self.assertIn("batch grid not fully accounted for", run["err"])
+                extra = make_point(temp_c=1e-300, rate_mbps=270.0)
+                self.assertIn(f"unexpected point {extra.corner_id}", run["err"])
+                # Both requests' three points and the extra row are all kept.
+                logs = {p.name: p for p in (scratch / scratch_dir).rglob("*.log")}
+                self.assertEqual(len(logs), 7)
+                self.assertIn('"temperature_c": 1e-300', logs["swept-2.unmapped-4.log"].read_text())
+                self.assertFalse(run["stored"])
+                self.assertFalse(run["snapshotted"])
+                self.assertIsNone(run["record"])
+
     def test_a_copied_resume_line_keeps_its_own_request_beside_a_matching_work_directory(self):
         """Issue #2101: two legs started at one instant share a record id,
         so with one's work directory under ``eye1`` and the other's beside
@@ -2221,7 +2265,8 @@ class SweptEnvelopeReplayTests(unittest.TestCase):
                 results = batch_mod.swept_results(report, self.tb)
                 log_dir = make_temp_dir(self) / name
                 with mock.patch.object(batch_mod, "swept_point", side_effect=AssertionError("decoded twice")):
-                    batch_mod._write_swept_logs((r.log for r in results), attempts, report, log_dir)
+                    names = batch_mod._reply_log_names((r.point for r in results), "swept")
+                    batch_mod._write_swept_logs(names, attempts, report, log_dir)
                 self.assertEqual(len(results), len(corners))
                 # A later entry under the same identity overwrites the earlier one.
                 expected = {

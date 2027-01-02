@@ -50,6 +50,7 @@ from .corners import (
     RATE_TARGET_MBPS,
     PvtPoint,
     ResolvedGrid,
+    format_axis_label,
     supply_points,
 )
 from . import evidence_store
@@ -209,7 +210,7 @@ def allocate_record_id(
     returns true. By default, an existing Markdown record occupies the ID.
     The envelope and yield writers check their own artifacts. The Spot
     predicate treats an existing record as available when its job and
-    ``Supersedes`` value match the publication being retried.
+    parsed ``Supersedes`` value match the publication being retried.
 
     The id carries the short sha alone, so when ``short_sha`` is omitted
     this reads ``HEAD`` and nothing else: no branch lookup and no
@@ -471,7 +472,6 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     rates = {round(p.rate_mbps, 6) for p in points if p.rate_mbps is not None}
 
     required_temps = {round(t, 6) for t in DEFAULT_TEMPERATURES_C}
-    required_supplies = set(supply_points(tb.nominal_supply_v, DEFAULT_SUPPLY_TOLERANCE))
     required_rates = {round(r, 6) for r in tb.rates_mbps}
 
     missing: list[str] = []
@@ -479,14 +479,24 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     if missing_temps:
         missing.append(
             "temperature: missing "
-            + ", ".join(f"{t:g} C" for t in sorted(missing_temps))
+            + ", ".join(f"{format_axis_label(t)} C" for t in sorted(missing_temps))
         )
-    missing_supplies = required_supplies - supplies
-    if missing_supplies:
+    # The requested grid already has finite rails. The wider reference
+    # range can still overflow, in which case no finite grid can cover it.
+    try:
+        required_supplies = supply_points(tb.nominal_supply_v, DEFAULT_SUPPLY_TOLERANCE)
+    except ValueError:
         missing.append(
-            "supply: missing "
-            + ", ".join(f"{v:.2f} V" for v in sorted(missing_supplies))
+            f"supply: missing ±{DEFAULT_SUPPLY_TOLERANCE:.0%} range "
+            f"(reference rail overflows at {tb.nominal_supply_v} V nominal)"
         )
+    else:
+        missing_supplies = set(required_supplies) - supplies
+        if missing_supplies:
+            missing.append(
+                "supply: missing "
+                + ", ".join(f"{v:.2f} V" for v in sorted(missing_supplies))
+            )
     missing_corners = [name for name in REQUIRED_PROCESS_CORNERS if name not in process]
     if missing_corners:
         missing.append(
@@ -498,7 +508,7 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     if missing_rates:
         missing.append(
             "rate: missing "
-            + ", ".join(f"{r:g} Mbps/lane" for r in sorted(missing_rates))
+            + ", ".join(f"{format_axis_label(r)} Mbps/lane" for r in sorted(missing_rates))
         )
 
     return {"full": not missing, "missing": missing}
@@ -901,11 +911,15 @@ def _corner_matrix_lines(record: dict) -> list[str]:
     lines = [
         "- **Corner matrix run**:",
         "  - Process: " + ", ".join(c["name"] for c in grid["corners"]),
-        "  - Temperature: " + ", ".join(f"{t:g} °C" for t in grid["temperatures_c"]),
+        "  - Temperature: "
+        + ", ".join(f"{format_axis_label(t)} °C" for t in grid["temperatures_c"]),
         "  - Supply: " + ", ".join(f"{v:.2f} V" for v in grid["supplies_v"]),
     ]
     if grid["rates_mbps"]:
-        lines.append("  - Rate: " + ", ".join(f"{r:g} Mbps/lane" for r in grid["rates_mbps"]))
+        lines.append(
+            "  - Rate: "
+            + ", ".join(f"{format_axis_label(r)} Mbps/lane" for r in grid["rates_mbps"])
+        )
     axes = "process × temperature × supply" + (" × rate" if grid["rates_mbps"] else "")
     lines.append(
         f"  - {grid['points']} point full-factorial grid ({axes}), {grid['points_ok']} completed"
@@ -951,7 +965,9 @@ def _operating_point_lines(record: dict) -> list[str]:
         method_setting += f" ({source})"
     if not rates:
         return [f"- **Transient settings**: {method_setting}"] if method_setting else []
-    labels = ", ".join(f"{r:g} Mbps/lane ({_operating_point_label(r)})" for r in rates)
+    labels = ", ".join(
+        f"{format_axis_label(r)} Mbps/lane ({_operating_point_label(r)})" for r in rates
+    )
     lines = [f"- **Operating point**: {labels}"]
     t = record["testbench"]["transient"]
     settings = []
@@ -967,7 +983,7 @@ def _operating_point_lines(record: dict) -> list[str]:
     tstop_by_rate = t.get("tstop_s_by_rate") or {}
     if tstop_by_rate:
         per_rate = ", ".join(
-            f"{_fmt(v)}s@{float(rate):g} Mbps"
+            f"{_fmt(v)}s@{format_axis_label(float(rate))} Mbps"
             for rate, v in sorted(tstop_by_rate.items(), key=lambda kv: -float(kv[0]))
         )
         settings.append(f"tstop-per-rate=({per_rate})")
@@ -1097,6 +1113,16 @@ def _batch_job_lines(record: dict) -> list[str]:
     return lines
 
 
+def supersedes_line(supersedes: str) -> str:
+    """Format a record's **Supersedes** field line.
+
+    The text is written as supplied, and ``(none)`` stands for an empty one.
+    A reader sees that line through ``evidence_lint.parse_fields``, which
+    strips it, so compare two of these lines by their parsed value.
+    """
+    return f"- **Supersedes**: {supersedes or '(none)'}"
+
+
 def render_record(record: dict, experiment: str) -> str:
     """Render the ratified ``records/<record-id>.md`` summary.
 
@@ -1159,7 +1185,7 @@ def render_record(record: dict, experiment: str) -> str:
         f"  - Netlist snapshot: `sim/{experiment}/{SNAPSHOT_DIR}/{record_id}.spice`",
         f"  - Stored evidence manifest: `{stored['manifest']}`",
         f"- **Timestamp / author**: {record['started_utc']}, {env['user']}",
-        f"- **Supersedes**: {record['supersedes'] or '(none)'}",
+        supersedes_line(record["supersedes"]),
         "",
         "## Environment",
         "",

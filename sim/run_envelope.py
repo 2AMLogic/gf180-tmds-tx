@@ -43,7 +43,8 @@ beside it. Before a whole grid can pass, its saved request must specify
 the analysis the bench resolves now. For a sliced bench, ``verify`` checks
 and displays the analysis for each rate. A mismatch names both analyses.
 Each saved request must also send every process corner once with its
-model sections in order. A non-null ``_explicit_points`` would replace
+model sections in order and sweep distinct rows of aligned parameter
+columns. A non-null ``_explicit_points`` would replace
 that grid, so ``harness.klt_envelope.process_problems`` rejects it.
 """
 
@@ -202,9 +203,9 @@ def _slice_of(tb, request: dict, record_id: str) -> float | None:
     """The rate ``record_id``'s saved request was built for, or None for a
     whole-grid bench. ``request`` is that request already decoded: this
     selects a rate and reads no file."""
-    rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
     if not tb.analyses_by_rate:
         return None
+    rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
     if len(rates) != 1:
         raise SystemExit(
             f"{record_id}: expected one rate in a per-rate request, found {sorted(rates)}"
@@ -262,7 +263,7 @@ def _read_report(
     tb, path: Path, spec_rows: dict[str, str]
 ) -> tuple[float | None, dict, list[str]]:
     """Print one report's summary and graded rows. Return the rate, report
-    and any problems with the saved process corners and measurements.
+    and any problems with the saved corners and measurements.
     All checks share the request decoded here."""
     report = json.loads(path.read_text())
     engine = format_engine_version(engine_version_from_report(report)) or "ngspice version unreported"
@@ -331,7 +332,7 @@ def cited_reports(manifest: dict, slug: str) -> list[Path]:
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
     """Grade the bench's reports together, by record ID or by citation.
     List input file problems alongside grid failures. If the grid passes,
-    report any process or measurement problems in the saved requests."""
+    report any corner or measurement problems in the saved requests."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
