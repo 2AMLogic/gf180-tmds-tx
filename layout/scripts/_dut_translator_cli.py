@@ -12,9 +12,8 @@ import argparse
 import hashlib
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from pathlib import Path
-from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIM_DIR = REPO_ROOT / "sim"
@@ -71,20 +70,16 @@ def spice_value(text: str) -> float:
     return value
 
 
-class SpiceScalar(NamedTuple):
-    """Keep the extraction's spelling for output and the value for geometry checks."""
+def parse_params(
+    tokens: list[str], card: str, *, positive_keys: Container[str]
+) -> dict[str, str]:
+    """Check every scalar and require positive values for the given geometry keys.
 
-    text: str
-    value: float
-
-
-def parse_params(tokens: list[str], card: str) -> dict[str, SpiceScalar]:
-    """Require one name and one scalar per assignment, including optional ones.
-
-    Otherwise an inline comment can hide later geometry from ngspice, or a
-    comma can introduce a second assignment inside a single whitespace token.
+    Preserve scalar spelling and assignment order. Even optional parameters
+    must be single scalars since an inline comment can hide later geometry
+    from ngspice or a comma can introduce another assignment.
     """
-    out: dict[str, SpiceScalar] = {}
+    out: dict[str, str] = {}
     for token in tokens:
         key, sep, value = token.partition("=")
         if not sep or not _PARAM_NAME_RE.fullmatch(key) or not value:
@@ -95,26 +90,27 @@ def parse_params(tokens: list[str], card: str) -> dict[str, SpiceScalar]:
         if key in out:
             raise TranslationError(f"duplicate parameter {key!r} on card {card!r}")
         try:
-            out[key] = SpiceScalar(value, spice_value(value))
+            number = spice_value(value)
         except TranslationError as exc:
             raise TranslationError(f"{exc} on card {card!r}") from exc
+        if key in positive_keys and number <= 0.0:
+            raise TranslationError(
+                f"card {card!r} states non-positive {key.upper()}={value}"
+            )
+        out[key] = value
     return out
 
 
 def validate_fet_geometry(param_tokens: list[str], stripped: str) -> None:
     """Require positive dimensions and junction geometry on a PDK-bound MOS card."""
-    params = parse_params(param_tokens, stripped)
-    for key in ("l", "w", "as", "ad", "ps", "pd"):
+    geometry = ("l", "w", "as", "ad", "ps", "pd")
+    params = parse_params(param_tokens, stripped, positive_keys=geometry)
+    for key in geometry:
         if key not in params:
             raise TranslationError(
                 f"MOS card {stripped!r} states no {key.upper()}: the PDK binding "
                 "dropped the junction geometry this cell's post-layout loading "
                 "rests on (klayout-tools#695); nfet_03v3 would default it to 0"
-            )
-        if params[key].value <= 0.0:
-            raise TranslationError(
-                f"MOS card {stripped!r} states non-positive "
-                f"{key.upper()}={params[key].text}"
             )
 
 
