@@ -471,7 +471,6 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
     rates = {round(p.rate_mbps, 6) for p in points if p.rate_mbps is not None}
 
     required_temps = {round(t, 6) for t in DEFAULT_TEMPERATURES_C}
-    required_supplies = set(supply_points(tb.nominal_supply_v, DEFAULT_SUPPLY_TOLERANCE))
     required_rates = {round(r, 6) for r in tb.rates_mbps}
 
     missing: list[str] = []
@@ -481,12 +480,22 @@ def matrix_conformance(tb: Testbench, points: list[PvtPoint]) -> dict:
             "temperature: missing "
             + ", ".join(f"{t:g} C" for t in sorted(missing_temps))
         )
-    missing_supplies = required_supplies - supplies
-    if missing_supplies:
+    # The requested grid already has finite rails. The wider reference
+    # range can still overflow, in which case no finite grid can cover it.
+    try:
+        required_supplies = supply_points(tb.nominal_supply_v, DEFAULT_SUPPLY_TOLERANCE)
+    except ValueError:
         missing.append(
-            "supply: missing "
-            + ", ".join(f"{v:.2f} V" for v in sorted(missing_supplies))
+            f"supply: missing ±{DEFAULT_SUPPLY_TOLERANCE:.0%} range "
+            f"(reference rail overflows at {tb.nominal_supply_v} V nominal)"
         )
+    else:
+        missing_supplies = set(required_supplies) - supplies
+        if missing_supplies:
+            missing.append(
+                "supply: missing "
+                + ", ".join(f"{v:.2f} V" for v in sorted(missing_supplies))
+            )
     missing_corners = [name for name in REQUIRED_PROCESS_CORNERS if name not in process]
     if missing_corners:
         missing.append(

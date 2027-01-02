@@ -188,6 +188,26 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertTrue(run["dispatched"])
         self.assertTrue(run["stored"])
 
+    def test_a_finite_single_rail_needs_a_reason_when_the_reference_range_overflows(self):
+        tb = options_testbench(self, nominal_supply_v=1.7e308, supply_tolerance=0)
+        gap = "supply: missing ±10% range (reference rail overflows at 1.7e+308 V nominal)"
+        for backend in ("local", "batch"):
+            with self.subTest(backend=backend):
+                args = ("--backend", backend, "--supply", "3.3")
+                refused = self._cli(tb, *args)
+                self.assertEqual(refused["code"], cli_mod.EXIT_ENVIRONMENT)
+                self.assertIn(gap, refused["err"])
+                self.assertFalse(refused["preflighted"])
+                self.assertFalse(refused["dispatched"])
+
+                run = self._cli(tb, *args, "--subset-reason", "single-rail check")
+                self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                self.assertTrue(run["written"])
+                record = run["record"]
+                self.assertEqual(record["grid"]["supplies_v"], [3.3])
+                self.assertEqual(record["subset_reason"], "single-rail check")
+                self.assertEqual(record["matrix"], {"full": False, "missing": [gap]})
+
     def test_a_selection_short_of_the_mos_corners_is_refused_without_a_reason(self):
         """Issue #832: three distinct corner names are not the full matrix.
         Every temperature, supply and declared rate is kept, so the process

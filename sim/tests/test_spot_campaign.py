@@ -610,6 +610,17 @@ class RunTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT)
         self.assertEqual(self.grid_calls, 0)
 
+    def test_run_refuses_a_single_rail_as_a_subset_when_the_reference_range_overflows(self):
+        manifest = {**MANIFEST, "name": "single", "nominal_supply_v": 1.7e308, "supply_tolerance": 0}
+        write_testbench(self.root, "single", manifest)
+        code, out = run_quietly(spot_campaign.main, ["run", "single"], self.runner_env())
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("subset of the PVT matrix", out)
+        self.assertIn("supply: missing", out)
+        self.assertIn("overflow", out)
+        self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / spot_campaign.default_out("single")).exists())
+
     def test_run_refuses_a_grid_short_of_the_mos_corners(self):
         """Issue #832: three distinct corners on every other mandated axis is
         still a subset, and a campaign has no route to justify one."""
