@@ -149,15 +149,13 @@ python3 sim/run_corners.py smoke-cml-pair --corners tt --temps -40 125   # a sub
 python3 sim/run_corners.py smoke-cml-pair --rates 742.5   # target rate only (needs --subset-reason or --no-write)
 ```
 
-**Subsets need a reason.** `sim/README.md` requires every record's *Corner
-matrix run* field to be the full mandated matrix "unless the record states why
-a subset was used". The runner enforces that: if the grid you asked for is
-missing a mandated temperature, a mandated supply, any of the five MOS
-corners (`tt`/`ff`/`ss`/`fs`/`sf`), or (for a testbench with a declared rate
-axis) a mandated rate, it refuses to write a record unless you supply
-`--subset-reason '<why>'` (which is copied verbatim into the record), or pass
-`--no-write` because you are only debugging. The refusal and the record both
-name what is missing — for the process axis, each absent corner:
+**Subsets need a reason.** `sim/README.md` requires a justification for any
+recorded grid missing a mandated temperature, supply, MOS corner
+(`tt`/`ff`/`ss`/`fs`/`sf`) or declared rate. Supply a nonblank string through
+`--subset-reason '<why>'` or the manifest's `subset_reason`. The runner checks
+the selected reason before simulation and copies it verbatim into the record.
+Use `--no-write` for debugging. Both the refusal and the record list the gaps,
+including each missing MOS corner.
 
 ```
 error: this run is a subset of the PVT matrix CLAUDE.md mandates:

@@ -254,6 +254,40 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertFalse(run["preflighted"])
         self.assertIsNone(run["record"])
 
+    def test_a_subset_needs_nonblank_text_before_evidence_preflight(self):
+        for manifest_reason, extra in (
+            ("", ("--subset-reason", "   ")),
+            (" \t\n", ()),
+            (True, ()),
+            (self.REASON, ("--subset-reason", "   ")),
+        ):
+            tb = options_testbench(self, subset_reason=manifest_reason)
+            for backend in ("local", "batch"):
+                with self.subTest(backend=backend, manifest=manifest_reason, extra=extra):
+                    run = self._cli(tb, "--backend", backend, "--corners", "tt", *extra)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertIn("process: missing MOS corners ff, ss, fs, sf", run["err"])
+                    self.assertIn("--subset-reason", run["err"])
+                    self.assertIsNone(run["record"])
+                    for step in ("preflighted", "dispatched", "stored", "snapshotted", "written"):
+                        self.assertFalse(run[step], step)
+
+    def test_a_subset_records_the_selected_reason_verbatim(self):
+        padded = "  checking the typical corner  "
+        for manifest_reason, extra in (
+            (padded, ()),
+            (self.REASON, ("--subset-reason", padded)),
+            (True, ("--subset-reason", padded)),
+        ):
+            tb = options_testbench(self, subset_reason=manifest_reason)
+            for backend in ("local", "batch"):
+                with self.subTest(backend=backend, manifest=manifest_reason, extra=extra):
+                    run = self._cli(tb, "--backend", backend, "--corners", "tt", *extra)
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    self.assertTrue(run["written"])
+                    lines = report_mod._corner_matrix_lines(run["record"])
+                    self.assertIn("  - Justification: " + padded, lines)
+
     def test_a_no_write_subset_runs_without_a_reason_and_stores_nothing(self):
         tb = transient_testbench(self)
         run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
