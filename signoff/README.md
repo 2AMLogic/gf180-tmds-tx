@@ -329,6 +329,12 @@ When the grid passes, `verify` also checks the saved request's `measurements`
 against the bench's current formulas, limits and row tags in order. A
 mismatch fails verification and identifies the record and the first
 difference (#2065).
+Once the request matches, the report's measurement summaries are held to it
+as well. Each graded check must be summarised once, with that check's limits
+and row tag, and no other summary may carry limits or a tag. The rows
+`verify` prints and the row coverage `klt signoff` derives are both read
+from those tags, so a rise-time summary tagged with the jitter row is
+refused by record, with the first difference in name order (#2194).
 
 `verify cml-driver-eye-mask` reads the manifest citations, requires one
 report per declared rate, and checks the 90-point union. Each citation is
