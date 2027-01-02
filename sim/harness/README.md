@@ -246,6 +246,13 @@ minting a record:
   batch record leg refuses a reply corner that names any other parameter.
   Both readers take that rule from `batch.checked_corners`; only the
   envelope verifier adds `envelope_sweeps` to the three harness names.
+  Since a report identifies each process by name alone, a passing grid
+  also requires each saved request to send the bench's process corners
+  once each, in any order. The PEX request tests and
+  `klt_envelope.process_problems` use `corners.request_corners` to check
+  each corner's ordered model sections. The verifier rejects a non-null
+  `_explicit_points` because `klt sim` then uses the worker points' own
+  `process_sections` in place of the declared grid.
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
@@ -719,6 +726,52 @@ window and reports the peak-to-peak edge displacement from the bit grid and
 the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
 ordinary `measure` expressions. `harness/crossings.py` documents the block
 and every name it expands to.
+
+### Complementary inputs: the `input_pairs` block
+
+The skew of a complementary pair is one formula over both legs, and written
+out it names each leg eleven times. `input_pairs` (issue #2086) declares each
+pair's two probes once and expands, ahead of the manifest's own `measure`
+entries, to the formulas `sim/final-mux-stdcell` and
+`sim/final-mux-stdcell-skew` used to spell out per pair:
+
+```json
+"input_pairs": {
+  "gate": "v(gin)",
+  "supply": "v(vdd)",
+  "per_leg": true,
+  "pairs": {
+    "d0": {"p": "v(d0p_c1)", "n": "v(d0n_c1)"},
+    "ck": {"p": "v(ckp_c1)", "n": "v(ckn_c1)"}
+  }
+}
+```
+
+`gate` is 0 outside the analysis window and 1 inside it, and the threshold is
+half of `supply`'s maximum. For each pair tag `X`:
+
+| Name | What it is |
+|---|---|
+| `skr_X` | mean time of the P leg's rising crossings minus mean time of the N leg's falling ones |
+| `skf_X` | mean time of the P leg's falling crossings minus mean time of the N leg's rising ones |
+
+`"per_leg": true` (optional) also reports each leg on its own, before every
+skew. A leg `L` is its pair's tag followed by `p` or `n`:
+
+| Name | What it is |
+|---|---|
+| `vhi_L`, `vlo_L` | the leg's highest and lowest value inside the window |
+| `nr_L`, `nf_L` | its rising and falling crossings inside the window |
+| `tr_L`, `tf_L` | mean 10–90 % rise and fall time against the supply |
+
+A skew is a difference of two means, so it is the pair's skew only while both
+legs make the same number of those crossings inside the window.
+
+Each probe is one node vector, `v(<node>)`, and the block names each node
+once: a pair whose leg names the gate, the supply or a leg of another pair is
+a load error. A name the block expands to cannot also be a `measure` entry.
+`harness/crossings.py` holds the formulas, and `sim/tests/test_crossings.py`
+runs them on pulse pairs with a programmed skew (no PDK).
 
 ## What a run writes
 
