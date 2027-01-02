@@ -753,7 +753,14 @@ record's author, not the harness:
   is machine-computed rather than transcribed by eye. It reads each record's
   measurements from the per-corner table under its **Result** field and from
   nowhere else: a table in a free-text note is not compared, even one that
-  repeats the `corner-id` heading to quote a few corners. A `corner-id` has
+  repeats the `corner-id` heading to quote a few corners. Each cell of that
+  table is read under the label its own header row gives its column:
+  `pass/fail` is the verdict wherever the header puts it — last, where the
+  harness writes it, or beside the `corner-id` in a hand-written table — and
+  every other label is a measurement. A label names one column: a header
+  repeating one is not compared at all (exit 1, naming the file and the
+  label), because the order the two columns were written in would otherwise
+  decide which is reported. A `corner-id` has
   one row in that table: a record giving one a second row — an identical
   copy included — is not compared at all (exit 1, naming the file and the
   id), because either row's position would otherwise decide which readings
