@@ -469,20 +469,20 @@ def main() -> int:
         print(str(exc), file=sys.stderr)
         return 3
 
-    netlist = synth.NETLIST_PATH
     try:
         tech_lef, sc_lef = pnr.lef_paths(pdk)
-        if not netlist.is_file():
-            raise StaError(f"required input not found: {netlist}")
+        if not synth.NETLIST_PATH.is_file():
+            raise StaError(f"required input not found: {synth.NETLIST_PATH}")
         liberties = {c: enc.liberty_path(pdk, c) for c in CORNERS}
-        inst = roles(netlist.read_text())
-        mux_ns = floor.mux2_i0_to_z_fall_ns(liberties[enc.TIMING_CORNER].read_text())
 
         git = synth.record_provenance()  # before this run writes anything
         when, rid = enc.new_record_id(git["short"])
+        (netlist,) = pnr.copy_inputs(rid, synth.NETLIST_PATH)
+        inst = roles(netlist.read_text())
+        mux_ns = floor.mux2_i0_to_z_fall_ns(liberties[enc.TIMING_CORNER].read_text())
         synth.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
         synth.RECORDS_DIR.mkdir(parents=True, exist_ok=True)
-        work = REPO_ROOT / "flow" / "build" / "sta_serializer" / rid
+        work = pnr.BUILD_DIR / "sta_serializer" / rid
 
         # The constraints and queries do not depend on the corner; only the Liberty does.
         prepared = [
@@ -510,7 +510,6 @@ def main() -> int:
 
         hashes = {
             "flow/tmds_serializer/netlist/tmds_serializer.synth.v": enc.sha256(netlist),
-            "rtl/tmds_serializer.v": enc.sha256(synth.RTL_SOURCE),
             "flow/sta_tmds_serializer.py": enc.sha256(Path(__file__)),
             **{lib.name: enc.sha256(lib) for lib in liberties.values()},
         }
@@ -524,7 +523,7 @@ def main() -> int:
             hashes=hashes, versions=version,
             sha=git["commit"], dirty=git["dirty"],
         )
-    except (StaError, encsta.StaError, enc.SynthError, pnr.PnrError, floor.FeasibilityError) as exc:
+    except (StaError, encsta.StaError, enc.SynthError, pnr.PnrError, floor.FeasibilityError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

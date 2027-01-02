@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -10,6 +11,9 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _fixtures import SHA, tcl_path, touch  # noqa: E402
+from test_sdf_record import DriverHarness, sha256  # noqa: E402
 from flow import sta_tmds_serializer as sta  # noqa: E402
 from flow import synth_tmds_serializer as synth  # noqa: E402
 from flow.synth_tmds_encoder import cell_counts  # noqa: E402
@@ -50,6 +54,79 @@ class CommittedNetlist(unittest.TestCase):
     def test_a_netlist_without_the_divider_is_refused(self) -> None:
         with self.assertRaises(sta.StaError):
             sta.roles("module tmds_serializer;\nendmodule\n")
+
+
+class SharedInputRaceTest(DriverHarness):
+    """Replay the archived sessions while synthesis replaces the shared netlist."""
+
+    def setUp(self):
+        super().setUp()
+        self.original = synth.NETLIST_PATH.read_bytes()
+        self.archive = synth.REPORTS_DIR
+        self.replace(synth, "NETLIST_PATH", self.root / synth.NETLIST_PATH.name)
+        self.replace(synth, "REPORTS_DIR", self.root / "reports")
+        self.replace(synth, "RECORDS_DIR", self.root / "records")
+        self.replace(synth, "record_provenance", lambda: dict(commit=SHA, short=SHA, dirty=False))
+        self.replace(sta, "find_pdk", sta.pnr.find_pdk)
+        self.replace(sta.floor, "mux2_i0_to_z_fall_ns", lambda text: 0.1)
+        touch(sta.enc.liberty_path(sta.find_pdk()))
+        synth.NETLIST_PATH.write_bytes(self.original)
+
+    def test_netlist_replaced_between_sessions(self):
+        logs = {}
+        for corner in sta.CORNERS:
+            path = self.archive / f"20261225-140706-96055957.sta_{corner}.log"
+            for block in path.read_text().split("##### session ")[1:]:
+                key, log = block.split(" #####\n", 1)
+                logs[f"{corner}_{key}"] = log
+
+        paths = []
+        replacement = self.original + b"// later synthesis\n"
+
+        def time(script, log_path):
+            path = tcl_path(script, "read_verilog")
+            paths.append(path)
+            self.assertEqual(path.read_bytes(), self.original, log_path.name)
+            if len(paths) == 12:
+                synth.NETLIST_PATH.write_bytes(replacement)
+            return 0, logs.pop(log_path.stem)
+
+        with mock.patch.object(sta.pnr, "run_openroad", time):
+            self.assertEqual(self.run_driver(sta), (0, ""))
+        self.assertEqual(logs, {})
+        self.assertEqual(synth.NETLIST_PATH.read_bytes(), replacement)
+        (copy,) = set(paths)
+        self.assertTrue(copy.is_relative_to(sta.pnr.BUILD_DIR))
+        self.assertEqual(len(paths), 30)
+        (record,) = synth.RECORDS_DIR.glob("*.md")
+        text = record.read_text()
+        netlist = "flow/tmds_serializer/netlist/tmds_serializer.synth.v"
+        self.assertIn(f"`{netlist}`: `{sha256(self.original)}`", text)
+        self.assertNotIn(sha256(replacement), text)
+        self.assertNotIn("rtl/tmds_serializer.v", text)
+        self.assertNotIn(sha256(synth.RTL_SOURCE.read_bytes()), text)
+
+    def test_flip_flops_are_checked_on_the_copied_revision(self):
+        # The shared netlist has all the flops, but the revision we copied lacks them.
+        copy = self.root / "without_flops.v"
+        copy.write_text("module tmds_serializer;\nendmodule\n")
+        with (
+            mock.patch.object(sta.pnr, "copy_inputs", return_value=(copy,)),
+            mock.patch.object(sta.pnr, "run_openroad") as launch,
+        ):
+            code, err = self.run_driver(sta)
+        self.assertEqual(code, 1)
+        self.assertIn("no flip-flop drives", err)
+        launch.assert_not_called()
+
+    def test_failed_copy_stops_before_timing(self):
+        with (
+            mock.patch.object(shutil, "copyfile", side_effect=OSError("disk full")),
+            mock.patch.object(sta.pnr, "run_openroad") as launch,
+        ):
+            self.assertEqual(self.run_driver(sta), (1, "ERROR: disk full\n"))
+        launch.assert_not_called()
+        self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
 
 
 class Constraints(unittest.TestCase):

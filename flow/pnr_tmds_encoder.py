@@ -471,6 +471,21 @@ exit
 """
 
 
+def copy_inputs(rid: str, *sources: Path) -> tuple[Path, ...]:
+    """Copy shared inputs once so every check, tool pass and hash uses the same bytes.
+
+    Upstream drivers publish by rename, so each copy captures a complete
+    revision. The copies are independent: a new DEF can be available while
+    the SPEF still describes the previous layout.
+    """
+    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix=f"{rid}.", dir=BUILD_DIR))
+    copies = tuple(run_dir / source.name for source in sources)
+    for source, copy in zip(sources, copies):
+        shutil.copyfile(source, copy)
+    return copies
+
+
 def run_openroad_script(
     script_path: Path, *, cwd: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
