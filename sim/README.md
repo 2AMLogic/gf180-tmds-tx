@@ -487,9 +487,10 @@ python3 sim/run_corners.py esd-clamp-cv --backend batch --stage-models \
   match by digest with scope `external`. So does a Git-ignored file, such as
   a frozen DUT copy under `sim/.work/`, unless an entry names its path.
   In that case the repo rule applies. A digest match counts only at the
-  file's own place in the list, which is the body, the PDK design include if
-  it was shipped, any DUT, then the fragment. A nested include with the same
-  bytes does not count. Other dependencies are not compared. A missing or mismatched input, malformed list or
+  file's own place in the list. The order is the body, the PDK design
+  include if klt shipped it, any DUT, then the fragment. A nested include
+  with the same bytes does not count, and other dependencies are not
+  compared. A missing or mismatched input, malformed list or
   `netlist_closure_error` stops the leg with exit 2 before progress or
   recording, including with `--no-write`. Older batch reports with neither
   field remain readable, but cannot establish which bytes ran. Envelope
