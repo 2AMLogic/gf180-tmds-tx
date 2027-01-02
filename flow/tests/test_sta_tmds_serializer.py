@@ -107,14 +107,18 @@ class SharedInputRaceTest(DriverHarness):
         touch(sta.enc.liberty_path(sta.find_pdk()))
         synth.NETLIST_PATH.write_bytes(self.original)
 
-    def test_netlist_replaced_between_sessions(self):
+    def archived_logs(self) -> dict[str, str]:
+        """Each archived session's log, keyed by the stem of its log path."""
         logs = {}
         for corner in sta.CORNERS:
             path = self.archive / f"{ARCHIVED_STA_ID}.sta_{corner}.log"
             for block in path.read_text().split("##### session ")[1:]:
                 key, log = block.split(" #####\n", 1)
                 logs[f"{corner}_{key}"] = log
+        return logs
 
+    def test_netlist_replaced_between_sessions(self):
+        logs = self.archived_logs()
         paths = []
         replacement = self.original + b"// later synthesis\n"
 
@@ -140,6 +144,32 @@ class SharedInputRaceTest(DriverHarness):
         self.assertNotIn(sha256(replacement), text)
         self.assertNotIn("rtl/tmds_serializer.v", text)
         self.assertNotIn(sha256(synth.RTL_SOURCE.read_bytes()), text)
+
+    def test_an_error_at_exit_zero_stops_before_the_record(self):
+        corner, key = list(sta.CORNERS)[1], sta.sessions()[2][0]
+        bad = f"{corner}_{key}"
+        session = self.archived_logs()[bad].rstrip()
+        self.assertTrue(session.endswith("=== END ==="))
+        for name, log in (
+            ("bracketed error joined to the end marker", session + "[ERROR STA-0123] cannot read"),
+            ("Error: joined to the end marker", session + "Error: cannot read"),
+            ("line-start Error without a colon", session + "\nError cannot read"),
+            ("missing end marker", session.removesuffix("=== END ===")),
+        ):
+            with self.subTest(name):
+                logs = {**self.archived_logs(), bad: log}
+                launched = []
+
+                def time(script, log_path):
+                    launched.append(log_path.stem)
+                    return 0, logs[log_path.stem]
+
+                with mock.patch.object(sta.pnr, "run_openroad", time):
+                    code, err = self.run_driver(sta)
+                self.assertEqual(code, 1)
+                self.assertIn(f"ERROR: openroad failed for {corner} {key} -- see ", err)
+                self.assertEqual(launched[-1], bad)
+                self.assertEqual(list(synth.RECORDS_DIR.glob("*.md")), [])
 
     def test_flip_flops_are_checked_on_the_copied_revision(self):
         # The shared netlist has all the flops, but the revision we copied lacks them.

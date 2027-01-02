@@ -494,7 +494,11 @@ def main() -> int:
                 returncode, log = pnr.run_openroad(tcl, work / f"{corner}_{key}.log")
                 scripts.append(f"# ##### session {key} #####\n{tcl}")
                 logs.append(f"##### session {key} #####\n{log}")
-                if returncode != 0 or "=== END ===" not in log or re.search(r"^(Error|\[ERROR)", log, re.M):
+                if (
+                    pnr.openroad_error(returncode, log)
+                    or "=== END ===" not in log
+                    or re.search(r"^Error", log, re.M)
+                ):
                     raise StaError(f"openroad failed for {corner} {key} -- see {work}")
                 results[corner, key] = log
             (synth.REPORTS_DIR / f"{rid}.sta_{corner}.tcl").write_text("".join(scripts))
