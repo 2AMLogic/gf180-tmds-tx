@@ -23,6 +23,9 @@ shells and check that the arguments still name the record just written
 A report must also show that its run read the bench's own DUT and fragment:
 ``include_problems`` and ``verify`` are held to the include closure of every
 archived report, doctored in memory (issue #2100).
+A report names each corner's process and none of the model sections that
+ran, so ``verify`` also holds a saved request to the bench's process
+corners, each with its own sections (issue #2107).
 """
 
 from __future__ import annotations
@@ -70,7 +73,7 @@ from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
-from harness.corners import CORNERS, resolve_grid  # noqa: E402
+from harness.corners import CORNERS, resolve_corners, resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb, validate_transient  # noqa: E402
 
@@ -194,6 +197,13 @@ def _render(tb, rate=None, *, spec_rows=None):
     return klt.render_envelope(
         tb, body_path, rate=rate, spec_rows=spec_rows
     )
+
+
+def _verification_request(tb):
+    """The whole-grid request ``write`` would save beside synthetic report r."""
+    body_path = tb.experiment_dir / "envelopes" / "r.body.spice"
+    _, request = klt.render_envelope(tb, body_path, spec_rows=run_envelope.spec_row_tags(tb))
+    return request
 
 
 def _grid_variations(tb):
@@ -2364,10 +2374,7 @@ class NonNumericLimitEnvelopeTests(unittest.TestCase):
         flat = _synthetic_report(tb, readings={"ui_ref": 1.3468e-9})
         (envelopes / "r.json").write_text(json.dumps(flat))
         # A spread limit is not in the request, so it matches for any ``limit``.
-        _body, request = klt.render_envelope(
-            tb, envelopes / "r.body.spice", spec_rows=run_envelope.spec_row_tags(tb)
-        )
-        (envelopes / "r.request.json").write_text(json.dumps(request))
+        (envelopes / "r.request.json").write_text(json.dumps(_verification_request(tb)))
         before = sorted(path.name for path in envelopes.iterdir())
 
         outcome: dict = {"manifest": manifest, "corners": len(flat["corners"]), "graded": []}
@@ -2804,12 +2811,7 @@ class RepeatedRateEnvelopeTests(unittest.TestCase):
         envelopes.mkdir()
         report = _synthetic_report(committed)
         (envelopes / "r.json").write_text(json.dumps(report))
-        # The analysis does not depend on the declared rates, so the committed
-        # bench's request carries the one the copy resolves for any ``rates``.
-        _body, request = klt.render_envelope(
-            committed, envelopes / "r.body.spice", spec_rows=run_envelope.spec_row_tags(committed)
-        )
-        (envelopes / "r.request.json").write_text(json.dumps(request))
+        (envelopes / "r.request.json").write_text(json.dumps(_verification_request(committed)))
         before = sorted(p.name for p in envelopes.iterdir())
 
         outcome: dict = {"corners": len(report["corners"]), "graded": None}
@@ -3044,6 +3046,497 @@ class SavedAnalysisTests(unittest.TestCase):
                 self.assertNotIn("600e-9", out)
         self.assertEqual({path.name: path.stat().st_mtime_ns for path in directory.iterdir()}, before)
         self.assertEqual({path: path.read_bytes() for path in archived}, archived)
+
+
+def _section_cases(name: str) -> dict[str, dict]:
+    """What a saved process entry named ``name`` can carry beside its name
+    in place of that corner's sections -- issue #2107's four edits: another
+    corner's whole bundle, one diode section, the list reversed, no list."""
+    own = list(CORNERS[name].sections)
+    other = CORNERS["tt" if name != "tt" else "ss"]
+    diode = next(i for i, section in enumerate(own) if section.startswith("diode_"))
+    swapped = list(own)
+    swapped[diode] = "diode_ss" if own[diode] == "diode_typical" else "diode_typical"
+    return {
+        "another corner's bundle": {"sections": list(other.sections)},
+        "one diode section": {"sections": swapped},
+        "reversed": {"sections": own[::-1]},
+        "omitted": {},
+    }
+
+
+def _resent(request: dict, name: str, entry: dict) -> dict:
+    """A copy of ``request`` whose process entry ``name`` keeps its name and
+    its place and carries ``entry``'s keys instead of its own."""
+    doctored = copy.deepcopy(request)
+    processes = doctored["corners"]["process"]
+    index = [process["name"] for process in processes].index(name)
+    processes[index] = {"name": name, **entry}
+    return doctored
+
+
+def _section_problem(record_id: str, name: str, entry: dict) -> str:
+    """The one problem ``verify`` lists for :func:`_resent`'s request: the
+    ID, the corner, and the sections sent against the harness's."""
+    return (
+        f"{record_id}: the saved request's corner {name!r} sends sections"
+        f" {entry.get('sections')!r}, not the harness's {list(CORNERS[name].sections)!r}"
+    )
+
+
+def _count_problem(record_id: str, name: str, sent: int, expected: int) -> str:
+    return (
+        f"{record_id}: process corner {name!r}: {sent} entries in the saved"
+        f" request, expected exactly {expected}"
+    )
+
+
+class ProcessProblemTests(unittest.TestCase):
+    """``process_problems`` (issue #2107): the report of a whole-grid run
+    names each corner's process and none of the model sections that ran, so
+    a saved request stands for the bench's process axis only when it sends
+    each of the bench's corners once, with that harness corner's sections
+    in order -- the rule the PEX requests are held to (issue #1938), read
+    through the same ``corners.request_corners``."""
+
+    @staticmethod
+    def rendered():
+        """Every request ``write`` renders for the envelope benches now, one
+        per rate slice: ``(bench, rate, request)``."""
+        for tb in _TB_BY_NAME.values():
+            for rate in klt.request_rates(tb):
+                yield tb, rate, _render(tb, rate)[1]
+
+    def test_a_rendered_request_sends_every_corner_once(self):
+        requests = list(self.rendered())
+        self.assertEqual(len(requests), 5, "one per whole-grid bench, two for the mask bench")
+        for tb, rate, request in requests:
+            with self.subTest(bench=tb.name, rate=rate):
+                self.assertEqual(klt.process_problems(request, tb, "r"), [])
+
+    def test_only_null_leaves_the_declared_process_axis_in_effect(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        _body, request = _render(tb)
+        self.assertEqual(klt.process_problems({**request, "_explicit_points": None}, tb, "r"), [])
+        for points in ([], {}, False, 0, ""):
+            with self.subTest(points=points):
+                saved = {**request, "_explicit_points": points}
+                self.assertEqual(
+                    klt.process_problems(saved, tb, "r"),
+                    ["r: the saved request overrides corners.process with _explicit_points"],
+                )
+
+    def test_reordered_processes_are_the_same_axis(self):
+        """The grid check places each reported point by its own coordinates,
+        so the order a request lists its corners in is not evidence."""
+        for tb, rate, request in self.rendered():
+            processes = request["corners"]["process"]
+            for label, order in (
+                ("reversed", processes[::-1]),
+                ("rotated", processes[2:] + processes[:2]),
+            ):
+                with self.subTest(bench=tb.name, rate=rate, order=label):
+                    doctored = copy.deepcopy(request)
+                    doctored["corners"]["process"] = copy.deepcopy(order)
+                    self.assertNotEqual(doctored, request)
+                    self.assertEqual(klt.process_problems(doctored, tb, "r"), [])
+
+    def test_sections_of_another_corner_are_named_by_id_and_corner(self):
+        """Every request x every process name x the four edits: each left
+        the request naming the bench's five corners and each is one problem."""
+        changes = 0
+        for tb, rate, request in self.rendered():
+            for corner in resolve_corners(tb.corners):
+                for label, entry in _section_cases(corner.name).items():
+                    with self.subTest(bench=tb.name, rate=rate, corner=corner.name, case=label):
+                        doctored = _resent(request, corner.name, entry)
+                        self.assertEqual(
+                            [process["name"] for process in doctored["corners"]["process"]],
+                            [process["name"] for process in request["corners"]["process"]],
+                        )
+                        self.assertEqual(
+                            klt.process_problems(doctored, tb, "20270101-000000-abcdef0"),
+                            [_section_problem("20270101-000000-abcdef0", corner.name, entry)],
+                        )
+                        changes += 1
+        self.assertEqual(changes, 5 * 5 * 4)
+
+    def test_a_missing_repeated_or_foreign_corner_is_counted(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        _body, request = _render(tb)
+        processes = request["corners"]["process"]
+        by_name = {process["name"]: process for process in processes}
+        self.assertEqual(list(by_name), ["tt", "ff", "ss", "fs", "sf"])
+        foreign = {"name": "res_ff", "sections": list(CORNERS["res_ff"].sections)}
+        cases = {
+            "slow corner dropped": (
+                [p for p in processes if p["name"] != "ss"],
+                [_count_problem("r", "ss", 0, 1)],
+            ),
+            "slow corner sent twice": (
+                [*processes, by_name["ss"]],
+                [_count_problem("r", "ss", 2, 1)],
+            ),
+            "typical corner sent in the slow corner's place": (
+                [by_name["tt"] if p["name"] == "ss" else p for p in processes],
+                [_count_problem("r", "tt", 2, 1), _count_problem("r", "ss", 0, 1)],
+            ),
+            "a corner the bench does not sweep": (
+                [*processes, foreign],
+                [_count_problem("r", "res_ff", 1, 0)],
+            ),
+            "no corner at all": (
+                [],
+                [_count_problem("r", name, 0, 1) for name in by_name],
+            ),
+        }
+        for label, (sent, problems) in cases.items():
+            with self.subTest(case=label):
+                doctored = copy.deepcopy(request)
+                doctored["corners"]["process"] = copy.deepcopy(sent)
+                self.assertEqual(klt.process_problems(doctored, tb, "r"), problems)
+
+    def test_the_bench_decides_which_corners_are_owed(self):
+        """A bench sweeping its own corner list is owed that list: the
+        default five are then four missing corners and three foreign ones."""
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        narrowed = replace(tb, corners=("tt", "res_ss", "ss"))
+        self.assertEqual(klt.process_problems(_render(narrowed)[1], narrowed, "r"), [])
+        self.assertEqual(
+            klt.process_problems(_render(tb)[1], narrowed, "r"),
+            [
+                _count_problem("r", "res_ss", 0, 1),
+                _count_problem("r", "ff", 1, 0),
+                _count_problem("r", "fs", 1, 0),
+                _count_problem("r", "sf", 1, 0),
+            ],
+        )
+
+    def test_a_request_with_no_process_axis_is_refused(self):
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        for request in (
+            {}, {"corners": None}, {"corners": []}, {"corners": {}},
+            {"corners": {"process": None}}, None, [], "request",
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(
+                    klt.process_problems(request, tb, "r"),
+                    ["r: the saved request's corners.process is None,"
+                     " not a list of named section bundles"],
+                )
+        for label, processes, detail in (
+            ("a mapping", {"ss": list(CORNERS["ss"].sections)}, "corners.process is {'ss': ["),
+            ("bare section names", ["tt", "ff", "ss", "fs", "sf"], "corners.process entry 'tt' is not"),
+            ("an unknown corner", [{"name": "slow", "sections": ["ss"]}], "corners.process names 'slow',"),
+        ):
+            with self.subTest(processes=label):
+                (problem,) = klt.process_problems({"corners": {"process": processes}}, tb, "r")
+                self.assertTrue(problem.startswith(f"r: the saved request's {detail}"), problem)
+
+
+class VerifySavedProcessTests(unittest.TestCase):
+    """``verify`` on a report whose saved request sent other model sections
+    under a process name (issue #2107). With the typical bundle saved as
+    ``ss`` and the report untouched, ``verify`` printed PASS on the
+    manifest's citations and on the record's ID alike: the report names the
+    process alone, and the grid check read the slow corner back from that
+    name. The committed requests are doctored in memory -- the archive is
+    append-only evidence and no test writes it."""
+
+    REALMUX = "cml-driver-eye-realmux"
+    MASK = "cml-driver-eye-mask"
+    FAIL = "FAIL: {} problem(s); do not cite this envelope\n"
+
+    def setUp(self):
+        manifest = json.loads((REPO / "signoff" / "manifest.json").read_text())
+        #: Each cited report's request path, per bench, in manifest order.
+        self.requests = {
+            slug: [
+                (REPO / path).with_suffix(".request.json")
+                for path in run_envelope.cited_reports(manifest, slug)
+            ]
+            for slug in BENCHES
+        }
+
+    @staticmethod
+    def record_id(request_path: Path) -> str:
+        return request_path.name.removesuffix(".request.json")
+
+    def modes(self, slug):
+        """Both ways ``verify`` is told which reports to read."""
+        return (
+            ("citations", []),
+            ("record IDs", [self.record_id(path) for path in self.requests[slug]]),
+        )
+
+    def verify(self, slug, record_ids, resaved=None):
+        """``verify``'s exit code, stdout and stderr, with each request path
+        in ``resaved`` decoding to the request given for it. Every other
+        read -- the manifest, the reports, the other requests -- is the
+        committed file."""
+        texts = {path: json.dumps(request) for path, request in (resaved or {}).items()}
+        real_read_text = Path.read_text
+        read = []
+
+        def read_text(path, *args, **kwargs):
+            if path in texts:
+                read.append(path)
+                return texts[path]
+            return real_read_text(path, *args, **kwargs)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(Path, "read_text", read_text),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = run_envelope.main(["verify", slug, *record_ids])
+        self.assertEqual(sorted(read), sorted(texts), "each doctored request is read once")
+        return code, out.getvalue(), err.getvalue()
+
+    def passing(self, slug, record_ids):
+        """The committed records' own output, less its closing PASS line:
+        the summaries and graded rows a failing run must still print."""
+        code, out, err = self.verify(slug, record_ids)
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines(keepends=True)
+        self.assertTrue(lines[-1].startswith("PASS:"), out)
+        return "".join(lines[:-1])
+
+    def test_typical_sections_saved_as_the_slow_corner_fail_in_both_modes(self):
+        """The issue's reproduction, on every cited record in turn: only
+        ``ss``'s sections are replaced by ``tt``'s. One problem names that
+        record and corner with both lists, after the unchanged summary."""
+        entry = {"sections": list(CORNERS["tt"].sections)}
+        cited = 0
+        for slug, paths in self.requests.items():
+            for mode, record_ids in self.modes(slug):
+                summary = self.passing(slug, record_ids)
+                for path in paths:
+                    with self.subTest(bench=slug, mode=mode, record=self.record_id(path)):
+                        doctored = _resent(json.loads(path.read_text()), "ss", entry)
+                        code, out, err = self.verify(slug, record_ids, {path: doctored})
+                        problem = _section_problem(self.record_id(path), "ss", entry)
+                        self.assertEqual((code, err), (1, ""))
+                        self.assertEqual(
+                            out, summary + f"PROBLEM: {problem}\n" + self.FAIL.format(1)
+                        )
+                        cited += 1
+        # Not vacuous: a whole-grid record and both mask slices at least.
+        self.assertGreaterEqual(cited, 2 * 3)
+        self.assertEqual(cited, 2 * sum(len(paths) for paths in self.requests.values()))
+
+    def test_explicit_points_override_a_valid_process_axis_in_both_modes(self):
+        """Keep the declared ss sections intact. Only the worker point
+        selects typical sections, in a whole grid or one of two slices."""
+        for slug in (self.REALMUX, self.MASK):
+            path = self.requests[slug][-1]
+            request = json.loads(path.read_text())
+            rate = request["corners"]["params"]["rate_val"][0]
+            request["_explicit_points"] = [{
+                "process": "ss",
+                "temperature_c": 125,
+                "params": {"temp_c": 125, "vdd_val": 2.97, "rate_val": rate},
+                "process_sections": list(CORNERS["tt"].sections),
+            }]
+            for mode, record_ids in self.modes(slug):
+                with self.subTest(bench=slug, mode=mode):
+                    summary = self.passing(slug, record_ids)
+                    code, out, err = self.verify(slug, record_ids, {path: request})
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertEqual(
+                        out,
+                        summary
+                        + f"PROBLEM: {self.record_id(path)}: the saved request overrides"
+                        " corners.process with _explicit_points\n"
+                        + self.FAIL.format(1),
+                    )
+
+    def test_each_section_edit_is_refused_for_the_slow_and_the_typical_corner(self):
+        (path,) = self.requests[self.REALMUX]
+        record_id = self.record_id(path)
+        request = json.loads(path.read_text())
+        summary = self.passing(self.REALMUX, [record_id])
+        for name in ("ss", "tt"):
+            for label, entry in _section_cases(name).items():
+                with self.subTest(corner=name, case=label):
+                    code, out, err = self.verify(
+                        self.REALMUX, [record_id], {path: _resent(request, name, entry)}
+                    )
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertEqual(
+                        out,
+                        summary
+                        + f"PROBLEM: {_section_problem(record_id, name, entry)}\n"
+                        + self.FAIL.format(1),
+                    )
+
+    def test_each_stale_eye_mask_slice_is_named_in_the_order_read(self):
+        """Every rate slice sweeps the whole process axis, so each saved
+        request is held to it: with both slices doctored, both are named."""
+        paths = self.requests[self.MASK]
+        self.assertEqual(len(paths), 2, "one cited slice per rate")
+        entries = {
+            paths[0]: ("ff", _section_cases("ff")["one diode section"]),
+            paths[1]: ("sf", _section_cases("sf")["omitted"]),
+        }
+        resaved = {
+            path: _resent(json.loads(path.read_text()), name, entry)
+            for path, (name, entry) in entries.items()
+        }
+        problems = [
+            _section_problem(self.record_id(path), name, entry)
+            for path, (name, entry) in entries.items()
+        ]
+        for mode, record_ids in self.modes(self.MASK):
+            with self.subTest(mode=mode):
+                code, out, err = self.verify(self.MASK, record_ids, resaved)
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    out,
+                    self.passing(self.MASK, record_ids)
+                    + "".join(f"PROBLEM: {problem}\n" for problem in problems)
+                    + self.FAIL.format(2),
+                )
+
+    def test_one_slice_reports_both_wrong_sections_and_a_stale_measurement(self):
+        path = self.requests[self.MASK][-1]
+        record_id = self.record_id(path)
+        entry = {"sections": list(CORNERS["tt"].sections)}
+        request = _resent(json.loads(path.read_text()), "ss", entry)
+        card = next(m for m in request["measurements"] if m["name"] == "ui_ref")
+        card["spice"] += " TD=1n"
+
+        for mode, ids in self.modes(self.MASK):
+            with self.subTest(mode=mode):
+                code, out, err = self.verify(self.MASK, ids, {path: request})
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    out,
+                    self.passing(self.MASK, ids)
+                    + f"PROBLEM: {_section_problem(record_id, 'ss', entry)}\n"
+                    + f"PROBLEM: {record_id}: the saved request's measurements are not the bench's:"
+                    " measurement 'ui_ref' differs in spice\n"
+                    + self.FAIL.format(2),
+                )
+
+    def test_a_reordered_process_axis_still_passes(self):
+        (path,) = self.requests[self.REALMUX]
+        reordered = json.loads(path.read_text())
+        reordered["corners"]["process"].reverse()
+        for mode, record_ids in self.modes(self.REALMUX):
+            with self.subTest(mode=mode):
+                clean = self.verify(self.REALMUX, record_ids)
+                self.assertEqual(self.verify(self.REALMUX, record_ids, {path: reordered}), clean)
+                self.assertEqual(clean[0], 0)
+
+    def test_a_missing_or_repeated_process_fails(self):
+        (path,) = self.requests[self.REALMUX]
+        record_id = self.record_id(path)
+        request = json.loads(path.read_text())
+        summary = self.passing(self.REALMUX, [record_id])
+        slow = next(p for p in request["corners"]["process"] if p["name"] == "ss")
+        for label, processes, sent in (
+            ("dropped", [p for p in request["corners"]["process"] if p is not slow], 0),
+            ("repeated", [*request["corners"]["process"], slow], 2),
+        ):
+            with self.subTest(slow_corner=label):
+                doctored = {**request, "corners": {**request["corners"], "process": processes}}
+                code, out, err = self.verify(self.REALMUX, [record_id], {path: doctored})
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    out,
+                    summary
+                    + f"PROBLEM: {_count_problem(record_id, 'ss', sent, 1)}\n"
+                    + self.FAIL.format(1),
+                )
+
+    def synthetic(self, request, *, status="pass", proven=True):
+        """``verify r`` for a whole-grid bench under a scratch root, over a
+        synthetic report with ``status`` and ``request`` saved beside it.
+        The report records that its run read the bench's DUT and fragment
+        (issue #2100) unless ``proven`` is false."""
+        slug = "cml-driver-eye"
+        root = make_temp_dir(self)
+        tb = _bench_in(root, slug)
+        directory = tb.experiment_dir / "envelopes"
+        directory.mkdir(parents=True)
+        report = _synthetic_report(tb, status=status)
+        if not proven:
+            report["environment"]["netlist_closure"] = []
+        (directory / "r.json").write_text(json.dumps(report))
+        (directory / "r.request.json").write_text(json.dumps(request))
+        out = io.StringIO()
+        with (
+            mock.patch.object(run_envelope, "REPO_ROOT", root),
+            mock.patch.object(run_envelope, "load_testbench", return_value=tb),
+            contextlib.redirect_stdout(out),
+        ):
+            code = run_envelope.cmd_verify(slug, ["r"])
+        return code, out.getvalue()
+
+    def test_a_passing_grid_needs_a_request_that_sends_its_corners(self):
+        request = _verification_request(_TB_BY_NAME["cml-driver-eye"])
+        code, out = self.synthetic(request)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.splitlines()[-1].startswith("PASS:"), out)
+        # Remove only the process evidence, keeping the analysis and measurements.
+        del request["corners"]
+        for axes in ({}, {"corners": {}}):
+            with self.subTest(axes=axes):
+                code, out = self.synthetic({**request, **axes})
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    out.splitlines()[-2:],
+                    [
+                        "PROBLEM: r: the saved request's corners.process is None,"
+                        " not a list of named section bundles",
+                        self.FAIL.format(1).rstrip("\n"),
+                    ],
+                )
+
+    def test_a_failing_grid_keeps_its_own_diagnostics(self):
+        """The request is consulted for a grid that would otherwise pass: a
+        report ``klt sim`` failed lists what it listed before, whatever its
+        request sends."""
+        request = _verification_request(_TB_BY_NAME["cml-driver-eye"])
+        as_saved = self.synthetic(request, status="fail")
+        self.assertEqual(as_saved[0], 1)
+        self.assertEqual(
+            as_saved[1].splitlines()[-2:],
+            ["PROBLEM: klt sim status 'fail', not 'pass'", self.FAIL.format(1).rstrip("\n")],
+        )
+        typical = _resent(request, "ss", {"sections": list(CORNERS["tt"].sections)})
+        for label, saved in (
+            ("typical sections as ss", typical),
+            ("explicit points", {**request, "_explicit_points": []}),
+            ("empty request", {}),
+        ):
+            with self.subTest(saved=label):
+                self.assertEqual(self.synthetic(saved, status="fail"), as_saved)
+
+    def test_an_unproven_input_does_not_hide_the_saved_request(self):
+        """The include closure (issue #2100) and the saved request are
+        separate evidence: a passing grid that fails both lists both, and
+        only a failing grid stands in for the request's problem."""
+        entry = {"sections": list(CORNERS["tt"].sections)}
+        typical = _resent(_verification_request(_TB_BY_NAME["cml-driver-eye"]), "ss", entry)
+        for status, last in (
+            ("pass", _section_problem("r", "ss", entry)),
+            ("fail", "klt sim status 'fail', not 'pass'"),
+        ):
+            with self.subTest(grid=status):
+                code, out = self.synthetic(typical, status=status, proven=False)
+                self.assertEqual(code, 1)
+                *inputs, problem = [
+                    line.removeprefix("PROBLEM: ")
+                    for line in out.splitlines() if line.startswith("PROBLEM: ")
+                ]
+                self.assertEqual(
+                    [line.split()[:2] for line in inputs], [["r:", "DUT"], ["r:", "testbench"]]
+                )
+                self.assertEqual(problem, last)
+                self.assertEqual(out.splitlines()[-1], self.FAIL.format(3).rstrip("\n"))
 
 
 class CitedEnvelopeTests(unittest.TestCase):

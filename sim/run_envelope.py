@@ -42,6 +42,9 @@ that is not a ``.json`` report is an error, never a pointer to the report
 beside it. Before a whole grid can pass, its saved request must specify
 the analysis the bench resolves now. For a sliced bench, ``verify`` checks
 and displays the analysis for each rate. A mismatch names both analyses.
+Each saved request must also send every process corner once with its
+model sections in order. A non-null ``_explicit_points`` would replace
+that grid, so ``harness.klt_envelope.process_problems`` rejects it.
 """
 
 from __future__ import annotations
@@ -255,11 +258,10 @@ def _print_rows(report: dict, tb, definitions: list[dict]) -> None:
 
 def _read_report(
     tb, path: Path, spec_rows: dict[str, str]
-) -> tuple[float | None, dict, str | None]:
-    """Print one report's summary and graded rows. Returns the rate of its
-    request, the report, and where the request's saved ``measurements``
-    differ from the bench's (None when they are the same list). Decode the
-    request once for the rate, analysis and measurements."""
+) -> tuple[float | None, dict, list[str]]:
+    """Print one report's summary and graded rows. Return the rate, report
+    and any problems with the saved process corners and measurements.
+    All checks share the request decoded here."""
     report = json.loads(path.read_text())
     engine = format_engine_version(engine_version_from_report(report)) or "ngspice version unreported"
     host = (report.get("environment") or {}).get("engine_host")
@@ -294,7 +296,12 @@ def _read_report(
     # Use the same analysis kind for the measurement cards as `write`.
     definitions = klt_envelope.envelope_measurements(tb, analysis[0], spec_rows)
     _print_rows(report, tb, definitions)
-    return rate, report, klt_envelope.measurements_mismatch(request.get("measurements"), definitions)
+
+    problems = klt_envelope.process_problems(request, tb, path.stem)
+    mismatch = klt_envelope.measurements_mismatch(request.get("measurements"), definitions)
+    if mismatch:
+        problems.append(f"{path.stem}: the saved request's measurements are not the bench's: {mismatch}")
+    return rate, report, problems
 
 
 def cited_reports(manifest: dict, slug: str) -> list[Path]:
@@ -318,7 +325,7 @@ def cited_reports(manifest: dict, slug: str) -> list[Path]:
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
     """Grade the bench's reports together, by record ID or by citation.
     List input file problems alongside grid failures. If the grid passes,
-    report any stale measurements in the saved requests as well."""
+    report any process or measurement problems in the saved requests."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
@@ -328,16 +335,13 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
     # Read the bench's row tags and input files once across all rate slices.
     spec_rows = spec_row_tags(tb)
     includes = tb.direct_includes()
-    reports, problems, stale = [], [], []
+    reports, problems, request_problems = [], [], []
     for path in paths:
-        rate, report, mismatch = _read_report(tb, path, spec_rows)
+        rate, report, issues = _read_report(tb, path, spec_rows)
         reports.append((rate, report))
         problems.extend(klt_envelope.include_problems(path.stem, report, includes))
-        if mismatch:
-            stale.append(
-                f"{path.stem}: the saved request's measurements are not the bench's: {mismatch}"
-            )
-    problems.extend(klt_envelope.grid_problems(reports, tb) or stale)
+        request_problems.extend(issues)
+    problems.extend(klt_envelope.grid_problems(reports, tb) or request_problems)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:
