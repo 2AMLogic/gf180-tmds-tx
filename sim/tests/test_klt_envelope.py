@@ -3378,6 +3378,51 @@ class VerifyReportSummaryTests(unittest.TestCase):
                     out.splitlines()[-2:], self.refused("measurement 'dj_ui_c2' differs in limits")
                 )
 
+    def test_a_grade_without_a_string_name_is_refused_below_the_table(self):
+        _, committed, _, _ = self.verify(self.tb, [])
+        expected = [row for row in self.table(committed) if row[1] != "dj_ui_c2"]
+        for name in (None, ["dj_ui_c2"]):
+            report, at = self.doctored()
+            jitter = report["measurements"][at["dj_ui_c2"]]
+            if name is None:
+                del jitter["name"]
+            else:
+                jitter["name"] = name
+            detail = f"entry 1 is {name!r} where the bench has 'dj_ui_c0'"
+            for mode, ids in self.modes:
+                with self.subTest(mode=mode, name=name):
+                    code, out, err, _ = self.verify(self.tb, ids, {self.path: report})
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertEqual(out.splitlines()[-2:], self.refused(detail))
+                    self.assertEqual(self.table(out), expected)
+
+    def test_a_nonnumeric_row_is_shown_between_numbered_and_untagged_rows(self):
+        report, at = self.doctored()
+        jitter = report["measurements"][at["dj_ui_c2"]]
+        jitter["spec_row"] = "jitter"
+        for mode, ids in self.modes:
+            with self.subTest(mode=mode):
+                code, out, err, _ = self.verify(self.tb, ids, {self.path: report})
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    out.splitlines()[-2:], self.refused("measurement 'dj_ui_c2' differs in spec_row")
+                )
+                rows = self.table(out)
+                index = rows.index(("jitter", "dj_ui_c2", str(jitter["worst_case"]["value"])))
+                self.assertTrue(rows[index - 1][0].isdigit())
+                self.assertEqual(rows[index + 1][0], "-")
+
+    def test_an_unnamed_entry_without_a_grade_leaves_the_output_unchanged(self):
+        for mode, ids in self.modes:
+            code, committed, err, _ = self.verify(self.tb, ids)
+            self.assertEqual((code, err, committed.splitlines()[-1]), (0, "", self.PASS))
+            for extra in (None, {"status": "pass"}):
+                with self.subTest(mode=mode, extra=extra):
+                    report, _ = self.doctored()
+                    report["measurements"].append(extra)
+                    code, out, err, _ = self.verify(self.tb, ids, {self.path: report})
+                    self.assertEqual((code, out, err), (0, committed, ""))
+
     def test_a_request_that_is_not_the_bench_s_is_named_first_and_alone(self):
         """A request and a report that agree with each other and not with
         the bench: the summaries are read once the request is the bench's."""
