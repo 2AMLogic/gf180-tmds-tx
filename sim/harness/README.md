@@ -61,6 +61,12 @@ The harness never hardcodes a PDK path. It resolves one, in order:
 5. Built-in search roots: `~/.ciel`, `~/.volare`, `/usr/share/pdk`,
    `/usr/local/share/pdk`, `~/share/pdk`, `/opt/pdk`.
 
+Each PDK config must be a JSON object with unique keys. If you have several
+search roots, put them in one `search_roots` list in priority order. The
+local file can override keys from the committed file. Spot requires
+`sim/pdk.json` and takes its variant from there, even when it uses local
+search roots.
+
 `~/.ciel` is searched before `~/.volare` because that is the order
 `klt pdk find` uses, so on a host that holds both the harness and klt read
 the same install. Any other install of the variant that the order above would

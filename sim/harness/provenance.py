@@ -3,8 +3,8 @@
 Shared by the testbench manifest loader, the publication's input snapshot and
 the extracted-netlist DUT translators in ``layout/scripts``.
 
-The shared JSON decoder (:func:`decode_json`) checks testbench and
-stored-evidence manifests, batch replies and saved simulation reports
+The shared JSON decoder (:func:`decode_json`) checks PDK configs, testbench
+and stored-evidence manifests, batch replies and saved simulation reports
 and requests.
 """
 
