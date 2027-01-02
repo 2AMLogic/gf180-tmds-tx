@@ -1178,12 +1178,6 @@ def normalize_newlines(text: str, source: str | Path) -> str:
     return text
 
 
-def _read_netlist(path: Path) -> str:
-    """Read ``path`` once, as the lines ngspice will see."""
-    with io.TextIOWrapper(io.BytesIO(path.read_bytes()), newline="") as stream:
-        return normalize_newlines(stream.read(), path)
-
-
 def directive_token(line: str) -> str | None:
     """Return the leading SPICE directive, if any, in lowercase.
 
@@ -1212,13 +1206,15 @@ def _offending_directives(text: str, forbidden: tuple[str, ...]) -> list[str]:
     return problems
 
 
-def read_checked_netlist(path: Path, *, dut: bool) -> str:
-    """Read and validate one netlist, returning the text that passed the scan.
+def _checked_netlist(path: Path, *, dut: bool) -> tuple[bytes, str]:
+    """Return the original bytes and the normalized text checked in one read.
 
     Only a DUT may include subordinate netlists. Both kinds must use LF or
     CRLF so the scan sees the same cards as ngspice.
     """
-    text = _read_netlist(path)
+    data = path.read_bytes()
+    with io.TextIOWrapper(io.BytesIO(data), newline="") as stream:
+        text = normalize_newlines(stream.read(), path)
     if dut:
         forbidden = FORBIDDEN_DUT_DIRECTIVES
         rule = "a DUT netlist must hold subcircuit definitions only, no"
@@ -1231,11 +1227,17 @@ def read_checked_netlist(path: Path, *, dut: bool) -> str:
             f"{path}: {rule} {', '.join(forbidden)} -- the harness supplies the "
             "models, corner libs, temperature and control block:\n" + "\n".join(problems)
         )
+    return data, text
+
+
+def read_checked_netlist(path: Path, *, dut: bool) -> str:
+    """Read and validate one netlist, returning the text that passed the scan."""
+    _, text = _checked_netlist(path, dut=dut)
     return text
 
 
-def validate_dut(tb: Testbench) -> None:
-    """Reject a DUT netlist that would take the deck over.
+def validate_dut(tb: Testbench) -> bytes | None:
+    """Return the checked DUT bytes, or ``None`` for a bench without a DUT.
 
     An xschem export ends in ``.end``; ``.include``-ing that verbatim would
     truncate every generated deck right after the DUT, and the missing
@@ -1243,8 +1245,10 @@ def validate_dut(tb: Testbench) -> None:
     packaging mistake it is. ``.include`` *is* allowed here -- an extracted
     netlist legitimately pulls in sub-netlists.
     """
-    if tb.dut is not None:
-        read_checked_netlist(tb.dut, dut=True)
+    if tb.dut is None:
+        return None
+    data, _ = _checked_netlist(tb.dut, dut=True)
+    return data
 
 
 def validate_netlist(tb: Testbench) -> str:

@@ -2129,7 +2129,7 @@ class GridPreparationTests(unittest.TestCase):
 
         results, first = leg()
         self.assertEqual({r.dut_sha256 for r in results}, {original})
-        dut.write_text(".subckt dut_under_test\n* edited\n.ends\n")
+        dut.write_bytes(b".subckt dut_under_test\r\n* edited\r\n.ends\r\n")
         results, second = leg()
         # Read again for the new leg, which now cites the edited bytes.
         edited = _expected_dut_digest(dut)
@@ -2138,6 +2138,24 @@ class GridPreparationTests(unittest.TestCase):
         self.assertEqual({r.dut_sha256 for r in results}, {edited})
         self.assertEqual(second, batch_mod.compose_swept_body(tb, fake_pdk(), points))
         self.assertNotEqual(second, first)
+
+    def test_a_later_leg_rejects_a_dut_temperature_before_submission(self):
+        tb, dut = dut_testbench(self)
+        points = grid_of(tb, temperatures_c=[-40.0, 27.0])
+        with swept_submit():
+            batch_mod.run_swept(tb, fake_pdk(), points, make_temp_dir(self))
+        dut.write_text(".subckt dut_under_test\n.ends\n.temp 27\n")
+        with self.assertRaises(ValueError) as loaded:
+            tb_mod.load(tb.directory)
+        with (
+            swept_submit() as submitted,
+            counted_byte_reads(dut) as reads,
+            self.assertRaises(ValueError) as refused,
+        ):
+            batch_mod.run_swept(tb, fake_pdk(), points, make_temp_dir(self))
+        self.assertEqual(submitted, [])
+        self.assertEqual(reads, [dut])
+        self.assertEqual(str(refused.exception), str(loaded.exception))
 
     def test_the_request_layout_and_option_keys_match_the_monte_carlo_request(self):
         """One request builder serves the record leg and the Monte Carlo

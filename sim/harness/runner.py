@@ -111,6 +111,7 @@ the 90-point eye grid, now one, or two when the logs are staged apart.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
@@ -125,7 +126,13 @@ from typing import NamedTuple
 
 from .corners import Corner, PvtPoint
 from .pdk import Pdk, write_local_ngspice_init
-from .testbench import TRAN_TOLERANCES, Testbench, is_raw_measure, validate_solver_method
+from .testbench import (
+    TRAN_TOLERANCES,
+    Testbench,
+    is_raw_measure,
+    validate_dut,
+    validate_solver_method,
+)
 
 NGSPICE = "ngspice"
 DEFAULT_TIMEOUT_S = 300
@@ -539,24 +546,19 @@ class PreparedDut:
 
 
 def _prepare_dut(tb: Testbench) -> PreparedDut:
-    """Read and hash the DUT once and render its comment and include from
-    that digest.
+    """Validate and hash the same read of the DUT before rendering its include.
 
-    ``run_grid`` and the batch backend's ``batch.run_swept`` call this once
-    per nonempty grid, before any deck or body is composed, and share the
-    result across the grid (issue #710), the way they share the option lines
-    and the PDK version. ``compose_deck`` and ``batch.compose_swept_body`` called
-    standalone, handed no preparation, call it for their one deck or body --
-    the same ``PreparedDut`` the grid composes from, so there is one
-    rendering of the comment and include, not a second path to it.
-    Nothing caches it beyond the grid, so a later grid reads the current
-    DUT again. ``sha256`` is the digest the simulators are expected to have
-    opened: they read the included file by path, so a publication compares
-    it with its own capture of the DUT (``report.dut_digest_drift``).
+    ``run_grid`` and ``batch.run_swept`` share one preparation per nonempty
+    grid (issue #710). Standalone decks, points and bodies prepare their own.
+    The DUT can change after load, so each preparation checks the current
+    bytes before citing them (issue #2192). The simulators open the file by
+    path, so publication still compares this digest with a fresh capture of
+    the DUT (``report.dut_digest_drift``).
     """
-    if tb.dut is None:
+    data = validate_dut(tb)
+    if data is None:
         return PreparedDut((), "")
-    digest = tb.dut_sha256
+    digest = hashlib.sha256(data).hexdigest()
     return PreparedDut(
         (
             f"* provenance: {tb.dut_provenance_class}  sha256 {digest}",
