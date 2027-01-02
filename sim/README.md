@@ -122,13 +122,13 @@ sim/
 > (limits from `checks`, `spec_row` tags from `signoff/analog-spec.json`),
 > and `verify <experiment> <ID>` holds the collected report to the same
 > contract a record must meet (`klt sim`'s verdict, the full grid exactly
-> once, and the harness's grid-level checks). It also holds the report to the
-> bench's own files: the DUT and the fragment must each be in the include
-> closure the run recorded (`environment.netlist_closure`) with the digest
-> the bench's file has now (#2100). A grid that would otherwise pass is also
-> held to its saved request: the bench's process corners, each sent once with
-> its own model sections (#2107). For a rate-sliced bench, pass
-> all record IDs together, or omit them to check the manifest citations.
+> once, and the harness's grid-level checks). The report's include closure
+> (`environment.netlist_closure`) must record the current digests of the DUT
+> and fragment (#2100). Before the grid can pass, the saved request must
+> send each process corner once with its own model sections (#2107) and
+> match the bench's current formulas, limits and row tags in order (#2065).
+> For a rate-sliced bench, pass all record IDs together, or omit them to
+> check the manifest citations.
 > A report that fails `verify`
 > stays committed as evidence and is not cited. The mismatch campaign's
 > `klt yield` evidence lives the same way under

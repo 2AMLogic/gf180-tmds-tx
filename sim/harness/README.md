@@ -220,8 +220,15 @@ minting a record:
   shares), every `checks` bound becomes `limits`, and each graded check is
   tagged with its DR-0013 row. Run the request on the batch fleet with
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
-  `verify <experiment> <ID>`. For the eye mask, pass both record IDs together
-  to check UI spread across rates, or omit the IDs to check the cited pair.
+  `verify <experiment> <ID>`. Before a whole grid or rate slice can pass,
+  `verify` checks the saved analysis against the bench's effective window.
+  Both `verify` and `write` pass that analysis kind to
+  `klt_envelope.envelope_measurements`. Even if the grid passes, any change
+  in formula, limit, row tag or order fails verification. Submission options
+  may differ.
+  For the eye mask, pass both record IDs together to check UI spread across
+  rates, or omit the IDs to check the cited pair.
+
   `verify` also requires proof that the run read the bench's own inputs
   (`include_problems`, #2100). The body names its DUT and fragment by path,
   so its digest does not change when one of them does. The report's
@@ -235,6 +242,7 @@ minting a record:
   entry is a problem naming the record and the input, and the exit code is
   1. Only the bench's own two files are read. A report whose fragment or DUT
   has since changed fails here and needs a fresh run.
+
   A bench can declare additional envelope axes, for example
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
