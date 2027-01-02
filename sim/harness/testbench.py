@@ -131,6 +131,7 @@ import operator
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 
 from . import REPO_ROOT
@@ -602,6 +603,57 @@ def _mapping(value: object, path: Path) -> dict:
     return _unique_object(value, path)
 
 
+def _measurements(manifest: dict, path: Path) -> dict[str, str]:
+    """Check ngspice vector names before merging measurements in evaluation order.
+
+    Explicit expressions can read transition and input-pair measurements.
+    Crossings read only node vectors and their own entries, so they come last.
+    ngspice lowercases vector names, so a later assignment can overwrite an
+    earlier reading even when their JSON keys differ (#2123).
+    """
+    declared = _mapping(_require(manifest, "measure", path), path)
+    if not declared:
+        raise ValueError(f"{path}: 'measure' must define at least one measurement")
+
+    groups = {}
+    if "transitions" in manifest:
+        groups["transitions"] = expand_transitions(manifest["transitions"], str(path))
+    if "input_pairs" in manifest:
+        groups["input_pairs"] = expand_input_pairs(manifest["input_pairs"], str(path))
+    groups["measure"] = declared
+    if "crossings" in manifest:
+        groups["crossings"] = expand_crossings(manifest["crossings"], str(path))
+
+    first: dict[str, str] = {}
+    conflicts: set[str] = set()
+    for name in chain.from_iterable(groups.values()):
+        if not name.replace("_", "").isalnum():
+            raise ValueError(
+                f"{path}: measurement name {name!r} must be alphanumeric/underscore "
+                "(it becomes an ngspice vector name)"
+            )
+        key = name.lower()
+        if key in first:
+            conflicts.update((first[key], name))
+        else:
+            first[key] = name
+    if conflicts:
+        message = f"{path}: duplicate measurement names {sorted(conflicts)} (ngspice ignores case)"
+        for block, entries in groups.items():
+            if block != "measure":
+                generated = sorted(name for name in conflicts if name in entries)
+                if generated:
+                    message += f". {generated} are also expanded by the {block!r} block"
+        raise ValueError(message)
+    for block, entries in groups.items():
+        _validate_measure_lines(path, block, entries)
+
+    leading, *rest = groups.values()
+    for group in rest:
+        leading.update(group)
+    return leading
+
+
 def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
     """Locate a DUT netlist named by a manifest or by ``--dut``.
 
@@ -777,58 +829,7 @@ def load(
     if not netlist.is_file():
         raise FileNotFoundError(f"{manifest_path}: netlist {netlist} does not exist")
 
-    declared = _mapping(_require(manifest, "measure", manifest_path), manifest_path)
-    if not declared:
-        raise ValueError(f"{manifest_path}: 'measure' must define at least one measurement")
-    # The block each generated entry comes from, for a refusal that names it.
-    expanded_by: dict[str, str] = {}
-    # A 'transitions' block expands to ordinary expression measurements
-    # (harness/transitions.py). They come first: the control block evaluates
-    # 'measure' in order, and the manifest's own entries may read them.
-    leading: dict[str, str] = {}
-    if "transitions" in manifest:
-        leading = expand_transitions(manifest["transitions"], str(manifest_path))
-        clash = sorted(leading.keys() & declared.keys())
-        if clash:
-            raise ValueError(
-                f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
-                "that the 'transitions' block expands to"
-            )
-        expanded_by.update(dict.fromkeys(leading, "transitions"))
-    # An 'input_pairs' block (harness/crossings.py) reads only node vectors
-    # and its own entries. It too precedes the manifest's measurements.
-    if "input_pairs" in manifest:
-        pairs = expand_input_pairs(manifest["input_pairs"], str(manifest_path))
-        clash = sorted(pairs.keys() & (leading.keys() | declared.keys()))
-        if clash:
-            raise ValueError(
-                f"{manifest_path}: measurement(s) {clash} are also expanded by "
-                "the 'input_pairs' block"
-            )
-        leading.update(pairs)
-        expanded_by.update(dict.fromkeys(pairs, "input_pairs"))
-    # The decoded objects are the maps the Testbench carries; a fresh one is
-    # built only where a block's entries have to precede the manifest's.
-    measure: dict[str, str] = {**leading, **declared} if leading else declared
-    # A 'crossings' block (harness/crossings.py) reads only node vectors and
-    # its own entries, so it follows the manifest's measurements.
-    if "crossings" in manifest:
-        crossings = expand_crossings(manifest["crossings"], str(manifest_path))
-        clash = sorted(crossings.keys() & measure.keys())
-        if clash:
-            raise ValueError(
-                f"{manifest_path}: measurement(s) {clash} are also expanded by "
-                "the 'crossings' block"
-            )
-        measure.update(crossings)
-        expanded_by.update(dict.fromkeys(crossings, "crossings"))
-    for key in measure:
-        if not key.replace("_", "").isalnum():
-            raise ValueError(
-                f"{manifest_path}: measurement name {key!r} must be alphanumeric/underscore "
-                "(it becomes an ngspice vector name)"
-            )
-    _validate_measure_lines(manifest_path, measure, expanded_by)
+    measure = _measurements(manifest, manifest_path)
 
     dut_value = dut if dut is not None else manifest.get("dut")
     dut_path = resolve_dut(dut_value, directory) if dut_value else None
@@ -951,9 +952,7 @@ def _measure_line_problem(expr: str) -> str | None:
     return None
 
 
-def _validate_measure_lines(
-    manifest_path: Path, measure: dict[str, str], expanded_by: dict[str, str]
-) -> None:
+def _validate_measure_lines(path: Path, block: str, entries: dict[str, str]) -> None:
     """Refuse a ``measure`` entry that would reach the deck as more than the
     one command it is emitted as (issue #2111).
 
@@ -972,19 +971,17 @@ def _validate_measure_lines(
     too -- and an expression takes none, because ngspice drops the ``+``
     and evaluates something other than the sum the entry reads as.
 
-    ``measure`` includes both declared and generated entries. For generated
-    entries, ``expanded_by`` identifies the source block in the one-line
-    diagnostic shown by ``--list``. Only strings can carry a line break.
+    ``block`` is the manifest block ``entries`` come from: ``measure`` itself,
+    or one that expands to measurements, which the one-line diagnostic shown
+    by ``--list`` then names. Only strings can carry a line break.
     """
-    for key, expr in measure.items():
+    origin = "" if block == "measure" else f" (expanded from the {block!r} block)"
+    for key, expr in entries.items():
         problem = _measure_line_problem(expr) if isinstance(expr, str) else None
         if problem is None:
             continue
-        origin = (
-            f" (expanded from the {expanded_by[key]!r} block)" if key in expanded_by else ""
-        )
         raise ValueError(
-            f"{manifest_path}: 'measure' entry {key!r}{origin} {problem}. "
+            f"{path}: 'measure' entry {key!r}{origin} {problem}. "
             f"{_MEASURE_LINE_RULE}"
         )
 

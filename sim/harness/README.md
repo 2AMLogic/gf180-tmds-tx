@@ -582,6 +582,13 @@ repeated name and reports both spellings.
 
 ### Measurements: `let` expressions and threshold-crossing (`TRIG`) measurements
 
+ngspice ignores case in measurement names. Choose distinct names across
+`transitions`, `input_pairs`, `measure` and `crossings`. For example, an
+explicit `TRISE_C2` would overwrite the generated `trise_c2` in the driver
+eye bench. The loader reports the conflicting names before a run. Rename
+one declaration and update its references, including any `m_<name>`
+expressions and `checks` entries.
+
 Each `measure` entry becomes, by default, `let m_<name> = <expr>` followed by
 `print` inside the control block, so the expression must reduce to a
 **scalar**: fine for `op`; for `tran`/`ac` reduce with `vecmax()`, `mean()`,
