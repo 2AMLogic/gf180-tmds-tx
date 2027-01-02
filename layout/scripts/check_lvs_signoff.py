@@ -153,7 +153,7 @@ def _error_count(report: dict) -> int:
     )
 
 
-def _summary_problems(report: dict) -> list[str]:
+def _summary_problems(report: dict, errors: int) -> list[str]:
     """Ways a report's findings, omission flag and total contradict each other.
 
     ``klt lvs`` derives all three from one list of findings, so any of these
@@ -175,7 +175,6 @@ def _summary_problems(report: dict) -> list[str]:
         )
     if "error_count" in report:
         declared = _declared_total(report)
-        errors = _error_count(report)
         if declared is None:
             problems.append(
                 f"error_count is {json.dumps(report['error_count'])}, expected "
@@ -279,7 +278,7 @@ def check_report(path: Path) -> tuple[list[str], dict]:
     # The report must agree with itself. `errors` already comes from the
     # findings, so a stale total cannot carry rule 2 below; a contradiction in
     # either direction still marks a report no single run wrote.
-    for problem in _summary_problems(report):
+    for problem in _summary_problems(report, errors):
         failures.append(
             f"{path}: {problem} -- not something one `klt lvs` run writes; "
             f"regenerate the pair from one run (layout/README.md)"
