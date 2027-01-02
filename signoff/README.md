@@ -340,6 +340,13 @@ claim more than the envelope shows, and `sim/tests/test_klt_envelope.py`
 fails the build when a cited envelope no longer regenerates byte for byte
 from its bench or stops passing.
 
+The report identifies each process by name alone. Before a grid can pass,
+`verify` checks that each saved request sends every process corner once,
+with that corner's model sections in order (#2107). Typical sections saved
+under `ss` fail with the record ID, corner and both section lists. A non-null
+`_explicit_points` also fails because it lets worker points replace the
+declared grid and choose their own model sections.
+
 What the cited envelopes show (all on the batch fleet: ngspice-47, worker
 PDK `open_pdks f6eeac7d…`, one or two jobs per envelope; runner klt 0.9.0
 and client klt 0.9.3.dev4954 for the `20261124-*` envelope, runner klt
