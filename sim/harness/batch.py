@@ -88,7 +88,7 @@ from .runner import (
     _prepare_options,
     _rate_note,
 )
-from .testbench import DUT_ROLE, DirectInclude, Testbench, is_finite_number
+from .testbench import DUT_ROLE, DirectInclude, Testbench, digest_and_netlist, is_finite_number
 
 KLT = os.environ.get("KLT_BIN", "klt")
 #: Seconds `klt sim` waits for fleet capacity per submit (host rule: every
@@ -1389,6 +1389,30 @@ def _assemble_swept(
     return [by_id[p.corner_id] for p in points]
 
 
+def _prepare_includes(tb: Testbench, dut: PreparedDut) -> tuple[DirectInclude, ...]:
+    """The direct includes every reply of a leg is held to, from one read of
+    the fragment.
+
+    That read must still hold the text ``load`` validated, read by the same
+    rule. Otherwise an edit made before it and undone during the run would
+    pass both later checks: the reply agrees with this digest, and
+    publication compares the restored file with the loaded text
+    (``report.capture_unchanged_inputs``).
+    """
+    changed = (
+        f"the testbench netlist {tb.netlist} changed after it was loaded: its text "
+        "is no longer the text the harness validated; nothing submitted -- re-run "
+        "against a stable testbench"
+    )
+    try:
+        netlist_sha256, text = digest_and_netlist(tb.netlist)
+    except ValueError as exc:  # undecodable, or a carriage return ngspice drops
+        raise BatchError(f"{changed}\n{exc}") from exc
+    if text != tb.netlist_text:
+        raise BatchError(changed)
+    return tb.direct_includes(dut_sha256=dut.sha256, netlist_sha256=netlist_sha256)
+
+
 def run_swept(
     tb: Testbench,
     pdk: Pdk,
@@ -1410,6 +1434,8 @@ def run_swept(
     measurements rendering once; the grid's options, DUT preparation and PDK
     version are read once, before any body is composed (issues #675, #710),
     unless the caller passes the ``pdk_version`` it captured for the run;
+    the fragment is read once too, and one that no longer holds the text
+    ``load`` validated stops the leg there (:func:`_prepare_includes`);
     and the points are grouped by their analysis (:func:`_analysis_groups`):
     each group's axes are validated once (:func:`swept_axes`), its body is
     composed once and its request submitted once
@@ -1437,7 +1463,7 @@ def run_swept(
     prepared = _preflight(tb, points)
     options = _prepare_options(tb)
     dut = _prepare_dut(tb)
-    includes = tb.direct_includes(dut_sha256=dut.sha256)
+    includes = _prepare_includes(tb, dut)
     if pdk_version is None:
         pdk_version = pdk.version
     completed: list[_CompletedRequest] = []

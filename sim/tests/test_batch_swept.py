@@ -1446,6 +1446,46 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertEqual(tb.netlist.read_bytes(), original)
         self._assert_input_refused(run, f"testbench {tb.netlist}")
 
+    def test_a_restored_edit_made_before_the_fragment_is_hashed_stops_the_leg(self):
+        """The reply and the expected digest both describe the edited bytes,
+        and publication would compare the restored file with the loaded text."""
+        tb = dc_testbench(self)
+        original = b"* fragment\nV1 out 0 1\nR1 out 0 1k\n"
+        tb.netlist.write_bytes(original)
+        prepare, launch = batch_mod._prepare_dut, batch_mod._exec_klt
+
+        edits = {
+            "added card": original + b"Cextra out 0 2p\n",
+            # ngspice drops a lone CR and joins the cards on either side of it.
+            "joined cards": original.replace(b"1\nR1", b"1\rR1"),
+            "undecodable": original + b"* \xff\n",
+        }
+
+        def submit_then_restore(*args, **kwargs):
+            proc, transcript = launch(*args, **kwargs)
+            report = json.loads(proc.stdout)
+            report["environment"]["netlist_closure"] = recorded_closure(tb.netlist)
+            proc.stdout = json.dumps(report)
+            tb.netlist.write_bytes(original)
+            return proc, transcript
+
+        for (edit, edited), args in itertools.product(
+            edits.items(), (("--subset-reason", self.REASON), ("--no-write",))
+        ):
+            def edit_then_prepare(bench, edited=edited):
+                tb.netlist.write_bytes(edited)
+                return prepare(bench)
+
+            with (
+                self.subTest(edit=edit, args=args),
+                mock.patch.object(batch_mod, "_prepare_dut", side_effect=edit_then_prepare),
+                mock.patch.object(batch_mod, "_exec_klt", side_effect=submit_then_restore) as submit,
+            ):
+                tb.netlist.write_bytes(original)
+                run = self.cli(*args, tb=tb)
+                self._assert_input_refused(run, f"the testbench netlist {tb.netlist} changed")
+                submit.assert_not_called()
+
     def test_only_the_second_eye_mask_reply_has_bad_inputs(self):
         tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
         archives = tb.experiment_dir / "envelopes"

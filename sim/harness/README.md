@@ -541,8 +541,11 @@ that changed during the run the same way, naming the file and exiting 3
 (issue #1940). That comparison is of decoded text: an edit to line endings
 alone, or one restored before the capture, passes it. A `--no-write` run and a
 `--dry-run` preview publish nothing and skip these publication checks.
-A batch `--no-write` run still checks the input digests in each reply, so
-it can detect an edit restored before the grid finished.
+A batch leg, `--no-write` included, makes the same text comparison on the
+read it hashes before the first request, then checks the input digests in
+each reply. An edit restored before the grid finished is therefore refused
+with exit 2 whether it landed before that read or after it, unless the reply
+carries no input digests.
 
 `subset_reason` (optional) pre-declares why this experiment's grid is a
 deliberate subset of the mandated matrix — for a testbench that sweeps an

@@ -366,11 +366,14 @@ class Testbench:
     def dut_sha256(self) -> str:
         return "" if self.dut is None else _file_sha256(self.dut)
 
-    def direct_includes(self, *, dut_sha256: str | None = None) -> tuple[DirectInclude, ...]:
+    def direct_includes(
+        self, *, dut_sha256: str | None = None, netlist_sha256: str | None = None
+    ) -> tuple[DirectInclude, ...]:
         """The DUT, when present, and the fragment in include order.
 
-        Each digest comes from one read. A batch leg supplies the DUT
-        digest it already prepared for the body's provenance comment.
+        Each digest comes from one read. A batch leg supplies both from the
+        reads it already made: the DUT digest its body cites and the digest
+        of the fragment it compared with the validated text.
         The envelope writer renders these pairs and both report readers
         check them with ``batch.include_problems`` (issues #2100, #2163).
         """
@@ -379,7 +382,9 @@ class Testbench:
             if dut_sha256 is None:
                 dut_sha256 = self.dut_sha256
             includes.append(DirectInclude(DUT_ROLE, self.dut, dut_sha256))
-        includes.append(DirectInclude(FRAGMENT_ROLE, self.netlist, self.netlist_sha256))
+        if netlist_sha256 is None:
+            netlist_sha256 = self.netlist_sha256
+        includes.append(DirectInclude(FRAGMENT_ROLE, self.netlist, netlist_sha256))
         return tuple(includes)
 
     @property
@@ -1058,10 +1063,12 @@ def normalize_newlines(text: str, source: str | Path) -> str:
     return text
 
 
-def _read_netlist(path: Path) -> str:
-    """Read ``path`` once, as the lines ngspice will see."""
-    with io.TextIOWrapper(io.BytesIO(path.read_bytes()), newline="") as stream:
-        return normalize_newlines(stream.read(), path)
+def digest_and_netlist(path: Path) -> tuple[str, str]:
+    """``(sha256, text)`` of ``path``, both from one read: the digest of its
+    bytes and the lines ngspice will see."""
+    data = path.read_bytes()
+    with io.TextIOWrapper(io.BytesIO(data), newline="") as stream:
+        return hashlib.sha256(data).hexdigest(), normalize_newlines(stream.read(), path)
 
 
 def directive_token(line: str) -> str | None:
@@ -1098,7 +1105,7 @@ def read_checked_netlist(path: Path, *, dut: bool) -> str:
     Only a DUT may include subordinate netlists. Both kinds must use LF or
     CRLF so the scan sees the same cards as ngspice.
     """
-    text = _read_netlist(path)
+    _, text = digest_and_netlist(path)
     if dut:
         forbidden = FORBIDDEN_DUT_DIRECTIVES
         rule = "a DUT netlist must hold subcircuit definitions only, no"
