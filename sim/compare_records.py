@@ -341,13 +341,28 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     wanted = [m.strip() for m in args.measurements.split(",") if m.strip()]
+
+    def read(path: Path) -> tuple[Results, str]:
+        """One record's per-corner table and its provenance label, out of
+        one read and one field scan. Only those two are kept: the record's
+        text and its fields go when this returns, so the comparison never
+        holds a whole file, let alone both."""
+        record = load_record(path)
+        return parse_results(record), provenance(record)
+
     try:
         baseline_path = record_path(args.experiment, args.baseline)
         candidate_path = record_path(args.experiment, args.candidate)
-        baseline = load_record(baseline_path)
-        baseline_results = parse_results(baseline)
-        candidate = load_record(candidate_path)
-        candidate_results = parse_results(candidate)
+        baseline_results, baseline_provenance = read(baseline_path)
+        if candidate_path == baseline_path:
+            # A record compared with itself is one file, so it is one read:
+            # a second could see other contents and report the difference as
+            # a delta between the record and itself. It is still compared
+            # (``compare`` only reads its inputs), so the measurement filter
+            # and the pair counts are what any other comparison would give.
+            candidate_results, candidate_provenance = baseline_results, baseline_provenance
+        else:
+            candidate_results, candidate_provenance = read(candidate_path)
         rows, unmatched, verdict_diffs = compare(baseline_results, candidate_results, wanted or None)
     except RecordError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -359,8 +374,8 @@ def main(argv: list[str] | None = None) -> int:
             args.experiment,
             args.baseline,
             args.candidate,
-            provenance(baseline),
-            provenance(candidate),
+            baseline_provenance,
+            candidate_provenance,
             unmatched,
             verdict_diffs,
         )

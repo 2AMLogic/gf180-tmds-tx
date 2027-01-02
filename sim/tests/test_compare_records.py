@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import gc
 import io
 import math
 import sys
 import unittest
+import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -1033,6 +1035,70 @@ class MainTests(unittest.TestCase):
             scan.call_args_list, [mock.call(self.a.read_text()), mock.call(self.b.read_text())]
         )
 
+    def test_record_compared_with_itself_is_read_and_parsed_once(self):
+        """One id in both roles names one file: it is read, scanned and
+        parsed once, and that one table and that one provenance label stand
+        on both sides of the report."""
+        reads = mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text)
+        scans = mock.patch.object(cmp_mod, "field_blocks", wraps=cmp_mod.field_blocks)
+        parses = mock.patch.object(cmp_mod, "parse_results", wraps=cmp_mod.parse_results)
+        with reads as read, scans as scan, parses as parse:
+            code, out, err = self._main("demo", self.A, self.A)
+        self.assertEqual((code, err), (0, ""))
+        read.assert_called_once_with(self.a)
+        scan.assert_called_once_with(self.a.read_text())
+        parse.assert_called_once()
+        self.assertIn(f"- baseline  `{self.A}` — netlist provenance: schematic", out)
+        self.assertIn(f"- candidate `{self.A}` — netlist provenance: schematic", out)
+        self.assertIn("| `swing` | 1/1 | 0.5 | 0.5 | 0 | 0 | `tt_27c_3.30v` |", out)
+        self.assertIn("Per-corner verdict changes: none", out)
+
+    def test_record_compared_with_itself_is_still_compared(self):
+        """Standing on both sides does not skip the comparison: the
+        measurement filter still selects, and still refuses a name the
+        record does not measure."""
+        code, out, err = self._main("demo", self.A, self.A, "--measurements", "vcm")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            [line for line in out.splitlines() if line.startswith("| `")],
+            ["| `vcm` | 1/1 | 3.05 | 3.05 | 0 | 0 | `tt_27c_3.30v` | 0 @ `tt_27c_3.30v` |"],
+        )
+        code, out, err = self._main("demo", self.A, self.A, "--measurements", "nope")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "error: measurement(s) not in both records: ['nope']\n")
+
+    def test_record_text_is_released_once_its_table_is_read(self):
+        """A record's text and fields go as soon as its table and provenance
+        label are out of them: the baseline's are gone before the candidate
+        is read, and the comparison runs holding neither file."""
+        records: list[weakref.ref] = []
+        held: dict[str, list[int]] = {"read": [], "compare": []}
+        load_record, compare = cmp_mod.load_record, cmp_mod.compare
+
+        def alive() -> int:
+            gc.collect()
+            return sum(record() is not None for record in records)
+
+        def loading(path: Path) -> cmp_mod.Record:
+            held["read"].append(alive())
+            record = load_record(path)
+            records.append(weakref.ref(record))
+            return record
+
+        def comparing(*args):
+            held["compare"].append(alive())
+            return compare(*args)
+
+        with mock.patch.object(cmp_mod, "load_record", loading), mock.patch.object(
+            cmp_mod, "compare", comparing
+        ):
+            code, out, err = self._main("demo", self.A, self.B)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(held, {"read": [0, 0], "compare": [0]})
+        self.assertIn("| `swing` | 1/1 | 0.5 | 0.51 |", out)
+        self.assertIn(f"- baseline  `{self.A}` — netlist provenance: schematic", out)
+        self.assertIn(f"- candidate `{self.B}` — netlist provenance: extracted", out)
+
     def test_note_quoting_a_corner_leaves_the_report_unchanged(self):
         """A note appended to either record file, quoting a corner under the
         per-corner table's own heading, changes nothing the comparison
@@ -1305,6 +1371,28 @@ class RepeatedMuxCornerTests(unittest.TestCase):
                     f"error: {edited}: corner-id {self.CORNER!r} has more than one row"
                     " in the per-corner result table\n",
                 )
+
+    def test_schematic_record_against_itself_is_one_version_of_the_file(self):
+        """The schematic record compared with itself is read once. Read
+        twice, a file that changed in between -- here it turns into the
+        extracted record -- reported one id as both ``schematic`` and
+        ``extracted``, 0.006044 UI apart, with the graded verdict at the slow
+        2.97 V point changing."""
+        schematic, _ = self._corner_row(self.BASELINE)
+        extracted, _ = self._corner_row(self.CANDIDATE)
+        argv = (self.EXPERIMENT, self.BASELINE, self.BASELINE, "--measurements", "trise_ui_c2")
+        with mock.patch.object(Path, "read_text", side_effect=[schematic, extracted]) as read:
+            code, out = run_cli(cmp_mod.main, argv)
+        self.assertEqual(code, 0)
+        read.assert_called_once()
+        self.assertIn(f"- baseline  `{self.BASELINE}` — netlist provenance: schematic", out)
+        self.assertIn(f"- candidate `{self.BASELINE}` — netlist provenance: schematic", out)
+        rows = [line for line in out.splitlines() if line.startswith("| `")]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].startswith("| `trise_ui_c2` | 6/6 | "), rows[0])
+        self.assertIn(" | 0 | 0 | `", rows[0])
+        self.assertNotIn("0.006044", out)
+        self.assertIn("Per-corner verdict changes: none", out)
 
 
 class RearrangedMuxColumnTests(unittest.TestCase):
