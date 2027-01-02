@@ -735,7 +735,8 @@ class SavedRequestProcessTests(unittest.TestCase):
     def request(names, **keys) -> dict:
         """A saved request sending ``names``' bundles, with ``keys`` beside
         its ``corners``."""
-        return {"corners": {"process": RequestCornerTests.entries(names)}, **keys}
+        corners = {"process": RequestCornerTests.entries(names), "temperature_param": "temp_c"}
+        return {"corners": corners, **keys}
 
     def refusal(self, request) -> corners_mod.RequestCornerError:
         with self.assertRaises(corners_mod.RequestCornerError) as refused:
@@ -752,7 +753,9 @@ class SavedRequestProcessTests(unittest.TestCase):
                 self.assertEqual(corners_mod.saved_request_processes(request), expected)
                 request["corners"]["process"].reverse()
                 self.assertEqual(corners_mod.saved_request_processes(request), expected[::-1])
-        self.assertEqual(corners_mod.saved_request_processes({"corners": {"process": []}}), [])
+        request = self.request(["tt"])
+        request["corners"]["process"] = []
+        self.assertEqual(corners_mod.saved_request_processes(request), [])
 
     def test_a_name_sent_twice_is_returned_twice(self):
         request = self.request(["ss", "tt"])
@@ -768,8 +771,19 @@ class SavedRequestProcessTests(unittest.TestCase):
         for exclude in ([], None):
             with self.subTest(exclude=exclude):
                 request = self.request(["tt"], exclude=exclude, options={"timeout_s": 60})
-                request["corners"]["temperature_param"] = "temp_c"
                 self.assertEqual(corners_mod.saved_request_processes(request), ["tt"])
+
+    def test_temperature_binding_must_match_the_writer(self):
+        request = self.request(["tt"])
+        del request["corners"]["temperature_param"]
+        self.assertIn("corners.temperature_param", str(self.refusal(request)))
+        for binding in (None, "", "rterm", "rate_val", ["temp_c"]):
+            with self.subTest(binding=binding):
+                request["corners"]["temperature_param"] = binding
+                error = str(self.refusal(request))
+                self.assertIn("corners.temperature_param", error)
+                self.assertIn(repr(binding), error)
+                self.assertIn(runner_mod.TEMP_PARAM, error)
 
     def test_other_ways_to_select_or_expand_points_are_refused(self):
         for field, value in (

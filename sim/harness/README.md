@@ -287,8 +287,10 @@ minting a record:
   Both readers expect the product of process, temperature and aligned
   parameter rows. The shared reader rejects nonempty `exclude` rules,
   `_regrade` selections, Monte Carlo sampling and extra axes such as
-  `corners.options`. The writer's top-level `options` and the
-  `corners.temperature_param` binding leave that product intact.
+  `corners.options`. The writer's top-level `options` are allowed.
+  `corners.temperature_param` must bind the temperature to `temp_c`.
+  The simulator adds this binding to every row, so redirecting it to
+  `rterm` would sweep the termination resistance with temperature.
 
   `klt_envelope.process_problems` checks each saved request against the
   same grid as its report (#2224). Every process, temperature and aligned
@@ -300,7 +302,10 @@ minting a record:
 
   Both `verify` and `cml-driver-duty-eye/compare_realmux.py` use
   `corners.request_temperatures` to reject invalid or repeated temperatures
-  before expanding a grid. The comparator expands the requested subset,
+  before expanding a grid. For an integral temperature, use a JSON number
+  such as `27.0` or an integer string such as `"27"`. Pinned `klt` calls
+  `int()` on that value when forming the corner ID, so `"27.0"` fails.
+  The comparator expands the requested subset,
   so a nominal `tt`-only request still compares and typical sections sent
   as `ss` exit 1 before either table (#2184).
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch

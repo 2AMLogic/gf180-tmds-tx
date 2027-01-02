@@ -3957,9 +3957,10 @@ class VerifySavedProcessTests(unittest.TestCase):
                 for coordinate in ("-40", "125", "vdd_val=2.97", "rate_val=742.5"):
                     self.assertIn(coordinate, problems)
 
-    def test_exclusions_and_extra_axes_fail_by_record_in_both_modes(self):
-        # Leave all three declared axes intact. On the 90-point eye grid
-        # these exclusions leave five points and the option sweep makes 180.
+    def test_invalid_grids_fail_by_record_in_both_modes(self):
+        # On the 90-point eye grid these exclusions leave five points and
+        # the option sweep makes 180. Redirecting the temperature parameter
+        # preserves the count but changes every point.
         exclude = [
             {"temperature_c": -40}, {"temperature_c": 125},
             {"params": {"rate_val": 742.5}},
@@ -3968,12 +3969,17 @@ class VerifySavedProcessTests(unittest.TestCase):
         for slug in ("cml-driver-eye", self.MASK):
             path = self.requests[slug][-1]
             request = json.loads(path.read_text())
-            swept = {**request["corners"], "options": {"reltol": [1e-6, 1e-5]}}
+            corners = request["corners"]
+            swept = {**corners, "options": {"reltol": [1e-6, 1e-5]}}
+            redirected = {**corners, "temperature_param": "rterm"}
+            invalid = {**corners, "temperature_c": [-40, "27.0", 125]}
             for mode, ids in self.modes(slug):
                 summary = self.passing(slug, ids)
                 for field, saved in (
                     ("exclude", {**request, "exclude": exclude}),
                     ("corners.options", {**request, "corners": swept}),
+                    ("corners.temperature_param", {**request, "corners": redirected}),
+                    ("corners.temperature_c", {**request, "corners": invalid}),
                 ):
                     with self.subTest(bench=slug, mode=mode, field=field):
                         code, out, err = self.verify(slug, ids, {path: saved})
@@ -4058,7 +4064,7 @@ class VerifySavedProcessTests(unittest.TestCase):
             path = self.requests[slug][-1]
             request = json.loads(path.read_text())
             corners = request["corners"]
-            corners["temperature_c"] = [str(t) for t in reversed(corners["temperature_c"])]
+            corners["temperature_c"] = [f"{t:g}" for t in reversed(corners["temperature_c"])]
             corners["params"] = {
                 key: column[::-1] for key, column in reversed(corners["params"].items())
             }

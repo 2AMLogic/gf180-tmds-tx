@@ -207,13 +207,16 @@ def saved_request_processes(request: object) -> list[str]:
 
     Both ``verify`` and the duty comparator cross process, temperature and
     aligned parameter rows. Refuse fields that let ``klt sim`` replace,
-    filter or expand that product. The writer's ``temperature_param`` binds
-    the current temperature to a deck parameter without adding an axis.
+    filter or expand that product. Each row must also bind the current
+    temperature to the same deck parameter as the writer.
 
     A report gives only the process names. Check their model sections here
     and leave the counts to the caller, since a nominal duty run can send
     just one corner. The verifier prefixes errors with the record ID.
     """
+    # The deck emitter imports Corner and PvtPoint from this module.
+    from .runner import TEMP_PARAM
+
     if not isinstance(request, dict):
         request = {}
     if request.get("_explicit_points") is not None:
@@ -236,27 +239,43 @@ def saved_request_processes(request: object) -> list[str]:
         sent = request_corners(block.get("process"))
     except RequestCornerError as exc:
         raise RequestCornerError(f"the saved request's {exc}") from exc
+    binding = block.get("temperature_param")
+    if binding != TEMP_PARAM:
+        raise RequestCornerError(
+            f"the saved request's corners.temperature_param is {binding!r}, expected {TEMP_PARAM!r}"
+        )
     return [corner.name for corner in sent]
 
 
 def request_temperatures(values: object) -> tuple[float, ...]:
     """Read the temperatures before a set of points can hide a repeat.
 
-    A saved request can spell a number as a string. Compare the resulting
-    temperatures so that 27 and "27" still describe just one coordinate.
+    Compare numeric values so that 27 and "27" describe one coordinate.
+    For integral temperatures, klt 0.10.0 builds the corner ID by calling
+    int() on the original value, which accepts "27" but fails on "27.0".
     """
     from .testbench import finite_float
 
     field = "the saved request's corners.temperature_c"
     if not isinstance(values, list) or not values:
         raise RequestCornerError(f"{field} must be a nonempty list")
-    try:
-        temperatures = tuple(finite_float(value, field=field) for value in values)
-    except ValueError as exc:
-        raise RequestCornerError(str(exc)) from exc
+    temperatures = []
+    for value in values:
+        try:
+            temperature = finite_float(value, field=field)
+        except ValueError as exc:
+            raise RequestCornerError(str(exc)) from exc
+        if isinstance(value, str) and temperature.is_integer():
+            try:
+                int(value)
+            except ValueError as exc:
+                raise RequestCornerError(
+                    f"{field} contains an invalid integer string {value!r} (use {int(temperature)})"
+                ) from exc
+        temperatures.append(temperature)
     if len(set(temperatures)) != len(temperatures):
         raise RequestCornerError(f"{field} contains repeated temperatures: {values!r}")
-    return temperatures
+    return tuple(temperatures)
 
 
 def request_param_rows(params: object, *names: str) -> list[tuple[float, ...]]:

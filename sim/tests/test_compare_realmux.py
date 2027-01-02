@@ -108,6 +108,7 @@ def _grid(
                 {"name": name, "sections": list(CORNERS[name].sections)} for name in processes
             ],
             "temperature_c": list(temperatures),
+            "temperature_param": "temp_c",
             "params": {
                 "vdd_val": [c[0] for c in combinations],
                 "rate_val": [c[1] for c in combinations],
@@ -260,6 +261,11 @@ class ExpectedPointsTests(unittest.TestCase):
             with self.subTest(processes=processes):
                 request, points = _grid(processes=processes)
                 self.assertEqual(cmp_mod.expected_points(request), set(points))
+
+    def test_supported_temperature_strings_preserve_a_subset(self):
+        request, points = _grid(processes=("tt",), temperatures=(27.0, -12.5))
+        request["corners"]["temperature_c"] = ["27", "-12.5"]
+        self.assertEqual(cmp_mod.expected_points(request), set(points))
 
     def test_a_name_is_a_process_only_with_its_own_sections(self):
         """Issue #2184: with the typical bundle sent as ``ss`` this returned
@@ -1148,10 +1154,13 @@ class CommittedEnvelopeTests(unittest.TestCase):
     def test_grid_modifiers_stop_the_comparison_before_either_table(self):
         # The unchanged report covers 180 points. Excluding 125 C leaves
         # 120, and sweeping two solver tolerances would require 360.
-        swept = {**self.request["corners"], "options": {"reltol": [1e-6, 1e-5]}}
+        corners = self.request["corners"]
+        swept = {**corners, "options": {"reltol": [1e-6, 1e-5]}}
+        redirected = {**corners, "temperature_param": "rterm"}
         for field, saved in (
             ("exclude", {**self.request, "exclude": [{"temperature_c": 125}]}),
             ("corners.options", {**self.request, "corners": swept}),
+            ("corners.temperature_param", {**self.request, "corners": redirected}),
         ):
             with self.subTest(field=field), mock.patch.object(
                 klt, "read_saved_pair", return_value=(self.report, saved)
@@ -1166,7 +1175,7 @@ class CommittedEnvelopeTests(unittest.TestCase):
         request = copy.deepcopy(self.request)
         for temperatures in (
             [-40, 27, 125, 125], [-40, 27, 125, "27"], [False], [None], ["nan"],
-            [float("inf")], [10**400], [], "125", None,
+            [-40, "27.0", 125], [-40, 27, "125e0"], [float("inf")], [10**400], [], "125", None,
         ):
             with self.subTest(temperatures=temperatures):
                 request["corners"]["temperature_c"] = temperatures
