@@ -104,7 +104,7 @@ import re
 import sys
 from pathlib import Path
 
-from _dut_translator_cli import parse_subckt_card
+from _dut_translator_cli import TranslationError, iter_subckt_headers
 
 _PORT_RE = re.compile(r"^\s*(?:input|output|inout)\s+(?:\[(\d+):(\d+)\])?\s*(\w+)\s*;", re.MULTILINE)
 # One instance card, in OpenROAD's `write_verilog` layout (the post-P&R netlist):
@@ -145,16 +145,12 @@ def parse_instances(text: str) -> list[tuple[str, str, dict[str, str]]]:
 
 
 def parse_subckt_headers(text: str) -> dict[str, list[str]]:
-    """{cell_type: [pin, ...]} from klt extract's own `.SUBCKT` lines."""
-    headers: dict[str, list[str]] = {}
-    for line in text.splitlines():
-        card = parse_subckt_card(line.strip())
-        if card is None:
-            continue
-        name, pins = card
-        if name.startswith("gf180mcu_fd_sc_mcu9t5v0__"):
-            headers[name] = pins
-    return headers
+    """Keep the last extracted pin list for each exact standard-cell name."""
+    return {
+        name: pins
+        for name, pins in iter_subckt_headers(text)
+        if name.startswith("gf180mcu_fd_sc_mcu9t5v0__")
+    }
 
 
 def render(top: str, ports: list[str], instances: list[tuple[str, str, dict[str, str]]],
@@ -273,7 +269,10 @@ def main(argv: list[str] | None = None) -> int:
     text = args.netlist.read_text()
     ports = parse_ports(text)
     instances = parse_instances(text)
-    headers = parse_subckt_headers(args.subckt_headers_from.read_text())
+    try:
+        headers = parse_subckt_headers(args.subckt_headers_from.read_text())
+    except TranslationError as exc:
+        raise SystemExit(f"ERROR: {args.subckt_headers_from}: {exc}") from None
 
     out = render(args.top, ports, instances, headers)
     note = ""

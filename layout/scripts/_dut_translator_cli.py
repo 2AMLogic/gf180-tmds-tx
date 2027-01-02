@@ -12,7 +12,7 @@ import argparse
 import hashlib
 import re
 import sys
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Iterator
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -155,6 +155,14 @@ def parse_subckt_card(stripped: str) -> tuple[str, list[str]] | None:
     if match is None:
         return None
     return match.group("name"), match.group("pins").split()
+
+
+def iter_subckt_headers(text: str) -> Iterator[tuple[str, list[str]]]:
+    """Yield complete `.SUBCKT` declarations in source order, including duplicates."""
+    for line, _ in fold_continuations(text):
+        card = parse_subckt_card(line.strip())
+        if card is not None:
+            yield card
 
 
 def subckt_header(

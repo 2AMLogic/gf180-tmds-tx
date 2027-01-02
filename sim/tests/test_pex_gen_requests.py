@@ -982,7 +982,11 @@ class AssemblyReadTests(unittest.TestCase):
         for path, text in expected.items():
             self.assertEqual(path.read_bytes(), text.encode(), path.name)
 
-    def test_bad_assembly_pins_and_stray_continuations_are_rejected_before_writing(self):
+    def test_stray_continuation_reports_input_path_before_writing(self):
+        self.dut.write_text(f"+ TAIL\n{self.HEADER}\n.ends\n")
+        self._assert_rejected(str(self.dut), "continuation line with no card to continue")
+
+    def test_bad_assembly_pins_are_rejected_before_writing(self):
         extra = f".SUBCKT pins {gen.EXPECTED_PINS + ['TAIL']}"
         swapped = [*gen.EXPECTED_PINS[:-2], "VSS", "VDD"]
         for header, problem in (
@@ -990,7 +994,6 @@ class AssemblyReadTests(unittest.TestCase):
             (f"{self.HEADER}\n+ TAIL", extra),
             (f"{self.HEADER}\n* comment\n+ TAIL", extra),
             (self.HEADER.replace(" VDD VSS", "\n+ VSS VDD"), f".SUBCKT pins {swapped}"),
-            (f"+ TAIL\n{self.HEADER}", "continuation line with no card to continue"),
         ):
             with self.subTest(header=header):
                 self.dut.write_text(f"{header}\n.ends\n")
