@@ -60,6 +60,7 @@ import itertools
 import math
 import os
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 from .batch import (
@@ -72,6 +73,7 @@ from .batch import (
     swept_point,
 )
 from .corners import (
+    LogNameCollision,
     PvtPoint,
     RequestCornerError,
     ResolvedGrid,
@@ -455,7 +457,7 @@ def report_points(corners: list[dict], tb: Testbench) -> list[PointResult]:
 
 
 def _report_grid(
-    status: str | None, corners: list[dict], tb: Testbench, expected: tuple[PvtPoint, ...]
+    status: str | None, corners: list[dict], tb: Testbench, expected: Sequence[PvtPoint]
 ) -> tuple[list[str], tuple[PointResult, ...]]:
     """Map corner rows onto exactly the grid their request declared.
 
@@ -564,13 +566,15 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
             problems.append(f"unexpected report rate {rate!r}")
             continue
         try:
-            expected_points = resolve_envelope_grid(tb, rate).points
+            # Coverage matches by id within each parameter slice. The same
+            # ids can recur across slices, but must be unique in the grid.
+            expected_points = resolve_envelope_grid(tb, rate).points_with_distinct_logs()
             status = report.get("status")
             for label, rows in _parameter_slices(report.get("corners") or [], tb):
                 errors, ordered = _report_grid(status, rows, tb, expected_points)
                 problems.extend(label + error for error in errors)
                 points.extend(ordered)
-        except EnvelopeError as exc:
+        except (EnvelopeError, LogNameCollision) as exc:
             problems.append(str(exc))
     if problems:
         return problems

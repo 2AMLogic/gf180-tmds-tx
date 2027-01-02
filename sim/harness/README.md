@@ -246,7 +246,12 @@ minting a record:
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
   combination at every PVT and rate. Verification requires complete PVT
-  coverage for each combination. Each corner's `params` may contain only
+  coverage for each combination. Before grading a report, `verify` checks
+  that the requested grid has distinct corner IDs so one result cannot
+  count for several points. The same IDs can recur across duty cycles
+  because the verifier checks coverage separately for each duty cycle.
+
+  Each corner's `params` may contain only
   `vdd_val`, `rate_val`, `temp_c` and the keys in the bench's current
   `envelope_sweeps`. Removing a sweep invalidates reports that still
   override that parameter. Ordinary corner runs use the defaults, and the
@@ -877,6 +882,14 @@ entries do not describe the staged logs (each name, size and sha256 is
 compared with the staged log it must name): the writer and
 `scripts/check_artifact_manifests.py` read it with one function
 (`sim/harness/artifact_manifest.py`).
+
+A manifest in which one object writes a key twice is refused the same way:
+JSON leaves a repeated key to the reader, so a second `name` in one entry
+gave one corner log two names, the last to Python and the first to SQLite,
+while every check passed. The writer, `scripts/check_artifact_manifests.py`
+and `sim/check_records.py` decode a manifest with `decode_json`
+(`sim/harness/provenance.py`), the per-object rule `tb.json` is loaded
+under; each keeps its own diagnostics.
 
 Before upload, the harness requires exactly one `<corner-id>.log` per
 requested point and no other `*.log` files. If a retry finds extra logs

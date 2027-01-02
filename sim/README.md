@@ -669,6 +669,10 @@ It fails on:
   In a checkout, the index must hold a nonempty regular file. An untracked
   file, a `git add -N` placeholder or a symlink supplies no logs. The checker
   reports the path without opening the manifest;
+- a cited manifest in which one JSON object writes a key twice. Which member
+  counts is the reader's choice, so an entry with two `name` members would
+  name one log differently to each reader. The checker picks neither: the
+  manifest is unreadable and supplies no logs;
 - a record with a `<rate>` token in any log name and a missing or empty
   **Operating point** or **Transient settings** field.
 - a mismatch between the rates in **Operating point** and those in the log
