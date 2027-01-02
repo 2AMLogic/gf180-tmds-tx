@@ -56,7 +56,6 @@ from whatever default either sibling repo carries for its own.
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from collections.abc import Iterable
@@ -65,6 +64,7 @@ from itertools import chain
 from pathlib import Path
 
 from . import REPO_ROOT, SIM_DIR  # noqa: F401 -- REPO_ROOT stays a module attribute
+from .provenance import decode_json
 
 DEFAULT_VARIANT = "gf180mcuD"
 
@@ -172,7 +172,7 @@ class PdkNotFound(RuntimeError):
 
 
 class PdkConfigError(RuntimeError):
-    """Raised when a PDK config file is missing, unreadable or not JSON."""
+    """Raised for a missing required config or an unreadable or malformed one."""
 
 
 @dataclass(frozen=True)
@@ -243,19 +243,23 @@ def _is_valid_variant_dir(path: Path) -> bool:
     return (path / GF180_NGSPICE_MODEL_LIB).is_file()
 
 
-def _read_config(path: Path) -> dict:
-    """One config file as a mapping: empty when the file is absent, refused
-    by name when it cannot be read or is not JSON."""
+def _read_config(path: Path, *, required: bool = False) -> dict:
+    """Read one JSON object with unique keys. Only Spot requires the committed file."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
+        config = decode_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        if required:
+            raise PdkConfigError(
+                f"{path} is missing: the committed config pins the PDK variant"
+            ) from exc
         return {}
     except OSError as exc:
         raise PdkConfigError(f"cannot read {path}: {exc}") from exc
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise PdkConfigError(f"{path} is not valid JSON: {exc}") from exc
+    if not isinstance(config, dict):
+        raise PdkConfigError(f"{path} is not a JSON object")
+    return config
 
 
 def _merge_local(config: dict, sim_dir: Path) -> dict:
@@ -368,8 +372,8 @@ def find_pdk() -> Pdk:
 
     The variant is ``PDK``, else the config files' ``variant``, else
     :data:`DEFAULT_VARIANT`; the search roots come from ``sim/pdk.json``
-    with ``sim/pdk.local.json`` overlaid. A config file that cannot be read
-    or is not JSON raises :class:`PdkConfigError`.
+    with ``sim/pdk.local.json`` overlaid. An unreadable or malformed config
+    raises :class:`PdkConfigError`.
     """
     config = _merge_local(_read_config(SIM_DIR / COMMITTED_CONFIG), SIM_DIR)
     variant = os.environ.get("PDK") or config.get("variant") or DEFAULT_VARIANT
@@ -392,12 +396,7 @@ def find_pinned_pdk(sim_dir: Path | None = None) -> Pdk:
     install of the pinned variant can be located.
     """
     sim_dir = SIM_DIR if sim_dir is None else sim_dir
-    committed = sim_dir / COMMITTED_CONFIG
-    if not committed.is_file():
-        raise PdkConfigError(
-            f"{committed} is missing: the committed config pins the PDK variant"
-        )
-    config = _read_config(committed)
+    config = _read_config(sim_dir / COMMITTED_CONFIG, required=True)
     variant = config.get("variant") or DEFAULT_VARIANT
     pdk = _resolve(variant, _merge_local(config, sim_dir))
     if pdk.variant != variant:

@@ -943,32 +943,61 @@ class RunTests(CampaignCase):
         self.assertIn(f"Looked for gf180mcu variant 'gf180mcuD' in:\n  {pdks / 'gf180mcuD'}", out)
         self.assertEqual(self.grid_calls, 0)
 
+    def assert_config_refused(self, diagnostic: str) -> None:
+        code, out = self.run_campaign()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn(diagnostic, out)
+        self.assertEqual(self.grid_calls, 0)
+        self.assertFalse((self.root / OUT_REL / spot_campaign.RESULTS_NAME).exists())
+
     def test_run_refuses_a_missing_committed_config(self):
         self.use_real_pdk_resolution("gf180mcuD")
         committed = self.root / "sim" / "pdk.json"
         committed.unlink()
-        code, out = self.run_campaign()
-        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
-        self.assertIn(f"{committed} is missing: the committed config pins the PDK variant", out)
-        self.assertEqual(self.grid_calls, 0)
+        self.assert_config_refused(
+            f"{committed} is missing: the committed config pins the PDK variant"
+        )
+
+    def test_run_refuses_a_committed_config_missing_at_read_time(self):
+        """A lost pin must not start the grid on the available default."""
+        os.environ["PDK_ROOT"] = str(self.use_real_pdk_resolution("gf180mcuC", "gf180mcuD"))
+        committed = write_config(self.root / "sim" / "pdk.json", {"variant": "gf180mcuC"})
+        read_text = Path.read_text
+
+        def missing_pin(path, *args, **kwargs):
+            if path == committed:
+                raise FileNotFoundError(path)
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", missing_pin):
+            self.assert_config_refused(
+                f"{committed} is missing: the committed config pins the PDK variant"
+            )
 
     def test_run_refuses_a_malformed_config_file_by_name(self):
-        self.use_real_pdk_resolution("gf180mcuD")
+        os.environ["PDK_ROOT"] = str(self.use_real_pdk_resolution("gf180mcuC", "gf180mcuD"))
         sim = self.root / "sim"
-        valid = {"variant": "gf180mcuD", "search_roots": []}
-        for name, restore in (
-            (pdk_mod.COMMITTED_CONFIG, valid),
-            (pdk_mod.LOCAL_CONFIG, None),
-        ):
-            with self.subTest(file=name):
-                path = write_config(sim / name, '{"variant": "gf180mcuD",')
-                code, out = self.run_campaign()
-                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
-                self.assertIn(f"{path} is not valid JSON: ", out)
-                self.assertEqual(self.grid_calls, 0)
-                path.unlink()
-                if restore is not None:
-                    write_config(path, restore)
+        repeated = "is not valid JSON: object repeats key 'variant'"
+        for name in (pdk_mod.LOCAL_CONFIG, pdk_mod.COMMITTED_CONFIG):
+            path = sim / name
+            for body, diagnostic in (
+                ('{"variant": "gf180mcuD",', "is not valid JSON: "),
+                ('{"variant":"gf180mcuC", "variant":"gf180mcuD"}', repeated),
+                ('{"variant":"gf180mcuD", "variant":"gf180mcuC"}', repeated),
+                ('{"variant":"gf180mcuD", "variant":"gf180mcuD"}', repeated),
+                (r'{"variant":"gf180mcuC", "vari\u0061nt":"gf180mcuD"}', repeated),
+                (
+                    '{"search_roots":[], "search_roots":[]}',
+                    "is not valid JSON: object repeats key 'search_roots'",
+                ),
+                ("[]", "is not a JSON object"),
+                ("null", "is not a JSON object"),
+                ('"gf180mcuD"', "is not a JSON object"),
+            ):
+                with self.subTest(file=name, body=body):
+                    write_config(path, body)
+                    self.assert_config_refused(f"{path} {diagnostic}")
+            path.unlink()
 
     def test_run_refuses_an_output_outside_the_source_tree(self):
         for bad in ("/tmp/elsewhere", "sim/../../escape"):
@@ -1211,6 +1240,17 @@ class PdkSearchOrderTests(unittest.TestCase):
     def test_both_modes_read_the_ciel_install_and_name_the_volare_one_it_shadows(self):
         ciel, volare = self.install_ciel_and_volare()
         self.assert_resolves(ciel, volare)
+
+    def test_both_modes_refuse_repeated_local_search_roots(self):
+        self.install(self.home / "first", self.CIEL_REV)
+        self.install(self.home / "second", self.VOLARE_REV)
+        write_config(self.local, '{"search_roots":["~/first"], "search_roots":["~/second"]}')
+        for mode, find in self.modes().items():
+            with self.subTest(mode=mode):
+                with self.assertRaises(pdk_mod.PdkConfigError) as caught:
+                    find()
+                self.assertIn(str(self.local), str(caught.exception))
+                self.assertIn("object repeats key 'search_roots'", str(caught.exception))
 
     def test_check_env_shows_the_warning(self):
         ciel, volare = self.install_ciel_and_volare()
