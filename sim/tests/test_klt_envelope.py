@@ -30,6 +30,9 @@ The rows ``verify`` prints and ``klt signoff`` counts come from the report's
 summaries, so each graded check must be summarised once under its own limits
 and row tag (issue #2194): ``summaries_mismatch`` and ``verify`` are held to
 summaries retagged, repeated and dropped in memory.
+The ``verify`` tests that doctor a manifest, report or request in memory
+serve it to text and binary ``Path`` reads alike and count both, so a read
+``verify`` must not make is caught however the file is opened (issue #2213).
 """
 
 from __future__ import annotations
@@ -1852,11 +1855,63 @@ class DirectIncludeTests(unittest.TestCase):
                 self.assertIn(f"* testbench : {included[1]} (sha256 {fragment.sha256})", lines)
 
 
+@contextlib.contextmanager
+def _served_reads(served=None):
+    """Serve each path in ``served`` as the JSON of the data given for it,
+    in place of its file, to ``Path.read_text`` and ``Path.read_bytes``
+    alike. Every other path is read from disk. Yields every path read by
+    either method, in order: a file adds one entry each time it is read,
+    as text or as bytes (issue #2213). A fixture that watched text reads
+    alone missed a report or request read as bytes, and one that counted
+    binary reads still handed them the archived file, not the doctored one."""
+    texts = {path: json.dumps(data) for path, data in (served or {}).items()}
+    real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+    reads = []
+
+    def read_text(path, *args, **kwargs):
+        reads.append(path)
+        if path in texts:
+            return texts[path]
+        return real_read_text(path, *args, **kwargs)
+
+    def read_bytes(path):
+        reads.append(path)
+        if path in texts:
+            return texts[path].encode()
+        return real_read_bytes(path)
+
+    with (
+        mock.patch.object(Path, "read_text", read_text),
+        mock.patch.object(Path, "read_bytes", read_bytes),
+    ):
+        yield reads
+
+
+class ServedReadsTests(unittest.TestCase):
+    """``_served_reads`` itself: the ``verify`` tests below rely on it to
+    notice a read whichever ``Path`` method makes it (issue #2213)."""
+
+    def test_text_and_binary_reads_get_the_same_data_and_one_count(self):
+        directory = make_temp_dir(self)
+        doctored, untouched = directory / "doctored.json", directory / "untouched.json"
+        doctored.write_text('"as archived"')
+        untouched.write_text('"as archived"')
+        data = {"status": "pass", "corners": [1.5, None]}
+        with _served_reads({doctored: data}) as reads:
+            text, raw = doctored.read_text(), doctored.read_bytes()
+            on_disk = untouched.read_bytes(), untouched.read_text()
+        self.assertEqual(raw, text.encode())
+        self.assertEqual((json.loads(text), json.loads(raw)), (data, data))
+        self.assertEqual(on_disk, (b'"as archived"', '"as archived"'))
+        self.assertEqual(reads, [doctored, doctored, untouched, untouched])
+
+
 class VerifyIncludeClosureTests(unittest.TestCase):
     """``verify`` end to end (issue #2100) over archived reports that passed
     it with the closure entry of an input removed, given another digest or
     contradicted by a second entry. Each report is altered in memory and
-    served through ``Path.read_text``; no archived file is written."""
+    served in place of its file, to a text or a binary read
+    (``_served_reads``); no archived file is written."""
 
     MASK = "cml-driver-eye-mask"
     EYE = "cml-driver-eye"
@@ -1873,30 +1928,15 @@ class VerifyIncludeClosureTests(unittest.TestCase):
         """``verify`` on ``tb``'s bench with each report or request in ``served``
         read in place of its file. Returns the exit code, stdout, stderr and
         every path read through ``Path``, in order."""
-        served = {path: json.dumps(data) for path, data in (served or {}).items()}
-        real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
-        reads = []
-
-        def read_text(path, *args, **kwargs):
-            reads.append(path)
-            if path in served:
-                return served[path]
-            return real_read_text(path, *args, **kwargs)
-
-        def read_bytes(path):
-            reads.append(path)
-            return real_read_bytes(path)
-
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.object(run_envelope, "load_testbench", return_value=tb),
-            mock.patch.object(Path, "read_text", read_text),
-            mock.patch.object(Path, "read_bytes", read_bytes),
+            _served_reads(served) as reads,
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
             code = run_envelope.main(["verify", tb.experiment, *record_ids])
-        for path in served:
+        for path in served or {}:
             self.assertIn(path, reads, "the doctored file was never read")
         return code, out.getvalue(), err.getvalue(), reads
 
@@ -3163,7 +3203,7 @@ class VerifyReportSummaryTests(unittest.TestCase):
     PASS = "PASS: whole-grid envelope passes klt sim and every harness check"
     FAIL = "FAIL: 1 problem(s); do not cite this envelope"
 
-    #: Doctored files are served through ``Path.read_text``.
+    #: Doctored files are served to text and binary reads (``_served_reads``).
     verify = VerifyIncludeClosureTests.verify
 
     def setUp(self):
@@ -3805,27 +3845,22 @@ class VerifySavedProcessTests(unittest.TestCase):
 
     def verify(self, slug, record_ids, resaved=None):
         """``verify``'s exit code, stdout and stderr, with each request path
-        in ``resaved`` decoding to the request given for it. Every other
-        read -- the manifest, the reports, the other requests -- is the
-        committed file."""
-        texts = {path: json.dumps(request) for path, request in (resaved or {}).items()}
-        real_read_text = Path.read_text
-        read = []
-
-        def read_text(path, *args, **kwargs):
-            if path in texts:
-                read.append(path)
-                return texts[path]
-            return real_read_text(path, *args, **kwargs)
-
+        in ``resaved`` decoding to the request given for it, read as text
+        or as bytes. Every other read -- the manifest, the reports, the
+        other requests -- is the committed file."""
+        resaved = resaved or {}
         out, err = io.StringIO(), io.StringIO()
         with (
-            mock.patch.object(Path, "read_text", read_text),
+            _served_reads(resaved) as reads,
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
             code = run_envelope.main(["verify", slug, *record_ids])
-        self.assertEqual(sorted(read), sorted(texts), "each doctored request is read once")
+        self.assertEqual(
+            sorted(path for path in reads if path in resaved),
+            sorted(resaved),
+            "each doctored request is read once",
+        )
         return code, out.getvalue(), err.getvalue()
 
     def passing(self, slug, record_ids):
@@ -4338,9 +4373,8 @@ class CitedEnvelopeTests(unittest.TestCase):
         renamed ``.jsno``, or given a trailing ``/`` or ``/.`` that ``Path``
         drops. ``verify`` used to grade the real ``.json`` report instead and
         print PASS; it must name the citation as the manifest spells it and
-        fail without reading that report."""
+        fail without reading that report, as text or as bytes."""
         manifest_path = REPO / "signoff" / "manifest.json"
-        real_read_text = Path.read_text
         cases = [
             (index, slug, report_path, citation["file"], mistyped)
             for index, (slug, report_path, citation) in enumerate(self._cited())
@@ -4353,18 +4387,10 @@ class CitedEnvelopeTests(unittest.TestCase):
         for index, slug, report_path, file, mistyped in cases:
             manifest = copy.deepcopy(self.manifest)
             manifest["evidence"]["5.analog"][index]["file"] = mistyped
-            read = []
-
-            def read_text(path, *args, _manifest=manifest, _read=read, **kwargs):
-                _read.append(path)
-                if path == manifest_path:
-                    return json.dumps(_manifest)
-                return real_read_text(path, *args, **kwargs)
-
             out, err = io.StringIO(), io.StringIO()
             with (
                 self.subTest(citation=mistyped),
-                mock.patch.object(Path, "read_text", read_text),
+                _served_reads({manifest_path: manifest}) as read,
                 contextlib.redirect_stdout(out),
                 contextlib.redirect_stderr(err),
             ):
