@@ -362,6 +362,39 @@ class StoreRunTests(ManifestLintMixin, StoreCase):
             [("ss_-40c_2.97v.log", sha), ("tt_27c_3.30v.log", sha)],
         )
 
+    def test_a_put_that_names_where_the_bytes_live_publishes_nothing(self):
+        """Issue #2138: every entry is well formed and its ``uri`` ends in its
+        own digest, but the key before the digest is a broker URL or a
+        bucket. Only ``s3://`` and ``arn:aws:`` were refused, and only as
+        the file spelled them: another letter case or a JSON escape passed."""
+        broker = "artifact:https://broker.example.invalid/objects/"
+        refused = r"names a storage location \(s3://, http\(s\):// or arn:aws:\)"
+        written = []
+
+        def escaped(doc):
+            written.append(json.dumps(doc).replace("/", "\\/"))
+            return written[-1]
+
+        for prefix in (
+            broker,
+            "artifact:HTTP://broker.example.invalid:14351/objects/",
+            "artifact:S3://bucket/evidence/",
+        ):
+            with self.subTest(prefix=prefix):
+                fake_klt_fault(self.klt, "uri-prefix", prefix)
+                self.assert_refused_with_nothing_published(refused)
+        fake_klt_fault(self.klt, "uri-prefix", broker)
+        with self.subTest("escaped slashes"), self.manifest_rewritten(escaped):
+            self.assert_refused_with_nothing_published(refused)
+        # The same logs store on a clean retry. Escapes alone are no reason
+        # to refuse a logical key, and the check that decodes them to look
+        # publishes the manifest as it was written.
+        fake_klt_fault(self.klt, "uri-prefix", None)
+        with self.manifest_rewritten(escaped):
+            stored = self.store()
+        self.assertEqual(written[-1].count("artifact:evidence\\/o__r\\/"), 2)
+        self.assertEqual((self.root / stored["manifest"]).read_text(), written[-1])
+
     def test_a_put_that_succeeds_with_a_malformed_manifest_publishes_nothing(self):
         """The file itself, not one entry: unreadable, the wrong schema, or
         entries that are not objects (an uncaught ``AttributeError`` before

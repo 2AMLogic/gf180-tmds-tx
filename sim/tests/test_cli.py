@@ -887,22 +887,33 @@ class CliStoredManifestTests(unittest.TestCase):
         )
 
     def test_a_malformed_put_success_exits_3_and_publishes_nothing(self):
-        for edit, problem in (
+        for fault, value, problem in (
             (
-                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                "bad-entry",
+                json.dumps({"uri": "artifact:evidence/o__r/" + "0" * 64}),
                 "entries[0]: uri key does not end in the entry's sha256",
             ),
-            ({"size": None}, "entries[0]: missing size"),
+            ("bad-entry", json.dumps({"size": None}), "entries[0]: missing size"),
             # Issue #2118: a well-formed entry that is not about the staged log.
-            ({"size": 1}, "reports size 1 and sha256"),
+            ("bad-entry", json.dumps({"size": 1}), "reports size 1 and sha256"),
             (
-                {"sha256": "0" * 64, "uri": "artifact:evidence/o__r/" + "0" * 64},
+                "bad-entry",
+                json.dumps(
+                    {"sha256": "0" * 64, "uri": "artifact:evidence/o__r/" + "0" * 64}
+                ),
                 "and sha256 000000000000... but the staged log",
+            ),
+            # Issue #2138: the key ends in the right digest and names the broker.
+            (
+                "uri-prefix",
+                "artifact:https://broker.example.invalid/objects/",
+                "names a storage location (s3://, http(s):// or arn:aws:)",
             ),
         ):
             with self.subTest(problem=problem):
-                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                fake_klt_fault(self.klt, fault, value)
                 code, out, err = self.cli()
+                fake_klt_fault(self.klt, fault, None)
                 self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, out + err)
                 self.assertIn("error: evidence not recorded: ", err)
                 self.assertIn(problem, err)
@@ -910,6 +921,10 @@ class CliStoredManifestTests(unittest.TestCase):
                 self.assertEqual(self.published(), [])
                 staged = [log.name for log in (self.root / "stage").rglob("*.log")]
                 self.assertEqual(staged, ["tt_27c_3.30v.log"])
+        # A refusal leaves nothing in the next run's way.
+        code, out, err = self.cli()
+        self.assertEqual(code, cli_mod.EXIT_OK, out + err)
+        self.assertEqual(len(self.published()), 3)
 
     def test_a_well_formed_put_publishes_the_manifest_snapshot_and_record(self):
         code, out, err = self.cli()

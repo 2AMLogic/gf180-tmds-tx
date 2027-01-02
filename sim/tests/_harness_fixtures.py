@@ -638,6 +638,9 @@ FAKE_KLT = textwrap.dedent(
     head = opts["--name-prefix"].rstrip("/")
     root = os.path.realpath(opts["--name-root"])
     fail_on = fault("fail-on")
+    uri_prefix = fault("uri-prefix")
+    if uri_prefix is None:
+        uri_prefix = "artifact:evidence/o__r/"
     entries = []
     for path in files:
         if fail_on is not None and fail_on in os.path.basename(path):
@@ -649,7 +652,7 @@ FAKE_KLT = textwrap.dedent(
         entries.append({
             "sha256": sha, "size": len(data), "kind": "evidence",
             "producer": {"tool": "klt", "version": "0", "loom.repo": "o/r", "commit": None},
-            "uri": "artifact:evidence/o__r/" + sha,
+            "uri": uri_prefix + sha,
             "name": head + "/" + relative.replace(os.sep, "/"),
             "media_type": opts["--media-type"],
         })
@@ -722,10 +725,12 @@ def fake_klt(path: Path) -> Path:
 #: The failures :data:`FAKE_KLT` simulates: ``no-put`` (no ``artifact put``),
 #: ``no-prefix`` (the help of a ``klt`` before 0.10.1, without the two naming
 #: options), ``fail-on`` (the broker fails on the first file whose name
-#: contains the value) and ``bad-entry`` (the put exits 0, but the first entry
+#: contains the value), ``bad-entry`` (the put exits 0, but the first entry
 #: it writes takes the fields of the JSON object in the value; a ``null``
-#: removes the field).
-FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on", "bad-entry")
+#: removes the field) and ``uri-prefix`` (the put exits 0, but every ``uri``
+#: is the value followed by the entry's own sha256, in place of the logical
+#: ``artifact:evidence/o__r/``).
+FAKE_KLT_FAULTS = ("no-put", "no-prefix", "fail-on", "bad-entry", "uri-prefix")
 
 
 def fake_klt_fault(stub: Path, fault: str, value: str | None = "") -> None:
