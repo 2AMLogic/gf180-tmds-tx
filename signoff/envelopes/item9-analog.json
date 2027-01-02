@@ -150,7 +150,7 @@
         "role": "testbench",
         "path": "sim/harness/crossings.py",
         "passed": true,
-        "content_hash": "sha256:b1e04d22f1582f84f893c6a9c229aea778dd99c4f50bbb43b57303baed6b9dc1"
+        "content_hash": "sha256:88c68b1be7fbeb0c2978e2f97bd41c7b07ca9ee4fb5e30ddc0c23fbe44b0e399"
       },
       {
         "check": "present",

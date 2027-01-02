@@ -718,8 +718,11 @@ flat, and this catches that instead of reporting a suspiciously perfect result.
 `crossings` (issue #998) counts a signal's threshold crossings inside a gate
 window and reports the peak-to-peak edge displacement from the bit grid and
 the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
-ordinary `measure` expressions. `harness/crossings.py` documents the block
-and every name it expands to.
+ordinary `measure` expressions. A sample that reaches or passes the midpoint
+from either side counts once if the gate is high at that sample. Staying at
+the midpoint or leaving it adds no crossing. The count and displacement use
+all such arrivals. The shortest pulse uses only the first `slots` arrivals
+in sample order. `harness/crossings.py` documents each measurement.
 
 ### Complementary inputs: the `input_pairs` block
 
